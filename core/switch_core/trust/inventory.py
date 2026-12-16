@@ -33,9 +33,9 @@ organizations connected under one key share it. When an organization
 disconnects, connects another key, or is deleted, the sync sends every
 workspace it listed under the old key once more with no agents, under the key
 stored with that row, and then deletes the row and the key. A withdrawal that
-keeps failing is given up after `MAX_WITHDRAW_FAILURES`. While any
-organization's settings cannot be read, nothing is withdrawn: its workspaces
-would read as gone.
+keeps failing is given up after `MAX_WITHDRAW_FAILURES`. While an
+organization's settings cannot be read, its workspaces are not withdrawn: they
+would read as gone; other organizations still withdraw normally.
 
 **What is sent.** Names, description, the runtime, the model, the permission
 settings, the addressing preset, the owner's name, tools (with their
@@ -111,6 +111,10 @@ SYNC_CONCURRENCY = 4
 # nothing else can empty that Switch Trust.
 MAX_WITHDRAW_FAILURES = 12
 
+# Fixed sentinel used as `failed_digest` for withdrawal attempts so a deploy
+# changing `server.version` in `empty_snapshot()` does not reset `failures`.
+_WITHDRAW_DIGEST = "withdraw"
+
 # Switch Trust's limits on a snapshot. Over the agent, tool or service limit,
 # the workspace is not sent at all and the reason is logged: a partial snapshot
 # would drop the agents it left out from the inventory. A description is the
@@ -170,9 +174,10 @@ class _Current:
 @dataclass(frozen=True)
 class _Read:
     current: dict[str, _Current]
-    # False when some organization's settings could not be read: its
-    # workspaces are missing from `current` without having left.
-    complete: bool
+    # Workspaces belonging to an organization whose Switch Trust key could not
+    # be decrypted: they are missing from `current` without having left, so
+    # they must not be withdrawn while other organizations withdraw normally.
+    protected_tenants: frozenset[str]
 
 
 async def _read_current(
@@ -182,7 +187,7 @@ async def _read_current(
 ) -> _Read:
     """Where each organization's workspaces go now, by target id."""
     current: dict[str, _Current] = {}
-    complete = True
+    protected: set[str] = set()
     for organization_id in await all_organization_ids(session_factory):
         async with organization_session(session_factory, organization_id) as session:
             settings = await store.get(session, organization_id)
@@ -191,13 +196,15 @@ async def _read_current(
         try:
             api_key = keyring.decrypt(settings.api_key_encrypted)
         except UndecryptableError:
+            protected.update(
+                await tenants_of_organization(session_factory, organization_id)
+            )
             logger.warning(
                 "The Switch Trust API key organization %s connected can't be "
                 "decrypted under any current key; its agent inventory is not "
-                "sent, and nothing is withdrawn anywhere until it is",
+                "sent, and its workspaces are not withdrawn until it can be read",
                 organization_id,
             )
-            complete = False
             continue
         target = InventoryTarget(endpoint=settings.endpoint, api_key=api_key)
         entry = current.setdefault(
@@ -212,7 +219,7 @@ async def _read_current(
             session_factory, organization_id
         ):
             entry.workspaces[tenant_id] = settings.share_agent_instructions
-    return _Read(current=current, complete=complete)
+    return _Read(current=current, protected_tenants=frozenset(protected))
 
 
 def _cut_to_bytes(text: str, limit: int) -> str:
@@ -526,32 +533,41 @@ class InventorySync:
                     api_key_encrypted=entry.api_key_encrypted,
                 )
             await session.commit()
-        if read.complete:
-            async with self._session_factory() as session:
-                targets = await self._sent.targets(session)
-            for retired in targets:
-                if retired.id in read.current:
-                    continue
-                try:
-                    await self._withdraw(
-                        fence,
-                        held,
-                        InventoryTarget(
-                            endpoint=retired.endpoint,
-                            api_key=self._keyring.decrypt(retired.api_key_encrypted),
-                        ),
-                    )
-                except InventoryFenceLost:
-                    raise
-                except Exception:
-                    # Every current Switch Trust is still sent to.
-                    logger.exception(
-                        "Removing the agent inventory from Switch Trust at %s failed",
-                        retired.endpoint,
-                    )
+        async with self._session_factory() as session:
+            targets = await self._sent.targets(session)
+        for retired in targets:
+            if retired.id in read.current:
+                continue
+            try:
+                api_key = self._keyring.decrypt(retired.api_key_encrypted)
+            except UndecryptableError:
+                await self._drop_unreadable_retired(
+                    fence, retired.id, retired.endpoint, read.protected_tenants
+                )
+                continue
+            try:
+                await self._withdraw(
+                    fence,
+                    held,
+                    InventoryTarget(endpoint=retired.endpoint, api_key=api_key),
+                    protected_tenants=read.protected_tenants,
+                )
+            except InventoryFenceLost:
+                raise
+            except Exception:
+                # Every current Switch Trust is still sent to.
+                logger.exception(
+                    "Removing the agent inventory from Switch Trust at %s failed",
+                    retired.endpoint,
+                )
         for entry in read.current.values():
             try:
-                await self._sync_target(fence, held, entry, withdraw_gone=read.complete)
+                await self._sync_target(
+                    fence,
+                    held,
+                    entry,
+                    protected_tenants=read.protected_tenants,
+                )
             except InventoryFenceLost:
                 raise
             except Exception:
@@ -561,13 +577,38 @@ class InventorySync:
                     entry.target.endpoint,
                 )
 
+    async def _drop_unreadable_retired(
+        self,
+        fence: Fence,
+        target_id: str,
+        endpoint: str,
+        protected_tenants: frozenset[str],
+    ) -> None:
+        async with self._session_factory() as session:
+            sent = await self._sent.sent(session, target_id)
+            if set(sent) & protected_tenants:
+                # An organization whose settings key is currently unreadable
+                # still has workspaces listed here; keep the row until its key
+                # can be read again.
+                return
+            await self._sent.drop_target(session, fence, target_id=target_id)
+            await session.commit()
+        logger.error(
+            "Stored Switch Trust API key for retired target %s can't be "
+            "decrypted under any current key; dropping the target without "
+            "withdrawing workspaces %s (they stay listed there until removed "
+            "in Switch Trust)",
+            endpoint,
+            sorted(sent),
+        )
+
     async def _sync_target(
         self,
         fence: Fence,
         held: Callable[[], bool],
         entry: _Current,
         *,
-        withdraw_gone: bool,
+        protected_tenants: frozenset[str],
     ) -> None:
         target = entry.target
         async with self._session_factory() as session:
@@ -586,12 +627,19 @@ class InventorySync:
             return empty_snapshot(self._server, tenant_id)
 
         work = [(t, build, False) for t in sorted(entry.workspaces)]
-        if withdraw_gone:
-            work += [(t, gone, True) for t in sorted(set(sent) - set(entry.workspaces))]
+        work += [
+            (t, gone, True)
+            for t in sorted(set(sent) - set(entry.workspaces) - protected_tenants)
+        ]
         await self._run(fence, held, target, sent, work)
 
     async def _withdraw(
-        self, fence: Fence, held: Callable[[], bool], target: InventoryTarget
+        self,
+        fence: Fence,
+        held: Callable[[], bool],
+        target: InventoryTarget,
+        *,
+        protected_tenants: frozenset[str],
     ) -> None:
         async with self._session_factory() as session:
             sent = await self._sent.sent(session, target.id)
@@ -599,7 +647,7 @@ class InventorySync:
         async def gone(tenant_id: str) -> dict[str, Any]:
             return empty_snapshot(self._server, tenant_id)
 
-        work = [(t, gone, True) for t in sorted(sent)]
+        work = [(t, gone, True) for t in sorted(set(sent) - protected_tenants)]
         await self._run(fence, held, target, sent, work)
         async with self._session_factory() as session:
             await self._sent.drop_target_if_done(session, fence, target_id=target.id)
@@ -661,7 +709,7 @@ class InventorySync:
         *,
         withdrawing: bool,
     ) -> None:
-        digest = _digest(snapshot)
+        digest = _WITHDRAW_DIGEST if withdrawing else _digest(snapshot)
         now = datetime.now(UTC)
         if not _due(row, digest, now):
             return

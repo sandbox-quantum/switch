@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -542,14 +542,17 @@ async def _delete_tenant(harness: RLSHarness, tenant_id: str) -> None:
 
 
 def _sync(
-    harness: RLSHarness, handler: Callable[[httpx.Request], httpx.Response]
+    harness: RLSHarness,
+    handler: Callable[[httpx.Request], httpx.Response],
+    *,
+    server: ServerIdentity = SERVER,
 ) -> InventorySync:
     return InventorySync(
         session_factory=harness.restricted,
         store=OrganizationTrustSettingsStore(),
         keyring=TEST_KEYRING,
         client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
-        server=SERVER,
+        server=server,
     )
 
 
@@ -828,7 +831,7 @@ class TestInventorySync:
         assert by_host["trust.example"] == _empty(TENANT_ZERO_ID)
         assert {a["name"] for a in by_host["other-trust.example"]["agents"]} == {"kept"}
 
-    async def test_nothing_is_withdrawn_while_a_key_cannot_be_read(
+    async def test_only_the_unreadable_orgs_workspaces_are_held_back_from_withdrawal(
         self, harness: RLSHarness, fence: Fence
     ) -> None:
         await _add_organization(harness, "org-acme")
@@ -843,15 +846,59 @@ class TestInventorySync:
             settings = await session.get_one(OrganizationTrustSettings, "org-acme")
             settings.api_key_encrypted = "not-under-any-key"
             await session.commit()
+        await _disconnect(harness, TENANT_ZERO_ID)
         recorder.snapshots.clear()
         await _pass(sync, fence)
 
-        # Its workspace reads as gone, but it has not left.
+        # org-acme's workspace is protected while its key is unreadable, while
+        # the healthy organization's disconnected workspace still withdraws.
+        assert recorder.snapshots == [_empty(TENANT_ZERO_ID)]
+        assert await _targets(harness) == ["https://trust.example"]
+
+    async def test_an_unreadable_retired_target_is_dropped(
+        self, harness: RLSHarness, fence: Fence
+    ) -> None:
+        await _connect(harness)
+        recorder = _Recorder()
+        sync = _sync(harness, recorder)
+        await _pass(sync, fence)
+
+        await _disconnect(harness, TENANT_ZERO_ID)
+        async with harness.owner() as session:
+            for target in await TrustInventoryStore().targets(session):
+                target.api_key_encrypted = "not-under-any-key"
+            await session.commit()
+
+        recorder.snapshots.clear()
+        await _pass(sync, fence)
+
         assert recorder.snapshots == []
-        assert await _targets(harness) == [
-            "https://trust.example",
-            "https://trust.example",
-        ]
+        assert await _targets(harness) == []
+
+    async def test_a_new_server_version_does_not_reset_withdrawal_failures(
+        self, harness: RLSHarness, fence: Fence
+    ) -> None:
+        await _connect(harness)
+        await _pass(_sync(harness, _Recorder()), fence)
+        await _disconnect(harness, TENANT_ZERO_ID)
+
+        def fail(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(503, text="down")
+
+        await _pass(_sync(harness, fail), fence)
+        async with harness.owner() as session:
+            (target,) = await TrustInventoryStore().targets(session)
+            sent = await TrustInventoryStore().sent(session, target.id)
+            row = sent[TENANT_ZERO_ID]
+            assert row.failures == 1
+            row.retry_at = datetime.now(UTC) - timedelta(seconds=1)
+            await session.commit()
+
+        newer = ServerIdentity(id=SERVER.id, name=SERVER.name, version="0.2.0")
+        await _pass(_sync(harness, fail, server=newer), fence)
+        async with harness.owner() as session:
+            sent = await TrustInventoryStore().sent(session, target.id)
+            assert sent[TENANT_ZERO_ID].failures == 2
 
     async def test_a_process_that_lost_the_sync_sends_nothing(
         self, harness: RLSHarness, fence: Fence

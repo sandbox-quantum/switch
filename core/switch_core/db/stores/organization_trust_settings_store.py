@@ -73,11 +73,17 @@ class OrganizationTrustSettingsStore:
         self, session: AsyncSession, organization_id: str, share: bool
     ) -> None:
         """Whether the agent inventory carries managed agents' instructions
-        (`trust/inventory.py`). Kept when another policy is connected."""
+        (`trust/inventory.py`). Kept when another policy is connected.
+
+        Leaves `updated_at` alone: the API shows it as when the policy was
+        connected, not when this toggle last moved."""
         await session.execute(
             update(OrganizationTrustSettings)
             .where(OrganizationTrustSettings.organization_id == organization_id)
-            .values(share_agent_instructions=share)
+            .values(
+                share_agent_instructions=share,
+                updated_at=OrganizationTrustSettings.updated_at,
+            )
         )
 
     async def clear(self, session: AsyncSession, organization_id: str) -> None:

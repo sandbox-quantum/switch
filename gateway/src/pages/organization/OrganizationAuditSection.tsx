@@ -78,6 +78,9 @@ export function auditDetail(event: OrganizationAuditEvent, membersFromDirectory:
     parts.push(roleLabel(details.role, labels));
   }
   if (typeof details.domain === "string") parts.push(`via ${details.domain}`);
+  if (typeof details.share_agent_instructions === "boolean") {
+    parts.push(details.share_agent_instructions ? "On" : "Off");
+  }
   return parts.join(" · ");
 }
 

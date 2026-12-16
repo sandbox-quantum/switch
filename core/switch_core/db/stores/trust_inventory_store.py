@@ -79,6 +79,13 @@ _DROP_TARGET = text(
     """
 )
 
+_DROP_TARGET_UNCONDITIONAL = text(
+    f"""
+    DELETE FROM trust_inventory_targets
+    WHERE id = :target_id AND {_HELD}
+    """
+)
+
 
 class InventoryFenceLost(Exception):
     """The sync's lease is no longer this process's: it must stop."""
@@ -187,6 +194,17 @@ class TrustInventoryStore:
         await self._require(session, fence)
         await session.execute(
             _DROP_TARGET, {"target_id": target_id, **_fence_params(fence)}
+        )
+
+    async def drop_target(
+        self, session: AsyncSession, fence: Fence, *, target_id: str
+    ) -> None:
+        """Delete a retired target and its sent rows unconditionally (used when
+        its stored key can no longer be decrypted and withdrawal is impossible)."""
+        await self._require(session, fence)
+        await session.execute(
+            _DROP_TARGET_UNCONDITIONAL,
+            {"target_id": target_id, **_fence_params(fence)},
         )
 
     async def _require(self, session: AsyncSession, fence: Fence) -> None:
