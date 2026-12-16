@@ -4,21 +4,32 @@ import type { McpServerRegistration } from '../capabilities/mcp';
 
 // ── Internal helpers ────────────────────────────────────────────────────────
 
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isSafeKey(key: string): boolean {
+  return key.length > 0 && !UNSAFE_KEYS.has(key);
+}
+
 function getNestedValue(obj: Record<string, unknown>, path: string): unknown {
   return path
     .split('.')
     .reduce<unknown>(
       (cur, key) =>
-        cur != null && typeof cur === 'object' ? (cur as Record<string, unknown>)[key] : undefined,
+        cur != null && typeof cur === 'object' && isSafeKey(key) && Object.hasOwn(cur, key)
+          ? (cur as Record<string, unknown>)[key]
+          : undefined,
       obj
     );
 }
 
 function setNestedValue(obj: Record<string, unknown>, path: string, value: unknown): void {
   const keys = path.split('.');
+  if (!keys.every(isSafeKey)) return;
   const last = keys.pop()!;
   const target = keys.reduce<Record<string, unknown>>((cur, key) => {
-    if (cur[key] == null || typeof cur[key] !== 'object') cur[key] = {};
+    if (!Object.hasOwn(cur, key) || cur[key] == null || typeof cur[key] !== 'object') {
+      cur[key] = {};
+    }
     return cur[key] as Record<string, unknown>;
   }, obj);
   target[last] = value;
@@ -89,7 +100,7 @@ export function createMcpAdapter(shape: McpConfigShape) {
     try {
       const parsed = parseMcpFile(content, shape.format);
       const servers = getNestedValue(parsed, shape.serversKey) ?? {};
-      if (!(name in (servers as Record<string, unknown>))) return;
+      if (typeof servers !== 'object' || servers === null || !Object.hasOwn(servers, name)) return;
       const filtered = Object.fromEntries(
         Object.entries(servers as Record<string, unknown>).filter(([k]) => k !== name)
       );

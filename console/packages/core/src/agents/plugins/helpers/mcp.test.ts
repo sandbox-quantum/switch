@@ -255,3 +255,45 @@ describe('codexMcpAdapter', () => {
     expect(result[0].http_headers).toBeUndefined();
   });
 });
+
+// ── Prototype pollution protection ──────────────────────────────────────────
+
+describe('createMcpAdapter prototype pollution protection', () => {
+  it.each(['__proto__.polluted', 'constructor.prototype.polluted', 'a.__proto__.polluted'])(
+    'rejects unsafe serversKey path %s without polluting Object.prototype',
+    async (serversKey) => {
+      const adapter = createMcpAdapter({
+        format: 'json',
+        configPath: 'mcp.json',
+        serversKey,
+        toNative: (s) => s,
+        fromNative: (n, r) => ({ name: n, ...r }),
+      });
+      const fs = createMemoryFs({ 'mcp.json': jsonFile({}) });
+
+      await adapter.writeServers(fs, [{ name: 'test', command: 'npx' }]);
+      await adapter.removeServer(fs, 'test');
+
+      expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+      expect(await adapter.readServers(fs)).toEqual([]);
+    }
+  );
+
+  it('supports nested safe serversKey paths', async () => {
+    const adapter = createMcpAdapter({
+      format: 'json',
+      configPath: 'mcp.json',
+      serversKey: 'nested.mcp.servers',
+      toNative: ({ name: _n, ...rest }) => rest,
+      fromNative: (name, raw) => ({ name, ...raw }),
+    });
+    const fs = createMemoryFs();
+
+    await adapter.writeServers(fs, [{ name: 's1', command: 'npx' }]);
+    const servers = await adapter.readServers(fs);
+    expect(servers).toEqual([{ name: 's1', command: 'npx' }]);
+
+    await adapter.removeServer(fs, 's1');
+    expect(await adapter.readServers(fs)).toEqual([]);
+  });
+});
