@@ -1309,6 +1309,7 @@ export class ClaudeAdapter implements ProviderAdapter {
         status: 'in_progress',
         title: toolTitle(name, toolInput),
         toolName: toolNameForItem(name, toolInput),
+        tool: name,
         payload: toolInput,
       };
       const description = toolDescription(name, toolInput);

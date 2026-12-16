@@ -56,6 +56,11 @@ export type Item = {
    * agent said ("Run the unit tests"). Absent where it did not.
    */
   description?: string;
+  /**
+   * For a tool call: the raw name of the tool the agent called ("Bash",
+   * "mcp__switch__post_message"). Absent where the provider does not say.
+   */
+  tool?: string;
 };
 /** Work the agent left running in the background: a subagent, a shell command. */
 export type BackgroundTask = {

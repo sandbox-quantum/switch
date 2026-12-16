@@ -618,6 +618,39 @@ describe('ClaudeAdapter event translation', () => {
     expect(other.item.description).toBeUndefined();
   });
 
+  it('carries the raw name of every tool called, a subagent call included', async () => {
+    const { sdk, adapter, recorder } = await startSession();
+    await adapter.sendTurn({ sessionId: SESSION, turnId: 'turn-1', text: 'hi' });
+    sdk.latest().emit(
+      assistantMessage('msg_1', [
+        { type: 'tool_use', id: 'call-1', name: 'Bash', input: { command: 'npm test' } },
+        {
+          type: 'tool_use',
+          id: 'call-2',
+          name: 'mcp__atlassian__getJiraIssue',
+          input: { issueIdOrKey: 'ABC-1' },
+        },
+        {
+          type: 'tool_use',
+          id: 'call-3',
+          name: 'Task',
+          input: { subagent_type: 'reviewer', description: 'Review the diff', prompt: 'Go' },
+        },
+      ])
+    );
+    const started = await Promise.all(
+      ['call-1', 'call-2', 'call-3'].map((id) =>
+        recorder.waitFor('item.started', (event) => event.item.id === id, 1_000)
+      )
+    );
+    expect(started.map((event) => event.item.tool)).toEqual([
+      'Bash',
+      'mcp__atlassian__getJiraIssue',
+      'Task',
+    ]);
+    expect(started[2]!.item.toolName).toBe('reviewer');
+  });
+
   it('falls back to the whole assistant message when no partials arrived', async () => {
     const { sdk, adapter, recorder } = await startSession();
     await adapter.sendTurn({ sessionId: SESSION, turnId: 'turn-1', text: 'hi' });

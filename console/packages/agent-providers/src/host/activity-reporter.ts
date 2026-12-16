@@ -57,6 +57,11 @@ export type ActivityRow = {
    */
   description?: string;
   /**
+   * On a tool call: the raw name of the tool the agent called. Left out where
+   * the provider did not say, so a server that predates it takes the row.
+   */
+  tool?: string;
+  /**
    * On the turn's own row: tokens the agent has written so far. Left out
    * where the provider does not count them, so a server that predates it
    * takes the row.
@@ -229,6 +234,9 @@ export class ActivityReporter {
               ...(item.kind === 'user-message' && item.delivery ? { delivery: item.delivery } : {}),
               ...(item.kind === 'tool-activity' && item.description
                 ? { description: truncate(item.description, MAX_TITLE) }
+                : {}),
+              ...(item.kind === 'tool-activity' && item.tool
+                ? { tool: truncate(item.tool, MAX_LABEL) }
                 : {}),
             },
           },

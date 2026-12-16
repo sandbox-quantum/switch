@@ -16,7 +16,8 @@ export type AgentSessionsCall = { method: string; path: string; body: unknown };
  * carrying usage with 422, as a server that predates it does, and
  * `state.refusesDelivery` one saying how a message sent mid-turn was delivered,
  * and `state.refusesStatusLine` one carrying a step's description, or a turn's
- * token count or background work.
+ * token count or background work, and `state.refusesTool` one carrying the
+ * name of the tool a call invoked.
  * `state.startUnknown` answers a session start report with a bare 404, as a
  * server that predates that route does, and `state.startRefused` refuses one
  * with 422.
@@ -30,6 +31,7 @@ export function stubSwitchFetch(server: Fetch, outcomes: unknown[] = []) {
     refusesSubagent: false,
     refusesDelivery: false,
     refusesStatusLine: false,
+    refusesTool: false,
     startUnknown: false,
     startRefused: false,
   };
@@ -64,6 +66,8 @@ export function stubSwitchFetch(server: Fetch, outcomes: unknown[] = []) {
         state.refusesStatusLine &&
         ['description', 'output_tokens', 'background'].some((key) => key in body)
       )
+        return Response.json({ detail: [{ type: 'extra_forbidden' }] }, { status: 422 });
+      if (state.refusesTool && 'tool' in body)
         return Response.json({ detail: [{ type: 'extra_forbidden' }] }, { status: 422 });
       if (state.refusesUsage && 'usage' in body)
         return Response.json({ detail: [{ type: 'extra_forbidden' }] }, { status: 422 });

@@ -77,6 +77,12 @@ export interface ProviderItem {
    * watching the turn is shown in place of it.
    */
   description?: string;
+  /**
+   * The raw name of the tool a call invoked, as the agent called it ("Bash",
+   * "Task", "mcp__switch__post_message"). Unlike `toolName`, never replaced by
+   * a subagent's or server's display name.
+   */
+  tool?: string;
 }
 
 /** Why a provider is blocked waiting for a decision. */

@@ -216,6 +216,9 @@ export class ChatProjector {
                 ),
               }
             : {}),
+          ...(kind === 'tool-activity' && event.item.tool
+            ? { tool: this.visible(event.item.tool, true).slice(0, ITEM_PART_CHARACTERS) }
+            : {}),
         };
         if (
           child &&

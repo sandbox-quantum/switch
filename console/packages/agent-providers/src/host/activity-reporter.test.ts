@@ -280,6 +280,24 @@ it("reports a tool call's description, and a running turn's token count", async 
   expect(reported[4]).not.toHaveProperty('output_tokens');
 });
 
+it('reports the raw name of the tool a call invoked, and on no other row', async () => {
+  const lines = await reporter();
+  const reported = rows(
+    [
+      item({ tool: 'mcp__switch__post_message' }),
+      item({ itemId: '["turn","tool-2"]' }),
+      item({ kind: 'user-message', tool: 'not a call' }),
+      item({ itemId: '["turn","tool-3"]', tool: 'x'.repeat(300) }),
+      turn('running'),
+    ].flatMap((body, index) => lines.reports(event(index + 1, body), originOf, noUsage, noKind))
+  );
+  expect(reported[0]!.tool).toBe('mcp__switch__post_message');
+  expect(reported[1]).not.toHaveProperty('tool');
+  expect(reported[2]).not.toHaveProperty('tool');
+  expect(Array.from(reported[3]!.tool!)).toHaveLength(200);
+  expect(reported[4]).not.toHaveProperty('tool');
+});
+
 it('truncates long titles and texts', async () => {
   const lines = await reporter();
   const [row] = rows(

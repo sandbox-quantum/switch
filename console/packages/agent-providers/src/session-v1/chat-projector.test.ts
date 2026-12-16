@@ -436,6 +436,37 @@ describe('status line fields', () => {
     expect(published.type === 'item.upsert' && 'description' in published.item).toBe(false);
   });
 
+  it('carries the raw name of the tool a call invoked, and leaves it out where there is none', () => {
+    const projector = new ChatProjector(session('claude'), null);
+    projector.bindTurn('turn', context);
+    const [published] = projector.ingest(
+      {
+        ...base,
+        type: 'item.started',
+        item: {
+          id: 'call',
+          type: 'subagent',
+          status: 'in_progress',
+          title: 'Review the diff',
+          toolName: 'reviewer',
+          tool: 'Task',
+        },
+      },
+      0
+    );
+    expect(published).toMatchObject({ type: 'item.upsert', item: { tool: 'Task' } });
+    const [plain] = projector.ingest(
+      {
+        ...base,
+        type: 'item.started',
+        item: { id: 'call-2', type: 'tool_call', status: 'in_progress', title: 'Read a.ts' },
+      },
+      0
+    );
+    expect(plain).toMatchObject({ type: 'item.upsert' });
+    expect(plain!.type === 'item.upsert' && 'tool' in plain!.item).toBe(false);
+  });
+
   it('redacts a description before it enters the shared journal', () => {
     const projector = new ChatProjector(session('claude'), redactionsOf('secret-token-123'));
     projector.bindTurn('turn', context);
