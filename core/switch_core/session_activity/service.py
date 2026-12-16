@@ -82,8 +82,7 @@ logger = logging.getLogger(__name__)
 _WRITER_ANNOUNCES = text(f"SELECT {SET_WRITER_ANNOUNCES}")
 
 MAX_TITLE_CHARS = 500
-# How much of an agent's plan and background work a turn's row keeps.
-MAX_PLAN_ENTRIES = 50
+# How much of an agent's background work a turn's row keeps.
 MAX_BACKGROUND_TASKS = 20
 MAX_TEXT_CHARS = 8000
 MAX_DETAIL_CHARS = 4000
@@ -252,7 +251,6 @@ class AgentSessionActivityService:
         error_kind: str | None = None,
         description: str | None = None,
         output_tokens: int | None = None,
-        plan: list[dict[str, str]] | None = None,
         background: list[dict[str, str]] | None = None,
         announcer: Announcer | None = None,
     ) -> bool:
@@ -294,14 +292,10 @@ class AgentSessionActivityService:
                 "INVALID_EVENT",
                 "Only the turn's own row counts the tokens written, never negative.",
             )
-        if (plan is not None or background is not None) and kind != "turn":
+        if background is not None and kind != "turn":
             raise SessionError(
                 "INVALID_EVENT",
-                "Only the turn's own row carries the plan and the background work.",
-            )
-        if plan is not None and len(plan) > MAX_PLAN_ENTRIES:
-            raise SessionError(
-                "INVALID_EVENT", f"A plan has at most {MAX_PLAN_ENTRIES} steps."
+                "Only the turn's own row carries the background work.",
             )
         if background is not None and len(background) > MAX_BACKGROUND_TASKS:
             raise SessionError(
@@ -384,7 +378,6 @@ class AgentSessionActivityService:
                         delivery=delivery,
                         description=description,
                         output_tokens=output_tokens,
-                        plan=plan,
                         background=background,
                         revision=revision,
                         status=status,

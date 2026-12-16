@@ -251,16 +251,6 @@ class SessionUpsert(_Model):
     session: Session
 
 
-class PlanEntry(_Model):
-    """One step of the plan the agent keeps for a turn (its to-do list)."""
-
-    content: str
-    # The step worded as it is being done ("Running the tests"), where the
-    # agent gives one.
-    active_form: str | None = None
-    status: Literal["pending", "in-progress", "completed"]
-
-
 class BackgroundTask(_Model):
     """Work the agent left running in the background: a subagent or a shell."""
 
@@ -277,9 +267,8 @@ class TurnUpsert(_Model):
     # Tokens the agent has written so far in this turn, where its host counts
     # them as they stream. None where it does not.
     output_tokens: Counter | None = None
-    # The agent's plan as it stands, and the work it has running in the
-    # background. None where its host does not report them.
-    plan: list[PlanEntry] | None = None
+    # The work the agent has running in the background. None where its host
+    # does not report it.
     background: list[BackgroundTask] | None = None
 
 

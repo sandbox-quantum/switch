@@ -184,9 +184,10 @@ async def test_an_update_rewrites_the_one_plan_block_in_one_chunk() -> None:
     later = _chunks(client)[1]
     assert [c["type"] for c in later] == ["blocks"]
     assert later[0]["blocks"][0]["title"] == "Working… · 5s"
-    # Only what is running now: the call that finished leaves the block.
+    # The call that finished leaves the running cards for the one done card.
     assert [(t["title"], t["status"]) for t in later[0]["blocks"][0]["tasks"][1:]] == [
         ("Grep", "in_progress"),
+        ("Done: 1 tool call", "complete"),
     ]
 
 
@@ -340,9 +341,9 @@ async def test_the_session_card_spins_while_the_turn_runs_and_settles_with_it() 
 
 async def test_a_turn_of_any_length_draws_the_same_one_block() -> None:
     """Slack keeps a block where it was first written and has no call that
-    removes one. The block holds where the turn stands rather than what it did,
-    so however long the turn runs it is rewritten in place and the message
-    neither grows nor reorders."""
+    removes one. The block holds where the turn stands, with what it did folded
+    into one done card, so however long the turn runs it is rewritten in place
+    and the message neither grows nor reorders."""
     client = FakeWebClient()
     adapter = _adapter(client)
     many = [_tool(f"t{n}", f"Tool {n}", status="completed") for n in range(240)]
@@ -362,7 +363,10 @@ async def test_a_turn_of_any_length_draws_the_same_one_block() -> None:
     [block] = _drawn(client).values()
     assert block["block_id"] == "switch-steps-top"
     assert block["title"] == "Working… · 4m"
-    assert [task["title"] for task in block["tasks"]] == ["240 tool calls"]
+    assert [task["title"] for task in block["tasks"]] == [
+        "240 tool calls",
+        "Done: 240 tool calls",
+    ]
 
 
 async def test_a_running_call_keeps_its_card_across_redraws() -> None:
@@ -387,7 +391,7 @@ async def test_a_running_call_keeps_its_card_across_redraws() -> None:
     )
     after = {task["title"]: task["task_id"] for task in _steps(client)}
 
-    assert list(after) == ["Grep", "Bash"]
+    assert list(after) == ["Grep", "Bash", "Done: 1 tool call"]
     assert after["Grep"] == before["Grep"]
     assert after["Bash"] != before["Grep"]
 
@@ -437,7 +441,8 @@ async def test_a_step_title_is_not_escaped_because_nothing_in_it_is_parsed() -> 
 
 async def test_a_call_left_open_when_the_turn_stops_leaves_nothing_spinning() -> None:
     """A turn can stop with a call still open, and nothing will ever close it,
-    so it is not drawn as running once the turn has stopped."""
+    so once the turn has stopped it is listed as unfinished among what is done
+    rather than drawn as running."""
     client = FakeWebClient()
     adapter = _adapter(client)
     tool = _tool("t1", "Read")
@@ -450,7 +455,11 @@ async def test_a_call_left_open_when_the_turn_stops_leaves_nothing_spinning() ->
         CHANNEL, "Agent", ref, TurnActivity([tool], _turn("interrupted"), 4.0), THREAD
     )
 
-    assert _steps(client) == []
+    [done] = _steps(client)
+    assert (done["task_id"], done["status"]) == ("switch-done", "complete")
+    [listing] = done["details"]["elements"]
+    [line] = listing["elements"]
+    assert [piece["text"] for piece in line["elements"]] == ["Unfinished: ", "Read"]
     assert [card["status"] for card in _cards(client)] == ["complete"]
 
 
@@ -1876,7 +1885,7 @@ async def test_a_subagent_finishing_after_its_turn_edits_the_closed_stream() -> 
     assert ref not in adapter._streams
     assert client.updated == []
     assert [(task["title"], task["status"]) for task in _steps(client)] == [
-        ("Subagent: Find the retry setting", "in_progress")
+        ("In background: Subagent: Find the retry setting", "in_progress")
     ]
 
     done = child.model_copy(update={"revision": 2, "status": "completed"})
@@ -1887,7 +1896,8 @@ async def test_a_subagent_finishing_after_its_turn_edits_the_closed_stream() -> 
     assert edit["ts"] == "1.0"
     tasks = [task for block in edit["blocks"] for task in block.get("tasks", [])]
     assert [(task["task_id"], task["status"]) for task in tasks] == [
-        ("switch-session", "complete")
+        ("switch-session", "complete"),
+        ("switch-done", "complete"),
     ]
     assert len(client.started) == 1
     assert client.posted == []

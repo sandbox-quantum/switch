@@ -33,7 +33,6 @@ from switch_core.session_activity.service import (
     MAX_MODEL_CHARS,
     MAX_MODELS_PER_TURN,
     MAX_OPTIONS,
-    MAX_PLAN_ENTRIES,
     MAX_QUESTION_OPTIONS,
     MAX_QUESTIONS,
     MAX_TEXT_CHARS,
@@ -87,14 +86,6 @@ class TokenUsageIn(BaseModel):
     cache_write_tokens: int = Field(ge=0, le=MAX_TOKENS)
 
 
-class PlanEntryIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    content: str = Field(min_length=1, max_length=MAX_TITLE_CHARS)
-    active_form: str | None = Field(default=None, max_length=MAX_TITLE_CHARS)
-    status: Literal["pending", "in-progress", "completed"]
-
-
 class BackgroundTaskIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -133,9 +124,8 @@ class ActivityReport(BaseModel):
     # On the turn's own row: tokens written so far. Hosts that predate it do
     # not send it.
     output_tokens: int | None = Field(default=None, ge=0, le=MAX_TOKENS)
-    # On the turn's own row: the agent's plan and its live background work.
-    # Hosts that predate them do not send them.
-    plan: list[PlanEntryIn] | None = Field(default=None, max_length=MAX_PLAN_ENTRIES)
+    # On the turn's own row: the agent's live background work. Hosts that
+    # predate it do not send it.
     background: list[BackgroundTaskIn] | None = Field(
         default=None, max_length=MAX_BACKGROUND_TASKS
     )
@@ -295,11 +285,6 @@ async def report_activity(
         error_kind=body.error_kind,
         description=body.description,
         output_tokens=body.output_tokens,
-        plan=(
-            [entry.model_dump(exclude_none=True) for entry in body.plan]
-            if body.plan is not None
-            else None
-        ),
         background=(
             [task.model_dump() for task in body.background]
             if body.background is not None

@@ -29,7 +29,6 @@ from switch_core.sessions.contract import (
     TURN_ENDED,
     BackgroundTask,
     Item,
-    PlanEntry,
     TurnUpsert,
 )
 
@@ -109,11 +108,6 @@ def turn_view(rows: list[AgentSessionActivityItem]) -> TurnView | None:
             status=row.status,  # type: ignore[arg-type]
             command_id=row.command_id,
             output_tokens=row.output_tokens,
-            plan=(
-                [PlanEntry.model_validate(entry) for entry in row.plan]
-                if row.plan is not None
-                else None
-            ),
             background=(
                 [BackgroundTask.model_validate(task) for task in row.background]
                 if row.background is not None
@@ -146,8 +140,7 @@ def status_state(
 ) -> str:
     """What the turn's message is showing, so an unchanged redraw can be skipped.
 
-    The turn's state and its tools count, and so do its plan and background
-    work. The clock counts only where the
+    The turn's state and its tools count, and so does its background work. The clock counts only where the
     platform redraws for it, and then as often as `clock_schedule` moves it, until
     `clock_until` (if any): past that the clock is one value for the rest of
     the turn, so it no longer earns a redraw of its own. What the agent is saying does not: prose is
@@ -172,19 +165,17 @@ def status_state(
     )
     closed = ":closed" if closed_by_platform else ""
     held = f":awaiting-{awaiting}" if awaiting else ""
-    now = _now_state(view.turn)
+    background = _background_state(view.turn)
     return (
         f"{view.turn.status}:{interrupt_turn_id or ''}:{clock}/{tools}"
-        f"{closed}{held}{now}"
+        f"{closed}{held}{background}"
     )
 
 
-def _now_state(turn: TurnUpsert) -> str:
-    """The agent's plan and background work, which change what the status says
-    without any item moving: a step checked off, or the last background job
-    ending, which is what lets a finished turn's status come down."""
-    if turn.plan is None and turn.background is None:
+def _background_state(turn: TurnUpsert) -> str:
+    """The background work, which changes what the status says without any
+    item moving: the last job ending is what lets a finished turn's status
+    come down."""
+    if turn.background is None:
         return ""
-    plan = repr([(entry.content, entry.status) for entry in turn.plan or []])
-    background = ",".join(task.task_id for task in turn.background or [])
-    return f"/plan:{plan}/background:{background}"
+    return "/background:" + ",".join(task.task_id for task in turn.background)

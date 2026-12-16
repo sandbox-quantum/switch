@@ -162,15 +162,7 @@ async def test_a_calls_description_and_the_turns_tokens_are_recorded(client, ser
     }
 
 
-async def test_a_turns_plan_and_background_work_are_recorded(client, service):
-    plan = [
-        {
-            "content": "Run the tests",
-            "active_form": "Running the tests",
-            "status": "in-progress",
-        },
-        {"content": "Open the PR", "status": "pending"},
-    ]
+async def test_a_turns_background_work_is_recorded(client, service):
     background = [{"task_id": "b1", "description": "Watch the build", "kind": "shell"}]
     response = await client.post(
         f"/agent-sessions/{SESSION}/activity",
@@ -181,17 +173,15 @@ async def test_a_turns_plan_and_background_work_are_recorded(client, service):
             title="",
             text="",
             command_id="command-1",
-            plan=plan,
             background=background,
         ),
     )
     assert response.json() == {"recorded": True}
     [row] = await service.turn_items(AGENT, SESSION, "turn-1")
-    assert row.plan == plan
     assert row.background == background
 
 
-async def test_a_plan_step_of_an_unknown_status_is_refused(client):
+async def test_background_work_of_an_unknown_kind_is_refused(client):
     response = await client.post(
         f"/agent-sessions/{SESSION}/activity",
         json=_activity(
@@ -201,7 +191,7 @@ async def test_a_plan_step_of_an_unknown_status_is_refused(client):
             title="",
             text="",
             command_id="command-1",
-            plan=[{"content": "Run the tests", "status": "blocked"}],
+            background=[{"task_id": "b1", "description": "x", "kind": "daemon"}],
         ),
     )
     assert response.status_code == 422

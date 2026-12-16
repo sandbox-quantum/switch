@@ -377,7 +377,6 @@ class AgentSessionActivityStore:
                 "delivery",
                 "description",
                 "output_tokens",
-                "plan",
                 "background",
                 "occurred_at",
             )

@@ -311,10 +311,10 @@ def test_a_stopped_or_failed_turn_is_not_running_in_the_background(
     assert status_details(items, _turn(status)) is None
 
 
-# ── The plan and the background work the host reports ────────────────────────
+# ── What the expanded status shows ───────────────────────────────────────────
 
 
-def _planned(status: str = "running", **fields: object) -> TurnUpsert:
+def _reported(status: str = "running", **fields: object) -> TurnUpsert:
     return TurnUpsert.model_validate(
         {
             "type": "turn.upsert",
@@ -326,45 +326,31 @@ def _planned(status: str = "running", **fields: object) -> TurnUpsert:
     )
 
 
-_PLAN = [
-    {
-        "content": "Add the column",
-        "activeForm": "Adding the column",
-        "status": "completed",
-    },
-    {
-        "content": "Run the tests",
-        "activeForm": "Running the tests",
-        "status": "in-progress",
-    },
-    {"content": "Open the PR", "activeForm": "Opening the PR", "status": "pending"},
-]
+_SHELL = [{"taskId": "b1", "description": "Watch the build", "kind": "shell"}]
+
+
+def _tasks(items: list[Item], turn: TurnUpsert) -> list[dict[str, object]]:
+    return render_activity_plan(items, turn, elapsed_seconds=10).blocks[0]["tasks"]
 
 
 def _cards(items: list[Item], turn: TurnUpsert) -> list[tuple[str, str]]:
-    plan = render_activity_plan(items, turn, elapsed_seconds=10).blocks[0]
-    return [(task["title"], task["status"]) for task in plan["tasks"]]
+    return [(task["title"], task["status"]) for task in _tasks(items, turn)]
 
 
-def test_with_nothing_described_the_line_names_the_plan_step_in_hand() -> None:
-    turn = _planned(plan=_PLAN)
-
-    assert status_line(
-        [_call("c1", status="in-progress")], turn, elapsed_seconds=10
-    ) == ("Running the tests · 10s")
-
-
-def test_the_plan_step_in_hand_wins_over_the_call_it_is_making() -> None:
-    items = [_call("c1", status="in-progress", description="Run pytest on core")]
-
-    assert status_line(items, _planned(plan=_PLAN), elapsed_seconds=10) == (
-        "Running the tests · 10s"
-    )
+def _listed(task: dict[str, object]) -> list[str]:
+    """A card's bulleted details, a line each."""
+    [listing] = task["details"]["elements"]  # type: ignore[index]
+    assert listing["type"] == "rich_text_list"
+    return [
+        "".join(piece["text"] for piece in line["elements"])
+        for line in listing["elements"]
+    ]
 
 
-def test_the_expanded_status_shows_now_the_plan_then_what_is_running() -> None:
+def test_the_expanded_status_reads_counts_running_background_then_done() -> None:
     items = [
-        _call("done", title="git status"),
+        _call("d1", title="git status", description="Check the tree"),
+        _call("d2", title="ls -la"),
         _call(
             "c1",
             status="in-progress",
@@ -372,57 +358,104 @@ def test_the_expanded_status_shows_now_the_plan_then_what_is_running() -> None:
             description="Run the unit tests",
         ),
     ]
-    turn = _planned(
-        plan=_PLAN,
-        background=[
-            {"taskId": "b1", "description": "Watch the build", "kind": "shell"}
-        ],
-        outputTokens=1200,
-    )
+    turn = _reported(background=_SHELL, outputTokens=1200)
 
     assert _cards(items, turn) == [
-        ("1.2k tokens · 2 tool calls", "in_progress"),
-        ("✓ Add the column", "complete"),
-        ("Running the tests", "in_progress"),
-        ("Open the PR", "pending"),
+        ("1.2k tokens · 3 tool calls", "in_progress"),
         ("Run the unit tests", "in_progress"),
         ("In background: Watch the build", "in_progress"),
+        ("Done: 2 tool calls", "complete"),
     ]
 
 
-def test_an_open_calls_command_is_under_its_description() -> None:
+def test_no_command_is_shown_for_a_running_call() -> None:
     items = [
         _call(
             "c1",
             status="in-progress",
             title="npm test",
             description="Run the unit tests",
-        )
+        ),
+        _call("c2", status="in-progress", title="ls -la"),
     ]
 
-    task = render_activity_plan(items, _turn(), elapsed_seconds=10).blocks[0]["tasks"][
-        1
-    ]
+    cards = _tasks(items, _turn())[1:]
 
-    assert task["details"]["elements"][0]["elements"][0]["text"] == "npm test"
+    assert [card["title"] for card in cards] == ["Run the unit tests", "Working…"]
+    assert all("details" not in card for card in cards)
 
 
-def test_no_history_of_what_the_turn_already_did_is_shown() -> None:
+def test_the_done_card_counts_every_call_and_lists_only_the_described_ones() -> None:
     items = [
-        _call("c1", title="git status"),
-        _item(itemId="said", kind="assistant-message", title="", text="Looking now."),
+        _call("d1", title="git status", description="Check the tree"),
+        _call("d2", title="ls -la"),
+        _call("d3", title="rm x", status="failed", description="Remove the cache"),
     ]
 
-    assert _cards(items, _turn()) == [("1 tool call", "in_progress")]
+    done = _tasks(items, _turn())[-1]
+
+    assert done["title"] == "Done: 3 tool calls"
+    assert _listed(done) == ["Check the tree", "✗ Remove the cache"]
+
+
+def test_a_done_card_with_nothing_described_is_only_its_count() -> None:
+    done = _tasks([_call("d1", title="ls -la")], _turn())[-1]
+
+    assert done["title"] == "Done: 1 tool call"
+    assert "details" not in done
+
+
+def test_a_long_turn_lists_its_newest_finished_steps_and_says_how_many_are_left_out() -> (
+    None
+):
+    items = [
+        _call(f"d{n}", title=f"cmd {n}", description=f"Step {n}") for n in range(40)
+    ]
+
+    listed = _listed(_tasks(items, _turn())[-1])
+
+    assert listed[0] == "…10 earlier not shown"
+    assert listed[-1] == "Step 39"
+    assert len(listed) == 31
+
+
+def test_a_call_left_open_when_the_turn_stopped_is_listed_unfinished() -> None:
+    items = [
+        _call("c1", status="in-progress", title="npm test", description="Run the tests")
+    ]
+
+    cards = _tasks(items, _turn("interrupted"))
+
+    assert [task["title"] for task in cards] == ["Switch session", "Done: 1 tool call"]
+    assert _listed(cards[-1]) == ["Unfinished: Run the tests"]
+
+
+def test_finished_subagents_are_counted_apart_on_the_done_card() -> None:
+    items = [_call("d1", title="ls"), _subagent("a1", "Review", status="completed")]
+
+    done = _tasks(items, _turn())[-1]
+
+    assert done["title"] == "Done: 1 tool call · 1 subagent"
+    assert _listed(done) == ["Subagent: Review — done"]
+
+
+def test_several_background_jobs_are_listed_inside_one_card() -> None:
+    turn = _reported(
+        "completed",
+        background=[
+            *_SHELL,
+            {"taskId": "t2", "description": "Review the diff", "kind": "subagent"},
+        ],
+    )
+
+    card = _tasks([], turn)[1]
+
+    assert card["title"] == "In background: 2 tasks"
+    assert _listed(card) == ["Watch the build", "Subagent: Review the diff"]
 
 
 def test_a_shell_left_in_the_background_keeps_the_status_up() -> None:
-    turn = _planned(
-        "completed",
-        background=[
-            {"taskId": "b1", "description": "Watch the build", "kind": "shell"}
-        ],
-    )
+    turn = _reported("completed", background=_SHELL)
 
     assert status_line([], turn, elapsed_seconds=10) == (
         "Running in background · Watch the build · 10s"
@@ -431,7 +464,7 @@ def test_a_shell_left_in_the_background_keeps_the_status_up() -> None:
 
 
 def test_the_hosts_empty_background_list_overrides_a_stale_subagent_row() -> None:
-    turn = _planned("completed", background=[])
+    turn = _reported("completed", background=[])
 
     assert (
         status_line([_subagent("a1", "Review the diff")], turn, elapsed_seconds=10)
@@ -441,24 +474,18 @@ def test_the_hosts_empty_background_list_overrides_a_stale_subagent_row() -> Non
 
 def test_a_background_subagent_is_not_shown_twice() -> None:
     items = [_subagent("a1", "Reviewer", description="Review the diff")]
-    turn = _planned(
+    turn = _reported(
         background=[
             {"taskId": "t1", "description": "Review the diff", "kind": "subagent"}
         ]
     )
 
-    assert _cards(items, turn)[1:] == [("Subagent: Review the diff", "in_progress")]
-
-
-def test_on_a_stopped_turn_no_plan_step_is_in_hand() -> None:
-    assert _cards([], _planned("interrupted", plan=_PLAN))[1:] == [
-        ("✓ Add the column", "complete"),
-        ("Run the tests", "pending"),
-        ("Open the PR", "pending"),
+    assert _cards(items, turn)[1:] == [
+        ("In background: Subagent: Review the diff", "in_progress")
     ]
 
 
-def test_a_plan_step_checked_off_or_background_work_ending_redraws_the_status() -> None:
+def test_background_work_ending_redraws_the_status() -> None:
     def state(turn: TurnUpsert) -> str:
         return status_state(
             TurnView(
@@ -473,11 +500,12 @@ def test_a_plan_step_checked_off_or_background_work_ending_redraws_the_status() 
             awaiting=None,
         )
 
-    working = _planned(plan=_PLAN)
-    checked = _planned(plan=[*_PLAN[:1], {**_PLAN[1], "status": "completed"}, _PLAN[2]])
-    shell = [{"taskId": "b1", "description": "Watch the build", "kind": "shell"}]
-
-    assert state(working) != state(checked)
-    assert state(_planned("completed", background=shell)) != state(
-        _planned("completed", background=[])
+    assert state(_reported("completed", background=_SHELL)) != state(
+        _reported("completed", background=[])
     )
+
+
+def test_a_turn_that_only_finished_subagents_counts_no_tool_calls() -> None:
+    items = [_subagent("a1", "Review", status="completed")]
+
+    assert _tasks(items, _turn())[-1]["title"] == "Done: 1 subagent"

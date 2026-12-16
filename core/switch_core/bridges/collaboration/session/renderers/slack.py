@@ -276,14 +276,12 @@ _TASK_STATUS = {
 # prompt would ideally be.
 _SAID_ICON = "comment"
 _TOOL_ICON = "code"
-# A plan step's status as a card's.
-_PLAN_STATUS = {"pending": "pending", "completed": "complete"}
-# How a piece of background work is introduced on its card.
-_BACKGROUND_KIND = {
-    "subagent": "Subagent",
-    "shell": "In background",
-    "other": "In background",
-}
+# The cards that hold the background work and what is done.
+_BACKGROUND_CARD = "switch-background"
+_DONE_CARD = "switch-done"
+# How many finished steps the done card lists, and how long each line runs.
+_MAX_DONE_LINES = 30
+_MAX_LIST_LINE = 160
 # A call that started another agent, so a subagent stands apart from a tool.
 _SUBAGENT_ICON = "bot"
 
@@ -1578,104 +1576,155 @@ def _activity_title(
 
 
 def _now_cards(items: list[Item], turn: TurnUpsert) -> list[dict[str, Any]]:
-    """What the expanded status shows: where the turn stands now, not a log.
+    """What the expanded status shows: where the turn stands now.
 
-    The counts card first (`_session_card`), then the agent's plan with each
-    step done, in hand or still to do, then what is running this moment: the
-    calls still open and the work left in the background. What the agent has
-    already done shows only as the plan's checked steps: no history of
-    commands, and none of its narration, which is in the agent's own posts.
+    The counts first (`_session_card`), then what is running this moment, in
+    the agent's words, then the work left in the background, then one card
+    holding what is done, which opens to the list. No command is shown, and
+    none of the agent's narration, which is in its own posts.
     """
     cards = [
         _session_card(live=_live(items, turn), details=status_details(items, turn))
     ]
-    cards += _plan_cards(turn)
     cards += _running_cards(items, turn)
+    background = _background_card(items, turn)
+    if background is not None:
+        cards.append(background)
+    done = _done_card(items, turn)
+    if done is not None:
+        cards.append(done)
     return cards[:_MAX_PLAN_TASKS]
 
 
-def _plan_cards(turn: TurnUpsert) -> list[dict[str, Any]]:
-    """The agent's plan, a card a step. The step in hand is worded as it is
-    being done ("Running the tests"), where the agent gave that wording, and a
-    step done carries a tick. On a turn that has ended nothing is in hand, so
-    such a step reads as not done.
-    """
-    cards = []
-    ended = turn.status in TURN_ENDED
-    for index, entry in enumerate(turn.plan or []):
-        doing = entry.status == "in-progress" and not ended
-        title = (entry.active_form or entry.content) if doing else entry.content
-        if entry.status == "completed":
-            # Slack draws a settled card with the same bullet as one still to
-            # do, so the tick is in the words.
-            title = f"✓ {title}"
+def _running_cards(items: list[Item], turn: TurnUpsert) -> list[dict[str, Any]]:
+    """Each call still open while the turn runs, named in the agent's words,
+    or "Working…" where it gave none: never by its command. A subagent that is
+    also background work is left to the background card."""
+    if turn.status != "running":
+        return []
+    in_background = {
+        " ".join(task.description.split()) for task in turn.background or []
+    }
+    cards: list[dict[str, Any]] = []
+    for item in items:
+        if item.kind != "tool-activity" or item.status != "in-progress":
+            continue
+        described = " ".join((item.description or "").split())
+        if is_subagent(item):
+            named = described or " ".join(item.title.split())
+            if named in in_background:
+                continue
+            title = f"Subagent: {named or 'untitled'}"
+        else:
+            title = described or "Working…"
         cards.append(
             {
-                "task_id": f"plan-{index}",
-                "title": _truncate(" ".join(title.split()), _MAX_PLAN_TASK_TITLE)
-                or "(untitled)",
-                "status": "in_progress"
-                if doing
-                else _PLAN_STATUS.get(entry.status, "pending"),
+                "task_id": _task_id(item.item_id),
+                "title": _truncate(title, _MAX_PLAN_TASK_TITLE),
+                "status": "in_progress",
             }
         )
     return cards
 
 
-def _running_cards(items: list[Item], turn: TurnUpsert) -> list[dict[str, Any]]:
-    """What is running this moment: each call still open while the turn runs,
-    named in the agent's words with the command under it, and each piece of
-    work left in the background."""
-    cards: list[dict[str, Any]] = []
-    background = turn.background
-    in_background = {" ".join(task.description.split()) for task in background or []}
-    if turn.status == "running":
-        for item in items:
-            if item.kind != "tool-activity" or item.status != "in-progress":
-                continue
-            described = " ".join((item.description or "").split())
-            command = " ".join(plain_text(item.title).split()) if item.title else ""
-            if is_subagent(item) and (described or command) in in_background:
-                continue
-            title = described or command or "Working…"
-            if is_subagent(item):
-                title = f"Subagent: {title}"
-            card: dict[str, Any] = {
-                "task_id": _task_id(item.item_id),
-                "title": _truncate(title, _MAX_PLAN_TASK_TITLE),
-                "status": "in_progress",
+def _background_card(items: list[Item], turn: TurnUpsert) -> dict[str, Any] | None:
+    """The work left running in the background, as one card: named on the card
+    when there is one job, listed inside it when there are more."""
+    if turn.background is not None:
+        jobs = [
+            (task.kind == "subagent", " ".join(task.description.split()))
+            for task in turn.background
+        ]
+    elif turn.status in TURN_ENDED:
+        jobs = [
+            (True, " ".join((item.description or item.title).split()))
+            for item in background_subagents(items, turn)
+        ]
+    else:
+        jobs = []
+    if not jobs:
+        return None
+    named = [
+        f"Subagent: {what or 'untitled'}" if subagent else what or "Untitled task"
+        for subagent, what in jobs
+    ]
+    card: dict[str, Any] = {"task_id": _BACKGROUND_CARD, "status": "in_progress"}
+    if len(named) == 1:
+        card["title"] = _truncate(f"In background: {named[0]}", _MAX_PLAN_TASK_TITLE)
+    else:
+        card["title"] = f"In background: {len(named)} tasks"
+        card["details"] = _bullets(named)
+    return card
+
+
+def _done_card(items: list[Item], turn: TurnUpsert) -> dict[str, Any] | None:
+    """What the turn has finished, as one card: the count, opening to the steps
+    the agent described in its own words, newest last. A step it did not
+    describe is counted but never listed by its command. A call still open on
+    a turn that has stopped is listed as unfinished, since it never will be."""
+    ended = turn.status in TURN_ENDED
+    lines: list[str] = []
+    calls = subagents = 0
+    for item in items:
+        if item.kind != "tool-activity":
+            continue
+        if item.status == "in-progress" and (is_subagent(item) or not ended):
+            continue
+        described = " ".join((item.description or "").split())
+        if is_subagent(item):
+            subagents += 1
+            named = described or " ".join(item.title.split()) or "untitled"
+            lines.append(f"Subagent: {named} — {subagent_state(item)}")
+            continue
+        calls += 1
+        if not described:
+            continue
+        if item.status == "in-progress":
+            described = f"Unfinished: {described}"
+        elif item.status in ("failed", "declined"):
+            described = f"{_ACTIVITY[item.status]} {described}"
+        lines.append(described)
+    if not calls and not subagents:
+        return None
+    counted = [
+        f"{calls} tool call" + ("" if calls == 1 else "s") if calls else None,
+        f"{subagents} subagent" + ("" if subagents == 1 else "s")
+        if subagents
+        else None,
+    ]
+    card: dict[str, Any] = {
+        "task_id": _DONE_CARD,
+        "title": "Done: " + " · ".join(part for part in counted if part),
+        "status": "complete",
+    }
+    if lines:
+        shown = lines[-_MAX_DONE_LINES:]
+        if len(lines) > len(shown):
+            shown = [f"…{len(lines) - len(shown)} earlier not shown", *shown]
+        card["details"] = _bullets(shown)
+    return card
+
+
+def _bullets(lines: list[str]) -> dict[str, Any]:
+    """Lines as a bulleted list, in the one block shape a card's detail takes."""
+    return {
+        "type": "rich_text",
+        "elements": [
+            {
+                "type": "rich_text_list",
+                "style": "bullet",
+                "elements": [
+                    {
+                        "type": "rich_text_section",
+                        "elements": [
+                            {"type": "text", "text": _truncate(line, _MAX_LIST_LINE)}
+                        ],
+                    }
+                    for line in lines
+                ],
             }
-            if described and command and command != described:
-                card["details"] = _rich_text(
-                    _truncate_prose(command, _MAX_PLAN_TASK_DETAILS)
-                )
-            cards.append(card)
-    if background is not None:
-        for task in background:
-            what = " ".join(task.description.split())
-            cards.append(
-                {
-                    "task_id": _task_id(f"background-{task.task_id}"),
-                    "title": _truncate(
-                        f"{_BACKGROUND_KIND[task.kind]}: {what or 'untitled'}",
-                        _MAX_PLAN_TASK_TITLE,
-                    ),
-                    "status": "in_progress",
-                }
-            )
-    elif turn.status != "running":
-        for item in background_subagents(items, turn):
-            what = " ".join((item.description or item.title).split())
-            cards.append(
-                {
-                    "task_id": _task_id(item.item_id),
-                    "title": _truncate(
-                        f"Subagent: {what or 'untitled'}", _MAX_PLAN_TASK_TITLE
-                    ),
-                    "status": "in_progress",
-                }
-            )
-    return cards
+        ],
+    }
 
 
 def status_line(
@@ -1707,7 +1756,7 @@ def status_line(
         else:
             doing = "Running background task…"
     elif turn.status == "running":
-        doing = _planned(turn) or _described(items) or "Working…"
+        doing = _described(items) or "Working…"
     else:
         return None
     return " · ".join(part for part in (doing, clock) if part)
@@ -1749,14 +1798,6 @@ def _described(items: list[Item]) -> str | None:
             return described
         latest = latest or described
     return latest
-
-
-def _planned(turn: TurnUpsert) -> str | None:
-    """The plan step the agent has in hand, worded as it is being done."""
-    for entry in turn.plan or []:
-        if entry.status == "in-progress":
-            return " ".join((entry.active_form or entry.content).split()) or None
-    return None
 
 
 def _tokens(count: int) -> str:

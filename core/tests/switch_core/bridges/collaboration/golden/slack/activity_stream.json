@@ -76,6 +76,34 @@
                   "status": "complete",
                   "task_id": "switch-session",
                   "title": "Switch session"
+                },
+                {
+                  "details": {
+                    "elements": [
+                      {
+                        "elements": [
+                          {
+                            "elements": [
+                              {
+                                "style": {
+                                  "code": true
+                                },
+                                "text": "Read README.md",
+                                "type": "text"
+                              }
+                            ],
+                            "type": "rich_text_section"
+                          }
+                        ],
+                        "style": "bullet",
+                        "type": "rich_text_list"
+                      }
+                    ],
+                    "type": "rich_text"
+                  },
+                  "status": "complete",
+                  "task_id": "switch-done",
+                  "title": "Done: 1 tool call"
                 }
               ],
               "title": "Worked for 9s. 1 tool call.",

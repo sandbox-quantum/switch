@@ -692,8 +692,9 @@ async def test_the_one_message_leads_with_the_step_it_is_on_and_its_clock() -> N
     plan = drawn.blocks[0]
     assert plan["type"] == "plan"
     assert plan["title"] == "Check the retry settings · 2m 15s"
-    assert _turn_cards(plan)[-1]["title"] == "Check the retry settings"
-    assert _detail(_turn_cards(plan)[-1]) == "Read"
+    running = [card for card in _turn_cards(plan) if card["status"] == "in_progress"]
+    assert running[-1]["title"] == "Check the retry settings"
+    assert _detail(running[-1]) == "Read"
 
 
 async def test_a_turn_with_nothing_to_plan_yet_still_shows_it_is_working() -> None:
@@ -807,7 +808,10 @@ async def test_a_long_turn_heading_never_names_the_tool_it_is_running() -> None:
 
     [plan] = [block for block in drawn.blocks if block["type"] == "plan"]
     assert plan["title"] == "Find callers · 10s"
-    assert [task["title"] for task in _turn_cards(plan)] == ["Find callers"]
+    assert [task["title"] for task in _turn_cards(plan)] == [
+        "Find callers",
+        "Done: 44 tool calls",
+    ]
 
 
 async def test_activity_shows_how_messages_were_delivered() -> None:

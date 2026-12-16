@@ -14,6 +14,34 @@
               "status": "in_progress",
               "task_id": "i2",
               "title": "Run pytest"
+            },
+            {
+              "details": {
+                "elements": [
+                  {
+                    "elements": [
+                      {
+                        "elements": [
+                          {
+                            "style": {
+                              "code": true
+                            },
+                            "text": "Read README.md",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "rich_text_section"
+                      }
+                    ],
+                    "style": "bullet",
+                    "type": "rich_text_list"
+                  }
+                ],
+                "type": "rich_text"
+              },
+              "status": "complete",
+              "task_id": "switch-done",
+              "title": "Done: 1 tool call"
             }
           ],
           "title": "Working… · 5s",
@@ -62,6 +90,46 @@
               "status": "complete",
               "task_id": "switch-session",
               "title": "Switch session"
+            },
+            {
+              "details": {
+                "elements": [
+                  {
+                    "elements": [
+                      {
+                        "elements": [
+                          {
+                            "style": {
+                              "code": true
+                            },
+                            "text": "Read README.md",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "rich_text_section"
+                      },
+                      {
+                        "elements": [
+                          {
+                            "style": {
+                              "code": true
+                            },
+                            "text": "Run pytest",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "rich_text_section"
+                      }
+                    ],
+                    "style": "bullet",
+                    "type": "rich_text_list"
+                  }
+                ],
+                "type": "rich_text"
+              },
+              "status": "complete",
+              "task_id": "switch-done",
+              "title": "Done: 2 tool calls"
             }
           ],
           "title": "Worked for 42s. 2 tool calls.",

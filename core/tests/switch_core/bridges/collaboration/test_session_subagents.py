@@ -32,6 +32,15 @@ def _child(index: int = 0, status: str = "in-progress", title: str = "Review cha
     )
 
 
+def _listed(task):
+    """A card's bulleted details, a line of plain text each."""
+    [listing] = task["details"]["elements"]
+    return [
+        "".join(piece["text"] for piece in line["elements"])
+        for line in listing["elements"]
+    ]
+
+
 def _text(items, state="running", limit=4000):
     return turn_status(
         items,
@@ -88,8 +97,9 @@ def test_slack_draws_each_child_once_as_a_bot_card_with_its_outcome():
 
 @pytest.mark.parametrize("render", [render_activity_plan, render_activity_stream])
 def test_slack_expanded_status_draws_the_running_child_once(render):
-    """The expanded status is what is running now, so of four children only the
-    one still at work has a card, and a call that finished has none."""
+    """Of four children only the one still at work has a card of its own; the
+    ones that settled, and the call that finished, are listed once each in the
+    done card."""
     items = [
         _child(0),
         _child(1, "completed"),
@@ -102,7 +112,14 @@ def test_slack_expanded_status_draws_the_running_child_once(render):
         block.get("block_id") == "switch-subagents" for block in result.blocks
     )
     assert [(task["title"], task["status"]) for task in _tasks(result)] == [
-        ("Subagent: Review changes", "in_progress")
+        ("Subagent: Review changes", "in_progress"),
+        ("Done: 1 tool call · 3 subagents", "complete"),
+    ]
+    assert _listed(_tasks(result)[-1]) == [
+        "Subagent: Review changes — done",
+        "Subagent: Review changes — failed",
+        "Subagent: Review changes — stopped",
+        "Read file",
     ]
 
 
@@ -110,7 +127,7 @@ def test_slack_keeps_a_child_running_after_its_turn_ends():
     result = render_activity_plan([_child()], _turn("completed"))
     [task] = _tasks(result)
     assert task["status"] == "in_progress"
-    assert task["title"] == "Subagent: Review changes"
+    assert task["title"] == "In background: Subagent: Review changes"
 
 
 def test_slack_text_fallback_lists_children_once_apart_from_calls():
@@ -162,8 +179,11 @@ def test_a_child_outliving_its_turn_is_running_and_not_left_unfinished(state):
 def test_a_child_switch_settled_after_its_session_went_away_is_not_confirmed():
     orphan = _child(status="failed").model_copy(update={"text": ORPHANED_SUBAGENT_TEXT})
     assert "Review changes — not confirmed finished" in _text([orphan], "completed")
-    # Nor is it drawn as still running in Slack's expanded status.
-    assert _tasks(render_activity_plan([orphan], _turn("completed"))) == []
+    # Nor is it drawn as still running in Slack's expanded status: it is
+    # listed among what is done, with the same doubt.
+    [done] = _tasks(render_activity_plan([orphan], _turn("completed")))
+    assert done["status"] == "complete"
+    assert _listed(done) == ["Subagent: Review changes — not confirmed finished"]
 
 
 def test_a_stopped_child_reads_stopped_not_failed():

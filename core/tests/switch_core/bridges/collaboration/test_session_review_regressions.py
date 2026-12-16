@@ -40,17 +40,27 @@ from .test_session_questions_cards import FORM, _requests
 def test_a_long_turn_draws_where_it_stands_and_counts_every_call(
     status, title, counted
 ):
-    """A turn's finished calls are not listed one by one. A running turn's first
-    card counts every call it made, and nothing in the header speaks of lines
-    left out, because none are."""
+    """A turn's finished calls fold into one done card that counts every call
+    and lists only the newest, saying inside it how many it left out. The
+    header says nothing of lines left out: a running turn's first card counts
+    every call it made."""
     items = [_item(itemId=f"step-{i}", title=f"Step {i}") for i in range(60)]
 
     plan = render_activity_plan(items, _turn(status), elapsed_seconds=90).blocks[0]
 
     assert title in plan["title"]
     assert "not shown" not in plan["title"]
-    assert [task["task_id"] for task in plan["tasks"]] == ["switch-session"]
+    assert [task["task_id"] for task in plan["tasks"]] == [
+        "switch-session",
+        "switch-done",
+    ]
     assert plan["tasks"][0]["title"] == counted
+    done = plan["tasks"][1]
+    assert done["title"] == "Done: 60 tool calls"
+    [listing] = done["details"]["elements"]
+    lines = [line["elements"][0]["text"] for line in listing["elements"]]
+    assert lines[0] == "…30 earlier not shown"
+    assert lines[1:] == [f"Step {i}" for i in range(30, 60)]
 
 
 @pytest.mark.parametrize("render", [render_activity_plan, render_activity_stream])
