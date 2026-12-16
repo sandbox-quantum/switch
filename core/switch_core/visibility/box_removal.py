@@ -264,9 +264,12 @@ async def removal_state(session: AsyncSession, machine_id: str) -> RemovalState:
 
 
 async def claim_removal(session: AsyncSession, now: datetime) -> ClaimedRemoval | None:
-    """The oldest box named for removal whose lease is free, claimed for
+    """The next box named for removal whose lease is free, claimed for
     `LEASE`: a machine still `deleted`, named and not cancelled, not yet
-    confirmed gone. No machine is claimed again while a lease on it is live.
+    confirmed gone. Those never claimed come first, oldest named first; then
+    the least recently claimed, so a removal stuck on the cluster, let go by
+    the provisioner and claimed again, never holds up the others. No machine
+    is claimed again while a lease on it is live.
     One claim at a time under its own lock; the claim records the namespace
     (a re-claim after a lease lapsed keeps it), so the remover's check and
     every later reader agree on it. The caller commits."""
@@ -324,6 +327,13 @@ async def claim_removal(session: AsyncSession, now: datetime) -> ClaimedRemoval 
         ).all()
     )
     entries_of = await _entries_of(session, candidates)
+
+    def _queue_order(machine_id: str) -> tuple[int, float]:
+        claims = _claims(_round(entries_of[machine_id]))
+        return (1, claims[-1].occurred_at.timestamp()) if claims else (0, 0.0)
+
+    # Stable: within each group the order by naming holds.
+    candidates.sort(key=_queue_order)
     for machine_id in candidates:
         entries = _round(entries_of[machine_id])
         if not _named_and_not_cancelled(entries) or _leased(entries, now):

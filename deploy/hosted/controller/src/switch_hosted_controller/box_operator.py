@@ -1591,7 +1591,9 @@ class OperatorKube(Protocol):
     ) -> dict | None: ...  # the box's StatefulSet, None when there's none
     def volumes_left(
         self, namespace: str
-    ) -> int: ...  # persistent volumes whose claim was in `namespace`
+    ) -> list[
+        str
+    ]: ...  # persistent volumes whose claim was in `namespace`, as `name (phase, reclaim policy)`
     def rollout_state(
         self,
     ) -> tuple[
@@ -1618,6 +1620,10 @@ EXISTS_UNREAD: dict = {}
 
 
 BOX_MAP_TRIES = 5
+# A held removal that hasn't moved on (namespace gone, a volume fewer) for this long, Core's claim lease, is let go
+# with an alert, so one removal stuck on the cluster never holds up every other: Core offers the removals nobody has
+# claimed first, then the least recently claimed, so this one comes back after the others.
+REMOVAL_STALL_S = 15 * 60.0
 # A cluster call in a box's steps that fails for a reason that may pass (a 5xx, a 429, a timeout, no connection) is
 # tried again after these waits; still failing, it's reported to Core as a failure, so the person sees an error at
 # once and can retry, rather than the box sitting queued while the action's lease runs out.
@@ -2236,6 +2242,8 @@ class BoxOperator:
           stops every reader of the box map, and lets the remover delete it.
         - Once the namespace is gone and no persistent volume names it, the removal is confirmed to Core with the
           claim's token, however long that took (Core accepts the newest token after its lease lapses).
+        - A removal that hasn't moved on for `REMOVAL_STALL_S` (the namespace still there, or the same volumes left)
+          is let go with an alert naming what's left, and the next pass claims again: Core offers the others first.
         - After a restart the token is lost; Core offers the removal again once its lease lapses, and every step here
           is safe to repeat."""
         try:
@@ -2253,8 +2261,14 @@ class BoxOperator:
                 held["listed"] = True
                 logger.info("Box %s retired: listed for removal.", held["namespace"])
             if self._kube.get_namespace(held["namespace"]) is not None:
-                return  # the remover deletes it; looked at again next pass
-            if self._kube.volumes_left(held["namespace"]):
+                # The remover deletes it; looked at again next pass.
+                self._removal_waits(held, "the namespace is still there")
+                return
+            left = self._kube.volumes_left(held["namespace"])
+            if left:
+                self._removal_waits(
+                    held, "persistent volumes still name it: " + ", ".join(sorted(left))
+                )
                 return
             if self._core.removal_gone(held["machine_id"], held["claim_token"]):
                 logger.info("Box %s removed: told Core.", held["namespace"])
@@ -2265,6 +2279,23 @@ class BoxOperator:
             self._removal = None
         except Exception as error:  # one removal's trouble never stops making boxes
             logger.warning("Removal not taken further this pass (%s).", type(error).__name__)
+
+    def _removal_waits(self, held: dict[str, Any], reason: str) -> None:
+        """The held removal is waiting on the cluster for `reason`. A change in what it waits on is progress; the
+        same wait for `REMOVAL_STALL_S` lets it go, with an alert."""
+        now = self._clock()
+        if held.get("waiting_on") != reason:
+            held["waiting_on"], held["since"] = reason, now
+            return
+        if now - held["since"] < REMOVAL_STALL_S:
+            return
+        logger.error("Box operator ALERT: removal of %s stuck: %s", held["namespace"], reason)
+        logger.warning(
+            "Box operator: let go of the removal of %s after %d minutes without progress; claiming again.",
+            held["namespace"],
+            int((now - held["since"]) // 60),
+        )
+        self._removal = None
 
     def _checked_removal(self, claim: dict) -> dict[str, Any] | None:
         machine_id, namespace, token = (

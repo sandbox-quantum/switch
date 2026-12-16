@@ -40,6 +40,7 @@ from tests.switch_core.gateway.test_hosted_provisioner import (  # noqa: F401
     PROVISIONER,
     _ask,
     _bearer,
+    _owner_and_machine,
     provisioner_app,
 )
 
@@ -248,6 +249,47 @@ async def test_a_slow_removal_confirms_with_its_token_after_the_lease(app) -> No
     assert (await _gone(app, claimed["claim_token"])).status_code == 204
     assert len(await _removed(app)) == 1
     assert await _alerted(app) == set()
+
+
+async def _lapse_leases(app) -> None:
+    """Every claim's lease run out, as when the provisioner let a stuck
+    removal go and its lease lapsed."""
+    async with app.factory() as session:
+        rows = await session.scalars(
+            select(ServerAuditEvent).where(
+                ServerAuditEvent.action == ServerAuditAction.HOSTED_BOX_REMOVAL_CLAIMED
+            )
+        )
+        for row in rows:
+            row.details = {
+                **(row.details or {}),
+                "lease_until": (datetime.now(UTC) - timedelta(seconds=1)).isoformat(),
+            }
+        await session.commit()
+
+
+async def test_a_removal_claimed_before_waits_behind_those_never_claimed(app) -> None:
+    """The provisioner lets go of a removal stuck on the cluster. Once its
+    lease lapses, Core offers the removals nobody has claimed first, then the
+    least recently claimed: the stuck one never holds up the others."""
+    _, second = await _owner_and_machine(app.factory, email="second@example.com")
+    _, third = await _owner_and_machine(app.factory, email="third@example.com")
+    await _delete(app)
+    await _delete(app, second)
+    await _delete(app, third)
+    stuck = await _claim(app)
+    assert stuck["machine_id"] == app.machine_id  # the oldest named first
+    await _lapse_leases(app)
+    assert (await _claim(app))["machine_id"] == second
+    await _lapse_leases(app)
+    assert (await _claim(app))["machine_id"] == third
+    await _lapse_leases(app)
+    # All claimed once: the least recently claimed comes back first.
+    again = await _claim(app)
+    assert again["machine_id"] == app.machine_id
+    assert again["namespace"] == stuck["namespace"]
+    await _lapse_leases(app)
+    assert (await _claim(app))["machine_id"] == second
 
 
 # ── the remover's check: never a live box ──
