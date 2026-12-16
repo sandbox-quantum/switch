@@ -365,7 +365,9 @@ still running 15 minutes on is cut off), `high` within 4 hours, `low` (the
 default, for a target the operator reports with no setting) within 2 days.
 For `high` and `low` the owner is emailed an hour before, and the deadline
 counts from when the operator first named the box movable (its turn), if
-that is after publication. Nothing is stopped while the operator holds its
+that is after publication. The stop never comes sooner than an hour after
+the email, and while the rollout is stopped or paused the clock starts
+again, so a resume never cuts replies off without the full hour. Nothing is stopped while the operator holds its
 rollout, nor while an operator that has named its movable boxes before is
 quiet or reports without them (for up to 2 hours of the latter). One sweep
 stops at most `HOSTED_BOX_UPDATE_STOPS_PER_SWEEP` quiet boxes and

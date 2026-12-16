@@ -11,7 +11,10 @@ has moved it, wakes it again on the new image:
 - From its update's deadline (`DEADLINES`, by urgency: `critical` at once,
   `high` within 4 hours, `low` within 2 days), as soon as no turn is
   running; a turn still running `CUT_IN` past the deadline is cut off. For
-  `high` and `low` the owner is told `STOP_NOTICE` before.
+  `high` and `low` the owner is told `STOP_NOTICE` before, and the stop
+  never comes sooner than `STOP_NOTICE` after the notice (`stop_deadline`):
+  one past its deadline and never told is told first. While the rollout is
+  held, each box's turn and notice start again (`restart_deadlines`).
 
 Nothing is stopped while the operator holds its rollout, nor while an
 operator that has named its movable boxes before is quiet or reports
@@ -51,6 +54,7 @@ from switch_core.db.stores.box_update_store import (
     record_notified,
     record_stopped,
     record_woken_everywhere,
+    restart_deadlines,
     update_record,
 )
 from switch_core.db.stores.hosted_machine_store import (
@@ -155,16 +159,29 @@ class UpdateTarget:
 Due = Literal["none", "notify", "stop"]
 
 
+def stop_deadline(
+    target: UpdateTarget, notified_at: datetime | None
+) -> datetime | None:
+    """When a box's deadline stop may come: the deadline, or for an update
+    that tells owners never sooner than `STOP_NOTICE` after its owner was
+    told (None while they haven't been), so a deadline that passed while
+    the rollout was held, or a notice sent late, still gives the full hour."""
+    if not target.tells_owners():
+        return target.deadline()
+    if notified_at is None:
+        return None
+    return max(target.deadline(), notified_at + STOP_NOTICE)
+
+
 def due(target: UpdateTarget, now: datetime, notified_at: datetime | None) -> Due:
     """What a box still awake on an older image is due now, quiet or not: its
-    owner told from `STOP_NOTICE` before the deadline, where the update tells
-    owners; from the deadline, a stop (`may_stop` decides whether now)."""
-    deadline = target.deadline()
-    if now >= deadline:
-        return "stop"
-    if target.tells_owners() and notified_at is None and now >= deadline - STOP_NOTICE:
-        return "notify"
-    return "none"
+    owner told from `STOP_NOTICE` before the deadline, or at once if that
+    has passed and they weren't, where the update tells owners; then a stop
+    from `stop_deadline` (`may_stop` decides whether now)."""
+    if target.tells_owners() and notified_at is None:
+        return "notify" if now >= target.deadline() - STOP_NOTICE else "none"
+    stop = stop_deadline(target, notified_at)
+    return "stop" if stop is not None and now >= stop else "none"
 
 
 @dataclass(frozen=True)
@@ -231,13 +248,19 @@ def quiet(machine: CloudMachine, turns: TurnActivity, now: datetime) -> bool:
     return turns.last_at is None or now - turns.last_at >= TURN_QUIET
 
 
-def may_stop(target: UpdateTarget, turns: TurnActivity, now: datetime) -> bool:
-    """Whether a box past its update's deadline may be put to sleep now: once
-    no turn is running, or regardless `CUT_IN` past the deadline."""
-    deadline = target.deadline()
-    if now < deadline:
+def may_stop(
+    target: UpdateTarget,
+    turns: TurnActivity,
+    now: datetime,
+    notified_at: datetime | None,
+) -> bool:
+    """Whether a box past its stop deadline (`stop_deadline`) may be put to
+    sleep now: once no turn is running, or regardless `CUT_IN` past it. A
+    running turn is never cut within the notice hour."""
+    stop = stop_deadline(target, notified_at)
+    if stop is None or now < stop:
         return False
-    return not turns.running or now >= deadline + CUT_IN
+    return not turns.running or now >= stop + CUT_IN
 
 
 async def stop_for_update(
@@ -674,10 +697,13 @@ async def _record(
     )
 
 
-def stop_at(target: UpdateTarget, action: Due, now: datetime) -> datetime:
-    """The stop a box was put to sleep for, as its audit event says: the
-    deadline's, or now for a quiet box not yet due."""
-    return target.deadline() if action == "stop" else now
+def stop_at(
+    target: UpdateTarget, action: Due, now: datetime, notified_at: datetime | None
+) -> datetime:
+    """The stop a box was put to sleep for, as its audit event says: its
+    stop deadline, or now for a quiet box not yet due."""
+    stop = stop_deadline(target, notified_at)
+    return stop if action == "stop" and stop is not None else now
 
 
 async def box_target(
@@ -719,9 +745,10 @@ async def _notify_if_due(
     `record` what was done about its update so far."""
     told = None if record is None else record.notified_at
     action = due(target, now, told)
-    deadline = target.deadline()
-    if action == "none" or told is not None or not target.tells_owners():
+    if action != "notify":
         return action
+    # The stop it's told of: the deadline, or an hour from now if that's later.
+    deadline = max(target.deadline(), now + STOP_NOTICE)
     with no_tenant():
         async with session_factory() as session:
             # One notice per box and image: another process that got here
@@ -777,8 +804,14 @@ async def sweep_box_updates(
     if target is None:
         return result
     left = {"quiet": limits.quiet, "deadline": limits.deadline}
-    # Nothing is stopped while the operator holds its rollout: it wouldn't
-    # move them.
+    if found.held:
+        # Nothing is stopped while the operator holds its rollout: it wouldn't
+        # move them. Nor does the hold use up anyone's time: each box's turn
+        # and notice start again once it goes on.
+        with no_tenant():
+            async with session_factory() as session:
+                await restart_deadlines(session, target.image)
+                await session.commit()
     for box in [] if found.held else found.boxes:
         try:
             with no_tenant():
@@ -791,7 +824,7 @@ async def sweep_box_updates(
             )
             # What was read so far only skips a box: the stop itself is
             # decided on fresh reads under the box's lock (`decide`).
-            past = now >= mine.deadline()
+            past = action == "stop"
             if (not past and not left["quiet"]) or (past and not any(left.values())):
                 result.waiting.append(box.machine_id)  # over this sweep's limit
                 continue
@@ -807,11 +840,13 @@ async def sweep_box_updates(
                         )
                         await fresh.commit()
                 mine = await box_target(session_factory, box, target, record, now)
+                told = None if record is None else record.notified_at
                 turns = await turns_of(box.machine_id, now)
-                budget = "deadline" if may_stop(mine, turns, now) else "quiet"
-                decided.update(mine=mine, budget=budget)
+                at_deadline = may_stop(mine, turns, now, told)
+                budget = "deadline" if at_deadline else "quiet"
+                decided.update(mine=mine, budget=budget, told=told)
                 return bool(left[budget]) and (
-                    may_stop(mine, turns, now) or quiet(machine, turns, now)
+                    at_deadline or quiet(machine, turns, now)
                 )
 
             with no_tenant():
@@ -825,7 +860,7 @@ async def sweep_box_updates(
                             ServerAuditAction.HOSTED_BOX_UPDATE_STOPPED,
                             box,
                             target,
-                            stop_at(decided["mine"], action, now),
+                            stop_at(decided["mine"], action, now, decided["told"]),
                         )
                         record_machine_event(session, "stopped", "update", "box")
                         result.stopped.append(box.machine_id)

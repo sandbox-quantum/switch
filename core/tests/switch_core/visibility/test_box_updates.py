@@ -98,10 +98,11 @@ def test_critical_tells_nobody_and_is_due_at_once() -> None:
 def test_past_the_deadline_a_turn_holds_the_stop_until_the_cut_in() -> None:
     target = _target("high")
     deadline = target.deadline()
-    assert not may_stop(target, IDLE, deadline - timedelta(seconds=1))
-    assert may_stop(target, IDLE, deadline)
-    assert not may_stop(target, BUSY, deadline + CUT_IN - timedelta(seconds=1))
-    assert may_stop(target, BUSY, deadline + CUT_IN)
+    told = deadline - STOP_NOTICE
+    assert not may_stop(target, IDLE, deadline - timedelta(seconds=1), told)
+    assert may_stop(target, IDLE, deadline, told)
+    assert not may_stop(target, BUSY, deadline + CUT_IN - timedelta(seconds=1), told)
+    assert may_stop(target, BUSY, deadline + CUT_IN, told)
 
 
 def test_a_short_digest_matches_the_full_one() -> None:
@@ -434,21 +435,26 @@ async def test_high_tells_the_owner_once_then_forces_the_stop_at_the_deadline(
     assert len(notices.sent) == 1
 
 
-async def test_a_box_never_told_is_told_and_stopped_in_the_same_pass(
+async def test_a_box_never_told_is_told_at_the_deadline_and_stopped_an_hour_later(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
+    """Past its deadline and never told (it was asleep at the notice): told
+    now, of a stop an hour away, and not cut off in the same pass."""
     box = await _pending_box(session_factory)
     target = _target("high")
-    await _reports(session_factory, box.machine_id, target.deadline())
+    at = target.deadline() + CUT_IN
+    await _reports(session_factory, box.machine_id, at)
     notices = _Notices()
+    pending = _Pending(target, [box])
     result = await sweep_box_updates(
-        session_factory,
-        _Pending(target, [box]),
-        _Turns(BUSY),
-        notices,
-        target.deadline() + CUT_IN,
+        session_factory, pending, _Turns(BUSY), notices, at
     )
-    assert result.notified == [box.machine_id] == result.stopped
+    assert result.notified == [box.machine_id] and result.stopped == []
+    assert notices.sent[0]["stop_at"] == at + STOP_NOTICE
+    later = await sweep_box_updates(
+        session_factory, pending, _Turns(BUSY), notices, at + STOP_NOTICE + CUT_IN
+    )
+    assert later.stopped == [box.machine_id]
     assert len(notices.sent) == 1
 
 
@@ -1127,3 +1133,102 @@ async def test_a_wake_another_process_settled_meanwhile_isn_t_made_again(
         assert not await wake_after_update(session, box.machine_id, _target(), at)
         await session.commit()
     assert await _state(session_factory, box.machine_id) == ("stopped", "idle")
+
+
+# ── a deadline stop always comes a full notice hour after the notice ──
+
+
+@pytest.mark.parametrize("severity", ["high", "low"])
+def test_past_the_deadline_a_box_never_told_is_told_first_and_given_the_hour(
+    severity: str,
+) -> None:
+    target = _target(severity)
+    late = target.deadline() + timedelta(days=1)
+    assert due(target, late, None) == "notify"
+    assert due(target, late, late) == "none"
+    assert due(target, late + STOP_NOTICE - timedelta(seconds=1), late) == "none"
+    assert due(target, late + STOP_NOTICE, late) == "stop"
+    # A running turn is never cut within the hour, and only CUT_IN after it.
+    assert not may_stop(target, BUSY, late + STOP_NOTICE, late)
+    assert not may_stop(
+        target, BUSY, late + STOP_NOTICE + CUT_IN - timedelta(seconds=1), late
+    )
+    assert may_stop(target, BUSY, late + STOP_NOTICE + CUT_IN, late)
+    assert not may_stop(target, IDLE, late, None)  # never told: no deadline stop
+    assert may_stop(target, IDLE, late + STOP_NOTICE, late)
+
+
+async def test_a_resume_after_the_deadline_brings_a_fresh_notice_and_the_full_hour(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The rollout was stopped past the box's deadline (its notice long
+    gone), then resumed: the box is told again and gets its hour, and a
+    running reply isn't cut within it."""
+    pending_box = await _pending_box(session_factory)
+    box = PendingBox(pending_box.machine_id, pending_box.owner_id, TENANT_ZERO_ID, True)
+    target = _target("high")
+    pending, notices = _Pending(target, [box]), _Notices()
+    await _reports(session_factory, box.machine_id, T0)
+    await sweep_box_updates(session_factory, pending, _Turns(BUSY), notices, T0)
+    told = T0 + timedelta(hours=3)
+    await sweep_box_updates(session_factory, pending, _Turns(BUSY), notices, told)
+    assert len(notices.sent) == 1
+    # Stopped (held) before the deadline, for a day.
+    pending.held = pending.held_now = True
+    await sweep_box_updates(
+        session_factory,
+        pending,
+        _Turns(BUSY),
+        notices,
+        T0 + timedelta(hours=3, minutes=30),
+    )
+    pending.held = pending.held_now = False
+    resumed = T0 + timedelta(days=1)
+    await _reports(session_factory, box.machine_id, resumed)
+    first = await sweep_box_updates(
+        session_factory, pending, _Turns(BUSY), notices, resumed
+    )
+    assert first.stopped == []
+    # Its deadline counts from the resume again: told an hour before it.
+    deadline = resumed + timedelta(hours=4)
+    assert first.notified == []
+    told_again = await sweep_box_updates(
+        session_factory, pending, _Turns(BUSY), notices, deadline - STOP_NOTICE
+    )
+    assert told_again.notified == [box.machine_id]
+    assert notices.sent[-1]["stop_at"] == deadline
+    for at in (deadline, deadline + CUT_IN - timedelta(seconds=1)):
+        held = await sweep_box_updates(
+            session_factory, pending, _Turns(BUSY), notices, at
+        )
+        assert held.stopped == [], at
+    cut = await sweep_box_updates(
+        session_factory, pending, _Turns(BUSY), notices, deadline + CUT_IN
+    )
+    assert cut.stopped == [box.machine_id]
+
+
+async def test_a_box_whose_deadline_counts_from_publication_is_told_and_given_the_hour_after_a_hold(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    box = await _pending_box(
+        session_factory
+    )  # an operator that doesn't name movable boxes
+    target = _target("high")
+    pending, notices = _Pending(target, [box]), _Notices()
+    resumed = target.deadline() + timedelta(hours=6)
+    await _reports(session_factory, box.machine_id, resumed)
+    first = await sweep_box_updates(
+        session_factory, pending, _Turns(BUSY), notices, resumed
+    )
+    assert first.notified == [box.machine_id] and first.stopped == []
+    assert notices.sent[-1]["stop_at"] == resumed + STOP_NOTICE
+    for at in (resumed + timedelta(minutes=30), resumed + STOP_NOTICE):
+        held = await sweep_box_updates(
+            session_factory, pending, _Turns(BUSY), notices, at
+        )
+        assert held.stopped == [], at
+    cut = await sweep_box_updates(
+        session_factory, pending, _Turns(BUSY), notices, resumed + STOP_NOTICE + CUT_IN
+    )
+    assert cut.stopped == [box.machine_id]

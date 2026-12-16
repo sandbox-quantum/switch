@@ -109,6 +109,23 @@ async def record_movable(
     return movable_at
 
 
+async def restart_deadlines(session: AsyncSession, image: str) -> None:
+    """While the rollout to `image` is held: forget each box's turn and the
+    notice it was given, so its deadline counts from its turn again once the
+    rollout goes on and its owner is told again before it. The stops and
+    wakes on the rows stay."""
+    await session.execute(
+        update(BoxUpdateRow)
+        .where(
+            BoxUpdateRow.image == image,
+            (BoxUpdateRow.movable_at.is_not(None))
+            | (BoxUpdateRow.notified_at.is_not(None)),
+        )
+        .values(movable_at=None, notified_at=None, stop_at=None)
+        .execution_options(synchronize_session=False)
+    )
+
+
 async def record_stopped(
     session: AsyncSession, machine_id: str, image: str, severity: str, now: datetime
 ) -> None:
