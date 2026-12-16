@@ -22,6 +22,7 @@ from urllib.parse import urlencode
 import httpx
 
 from switch_core.bridges.agent.commands import commands_for
+from switch_core.bridges.collaboration.slack.api_base import slack_api_base_url
 from switch_core.bridges.collaboration.slack.install import BOT_SCOPES
 
 SLACK_API = "https://slack.com/api"
@@ -261,9 +262,10 @@ async def _slack_call_with_scopes(
 ) -> tuple[dict[str, Any], set[str] | None]:
     """Slack's answer, and the token's scopes from its `x-oauth-scopes`
     header (None when Slack did not send it)."""
+    base = (slack_api_base_url() or f"{SLACK_API}/").rstrip("/")
     try:
         response = await http.post(
-            f"{SLACK_API}/{method}", headers={"Authorization": f"Bearer {token}"}
+            f"{base}/{method}", headers={"Authorization": f"Bearer {token}"}
         )
     except httpx.HTTPError as error:
         raise SetupCheckError(f"Could not reach Slack: {error}") from error

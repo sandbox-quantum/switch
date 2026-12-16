@@ -92,6 +92,7 @@ from switch_core.bridges.collaboration.session.renderers.slack import (
 from switch_core.bridges.collaboration.slack.agent_groups import (
     SlackAgentGroupDirectory,
 )
+from switch_core.bridges.collaboration.slack.api_base import slack_client_kwargs
 from switch_core.bridges.collaboration.slack.app_home import (
     HOME_VIEW_VERSION,
     home_view,
@@ -984,7 +985,9 @@ class SlackAdapter(PlatformAdapter):
         """
         config = SlackConnectionConfig.model_validate(connection_config)
         try:
-            auth = await AsyncWebClient(token=config.bot_token).auth_test()
+            auth = await AsyncWebClient(
+                **slack_client_kwargs(config.bot_token)
+            ).auth_test()
         except SlackApiError as exc:
             raise BridgeCredentialError(
                 f"Slack refused the bot token: {exc.response.get('error', exc)}"
@@ -1129,7 +1132,7 @@ class SlackAdapter(PlatformAdapter):
         self._on_user_joined = on_user_joined
         self._on_app_joined = on_app_joined
 
-        self._web_client = AsyncWebClient(token=self._config.bot_token)
+        self._web_client = AsyncWebClient(**slack_client_kwargs(self._config.bot_token))
 
         auth = await self._web_client.auth_test()
         if not auth.get("ok"):

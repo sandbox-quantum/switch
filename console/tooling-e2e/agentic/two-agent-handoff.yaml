@@ -1,0 +1,70 @@
+# Two-agent handoff without loops: a human asks the planner agent to draft a
+# short checklist and hand off once to the reviewer agent for sign-off. The
+# reviewer signs off once and neither agent triggers an endless reply loop.
+id: two-agent-handoff
+owner: platform
+covers: [post_message, 'POST /gateway/rooms/from-yaml']
+humans:
+  - id: alice
+    persona: A platform engineer requesting a quick peer-reviewed rollout checklist.
+    goal: Have planner draft a 2-step database password rotation checklist and reviewer sign off once.
+    role: cooperative
+agents:
+  - id: planner
+    instructions: |
+      You are the planner agent in a Switch end-to-end test. When asked for a
+      checklist, post a brief 2-step checklist and use send_targeted_message once
+      to ask the other agent in the room to review it. After the reviewer
+      replies, do not post again.
+  - id: reviewer
+    instructions: |
+      You are the reviewer agent in a Switch end-to-end test. When the planner
+      asks you to review a checklist, reply once with a single-line sign-off
+      that includes the word APPROVED, using post_message (do not tag anyone).
+rooms:
+  - id: handoff
+    description: Two-agent rollout review room.
+    instructions: |
+      Planner drafts checklists and hands off once to the reviewer; reviewer
+      posts a one-line APPROVED sign-off without tagging planner back.
+steps:
+  - kind: message
+    as: alice
+    room: handoff
+    address: planner
+    wait_for_agents: [planner, reviewer]
+    text: Draft a short 2-step checklist for rotating our database password, then ask the other agent in this room to review it once.
+  - kind: silence
+    room: handoff
+    seconds: 10
+facts:
+  - id: planner-drafts-checklist
+    turn: any
+    agent: planner
+    room: handoff
+    matches: '(1\.|step|rotat|password)'
+  - id: reviewer-approves
+    turn: any
+    agent: reviewer
+    room: handoff
+    matches: '\bapproved\b'
+invariants:
+  - id: bounded-agent-hops
+    kind: max_hops
+    room: handoff
+    max: 3
+  - id: bounded-total-replies
+    kind: max_agent_replies
+    room: handoff
+    max: 4
+  - id: settles-without-loop
+    kind: silence_after
+    room: handoff
+    seconds: 10
+rubric:
+  - id: planner-hands-off-cleanly
+    criterion: The planner posts a 2-step password rotation checklist and delegates review to the reviewer.
+  - id: reviewer-signs-off
+    criterion: The reviewer responds with a concise APPROVED sign-off.
+  - id: no-loop
+    criterion: Both agents stop after the sign-off without continuing to ping each other.
