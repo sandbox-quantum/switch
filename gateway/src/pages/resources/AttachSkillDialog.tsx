@@ -248,7 +248,7 @@ export default function AttachSkillDialog({ skill, onClose, onDone }: Props) {
                     }
                   />
                   {warning && (
-                    <Typography variant="caption" sx={{ display: "block", color: "warning.main", pl: "34px" }}>
+                    <Typography variant="caption" sx={{ display: "block", color: "warning.dark", pl: "34px" }}>
                       {warning}
                     </Typography>
                   )}

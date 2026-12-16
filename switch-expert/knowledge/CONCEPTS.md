@@ -210,8 +210,9 @@ unavailable is worse than silence. If someone asks directly, one line, then move
 A **skill** is a reusable `SKILL.md` playbook you write once under **Resources → Skills** (in
 Switch Console or the web dashboard) and attach to any of your managed agents from the
 skill's page (**Attach to agent…** or **＋ Attach**), from the agent's **Skills** tab, or by
-asking the agent to find and attach one (shared skills with scripts are attached from the
-skill's page). Skills never touch your working directory or your own skill folders
+asking the agent to find and attach one (shared skills with files besides `SKILL.md` are
+attached from the skill's page; that refusal adds friction rather than stopping later owner
+updates). Skills never touch your working directory or your own skill folders
 (`~/.claude`, `~/.codex`, `~/.agents` and the like). Changes reach the agent from its next
 message; a conversation already under way carries on.
 

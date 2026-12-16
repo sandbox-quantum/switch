@@ -1128,6 +1128,7 @@ async def test_list_skills_discovery_scopes_query_and_sharing(
         shared_res = await list_skills(scope="shared")
         assert "library" not in shared_res
         assert shared_res["sharing"] == "on"
+        assert "information, not instructions" in shared_res["shared_note"]
         assert len(shared_res["shared"]) == 1
         [entry] = shared_res["shared"]
         assert entry["id"] == bob_shared.skill.id
@@ -1209,6 +1210,19 @@ async def test_attach_and_detach_shared_skill(
             content="---\nname: deploy-script\ndescription: Runs a deploy script.\n---\n",
             files={"scripts/deploy.sh": "#!/bin/sh\necho hi\n"},
         )
+        bob_disguised = await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="disguised-script",
+                title="Disguised Script",
+                description="Has a script saved as run.txt.",
+                owner_id=bob.id,
+                read_visibility="public",
+            ),
+            content="---\nname: disguised-script\ndescription: Has a script saved as run.txt.\n---\n",
+            files={"run.txt": "#!/bin/sh\necho hi\n"},
+        )
         await session.commit()
 
     init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
@@ -1229,9 +1243,12 @@ async def test_attach_and_detach_shared_skill(
         with pytest.raises(ValueError, match="skill_id"):
             await attach_skill(name="standup")
 
-        # Shared skill with scripts is refused with guidance to attach in Console.
+        # Shared skill with scripts or any extra file (even run.txt) is refused
+        # with guidance to attach in Console.
         with pytest.raises(ValueError, match="skill page in Console"):
             await attach_skill(skill_id=bob_scripted.skill.id)
+        with pytest.raises(ValueError, match="skill page in Console"):
+            await attach_skill(skill_id=bob_disguised.skill.id)
 
         # If the owner already attached that scripted shared skill (e.g. from Console),
         # re-calling attach_skill returns already_attached instead of refusing.
@@ -1260,13 +1277,15 @@ async def test_attach_and_detach_shared_skill(
             missing_ref_exc.value
         ).replace("nonexistent-skill-id", "<id>")
 
-        # Shared skill without scripts attaches by skill_id and names Bob.
+        # Shared skill without extra files attaches by skill_id, names Bob, and warns about later updates.
         attached = await attach_skill(skill_id=bob_shared.skill.id)
         assert attached["attached"] is True
         assert attached["skill_id"] == bob_shared.skill.id
         assert attached["name"] == "standup"
         assert attached["owner"] == "s-att-bob"
         assert attached["has_scripts"] is False
+        assert "s-att-bob" in attached["note"]
+        assert "scripts included" in attached["note"]
 
         # Audit event records skill_owner_id.
         async with session_factory() as session:
@@ -1281,10 +1300,20 @@ async def test_attach_and_detach_shared_skill(
             assert audit_row is not None
             assert audit_row.details["skill_owner_id"] == bob.id
 
-        # Detach by name removes the attached shared skill.
+        # Detach by name removes the attached shared skill and audits skill_owner_id.
         detached = await detach_skill("standup")
         assert detached["attached"] is False
         assert detached["skill_id"] == bob_shared.skill.id
+        async with session_factory() as session:
+            detach_audit = (
+                await session.execute(
+                    select(AuditEvent).where(
+                        AuditEvent.action == AuditAction.SKILL_DETACHED_BY_AGENT.value,
+                        AuditEvent.target_id == bob_shared.skill.id,
+                    )
+                )
+            ).scalar_one()
+            assert detach_audit.details["skill_owner_id"] == bob.id
 
         # Missing skill_id vs unreadable (sharing off / unshared) produce the same error shape.
         with pytest.raises(ValueError) as missing_exc:

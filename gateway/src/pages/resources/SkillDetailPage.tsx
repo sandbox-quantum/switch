@@ -480,13 +480,6 @@ export default function SkillDetailPage() {
           actions={
             <Stack direction="row" spacing={1}>
               <Button
-                variant="contained"
-                startIcon={<Plus size="1em" />}
-                onClick={() => setAttachOpen(true)}
-              >
-                Attach to agent…
-              </Button>
-              <Button
                 variant="outlined"
                 startIcon={<RefreshCw size="1em" />}
                 onClick={() => {
@@ -498,6 +491,13 @@ export default function SkillDetailPage() {
                 }}
               >
                 Re-import
+              </Button>
+              <Button
+                variant="contained"
+                startIcon={<Plus size="1em" />}
+                onClick={() => setAttachOpen(true)}
+              >
+                Attach to agent…
               </Button>
               <Button
                 color="error"

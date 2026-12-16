@@ -24,7 +24,7 @@ export function useAttachTargets(
   skill: Pick<SkillSummary, "id" | "slug">,
   { enabled = true }: { enabled?: boolean } = {},
 ) {
-  const limits = useSkillLimits();
+  const limits = useSkillLimits(enabled);
   const [agents, setAgents] = useState<ManagedAgent[] | null>(null);
   const [attachedTo, setAttachedTo] = useState<Readonly<Record<string, SkillSummary[]>>>({});
   const [loadError, setLoadError] = useState<string | null>(null);

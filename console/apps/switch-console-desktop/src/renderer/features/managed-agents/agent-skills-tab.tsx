@@ -240,7 +240,10 @@ export function AgentSkillsTab({
                     {shared.length > 0 && (
                       <optgroup label="Shared in the workspace">
                         {shared.map((skill) =>
-                          option(skill, `${skill.title} (${skill.slug}) · ${skillOwnerName(skill)}`)
+                          option(
+                            skill,
+                            `${skill.title} (${skill.slug}) · ${skillOwnerName(skill)}${skill.hasScripts ? ' · includes scripts' : ''}`
+                          )
                         )}
                       </optgroup>
                     )}

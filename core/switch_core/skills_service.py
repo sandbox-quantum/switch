@@ -51,8 +51,12 @@ class SkillNotReadable(LookupError):
     """Raised when the skill does not exist or the acting user may not read it."""
 
 
-class SharedSkillWithScriptsError(ValueError):
-    """Raised when an agent tries to attach a shared skill that includes scripts."""
+class SharedSkillWithExtraFilesError(ValueError):
+    """Raised when an agent tries to attach a shared skill that includes files besides SKILL.md."""
+
+
+#: Backwards-compatible alias for callers expecting the previous name.
+SharedSkillWithScriptsError = SharedSkillWithExtraFilesError
 
 
 async def notify_agent_skills_changed(
@@ -220,12 +224,12 @@ async def attach_skill_for_user(
         existing = await store.list_agent_skills(session, agent_id, sharing_on=True)
         if any(s.id == locked_skill.id for s in existing):
             return locked_skill, False
-        with_scripts = await store.skills_with_scripts(session, [locked_skill.id])
-        if locked_skill.id in with_scripts:
-            raise SharedSkillWithScriptsError(
+        counts = await store.file_counts(session, [locked_skill.id])
+        if counts.get(locked_skill.id, 1) > 1:
+            raise SharedSkillWithExtraFilesError(
                 f"Skill {locked_skill.slug!r} is shared by another member and "
-                "includes scripts, so an agent can't attach it. Your owner can "
-                "attach it from the skill page in Console."
+                "includes files besides SKILL.md, so an agent can't attach it. "
+                "Your owner can attach it from the skill page in Console."
             )
     added = await attach_skill_to_agent_checked(
         session,

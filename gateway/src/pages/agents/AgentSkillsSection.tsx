@@ -70,7 +70,10 @@ function SkillOption(skill: SkillSummary, taken: ReadonlySet<string>) {
   const clash = taken.has(skill.slug);
   return (
     <MenuItem key={skill.id} value={skill.id} disabled={clash}>
-      {skill.title} ({skill.slug}){canEdit(skill) ? "" : ` · ${skillOwnerName(skill)}`}
+      {skill.title} ({skill.slug})
+      {canEdit(skill)
+        ? ""
+        : ` · ${skillOwnerName(skill)}${skill.has_scripts ? " · includes scripts" : ""}`}
       {clash ? " · same name as an attached skill" : ""}
     </MenuItem>
   );

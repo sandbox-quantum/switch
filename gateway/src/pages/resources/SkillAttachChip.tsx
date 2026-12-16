@@ -242,7 +242,7 @@ export default function SkillAttachChip({ skill, onAttached, onGone, onOpenPicke
                               {row.block.text}
                             </Typography>
                           ) : row.warning ? (
-                            <Typography variant="caption" sx={{ color: "warning.main", flexShrink: 0 }}>
+                            <Typography variant="caption" sx={{ color: "warning.dark", flexShrink: 0 }}>
                               needs an update
                             </Typography>
                           ) : null}
