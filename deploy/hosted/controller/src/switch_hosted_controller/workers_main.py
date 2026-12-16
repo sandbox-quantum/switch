@@ -86,6 +86,7 @@ from .box_scaler import (
     KUBE_CALL_TIMEOUT_S,
     NAMESPACE_RE,
     START_LIMIT_S,
+    STOP_LIMIT_S,
     BoxMapRead,
     CoreApi,
     KubeApi,
@@ -406,6 +407,8 @@ class Workers:
         self._load = load
         self.boxes: dict[str, str] = {}
         self._waiting: dict[str, float] = {}
+        # Boxes being stopped whose pod isn't gone yet, and since when: the fast passes look at them too.
+        self._stopping: dict[str, float] = {}
         self._scaled = 0
         # What Core last listed for each machine (the fast passes), what Core took for each box last (every pass:
         # an unchanged box isn't reported again), and when the next check is due (backing off after a failed one).
@@ -504,6 +507,7 @@ class Workers:
             self.kube,
             self.boxes,
             self._waiting,
+            stopping=self._stopping,
             codes=self.codes,
             watch=self.watch,
             box_facts=self.box_facts,
@@ -584,11 +588,16 @@ class Workers:
     # ---- the fast passes, between full rounds ----
 
     def starting(self, now: float) -> set[str]:
-        """The boxes starting or waking, inside the start limit: the ones the 2 s passes look at."""
+        """The boxes starting or waking, inside the start limit, and those stopping, inside the stop limit: the ones
+        the 2 s passes look at, so Core hears each has come up or gone within one of them."""
         return {
             machine_id
             for machine_id, since in self._waiting.items()
             if machine_id in self.boxes and now - since <= START_LIMIT_S
+        } | {
+            machine_id
+            for machine_id, since in self._stopping.items()
+            if machine_id in self.boxes and now - since <= STOP_LIMIT_S
         }
 
     def _changed(self, listed: list[dict[str, Any]]) -> tuple[set[str], bool]:
@@ -675,6 +684,7 @@ class Workers:
             self.kube,
             self.boxes,
             self._waiting,
+            stopping=self._stopping,
             codes=self.codes,
             listed=listed,
             only=targets,

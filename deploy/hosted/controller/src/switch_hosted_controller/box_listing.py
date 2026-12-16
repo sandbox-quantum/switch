@@ -187,7 +187,9 @@ class _Shapes:
             lambda: tuple(MappingProxyType({"name": n, "image": i}) for n, i in pairs),
         )
 
-    def box(self, replicas: int, ready: int, containers: tuple, init: tuple) -> Mapping[str, Any]:
+    def box(
+        self, replicas: int, ready: int, containers: tuple, init: tuple, pods: int = 0
+    ) -> Mapping[str, Any]:
         template = self._one(
             ("template", id(containers), id(init)),
             lambda: MappingProxyType(
@@ -195,11 +197,12 @@ class _Shapes:
             ),
         )
         return self._one(
-            ("box", replicas, ready, id(template)),
+            ("box", replicas, ready, pods, id(template)),
             lambda: MappingProxyType(
                 {
                     "spec": MappingProxyType({"replicas": replicas, "template": template}),
-                    "status": MappingProxyType({"readyReplicas": ready}),
+                    # `replicas` here is the pods still there, a terminating one included.
+                    "status": MappingProxyType({"readyReplicas": ready, "replicas": pods}),
                 }
             ),
         )
@@ -214,8 +217,8 @@ def _count(value: Any) -> int:
 
 
 def slim(item: Any, shapes: _Shapes | None = None) -> tuple[str, Mapping[str, Any]] | None:
-    """A box's StatefulSet as the passes read it: (its namespace, its replicas, ready replicas and containers' names
-    and images, in the StatefulSet's own shape, frozen). None for anything that isn't a box's `box` StatefulSet."""
+    """A box's StatefulSet as the passes read it: (its namespace, its replicas, ready replicas, pods still there and containers'
+    names and images, in the StatefulSet's own shape, frozen). None for anything that isn't a box's `box` StatefulSet."""
     if not isinstance(item, dict):
         return None
     meta = item.get("metadata")
@@ -233,6 +236,7 @@ def slim(item: Any, shapes: _Shapes | None = None) -> tuple[str, Mapping[str, An
         _count(status.get("readyReplicas")),
         shapes.containers(pod.get("containers")),
         shapes.containers(pod.get("initContainers")),
+        _count(status.get("replicas")),
     )
 
 
