@@ -54,6 +54,7 @@ def upgrade() -> None:
         sa.Column("downgraded", sa.Boolean(), nullable=False, server_default="false"),
         sa.Column("forced_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("closed_since", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("alert_due", sa.Text(), nullable=True),
         sa.Column("notified_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("wake_held_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("error", sa.Text(), nullable=True),

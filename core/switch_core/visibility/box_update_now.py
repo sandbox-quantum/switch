@@ -1368,7 +1368,12 @@ async def advance(
                 with_for_update=True,
             )
             if request is None or request.state not in ACTIVE:
+                owed = None if request is None else request.alert_due
                 await session.commit()
+                if request is not None and owed is not None and machine is not None:
+                    await _settle_alert(
+                        session_factory, key, machine, request, owed, now
+                    )
                 return None
             turns = (
                 _Turns(False, False)
@@ -1417,6 +1422,11 @@ async def advance(
             state = request.state
             if state in ("done", "failed"):
                 await _audit_outcome(session, key, machine, request)
+                request.alert_due = (
+                    "raise"
+                    if state == "failed" and (request.error or "") in FAILURE_ALERTS
+                    else "clear"
+                )
             error = request.error
             box = None if key is None or machine is None else box_keyed_id(key, machine)
             if interrupt:
@@ -1453,8 +1463,17 @@ async def advance(
                 "An owner wasn't told their update didn't finish (%s)",
                 type(exc).__name__,
             )
-    if box is not None and state in ("done", "failed"):
-        await _alert_outcome(session_factory, box, state, error, now)
+    if state in ("done", "failed") and machine is not None:
+        await _settle_alert(
+            session_factory,
+            key,
+            machine,
+            request,
+            "raise"
+            if state == "failed" and (error or "") in FAILURE_ALERTS
+            else "clear",
+            now,
+        )
     if stopped and bound is not None:
         await _tell_rooms(session_factory, bound, stopped, post_as_agent)
     return state
@@ -1501,6 +1520,47 @@ async def _alert_outcome(
         return
     for condition in FAILURE_ALERTS.values():
         await apply_alert(session_factory, Verdict(condition, box, False), now)
+
+
+async def _settle_alert(
+    session_factory: async_sessionmaker[AsyncSession],
+    key: KeyedIdKey | None,
+    machine: CloudMachine,
+    request: BoxUpdateRequest,
+    owed: str,
+    now: datetime,
+) -> None:
+    """Raise or clear the alert a request's end owes, then mark it settled.
+    One that can't be (no keyed-id key, or the write fails) stays owed for
+    the next pass: an alert is never lost after the commit."""
+    if key is None:
+        logger.error(
+            "An owner's update owes the team an alert, but no keyed-id key is "
+            "loaded to name the box; it's kept until one is"
+        )
+        return
+    try:
+        await _alert_outcome(
+            session_factory,
+            box_keyed_id(key, machine),
+            "failed" if owed == "raise" else "done",
+            request.error,
+            now,
+        )
+    except Exception as exc:
+        logger.warning(
+            "An owner's update's alert wasn't written (%s); tried again next pass",
+            type(exc).__name__,
+        )
+        return
+    with no_tenant():
+        async with session_factory() as session:
+            await session.execute(
+                update(BoxUpdateRequest)
+                .where(BoxUpdateRequest.id == request.id)
+                .values(alert_due=None)
+            )
+            await session.commit()
 
 
 #: A turn stopped for an update: what its room is told by.
@@ -1637,7 +1697,10 @@ async def sweep_update_requests(
             ids = list(
                 await session.scalars(
                     select(BoxUpdateRequest.id)
-                    .where(BoxUpdateRequest.state.in_(ACTIVE))
+                    .where(
+                        BoxUpdateRequest.state.in_(ACTIVE)
+                        | BoxUpdateRequest.alert_due.is_not(None)
+                    )
                     .order_by(BoxUpdateRequest.started_at, BoxUpdateRequest.id)
                 )
             )

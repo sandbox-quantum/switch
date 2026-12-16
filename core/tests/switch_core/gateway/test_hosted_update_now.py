@@ -2134,3 +2134,35 @@ async def test_moving_back_marks_the_replies_it_cuts(app) -> None:  # type: igno
         )
     assert statuses == ["interrupted"]
     assert len(app.posts.calls) == 1
+
+
+async def test_an_alert_that_fails_to_send_is_tried_again(app, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """The alert is recorded as owed with the request's end, and a pass that
+    can't raise it (a database blip after the commit) leaves it owed for the
+    next pass."""
+    real = box_update_now.apply_alert
+    calls = {"n": 0}
+
+    async def flaky(*args, **kwargs):  # type: ignore[no-untyped-def]
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("connection reset")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(box_update_now, "apply_alert", flaky)
+    await _press(app)
+    await _sweep(app)
+    await _to_action(app)
+    await _moved(app)
+    await _sweep(app)
+    await _sweep(app, datetime.now(UTC) + START_WITHIN + timedelta(minutes=1))
+    await _to_action(app)
+    await _moved(app)
+    await _sweep(app)
+    await _box(app, state="error")
+    await _sweep(app)
+    assert (await _request(app)).error == "rollback_failed"
+    assert await _open_alerts(app) == set()
+    await _sweep(app)
+    assert await _open_alerts(app) == {"box_update_stuck"}
+    assert (await _request(app)).alert_due is None

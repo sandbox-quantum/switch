@@ -1112,6 +1112,10 @@ class BoxUpdateRequest(Base):
     # explicit reason (canaries not yet proven again, say): it ends the
     # request only once that has lasted, never on one report.
     closed_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The team's alert its end owes (`raise` or `clear`), until raised:
+    # recorded with the end, so one that fails after the commit (or with no
+    # keyed-id key yet) is tried again by the next pass.
+    alert_due: Mapped[str | None] = mapped_column(Text)
     # When its owner was emailed that it didn't finish: at most once.
     notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # A wake held while the box was being moved, owed once it's moved.
