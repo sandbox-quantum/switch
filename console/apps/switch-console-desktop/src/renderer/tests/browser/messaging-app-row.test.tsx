@@ -124,6 +124,7 @@ function row(
     olderLinks?: { count: number; onRequireConfirmation: () => void } | null;
     isAdmin?: boolean;
     onConnectChat?: (() => void) | null;
+    onAgentBots?: (() => void) | null;
     onRestart?: () => void;
     onDisconnect?: () => void;
   } = {}
@@ -142,6 +143,7 @@ function row(
       onToggleChannelCreation={() => {}}
       onConnectChat={overrides.onConnectChat ?? null}
       onReplaceToken={() => {}}
+      onAgentBots={overrides.onAgentBots ?? null}
       onRestart={overrides.onRestart ?? (() => {})}
       onDisconnect={overrides.onDisconnect ?? (() => {})}
     />
@@ -476,6 +478,25 @@ describe('the row menu', () => {
     await act(async () => item!.click());
 
     expect(onRestart).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers an admin the agent bots of a connection that has them', async () => {
+    const onAgentBots = vi.fn();
+    const zulip = bridge({ id: 'b-zulip', type: 'zulip', displayName: 'Example Zulip' });
+    const el = await render(row({ bridge: zulip, isAdmin: true, onAgentBots }));
+    expect(await openMenu(el)).toContain('Agent bots…');
+
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (i) => i.textContent?.trim() === 'Agent bots…'
+    );
+    await act(async () => item!.click());
+
+    expect(onAgentBots).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers no agent bots where the card has none to offer', async () => {
+    const el = await render(row({ isAdmin: true, onAgentBots: null }));
+    expect(await openMenu(el)).not.toContain('Agent bots…');
   });
 
   it('offers a member no restart', async () => {

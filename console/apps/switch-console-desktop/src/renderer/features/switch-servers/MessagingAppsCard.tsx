@@ -1,3 +1,4 @@
+import { offersAgentBots } from '@switch-console/chat-ui/model/zulip-agent-bots';
 import { Alert, AlertAction, AlertDescription } from '@switch-console/chat-ui/primitives/alert';
 import { Badge } from '@switch-console/chat-ui/primitives/badge';
 import { Button } from '@switch-console/chat-ui/primitives/button';
@@ -12,6 +13,7 @@ import {
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useQueries, useQueryClient, useQuery } from '@tanstack/react-query';
 import {
+  Bot,
   CircleAlert,
   Clock,
   Copy,
@@ -95,6 +97,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
   const showConnectMessagingApp = useShowModal('connectMessagingAppModal');
   const showDisconnectMessagingApp = useShowModal('disconnectMessagingAppModal');
   const showReplaceToken = useShowModal('replaceTokenModal');
+  const showZulipAgentBots = useShowModal('zulipAgentBotsModal');
   const showConnectChat = useShowModal('connectChatModal');
   const showRequireLinkConfirmation = useShowModal('requireLinkConfirmationModal');
   const workspaceId = workspacesStore.idOnServerInScope(serverId);
@@ -399,6 +402,21 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
                         })
                     : null
                 }
+                onAgentBots={
+                  isAdmin && workspaceId !== null && offersAgentBots(bridge.type)
+                    ? () =>
+                        showZulipAgentBots({
+                          workspaceId,
+                          bridgeId: bridge.id,
+                          bridgeDisplayName: bridge.displayName,
+                          orgUrl: bridge.homeUrl,
+                          onSuccess: () =>
+                            void queryClient.invalidateQueries({
+                              queryKey: ['remote-bridges', workspaceId],
+                            }),
+                        })
+                    : null
+                }
                 onRestart={() => void handleRestart(bridge)}
                 onDisconnect={() => {
                   if (workspaceId === null) return;
@@ -453,7 +471,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
  * has exactly one thing worth doing to it, and burying that is what would make
  * the row's warning unactionable. Everything else — changing or dropping the
  * account, requiring older links be confirmed, channel creation, opening the
- * app, restarting it, replacing its token, disconnecting it —
+ * app, restarting it, replacing its token, its agent bots, disconnecting it —
  * is in the menu.
  */
 export function MessagingAppRow({
@@ -469,6 +487,7 @@ export function MessagingAppRow({
   onToggleChannelCreation,
   onConnectChat,
   onReplaceToken,
+  onAgentBots,
   onRestart,
   onDisconnect,
 }: {
@@ -493,6 +512,8 @@ export function MessagingAppRow({
   onConnectChat: (() => void) | null;
   /** Set on a connection to the workspace's own bot, for an admin. */
   onReplaceToken: (() => void) | null;
+  /** Set on a connection whose agents can each post as a bot of their own (Zulip), for an admin. */
+  onAgentBots: (() => void) | null;
   /** Stop and start the app, so it learns its platform again. Admin-only. */
   onRestart: () => void;
   onDisconnect: () => void;
@@ -849,6 +870,12 @@ export function MessagingAppRow({
                   <DropdownMenuItem onClick={onReplaceToken}>
                     <Key className="size-4" />
                     Replace token…
+                  </DropdownMenuItem>
+                )}
+                {onAgentBots !== null && (
+                  <DropdownMenuItem onClick={onAgentBots}>
+                    <Bot className="size-4" />
+                    Agent bots…
                   </DropdownMenuItem>
                 )}
                 <DropdownMenuItem variant="destructive" onClick={onDisconnect}>

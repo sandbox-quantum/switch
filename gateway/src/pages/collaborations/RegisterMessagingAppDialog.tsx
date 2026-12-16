@@ -35,6 +35,7 @@ import {
 } from "../../data/api";
 import { platformLabel } from "../../theme/format";
 import { useWebBridgeIcons } from "../chats/WebChatHost";
+import { describeError } from "./describeError";
 
 const DOCS_URL = "https://docs.switchagents.ai/switch-rooms/deploy/messaging-apps";
 
@@ -60,13 +61,6 @@ interface Props {
   initialType: string;
   onClose: () => void;
   onSuccess: (app: ConnectedMessagingApp) => void;
-}
-
-/** The server's sentence where it wrote one for a person, else the fallback with what went wrong. */
-function describeError(error: unknown, fallback: string): string {
-  const raw = (error instanceof Error ? error.message : String(error)).trim();
-  if (error instanceof ApiError && /^[A-Z].{10,}[.!?]$/.test(raw)) return raw;
-  return raw ? `${fallback} (${raw})` : fallback;
 }
 
 function openExternal(url: string): Promise<boolean> {

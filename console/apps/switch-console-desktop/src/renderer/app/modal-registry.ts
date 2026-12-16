@@ -51,6 +51,7 @@ import { RenameServerModal } from '@renderer/features/switch-servers/RenameServe
 import { ReplaceTokenModal } from '@renderer/features/switch-servers/ReplaceTokenModal';
 import { RequireLinkConfirmationModal } from '@renderer/features/switch-servers/RequireLinkConfirmationModal';
 import { TeamsPlacementModal } from '@renderer/features/switch-servers/TeamsPlacementModal';
+import { ZulipAgentBotsModal } from '@renderer/features/switch-servers/ZulipAgentBotsModal';
 import { PickRoomToCaptureModal } from '@renderer/features/templates/pick-room-to-capture-modal';
 import { SaveTemplateModal } from '@renderer/features/templates/save-template-modal';
 import { CreateWorkspaceModal } from '@renderer/features/workspaces/create-workspace-modal';
@@ -182,6 +183,10 @@ export const modalRegistry = {
   }),
   replaceTokenModal: createModal(ReplaceTokenModal, {
     size: 'sm',
+    dismissOnOutsideClick: false,
+  }),
+  zulipAgentBotsModal: createModal(ZulipAgentBotsModal, {
+    size: 'md',
     dismissOnOutsideClick: false,
   }),
   teamsPlacementModal: createModal(TeamsPlacementModal, { size: 'md' }),

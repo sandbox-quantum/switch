@@ -10,13 +10,19 @@ import {
 } from "@switch-console/chat-ui/client/decision-routing-wire";
 import type { RoomAutoRouteJson, RoomRoutingJson } from "@switch-console/chat-ui/client/room-settings-client";
 import {
+  zulipAgentBotsBody,
   zulipBotBody,
   zulipBotCheckedFromJson,
   zulipServerBody,
   zulipServerInfoFromJson,
 } from "@switch-console/chat-ui/client/zulip-setup-wire";
 import type { CustomConnectorFacts } from "@switch-console/chat-ui/contracts/connectors";
-import type { ZulipBot, ZulipBotChecked, ZulipServerInfo } from "@switch-console/chat-ui/contracts/switch-servers";
+import type {
+  ZulipAccount,
+  ZulipBot,
+  ZulipBotChecked,
+  ZulipServerInfo,
+} from "@switch-console/chat-ui/contracts/switch-servers";
 import type {
   CustomConnectorAuth,
   CustomConnectorEdit,
@@ -1342,6 +1348,23 @@ export async function updateBridge(
   update: BridgeUpdateInput,
 ): Promise<BridgeDetail> {
   return jsonRequest<BridgeDetail>(`/collaborations/${bridgeId}`, "PATCH", update);
+}
+
+/** Name the account that makes a Zulip connection's agent bots, or with null turn agent bots off. Switch signs in to
+ * Zulip as that account before saving, and refuses one it won't take with a sentence of its own; it waits as long as
+ * the same check at setup does. The body carries the key: do not log it. */
+export async function setZulipAgentBotsOwner(bridgeId: string, owner: ZulipAccount | null): Promise<BridgeDetail> {
+  const res = await gatewayFetch(
+    `${BASE}/collaborations/${bridgeId}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(zulipAgentBotsBody(owner)),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as BridgeDetail;
 }
 
 // ── Your chat accounts ───────────────────────────────────────────────────────

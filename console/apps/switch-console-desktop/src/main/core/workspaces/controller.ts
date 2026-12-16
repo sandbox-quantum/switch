@@ -184,6 +184,7 @@ import {
 import { saveTeamsPackage } from '@main/core/switch-servers/teams-package';
 import {
   restartBridgeOnServer,
+  setZulipAgentBotsOwnerOnServer,
   updateBridgeOnServer,
 } from '@main/core/switch-servers/update-bridge';
 import { agentTypeOf } from '@main/core/telemetry/agent-type';
@@ -911,6 +912,20 @@ export const workspacesController = createRPCController({
         bridgeId: params.bridgeId,
         connectionConfig: params.tokens,
       })
+    ),
+
+  /**
+   * Name the account that makes a Zulip connection's agent bots, or with null
+   * turn agent bots off. The server checks the account with Zulip before
+   * saving and restarts the connection. Admin-only. Do not log the key.
+   */
+  setZulipAgentBotsOwner: (params: {
+    workspaceId: string;
+    bridgeId: string;
+    owner: ZulipAccount | null;
+  }): Promise<UpdateBridgeResult> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      setZulipAgentBotsOwnerOnServer(server, params.bridgeId, params.owner)
     ),
 
   /**

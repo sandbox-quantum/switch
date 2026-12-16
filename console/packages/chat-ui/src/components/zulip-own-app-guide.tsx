@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
-import { ExternalLink, FileUp } from 'lucide-react';
-import { type DragEvent, useEffect, useRef, useState } from 'react';
+import { ExternalLink } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   BridgeConfigField,
   ZulipAccount,
@@ -9,19 +9,13 @@ import type {
   ZulipServerInfo,
   ZulipTurnMode,
 } from '../contracts/switch-servers';
-import {
-  readZuliprc,
-  sameZulipOrg,
-  ZULIPRC_MAX_LENGTH,
-  type ZuliprcOf,
-  zulipOrgAddress,
-} from '../model/zuliprc';
+import { readZuliprc, sameZulipOrg, type ZuliprcOf, zulipOrgAddress } from '../model/zuliprc';
 import { Button } from '../primitives/button';
 import { Field, FieldLabel } from '../primitives/field';
 import { Input } from '../primitives/input';
 import { Spinner } from '../primitives/spinner';
-import { Textarea } from '../primitives/textarea';
 import { configText, GuideStatus, GuideStep, useSettled } from './own-app-guide-parts';
+import { ZuliprcBox, zuliprcFileText } from './zuliprc-box';
 
 /** What the app showing the guide provides: how it reaches the server and opens links. */
 export type ZulipGuideHost = {
@@ -71,73 +65,6 @@ function zuliprcAccount(text: string, whose: ZuliprcOf, realm: ZulipServerInfo):
     };
   }
   return { kind: 'read', account: { email, apiKey: key } };
-}
-
-/** Where a zuliprc is given: pasted, dropped, or chosen as a file. */
-function ZuliprcBox({
-  id,
-  label,
-  takeText,
-  takeFile,
-}: {
-  id: string;
-  label: string;
-  takeText: (text: string) => void;
-  takeFile: (file: File) => void;
-}) {
-  const [dragging, setDragging] = useState(false);
-  const fileInput = useRef<HTMLInputElement>(null);
-
-  const drop = (e: DragEvent<HTMLTextAreaElement>) => {
-    // Left alone, a file dropped on the page opens in place of the app.
-    e.preventDefault();
-    setDragging(false);
-    const file = e.dataTransfer.files[0];
-    if (file) takeFile(file);
-    else takeText(e.dataTransfer.getData('text/plain'));
-  };
-
-  return (
-    <>
-      <Field>
-        <FieldLabel htmlFor={id} className="sr-only">
-          {label}
-        </FieldLabel>
-        <Textarea
-          id={id}
-          className={dragging ? 'border-border-primary' : undefined}
-          placeholder="Paste the zuliprc, or drop the file here"
-          spellCheck={false}
-          autoComplete="off"
-          // Always empty: what is pasted is read at once and never kept or shown.
-          value=""
-          onChange={(e) => takeText(e.target.value)}
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragging(true);
-          }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={drop}
-        />
-      </Field>
-      <input
-        ref={fileInput}
-        type="file"
-        className="hidden"
-        aria-label={`${label} file`}
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          // Cleared, so choosing the same file again reads it again.
-          e.target.value = '';
-          if (file) takeFile(file);
-        }}
-      />
-      <Button size="sm" variant="outline" onClick={() => fileInput.current?.click()}>
-        <FileUp className="size-3.5" />
-        Choose the file
-      </Button>
-    </>
-  );
 }
 
 /** One of the bot's credentials, typed by hand where there is no zuliprc to give. */
@@ -336,21 +263,11 @@ export function ZulipOwnAppGuide({
     take: (text: string) => void,
     refuse: (reason: string) => void
   ) => {
-    if (file.size > ZULIPRC_MAX_LENGTH) {
-      refuse('That file is too big to be a zuliprc.');
-      return;
-    }
     const startedAt = addressEdits.current;
-    let text: string;
-    try {
-      text = await file.text();
-    } catch {
-      if (addressEdits.current !== startedAt) return;
-      refuse('Could not read that file. Paste its text instead.');
-      return;
-    }
+    const read = await zuliprcFileText(file);
     if (addressEdits.current !== startedAt) return;
-    take(text);
+    if (read.kind === 'refused') refuse(read.reason);
+    else take(read.text);
   };
 
   // A credential typed by hand is no longer the one the zuliprc gave.
@@ -556,10 +473,10 @@ export function ZulipOwnAppGuide({
             ) : (
               <>
                 <p>
-                  For this, Switch needs the zuliprc of a person&apos;s account that can create
-                  bots, such as yours. In Zulip, open <b>Personal settings</b>, then{' '}
-                  <b>Account &amp; privacy</b>. Under <b>API key</b>, Zulip asks for the
-                  account&apos;s password, then offers <b>Download zuliprc</b>.
+                  Use the zuliprc of the person who owns the Switch bot, or of an organization
+                  admin. In Zulip, open <b>Personal settings</b>, then <b>Account &amp; privacy</b>.
+                  Under <b>API key</b>, Zulip asks for the account&apos;s password, then offers{' '}
+                  <b>Download zuliprc</b>.
                 </p>
                 <Button
                   size="sm"

@@ -1,4 +1,4 @@
-import { Copy, ExternalLink, Link, Plus, RotateCw, ShieldCheck, Trash2, Unplug, Users } from "lucide-react";
+import { Bot, Copy, ExternalLink, Link, Plus, RotateCw, ShieldCheck, Trash2, Unplug, Users } from "lucide-react";
 import {
   Alert,
   Box,
@@ -13,6 +13,7 @@ import {
 } from "@mui/material";
 import type { ConnectedMessagingApp } from "@switch-console/chat-ui/components/connect-messaging-app";
 import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
+import { offersAgentBots } from "@switch-console/chat-ui/model/zulip-agent-bots";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import InfoTip from "../../components/InfoTip";
@@ -44,6 +45,7 @@ import DisconnectAppDialog from "../collaborations/DisconnectAppDialog";
 import RegisterMessagingAppDialog from "../collaborations/RegisterMessagingAppDialog";
 import TeamPlacementNotice from "../collaborations/TeamPlacementNotice";
 import TeamsPlacementDialog from "../collaborations/TeamsPlacementDialog";
+import ZulipAgentBotsDialog from "../collaborations/ZulipAgentBotsDialog";
 import { useAppLogos } from "./appLogos";
 import { accountHandle, statusColor } from "./chatAccounts";
 import { useMyAccounts } from "./useMyAccounts";
@@ -277,6 +279,7 @@ function ConnectedApps({
   const [restartingId, setRestartingId] = useState<string | null>(null);
   const [installTarget, setInstallTarget] = useState<BridgeDetail | null>(null);
   const [teamsTarget, setTeamsTarget] = useState<BridgeDetail | null>(null);
+  const [agentBotsTarget, setAgentBotsTarget] = useState<BridgeDetail | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<BridgeDetail | null>(null);
   const [disconnectTarget, setDisconnectTarget] = useState<InstalledApp | null>(null);
   const [olderTarget, setOlderTarget] = useState<{ app: BridgeDetail; links: UnconfirmedLink[] } | null>(null);
@@ -452,6 +455,13 @@ function ConnectedApps({
             onClick: () => void reviewOlderLinks(row),
           });
         }
+      }
+      if (row.can_manage && offersAgentBots(row.bridge_type)) {
+        actions.push({
+          label: "Agent bots…",
+          icon: <Bot size={18} />,
+          onClick: () => setAgentBotsTarget(row),
+        });
       }
       if (row.can_manage) {
         actions.push({
@@ -643,6 +653,14 @@ function ConnectedApps({
 
       <AddToChatDialog bridge={installTarget} onClose={() => setInstallTarget(null)} />
       <TeamsPlacementDialog bridge={teamsTarget} onClose={() => setTeamsTarget(null)} onChanged={onChanged} />
+      <ZulipAgentBotsDialog
+        bridge={agentBotsTarget}
+        onClose={() => setAgentBotsTarget(null)}
+        onSaved={(text) => {
+          setNotice({ severity: "success", text });
+          onChanged();
+        }}
+      />
 
       <ConfirmDialog
         open={deleteTarget !== null}

@@ -71,6 +71,7 @@ vi.mock("../../data/api", async (importOriginal) => ({
   fetchMyPendingIdentities: vi.fn(),
   fetchBridges: vi.fn(),
   fetchTeamPlacements: vi.fn(),
+  setZulipAgentBotsOwner: vi.fn(),
 }));
 
 function signIn(isAdmin: boolean, standsHere = true) {
@@ -420,6 +421,104 @@ describe("MessagingAppsPage", () => {
     if (actions === null) return;
     fireEvent.click(actions);
     expect(within(screen.getByRole("menu")).queryByText("Restart")).toBeNull();
+  });
+
+  describe("agent bots on a Zulip app", () => {
+    /** Not a real key. */
+    const OWNER_KEY = "NotARealOwnerKey0123456789abcdef";
+    const OWNER_ZULIPRC = `[api]\nemail=grace@zulip.example.com\nkey=${OWNER_KEY}\nsite=https://zulip.example.com\n`;
+    const zulip = bridgeDetail({
+      display_name: "Example Zulip",
+      bridge_type: "zulip",
+      home_url: "https://zulip.example.com",
+    });
+
+    async function openAgentBots() {
+      setup({ bridges: [zulip] });
+      render(<MessagingAppsPage />);
+      openMenu("Example Zulip");
+      await act(async () => fireEvent.click(within(screen.getByRole("menu")).getByText("Agent bots…")));
+      return screen.findByLabelText("The account's zuliprc");
+    }
+
+    it("is offered on a Zulip app, and on no other", () => {
+      setup({ bridges: [zulip, bridgeDetail({ bridge_id: "b2", display_name: "Acme Slack", bridge_type: "slack" })] });
+      render(<MessagingAppsPage />);
+
+      openMenu("Example Zulip");
+      expect(within(screen.getByRole("menu")).getByText("Agent bots…")).toBeTruthy();
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+      openMenu("Acme Slack");
+      expect(within(screen.getAllByRole("menu").at(-1)!).queryByText("Agent bots…")).toBeNull();
+    });
+
+    it("is not offered to someone who cannot manage the app", () => {
+      setup({ isAdmin: false, bridges: [zulip] });
+      render(<MessagingAppsPage />);
+
+      const actions = screen.queryByRole("button", { name: "Actions for Example Zulip" });
+      if (actions === null) return;
+      fireEvent.click(actions);
+      expect(within(screen.getByRole("menu")).queryByText("Agent bots…")).toBeNull();
+    });
+
+    it("saves the account a zuliprc gives, and says Switch makes the bots with it", async () => {
+      vi.mocked(api.setZulipAgentBotsOwner).mockResolvedValue(zulip);
+      const box = await openAgentBots();
+
+      fireEvent.change(box, { target: { value: OWNER_ZULIPRC } });
+      expect(document.body.textContent).not.toContain(OWNER_KEY);
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
+
+      expect(api.setZulipAgentBotsOwner).toHaveBeenCalledWith("b1", {
+        email: "grace@zulip.example.com",
+        apiKey: OWNER_KEY,
+      });
+      expect(
+        await screen.findByText("Switch makes the agents' bots on Example Zulip with grace@zulip.example.com now."),
+      ).toBeTruthy();
+      expect(screen.queryByLabelText("The account's zuliprc")).toBeNull();
+    });
+
+    it("shows Switch's refusal of the account as it is, and stays open", async () => {
+      const refusal =
+        "Grace Hopper doesn't own the Switch bot and isn't an organization admin. Use the zuliprc of the person who owns the Switch bot, or of an organization admin.";
+      vi.mocked(api.setZulipAgentBotsOwner).mockRejectedValue(new api.ApiError(422, refusal, refusal));
+      const box = await openAgentBots();
+
+      fireEvent.change(box, { target: { value: OWNER_ZULIPRC } });
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
+
+      expect((await screen.findByRole("alert")).textContent).toBe(refusal);
+      expect(screen.getByLabelText("The account's zuliprc")).toBeTruthy();
+      expect(document.body.textContent).not.toContain(OWNER_KEY);
+    });
+
+    it("refuses a zuliprc from another organization without sending it", async () => {
+      const box = await openAgentBots();
+
+      fireEvent.change(box, {
+        target: { value: OWNER_ZULIPRC.replace("https://zulip.example.com", "https://other.example.com") },
+      });
+
+      expect(screen.getByText(/This zuliprc is for https:\/\/other.example.com/)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
+      expect(api.setZulipAgentBotsOwner).not.toHaveBeenCalled();
+    });
+
+    it("turns agent bots off after asking", async () => {
+      vi.mocked(api.setZulipAgentBotsOwner).mockResolvedValue(zulip);
+      await openAgentBots();
+
+      fireEvent.click(screen.getByRole("button", { name: "Turn off agent bots…" }));
+      expect(api.setZulipAgentBotsOwner).not.toHaveBeenCalled();
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Turn off agent bots" })));
+
+      expect(api.setZulipAgentBotsOwner).toHaveBeenCalledWith("b1", null);
+      expect(
+        await screen.findByText("Agent bots are off on Example Zulip. Agents post through the Switch bot now."),
+      ).toBeTruthy();
+    });
   });
 
   describe("a Teams app Switch is in no team on", () => {

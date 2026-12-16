@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  zulipAgentBotsBody,
   zulipBotBody,
   zulipBotCheckedFromJson,
   zulipServerBody,
@@ -50,6 +51,34 @@ describe('the Zulip setup wire', () => {
       api_key: 'not-a-real-key',
       owner_email: 'ada@zulip.example.com',
       owner_api_key: 'not-a-real-owner-key',
+    });
+  });
+
+  it("names an existing connection's agent bots owner by email and key together", () => {
+    expect(
+      zulipAgentBotsBody({ email: 'ada@zulip.example.com', apiKey: 'not-a-real-owner-key' })
+    ).toEqual({
+      connection_config: {
+        owner_email: 'ada@zulip.example.com',
+        owner_api_key: 'not-a-real-owner-key',
+      },
+    });
+  });
+
+  it('re-keys the same owner with the new key, which the server needs to keep the account', () => {
+    expect(
+      zulipAgentBotsBody({ email: 'ada@zulip.example.com', apiKey: 'not-a-real-new-key' })
+    ).toEqual({
+      connection_config: {
+        owner_email: 'ada@zulip.example.com',
+        owner_api_key: 'not-a-real-new-key',
+      },
+    });
+  });
+
+  it('turns agent bots off by clearing both, never one without the other', () => {
+    expect(zulipAgentBotsBody(null)).toEqual({
+      connection_config: { owner_email: null, owner_api_key: null },
     });
   });
 

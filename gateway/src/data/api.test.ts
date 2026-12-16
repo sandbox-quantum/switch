@@ -27,6 +27,7 @@ import {
   removeBridgeFromTeam,
   revealApiKey,
   setDefaultTeamsTeam,
+  setZulipAgentBotsOwner,
 } from "./api";
 import { REQUEST_TIMEOUT_MS } from "./gatewayFetch";
 
@@ -226,6 +227,68 @@ describe("setDefaultTeamsTeam", () => {
   });
 });
 
+describe("setZulipAgentBotsOwner", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const zulip = { bridge_id: "b1", bridge_type: "zulip", display_name: "Example Zulip" };
+
+  function patching() {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(zulip), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    return () => {
+      const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+      return { url, method: init.method, body: JSON.parse(String(init.body)) as unknown };
+    };
+  }
+
+  it("PATCHes the owner's email and key together into the connection's config", async () => {
+    const sent = patching();
+
+    await expect(
+      setZulipAgentBotsOwner("b1", { email: "grace@zulip.example.com", apiKey: "not-a-real-owner-key" }),
+    ).resolves.toEqual(zulip);
+
+    expect(sent()).toEqual({
+      url: "/gateway/collaborations/b1",
+      method: "PATCH",
+      body: { connection_config: { owner_email: "grace@zulip.example.com", owner_api_key: "not-a-real-owner-key" } },
+    });
+  });
+
+  it("re-keys the same owner by sending the email again with the new key", async () => {
+    const sent = patching();
+
+    await setZulipAgentBotsOwner("b1", { email: "grace@zulip.example.com", apiKey: "not-a-real-new-key" });
+
+    expect(sent().body).toEqual({
+      connection_config: { owner_email: "grace@zulip.example.com", owner_api_key: "not-a-real-new-key" },
+    });
+  });
+
+  it("turns agent bots off by clearing both fields", async () => {
+    const sent = patching();
+
+    await setZulipAgentBotsOwner("b1", null);
+
+    expect(sent().body).toEqual({ connection_config: { owner_email: null, owner_api_key: null } });
+  });
+
+  it("throws Switch's refusal of the account as its own sentence", async () => {
+    const refusal =
+      "Grace Hopper doesn't own the Switch bot and isn't an organization admin. Use the zuliprc of the person who owns the Switch bot, or of an organization admin.";
+    respond(422, { detail: refusal });
+
+    const err = await setZulipAgentBotsOwner("b1", {
+      email: "grace@zulip.example.com",
+      apiKey: "not-a-real-owner-key",
+    }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(422);
+    expect((err as ApiError).message).toBe(refusal);
+  });
+});
+
 describe("fetchTeamsAppPackage", () => {
   afterEach(() => vi.unstubAllGlobals());
 
@@ -405,6 +468,10 @@ describe("a check the server makes with a platform", () => {
         }),
     ],
     ["checkSlackTokens", () => checkSlackTokens("not-a-real-bot-token", "not-a-real-app-token")],
+    [
+      "setZulipAgentBotsOwner",
+      () => setZulipAgentBotsOwner("b1", { email: "grace@zulip.example.com", apiKey: "not-a-real-owner-key" }),
+    ],
   ])("%s waits past the usual 30 seconds for the server's own sentence", async (_name, send) => {
     vi.useFakeTimers();
     const refusal = "Could not reach the platform at its address.";

@@ -16,6 +16,7 @@ import {
   roomTriageState,
 } from '@switch-console/chat-ui/client/room-settings-client';
 import {
+  zulipAgentBotsBody,
   zulipBotBody,
   zulipBotCheckedFromJson,
   zulipServerBody,
@@ -35,6 +36,7 @@ import type {
   RoomTriageState,
 } from '@switch-console/chat-ui/contracts/room-settings';
 import type {
+  ZulipAccount,
   ZulipBot,
   ZulipBotChecked,
   ZulipServerInfo,
@@ -3076,6 +3078,28 @@ export async function updateBridge(
         ? { connection_config: params.connectionConfig }
         : {}),
     },
+  });
+  return mapBridge((await res.json()) as BridgeJson);
+}
+
+/**
+ * Name the account that makes a Zulip connection's agent bots, or with null
+ * turn agent bots off (admin-only `PATCH /collaborations/{id}`). The server
+ * signs in to Zulip as that account before saving, refusing a bot, a guest or
+ * a wrong key with a sentence of its own, then restarts the connection; it
+ * waits as long as a long call does, like the same check at setup. The key
+ * goes in the body alone: do not log it.
+ */
+export async function setZulipAgentBotsOwner(
+  server: SwitchServer,
+  bridgeId: string,
+  owner: ZulipAccount | null
+): Promise<RemoteBridge> {
+  const res = await gatewayFetch(server, `/collaborations/${encodeURIComponent(bridgeId)}`, {
+    authenticated: true,
+    method: 'PATCH',
+    body: zulipAgentBotsBody(owner),
+    long: true,
   });
   return mapBridge((await res.json()) as BridgeJson);
 }

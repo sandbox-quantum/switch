@@ -1,11 +1,17 @@
 import { z } from 'zod';
-import type { ZulipBot, ZulipBotChecked, ZulipServerInfo } from '../contracts/switch-servers';
+import type {
+  ZulipAccount,
+  ZulipBot,
+  ZulipBotChecked,
+  ZulipServerInfo,
+} from '../contracts/switch-servers';
 
 /**
  * The wire shapes of checking a Zulip bot of your own before connecting it
- * (`/gateway/collaborations/setup/zulip/server` and `…/zulip/check`), read the
- * same way by Console and the dashboard. Neither route stores anything, and
- * neither answers with a key.
+ * (`/gateway/collaborations/setup/zulip/server` and `…/zulip/check`), and of
+ * changing an existing connection's agent bots owner, read and written the
+ * same way by Console and the dashboard. Neither check stores anything, and
+ * no route answers with a key.
  */
 
 const serverJson = z.object({
@@ -42,6 +48,21 @@ export function zulipBotBody(bot: ZulipBot): Record<string, string> {
     body.owner_api_key = bot.owner.apiKey;
   }
   return body;
+}
+
+/** The `PATCH /gateway/collaborations/{id}` body that names the account making an existing
+ * connection's agent bots, or with null turns agent bots off. The server merges it over the
+ * stored config and checks the account with Zulip before saving. It carries the key: do not
+ * log it. */
+export function zulipAgentBotsBody(owner: ZulipAccount | null): {
+  connection_config: { owner_email: string | null; owner_api_key: string | null };
+} {
+  return {
+    connection_config:
+      owner === null
+        ? { owner_email: null, owner_api_key: null }
+        : { owner_email: owner.email, owner_api_key: owner.apiKey },
+  };
 }
 
 function serverInfo(body: z.infer<typeof serverJson>): ZulipServerInfo {
