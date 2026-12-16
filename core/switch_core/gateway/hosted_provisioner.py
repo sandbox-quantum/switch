@@ -238,6 +238,9 @@ class RolloutHealthRequest(BaseModel):
     wake: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
         default_factory=list, max_length=50
     )
+    # How many times its rollout to this target has been held and resumed:
+    # Core keeps it, and a new one starts every box's turn and notice again.
+    generation: int | None = Field(default=None, ge=0, le=1_000_000)
     # Its configured canaries, asked once per target: Core names any that
     # belong to a customer rather than the team (`customer_canaries`).
     canaries: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
@@ -247,6 +250,8 @@ class RolloutHealthRequest(BaseModel):
 
 class RolloutHealthAnswer(BaseModel):
     image: str
+    # The generation Core now holds for this target, echoed.
+    generation: int | None = None
     # Ready on the image, its controllers connected since its last start,
     # and no container restart since (`box_updates.runs_healthy`).
     healthy: list[str]
@@ -352,6 +357,10 @@ async def rollout_health(
     if key is None:
         return RolloutHealthAnswer(image=body.image, healthy=[], not_healthy=[])
     now = datetime.now(UTC)
+    if body.generation is not None:
+        await hosted_pool_store.record_rollout_generation(
+            session, body.image, body.generation
+        )
     health = await box_health(session, key, body.image, frozenset(body.check), now)
     woken = (
         await wake_canaries(session, key, body.image, frozenset(body.wake), now)
@@ -374,6 +383,7 @@ async def rollout_health(
         ran_before=health.ran_before,
         owners=health.owners,
         customer_canaries=customers,
+        generation=body.generation,
     )
 
 

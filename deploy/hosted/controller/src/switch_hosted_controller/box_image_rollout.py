@@ -149,9 +149,12 @@ class Rollout:
     image: str = ""
     moved: dict[str, Moved] = field(default_factory=dict)
     stopped: str | None = None  # the box that failed to come ready, once stopped
-    stop_reason: str | None = (
-        None  # why: `canary` (a canary failed) or `failures` (the threshold was reached)
-    )
+    # Why it stopped: `canary` (a canary failed) or `failures` (the threshold was reached).
+    stop_reason: str | None = None
+    # How many times this rollout has been held (stopped or paused) and gone on again, told to Core: each one starts
+    # every box's turn and notice again, whether or not Core saw the hold. `held`: the last pass found it held.
+    generation: int = 0
+    held: bool = False
     resumed: str | None = None  # the last `rollout.resume` word acted on
     stalled_alerted: bool = False
     blocked_since: float | None = None  # a stage with boxes left, none of which could be moved
@@ -435,6 +438,11 @@ def rollout_pass(
             # Boxes that failed stay failed for this target (not counted again, so they can't stop it again); a
             # canary is checked again at its next wake, so the gate can open.
             state.failed -= settings.canary
+    held_now = settings.paused or state.stopped is not None
+    if state.held and not held_now:
+        state.generation += 1
+        logger.info("Box image rollout goes on after a hold: generation=%d", state.generation)
+    state.held = held_now
     if settings.paused:
         state.movable = frozenset()
         logger.info("Box image rollout paused.")
@@ -486,6 +494,7 @@ def rollout_pass(
     failed = _check_wakes(current, unreadable, settings, state, now, health)
     if failed is not None:
         state.stopped = failed
+        state.held = True
         state.movable = frozenset()
         logger.error(
             "Box operator ALERT: a box didn't come ready on its new image; rollout stopped: namespace=%s"

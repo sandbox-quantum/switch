@@ -1130,3 +1130,28 @@ def test_without_core_naming_owners_every_failure_counts_as_before():
     for i, box in enumerate((ns(1), ns(2), ns(3)), start=1):
         state = _fail_wake(kube, state, s, box, 100 * i)
     assert state.stopped == ns(3)
+
+
+# --- A hold and a resume make a new generation, which Core uses to start every box's clock again. ---
+
+
+def test_a_stop_and_resume_between_passes_makes_a_new_generation():
+    kube = Kube({ns(i): NEW for i in range(1, 4)})
+    s = settings(ready_within_s=60, canary=frozenset(), stop_after_failures=1)
+    state = rollout_pass(kube, kube.sts, s, Rollout(image=NEW), 0)
+    state = _fail_wake(kube, state, s, ns(1), 100)
+    assert state.stopped == ns(1) and state.generation == 0
+    state = rollout_pass(
+        kube, kube.sts, settings(ready_within_s=60, canary=frozenset(), resume="go"), state, 200
+    )
+    assert state.stopped is None and state.generation == 1
+
+
+def test_a_pause_and_unpause_makes_a_new_generation():
+    kube = Kube({ns(1): NEW})
+    state = rollout_pass(kube, kube.sts, settings(), Rollout(image=NEW), 0)
+    state = rollout_pass(kube, kube.sts, settings(paused=True), state, 60)
+    state = rollout_pass(kube, kube.sts, settings(paused=True), state, 120)
+    assert state.generation == 0
+    state = rollout_pass(kube, kube.sts, settings(), state, 180)
+    assert state.generation == 1

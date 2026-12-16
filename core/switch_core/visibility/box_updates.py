@@ -105,6 +105,10 @@ TURN_QUIET = timedelta(minutes=5)
 TURN_STALE = timedelta(minutes=30)
 #: The operator's reported target is followed only while it is reporting.
 OPERATOR_FRESH = timedelta(minutes=5)
+#: A notice older than this no longer counts (the box slept through its stop,
+#: say, or the hold that followed it went unseen): a fresh one goes out, and
+#: the full notice runs again, before any deadline stop.
+NOTICE_STALE = timedelta(hours=1, minutes=15) + timedelta(hours=1)
 #: What the operator says holds its rollout: no box is stopped for it then.
 ROLLOUT_HELD = frozenset({"paused", "stopped_box_not_ready"})
 #: An operator that has named its movable boxes before but reports without
@@ -587,6 +591,27 @@ async def operator_target(
     )
 
 
+async def rollout_generation(
+    session_factory: async_sessionmaker[AsyncSession], target: UpdateTarget
+) -> int:
+    """The operator's hold-and-resume count for `target`, as it last
+    reported it (0 when it hasn't, or for another image)."""
+    with no_tenant():
+        async with session_factory() as session:
+            report = await operator(session)
+            await session.commit()
+    if (
+        report is None
+        or report.rollout_generation is None
+        or report.rollout_generation_image is None
+        or not digest_of(target.image).startswith(
+            f"sha256:{report.rollout_generation_image}"
+        )
+    ):
+        return 0
+    return report.rollout_generation
+
+
 @dataclass(frozen=True)
 class StoredPendingUpdates:
     """The awake boxes behind the configured target, or the operator's, from
@@ -761,11 +786,12 @@ async def box_target(
     box: PendingBox,
     target: UpdateTarget,
     record: BoxUpdateRecord | None,
+    generation: int,
     now: datetime,
 ) -> UpdateTarget:
     """The target as `box`'s deadline counts it (`UpdateTarget.for_box`): its
-    turn recorded the first time the operator names it movable, then read
-    back from its record."""
+    turn recorded the first time the operator names it movable in this
+    `generation` of the rollout, then read back from its record."""
     if not box.named_movable or target.severity == "critical":
         return target
     if record is not None and record.movable_at is not None:
@@ -773,7 +799,12 @@ async def box_target(
     with no_tenant():
         async with session_factory() as session:
             movable_at = await record_movable(
-                session, box.machine_id, target.image, target.severity, now
+                session,
+                box.machine_id,
+                target.image,
+                target.severity,
+                now,
+                generation=generation,
             )
             await session.commit()
     return target.for_box(movable_at)
@@ -784,6 +815,7 @@ async def _notify_if_due(
     box: PendingBox,
     target: UpdateTarget,
     record: BoxUpdateRecord | None,
+    generation: int,
     notify: NotifyOwner,
     now: datetime,
     result: SweepResult,
@@ -804,7 +836,14 @@ async def _notify_if_due(
             # One notice per box and image: another process that got here
             # first has sent it, so this one doesn't.
             first = await record_notified(
-                session, box.machine_id, target.image, target.severity, deadline, now
+                session,
+                box.machine_id,
+                target.image,
+                target.severity,
+                deadline,
+                now,
+                generation=generation,
+                stale_before=now - NOTICE_STALE,
             )
             if first:
                 await _record(
@@ -862,15 +901,24 @@ async def sweep_box_updates(
             async with session_factory() as session:
                 await restart_deadlines(session, target.image)
                 await session.commit()
+    generation = await rollout_generation(session_factory, target)
     for box in [] if found.held else found.boxes:
         try:
             with no_tenant():
                 async with session_factory() as session:
-                    record = await update_record(session, box.machine_id, target.image)
+                    record = await update_record(
+                        session,
+                        box.machine_id,
+                        target.image,
+                        generation=generation,
+                        stale_before=now - NOTICE_STALE,
+                    )
                     await session.commit()
-            mine = await box_target(session_factory, box, target, record, now)
+            mine = await box_target(
+                session_factory, box, target, record, generation, now
+            )
             action = await _notify_if_due(
-                session_factory, box, mine, record, notify, now, result
+                session_factory, box, mine, record, generation, notify, now, result
             )
             # What was read so far only skips a box: the stop itself is
             # decided on fresh reads under the box's lock (`decide`).
@@ -883,13 +931,20 @@ async def sweep_box_updates(
             async def decide(machine: CloudMachine, box: PendingBox = box) -> bool:
                 if not await pending.still_pending(machine, target, now):
                     return False
+                fresh_generation = await rollout_generation(session_factory, target)
                 with no_tenant():
                     async with session_factory() as fresh:
                         record = await update_record(
-                            fresh, box.machine_id, target.image
+                            fresh,
+                            box.machine_id,
+                            target.image,
+                            generation=fresh_generation,
+                            stale_before=now - NOTICE_STALE,
                         )
                         await fresh.commit()
-                mine = await box_target(session_factory, box, target, record, now)
+                mine = await box_target(
+                    session_factory, box, target, record, fresh_generation, now
+                )
                 told = None if record is None else record.notified_at
                 turns = await turns_of(box.machine_id, now)
                 at_deadline = may_stop(mine, turns, now, told)

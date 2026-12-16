@@ -1211,24 +1211,108 @@ async def test_a_resume_after_the_deadline_brings_a_fresh_notice_and_the_full_ho
 async def test_a_box_whose_deadline_counts_from_publication_is_told_and_given_the_hour_after_a_hold(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
+    """Told before its deadline, then the rollout is held past it and goes
+    on: the old notice no longer counts, so the owner is told again and gets
+    the full hour, and a running reply isn't cut within it."""
     box = await _pending_box(
         session_factory
     )  # an operator that doesn't name movable boxes
     target = _target("high")
     pending, notices = _Pending(target, [box]), _Notices()
+    told = target.deadline() - STOP_NOTICE
+    await _reports(session_factory, box.machine_id, told)
+    first = await sweep_box_updates(
+        session_factory, pending, _Turns(BUSY), notices, told
+    )
+    assert first.notified == [box.machine_id]
+    pending.held = pending.held_now = True
+    held = await sweep_box_updates(
+        session_factory, pending, _Turns(BUSY), notices, told + timedelta(minutes=30)
+    )
+    assert held == SweepResult()
+    pending.held = pending.held_now = False
     resumed = target.deadline() + timedelta(hours=6)
     await _reports(session_factory, box.machine_id, resumed)
-    first = await sweep_box_updates(
+    again = await sweep_box_updates(
         session_factory, pending, _Turns(BUSY), notices, resumed
     )
-    assert first.notified == [box.machine_id] and first.stopped == []
+    assert again.notified == [box.machine_id] and again.stopped == []
     assert notices.sent[-1]["stop_at"] == resumed + STOP_NOTICE
     for at in (resumed + timedelta(minutes=30), resumed + STOP_NOTICE):
-        held = await sweep_box_updates(
+        waiting = await sweep_box_updates(
             session_factory, pending, _Turns(BUSY), notices, at
         )
-        assert held.stopped == [], at
+        assert waiting.stopped == [], at
     cut = await sweep_box_updates(
         session_factory, pending, _Turns(BUSY), notices, resumed + STOP_NOTICE + CUT_IN
     )
     assert cut.stopped == [box.machine_id]
+
+
+# ── a hold Core never saw, and a stale notice ──
+
+
+async def _generation(session_factory, generation: int, image: str = "b" * 12) -> None:  # type: ignore[no-untyped-def]
+    from switch_core.db.stores.hosted_pool_store import record_rollout_generation
+
+    async with session_factory() as session:
+        await record_rollout_generation(session, image, generation)
+        await session.commit()
+
+
+async def test_a_hold_core_never_saw_still_brings_a_fresh_notice_and_the_full_hour(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The operator stopped and resumed between two sweeps: Core never saw
+    `held`, but the operator's new generation makes the box's turn and its
+    notice start again."""
+    pending_box = await _pending_box(session_factory)
+    box = PendingBox(pending_box.machine_id, pending_box.owner_id, TENANT_ZERO_ID, True)
+    await _operator(session_factory, T0, "b" * 12, movable=[])
+    target = _target("high")
+    pending, notices = _Pending(target, [box]), _Notices()
+    await _reports(session_factory, box.machine_id, T0)
+    await sweep_box_updates(session_factory, pending, _Turns(BUSY), notices, T0)
+    told = T0 + timedelta(hours=3)
+    await sweep_box_updates(session_factory, pending, _Turns(BUSY), notices, told)
+    assert len(notices.sent) == 1
+    await _generation(session_factory, 1)  # held and resumed, unseen
+    later = told + timedelta(hours=2)  # past the first deadline and its cut-in
+    await _reports(session_factory, box.machine_id, later)
+    after = await sweep_box_updates(
+        session_factory, pending, _Turns(BUSY), notices, later
+    )
+    assert after.stopped == [] and after.notified == []
+    async with session_factory() as session:
+        record = await update_record(
+            session, box.machine_id, TARGET_IMAGE, generation=1
+        )
+    assert (
+        record is not None and record.movable_at == later and record.notified_at is None
+    )
+    deadline = later + timedelta(hours=4)
+    told_again = await sweep_box_updates(
+        session_factory, pending, _Turns(BUSY), notices, deadline - STOP_NOTICE
+    )
+    assert told_again.notified == [box.machine_id]
+
+
+async def test_a_stale_notice_no_longer_counts(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Told an hour before its deadline, then asleep for a day, awake behind
+    again: the old notice is stale, so it's told afresh before any stop."""
+    box = await _pending_box(session_factory)
+    target = _target("high")
+    pending, notices = _Pending(target, [box]), _Notices()
+    told = target.deadline() - STOP_NOTICE
+    await _reports(session_factory, box.machine_id, told)
+    await sweep_box_updates(session_factory, pending, _Turns(BUSY), notices, told)
+    back = told + timedelta(days=1)
+    await _reports(session_factory, box.machine_id, back)
+    result = await sweep_box_updates(
+        session_factory, pending, _Turns(BUSY), notices, back
+    )
+    assert result.notified == [box.machine_id] and result.stopped == []
+    assert len(notices.sent) == 2
+    assert notices.sent[-1]["stop_at"] == back + STOP_NOTICE

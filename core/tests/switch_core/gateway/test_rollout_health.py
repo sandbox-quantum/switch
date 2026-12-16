@@ -116,6 +116,7 @@ async def test_the_operator_hears_which_boxes_are_healthy_on_its_target(
         "ran_before": [],
         "owners": {mine: KEY.keyed_id(KeyedIdKind.USER, app.owner.id)},
         "customer_canaries": [],
+        "generation": None,
     }
 
     await _set(
@@ -200,6 +201,7 @@ async def test_an_operator_from_before_asks_nothing_to_be_woken(
         "ran_before": [],
         "owners": {},
         "customer_canaries": [],
+        "generation": None,
     }
 
 
@@ -270,3 +272,26 @@ async def test_core_names_each_box_s_owner_by_keyed_id_only(provisioner_app) -> 
     ]
     assert owners == {mine: KEY.keyed_id(KeyedIdKind.USER, app.owner.id)}
     assert app.owner.id not in str(owners) and "@" not in str(owners)
+
+
+async def test_core_keeps_the_operator_s_rollout_generation(provisioner_app) -> None:  # noqa: F811
+    from switch_core.db.stores.hosted_pool_store import operator, record_operator
+
+    app = provisioner_app
+    async with app.factory() as session:
+        await record_operator(
+            session, template_revision=None, capabilities=[], now=datetime.now(UTC)
+        )
+        await session.commit()
+    answer = await app.client.post(
+        "/hosted-provisioner/rollout/health",
+        json={"image": SHORT, "check": [], "generation": 3},
+        headers=_bearer(PROVISIONER),
+    )
+    assert answer.json()["generation"] == 3
+    async with app.factory() as session:
+        row = await operator(session)
+    assert row is not None and (
+        row.rollout_generation,
+        row.rollout_generation_image,
+    ) == (3, SHORT)

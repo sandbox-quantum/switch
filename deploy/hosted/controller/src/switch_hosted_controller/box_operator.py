@@ -734,6 +734,8 @@ def progress_to_json(state: Rollout, now: float, wall: float) -> str:
             "proven": sorted(state.proven)[:MAX_PROGRESS_PROVEN],
             "stop_reason": state.stop_reason,
             "resumed": state.resumed,
+            "generation": state.generation,
+            "held": state.held,
             "gate_age_s": age(state.gate_since),
             "gate_alerted": state.gate_alerted,
             "checks": {
@@ -804,6 +806,10 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
     resumed = raw.get("resumed")
     if resumed is not None and not (isinstance(resumed, str) and RESUME_RE.fullmatch(resumed)):
         raise ValueError("the resume word is off")
+    generation = _count(raw.get("generation", 0))
+    held = raw.get("held", False)
+    if not isinstance(held, bool):
+        raise ValueError("held isn't true or false")
     gate_since = at(raw.get("gate_age_s"))
     gate_alerted = raw.get("gate_alerted", False)
     if not isinstance(gate_alerted, bool):
@@ -869,6 +875,8 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
     state.resumed = resumed
     state.gate_since = gate_since
     state.gate_alerted = gate_alerted
+    state.generation = generation
+    state.held = held
     state.checks = checks
     for ns, (woke_at, came_ready) in woke.items():
         moved = state.moved.get(ns)
@@ -1928,9 +1936,10 @@ class BoxOperator:
         self._health: Health | None = None
         self._health_for: str | None = None  # the target image Core's word on health is about
         self._health_refused_until = 0.0
-        self._canaries_checked_for: str | None = (
-            None  # the target Core last said whose the canaries are for
-        )
+        # The target Core last said whose the canaries are for.
+        self._canaries_checked_for: str | None = None
+        # The (target, generation) Core last echoed back.
+        self._generation_told: tuple[str, int] | None = None
         self._clock = clock
         self._sleep = sleep
         self._names_admitted = False
@@ -2498,9 +2507,19 @@ class BoxOperator:
             if self._canaries_checked_for != self._config.image
             else []
         )
-        if short is None or not (ask or wake or canaries) or now < self._health_refused_until:
+        generation = (self._config.image, self._rollout.generation)
+        tell = self._generation_told != generation
+        if (
+            short is None
+            or not (ask or wake or canaries or tell)
+            or now < self._health_refused_until
+        ):
             return
-        report: dict[str, Any] = {"image": short, "check": ask}
+        report: dict[str, Any] = {
+            "image": short,
+            "check": ask,
+            "generation": self._rollout.generation,
+        }
         if wake:
             report["wake"] = wake
         if canaries:
@@ -2528,6 +2547,8 @@ class BoxOperator:
         ):
             logger.warning("Box health from Core not understood; not used.")
             return
+        if answer.get("generation") == self._rollout.generation:
+            self._generation_told = generation
         if canaries:
             self._canaries_checked_for = self._config.image
             customers = answer.get("customer_canaries")
@@ -2639,6 +2660,8 @@ class BoxOperator:
                 state.canary_passed,
                 state.gate_since is None,
                 state.gate_alerted,
+                state.generation,
+                state.held,
                 state.checked,
                 state.failures,
                 sorted(state.failed),

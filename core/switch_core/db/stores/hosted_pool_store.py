@@ -241,5 +241,18 @@ async def record_operator(
     await session.flush()
 
 
+async def record_rollout_generation(
+    session: AsyncSession, image: str, generation: int
+) -> None:
+    """Keep the operator's hold-and-resume count for its target `image` (short
+    digest). Nothing before the operator's first claim made its row."""
+    row = await session.get(HostedOperatorReport, OPERATOR_ROW, populate_existing=True)
+    if row is None:
+        return
+    row.rollout_generation = generation
+    row.rollout_generation_image = image
+    await session.flush()
+
+
 async def operator(session: AsyncSession) -> HostedOperatorReport | None:
     return await session.get(HostedOperatorReport, OPERATOR_ROW, populate_existing=True)

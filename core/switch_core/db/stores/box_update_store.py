@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,9 +32,17 @@ class BoxUpdateRecord:
 
 
 async def update_record(
-    session: AsyncSession, machine_id: str, image: str
+    session: AsyncSession,
+    machine_id: str,
+    image: str,
+    *,
+    generation: int = 0,
+    stale_before: datetime | None = None,
 ) -> BoxUpdateRecord | None:
-    """What was done about `machine_id`'s update to `image`, or None if nothing."""
+    """What was done about `machine_id`'s update to `image`, or None if
+    nothing, as it counts now: a turn and a notice from an earlier
+    `generation` of the rollout (it has been held and resumed since) don't
+    count, nor a notice from before `stale_before`."""
     row = await session.scalar(
         select(BoxUpdateRow).where(
             BoxUpdateRow.machine_id == machine_id, BoxUpdateRow.image == image
@@ -42,13 +50,21 @@ async def update_record(
     )
     if row is None:
         return None
+    current = (row.generation or 0) == generation
+    notified_at = row.notified_at if current else None
+    if (
+        notified_at is not None
+        and stale_before is not None
+        and notified_at < stale_before
+    ):
+        notified_at = None
     return BoxUpdateRecord(
         severity=row.severity,
-        notified_at=row.notified_at,
-        stop_at=row.stop_at,
+        notified_at=notified_at,
+        stop_at=row.stop_at if notified_at is not None else None,
         stopped_at=row.stopped_at,
         woken_at=row.woken_at,
-        movable_at=row.movable_at,
+        movable_at=row.movable_at if current else None,
     )
 
 
@@ -59,11 +75,17 @@ async def record_notified(
     severity: str,
     stop_at: datetime,
     now: datetime,
+    *,
+    generation: int = 0,
+    stale_before: datetime | None = None,
 ) -> bool:
     """Record that the owner was told of `machine_id`'s update to `image`, to
-    be stopped at `stop_at`. False when it was already recorded (another Core
-    process, or an earlier pass), so the owner is told once. A row a quiet
-    stop left, with no notice on it yet, takes the notice."""
+    be stopped at `stop_at`, recorded before the notice goes out (so a notice
+    that can't be delivered still lets the stop come). False when it was
+    already recorded (another Core process, or an earlier pass), so the owner
+    is told once per `generation` of the rollout. A row a quiet stop left
+    with no notice yet, one from an earlier generation, or one whose notice
+    is from before `stale_before`, takes the new notice."""
     if severity not in SEVERITIES:
         raise ValueError("not an update severity")
     statement = insert(BoxUpdateRow).values(
@@ -72,7 +94,12 @@ async def record_notified(
         severity=severity,
         notified_at=now,
         stop_at=stop_at,
+        generation=generation,
     )
+    earlier = func.coalesce(BoxUpdateRow.generation, 0) != generation
+    takes = BoxUpdateRow.notified_at.is_(None) | earlier
+    if stale_before is not None:
+        takes = takes | (BoxUpdateRow.notified_at < stale_before)
     inserted = await session.scalar(
         statement.on_conflict_do_update(
             index_elements=["machine_id", "image"],
@@ -80,28 +107,49 @@ async def record_notified(
                 "severity": statement.excluded.severity,
                 "notified_at": statement.excluded.notified_at,
                 "stop_at": statement.excluded.stop_at,
+                "generation": generation,
+                "movable_at": case((earlier, None), else_=BoxUpdateRow.movable_at),
             },
-            where=BoxUpdateRow.notified_at.is_(None),
+            where=takes,
         ).returning(BoxUpdateRow.machine_id)
     )
     return inserted is not None
 
 
 async def record_movable(
-    session: AsyncSession, machine_id: str, image: str, severity: str, now: datetime
+    session: AsyncSession,
+    machine_id: str,
+    image: str,
+    severity: str,
+    now: datetime,
+    *,
+    generation: int = 0,
 ) -> datetime:
     """Record when `machine_id` was first seen movable for its update to
-    `image` (kept from then on, so it's stable across passes and Core
-    processes), and return it."""
+    `image` in this `generation` of the rollout (kept from then on, so it's
+    stable across passes and Core processes), and return it. A turn or
+    notice from an earlier generation is dropped."""
     if severity not in SEVERITIES:
         raise ValueError("not an update severity")
     statement = insert(BoxUpdateRow).values(
-        machine_id=machine_id, image=image, severity=severity, movable_at=now
+        machine_id=machine_id,
+        image=image,
+        severity=severity,
+        movable_at=now,
+        generation=generation,
     )
+    earlier = func.coalesce(BoxUpdateRow.generation, 0) != generation
     movable_at = await session.scalar(
         statement.on_conflict_do_update(
             index_elements=["machine_id", "image"],
-            set_={"movable_at": func.coalesce(BoxUpdateRow.movable_at, now)},
+            set_={
+                "movable_at": case(
+                    (earlier, now), else_=func.coalesce(BoxUpdateRow.movable_at, now)
+                ),
+                "notified_at": case((earlier, None), else_=BoxUpdateRow.notified_at),
+                "stop_at": case((earlier, None), else_=BoxUpdateRow.stop_at),
+                "generation": generation,
+            },
         ).returning(BoxUpdateRow.movable_at)
     )
     if movable_at is None:

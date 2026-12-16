@@ -444,7 +444,7 @@ def test_the_operator_asks_core_about_the_boxes_it_checks_and_uses_the_answer() 
     _awake_ready(rollout_kube, BOX_A)
     clock.now += ROLLOUT_RECHECK_S
     op.run_once()
-    assert op._core.health_asked[-1] == {"image": "a" * 12, "check": [BOX_A]}
+    assert op._core.health_asked[-1] == {"image": "a" * 12, "check": [BOX_A], "generation": 0}
     for _ in range(3):
         clock.now += ROLLOUT_RECHECK_S
         op.run_once()
@@ -471,7 +471,7 @@ def test_a_core_from_before_isn_t_asked_again_for_an_hour_and_readiness_decides(
     op = operator(kube, rollout_kube, clock, rollout={"canary": [BOX_A], "soak_s": 60})
     op.run_once()  # asked to wake the canary, moved asleep
     assert op._core.health_asked == [
-        {"image": "a" * 12, "check": [], "wake": [BOX_A], "canaries": [BOX_A]}
+        {"image": "a" * 12, "check": [], "generation": 0, "wake": [BOX_A], "canaries": [BOX_A]}
     ]
     assert "Core doesn't say how boxes are doing" in caplog.text
     _awake_ready(rollout_kube, BOX_A)
@@ -946,3 +946,28 @@ def test_with_canary_needs_core_off_every_pass_warns(caplog) -> None:  # type: i
         op.run_once()
         clock.now += ROLLOUT_RECHECK_S
     assert caplog.text.count("rollout.canary_needs_core is off") == 3
+
+
+def test_the_generation_is_told_to_core_and_survives_a_restart() -> None:
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A}
+    rollout_kube = RolloutKube([BOX_A])
+    clock = Clock()
+    op = operator(kube, rollout_kube, clock, rollout={"paused": True})
+    op._core.health = lambda report: {
+        "image": report["image"],
+        "healthy": [],
+        "not_healthy": [],
+        "generation": report["generation"],
+    }
+    op.run_once()
+    resumed = operator(kube, rollout_kube, clock, rollout={})
+    resumed._core.health = op._core.health
+    clock.now += ROLLOUT_RECHECK_S
+    resumed.run_once()
+    assert resumed._rollout.generation == 1
+    assert resumed._core.health_asked[-1]["generation"] == 1
+    again = operator(kube, rollout_kube, Clock(), rollout={})
+    again._core.health = op._core.health
+    again.run_once()
+    assert again._rollout.generation == 1  # read back, not counted again

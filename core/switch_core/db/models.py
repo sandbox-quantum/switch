@@ -832,6 +832,11 @@ class HostedOperatorReport(Base):
     rollout_movable_seen_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
+    # The operator's hold-and-resume count for its target (by short digest,
+    # `rollout_generation_image`): each resume of a stopped or paused
+    # rollout makes every box's turn and notice start again.
+    rollout_generation: Mapped[int | None] = mapped_column(Integer)
+    rollout_generation_image: Mapped[str | None] = mapped_column(Text)
 
 
 class CloudMachine(Base):
@@ -1033,6 +1038,10 @@ class BoxUpdateRecord(Base):
     # When Core first saw the box awake behind the target with the operator
     # naming it movable: a `low` or `high` deadline counts from then.
     movable_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The generation of the rollout (`hosted_operator_reports.
+    # rollout_generation`) `movable_at` and the notice belong to: a hold and
+    # resume since makes both count for nothing. Null: generation 0.
+    generation: Mapped[int | None] = mapped_column(Integer)
 
 
 class MachineWorkspace(TenantScoped, Base):
