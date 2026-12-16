@@ -631,6 +631,35 @@ async def test_a_guest_or_a_bot_is_refused_as_the_agent_bots_owner(
     assert str(bot.value) == setup.OWNER_IS_A_BOT
 
 
+async def test_the_agent_bots_owner_owns_the_switch_bot_or_is_an_admin(
+    zulip: FakeZulip,
+) -> None:
+    someone = zulip.add_user(14, "Someone Else", email="someone@zulip.example.com")
+    zulip.keys[someone] = "someone-key"
+    config = {
+        **OWNER_CONFIG,
+        "owner_email": "someone@zulip.example.com",
+        "owner_api_key": "someone-key",
+    }
+    with pytest.raises(BridgeCredentialError) as member:
+        await ZulipAdapter.verify_credentials(
+            config, outbound_policy=OutboundPolicy.parse("")
+        )
+    assert str(member.value) == setup.OWNER_NOT_ALLOWED
+    with pytest.raises(BridgeCredentialError):
+        await ZulipAdapter.check_setup(config, outbound_policy=OutboundPolicy.parse(""))
+
+    zulip.users[someone]["role"] = 200
+    check = await ZulipAdapter.check_setup(
+        config, outbound_policy=OutboundPolicy.parse("")
+    )
+    assert check.agent_bots_owner_name == "Someone Else"
+    zulip.users[someone]["role"] = 100
+    await ZulipAdapter.verify_credentials(
+        config, outbound_policy=OutboundPolicy.parse("")
+    )
+
+
 async def test_a_wrong_owner_key_is_refused_in_a_sentence(zulip: FakeZulip) -> None:
     with pytest.raises(BridgeCredentialError) as refused:
         await ZulipAdapter.verify_credentials(

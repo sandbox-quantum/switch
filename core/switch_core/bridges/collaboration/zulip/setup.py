@@ -162,12 +162,19 @@ async def checked_bot(
 
 
 async def checked_owner(
-    config: ZulipConnectionConfig, outbound_policy: OutboundPolicy
+    config: ZulipConnectionConfig,
+    outbound_policy: OutboundPolicy,
+    switch_bot: dict[str, Any],
 ) -> dict[str, Any] | None:
-    """The agent bots owner `config` names, once it passes: an active member
-    of the organization, a person and not a guest, as Zulip lets only those
-    make bots. None where `config` names no owner. Run after `checked_bot`,
-    which has checked the server."""
+    """The agent bots owner `config` names, once it passes: an active person
+    in the organization, not a guest, as Zulip lets only those make bots, and
+    the owner of `switch_bot` (the bot `checked_bot` returned) or an admin.
+
+    A bot's owner, and every admin, can read a bot's key and so whatever the
+    bot reads. The agents' bots only join channels the Switch bot is in, so
+    owned by one of those people they let nobody read more than they could.
+    None where `config` names no owner. Run after `checked_bot`, which has
+    checked the server."""
     if config.owner_email is None or config.owner_api_key is None:
         return None
     async with zulip_client.account_client(
@@ -185,6 +192,11 @@ async def checked_owner(
         raise BridgeCredentialError(OWNER_IS_A_BOT)
     if me.get("role") == _GUEST_ROLE:
         raise BridgeCredentialError(OWNER_IS_A_GUEST)
+    if me.get("user_id") != switch_bot.get("bot_owner_id") and me.get("role") not in (
+        _ORG_OWNER_ROLE,
+        _ADMIN_ROLE,
+    ):
+        raise BridgeCredentialError(OWNER_NOT_ALLOWED)
     return me
 
 
@@ -214,7 +226,7 @@ async def check_setup(
     except ValueError as exc:
         raise BridgeCredentialError(_first_error(exc)) from exc
     info, me = await checked_bot(config, outbound_policy)
-    agent_bots_owner = await checked_owner(config, outbound_policy)
+    agent_bots_owner = await checked_owner(config, outbound_policy, me)
     async with zulip_client.api_client(config, outbound_policy) as http:
         owner_name: str | None = None
         owner_id = me.get("bot_owner_id")
@@ -284,6 +296,8 @@ WRONG_KEY = (
     "again from the bot's zuliprc, under Personal settings, Bots."
 )
 
+_ORG_OWNER_ROLE = 100
+_ADMIN_ROLE = 200
 _GUEST_ROLE = 600
 _OWNER_KEY_WHERE = (
     "Copy both again from the account's zuliprc, under Personal settings, "
@@ -295,6 +309,12 @@ OWNER_WRONG_KEY = (
 OWNER_IS_A_BOT = (
     "The agent bots owner must be a person's account, not a bot's: Zulip "
     "lets only people make bots."
+)
+OWNER_NOT_ALLOWED = (
+    "The agent bots owner must be the person who owns the Switch bot, or an "
+    "admin of the Zulip organization: the agents' bots join the channels the "
+    "Switch bot is in, and a bot's owner can read whatever it reads. Use the "
+    "zuliprc of the Switch bot's owner or of an admin."
 )
 OWNER_IS_A_GUEST = (
     "The agent bots owner is a guest in Zulip, and guests can't make bots. "

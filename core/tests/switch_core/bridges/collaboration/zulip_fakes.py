@@ -69,6 +69,7 @@ OWNER_CONFIG: dict[str, object] = {
     "owner_email": OWNER_EMAIL,
     "owner_api_key": OWNER_KEY,
 }
+_MEMBER = 400
 _GUEST = 600
 
 #: The bot the stored state of a bridge on `CONFIG` is kept under.
@@ -288,6 +289,7 @@ class FakeZulip:
             "bot_owner_id": owner,
             "is_active": True,
             "is_system_bot": False,
+            "role": _MEMBER,
         }
         return user_id
 

@@ -19,9 +19,9 @@ offered and doesn't start it.
   accepted.
 - A self-hosted Zulip on a private address must also be allowed in the
   server's `OUTBOUND_ALLOWED_PRIVATE_HOSTS`.
-- Optionally, for each agent to post as a bot of its own: a person in the
-  organization, a member or admin rather than a guest, who is allowed to
-  create bots and will own the agents' bots. See
+- Optionally, for each agent to post as a bot of its own: the person who
+  owns the Switch bot, or an organization admin, allowed to create bots, who
+  will own the agents' bots. See
   [Agents as bots of their own](#agents-as-bots-of-their-own).
 
 ## Create the bot
@@ -142,6 +142,11 @@ under another name or picture. So for agents to look like themselves, Switch
 gives each agent in the workspace a Zulip bot of its own, made with the
 account of the person you name as the agent bots owner.
 
+- **Who can own them:** the person who owns the Switch bot, or an
+  organization admin. A bot's owner, and every admin, can read the bot's key
+  and so whatever the bot reads; the agents' bots only join channels the
+  Switch bot is in, so owned by one of them they let nobody read more than
+  before. Anyone else is refused when connecting or editing.
 - **Get the owner's zuliprc** from **Personal settings → Account & privacy →
   API key** (`<org>/#settings/account-and-privacy`). It holds that person's
   own API key, which can do anything they can, so treat it like a password.

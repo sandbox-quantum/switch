@@ -74,8 +74,9 @@ version of their own to them without also giving them a release of their own.
   `zulip_messaging` flag as well as `additional_messaging_platforms`.
 - **On Zulip each agent can post as a bot of its own**, with its own name and
   picture, and `@` completes to it, since Zulip can't show one bot's message
-  under another name. A connection given an agent bots owner (a person's
-  email and API key, checked at setup: not a bot or a guest) makes a bot for
+  under another name. A connection given an agent bots owner (the email and
+  API key of the Switch bot's owner or an organization admin, who can already
+  read whatever the Switch bot reads; checked at setup) makes a bot for
   each agent with that account, renames it with the agent and deactivates it
   when the agent is deleted; it never stores the bots' keys. The agent's
   bot posts, edits, uploads, votes and reacts. Direct messages stay with the

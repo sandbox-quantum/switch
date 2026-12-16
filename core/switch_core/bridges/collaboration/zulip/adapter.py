@@ -650,8 +650,8 @@ class ZulipAdapter(PlatformAdapter):
         there, and the agent bots owner where one is named, refused in the
         words the guided setup uses."""
         config = ZulipConnectionConfig.model_validate(connection_config)
-        await setup.checked_bot(config, outbound_policy)
-        await setup.checked_owner(config, outbound_policy)
+        _, switch_bot = await setup.checked_bot(config, outbound_policy)
+        await setup.checked_owner(config, outbound_policy, switch_bot)
 
     @classmethod
     def outbound_urls(cls, connection_config: dict[str, object]) -> list[str]:
