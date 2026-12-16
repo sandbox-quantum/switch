@@ -104,10 +104,18 @@ def api_client(
     config: ZulipConnectionConfig, policy: OutboundPolicy
 ) -> httpx.AsyncClient:
     """The bot's API client, connecting only where the outbound policy allows."""
+    return account_client(config.server_url, config.bot_email, config.api_key, policy)
+
+
+def account_client(
+    server_url: str, email: str, api_key: str, policy: OutboundPolicy
+) -> httpx.AsyncClient:
+    """An API client acting as one Zulip account: the bots' owner, or an
+    agent's own bot."""
     return guarded_async_client(
         policy,
-        base_url=config.server_url,
-        auth=(config.bot_email, config.api_key),
+        base_url=server_url,
+        auth=(email, api_key),
         timeout=httpx.Timeout(30.0),
     )
 

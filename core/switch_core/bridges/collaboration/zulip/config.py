@@ -8,7 +8,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from switch_core.bridges.collaboration.models import BridgeConnectionConfig
 
@@ -78,6 +78,23 @@ class ZulipConnectionConfig(BridgeConnectionConfig):
         title="Bot API key",
         description="The bot's API key, from the same page.",
     )
+    # A person's account, so Switch can make each agent a bot of its own: the
+    # one way an agent's posts carry its name and picture on Zulip. Without
+    # it every agent posts through the bot above, its name in bold.
+    owner_email: str | None = Field(
+        default=None,
+        title="Agent bots owner email",
+        description=(
+            "Optional. The email of a Zulip account allowed to create bots. "
+            "Switch creates one bot per agent with it, so each agent posts with "
+            "its own name and picture and completes on @."
+        ),
+    )
+    owner_api_key: str | None = Field(
+        default=None,
+        title="Agent bots owner API key",
+        description="That account's API key, from its zuliprc.",
+    )
 
     @field_validator("server_url")
     @classmethod
@@ -87,12 +104,7 @@ class ZulipConnectionConfig(BridgeConnectionConfig):
     @field_validator("api_key")
     @classmethod
     def _a_key(cls, value: str) -> str:
-        """The key, also when pasted as the zuliprc's `key=` line: a key is
-        letters and digits, so never holds `=`."""
-        key = value.strip()
-        name, equals, after = key.partition("=")
-        if equals and name.strip() == "key":
-            key = after.strip()
+        key = zuliprc_key(value)
         if not key:
             raise ValueError(
                 "The bot's API key is missing: it's the key in the bot's zuliprc."
@@ -106,6 +118,49 @@ class ZulipConnectionConfig(BridgeConnectionConfig):
         if "@" not in email:
             raise ValueError("The bot email is the address Zulip shows for the bot.")
         return email
+
+    @field_validator("owner_email")
+    @classmethod
+    def _an_owner_email(cls, value: str | None) -> str | None:
+        email = (value or "").strip()
+        if email and "@" not in email:
+            raise ValueError(
+                "The agent bots owner email is the address of a Zulip account."
+            )
+        return email or None
+
+    @field_validator("owner_api_key")
+    @classmethod
+    def _an_owner_key(cls, value: str | None) -> str | None:
+        return zuliprc_key(value or "") or None
+
+    @model_validator(mode="after")
+    def _an_owner_whole(self) -> ZulipConnectionConfig:
+        if (self.owner_email is None) != (self.owner_api_key is None):
+            raise ValueError(
+                "The agent bots owner needs both an email and an API key, or neither."
+            )
+        if self.owner_email is not None and _same_account(
+            self.owner_email, self.bot_email
+        ):
+            raise ValueError(
+                "The agent bots owner is a person's account, not the Switch bot."
+            )
+        return self
+
+
+def zuliprc_key(value: str) -> str:
+    """The key, also when pasted as the zuliprc's `key=` line: a key is
+    letters and digits, so never holds `=`."""
+    key = value.strip()
+    name, equals, after = key.partition("=")
+    if equals and name.strip() == "key":
+        key = after.strip()
+    return key
+
+
+def _same_account(one: str, other: str) -> bool:
+    return one.strip().casefold() == other.strip().casefold()
 
 
 @dataclass(frozen=True)
