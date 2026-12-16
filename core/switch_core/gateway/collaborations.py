@@ -640,7 +640,10 @@ async def update_bridge(
         await session.commit()
         try:
             await collab_lifecycle.check_edited_connection_config(
-                bridge_id=bridge_id, bridge_type=bridge.type, connection_config=merged
+                bridge_id=bridge_id,
+                bridge_type=bridge.type,
+                current=current,
+                connection_config=merged,
             )
             # Asked now rather than at the restart below, so an edit that would
             # point a shared bridge at a workspace this tenant never installed

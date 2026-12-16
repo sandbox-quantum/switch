@@ -309,6 +309,7 @@ async def test_an_edit_is_not_signed_in_with_at_a_url_switch_may_not_reach(
             await _service(session_factory, config).check_edited_connection_config(
                 bridge_id="the-edited-bridge",
                 bridge_type="mattermost",
+                current=dict(MATTERMOST),
                 connection_config=dict(MATTERMOST),
             )
 

@@ -359,6 +359,13 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **Editing a messaging app connection is no longer refused for a duplicate
+  it did not make.** Two connections saved with the same workspace, such as
+  one Slack Enterprise org id, could not have either one's token or settings
+  changed, so the move to one org-wide Slack app stalled at its first step.
+  An edit that keeps the connection's workspace now goes ahead and the
+  duplicate is logged. Moving a connection onto a workspace another one holds
+  is still refused, and so is any duplicate in another Switch workspace.
 - **One stuck box removal no longer holds up every other.** The box operator
   lets go of a removal that hasn't moved on for 15 minutes and logs
   `Box operator ALERT: removal of <namespace> stuck: <reason>`, naming the

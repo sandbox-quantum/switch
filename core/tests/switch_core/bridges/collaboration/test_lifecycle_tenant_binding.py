@@ -400,7 +400,9 @@ async def test_a_host_resource_conflict_is_looked_for_across_every_tenant(
 
     with tenant_scope(newcomer_tenant):
         with pytest.raises(ValueError, match="port:3979 is already claimed"):
-            await service.reject_claim_conflict("teams", {"listen_port": 3979})
+            await service.reject_claim_conflict(
+                "teams", {"listen_port": 3979}, keeps_claim=False
+            )
 
     assert sorted(seen) == sorted(
         [TENANT_ZERO_ID, incumbent_tenant, newcomer_tenant]
@@ -501,7 +503,9 @@ async def test_a_same_tenant_conflict_names_the_incumbent_bridge(
 
     with tenant_scope(tenant):
         with pytest.raises(ValueError) as excinfo:
-            await service.reject_claim_conflict("teams", {"listen_port": 3979})
+            await service.reject_claim_conflict(
+                "teams", {"listen_port": 3979}, keeps_claim=False
+            )
 
     assert "Our Existing Teams" in str(excinfo.value)
 
@@ -547,7 +551,9 @@ async def test_a_cross_tenant_conflict_does_not_name_the_incumbent_or_its_tenant
 
     with tenant_scope(newcomer_tenant):
         with pytest.raises(ValueError) as excinfo:
-            await service.reject_claim_conflict("teams", {"listen_port": 3979})
+            await service.reject_claim_conflict(
+                "teams", {"listen_port": 3979}, keeps_claim=False
+            )
 
     message = str(excinfo.value)
     assert "Their Secret Teams" not in message
@@ -596,7 +602,9 @@ async def test_a_conflict_with_nothing_bound_fails_closed_to_the_non_disclosing_
 
     assert current_tenant_id() is None
     with pytest.raises(ValueError) as excinfo:
-        await service.reject_claim_conflict("teams", {"listen_port": 3979})
+        await service.reject_claim_conflict(
+            "teams", {"listen_port": 3979}, keeps_claim=False
+        )
 
     message = str(excinfo.value)
     assert "Their Secret Teams" not in message
