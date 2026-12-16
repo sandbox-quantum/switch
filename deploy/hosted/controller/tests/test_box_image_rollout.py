@@ -1176,3 +1176,19 @@ def test_a_box_core_can_t_say_for_counts():
     state = rollout_pass(kube, kube.sts, s, state, 10)
     state = rollout_pass(kube, kube.sts, s, state, 80, _health_ran([ns(1)], [], 50, never_ran=[]))
     assert state.stopped == ns(1) and state.failures == 1
+
+
+def test_the_stop_alert_names_exactly_the_boxes_counted_since_the_last_resume(caplog):  # type: ignore[no-untyped-def]
+    kube = Kube({ns(i): NEW for i in range(1, 9)})
+    s = settings(ready_within_s=60, canary=frozenset())
+    state = rollout_pass(kube, kube.sts, s, Rollout(image=NEW), 0)
+    for i, box in enumerate((ns(1), ns(2), ns(3)), start=1):
+        state = _fail_wake(kube, state, s, box, 100 * i)
+    assert state.stopped == ns(3)
+    resumed = settings(ready_within_s=60, canary=frozenset(), resume="r")
+    state = rollout_pass(kube, kube.sts, resumed, state, 500)
+    caplog.set_level("ERROR")
+    for i, box in enumerate((ns(4), ns(5), ns(6)), start=6):
+        state = _fail_wake(kube, state, resumed, box, 100 * i)
+    alert = [r.message for r in caplog.records if "rollout stopped" in r.message][-1]
+    assert "failures=3" in alert and f"boxes={ns(4)},{ns(5)},{ns(6)} " in alert

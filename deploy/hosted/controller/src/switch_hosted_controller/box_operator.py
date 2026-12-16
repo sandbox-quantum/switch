@@ -731,6 +731,7 @@ def progress_to_json(state: Rollout, now: float, wall: float) -> str:
             "failed": sorted(state.failed)[:MAX_PROGRESS_BOXES],
             "uncounted": sorted(state.uncounted)[:MAX_PROGRESS_BOXES],
             "counted_owners": sorted(state.counted_owners)[:MAX_PROGRESS_BOXES],
+            "counted": sorted(state.counted)[:MAX_PROGRESS_BOXES],
             "proven": sorted(state.proven)[:MAX_PROGRESS_PROVEN],
             "stop_reason": state.stop_reason,
             "resumed": state.resumed,
@@ -817,6 +818,7 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
     failed = raw.get("failed", [])
     uncounted = raw.get("uncounted", [])
     counted_owners = raw.get("counted_owners", [])
+    counted = raw.get("counted", [])
     proven = raw.get("proven", [])
     checks_raw = raw.get("checks", {})
     moved_raw = raw.get("moved", {})
@@ -824,6 +826,8 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
         not isinstance(failed, list)
         or not isinstance(uncounted, list)
         or len(uncounted) > MAX_PROGRESS_BOXES
+        or not isinstance(counted, list)
+        or len(counted) > MAX_PROGRESS_BOXES
         or not isinstance(counted_owners, list)
         or len(counted_owners) > MAX_PROGRESS_BOXES
         or not all(isinstance(o, str) and len(o) <= 64 for o in counted_owners)
@@ -867,6 +871,7 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
     state.failed = {_box(ns) for ns in failed}
     state.uncounted = {_box(ns) for ns in uncounted} & state.failed
     state.counted_owners = set(counted_owners)
+    state.counted = {_box(ns) for ns in counted}
     state.proven = {_box(ns) for ns in proven}
     # The wakes this progress names are known: any other box awake now woke since, and is checked.
     state.baseline_done = True
@@ -2670,6 +2675,7 @@ class BoxOperator:
                 sorted(state.failed),
                 sorted(state.uncounted),
                 sorted(state.counted_owners),
+                sorted(state.counted),
                 sorted(state.proven),
                 sorted(checks.items()),
             ]

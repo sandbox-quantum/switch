@@ -172,6 +172,8 @@ class Rollout:
     # Boxes that failed but never ran well before (a full disk, a broken setup, no room): in `failed`, never
     # counted, and kept across a resume so they can't stop the rollout again and again.
     uncounted: set[str] = field(default_factory=set)
+    # The boxes whose failed wake counted since the rollout started or last resumed: the stop ALERT names these.
+    counted: set[str] = field(default_factory=set)
     # The owners (keyed ids) whose failed wake counted, so one owner's boxes count once.
     counted_owners: set[str] = field(default_factory=set)
     # Boxes seen awake and ready on an older image this rollout (not saved): they ran well before their move.
@@ -393,6 +395,7 @@ def _fail(ns: str, why: str, check: Check, settings: RolloutSettings, state: Rol
         return False
     if check.owner is not None:
         state.counted_owners.add(check.owner)
+    state.counted.add(ns)
     state.checked += 1
     state.failures += 1
     logger.warning(
@@ -440,6 +443,7 @@ def rollout_pass(
             state.stopped = state.stop_reason = None
             state.failures = state.checked = 0
             state.counted_owners.clear()
+            state.counted.clear()
             # Boxes that failed stay failed for this target (not counted again, so they can't stop it again); a
             # canary is checked again at its next wake, so the gate can open.
             state.failed -= settings.canary
@@ -508,7 +512,7 @@ def rollout_pass(
             state.stop_reason,
             state.failures,
             state.checked,
-            ",".join(sorted(state.failed - state.uncounted)[:MAX_NAMED_FAILURES]),
+            ",".join(sorted(state.counted)[:MAX_NAMED_FAILURES]),
         )
         return state
     state.blocked = None
