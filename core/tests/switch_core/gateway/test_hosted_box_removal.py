@@ -421,11 +421,14 @@ async def test_a_retired_person_keyed_name_is_never_issued_again(app) -> None:
 # ── stuck removals ──
 
 
-async def test_a_removal_pending_over_a_day_is_stuck_until_confirmed(app) -> None:
+async def test_a_removal_pending_over_an_hour_is_stuck_until_confirmed(app) -> None:
     await _delete(app)
     async with app.factory() as session:
         assert await stuck_removals(session, datetime.now(UTC)) == []
-        later = datetime.now(UTC) + timedelta(days=1, minutes=1)
+        # Nobody waits on it: not yet stuck at the shorter bound.
+        soon = datetime.now(UTC) + timedelta(minutes=30)
+        assert await stuck_removals(session, soon) == []
+        later = datetime.now(UTC) + timedelta(hours=1, minutes=1)
         assert await stuck_removals(session, later) == [app.machine_id]
     claimed = await _claim(app)
     await _gone(app, claimed["claim_token"])
@@ -492,7 +495,7 @@ async def test_the_sweep_raises_and_clears_the_stuck_removal_alert(app) -> None:
         return {alert.target_id for alert in alerts}
 
     await _delete(app)
-    later = datetime.now(UTC) + timedelta(days=1, minutes=1)
+    later = datetime.now(UTC) + timedelta(hours=1, minutes=1)
     async with app.factory() as session:
         await sweep_hosted_machines(
             session, app.factory, app.config, app.settings, later

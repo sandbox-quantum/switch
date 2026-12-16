@@ -609,7 +609,7 @@ def alert_title(condition: Condition, target_id: str, figure: float | None) -> s
         case Condition.BOX_REMOVAL_UNJUSTIFIED:
             return f"Box {t} is listed for removal without Core's claim"
         case Condition.BOX_REMOVAL_STUCK:
-            return f"Box {t} has waited over a day to be removed"
+            return f"Box {t} is stuck waiting to be removed"
         case Condition.BOX_MAP_NEAR_CEILING:
             level = "95%" if target_id == "box_map_95" else "80%"
             return f"The box operator's live boxes passed {level} of its ceiling ({n}%)"
@@ -639,7 +639,7 @@ DETAIL: Mapping[Condition, str] = {
     Condition.BOX_CAP_REACHED: "New users wait for room until provisioning drops back under the cap. The cap is a Core setting.",
     Condition.OPERATOR_BULK_ACTIONS: "Check the Audit log for this operator's recent actions. Nothing is blocked until the hourly limit.",
     Condition.BOX_REMOVAL_UNJUSTIFIED: "Nothing is deleted for it. If the box is a person's live box, an admin must repair its entry (the deployment repository's runbook).",
-    Condition.BOX_REMOVAL_STUCK: "Check the box provisioner's and the reaper's logs for this box. Its disk is still in the cluster.",
+    Condition.BOX_REMOVAL_STUCK: "Named for removal over an hour ago, or 15 minutes when an account deletion or reset waits on it. The box operator's log says what's left (`removal of <namespace> stuck`); a disk the cluster kept is deleted by hand.",
     Condition.BOX_MAP_NEAR_CEILING: "New boxes are refused at the ceiling. Check that removals are going through, or raise the operator's ceiling.",
     Condition.V1_LEFTOVERS_WAITING: "Destroy its v1 VM, disk and snapshot with the migration clean-up, then record it (switch-hosted-migration leftovers-destroyed).",
     Condition.V1_LEFTOVERS_OVERDUE: "The person was told their copy goes within 7 days. Destroy it now, then record it (switch-hosted-migration leftovers-destroyed).",

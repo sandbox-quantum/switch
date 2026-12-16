@@ -359,6 +359,14 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **One stuck box removal no longer holds up every other.** The box operator
+  lets go of a removal that hasn't moved on for 15 minutes and logs
+  `Box operator ALERT: removal of <namespace> stuck: <reason>`, naming the
+  namespace or the persistent volumes still left. Core then offers the
+  removals nobody has claimed first, so account deletions and resets waiting
+  on other boxes go through. The stuck-removal alert (A13) fires after an hour
+  instead of a day, or after 15 minutes when an account deletion or reset is
+  waiting on the removal. A volume the cluster kept is still deleted by hand.
 - **A Slack slash command that fails is answered.** A room command that
   failed partway left the person with no reply at all, as Slack never sends a
   slash command again. They are now told Switch couldn't process it, as a
