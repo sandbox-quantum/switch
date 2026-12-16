@@ -1279,7 +1279,9 @@ class SkillStore:
                     agent_skills.c.agent_id == agent_id,
                     Skill.tenant_id == tenant_id,
                 )
-                .order_by(Skill.id.asc())
+                # Originals before kept copies, as every other path takes
+                # them (an attach locks its skill, then the agent's copies).
+                .order_by(Skill.kept_from_skill_id.is_not(None), Skill.id.asc())
                 .with_for_update(of=Skill)
                 .execution_options(populate_existing=True)
             )
@@ -1613,7 +1615,7 @@ class SkillStore:
         blobs = await self._blobs.get_blobs(session, all_hashes)
         bundle_by_id: dict[str, SkillBundle | None] = {}
         grouped: dict[str, list[SkillBundle]] = {}
-        limited: dict[str, SkillBundle] = {}
+        limited: dict[str, SkillBundle | None] = {}
         for agent_id, agent_owner_id, skill in pairs:
             if skill.id not in bundle_by_id:
                 try:
@@ -1637,15 +1639,29 @@ class SkillStore:
             # not what is in it.
             if skill.is_kept_copy or skill.owner_id != agent_owner_id:
                 if skill.id not in limited:
-                    limited[skill.id] = dataclasses.replace(
-                        bundle,
-                        content=frontmatter_for_others(
-                            bundle.content,
-                            name=skill.slug,
-                            description=skill.description,
-                        ),
-                    )
-                bundle = limited[skill.id]
+                    try:
+                        limited[skill.id] = dataclasses.replace(
+                            bundle,
+                            content=frontmatter_for_others(
+                                bundle.content,
+                                name=skill.slug,
+                                description=skill.description,
+                            ),
+                        )
+                    except Exception as exc:
+                        if not skip_invalid:
+                            raise
+                        logger.warning(
+                            "Skipping skill %s (%s): its header could not be rewritten: %s",
+                            skill.id,
+                            skill.slug,
+                            exc,
+                        )
+                        limited[skill.id] = None
+                limited_bundle = limited[skill.id]
+                if limited_bundle is None:
+                    continue
+                bundle = limited_bundle
             grouped.setdefault(agent_id, []).append(bundle)
         return grouped
 

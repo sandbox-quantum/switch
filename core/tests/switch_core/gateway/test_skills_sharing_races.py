@@ -85,6 +85,11 @@ class _HeldStore(SkillStore):
         await self._hold("remove")
         await super()._leave_removal_notices(session, skill_id, removed)
 
+    async def lock_kept_copies(self, session: AsyncSession, agent_id: str) -> list[str]:
+        # An attach reaches this with its agent and skill locked.
+        await self._hold("lock copies")
+        return await super().lock_kept_copies(session, agent_id)
+
     async def rejoin_kept_copies(
         self, session: AsyncSession, skill: Skill
     ) -> list[str]:
@@ -574,3 +579,60 @@ async def test_a_transfer_waiting_on_a_copy_a_share_again_deletes_still_finds_th
     async with session_factory() as session:
         assert (await session.get_one(Agent, grace_bot.id)).owner_id == bob.id
     assert [s.owner_id for s in on_agent] == [bob.id]
+
+
+async def test_a_transfer_and_an_attach_to_another_agent_of_the_owner_dont_deadlock(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Grace's two agents share one kept copy. One is transferred to Bob while
+    Grace attaches to the other a skill the first already has. The attach
+    holds that skill and then wants the copy; the transfer must take the
+    skill before the copy too, or each waits for the other. The skill's id
+    sorts after the copy's, which is when the old order deadlocked."""
+    ada, grace, grace_bot, skill_id = await _setup(session_factory)
+    async with session_factory() as session:
+        bob = await _member(session, "bob")
+        other_bot = await add_agent(session, name="grace-other", owner_id=grace.id)
+        own = await _STORE.create_with_files(
+            session,
+            Skill(
+                id="zz-grace-own", owner_id=grace.id, slug="runbook", title="Runbook"
+            ),
+            content="# Mine\n",
+        )
+        await session.commit()
+        for agent in (grace_bot, other_bot):
+            await _attach(agent.id, skill_id, grace)(session)
+        await _attach(grace_bot.id, own.skill.id, grace)(session)
+        await _unshare(skill_id, ada)(session)
+    [kept] = [s for s in await _on_agent(session_factory, other_bot)]
+    assert kept.id < own.skill.id
+
+    async def transfer(session: AsyncSession) -> None:
+        await transfer_ownership(
+            session,
+            tenant_id=require_tenant_id(),
+            kind="agent",
+            resource_id=grace_bot.id,
+            new_owner_id=bob.id,
+            caller=Principal(grace.id, is_admin=False, is_operator=False),
+            keyring=TEST_KEYRING,
+        )
+        await session.commit()
+
+    held = _HeldStore("lock copies")
+    attach = _request(session_factory, _attach(other_bot.id, own.skill.id, grace, held))
+    await asyncio.wait_for(held.reached.wait(), 10)
+    moved = _request(session_factory, transfer)
+    await _waiting_for_a_lock(session_factory)
+    held.go.set()
+    attached, transferred = await asyncio.wait_for(
+        asyncio.gather(attach, moved, return_exceptions=True), 15
+    )
+
+    assert not isinstance(attached, BaseException), attached
+    assert not isinstance(transferred, BaseException), transferred
+    assert {s.id for s in await _on_agent(session_factory, other_bot)} == {
+        kept.id,
+        own.skill.id,
+    }

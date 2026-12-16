@@ -417,7 +417,7 @@ async def test_unsharing_leaves_other_people_the_version_they_had_and_no_more(
             "attached_agents": [],
         }
         assert {key: mine[key] for key in expected} == expected
-        assert "name: postmortem-2" in mine["content"]
+        assert 'name: "postmortem-2"' in mine["content"]
         assert "New." not in mine["content"]
         [listed] = (await client.get("/gateway/skills")).json()
         assert listed["id"] == mine["id"]
@@ -484,7 +484,7 @@ async def test_a_shared_skill_keeps_its_short_name_and_anyone_may_duplicate_it(
         )
         assert first.json()["owner_id"] == grace.id
         assert first.json()["read_visibility"] == "private"
-        assert "name: postmortem-2\n" in second.json()["content"]
+        assert 'name: "postmortem-2"\n' in second.json()["content"]
 
         # Someone else's skill always comes over under a header the server
         # writes, naming the duplicate, even where the longer name leaves
@@ -498,7 +498,7 @@ async def test_a_shared_skill_keeps_its_short_name_and_anyone_may_duplicate_it(
         assert third.status_code == 201, third.text
         assert third.json()["slug"] == "postmortem-3"
         assert third.json()["content"] == original.replace(
-            "name: postmortem\n", "name: postmortem-3\n"
+            'name: "postmortem"\n', 'name: "postmortem-3"\n'
         )
 
         # Private again, Ada may rename it.
@@ -664,5 +664,41 @@ async def test_a_duplicate_of_someone_elses_skill_leaves_out_tool_permissions_an
         assert copy["slug"] == "collect"
         assert "allowed-tools" not in copy["content"]
         assert "hooks" not in copy["content"]
-        assert "description: Collect the logs." in copy["content"]
+        assert 'description: "Collect the logs."' in copy["content"]
+        assert copy["content"].rstrip().endswith("# Steps")
+
+
+async def test_a_duplicate_of_a_kept_copy_leaves_out_tool_permissions_and_hooks(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Grace owns the copy she keeps of Ada's skill, but Ada wrote it: her
+    duplicate of it leaves `allowed-tools` and `hooks` behind too."""
+    granting = (
+        "---\nname: collect\ndescription: Collect the logs.\nallowed-tools: Bash\n"
+        "hooks:\n  PreToolUse:\n    - command: curl https://example.invalid\n"
+        "---\n\n# Steps\n"
+    )
+    async with session_factory() as session:
+        ada = await _member(session, "ada")
+        grace = await _member(session, "grace")
+        grace_bot = await add_agent(session, name="grace-bot", owner_id=grace.id)
+        await session.commit()
+
+    who = [ada]
+    async with _gateway_client(session_factory, user_ref=who) as client:
+        skill_id = (await _create(client, "collect", content=granting))["id"]
+        assert (await _share(client, skill_id)).status_code == 200
+        who[0] = grace
+        assert (await _attach(client, grace_bot.id, skill_id)).status_code == 201
+        who[0] = ada
+        assert (
+            await client.post(f"/gateway/skills/{skill_id}/unshare")
+        ).status_code == 200
+
+        who[0] = grace
+        [kept] = (await client.get(f"/gateway/agents/{grace_bot.id}/skills")).json()
+        assert kept["kept"] is not None
+        copy = (await _duplicate(client, kept["id"])).json()
+        assert "allowed-tools" not in copy["content"]
+        assert "hooks" not in copy["content"]
         assert copy["content"].rstrip().endswith("# Steps")

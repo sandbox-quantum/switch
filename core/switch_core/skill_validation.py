@@ -540,6 +540,48 @@ def extract_frontmatter_description(content: str) -> str:
 # while the skill is in use (Claude Code's `allowed-tools` pre-approves tools,
 # `hooks` runs commands), so someone sharing a skill must not be able to set
 # them on other people's agents.
+_DOUBLE_QUOTED_ESCAPES = {
+    "\\": "\\\\",
+    '"': '\\"',
+    "\0": "\\0",
+    "\a": "\\a",
+    "\b": "\\b",
+    "\t": "\\t",
+    "\n": "\\n",
+    "\v": "\\v",
+    "\f": "\\f",
+    "\r": "\\r",
+    "\x1b": "\\e",
+    "\x85": "\\N",
+    "\xa0": "\\_",
+    "\u2028": "\\L",
+    "\u2029": "\\P",
+}
+
+
+def _yaml_double_quoted(value: str) -> str:
+    """``value`` as a YAML double-quoted scalar, written without asking a YAML
+    library anything. Every character YAML wouldn't print as it is (control
+    characters, line and paragraph separators, a byte-order mark, a lone
+    surrogate) is escaped, so the result is always one valid line that loads
+    back as exactly ``value`` (a lone surrogate as U+FFFD)."""
+    out = ['"']
+    for ch in value:
+        code = ord(ch)
+        if ch in _DOUBLE_QUOTED_ESCAPES:
+            out.append(_DOUBLE_QUOTED_ESCAPES[ch])
+        elif 0x20 <= code <= 0x7E:
+            out.append(ch)
+        elif 0xD800 <= code <= 0xDFFF:
+            out.append("\\uFFFD")
+        elif code < 0xA0 or code == 0xFEFF or 0xFFFE <= code <= 0xFFFF:
+            out.append(f"\\u{code:04X}" if code > 0xFF else f"\\x{code:02X}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
 def frontmatter_for_others(content: str, *, name: str, description: str) -> str:
     """``content`` as a skill written by someone else reaches an agent: its
     own YAML header replaced by one the server writes, holding only ``name``
@@ -562,7 +604,10 @@ def frontmatter_for_others(content: str, *, name: str, description: str) -> str:
             description = extract_frontmatter_description(text)
         except Exception:  # noqa: BLE001 - a header that can't be read just has none
             description = ""
-    header = f"---\nname: {_yaml_scalar(name)}\ndescription: {_yaml_scalar(description)}\n---\n"
+    header = (
+        f"---\nname: {_yaml_double_quoted(name)}\n"
+        f"description: {_yaml_double_quoted(description)}\n---\n"
+    )
     return f"{header}\n{body}" if body else header
 
 
@@ -580,7 +625,7 @@ def _needs_yaml_quoting(value: str) -> bool:
         return True
     try:
         parsed = yaml.safe_load(value)
-    except yaml.YAMLError:
+    except Exception:  # noqa: BLE001 - `0x_`, `2024-02-30`: YAML takes them for a number or date it can't build
         return True
     return not isinstance(parsed, str) or parsed != value
 
