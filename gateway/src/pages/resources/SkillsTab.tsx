@@ -36,6 +36,7 @@ import {
 import {
   RemovalNoticeLines,
   SharingLoadErrors,
+  KeptChip,
   SkillAccessChip,
   useNarrow,
   useSkillSharingState,
@@ -49,7 +50,15 @@ interface Props {
 const NOUN = { one: "skill", other: "skills" };
 
 /** Whose a skill is, as its row says it: the viewer's own are "You". */
-const ownerLabel = (skill: SkillSummary) => (canEdit(skill) ? "You" : skillOwnerName(skill));
+// A kept copy is the viewer's row, but whose skill it was is what to show.
+const ownerLabel = (skill: SkillSummary) =>
+  skill.kept ? skillOwnerName(skill.kept) : canEdit(skill) ? "You" : skillOwnerName(skill);
+
+/** The Access cell: a kept copy says it no longer gets updates. */
+function AccessCell({ row }: { row: SkillSummary }) {
+  return row.kept ? <KeptChip /> : <SkillAccessChip shared={isShared(row)} />;
+}
+const accessValue = (row: SkillSummary) => (row.kept ? "kept" : isShared(row) ? "shared" : "private");
 
 const SEARCH = {
   label: "Search skills by title, short name, description or owner",
@@ -61,8 +70,8 @@ const SELECT_FILTERS = [
   { field: "access", label: "Access", allLabel: "Any access" },
 ];
 
-/** The viewer's own skills, and every skill someone shares with the workspace. */
-const loadAll = () => loadSkills("all");
+/** The viewer's own skills, the copies they keep, and every skill someone shares with the workspace. */
+const loadAll = () => loadSkills("all", { includeKept: true });
 
 /** Each owner the rows hold, by id, the viewer first. */
 function ownerOptions(rows: readonly SkillSummary[]): FilterOption[] {
@@ -193,7 +202,7 @@ function SkillRows({ rows, onImport }: { rows: SkillSummary[]; onImport?: () => 
                   <Typography variant="body2" noWrap sx={{ fontWeight: 500, minWidth: 0 }}>
                     {row.title}
                   </Typography>
-                  <SkillAccessChip shared={isShared(row)} />
+                  <AccessCell row={row} />
                   {row.delivery_warning && <HeaderErrorChip />}
                 </Stack>
                 <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 0.25 }}>
@@ -314,16 +323,17 @@ export default function SkillsTab({ refreshKey, onImport }: Props) {
       {
         field: "access",
         headerName: "Access",
-        width: 120,
-        valueGetter: (_value, row) => (isShared(row) ? "Shared" : "Private"),
+        width: 170,
+        valueGetter: (_value, row) => (row.kept ? "No longer updated" : isShared(row) ? "Shared" : "Private"),
         filter: {
-          value: (row) => (isShared(row) ? "shared" : "private"),
+          value: accessValue,
           options: [
-            ...(rows.some((row) => !isShared(row)) ? [{ value: "private", label: "Private" }] : []),
-            ...(rows.some(isShared) ? [{ value: "shared", label: "Shared" }] : []),
+            ...(rows.some((row) => accessValue(row) === "private") ? [{ value: "private", label: "Private" }] : []),
+            ...(rows.some((row) => accessValue(row) === "shared") ? [{ value: "shared", label: "Shared" }] : []),
+            ...(rows.some((row) => row.kept) ? [{ value: "kept", label: "No longer updated" }] : []),
           ],
         },
-        renderCell: ({ row }) => <SkillAccessChip shared={isShared(row)} />,
+        renderCell: ({ row }) => <AccessCell row={row} />,
       },
       {
         field: "owner_name",

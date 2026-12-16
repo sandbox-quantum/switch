@@ -492,6 +492,51 @@ describe('deleting a skill', () => {
   });
 });
 
+describe('a copy you keep of a skill someone stopped sharing', () => {
+  it('is in your Library, marked, with no menu, and its page offers Detach on each agent', async () => {
+    rpcMock.listSkills.mockResolvedValue([keptCopy()]);
+    await mount(
+      <SkillsPanel serverId="srv" workspaceId="ws" skillId={null} createNonce={0} sharing />
+    );
+    expect(rpcMock.listSkills).toHaveBeenCalledWith({
+      workspaceId: 'ws',
+      scope: 'all',
+      includeKept: true,
+    });
+    const card = container.querySelector('[data-skill-card="sk-kept"]') as HTMLElement;
+    expect(card.textContent).toContain('No longer updated');
+    expect(card.textContent).toContain('From Ada Lovelace · version from 10 Dec');
+    expect(card.textContent).toContain('In 1 of your agents');
+    expect(card.querySelector('[aria-label="Triage actions"]')).toBeNull();
+
+    rpcMock.getSkill.mockResolvedValue(keptCopy({ attachedAgents: [{ id: 'a1', name: 'scout' }] }));
+    rpcMock.detachAgentSkill.mockResolvedValue(undefined);
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await mount(page('sk-kept'));
+    expect(button(/Attach to agent/)).toBeUndefined();
+    expect(button(/Duplicate to my Library/)).toBeDefined();
+    await act(async () => button('Detach from scout')?.click());
+    expect(asked().title).toBe('Detach "Triage"?');
+    await act(async () => asked().run?.());
+    expect(rpcMock.detachAgentSkill).toHaveBeenCalledWith({
+      workspaceId: 'ws',
+      agentId: 'a1',
+      skillId: 'sk-kept',
+    });
+  });
+
+  it("doesn't tell an agent holding one that there are no skills", async () => {
+    rpcMock.listAgentSkills.mockResolvedValue([keptCopy()]);
+    rpcMock.listSkills.mockResolvedValue([]);
+    await mount(
+      <AgentSkillsTab serverId="srv" workspaceId="ws" agentId="a1" agentName="Scout" sharing />
+    );
+    expect(container.textContent).toContain('No other skills to attach right now.');
+    expect(container.textContent).not.toContain('No skills to attach yet.');
+  });
+});
+
 describe("when the sharing state can't be read", () => {
   it('says so, rather than taking it for sharing on and no notices', async () => {
     rpcMock.getSkillSharingSetting.mockRejectedValue(new Error('Server error'));

@@ -47,6 +47,7 @@ import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import { appState } from '@renderer/lib/stores/app-state';
 import { SearchInput } from '@renderer/lib/ui/search-input';
 import type {
+  LibrarySkillAttachedAgent,
   LibrarySkillDetail,
   LibrarySkillSummary,
   SkillScope,
@@ -63,6 +64,7 @@ import {
   invalidateSkills,
   isSkillNotFound,
   skillDetailKey,
+  librarySkillsKey,
   skillsListKey,
   skillsScopeKey,
 } from './skill-queries';
@@ -91,12 +93,14 @@ import {
 import {
   deleteQuestion,
   duplicateToLibrary,
+  detachKeptQuestion,
   makePrivateQuestion,
   LoadFailure,
   RemovalNoticeLines,
   removeQuestion,
   shareQuestion,
   useSharingState,
+  KeptBadge,
   SharedBadge,
   SkillAgentChips,
   SkillCallout,
@@ -205,11 +209,12 @@ export function SkillsPanel({
   // A server that can't share is not asked for a scope: it lists the caller's own.
   const scope: SkillScope | null = sharing ? (mineOnly ? 'mine' : 'all') : null;
   const list = useQuery({
-    queryKey: scope ? skillsScopeKey(workspaceId ?? '', scope) : skillsListKey(workspaceId ?? ''),
+    // The Library also lists the copies the person keeps; the attach pickers never do.
+    queryKey: scope ? librarySkillsKey(workspaceId ?? '', scope) : skillsListKey(workspaceId ?? ''),
     queryFn: () =>
       rpc.workspaces.listSkills({
         workspaceId: workspaceId as string,
-        ...(scope ? { scope } : {}),
+        ...(scope ? { scope, includeKept: true } : {}),
       }),
     enabled: workspaceId !== null,
   });
@@ -544,6 +549,8 @@ function SkillCard({
 }) {
   const mine = skill.canEdit;
   const shared = isShared(skill);
+  // A copy the person keeps of a skill someone stopped sharing.
+  const kept = skill.kept;
   return (
     <div
       role="listitem"
@@ -577,7 +584,15 @@ function SkillCard({
           <span className="truncate font-mono">{skill.slug}</span>
           <span aria-hidden>·</span>
           {/* The badge marks your own reach; someone else's skill just says it. */}
-          {!shared ? <span>Private</span> : mine ? <SharedBadge mine /> : <span>Shared</span>}
+          {kept ? (
+            <KeptBadge />
+          ) : !shared ? (
+            <span>Private</span>
+          ) : mine ? (
+            <SharedBadge mine />
+          ) : (
+            <span>Shared</span>
+          )}
           {sharing && skill.hasScripts && (
             <>
               <span aria-hidden>·</span>
@@ -588,7 +603,11 @@ function SkillCard({
         <div className="mt-auto flex flex-col gap-1.5 border-t border-border pt-2.5 text-xs text-foreground-muted">
           {/* Wraps rather than cuts off: when it changed is what matters here. */}
           <span>
-            {mine ? (
+            {kept ? (
+              <>
+                From {skillOwnerName(kept)} · version from {skillDate(skill.updatedAt, now)}
+              </>
+            ) : mine ? (
               'Owned by you'
             ) : (
               <>
@@ -1144,6 +1163,27 @@ function ReadOnlySkillPage({
   const confirm = useShowModal('confirmActionModal');
   const askRemove = () =>
     void askRemoveFromWorkspace(workspaceId, skill, confirm, setError, onChanged, onBack);
+  // A kept copy can't be attached again, so detaching it asks first; off its
+  // last agent it is gone, and so is this page.
+  const askDetachKept = (agent: LibrarySkillAttachedAgent) =>
+    confirm({
+      ...detachKeptQuestion({ ...skill, attachedAgentsCount: skill.attachedAgents.length }),
+      run: async () => {
+        setError(null);
+        try {
+          await rpc.workspaces.detachAgentSkill({
+            workspaceId,
+            agentId: agent.id,
+            skillId: skill.id,
+          });
+        } catch (err) {
+          setError(failureText(err, 'Could not detach skill.'));
+          return;
+        }
+        if (skill.attachedAgents.length <= 1) onBack();
+        await onChanged();
+      },
+    });
 
   const duplicate = async () => {
     setError(null);
@@ -1275,7 +1315,10 @@ function ReadOnlySkillPage({
           <p className="text-muted-foreground mt-1 text-xs">None of your agents yet.</p>
         ) : (
           <div className="mt-2">
-            <SkillAgentChips agents={skill.attachedAgents} />
+            <SkillAgentChips
+              agents={skill.attachedAgents}
+              onDetach={kept ? askDetachKept : undefined}
+            />
           </div>
         )}
       </div>

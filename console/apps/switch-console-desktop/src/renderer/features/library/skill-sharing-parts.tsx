@@ -108,7 +108,14 @@ export function SkillCallout({
 }
 
 /** The caller's agents that have a skill, as chips. */
-export function SkillAgentChips({ agents }: { agents: readonly LibrarySkillAttachedAgent[] }) {
+export function SkillAgentChips({
+  agents,
+  onDetach,
+}: {
+  agents: readonly LibrarySkillAttachedAgent[];
+  /** Offer Detach on each agent: a kept copy's page, where that is all there is to do. */
+  onDetach?: (agent: LibrarySkillAttachedAgent) => void;
+}) {
   return (
     <ul className="flex flex-wrap gap-2">
       {agents.map((agent) => (
@@ -122,6 +129,16 @@ export function SkillAgentChips({ agents }: { agents: readonly LibrarySkillAttac
             <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-900 emdark:text-amber-200">
               not active yet
             </span>
+          )}
+          {onDetach && (
+            <button
+              type="button"
+              className="ml-1 text-foreground-muted hover:text-destructive"
+              aria-label={`Detach from ${agent.displayName || agent.name}`}
+              onClick={() => onDetach(agent)}
+            >
+              Detach
+            </button>
           )}
         </li>
       ))}

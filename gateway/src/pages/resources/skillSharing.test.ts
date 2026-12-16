@@ -72,6 +72,10 @@ describe("skill sharing words", () => {
       "Its owner left the workspace on 2026-12-11. Your agents keep this version, and nobody can change it. Duplicate it to make your own.",
     );
     expect(keptPageText(kept({ reason: "deleted" }))).toMatch(/^Its owner deleted this skill on /);
+    // Shared again, it comes back on its own, and the page says so.
+    expect(keptPageText(kept())).toMatch(
+      / Duplicate it to make your own\. If Ada Lovelace shares it again, your agents go back to the live skill\.$/,
+    );
     expect(keptPageText(kept({ owner_in_workspace: false }))).toMatch(/^A former member stopped sharing this skill/);
     // Nobody can fix a kept copy that can't be delivered, so it doesn't point at an owner.
     expect(readerDeliveryWarning({ kept: kept() })).toBe(

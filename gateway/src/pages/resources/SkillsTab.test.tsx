@@ -53,6 +53,32 @@ describe("Resources → Skills tab", () => {
     expect(screen.getByRole("button", { name: /New skill/i })).toBeTruthy();
   });
 
+  it("lists the copies the user keeps, marked and with whose skill each was", async () => {
+    const calls = answer({
+      "GET /skills": [
+        200,
+        [
+          skill("triage", {
+            title: "Triage",
+            can_edit: false,
+            read_visibility: "private",
+            attached_agents_count: 1,
+            kept: { owner_name: "Grace Hopper", owner_in_workspace: true, kept_at: "2026-12-11T09:00:00Z", reason: "unshared" },
+          }),
+        ],
+      ],
+    });
+    render(
+      <MemoryRouter initialEntries={["/resources?tab=skills"]}>
+        <ResourcesPage />
+      </MemoryRouter>,
+    );
+    const row = (await screen.findByText("Triage")).closest<HTMLElement>('[role="row"]')!;
+    expect(within(row).getByText("No longer updated")).toBeTruthy();
+    expect(within(row).getByText("Grace Hopper")).toBeTruthy();
+    expect(calls.find((call) => call.path === "/skills")?.query).toBe("scope=all&include_kept=true");
+  });
+
   it("lists what other people share beside the user's own, saying whose each is", async () => {
     answer({
       "GET /skills": [
@@ -81,7 +107,7 @@ describe("Resources → Skills tab", () => {
     expect(within(mine).getByText("Private")).toBeTruthy();
     expect(within(mine).getByText("You")).toBeTruthy();
     // The list asks for everyone's shared skills, not only the user's own.
-    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toContain("/gateway/skills?scope=all");
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toContain("/gateway/skills?scope=all&include_kept=true");
   });
 
   it("renders the empty state when the user has no skills yet", async () => {
@@ -127,7 +153,7 @@ describe("Resources → Skills tab", () => {
       } as unknown as ReturnType<typeof useAuth>);
       answer({
         "GET /skills/sharing-setting": [200, { members_can_share_skills: false }],
-        "GET /skills?scope=all": [200, [skill("release-checklist", { can_edit: true })]],
+        "GET /skills?scope=all&include_kept=true": [200, [skill("release-checklist", { can_edit: true })]],
         "GET /skills?scope=hidden": [200, [hidden]],
       });
       render(

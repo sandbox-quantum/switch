@@ -3856,8 +3856,12 @@ export async function loadSkillLimits(): Promise<SkillLimitsResponse> {
 
 /** The viewer's skills, and with `all` the ones other people in the workspace
  * share. Kept copies are never listed: they show on the agent that has one. */
-export async function loadSkills(scope: "mine" | "all" | "hidden" = "mine"): Promise<SkillSummary[]> {
-  return jsonRequest<SkillSummary[]>(`/skills?scope=${scope}`, "GET");
+export async function loadSkills(
+  scope: "mine" | "all" | "hidden" = "mine",
+  /** Add the copies the viewer keeps of skills other people stopped sharing: the Library list only. */
+  { includeKept = false }: { includeKept?: boolean } = {},
+): Promise<SkillSummary[]> {
+  return jsonRequest<SkillSummary[]>(`/skills?scope=${scope}${includeKept ? "&include_kept=true" : ""}`, "GET");
 }
 
 export interface SkillSharingSetting {

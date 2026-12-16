@@ -119,7 +119,10 @@ export function keptRowText(kept: LibrarySkillKept, updatedAt: string, now: Date
 
 /** On a kept copy's page, after "No longer updated." */
 export function keptPageText(kept: LibrarySkillKept, now: Date): string {
-  return `${keptCause(kept, 'this skill', now)} Your agents keep this version, and nobody can change it. Duplicate it to make your own.`;
+  const text = `${keptCause(kept, 'this skill', now)} Your agents keep this version, and nobody can change it. Duplicate it to make your own.`;
+  // Shared again, it comes back to the agents that still have this copy.
+  if (kept.reason !== 'unshared' || !kept.ownerInWorkspace) return text;
+  return `${text} If ${skillOwnerName(kept)} shares it again, your agents go back to the live skill.`;
 }
 
 /**

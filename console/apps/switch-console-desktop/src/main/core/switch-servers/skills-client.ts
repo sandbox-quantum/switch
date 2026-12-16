@@ -299,9 +299,14 @@ export async function fetchSkillLimits(server: SwitchServer): Promise<SkillLimit
  */
 export async function fetchSkills(
   server: SwitchServer,
-  scope?: SkillListScope
+  scope?: SkillListScope,
+  /** Add the copies the caller keeps of skills other people stopped sharing. For the Library list only. */
+  includeKept = false
 ): Promise<LibrarySkillSummary[]> {
-  const path = scope ? `/skills?scope=${scope}` : '/skills';
+  const query = new URLSearchParams();
+  if (scope) query.set('scope', scope);
+  if (includeKept) query.set('include_kept', 'true');
+  const path = query.size > 0 ? `/skills?${query.toString()}` : '/skills';
   const res = await gatewayFetch(server, path, { authenticated: true });
   return ((await res.json()) as SkillSummaryJson[]).map(mapSummary);
 }

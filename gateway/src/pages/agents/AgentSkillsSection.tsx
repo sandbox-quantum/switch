@@ -303,7 +303,10 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
           ) : (
             <Typography variant="body2" sx={{ color: "text.secondary" }}>
               {library.length === 0
-                ? "No skills to attach yet. "
+                ? // A copy kept on the agent isn't in the picker: don't say there's nothing.
+                  attachedList.length > 0
+                  ? "No other skills to attach right now. "
+                  : "No skills to attach yet. "
                 : "Every skill you can use is already attached to this agent. "}
               <MuiLink component={RouterLink} to={SKILLS_PATH} underline="hover">
                 Open Resources → Skills

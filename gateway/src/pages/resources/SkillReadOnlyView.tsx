@@ -3,7 +3,8 @@ import { Alert, Box, Button, Chip, Divider, Stack, TextField, Typography } from 
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import PageHeader from "../../components/PageHeader";
-import { type SkillDetail, duplicateSkill } from "../../data/api";
+import ConfirmDialog from "../../components/ConfirmDialog";
+import { type SkillAttachedAgent, type SkillDetail, detachAgentSkill, duplicateSkill } from "../../data/api";
 import { MONO_SX } from "../../theme/format";
 import AttachSkillDialog from "./AttachSkillDialog";
 import { ReadOnlyBanner } from "./detailParts";
@@ -23,6 +24,7 @@ import {
   skillPath,
 } from "./skillSharing";
 import {
+  detachKeptQuestion,
   RemoveFromWorkspaceButton,
   SkillAccessChip,
   SkillAgentChips,
@@ -60,6 +62,8 @@ export default function SkillReadOnlyView({ skill, fromAgent, admin = false, onG
   const [attachOpen, setAttachOpen] = useState(false);
   const [duplicating, setDuplicating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The agent whose kept copy the viewer is being asked about detaching.
+  const [detaching, setDetaching] = useState<SkillAttachedAgent | null>(null);
   const kept = skill.kept ?? null;
   // Seen only because the viewer is an admin and sharing is off: Remove is all.
   const hidden = skill.hidden_by_sharing_off === true;
@@ -226,10 +230,24 @@ export default function SkillReadOnlyView({ skill, fromAgent, admin = false, onG
             None of your agents yet.
           </Typography>
         ) : (
-          <SkillAgentChips agents={skill.attached_agents} />
+          <SkillAgentChips agents={skill.attached_agents} onDetach={kept ? setDetaching : undefined} />
         )}
       </Stack>
 
+      {detaching && (
+        <ConfirmDialog
+          open
+          {...detachKeptQuestion({ ...skill, attached_agents_count: skill.attached_agents.length })}
+          onConfirm={async () => {
+            await detachAgentSkill(detaching.id, skill.id);
+            setDetaching(null);
+            // Off its last agent the copy is gone, and so is this page.
+            if (skill.attached_agents.length <= 1) navigate(SKILLS_PATH, { replace: true });
+            else onChanged();
+          }}
+          onClose={() => setDetaching(null)}
+        />
+      )}
       {attachOpen && (
         <AttachSkillDialog
           skill={skill}
