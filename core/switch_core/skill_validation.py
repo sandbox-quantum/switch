@@ -549,7 +549,9 @@ def _needs_yaml_quoting(value: str) -> bool:
         return True
     try:
         parsed = yaml.safe_load(value)
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):
+        # ValueError: YAML took it for a date with no such day, or a number
+        # with no digits (`2001-02-30`, `0x_`). Quoted, it is text.
         return True
     return not isinstance(parsed, str) or parsed != value
 

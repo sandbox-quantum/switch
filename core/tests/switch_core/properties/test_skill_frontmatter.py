@@ -484,28 +484,17 @@ def _headers(draw: st.DrawFn, save: tuple[str, str, bool]) -> list[Entry]:
     return list(draw(st.permutations(entries)))
 
 
-def _yaml_cannot_read(name: str) -> bool:
-    """Whether YAML, asked what `name` is, fails: a date with no such day, or
-    a number with no digits."""
-    try:
-        yaml.safe_load(name)
-    except ValueError:
-        return True
-    return False
-
-
 def _is_skipped_today(about: tuple[str, str, bool], entries: list[Entry]) -> bool:
     """Left out of the generated saves, because it fails today (reported; the
     first test at the foot of this file). A save that clears the description
     stores the header without one, and delivery writes one in afterwards.
     Where that later edit fails, the skill was saved and is skipped: over a
-    description that is a list at the margin, and under a name YAML cannot
-    read."""
+    description that is a list at the margin."""
     name, description, header_may_describe = about
     if description.strip() or header_may_describe:
         return False
     listed = ("description", ("description:", *_LIST_AT_THE_MARGIN))
-    return listed in entries or _yaml_cannot_read(name)
+    return listed in entries
 
 
 @st.composite
@@ -710,25 +699,30 @@ def test_a_saved_skill_is_delivered_and_keeps_what_the_save_does_not_own() -> No
 @pytest.mark.parametrize(
     ("name", "header"),
     [
-        pytest.param("notes", "name: notes\ndescription:\n- a\n- b", id="over-a-list"),
+        pytest.param(
+            "notes",
+            "name: notes\ndescription:\n- a\n- b",
+            id="over-a-list",
+            marks=pytest.mark.xfail(
+                strict=True,
+                raises=AssertionError,
+                reason=(
+                    "A save that clears the description (an empty one sent "
+                    "with the save) finds the name right and no description "
+                    "to remove, and stores the file unedited. Delivery then "
+                    "writes a description into the header, and over a "
+                    "`description` that is a list at the margin the list's "
+                    "lines are left behind, the header no longer parses, and "
+                    "the skill is skipped at delivery. Either refusing the "
+                    "save or storing a header that delivers would pass. "
+                    "Remove this mark, and `_is_skipped_today`, once "
+                    "`render_skill_markdown` does one of them."
+                ),
+            ),
+        ),
+        # A name YAML would read as a date with no such day: the edit quotes it.
         pytest.param("2001-02-30", 'name: "2001-02-30"', id="a-name-yaml-cannot-read"),
     ],
-)
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "A save that clears the description (an empty one sent with the "
-        "save) finds the name right and no description to remove, and "
-        "stores the file unedited. Delivery then writes a description into "
-        "the header, and where that edit fails the skill is skipped at "
-        "delivery: over a `description` that is a list at the margin the "
-        "list's lines are left behind and the header no longer parses, and "
-        "under a name YAML cannot read (a date with no such day) the edit "
-        "itself raises. Either refusing the save or storing a header that "
-        "delivers would pass. Remove this mark, and `_is_skipped_today`, "
-        "once `render_skill_markdown` does one of them."
-    ),
 )
 def test_a_skill_saved_with_its_description_cleared_is_delivered(
     name: str, header: str

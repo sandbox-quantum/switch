@@ -1,0 +1,31 @@
+"""Saves through the gateway that once stored a SKILL.md header create would
+refuse, or refused a skill the name rule allows. Each is a regression pin for
+a bug `skills.saved-skill-renders` found; the property holds the rule itself.
+"""
+
+from __future__ import annotations
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from tests.switch_core.gateway.agent_route_harness import add_user
+from tests.switch_core.gateway.test_skills_routes import _gateway_client
+
+
+@pytest.mark.parametrize("name", ["2001-02-30", "0x_"])
+async def test_a_name_yaml_would_misread_is_saved_quoted_and_delivers(
+    session_factory: async_sessionmaker[AsyncSession], name: str
+) -> None:
+    async with session_factory() as session:
+        alice = await add_user(session, name="alice-names")
+        await session.commit()
+
+    async with _gateway_client(session_factory, user_ref=[alice]) as client:
+        created = await client.post(
+            "/gateway/skills", json={"slug": name, "content": "# Steps\n"}
+        )
+        assert created.status_code == 201, created.text
+        detail = (await client.get(f"/gateway/skills/{created.json()['id']}")).json()
+
+    assert detail["content"].startswith(f'---\nname: "{name}"\n')
+    assert detail["delivery_warning"] is None
