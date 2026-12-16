@@ -1340,7 +1340,7 @@ async def test_a_box_moved_back_that_doesnt_start_either_is_rollback_failed(
     await _moved(app)
     await _sweep(app)
     assert (await _request(app)).phase == "back"
-    await _box(app, state="error")
+    await _box(app, state="error", reported_at=datetime.now(UTC) + timedelta(seconds=1))
     await _sweep(app)
     request = await _request(app)
     assert (request.state, request.error) == ("failed", "rollback_failed")
@@ -1364,7 +1364,7 @@ async def test_a_box_moved_back_or_stuck_raises_the_teams_alert(app) -> None:  #
     await _to_action(app)
     await _moved(app)
     await _sweep(app)
-    await _box(app, state="error")
+    await _box(app, state="error", reported_at=datetime.now(UTC) + timedelta(seconds=1))
     await _sweep(app)
     assert (await _request(app)).error == "rollback_failed"
     assert await _open_alerts(app) == {"box_update_stuck"}
@@ -1799,7 +1799,7 @@ async def test_an_asleep_box_moved_is_checked_when_it_next_wakes(app) -> None:  
     await _box(app, desired_state="running", stop_reason=None, state="provisioning")
     await _sweep(app)
     assert (await _request(app)).state == "starting"
-    await _box(app, state="error")
+    await _box(app, state="error", reported_at=datetime.now(UTC) + timedelta(seconds=1))
     await _sweep(app)
     request = await _request(app)
     assert (request.state, request.phase) == ("restarting", "back")
@@ -2120,7 +2120,7 @@ async def test_moving_back_marks_the_replies_it_cuts(app) -> None:  # type: igno
     assert (await _request(app)).state == "starting"
     await asyncio.sleep(0.01)
     await _turn(app, room_id=room_id)  # started on the new version
-    await _box(app, state="error")
+    await _box(app, state="error", reported_at=datetime.now(UTC) + timedelta(seconds=1))
     await _sweep(app)
     request = await _request(app)
     assert (request.state, request.phase) == ("restarting", "back")
@@ -2159,10 +2159,49 @@ async def test_an_alert_that_fails_to_send_is_tried_again(app, monkeypatch) -> N
     await _to_action(app)
     await _moved(app)
     await _sweep(app)
-    await _box(app, state="error")
+    await _box(app, state="error", reported_at=datetime.now(UTC) + timedelta(seconds=1))
     await _sweep(app)
     assert (await _request(app)).error == "rollback_failed"
     assert await _open_alerts(app) == set()
     await _sweep(app)
     assert await _open_alerts(app) == {"box_update_stuck"}
     assert (await _request(app)).alert_due is None
+
+
+async def test_a_box_in_error_on_the_new_version_is_moved_back(app) -> None:  # type: ignore[no-untyped-def]
+    """Found on a local cluster: Core's own start timeout puts a box that
+    can't start on the new image in `error`, and it stays there with no pod.
+    It's moved back from there (no `stopped` ever comes), woken, seen ready
+    on its old version, and the card says so for a day, alert and email
+    included."""
+    await _press(app)
+    await _sweep(app)
+    await _to_action(app)
+    await _moved(app)
+    await _sweep(app)
+    assert (await _request(app)).state == "starting"
+    await _box(app, image=NEW, state="error")
+    await _sweep(app)
+    request = await _request(app)
+    assert (request.state, request.phase) == ("restarting", "back")
+    # Asleep again, but Core still says `error`: the move back goes ahead.
+    await _sweep(app)
+    assert (await _request(app)).action_id is not None
+    back = await _moved(app)
+    assert back["direction"] == "back"
+    await _sweep(app)
+    assert (await _request(app)).state == "starting"
+    await _sweep(app)  # still `error` from before its wake: not a failure yet
+    assert (await _request(app)).state == "starting"
+    await _box(
+        app,
+        image=OLD,
+        state="ready",
+        reported_at=datetime.now(UTC) + timedelta(seconds=1),
+    )
+    await _sweep(app)
+    request = await _request(app)
+    assert (request.state, request.error) == ("failed", "start_failed")
+    assert await _open_alerts(app) == {"box_update_moved_back"}
+    assert [n["error"] for n in app.notices.calls] == ["start_failed"]
+    assert (await _version(app))["update"]["error"] == "start_failed"

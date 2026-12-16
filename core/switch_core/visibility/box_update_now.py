@@ -1182,7 +1182,12 @@ async def _step(
                 # Woken before it could be moved (a wake past its hold, or its
                 # owner): it runs where it was.
                 _finish(session, request, "failed", now, _failed_move(request))
-            elif machine.state == "stopped":
+            elif machine.state == "stopped" or (
+                # A box Core gave up starting (its own start timeout) stays in
+                # `error`, with no pod, once asked to sleep: as good as
+                # stopped for the move (the operator still checks it's at 0).
+                machine.state == "error" and machine.desired_state == "stopped"
+            ):
                 request.action_id = uuid4().hex
                 request.action_at = now
                 request.updated_at = now
@@ -1286,13 +1291,19 @@ async def _step(
         _finish(session, request, "failed", now, "update_failed")
         return False
     late = request.woken_at is not None and now - request.woken_at > START_WITHIN
-    if request.phase == "back" and (machine.state == "error" or late):
+    # `error` counts only once reported since its wake: a box moved back from
+    # `error` still shows it until its old version starts.
+    if request.phase == "back" and (
+        (machine.state == "error" and reported_since) or late
+    ):
         logger.error(
             "A box moved back after its owner's update didn't start on its "
             "old image either"
         )
         _finish(session, request, "failed", now, "rollback_failed")
         return False
+    if request.phase == "back":
+        return False  # back on its old version: waits for it, or `late`, above
     if machine.state == "error" or late:
         if request.previous_image is None:
             _finish(session, request, "failed", now, "rollback_failed")
