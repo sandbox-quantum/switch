@@ -8,6 +8,7 @@ Pure functions, so each property runs many more examples than a machine.
 from __future__ import annotations
 
 import re
+from collections import Counter
 
 import hypothesis.strategies as st
 import pytest
@@ -211,7 +212,12 @@ def test_a_split_on_line_boundaries_joins_back_to_the_original(
 
 # ── Slack ────────────────────────────────────────────────────────────────────
 
-_PEOPLE = {"alice": "U0ALICE", "bob.smith": "U0BOB", "carol-x": "W0CAROL"}
+_PEOPLE = {
+    "alice": "U0ALICE",
+    "bob": "U0OTHER",
+    "bob.smith": "U0BOB",
+    "carol-x": "W0CAROL",
+}
 
 
 def _slack() -> SlackAdapter:
@@ -237,7 +243,8 @@ _PLAIN = st.text(
     max_size=20,
 ).filter(lambda text: not re.search(r"&(?:amp|lt|gt);", text))
 _MENTION = st.tuples(
-    st.sampled_from(sorted(_PEOPLE)), st.sampled_from(["", ".", ",", "!", "?", ":"])
+    st.sampled_from(sorted(_PEOPLE)),
+    st.sampled_from(["", ".", "...", "-", "_", ",", "!", "?", ":"]),
 ).map(lambda m: f"@{m[0]}{m[1]}")
 # Path segments with balanced parentheses, as in an encyclopedia's
 # `Mercury_(planet)`; Markdown ends a link at an unbalanced one.
@@ -296,11 +303,15 @@ def test_a_body_sent_to_slack_reads_back_as_written(body: str) -> None:
 def test_a_known_person_named_in_a_body_is_mentioned_on_slack(body: str) -> None:
     adapter = _slack()
     sent = adapter.translate_outbound(body)
-    named = set(re.findall(r"@([a-z.-]+?)[.,!?:]?(?=\s|$)", body))
+    counts = Counter(
+        re.findall(r"(?:^|(?<=\s))@([a-z.-]+?)(?:\.\.\.|[.,!?:_-])?(?=\s|$)", body)
+    )
     note(f"sent to Slack: {sent!r}")
 
-    for name in named & set(_PEOPLE):
-        assert f"<@{_PEOPLE[name]}>" in sent, f"@{name} is not a Slack mention"
+    for name, user_id in _PEOPLE.items():
+        assert sent.count(f"<@{user_id}>") == counts[name], (
+            f"@{name} mention count mismatch"
+        )
 
 
 @pytest.mark.property("bridge.slack-markup-roundtrip")
