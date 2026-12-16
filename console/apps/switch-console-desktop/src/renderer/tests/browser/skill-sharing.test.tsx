@@ -509,7 +509,13 @@ describe('a copy you keep of a skill someone stopped sharing', () => {
     expect(card.textContent).toContain('In 1 of your agents');
     expect(card.querySelector('[aria-label="Triage actions"]')).toBeNull();
 
-    rpcMock.getSkill.mockResolvedValue(keptCopy({ attachedAgents: [{ id: 'a1', name: 'scout' }] }));
+    rpcMock.getSkill.mockResolvedValue(
+      keptCopy({
+        attachedAgents: [
+          { id: 'a1', name: 'scout', displayName: null, controllerSupportsSkills: true },
+        ],
+      })
+    );
     rpcMock.detachAgentSkill.mockResolvedValue(undefined);
     await act(async () => root.unmount());
     root = createRoot(container);
