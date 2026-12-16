@@ -45,6 +45,7 @@ from switch_core.db.models import (
     Message,
     Room,
     Skill,
+    TenantMember,
     User,
     require_tenant_id,
 )
@@ -418,7 +419,8 @@ async def test_exposed_agent_allows_owner_turn_and_refuses_someone_else(
         det = await detach_skill("owner-skill")
         assert det["attached"] is False
 
-    # Someone else's turn is refused on list, save (create & edit), attach, and detach.
+    # Someone else's turn is refused on list (every scope), save (create & edit),
+    # attach (by name & by skill_id), and detach.
     with call_context(
         CallContext(
             agent_id=open_bot.id,
@@ -428,9 +430,11 @@ async def test_exposed_agent_allows_owner_turn_and_refuses_someone_else(
     ):
         for fn in (
             lambda: list_skills(),
+            lambda: list_skills(scope="shared"),
             lambda: save_skill(name="other-skill", content="# Nope\n"),
             lambda: save_skill(name="owner-skill", content="# Edited\n"),
             lambda: attach_skill("owner-skill"),
+            lambda: attach_skill(skill_id=saved["id"]),
             lambda: detach_skill("owner-skill"),
         ):
             with pytest.raises(PermissionError, match="owner has to ask"):
@@ -1030,3 +1034,266 @@ async def test_tools_follow_skill_sharing(
                 await attach_skill(name=kept["name"], agent_name=peer.name)
         finally:
             disable_agent_management()
+
+
+async def test_list_skills_discovery_scopes_query_and_sharing(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """`list_skills` supports `scope` and `query`, respects sharing, and excludes
+    private skills and kept copies from discovery lists."""
+    owner, mgr, _peer = await _seed_owner_agents(session_factory, owner_name="s-disc")
+    async with session_factory() as session:
+        bob = await add_user(session, name="s-disc-bob")
+        session.add(
+            TenantMember(
+                tenant_id=require_tenant_id(),
+                user_id=bob.id,
+                role="member",
+            )
+        )
+        own_skill = await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="release-notes",
+                title="Release Notes",
+                description="Draft release notes from commits.",
+                owner_id=owner.id,
+                read_visibility="private",
+            ),
+            content="---\nname: release-notes\ndescription: Draft release notes from commits.\n---\n",
+        )
+        own_other = await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="deploy-check",
+                title="Deploy Check",
+                description="Verify pre-deploy checklist.",
+                owner_id=owner.id,
+                read_visibility="private",
+            ),
+            content="---\nname: deploy-check\ndescription: Verify pre-deploy checklist.\n---\n",
+        )
+        bob_shared = await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="standup",
+                title="Daily Standup",
+                description="Write daily release standup summary.",
+                owner_id=bob.id,
+                read_visibility="public",
+            ),
+            content="---\nname: standup\ndescription: Write daily release standup summary.\n---\n",
+        )
+        await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="secret",
+                title="Bob Private",
+                description="Should never be visible to others.",
+                owner_id=bob.id,
+                read_visibility="private",
+            ),
+            content="---\nname: secret\ndescription: Should never be visible to others.\n---\n",
+        )
+        await _SKILL_STORE.attach_to_agent(session, mgr.id, own_other.skill.id)
+        await session.commit()
+
+    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+
+    async def set_sharing(on: bool) -> None:
+        async with session_factory() as session:
+            await _SKILL_STORE.set_sharing_on(session, on)
+            await session.commit()
+
+    with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
+        # Default call: exact legacy shape, no `shared` key.
+        default_res = await list_skills()
+        assert set(default_res.keys()) == {"attached", "library", "library_visible"}
+        assert {s["name"] for s in default_res["library"]} == {
+            own_skill.skill.slug,
+            own_other.skill.slug,
+        }
+
+        # Invalid scope / oversize query refused.
+        with pytest.raises(ValueError, match="mine.*shared.*all"):
+            await list_skills(scope="hidden")
+        with pytest.raises(ValueError, match="200"):
+            await list_skills(query="x" * 201)
+
+        # scope="shared" returns only Bob's shared skill, never Bob's private skill.
+        shared_res = await list_skills(scope="shared")
+        assert "library" not in shared_res
+        assert shared_res["sharing"] == "on"
+        assert len(shared_res["shared"]) == 1
+        [entry] = shared_res["shared"]
+        assert entry["id"] == bob_shared.skill.id
+        assert entry["name"] == "standup"
+        assert entry["owner"] == "s-disc-bob"
+        assert entry["attached"] is False
+        assert entry["has_scripts"] is False
+
+        # scope="all" with query filters both library and shared, never attached.
+        all_q = await list_skills(query="release", scope="all")
+        assert [s["name"] for s in all_q["library"]] == ["release-notes"]
+        assert [s["name"] for s in all_q["shared"]] == ["standup"]
+        assert [s["name"] for s in all_q["attached"]] == ["deploy-check"]
+
+        # Sharing off: shared empty and sharing="off".
+        await set_sharing(False)
+        off_res = await list_skills(scope="shared")
+        assert off_res["shared"] == []
+        assert off_res["sharing"] == "off"
+        await set_sharing(True)
+
+        # Attach Bob's shared skill, then Bob unshares it -> kept copy stays
+        # attached (with owner + kept=True) and appears in neither library nor shared.
+        await attach_skill(skill_id=bob_shared.skill.id)
+        async with session_factory() as session:
+            row = await _SKILL_STORE.get(session, bob_shared.skill.id, for_update=True)
+            assert row is not None
+            await _SKILL_STORE.keep_copies_for_others(session, row, "unshared")
+            row.read_visibility = "private"
+            await session.commit()
+        after_unshare = await list_skills(scope="all")
+        assert after_unshare["shared"] == []
+        assert "standup" not in {s["name"] for s in after_unshare["library"]}
+        kept_attached = next(
+            s for s in after_unshare["attached"] if s["name"] == "standup"
+        )
+        assert kept_attached["owner"] == "s-disc-bob"
+        assert kept_attached["kept"] is True
+
+
+async def test_attach_and_detach_shared_skill(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """`attach_skill` accepts shared skills without scripts by `skill_id`, refuses
+    shared skills with scripts, keeps `name` owner-only, hides unreadable IDs
+    behind the same error as missing IDs, and `detach_skill` removes shared skills."""
+    _owner, mgr, _peer = await _seed_owner_agents(session_factory, owner_name="s-att")
+    async with session_factory() as session:
+        bob = await add_user(session, name="s-att-bob")
+        session.add(
+            TenantMember(
+                tenant_id=require_tenant_id(),
+                user_id=bob.id,
+                role="member",
+            )
+        )
+        bob_shared = await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="standup",
+                title="Standup",
+                description="Write the standup.",
+                owner_id=bob.id,
+                read_visibility="public",
+            ),
+            content="---\nname: standup\ndescription: Write the standup.\n---\n",
+        )
+        bob_scripted = await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="deploy-script",
+                title="Deploy Script",
+                description="Runs a deploy script.",
+                owner_id=bob.id,
+                read_visibility="public",
+            ),
+            content="---\nname: deploy-script\ndescription: Runs a deploy script.\n---\n",
+            files={"scripts/deploy.sh": "#!/bin/sh\necho hi\n"},
+        )
+        await session.commit()
+
+    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+
+    async def set_sharing(on: bool) -> None:
+        async with session_factory() as session:
+            await _SKILL_STORE.set_sharing_on(session, on)
+            await session.commit()
+
+    with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
+        # Both or neither of name and skill_id refused.
+        with pytest.raises(ValueError, match="not both or neither"):
+            await attach_skill()
+        with pytest.raises(ValueError, match="not both or neither"):
+            await attach_skill(name="standup", skill_id=bob_shared.skill.id)
+
+        # `name` only resolves the owner's own Library, never Bob's.
+        with pytest.raises(ValueError, match="skill_id"):
+            await attach_skill(name="standup")
+
+        # Shared skill with scripts is refused with guidance to attach in Console.
+        with pytest.raises(ValueError, match="skill page in Console"):
+            await attach_skill(skill_id=bob_scripted.skill.id)
+
+        # Private skill with scripts gets the same not-found error as a missing ID,
+        # proving the script check runs only after `can_read_skill` (no oracle).
+        async with session_factory() as session:
+            row = await _SKILL_STORE.get(
+                session, bob_scripted.skill.id, for_update=True
+            )
+            assert row is not None
+            row.read_visibility = "private"
+            await session.commit()
+        with pytest.raises(ValueError) as priv_script_exc:
+            await attach_skill(skill_id=bob_scripted.skill.id)
+        with pytest.raises(ValueError) as missing_ref_exc:
+            await attach_skill(skill_id="nonexistent-skill-id")
+        assert str(priv_script_exc.value).replace(bob_scripted.skill.id, "<id>") == str(
+            missing_ref_exc.value
+        ).replace("nonexistent-skill-id", "<id>")
+
+        # Shared skill without scripts attaches by skill_id and names Bob.
+        attached = await attach_skill(skill_id=bob_shared.skill.id)
+        assert attached["attached"] is True
+        assert attached["skill_id"] == bob_shared.skill.id
+        assert attached["name"] == "standup"
+        assert attached["owner"] == "s-att-bob"
+        assert attached["has_scripts"] is False
+
+        # Audit event records skill_owner_id.
+        async with session_factory() as session:
+            audit_row = (
+                await session.execute(
+                    select(AuditEvent).where(
+                        AuditEvent.action == AuditAction.SKILL_ATTACHED_BY_AGENT.value,
+                        AuditEvent.target_id == bob_shared.skill.id,
+                    )
+                )
+            ).scalar_one()
+            assert audit_row is not None
+            assert audit_row.details["skill_owner_id"] == bob.id
+
+        # Detach by name removes the attached shared skill.
+        detached = await detach_skill("standup")
+        assert detached["attached"] is False
+        assert detached["skill_id"] == bob_shared.skill.id
+
+        # Missing skill_id vs unreadable (sharing off / unshared) produce the same error shape.
+        with pytest.raises(ValueError) as missing_exc:
+            await attach_skill(skill_id="nonexistent-skill-id")
+        await set_sharing(False)
+        with pytest.raises(ValueError) as off_exc:
+            await attach_skill(skill_id=bob_shared.skill.id)
+        assert str(off_exc.value).replace(bob_shared.skill.id, "<id>") == str(
+            missing_exc.value
+        ).replace("nonexistent-skill-id", "<id>")
+        await set_sharing(True)
+
+        async with session_factory() as session:
+            row = await _SKILL_STORE.get(session, bob_shared.skill.id, for_update=True)
+            assert row is not None
+            row.read_visibility = "private"
+            await session.commit()
+        with pytest.raises(ValueError) as unshared_exc:
+            await attach_skill(skill_id=bob_shared.skill.id)
+        assert str(unshared_exc.value).replace(bob_shared.skill.id, "<id>") == str(
+            missing_exc.value
+        ).replace("nonexistent-skill-id", "<id>")

@@ -94,13 +94,15 @@ use the web address when there is one, and say plainly where a link opens.
   are both in. That is the whole answer.
 - **"How do I give my agent a skill?":** Create a skill under **Resources → Skills** (in
   Switch Console or the web dashboard), or pick one somebody shares with the workspace
-  there. Then open the agent's page (`switchdash://open/agent/<agent-id>`) and attach it in
-  its **Skills** section. Skills are delivered natively per Switch session (never written
-  to your working directory or global `~/.claude` / `~/.codex`). Changes reach the agent
-  from its next message; a conversation already under way carries on. A shared skill stays
-  its owner's: only they can change it, and each change they save reaches the agent with
-  nothing to approve. Its text and any scripts in it run on the agent, so say whose it is
-  before they attach it.
+  there. Attach it right from the skill's page (**Attach to agent…** or **＋ Attach**),
+  from the agent's page (`switchdash://open/agent/<agent-id>`) in its **Skills** section,
+  or ask the agent to find and attach one (agents can attach shared skills without scripts;
+  shared skills with scripts are attached from the skill's page). Skills are delivered
+  natively per Switch session (never written to your working directory or global
+  `~/.claude` / `~/.codex`). Changes reach the agent from its next message; a conversation
+  already under way carries on. A shared skill stays its owner's: only they can change it,
+  and each change they save reaches the agent with nothing to approve. Its text and any
+  scripts in it run on the agent, so say whose it is before they attach it.
 - **"How do I share a skill with my team?":** A new skill is private. Its owner opens it
   under **Resources → Skills** and sets it to **Shared**. Everyone in the workspace can
   then see it and attach it to their own agents; only the owner can change it, and its

@@ -1859,10 +1859,10 @@ Every Switch tool you call in normal operation, one line each.
 - `list_all_references` — every reference your owner can read, instance-wide.
 - `load_internal_documents` — read the content of attached internal documents.
 - `read_skill` — read a Switch skill attached to you (`SKILL.md` and any companion files by relative `path`).
-- `list_skills` — if your Switch server offers it, list skills attached to this agent and your owner's Switch Library (owner-only).
+- `list_skills` — if your Switch server offers it, list skills attached to this agent and find skills in your owner's Switch Library or shared in the workspace (`query`, `scope`: `"mine"` | `"shared"` | `"all"`; owner-only).
 - `save_skill` — if your Switch server offers it, create or update a skill in your owner's Switch Library (owner-only).
-- `attach_skill` — if your Switch server offers it, attach a Library skill to yourself or another managed agent of your owner (owner-only; targeting another agent requires 'Can manage agents').
-- `detach_skill` — if your Switch server offers it, detach a Library skill from yourself or another managed agent of your owner (owner-only; targeting another agent requires 'Can manage agents').
+- `attach_skill` — if your Switch server offers it, attach a skill from your owner's Library (by `name`) or a shared workspace skill (by `skill_id`; shared skills with scripts must be attached by your owner from the skill page in Console) to yourself or another managed agent of your owner (owner-only; targeting another agent requires 'Can manage agents').
+- `detach_skill` — if your Switch server offers it, detach a Library skill (own or shared) from yourself or another managed agent of your owner (owner-only; targeting another agent requires 'Can manage agents').
 - `create_room_document` — author a document scoped to the connected room.
 - `update_room_document` — change a document you created, or one the room's template made if your owner can edit the room.
 - `delete_room_document` — remove a document you created, or one the room's template made if your owner can edit the room.
