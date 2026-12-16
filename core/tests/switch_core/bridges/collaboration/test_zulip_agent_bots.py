@@ -104,6 +104,7 @@ async def _holding(
         listening=True,
         config=config,
     )
+    adapter.agent_dm_seconds = 3600.0
     _presented(adapter)
     await start(adapter, heard)
     await until(lambda: adapter._queue_id in zulip.queues)
@@ -690,3 +691,31 @@ async def test_an_owner_who_may_not_make_bots_is_the_connections_attention(
     await adapter.stop()
     assert [name for name, _ in failures] == ["notes-helper"]
     assert attention is not None and "Insufficient permission" in attention
+
+
+async def test_a_dm_to_an_agents_bot_is_answered_with_where_it_listens(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    """Switch hears through its own bot alone, so a DM to an agent's bot
+    would go unanswered: it is pointed elsewhere, once in a while for each
+    sender, and marked read either way."""
+    adapter, heard = await _holding(zulip)
+    await adapter.sync_agent_identities([NOTES])
+    bot_id = zulip.agent_bot("Notes Helper")["user_id"]
+    zulip.dm_to(PERSON, (bot_id,), "are you there?")
+    adapter.agent_dm_seconds = 0.01
+    adapter.set_listening(False)
+    adapter.set_listening(True)
+    await until(lambda: not zulip.dm_unread.get(bot_id))
+    zulip.dm_to(PERSON, (bot_id,), "hello?")
+    await until(lambda: not zulip.dm_unread.get(bot_id))
+    await adapter.stop()
+    pointers = [
+        m
+        for m in zulip.messages.values()
+        if m["sender_id"] == bot_id and m["type"] == "private"
+    ]
+    assert len(pointers) == 1
+    assert "Mention me in a channel" in pointers[0]["content"]
+    assert {r["id"] for r in pointers[0]["display_recipient"]} == {bot_id, PERSON}
+    assert heard.messages == []

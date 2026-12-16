@@ -182,6 +182,8 @@ class FakeZulip:
         # Whether a member may add others to a channel they are in, as
         # Zulip's default lets them.
         self.members_add_subscribers = True
+        # Direct messages to accounts other than the bot, unread, by account.
+        self.dm_unread: dict[int, set[int]] = {}
         # An organization admin sees every channel, private ones it is not in
         # too; any other bot sees a private channel only while it is in it.
         self.bot_is_admin = False
@@ -401,6 +403,11 @@ class FakeZulip:
         """A direct message to the bot from `sender`, with `others` too."""
         return self._direct(sender, sorted({sender, BOT_ID, *others}), content)
 
+    def dm_to(self, sender: int, people: tuple[int, ...], content: str) -> int:
+        """A direct message from `sender` to `people`, the bot among them or
+        not."""
+        return self._direct(sender, sorted({sender, *people}), content)
+
     def _direct(self, sender: int, people: list[int], content: str) -> int:
         message = self._message(
             sender,
@@ -417,6 +424,9 @@ class FakeZulip:
             ],
             subject="",
         )
+        for uid in people:
+            if uid not in (sender, BOT_ID):
+                self.dm_unread.setdefault(uid, set()).add(message["id"])
         if BOT_ID not in people:
             return int(message["id"])
         if sender != BOT_ID:
@@ -895,6 +905,23 @@ class FakeZulip:
             case ("DELETE", ["events"]):
                 self.queues.pop(params["queue_id"], None)
                 return ok()
+            case ("GET", ["messages"]) if caller != BOT_ID:
+                narrow = json.loads(params.get("narrow", "[]"))
+                assert narrow == [
+                    {"operator": "is", "operand": "dm"},
+                    {"operator": "is", "operand": "unread"},
+                ], narrow
+                unread = self.dm_unread.get(caller, set())
+                return ok(
+                    messages=[
+                        self._shown(self.messages[i])
+                        for i in sorted(unread)
+                        if i in self.messages
+                    ],
+                    found_newest=True,
+                    found_oldest=True,
+                    found_anchor=True,
+                )
             case ("GET", ["messages"]):
                 return self._messages(params)
             case ("POST", ["messages"]):
@@ -902,7 +929,10 @@ class FakeZulip:
             case ("POST", ["messages", "flags"]):
                 ids = json.loads(data["messages"])
                 if data.get("op") == "add" and data.get("flag") == "read":
-                    self.unread.difference_update(ids)
+                    if caller == BOT_ID:
+                        self.unread.difference_update(ids)
+                    else:
+                        self.dm_unread.get(caller, set()).difference_update(ids)
                 return ok(messages=ids)
             case ("POST", ["messages", "flags", "narrow"]):
                 narrow = json.loads(data["narrow"])

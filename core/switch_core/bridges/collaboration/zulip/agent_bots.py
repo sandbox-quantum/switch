@@ -137,6 +137,10 @@ class AgentBots:
         agent_id = self._agent_of_user.get(user_id)
         return self._bots.get(agent_id) if agent_id is not None else None
 
+    def known(self) -> list[AgentBot]:
+        """Every agent's bot known, under whatever name."""
+        return list(self._bots.values())
+
     def bots(self) -> list[AgentBot]:
         """The bots to post as, each under its agent's name as it is now."""
         return [

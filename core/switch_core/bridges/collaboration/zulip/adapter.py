@@ -506,6 +506,9 @@ class ZulipAdapter(PlatformAdapter):
     #: Seconds an agent posts through the Switch bot in a channel its own bot
     #: could not post in, before its bot is tried there again.
     speakerless_seconds: float = 600.0
+    #: Seconds between looks at the direct messages people sent agents' bots,
+    #: which nobody hears: each is answered with a pointer and marked read.
+    agent_dm_seconds: float = 60.0
 
     def __init__(self, *, config: ZulipConnectionConfig) -> None:
         super().__init__()
@@ -517,6 +520,7 @@ class ZulipAdapter(PlatformAdapter):
         self._started = False
         self._listener: asyncio.Task[None] | None = None
         self._quiet_check: asyncio.Task[None] | None = None
+        self._agent_dm_watch: asyncio.Task[None] | None = None
         self._bot_user_id: int | None = None
         self._bot_name = ""
         self._feature_level = 0
@@ -847,11 +851,18 @@ class ZulipAdapter(PlatformAdapter):
             self._quiet_check = None
         if self._listener is None or self._listener.done():
             self._listener = asyncio.create_task(self._listen())
+        if self._agent_bots is not None and (
+            self._agent_dm_watch is None or self._agent_dm_watch.done()
+        ):
+            self._agent_dm_watch = asyncio.create_task(self._watch_agent_dms())
 
     def _start_quiet_check(self) -> None:
         if self._listener is not None:
             self._listener.cancel()
             self._listener = None
+        if self._agent_dm_watch is not None:
+            self._agent_dm_watch.cancel()
+            self._agent_dm_watch = None
         if self._quiet_check is None or self._quiet_check.done():
             self._quiet_check = asyncio.create_task(self._check_quietly())
 
@@ -870,14 +881,14 @@ class ZulipAdapter(PlatformAdapter):
     async def stop(self) -> None:
         self._started = False
         try:
-            for task in (self._listener, self._quiet_check):
+            for task in (self._listener, self._quiet_check, self._agent_dm_watch):
                 if task is not None:
                     task.cancel()
                     try:
                         await task
                     except asyncio.CancelledError:
                         pass
-            self._listener = self._quiet_check = None
+            self._listener = self._quiet_check = self._agent_dm_watch = None
             if self._http is not None and self._unmarked:
                 await self._mark_read([])
             if self._relay_state() == self._stored_relay:
@@ -1846,9 +1857,14 @@ class ZulipAdapter(PlatformAdapter):
         )
 
     async def _post_paced(self, keys: tuple[str, ...], data: dict[str, str]) -> None:
-        """Post `data` unless something keyed by any of `keys` was said too
-        recently to say again. A post that failed doesn't count, so the
-        message's retry says it."""
+        await self._post_paced_as(None, keys, data)
+
+    async def _post_paced_as(
+        self, speaker: AgentBot | None, keys: tuple[str, ...], data: dict[str, str]
+    ) -> None:
+        """Post `data` as `speaker`, or the Switch bot, unless something keyed
+        by any of `keys` was said too recently to say again. A post that
+        failed doesn't count, so the message's retry says it."""
         now = time.monotonic()
         self._pointed_at = {
             k: at
@@ -1860,7 +1876,7 @@ class ZulipAdapter(PlatformAdapter):
         for key in keys:
             self._pointed_at[key] = now
         try:
-            await self._post_message(data, None)
+            await self._post_message(data, speaker)
         except Exception:
             for key in keys:
                 self._pointed_at.pop(key, None)
@@ -3034,6 +3050,93 @@ class ZulipAdapter(PlatformAdapter):
             channel_id,
             exc,
             self.speakerless_seconds,
+        )
+
+    async def _watch_agent_dms(self) -> None:
+        """Answer what people write to an agent's bot directly, which nobody
+        hears: Switch listens through its own bot alone. Each is told where
+        the agent answers, once in a while for each sender, and marked read
+        so it is answered once."""
+        while True:
+            await asyncio.sleep(self.agent_dm_seconds)
+            for bot in self._agent_bots.known() if self._agent_bots else []:
+                try:
+                    await self._answer_agent_dms(bot)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning(
+                        "Could not answer the direct messages to the Zulip bot "
+                        "of agent %s: %s",
+                        bot.agent_name,
+                        exc,
+                    )
+
+    async def _answer_agent_dms(self, bot: AgentBot) -> None:
+        answer = await self._call_as(
+            bot,
+            "GET",
+            "/api/v1/messages",
+            params={
+                "anchor": "newest",
+                "num_before": str(_UNREAD_PAGE),
+                "num_after": "0",
+                "apply_markdown": "false",
+                "narrow": json.dumps(
+                    [
+                        {"operator": "is", "operand": "dm"},
+                        {"operator": "is", "operand": "unread"},
+                    ]
+                ),
+            },
+        )
+        messages = answer.get("messages", [])
+        if not messages:
+            return
+        for message in messages:
+            sender_id = int(message["sender_id"])
+            if sender_id == bot.user_id or (await self._person(sender_id)).is_bot:
+                continue
+            recipients = message.get("display_recipient")
+            ids = sorted(
+                {int(r["id"]) for r in recipients if isinstance(r, dict)}
+                if isinstance(recipients, list)
+                else {sender_id}
+            )
+            others = [user_id for user_id in ids if user_id != bot.user_id]
+            if self._bot_user_id in others:
+                continue
+            await self._post_paced_as(
+                bot,
+                (f"agent-dm:{bot.user_id}:" + ",".join(map(str, others)),),
+                {
+                    "type": "direct",
+                    "to": json.dumps(others),
+                    "content": self._agent_dm_pointer(),
+                    "read_by_sender": "true",
+                },
+            )
+        await self._call_as(
+            bot,
+            "POST",
+            "/api/v1/messages/flags",
+            data={
+                "messages": json.dumps([int(m["id"]) for m in messages]),
+                "op": "add",
+                "flag": "read",
+            },
+        )
+
+    def _agent_dm_pointer(self) -> str:
+        switch = (
+            f"@_**{self._bot_name}|{self._bot_user_id}**"
+            if self._bot_name and self._bot_user_id is not None
+            else "the Switch bot"
+        )
+        return (
+            "I don't read direct messages. Mention me in a channel Switch is "
+            f"in and I'll answer there, or write to {switch} to talk to Switch "
+            "privately."
         )
 
     async def _call_as(
