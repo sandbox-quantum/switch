@@ -795,6 +795,28 @@ async def test_attach_skill_warns_when_controller_lacks_isolated_skills(
         assert "warning" not in res_new
 
 
+async def test_save_skill_explicit_empty_description_clears_frontmatter(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Passing description='' explicitly must clear the frontmatter description
+    in SKILL.md instead of falling back to the frontmatter's old description."""
+    _owner, mgr, _peer = await _seed_owner_agents(
+        session_factory, owner_name="s-empty-desc"
+    )
+    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+
+    with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
+        saved = await save_skill(
+            name="clear-desc",
+            description="",
+            content="---\nname: clear-desc\ndescription: Old frontmatter desc\n---\n# Body\n",
+        )
+        assert saved["description"] == ""
+        await attach_skill("clear-desc")
+        main = await read_skill("clear-desc")
+        assert "Old frontmatter desc" not in main["content"]
+
+
 async def test_shared_registration_token_agents_cannot_access_shared_library(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

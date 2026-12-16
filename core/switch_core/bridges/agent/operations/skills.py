@@ -554,7 +554,7 @@ async def save_skill(
             slug,
             effective_desc,
             content,
-            fallback_to_frontmatter=not bool(effective_desc),
+            fallback_to_frontmatter=description is None,
         )
         validate_skill_content(canonical_content)
 
