@@ -603,7 +603,9 @@ _ONCE_REFUSED = [
 ]
 
 # One header past each limit, so that each limit is tried on every run and
-# not only on the runs that draw it.
+# not only on the runs that draw it. The test rests on these: without this
+# list a save path with no size limit passes on every seed tried, and one that
+# lets `?` keys through passes on most.
 _PAST_A_LIMIT = [
     _Save("notes", "desc", True, f"---\nname: notes\n{line}\n---\n# Hi\n")
     for line in (
@@ -616,7 +618,9 @@ _PAST_A_LIMIT = [
     )
 ]
 # Ordinary saves that an edit has to store, one for each way a value runs
-# over several lines: the edit replaces all of the value's lines.
+# over several lines: the edit replaces all of the value's lines. The test
+# rests on these too: without this list an edit that leaves a value's
+# carried-over lines behind passes on some seeds.
 _EDITED = [
     _Save(
         "notes",
@@ -712,6 +716,7 @@ def test_a_saved_skill_is_delivered_and_keeps_what_the_save_does_not_own() -> No
 )
 @pytest.mark.xfail(
     strict=True,
+    raises=AssertionError,
     reason=(
         "A save that clears the description (an empty one sent with the "
         "save) finds the name right and no description to remove, and "
@@ -735,6 +740,7 @@ def test_a_skill_saved_with_its_description_cleared_is_delivered(
 
 @pytest.mark.xfail(
     strict=True,
+    raises=AssertionError,
     reason=(
         "The edit in place finds `name` and `description` by the line, so a "
         "line of another key's quoted value that is carried over to the "
