@@ -241,6 +241,14 @@
       },
       {
         "group": "",
+        "name": "squid-reads",
+        "namespace": "egress-proxy",
+        "resource": "configmaps",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
         "name": "egress-held",
         "namespace": "switch-hosted",
         "resource": "configmaps",
