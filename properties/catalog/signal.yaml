@@ -11,7 +11,7 @@ properties:
     formality: semi-formal
     levels: [model, system]
     owner: platform
-    status: proposed
+    status: checked
     notes: >
       One rule on two channels: the signal bus (`signals.py`) and the room
       wake-ups (`messages/notify.py`). One model, `signals.qnt`, covers both,

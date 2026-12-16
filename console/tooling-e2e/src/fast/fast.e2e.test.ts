@@ -13,7 +13,13 @@ import {
 import { resolveLane, type LaneResolution } from '../core/suite.ts';
 import { Fixtures } from '../fixtures/fixtures.ts';
 import { readSurface } from '../gate/gate.ts';
-import { otherTenantAndProber, probeCrossTenant, type CrossTenantProbe } from './cross-tenant.ts';
+import {
+  otherTenantAndProber,
+  probeAgentCrossTenant,
+  probeCrossTenant,
+  type AgentCrossTenantProbe,
+  type CrossTenantProbe,
+} from './cross-tenant.ts';
 import { FAST_SCENARIOS } from './index.ts';
 import { probeSessionRoutes } from './session-required.ts';
 
@@ -163,16 +169,19 @@ describe('fast lane, derived checks', () => {
     const observer = watch.begin(switchClient, names.tag, 'cross-tenant');
     let failure: unknown = null;
     let probe: CrossTenantProbe | null = null;
+    let agentProbe: AgentCrossTenantProbe | null = null;
     let leftovers: string[];
     try {
       try {
         const { other, prober } = await otherTenantAndProber(switchClient, names, fixtures);
+        const proberAgent = await fixtures.agent('probe');
         probe = await probeCrossTenant(
           prober,
           readSurface(),
           await switchClient.enabledFeatureFlags(),
           other
         );
+        agentProbe = await probeAgentCrossTenant(switchClient, proberAgent, other);
       } catch (error) {
         failure = error;
       }
@@ -187,9 +196,10 @@ describe('fast lane, derived checks', () => {
       if (route !== undefined) log(`the error at ${error.timestamp} was logged serving ${route}`);
     }
     if (failure !== null) throw failure;
-    if (probe === null) throw new Error('the probe neither ran nor failed');
+    if (probe === null || agentProbe === null) throw new Error('the probe neither ran nor failed');
     log(
-      `${probe.refused} routes refused; ${probe.inconclusive.length} answered neither way; ` +
+      `${probe.refused} gateway routes refused; ${agentProbe.refused} agent calls refused; ` +
+        `${probe.inconclusive.length} answered neither way; ` +
         `${probe.unprobed} take a parameter the other workspace has nothing for`
     );
     for (const line of probe.inconclusive) log(`inconclusive: ${line}`);
@@ -197,6 +207,11 @@ describe('fast lane, derived checks', () => {
     expect(
       probe.wrong,
       `served another workspace's resource:\n  ${probe.wrong.join('\n  ')}\n`
+    ).toEqual([]);
+    expect(agentProbe.refused, 'no agent call refused the other workspace').toBeGreaterThan(0);
+    expect(
+      agentProbe.wrong,
+      `agent surface reached another workspace's resource:\n  ${agentProbe.wrong.join('\n  ')}\n`
     ).toEqual([]);
     if (!env.keepArtifacts) expect(leftovers, 'teardown left artefacts behind').toEqual([]);
     expectNoServerErrors(serverErrors, observer.tag, 'while this ran');

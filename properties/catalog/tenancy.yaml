@@ -24,10 +24,11 @@ properties:
     formality: semi-formal
     levels: [code, system]
     owner: platform
-    status: proposed
-    gaps:
-      system: the gateway fuzz does not reach the agent surface
+    status: checked
     notes: >
       `tenancy.no-cross-tenant-ids` covers the gateway only. The agent
       operations come from one definition (`bridges/agent/operations/
       definitions.py`) served over HTTP and MCP, so one machine covers both.
+      At the system level, `src/fast/cross-tenant.ts` (`probeAgentCrossTenant`)
+      probes the agent HTTP API and unified operations surface against another
+      workspace's room and agent ids and checks listings for leaks.
