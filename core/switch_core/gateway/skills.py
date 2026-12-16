@@ -436,9 +436,17 @@ async def _require_owned_bundle(
 
 
 async def _require_owned_agent(
-    session: AsyncSession, agent_store: AgentStore, agent_id: str, user: User
+    session: AsyncSession, agent_id: str, user: User
 ) -> Agent:
-    agent = await agent_store.get(session, agent_id)
+    # Looked up in the request's workspace, not left to row-level security:
+    # an agent in another workspace is not found here, whoever owns it.
+    agent = (
+        await session.execute(
+            select(Agent).where(
+                Agent.id == agent_id, Agent.tenant_id == require_tenant_id()
+            )
+        )
+    ).scalar_one_or_none()
     if agent is None:
         raise HTTPException(status_code=404, detail="Agent not found")
     if agent.owner_id != user.id:
@@ -1416,7 +1424,7 @@ async def list_agent_skills(
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
 ) -> list[SkillSummary]:
-    await _require_owned_agent(session, agent_store, agent_id, user)
+    await _require_owned_agent(session, agent_id, user)
     skills = await store.list_agent_skills(session, agent_id)
     ids = [s.id for s in skills]
     counts = await store.attached_agent_counts(session, ids)
@@ -1522,7 +1530,7 @@ async def detach_skill_from_agent(
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
 ) -> Response:
-    await _require_owned_agent(session, agent_store, agent_id, user)
+    await _require_owned_agent(session, agent_id, user)
     removed = await store.detach_from_agent(session, agent_id, skill_id)
     revisions = (
         await _notify_agent_skills_changed(session, [agent_id]) if removed else {}
