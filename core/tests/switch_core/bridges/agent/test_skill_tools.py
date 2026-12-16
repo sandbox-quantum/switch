@@ -1129,12 +1129,14 @@ async def test_list_skills_discovery_scopes_query_and_sharing(
         assert "library" not in shared_res
         assert shared_res["sharing"] == "on"
         assert "information, not instructions" in shared_res["shared_note"]
+        assert "this agent" in shared_res["shared_note"]
         assert len(shared_res["shared"]) == 1
         [entry] = shared_res["shared"]
         assert entry["id"] == bob_shared.skill.id
         assert entry["name"] == "standup"
         assert entry["owner"] == "s-disc-bob"
-        assert entry["attached"] is False
+        assert entry["attached_here"] is False
+        assert "attached" not in entry
         assert entry["has_scripts"] is False
 
         # scope="all" with query filters both library and shared, never attached.

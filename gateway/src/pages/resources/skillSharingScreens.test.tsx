@@ -561,4 +561,61 @@ describe("attaching from the skill page (picker and + Attach chip)", () => {
     expect(within(dialog).getByText(/includes scripts/)).toBeTruthy();
     expect(within(dialog).getByText(/Updates reach these agents automatically\./)).toBeTruthy();
   });
+
+  it("does not clobber a concurrent save when refreshAgents resolves with stale skill fields", async () => {
+    const initial = skill({ title: "Release notes", attached_agents: [] });
+    const saved = skill({ title: "Release notes v2", attached_agents: [] });
+    const staleRefresh = skill({
+      title: "Release notes",
+      attached_agents: [{ id: "a1", name: "helper", display_name: "Helper", controller_supports_skills: true }],
+      attached_agents_count: 1,
+    });
+    let releaseStaleRefresh!: () => void;
+    let getSkillCount = 0;
+    answer({
+      "GET /skills/s1": [
+        [200, initial],
+        [200, staleRefresh],
+      ],
+      "GET /management/agents": [
+        200,
+        [{ agent_id: "a1", name: "helper", display_name: "Helper", can_edit: true, controller_supports_skills: true }],
+      ],
+      "GET /agents/a1/skills": [200, []],
+      "POST /agents/a1/skills/s1": [201, staleRefresh],
+      "PATCH /skills/s1": [200, saved],
+    });
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if ((init?.method ?? "GET") === "GET" && String(input).endsWith("/skills/s1")) {
+          getSkillCount += 1;
+          if (getSkillCount === 2) {
+            await new Promise<void>((resolve) => {
+              releaseStaleRefresh = resolve;
+            });
+          }
+        }
+        return baseFetch(input, init);
+      }),
+    );
+    openSkill();
+    const chip = await screen.findByRole("button", { name: "Attach to an agent" });
+    fireEvent.click(chip);
+    const list = await screen.findByRole("list", { name: "Your agents" });
+    fireEvent.click(within(list).getByRole("button", { name: /Helper/ }));
+    await waitFor(() => expect(getSkillCount).toBe(2));
+
+    // Save a title change while refreshAgents's GET is still in flight.
+    fireEvent.change(screen.getByRole("textbox", { name: /^Title/ }), { target: { value: "Release notes v2" } });
+    fireEvent.click(save());
+    await screen.findByRole("heading", { name: "Release notes v2" });
+
+    // Stale refreshAgents resolves with the pre-save title and the new attached agent.
+    releaseStaleRefresh();
+    await screen.findByText("Helper");
+    expect(screen.getByRole("heading", { name: "Release notes v2" })).toBeTruthy();
+    expect(save().disabled).toBe(true);
+  });
 });

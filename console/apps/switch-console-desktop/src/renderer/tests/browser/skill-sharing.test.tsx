@@ -715,4 +715,65 @@ describe('attaching with the + Attach chip', () => {
       description: 'Helper gets it once Switch Console on Studio Mac is updated.',
     });
   });
+
+  it('still shows the toast when the first attach (0 to 1 agents) remounts the chip before per-agent refetch finishes', async () => {
+    const empty = theirs({
+      id: 'sk-first',
+      slug: 'standup',
+      title: 'Standup',
+      attachedAgents: [],
+    });
+    const withOne = theirs({
+      id: 'sk-first',
+      slug: 'standup',
+      title: 'Standup',
+      attachedAgents: [
+        { id: 'a1', name: 'helper', displayName: 'Helper', controllerSupportsSkills: false },
+      ],
+    });
+    managedAgents.list = [
+      {
+        agentId: 'a1',
+        name: 'helper',
+        displayName: 'Helper',
+        workspaceId: 'ws',
+        canEdit: true,
+        controllerSupportsSkills: false,
+        machine: { id: 'm1', name: 'Studio Mac', kind: 'console', state: 'online' },
+      },
+    ];
+    let resolveSlowAgentRefetch!: (val: unknown[]) => void;
+    let listCalls = 0;
+    rpcMock.getSkill.mockResolvedValueOnce(empty).mockResolvedValue(withOne);
+    rpcMock.listAgentSkills.mockImplementation(() => {
+      listCalls += 1;
+      if (listCalls === 1) return Promise.resolve([]);
+      // Second call (post-attach invalidation) finishes after getSkill has already remounted the chip.
+      return new Promise((resolve) => {
+        resolveSlowAgentRefetch = resolve;
+      });
+    });
+    rpcMock.attachAgentSkill.mockResolvedValue(undefined);
+
+    await mount(page('sk-first'));
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Attach to an agent"]'
+    );
+    await act(async () => trigger?.click());
+
+    const popover = document.body.querySelector<HTMLElement>('[data-slot="popover-content"]');
+    const helperBtn = [...(popover?.querySelectorAll('button') ?? [])].find((b) =>
+      b.textContent?.includes('Helper')
+    );
+    toastMock.mockClear();
+    await act(async () => helperBtn?.click());
+    await act(async () => {
+      resolveSlowAgentRefetch?.([withOne]);
+    });
+
+    expect(toastMock).toHaveBeenCalledWith({
+      title: 'Attached to Helper.',
+      description: 'Helper gets it once Switch Console on Studio Mac is updated.',
+    });
+  });
 });
