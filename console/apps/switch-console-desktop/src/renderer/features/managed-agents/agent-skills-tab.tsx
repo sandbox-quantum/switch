@@ -13,6 +13,7 @@ import {
 } from '@renderer/features/library/skill-queries';
 import {
   keptRowText,
+  outdatedControllerNotice,
   ownerAndUpdated,
   REMOVED_BY_ADMIN,
   SHARING_OFF_LINE,
@@ -31,25 +32,8 @@ import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
-import { isCloudMachine, type ManagedMachine } from '@shared/core/managed-agents/managed-agents';
+import type { ManagedMachine } from '@shared/core/managed-agents/managed-agents';
 import type { LibrarySkillSummary } from '@shared/core/switch-servers/skills';
-
-function outdatedControllerNotice(
-  machine: ManagedMachine | null | undefined,
-  hasAttached: boolean
-): string {
-  const lead = hasAttached
-    ? "Attached skills aren't reaching this agent yet"
-    : "Skills attached here won't reach this agent yet";
-  const label = machine?.name ? ` on ${machine.name}` : '';
-  if (machine && isCloudMachine(machine)) {
-    return `${lead}: your cloud machine is still on an older version. It updates by itself, and they'll reach the agent from its next message once it has. There's nothing you need to do.`;
-  }
-  if (machine?.kind === 'console') {
-    return `${lead}: Switch Console${label} is too old to deliver them. Update Switch Console there, and they'll reach the agent from its next message after that.`;
-  }
-  return `${lead}: the agent controller${label} is too old to deliver them. Update it, and they'll reach the agent from its next message after that.`;
-}
 
 const SKILL_GONE = "This skill isn't available. Its owner may have stopped sharing it.";
 

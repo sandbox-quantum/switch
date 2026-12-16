@@ -554,3 +554,64 @@ describe("when the sharing state can't be read", () => {
     expect(button('Try again')).toBeDefined();
   });
 });
+
+describe('attaching your own skill from the skill page', () => {
+  it('offers Attach to agent, allows an old-controller agent with warning, and attaches it', async () => {
+    const own = skill({ id: 'sk-own', slug: 'release-notes', title: 'Release Notes' });
+    rpcMock.getSkill.mockResolvedValue(own);
+    await mount(page('sk-own'));
+
+    expect(container.textContent).toContain('None of your agents yet.');
+    expect(container.textContent).not.toContain("Open an agent's Skills section");
+    await act(async () => button(/Attach to agent/)?.click());
+    expect(showModal.mock.lastCall?.[0]).toBe('attachSkillModal');
+
+    managedAgents.list = [
+      {
+        agentId: 'a-old',
+        name: 'ops-helper',
+        displayName: 'Ops helper',
+        workspaceId: 'ws',
+        canEdit: true,
+        controllerSupportsSkills: false,
+        machine: { id: 'm1', name: 'Studio Mac', kind: 'console', state: 'online' },
+      },
+    ];
+    rpcMock.listAgentSkills.mockResolvedValue([]);
+    rpcMock.attachAgentSkill.mockResolvedValue(undefined);
+    const onSuccess = vi.fn();
+    const onClose = vi.fn();
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await mount(
+      <Dialog open>
+        <AttachSkillModal
+          serverId="srv"
+          workspaceId="ws"
+          skill={own}
+          onSuccess={onSuccess}
+          onClose={onClose}
+        />
+      </Dialog>
+    );
+
+    expect(container.textContent).toContain(
+      'Yours. Changes you save reach these agents automatically.'
+    );
+    expect(container.textContent).toContain(
+      "Switch Console on Studio Mac is too old to deliver skills. It'll be attached now and starts working once Switch Console there is updated."
+    );
+
+    const box = container.querySelector<HTMLElement>('[role="checkbox"]');
+    expect(box).not.toBeNull();
+    await act(async () => box?.click());
+    await act(async () => button('Attach to 1 agent')?.click());
+
+    expect(rpcMock.attachAgentSkill).toHaveBeenCalledWith({
+      workspaceId: 'ws',
+      agentId: 'a-old',
+      skillId: 'sk-own',
+    });
+    expect(onSuccess).toHaveBeenCalledWith('attached');
+  });
+});
