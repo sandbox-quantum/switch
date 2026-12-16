@@ -61,6 +61,7 @@ from switch_core.skills_service import (
     attach_skill_to_agent_checked,
     set_skills_change_notifier,
 )
+from tests.lock_waits import until_blocked_by
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 
 _SKILL_STORE = SkillStore()
@@ -701,15 +702,17 @@ async def test_save_skill_waits_for_inflight_peer_attach_and_refuses_without_man
 
     attach_locked = asyncio.Event()
 
-    async def inflight_attach() -> None:
+    async def inflight_attach(save: asyncio.Task[None]) -> bool:
         async with session_factory() as session:
             skill_row = await _SKILL_STORE.get(session, skill_id)
             assert skill_row is not None
             added = await attach_skill_to_agent_checked(session, peer.id, skill_row)
             assert added is True
             attach_locked.set()
-            await asyncio.sleep(0.15)
+            # The attachment stays uncommitted until the save is waiting on it.
+            save_waited = await until_blocked_by(session, save)
             await session.commit()
+            return save_waited
 
     async def concurrent_save() -> None:
         await attach_locked.wait()
@@ -719,7 +722,10 @@ async def test_save_skill_waits_for_inflight_peer_attach_and_refuses_without_man
             with pytest.raises(PermissionError, match="not allowed to manage agents"):
                 await save_skill(name="race-skill", content="# Hijacked\n")
 
-    await asyncio.gather(inflight_attach(), concurrent_save())
+    save = asyncio.create_task(concurrent_save())
+    save_waited = await inflight_attach(save)
+    await save
+    assert save_waited, "the save finished without meeting the open attach"
 
     async with session_factory() as session:
         bundle = await _SKILL_STORE.get_bundle(session, skill_id)

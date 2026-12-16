@@ -286,6 +286,30 @@ async def test_zip_eocd_member_count_refused_before_zipfile_open(
     assert not called_zipfile
 
 
+def _when_slots_are_back(
+    monkeypatch: pytest.MonkeyPatch, count: int
+) -> threading.Event:
+    """An event set once `count` import slots have been handed back, each counted
+    after the real release has returned. A worker thread hands its slot back
+    after the caller has stopped waiting for it, so this is what there is to
+    wait on."""
+    back = threading.Event()
+    lock = threading.Lock()
+    left = count
+    real_release = skill_import.release_import_slot
+
+    def _release(*, caller_id: str | None = None) -> None:
+        nonlocal left
+        real_release(caller_id=caller_id)
+        with lock:
+            left -= 1
+            if left == 0:
+                back.set()
+
+    monkeypatch.setattr(skill_import, "release_import_slot", _release)
+    return back
+
+
 @pytest.mark.asyncio
 async def test_import_slot_limit_holds_when_caller_cancels(
     monkeypatch: pytest.MonkeyPatch,
@@ -308,6 +332,7 @@ async def test_import_slot_limit_holds_when_caller_cancels(
         return extract_folder_upload([("SKILL.md", SKILL_MD.encode())])
 
     monkeypatch.setattr(skill_import, "_unpack_zip_stream_sync", _slow_unpack)
+    slots_back = _when_slots_are_back(monkeypatch, max_slots)
     tasks = [asyncio.create_task(import_from_zip(b"pk")) for _ in range(max_slots)]
     try:
         await asyncio.to_thread(started.wait, 5.0)
@@ -324,12 +349,9 @@ async def test_import_slot_limit_holds_when_caller_cancels(
         assert exc.value.error_code == "import_busy"
     finally:
         release.set()
-        # Wait until worker threads finish and release their semaphore slots.
-        for _ in range(50):
-            with lock:
-                if active_count == 0:
-                    break
-            await asyncio.sleep(0.02)
+        # Until every worker has handed its slot back, so none leaks into the
+        # next test.
+        await asyncio.to_thread(slots_back.wait, 5.0)
 
 
 @pytest.mark.asyncio
@@ -466,38 +488,55 @@ async def test_per_caller_import_slot_returns_429_without_blocking_others() -> N
 @pytest.mark.asyncio
 async def test_queued_import_cancellation_does_not_leak_slots() -> None:
     from concurrent.futures import ThreadPoolExecutor
+    from functools import partial
 
     loop = asyncio.get_running_loop()
-    blocker = threading.Event()
-    started = threading.Event()
+    free_worker = threading.Event()
+    worker_busy = asyncio.Event()
     max_slots = DEFAULT_SKILL_LIMITS.max_concurrent_imports
+    callers = [f"queued-{i}" for i in range(max_slots)]
+    ran: list[str] = []
+    cancelled_while_queued: list[str] = []
 
-    # Single-worker executor so all 4 tasks queue behind one running blocker.
+    # One worker, and it is busy: every import below waits in the pool's queue.
     small_pool = ThreadPoolExecutor(max_workers=1)
     prev_executor = getattr(loop, "_default_executor", None)
     loop.set_default_executor(small_pool)
     try:
 
         def _hold() -> None:
-            started.set()
-            blocker.wait(timeout=5)
+            loop.call_soon_threadsafe(worker_busy.set)
+            free_worker.wait(timeout=5)
 
         hold_fut = loop.run_in_executor(None, _hold)
-        await asyncio.to_thread(started.wait, 5.0)
+        # Waited for on the loop, not through the pool, whose one worker is taken.
+        await asyncio.wait_for(worker_busy.wait(), timeout=5)
 
         tasks = []
-        for i in range(max_slots):
-            cid = f"queued-{i}"
+        for cid in callers:
             skill_import.acquire_import_slot(caller_id=cid)
             tasks.append(
                 asyncio.create_task(
-                    skill_import.run_in_held_import_slot(lambda: "ok", caller_id=cid)
+                    skill_import.run_in_held_import_slot(
+                        partial(ran.append, cid),
+                        caller_id=cid,
+                        on_cancel_before_start=partial(
+                            cancelled_while_queued.append, cid
+                        ),
+                    )
                 )
             )
-        await asyncio.sleep(0.02)
+        # One turn of the loop, so each task hands its import to the pool and
+        # waits on it. Nothing is timed: the worker stays busy until `finally`.
+        await asyncio.sleep(0)
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+        # Each import was cancelled in the queue, before a worker took it.
+        assert all(t.cancelled() for t in tasks)
+        assert ran == []
+        assert cancelled_while_queued == callers
 
         # Every single slot must have been released back to the pool.
         for i in range(max_slots):
@@ -505,7 +544,7 @@ async def test_queued_import_cancellation_does_not_leak_slots() -> None:
         for i in range(max_slots):
             skill_import.release_import_slot(caller_id=f"fresh-{i}")
     finally:
-        blocker.set()
+        free_worker.set()
         await hold_fut
         if prev_executor is not None:
             loop.set_default_executor(prev_executor)
@@ -606,7 +645,9 @@ def test_zip64_locator_without_classic_sentinels_cannot_bypass_member_count() ->
         assert exc_info.value.error_code == "archive_too_large"
 
 
-async def test_import_from_zip_stream_close_stream_on_mid_unpack_cancel() -> None:
+async def test_import_from_zip_stream_close_stream_on_mid_unpack_cancel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Findings #2 and #3: cancelling mid-unpack must not release the slot or
     close the stream while the worker thread is still reading it, and must
     close the stream and release the slot once the worker finishes."""
@@ -641,6 +682,7 @@ async def test_import_from_zip_stream_close_stream_on_mid_unpack_cancel() -> Non
             worker_done.set()
 
     si._unpack_zip_stream_sync = _slow_unpack  # type: ignore[assignment]
+    slot_back = _when_slots_are_back(monkeypatch, 1)
     caller_id = "cancel-race-caller"
     try:
         si.acquire_import_slot(caller_id=caller_id)
@@ -662,12 +704,8 @@ async def test_import_from_zip_stream_close_stream_on_mid_unpack_cancel() -> Non
         assert not closed_while_running
         assert caller_id in si._ACTIVE_CALLERS
         proceed.set()
-        await asyncio.to_thread(worker_done.wait, 5)
-        # Wait briefly for worker's finally to close stream and release slot.
-        for _ in range(50):
-            if stream.closed and caller_id not in si._ACTIVE_CALLERS:
-                break
-            await asyncio.sleep(0.01)
+        # The worker closes the stream, then hands the slot back.
+        assert await asyncio.to_thread(slot_back.wait, 5)
         assert stream.closed
         assert not closed_while_running
         assert caller_id not in si._ACTIVE_CALLERS

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import io
-import time
 import zipfile
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
@@ -13,11 +12,13 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
+import yaml
 from fastapi import FastAPI, HTTPException
 from pydantic import ValidationError
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core import skill_validation
 from switch_core.body_limit import BodyLimit
 from switch_core.bridges.agent.operations.callctx import CallContext, call_context
 from switch_core.bridges.agent.operations.context import init_operations_protocol
@@ -68,6 +69,8 @@ from switch_core.skill_validation import (
     render_skill_markdown,
 )
 from switch_core.tenant_context import tenant_scope
+from tests.lock_waits import until_blocked_by
+from tests.route_cache import cached_routes
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 from tests.switch_core.test_config_teams_app import _config
 
@@ -663,7 +666,7 @@ class TestSkillsCRUDAndAttachments:
         b_flushed = asyncio.Event()
         skill_b_id: str | None = None
 
-        async def session_b_create() -> None:
+        async def session_b_create(a_delete: asyncio.Task[None]) -> bool:
             nonlocal skill_b_id
             async with session_factory() as s_b:
                 skill_b = Skill(
@@ -678,8 +681,10 @@ class TestSkillsCRUDAndAttachments:
                 )
                 skill_b_id = created_b.skill.id
                 b_flushed.set()
-                await asyncio.sleep(0.05)
+                # B's rows stay uncommitted until A's delete is waiting on them.
+                a_waited = await until_blocked_by(s_b, a_delete)
                 await s_b.commit()
+                return a_waited
 
         async def session_a_delete() -> None:
             await b_flushed.wait()
@@ -687,7 +692,10 @@ class TestSkillsCRUDAndAttachments:
                 await _SKILL_STORE.delete(s_a, skill_a.id)
                 await s_a.commit()
 
-        await asyncio.gather(session_b_create(), session_a_delete())
+        a_delete = asyncio.create_task(session_a_delete())
+        a_waited = await session_b_create(a_delete)
+        await a_delete
+        assert a_waited, "the delete finished without meeting B's open transaction"
 
         assert skill_b_id is not None
         async with session_factory() as verify_session:
@@ -805,6 +813,37 @@ def _zip_bytes(entries: list[tuple[str, str | bytes]]) -> bytes:
     return buf.getvalue()
 
 
+class _YamlSpy:
+    """Stands in for the name `yaml` inside `skill_validation`, the one module that
+    parses a SKILL.md header, and records which of PyYAML's two entry points were
+    handed which header.
+
+    The header guard is in layers: size and nesting depth are checked before
+    PyYAML sees the text, and anchors and aliases are refused while `yaml.parse`
+    reads it, before `yaml.compose` builds anything they could blow up. Which
+    layer refused a header is what these calls show; how long it took is not
+    asserted, as that changes with the machine.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(yaml, name)
+
+    def parse(self, stream: str, *args: Any, **kwargs: Any) -> Any:
+        self.calls.append(("parse", stream))
+        return yaml.parse(stream, *args, **kwargs)
+
+    def compose(self, stream: str, *args: Any, **kwargs: Any) -> Any:
+        self.calls.append(("compose", stream))
+        return yaml.compose(stream, *args, **kwargs)
+
+    def reached(self, fragment: str) -> set[str]:
+        """The entry points handed a header that contains `fragment`."""
+        return {name for name, header in self.calls if fragment in header}
+
+
 def _gateway_client(
     session_factory: async_sessionmaker[AsyncSession],
     *,
@@ -816,36 +855,39 @@ def _gateway_client(
         gateway_public_url="http://test",
         feature_flags_enabled=feature_flags_enabled,
     )
-    gw: Any = create_gateway_app(
-        agent_store=_AGENT_STORE,
-        room_store=MagicMock(),
-        room_group_store=MagicMock(),
-        room_service=MagicMock(),
-        chat_service=MagicMock(),
-        bridge_store=MagicMock(),
-        client_lifecycle=MagicMock(),
-        collab_lifecycle=MagicMock(),
-        event_buffer=MagicMock(),
-        session_factory=session_factory,
-        user_store=_USER_STORE,
-        user_changes=MagicMock(),
-        external_user_store=MagicMock(),
-        api_key_store=MagicMock(),
-        invitation_store=MagicMock(),
-        join_domain_store=MagicMock(),
-        organization_store=OrganizationStore(),
-        organization_directory=LocalDirectory(),
-        template_store=MagicMock(),
-        usage_store=MagicMock(),
-        budget_store=MagicMock(),
-        resource_service=MagicMock(),
-        protocol=MagicMock(),
-        install_service=None,
-        invite_mailer=None,
-        connector_apps=MagicMock(**{"github_app.return_value": None}),
-        config=config,
-        trust_connection_check=MagicMock(),
-    )
+    # Inside the route cache, FastAPI analyses the gateway's routes once per
+    # process rather than once per app.
+    with cached_routes():
+        gw: Any = create_gateway_app(
+            agent_store=_AGENT_STORE,
+            room_store=MagicMock(),
+            room_group_store=MagicMock(),
+            room_service=MagicMock(),
+            chat_service=MagicMock(),
+            bridge_store=MagicMock(),
+            client_lifecycle=MagicMock(),
+            collab_lifecycle=MagicMock(),
+            event_buffer=MagicMock(),
+            session_factory=session_factory,
+            user_store=_USER_STORE,
+            user_changes=MagicMock(),
+            external_user_store=MagicMock(),
+            api_key_store=MagicMock(),
+            invitation_store=MagicMock(),
+            join_domain_store=MagicMock(),
+            organization_store=OrganizationStore(),
+            organization_directory=LocalDirectory(),
+            template_store=MagicMock(),
+            usage_store=MagicMock(),
+            budget_store=MagicMock(),
+            resource_service=MagicMock(),
+            protocol=MagicMock(),
+            install_service=None,
+            invite_mailer=None,
+            connector_apps=MagicMock(**{"github_app.return_value": None}),
+            config=config,
+            trust_connection_check=MagicMock(),
+        )
 
     async def _db_session() -> AsyncIterator[AsyncSession]:
         async with session_factory() as s:
@@ -1401,25 +1443,41 @@ class TestSkillsPhase2RealApp:
         self,
         session_factory: async_sessionmaker[AsyncSession],
         caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         async with session_factory() as session:
             alice = await add_user(session, name="alice-hardening")
             agent = await add_agent(session, name="hardening-bot", owner_id=alice.id)
             await session.commit()
 
+        spy = _YamlSpy()
+        monkeypatch.setattr(skill_validation, "yaml", spy)
         async with _gateway_client(session_factory, user_ref=[alice]) as client:
-            # B1: large YAML header (>8 KiB) refused fast with 422
+            # The spy is wired: a header the guard lets through reaches PyYAML.
+            r_plain = await client.post(
+                "/gateway/skills",
+                json={
+                    "slug": "plain-hdr",
+                    "content": "---\nname: plain-hdr\ndescription: Plain.\n---\n# P\n",
+                },
+            )
+            assert r_plain.status_code == 201, r_plain.text
+            assert spy.reached("plain-hdr") == {"parse", "compose"}
+
+            # B1: large YAML header (>8 KiB) refused for its size, before PyYAML
+            # reads any of it.
             big_header = (
                 "---\nname: big-hdr\nitems:\n" + ("- x\n" * 3000) + "---\n# Big\n"
             )
-            t0 = time.monotonic()
             r_big = await client.post(
                 "/gateway/skills", json={"slug": "big-hdr", "content": big_header}
             )
             assert r_big.status_code == 422
-            assert time.monotonic() - t0 < 0.5
+            assert "header must be at most" in r_big.text
+            assert spy.reached("big-hdr") == set()
 
-            # S2: deeply nested header refused with 422 (no RecursionError 500)
+            # S2: deeply nested header refused for its depth, also before PyYAML
+            # (no RecursionError 500)
             deep = (
                 "---\nname: deep-hdr\nk: "
                 + ("[" * 500)
@@ -1431,6 +1489,8 @@ class TestSkillsPhase2RealApp:
                 "/gateway/skills", json={"slug": "deep-hdr", "content": deep}
             )
             assert r_deep.status_code == 422
+            assert "nesting is too deep" in r_deep.text
+            assert spy.reached("deep-hdr") == set()
 
             # Title: NUL and >200 chars refused with 422
             assert (
@@ -1587,11 +1647,11 @@ class TestSkillsPhase2RealApp:
                 request_max_bytes=4 * 1024 * 1024
             )
 
-    async def test_yaml_anchor_and_alias_bombs_rejected_fast_through_routes(
-        self, session_factory: async_sessionmaker[AsyncSession]
+    async def test_yaml_anchor_and_alias_bombs_rejected_before_compose_through_routes(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        import time
-
         def _make_alias_bomb(levels: int, fanout: int) -> str:
             lines = ["---", "name: bomb-skill", "description: test", "a0: &a0 x"]
             for i in range(1, levels + 1):
@@ -1611,8 +1671,20 @@ class TestSkillsPhase2RealApp:
             agent = await add_agent(session, name="alias-bot", owner_id=alice.id)
             await session.commit()
 
+        # Anchors and aliases are refused while `yaml.parse` reads the header, so
+        # `yaml.compose`, which is what a bomb would blow up, is never called.
+        spy = _YamlSpy()
+        monkeypatch.setattr(skill_validation, "yaml", spy)
+
+        def _bomb_reached() -> set[str]:
+            """Where the bomb's header got to since the last look."""
+            reached = spy.reached("a0: &a0 x")
+            spy.calls.clear()
+            return reached
+
         async with _gateway_client(session_factory, user_ref=[alice]) as client:
-            # Legitimate skill with & and * inside a quoted string still succeeds.
+            # Legitimate skill with & and * inside a quoted string still succeeds,
+            # and shows the spy is wired: its header is parsed and composed.
             r_ok = await client.post(
                 "/gateway/skills",
                 json={
@@ -1623,40 +1695,40 @@ class TestSkillsPhase2RealApp:
             )
             assert r_ok.status_code == 201, r_ok.text
             skill_id = r_ok.json()["id"]
+            assert spy.reached("normal-ampersand") == {"parse", "compose"}
 
             for label, payload in shapes:
-                t0 = time.perf_counter()
                 r_create = await client.post(
                     "/gateway/skills",
                     json={"slug": "bomb-skill", "content": payload},
                 )
-                elapsed_create = time.perf_counter() - t0
                 assert r_create.status_code == 422, (label, r_create.text)
                 assert "anchors or aliases" in r_create.text
-                assert elapsed_create < 1.0, (label, elapsed_create)
+                assert _bomb_reached() == {"parse"}, label
 
-                t0 = time.perf_counter()
                 r_patch = await client.patch(
                     f"/gateway/skills/{skill_id}",
                     json={"content": payload},
                 )
-                elapsed_patch = time.perf_counter() - t0
                 assert r_patch.status_code == 422, (label, r_patch.text)
                 assert "anchors or aliases" in r_patch.text
-                assert elapsed_patch < 1.0, (label, elapsed_patch)
+                assert _bomb_reached() == {"parse"}, label
 
-            # Import preview route also rejects alias bomb fast.
+            # The import route refuses the alias bomb the same way.
             bomb_zip = _zip_bytes([("SKILL.md", shapes[1][1])])
-            t0 = time.perf_counter()
             r_imp = await client.post(
                 "/gateway/skills/import",
                 files={"file": ("bomb.zip", bomb_zip, "application/zip")},
             )
             assert r_imp.status_code == 422, r_imp.text
             assert "anchors or aliases" in r_imp.text
-            assert (time.perf_counter() - t0) < 1.0
+            assert _bomb_reached() == {"parse"}
 
-        # Legacy DB row with alias bomb does not stall cold list, detail, or read_skill.
+        # A row stored before the guard existed, holding an alias bomb, is not
+        # composed by a cold list or by read_skill either. The render cache is
+        # emptied first, so the list below has to judge the header itself.
+        with skill_validation._RENDER_CACHE_LOCK:
+            skill_validation._RENDER_CACHE.clear()
         async with session_factory() as session:
             legacy_row = Skill(
                 slug="legacy-alias-bomb",
@@ -1681,12 +1753,11 @@ class TestSkillsPhase2RealApp:
             )
 
         async with _gateway_client(session_factory, user_ref=[alice]) as client:
-            t0 = time.perf_counter()
             r_list = await client.get("/gateway/skills")
             assert r_list.status_code == 200
-            assert (time.perf_counter() - t0) < 1.0
             listed = next(s for s in r_list.json() if s["slug"] == "legacy-alias-bomb")
-            assert listed["delivery_warning"]
+            assert "anchors or aliases" in listed["delivery_warning"]
+            assert _bomb_reached() == {"parse"}
 
         init_operations_protocol(
             SimpleNamespace(
@@ -1694,13 +1765,12 @@ class TestSkillsPhase2RealApp:
                 config=SimpleNamespace(feature_flags={"skills": True}),
             )  # type: ignore[arg-type]
         )
-        t0 = time.perf_counter()
         with call_context(
             CallContext(agent_id=agent.id, session_key=None, session=None)
         ):
             with pytest.raises(ValueError, match="not attached"):
                 await read_skill("legacy-alias-bomb")
-        assert (time.perf_counter() - t0) < 1.0
+        assert "compose" not in _bomb_reached()
 
     async def test_round2_over_limit_patch_crafted_imports_and_unicode_guards(
         self, session_factory: async_sessionmaker[AsyncSession]
