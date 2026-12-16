@@ -4,13 +4,11 @@
 from __future__ import annotations
 
 import asyncio
-import secrets
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.addressing import (
@@ -39,18 +37,12 @@ from switch_core.db.audit import AuditAction
 from switch_core.db.models import (
     AgentController,
     AgentDefinition,
-    AgentSessionActivityItem,
     AuditEvent,
-    Client,
-    Message,
     Room,
     Skill,
     User,
     require_tenant_id,
 )
-from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.message_store import MessageStore
-from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.skill_limits import (
     DEFAULT_SKILL_LIMITS,
@@ -62,124 +54,17 @@ from switch_core.skills_service import (
     set_skills_change_notifier,
 )
 from tests.lock_waits import until_blocked_by
+from tests.switch_core.bridges.agent.skill_tools_harness import (
+    FakeProtocol,
+    RecordingNotifier,
+    add_member_client,
+    add_room_message,
+    add_turn_under_way,
+    caller_session,
+)
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 
 _SKILL_STORE = SkillStore()
-
-
-class _RecordingNotifier:
-    def __init__(self) -> None:
-        self.changed: list[list[str]] = []
-        self.nudged: list[dict[str, int]] = []
-
-    async def agent_skills_changed(
-        self, session: AsyncSession, tenant_id: str, agent_ids: list[str]
-    ) -> dict[str, int]:
-        del session, tenant_id
-        self.changed.append(list(agent_ids))
-        return {aid: 2 for aid in agent_ids}
-
-    def nudge_controllers(self, tenant_id: str, revisions: dict[str, int]) -> None:
-        del tenant_id
-        self.nudged.append(dict(revisions))
-
-
-class _FakeProtocol:
-    def __init__(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        *,
-        skills_on: bool = True,
-    ) -> None:
-        self.session_factory = session_factory
-        self.config = SimpleNamespace(feature_flags={"skills": skills_on})
-        self.agent_store = AgentStore()
-        self.room_store = RoomStore()
-
-
-async def _add_member_client(session: AsyncSession, user: User) -> str:
-    mxid = f"@member-{user.name}-{secrets.token_hex(3)}:test"
-    session.add(
-        Client(
-            type="member",
-            transport_user_id=mxid,
-            display_name=user.name,
-            user_id=user.id,
-        )
-    )
-    await session.flush()
-    return mxid
-
-
-async def _add_room_message(session: AsyncSession, room_id: str, sender: str) -> str:
-    event_id = f"$evt-{secrets.token_hex(6)}"
-    await MessageStore().create(
-        session,
-        Message(
-            room_id=room_id,
-            transport_event_id=event_id,
-            sender_id=sender,
-            event_type="m.room.message",
-            msgtype="m.text",
-            body="manage skills",
-            content={"msgtype": "m.text", "body": "manage skills"},
-        ),
-        [],
-    )
-    return event_id
-
-
-async def _add_turn_under_way(
-    session: AsyncSession,
-    *,
-    agent_id: str,
-    session_id: str,
-    room_id: str,
-    message_id: str,
-    turn_id: str = "turn-1",
-    status: str = "running",
-    updated_at: datetime | None = None,
-) -> None:
-    session.add(
-        AgentSessionActivityItem(
-            tenant_id=require_tenant_id(),
-            agent_id=agent_id,
-            session_id=session_id,
-            turn_id=turn_id,
-            item_id="turn",
-            kind="turn",
-            revision=1,
-            status=status,
-            title="",
-            text="",
-            room_id=room_id,
-            message_id=message_id,
-            delivery=None,
-            occurred_at=datetime.now(UTC),
-        )
-    )
-    await session.flush()
-    if updated_at is not None:
-        await session.execute(
-            update(AgentSessionActivityItem)
-            .where(
-                AgentSessionActivityItem.agent_id == agent_id,
-                AgentSessionActivityItem.session_id == session_id,
-                AgentSessionActivityItem.turn_id == turn_id,
-            )
-            .values(updated_at=updated_at)
-        )
-        await session.flush()
-
-
-def _caller_session(session_id: str, room_id: str) -> CallerSession:
-    return CallerSession(
-        id=session_id,
-        host_id="host-1",
-        epoch="e1",
-        room_id=room_id,
-        placed_by_controller=False,
-    )
 
 
 async def _seed_owner_agents(
@@ -219,7 +104,7 @@ async def test_save_skill_creates_multifile_skill_with_runnable_script_and_audit
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     _owner, mgr, _peer = await _seed_owner_agents(session_factory, owner_name="s-save")
-    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+    init_operations_protocol(FakeProtocol(session_factory))  # type: ignore[arg-type]
 
     with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
         saved = await save_skill(
@@ -255,7 +140,7 @@ async def test_list_skills_returns_attached_and_owner_library(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     _owner, mgr, _peer = await _seed_owner_agents(session_factory, owner_name="s-list")
-    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+    init_operations_protocol(FakeProtocol(session_factory))  # type: ignore[arg-type]
 
     with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
         await save_skill(
@@ -273,14 +158,14 @@ async def test_list_skills_returns_attached_and_owner_library(
 async def test_attach_and_detach_self_and_managed_peer(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    notifier = _RecordingNotifier()
+    notifier = RecordingNotifier()
     set_skills_change_notifier(notifier)
     enable_agent_management(object())  # type: ignore[arg-type]
     try:
         _owner, mgr, peer = await _seed_owner_agents(
             session_factory, owner_name="s-attach"
         )
-        init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+        init_operations_protocol(FakeProtocol(session_factory))  # type: ignore[arg-type]
 
         with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
             saved = await save_skill(
@@ -324,14 +209,14 @@ async def test_attach_and_detach_self_and_managed_peer(
 async def test_save_skill_edit_notifies_attached_agents_and_read_skill_sees_update(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    notifier = _RecordingNotifier()
+    notifier = RecordingNotifier()
     set_skills_change_notifier(notifier)
     enable_agent_management(object())  # type: ignore[arg-type]
     try:
         _owner, mgr, peer = await _seed_owner_agents(
             session_factory, owner_name="s-edit"
         )
-        init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+        init_operations_protocol(FakeProtocol(session_factory))  # type: ignore[arg-type]
 
         with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
             await save_skill(
@@ -380,18 +265,18 @@ async def test_exposed_agent_allows_owner_turn_and_refuses_someone_else(
         open_bot = await add_agent(session, name="open-turn-bot", owner_id=alice.id)
         open_bot.addressing_policy = None  # anyone can address
 
-        alice_mxid = await _add_member_client(session, alice)
-        bob_mxid = await _add_member_client(session, bob)
-        alice_msg = await _add_room_message(session, room.id, alice_mxid)
-        bob_msg = await _add_room_message(session, room.id, bob_mxid)
-        await _add_turn_under_way(
+        alice_mxid = await add_member_client(session, alice)
+        bob_mxid = await add_member_client(session, bob)
+        alice_msg = await add_room_message(session, room.id, alice_mxid)
+        bob_msg = await add_room_message(session, room.id, bob_mxid)
+        await add_turn_under_way(
             session,
             agent_id=open_bot.id,
             session_id="sess-owner",
             room_id=room.id,
             message_id=alice_msg,
         )
-        await _add_turn_under_way(
+        await add_turn_under_way(
             session,
             agent_id=open_bot.id,
             session_id="sess-other",
@@ -400,14 +285,14 @@ async def test_exposed_agent_allows_owner_turn_and_refuses_someone_else(
         )
         await session.commit()
 
-    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+    init_operations_protocol(FakeProtocol(session_factory))  # type: ignore[arg-type]
 
     # Owner's turn succeeds on all four tools even though others can address the agent.
     with call_context(
         CallContext(
             agent_id=open_bot.id,
             session_key=None,
-            session=_caller_session("sess-owner", room.id),
+            session=caller_session("sess-owner", room.id),
         )
     ):
         saved = await save_skill(name="owner-skill", content="# Owner\n")
@@ -424,7 +309,7 @@ async def test_exposed_agent_allows_owner_turn_and_refuses_someone_else(
         CallContext(
             agent_id=open_bot.id,
             session_key=None,
-            session=_caller_session("sess-other", room.id),
+            session=caller_session("sess-other", room.id),
         )
     ):
         for fn in (
@@ -447,7 +332,7 @@ async def test_unknown_asker_refused_on_agent_others_can_address(
         open_bot.addressing_policy = None
         await session.commit()
 
-    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+    init_operations_protocol(FakeProtocol(session_factory))  # type: ignore[arg-type]
 
     with call_context(
         CallContext(agent_id=open_bot.id, session_key=None, session=None)
@@ -474,7 +359,7 @@ async def test_unknown_asker_refused_on_relay_through_open_owner_agent(
         open_peer.addressing_policy = None  # anyone can message this peer
         await session.commit()
 
-    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+    init_operations_protocol(FakeProtocol(session_factory))  # type: ignore[arg-type]
 
     with call_context(
         CallContext(agent_id=private_mgr.id, session_key=None, session=None)
@@ -501,7 +386,7 @@ async def test_attach_and_detach_refused_for_agent_owner_does_not_own(
         bob_bot = await add_agent(session, name="bob-xown-bot", owner_id=bob.id)
         await session.commit()
 
-    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+    init_operations_protocol(FakeProtocol(session_factory))  # type: ignore[arg-type]
     enable_agent_management(object())  # type: ignore[arg-type]
     try:
         with call_context(
@@ -531,7 +416,7 @@ async def test_attach_and_detach_other_agent_refused_when_management_permission_
         peer.addressing_policy = owner_only_policy([]).model_dump()
         await session.commit()
 
-    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+    init_operations_protocol(FakeProtocol(session_factory))  # type: ignore[arg-type]
 
     # (a) Calling agent lacks can_manage_agents: can attach to self, refused for peer.
     with call_context(CallContext(agent_id=solo.id, session_key=None, session=None)):
@@ -595,14 +480,14 @@ async def test_stale_non_owner_turn_plus_owner_queued_turn_fails_closed(
         open_bot = await add_agent(session, name="open-stale-bot", owner_id=alice.id)
         open_bot.addressing_policy = None  # others can address
 
-        alice_mxid = await _add_member_client(session, alice)
-        bob_mxid = await _add_member_client(session, bob)
-        bob_msg = await _add_room_message(session, room.id, bob_mxid)
-        alice_msg = await _add_room_message(session, room.id, alice_mxid)
+        alice_mxid = await add_member_client(session, alice)
+        bob_mxid = await add_member_client(session, bob)
+        bob_msg = await add_room_message(session, room.id, bob_mxid)
+        alice_msg = await add_room_message(session, room.id, alice_mxid)
 
         stale_ts = datetime.now(UTC) - timedelta(minutes=31)
         # Same session: bob's 31-minute running turn + alice's fresh queued turn.
-        await _add_turn_under_way(
+        await add_turn_under_way(
             session,
             agent_id=open_bot.id,
             session_id="sess-mixed",
@@ -612,7 +497,7 @@ async def test_stale_non_owner_turn_plus_owner_queued_turn_fails_closed(
             status="running",
             updated_at=stale_ts,
         )
-        await _add_turn_under_way(
+        await add_turn_under_way(
             session,
             agent_id=open_bot.id,
             session_id="sess-mixed",
@@ -631,9 +516,9 @@ async def test_stale_non_owner_turn_plus_owner_queued_turn_fails_closed(
         )
         session.add(ctrl_room)
         await session.flush()
-        bob_ctrl_msg = await _add_room_message(session, ctrl_room.id, bob_mxid)
-        alice_ctrl_msg = await _add_room_message(session, ctrl_room.id, alice_mxid)
-        await _add_turn_under_way(
+        bob_ctrl_msg = await add_room_message(session, ctrl_room.id, bob_mxid)
+        alice_ctrl_msg = await add_room_message(session, ctrl_room.id, alice_mxid)
+        await add_turn_under_way(
             session,
             agent_id=open_bot.id,
             session_id="sess-ctrl-1",
@@ -643,7 +528,7 @@ async def test_stale_non_owner_turn_plus_owner_queued_turn_fails_closed(
             status="running",
             updated_at=stale_ts,
         )
-        await _add_turn_under_way(
+        await add_turn_under_way(
             session,
             agent_id=open_bot.id,
             session_id="sess-ctrl-2",
@@ -654,7 +539,7 @@ async def test_stale_non_owner_turn_plus_owner_queued_turn_fails_closed(
         )
         await session.commit()
 
-    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+    init_operations_protocol(FakeProtocol(session_factory))  # type: ignore[arg-type]
 
     controller_sess = CallerSession(
         id="holder-1",
@@ -663,7 +548,7 @@ async def test_stale_non_owner_turn_plus_owner_queued_turn_fails_closed(
         room_id=ctrl_room.id,
         placed_by_controller=True,
     )
-    for caller in (_caller_session("sess-mixed", room.id), controller_sess):
+    for caller in (caller_session("sess-mixed", room.id), controller_sess):
         with call_context(
             CallContext(agent_id=open_bot.id, session_key=None, session=caller)
         ):
@@ -694,7 +579,7 @@ async def test_save_skill_waits_for_inflight_peer_attach_and_refuses_without_man
         peer.addressing_policy = owner_only_policy([]).model_dump()
         await session.commit()
 
-    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+    init_operations_protocol(FakeProtocol(session_factory))  # type: ignore[arg-type]
 
     with call_context(CallContext(agent_id=solo.id, session_key=None, session=None)):
         created = await save_skill(name="race-skill", content="# Original\n")
@@ -785,7 +670,7 @@ async def test_attach_skill_warns_when_controller_lacks_isolated_skills(
         )
         await session.commit()
 
-    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+    init_operations_protocol(FakeProtocol(session_factory))  # type: ignore[arg-type]
 
     with call_context(CallContext(agent_id=old_bot.id, session_key=None, session=None)):
         await save_skill(name="ctrl-skill", content="# Ctrl\n")
@@ -809,7 +694,7 @@ async def test_save_skill_explicit_empty_description_clears_frontmatter(
     _owner, mgr, _peer = await _seed_owner_agents(
         session_factory, owner_name="s-empty-desc"
     )
-    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+    init_operations_protocol(FakeProtocol(session_factory))  # type: ignore[arg-type]
 
     with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
         saved = await save_skill(
@@ -852,7 +737,7 @@ async def test_shared_registration_token_agents_cannot_access_shared_library(
         )
         await session.commit()
 
-    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+    init_operations_protocol(FakeProtocol(session_factory))  # type: ignore[arg-type]
 
     for agent in (agent_a, agent_b):
         with call_context(
@@ -911,7 +796,7 @@ async def test_skills_flag_off_refuses_tools_and_read_skill_says_turned_off(
         await _SKILL_STORE.attach_to_agent(session, bot.id, lib_skill.id)
         await session.commit()
 
-    init_operations_protocol(_FakeProtocol(session_factory, skills_on=False))  # type: ignore[arg-type]
+    init_operations_protocol(FakeProtocol(session_factory, skills_on=False))  # type: ignore[arg-type]
     with call_context(CallContext(agent_id=bot.id, session_key=None, session=None)):
         builtin = await read_skill("builtin-one")
         assert "Built-in" in builtin["content"]
@@ -958,7 +843,7 @@ async def test_central_limits_and_singular_copy_enforced(
         )
         await session.commit()
 
-    init_operations_protocol(_FakeProtocol(session_factory, skills_on=True))  # type: ignore[arg-type]
+    init_operations_protocol(FakeProtocol(session_factory, skills_on=True))  # type: ignore[arg-type]
     set_skill_limits(
         SkillLimits(max_file_bytes=32, max_extra_files=1, max_skills_per_agent=1)
     )

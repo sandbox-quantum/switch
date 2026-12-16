@@ -78,3 +78,69 @@ properties:
       with no such day) the skill is saved and then skipped at delivery. And
       a line of another key's quoted value that reads `description:` at the
       margin is rewritten as if it were the description.
+  - id: skills.owner-turn-only
+    title: An agent changes or lists its owner's skills only when its owner asked
+    statement: >
+      An agent's `list_skills`, `save_skill`, `attach_skill` and
+      `detach_skill` act only in a turn every message of which is the owner's
+      own, or, when Switch cannot tell who asked, only for an agent nobody but
+      its owner and their agents can address, none of which takes requests
+      from anyone else. A call that reaches another agent also needs leave to
+      manage agents, and that agent has to be the same owner's. A call that is
+      refused writes nothing.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      The code is `_require_owner_turn`, `_require_management_permission` and
+      `_resolve_target_agent` in
+      `switch_core/bridges/agent/operations/skills.py`, over `turn_asker` in
+      `operations/turn_asker.py`. `test_skill_tools_owner_turn.py` is a table,
+      not a search. Each row is a situation a call is made in: the owner's
+      turn; someone else's; the owner's with someone else's message sent into
+      it, or someone else's turn queued behind it; a turn an agent's message
+      started, the owner's own agent or another's; a turn a message Switch
+      posted started, for the owner, for someone else, for nobody, or for an
+      agent of the owner's; a person's message carrying Switch's mark; a
+      message from an account Switch does not know; someone else's turn in
+      another session of the room under a controller; asker unknown each way
+      it can be (no session, no turn under way, a turn no message started, a
+      turn whose message Switch does not hold, a controller's session naming
+      no room) for an agent only its owner can address, one anyone can, and
+      one that answers an agent of the owner's that anyone can; a turn left
+      unchanged for over half an hour beside the owner's queued one, in one
+      session and in one room under a controller; each of the three parts of
+      leave to manage agents missing; and an agent registered on the shared
+      token, which has no owner. Each column is a call to one skill tool: on
+      the calling agent, on another agent of the owner's, on someone else's
+      agent, and on the owner's agent in another workspace. A cell asserts
+      that the call went through and did what it says, or the whole sentence
+      the agent is given and that no row of the tables the tools write to
+      changed and no agent was told its skills changed. What a row refuses
+      is written in the row. The tools are those of the skills operation
+      group, read from the registry with the group switched on, plus any
+      declared tool with `skill` in its name; one the table does not list
+      fails the test, and so does a group without the four tools.
+      `read_skill` is in the table as the one skill tool the owner's turn
+      does not gate, because it reads only a skill the agent wears or its
+      template carries, which the agent is delivered anyway, so reading one
+      is not acting for the owner; its columns assert that a skill of the
+      owner's the agent does not wear is not read in any row. One row is an
+      expected failure: an agent of the owner's in another workspace that
+      anyone can address stops the tools here, where the database connection
+      is not bound by row-level security, because the lookup of the owner's
+      agents does not filter on the workspace itself. An agent's message is
+      refused twice over: `turn_asker` refuses a sender that is an agent, and
+      it refuses a sender whose users are not the owner alone, and the
+      addressing code gives an agent no users. So the table cannot tell
+      whether the first of those is there; that an agent has no users is
+      held by `test_agent_sender` in
+      `tests/switch_core/delivery/test_addressing_enforcement.py`. Not
+      claimed: the tools are called as the front doors call them, not through
+      the HTTP or MCP door, so that both doors send the sentence on unchanged
+      is not shown here; how Switch tells whose a message is belongs to the
+      addressing code and its own tests, and the rows here only show the
+      skill tools rest on it; and the half hour is tried at 31 minutes, not
+      at its edge.
