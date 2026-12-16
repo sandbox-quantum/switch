@@ -39,6 +39,22 @@ describe('CI run summary', () => {
     expect(cases[1]!.failure).toBe('expected 200 to be 404 | "x"');
   });
 
+  it('keeps results when testcase attributes are reordered or have an extra field', () => {
+    const fixture = `<testsuites><testsuite>
+      <testcase time="0.5" name="fast &gt; operations" file="fixture.ts" classname="src/fast/fast.e2e.test.ts">
+        <failure message="expected reply"/>
+      </testcase>
+      <testcase name="fast &gt; delivery" classname="src/fast/fast.e2e.test.ts" time="0.2" />
+    </testsuite></testsuites>`;
+    const cases = parseScenarioCases(fixture, 'fast');
+    expect(cases.map(({ name, seconds, status }) => [name, seconds, status])).toEqual([
+      ['fast > operations', 0.5, 'fail'],
+      ['fast > delivery', 0.2, 'pass'],
+    ]);
+    expect(cases[0]!.failure).toBe('expected reply');
+    expect(summaryLine('Fast lane', cases)).toBe('Fast lane: 1 passed, 1 failed, 0 skipped');
+  });
+
   it('counts each outcome, and says so when there were no scenarios', () => {
     const cases = parseScenarioCases(REPORT, 'fast');
     expect(summaryLine('fast on ephemeral', cases)).toBe(
