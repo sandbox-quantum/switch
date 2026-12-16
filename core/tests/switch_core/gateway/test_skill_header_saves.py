@@ -29,3 +29,31 @@ async def test_a_name_yaml_would_misread_is_saved_quoted_and_delivers(
 
     assert detail["content"].startswith(f'---\nname: "{name}"\n')
     assert detail["delivery_warning"] is None
+
+
+async def test_clearing_a_description_written_as_a_list_saves_a_header_that_delivers(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    listed = "---\nname: listed\ndescription:\n- a\n- b\n---\n# Steps\n"
+    async with session_factory() as session:
+        alice = await add_user(session, name="alice-listed")
+        await session.commit()
+
+    async with _gateway_client(session_factory, user_ref=[alice]) as client:
+        created = await client.post(
+            "/gateway/skills", json={"slug": "listed", "content": "# Steps\n"}
+        )
+        assert created.status_code == 201, created.text
+        cleared = await client.patch(
+            f"/gateway/skills/{created.json()['id']}",
+            json={"description": "", "content": listed},
+        )
+        # Create takes the same header: save and create agree.
+        again = await client.post(
+            "/gateway/skills", json={"slug": "listed-too", "content": listed}
+        )
+
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["delivery_warning"] is None
+    assert again.status_code == 201, again.text
+    assert again.json()["delivery_warning"] is None

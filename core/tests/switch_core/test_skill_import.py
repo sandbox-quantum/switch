@@ -176,11 +176,10 @@ async def test_import_rejects_unusual_frontmatter_and_accepts_bom() -> None:
     assert bundle.slug == "release-checklist"
     assert not bundle.content.startswith("\ufeff")
 
-    # Flow mapping, indented keys, unindented list after description, and complex `?` key refused
+    # Flow mapping, indented keys, and complex `?` key refused
     bad_headers = [
         "---\n{name: bad-flow, description: nope}\n---\n# Hi\n",
         "---\n  name: indented\n  description: nope\n---\n# Hi\n",
-        "---\nname: bad-list\ndescription:\n- a\n- b\n---\n# Hi\n",
         "---\n? name\n: other\ndescription: nope\n---\n# Hi\n",
     ]
     for bad in bad_headers:

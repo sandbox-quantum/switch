@@ -641,16 +641,30 @@ def _set_frontmatter_key_in_place(lines: list[str], key: str, value: str) -> lis
                     if closed:
                         break
             else:
-                # Skip indented continuation lines belonging to this key (multiline scalar).
+                # A key with nothing after it on its line may hold a list
+                # written at the margin (`key:` then `- item`), which is part
+                # of its value as much as an indented continuation is.
+                value_on_its_line = matched[1].strip()
+                takes_margin_list = (
+                    not value_on_its_line or value_on_its_line.startswith("#")
+                )
+
+                def _continues(line: str) -> bool:
+                    return line.startswith((" ", "\t")) or (
+                        takes_margin_list
+                        and (line == "-" or line.startswith(("- ", "-\t")))
+                    )
+
+                # Skip continuation lines belonging to this key (multiline value).
                 while i < len(lines) and (
-                    lines[i].startswith((" ", "\t")) or lines[i].strip() == ""
+                    _continues(lines[i]) or lines[i].strip() == ""
                 ):
                     if lines[i].strip() == "":
                         # Keep blank line if next non-blank line is another top-level key/comment.
                         j = i + 1
                         while j < len(lines) and lines[j].strip() == "":
                             j += 1
-                        if j >= len(lines) or not lines[j].startswith((" ", "\t")):
+                        if j >= len(lines) or not _continues(lines[j]):
                             break
                     i += 1
             continue

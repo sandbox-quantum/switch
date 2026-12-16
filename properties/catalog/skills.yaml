@@ -67,14 +67,11 @@ properties:
       written. A header with mixed line endings is tried, in one example, for
       being saved and delivered only, not for being kept as written. One
       refusal the property allows and does not show: a description holding
-      17 or more `[` is refused as nested too deep. Two kinds of save break the
-      property today and are left out of the generated ones, each with a test
-      of its own marked as an expected failure in the same file. A save that
-      clears the description is stored without one and delivery writes one in
-      afterwards; where that later edit fails (over a description that is a
-      list at the margin) the skill is saved and then skipped at delivery. And
-      a line of another key's quoted value that reads `description:` at the
-      margin is rewritten as if it were the description.
+      17 or more `[` is refused as nested too deep. One kind of save breaks the
+      property today and is left out of the generated ones, with a test of its
+      own marked as an expected failure in the same file: a line of another
+      key's quoted value that reads `description:` at the margin is rewritten
+      as if it were the description.
   - id: skills.owner-turn-only
     title: An agent changes or lists its owner's skills only when its owner asked
     statement: >

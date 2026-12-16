@@ -1154,7 +1154,6 @@ class TestSkillsPhase2RealApp:
         bad_headers = [
             "---\n{name: flow, description: nope}\n---\n# Hi\n",
             "---\n  name: indented\n  description: nope\n---\n# Hi\n",
-            "---\nname: list-desc\ndescription:\n- a\n- b\n---\n# Hi\n",
             "---\n? name\n: other\ndescription: nope\n---\n# Hi\n",
         ]
 

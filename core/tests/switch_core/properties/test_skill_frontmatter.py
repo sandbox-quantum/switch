@@ -29,7 +29,7 @@ from dataclasses import dataclass
 import hypothesis.strategies as st
 import pytest
 import yaml
-from hypothesis import assume, example, given, note, settings
+from hypothesis import example, given, note, settings
 
 from switch_core.skill_limits import get_skill_limits
 from switch_core.skill_validation import (
@@ -484,19 +484,6 @@ def _headers(draw: st.DrawFn, save: tuple[str, str, bool]) -> list[Entry]:
     return list(draw(st.permutations(entries)))
 
 
-def _is_skipped_today(about: tuple[str, str, bool], entries: list[Entry]) -> bool:
-    """Left out of the generated saves, because it fails today (reported; the
-    first test at the foot of this file). A save that clears the description
-    stores the header without one, and delivery writes one in afterwards.
-    Where that later edit fails, the skill was saved and is skipped: over a
-    description that is a list at the margin."""
-    name, description, header_may_describe = about
-    if description.strip() or header_may_describe:
-        return False
-    listed = ("description", ("description:", *_LIST_AT_THE_MARGIN))
-    return listed in entries
-
-
 @st.composite
 def _ordinary_headers(draw: st.DrawFn, save: tuple[str, str, bool]) -> list[Entry]:
     """A header as most are written: the name and description the save
@@ -520,7 +507,6 @@ def _files_with_a_header(draw: st.DrawFn) -> _Save:
         plainly = st.sampled_from(["", _PLAIN_DESCRIPTION, "Another, in words."])
         about = (draw(_NAMES), draw(plainly), draw(st.booleans()))
         entries = draw(_ordinary_headers(about))
-    assume(not _is_skipped_today(about, entries))
     name, description, header_may_describe = about
     # A gap that ends the header is not kept by an edit; none is written.
     while entries and entries[-1][1] == ("",):
@@ -579,8 +565,15 @@ def _saves() -> st.SearchStrategy[_Save]:
 
 
 # Headers the example tests refused by name, kept here as the cases they were.
+# (The list one is saved now: the save replaces the list.)
 _ONCE_REFUSED = [
-    _Save("test-slug", "desc", True, f"---\n{header}\n---\n# Hi\n")
+    _Save(
+        "test-slug",
+        "desc",
+        True,
+        f"---\n{header}\n---\n# Hi\n",
+        after_header="# Hi\n",
+    )
     for header in (
         "{name: bad-flow, description: nope}",
         "  name: indented\n  description: nope",
@@ -691,35 +684,18 @@ def test_a_saved_skill_is_delivered_and_keeps_what_the_save_does_not_own() -> No
         assert seen[outcome] >= examples // 20, f"too few {outcome}: {dict(seen)}"
 
 
-# ── Saves that break it today ────────────────────────────────────────────────
-# Each is left out of the generated saves above, and stated here so that the
-# fix turns the test green and strict mode then asks for the mark to go.
+# ── Saves that broke it ──────────────────────────────────────────────────────
+# Each was found by the property above and fixed; stated here as well so the
+# shape that broke is tried on every run, not only when it is drawn. One still
+# breaks it, marked as an expected failure.
 
 
 @pytest.mark.parametrize(
     ("name", "header"),
     [
-        pytest.param(
-            "notes",
-            "name: notes\ndescription:\n- a\n- b",
-            id="over-a-list",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=AssertionError,
-                reason=(
-                    "A save that clears the description (an empty one sent "
-                    "with the save) finds the name right and no description "
-                    "to remove, and stores the file unedited. Delivery then "
-                    "writes a description into the header, and over a "
-                    "`description` that is a list at the margin the list's "
-                    "lines are left behind, the header no longer parses, and "
-                    "the skill is skipped at delivery. Either refusing the "
-                    "save or storing a header that delivers would pass. "
-                    "Remove this mark, and `_is_skipped_today`, once "
-                    "`render_skill_markdown` does one of them."
-                ),
-            ),
-        ),
+        # Over a description that is a list at the margin: the save replaces
+        # the whole list.
+        pytest.param("notes", "name: notes\ndescription:\n- a\n- b", id="over-a-list"),
         # A name YAML would read as a date with no such day: the edit quotes it.
         pytest.param("2001-02-30", 'name: "2001-02-30"', id="a-name-yaml-cannot-read"),
     ],
@@ -728,8 +704,8 @@ def test_a_skill_saved_with_its_description_cleared_is_delivered(
     name: str, header: str
 ) -> None:
     saved = _saved(_Save(name, "", False, f"---\n{header}\n---\n# Hi\n"))
-    if saved is not None:
-        assert get_skill_delivery_warning_cached(name, "", saved) is None
+    assert saved is not None
+    assert get_skill_delivery_warning_cached(name, "", saved) is None
 
 
 @pytest.mark.xfail(
