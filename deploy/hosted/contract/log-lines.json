@@ -54,6 +54,12 @@
   {
     "pages": true,
     "service": "switch-hosted-provisioner",
+    "source": "box_operator.py",
+    "words": "Box operator ALERT: more release names than Core takes"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
     "source": "box_image_rollout.py",
     "words": "Box operator ALERT: the box image rollout stage is stalled"
   },

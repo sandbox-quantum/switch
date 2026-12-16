@@ -381,16 +381,29 @@ def config_from(raw: Any, ca_cert: str, managed_settings: str) -> OperatorConfig
     releases = raw.get("releases", {})
     if (
         not isinstance(releases, dict)
-        or len(releases) > MAX_RELEASES
         or not all(
             isinstance(name, str) and RELEASE_NAME_RE.fullmatch(name) for name in releases.values()
         )
         or not set(releases) <= {image, *allowed_raw}
     ):
         raise ConfigError(
-            "releases must map image or one of allowed_images (at most 32) to its release name (letters, digits and . _ + -,"
+            "releases must map image or one of allowed_images to its release name (letters, digits and . _ + -,"
             " at most 32)"
         )
+    if len(releases) > MAX_RELEASES:
+        # Core takes no more with a claim, and refuses the whole report past it: the target's own name is kept, the
+        # rest up to the cap in order, and the team told.
+        kept = {image: releases[image]} if image in releases else {}
+        for name_image in sorted(releases):
+            if len(kept) >= MAX_RELEASES:
+                break
+            kept.setdefault(name_image, releases[name_image])
+        logger.error(
+            "Box operator ALERT: more release names than Core takes; dropped %d of %d",
+            len(releases) - len(kept),
+            len(releases),
+        )
+        releases = kept
     return OperatorConfig(
         server_host=server_host,
         server_cidrs=server_cidrs,

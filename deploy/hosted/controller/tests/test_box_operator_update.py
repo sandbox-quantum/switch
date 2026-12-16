@@ -556,14 +556,13 @@ def test_canaries_never_proven_for_a_day_page_the_team(caplog):  # type: ignore[
     assert "ALERT" not in caplog.text
 
 
-def test_releases_are_capped_at_what_core_takes(monkeypatch):  # type: ignore[no-untyped-def]
-    """Core takes at most 32 release names with a claim; one more and it refuses the whole report (read as an older
-    Core). The image plus 20 allowed images is far under that, and the configuration refuses more names than the
-    cap all the same."""
+def test_releases_past_what_core_takes_are_dropped_with_an_alert(monkeypatch, caplog):  # type: ignore[no-untyped-def]
+    """Core takes at most 32 release names with a claim; one more and it refuses the whole report. Names past the cap
+    are dropped (the target's own name kept) with an ALERT, never the whole configuration refused."""
     from switch_hosted_controller import box_operator
 
     assert box_operator.MAX_RELEASES == 32
     monkeypatch.setattr(box_operator, "MAX_RELEASES", 1)
-    with pytest.raises(ConfigError):
-        cfg(allowed_images=[OLD], releases={TARGET: "0.3.0", OLD: "0.2.9"})
-    assert cfg(allowed_images=[OLD], releases={TARGET: "0.3.0"}).releases == {TARGET: "0.3.0"}
+    config = cfg(allowed_images=[OLD], releases={TARGET: "0.3.0", OLD: "0.2.9"})
+    assert config.releases == {TARGET: "0.3.0"}
+    assert "Box operator ALERT: more release names than Core takes" in caplog.text
