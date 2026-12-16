@@ -51,6 +51,17 @@ export type ActivityRow = {
    * that predates it takes the row.
    */
   error_kind?: TurnErrorKind;
+  /**
+   * On a tool call: what it is for, in the agent's own words. Left out where
+   * the agent did not say, so a server that predates it takes the row.
+   */
+  description?: string;
+  /**
+   * On the turn's own row: tokens the agent has written so far. Left out
+   * where the provider does not count them, so a server that predates it
+   * takes the row.
+   */
+  output_tokens?: number;
 };
 
 export type UsageRow = {
@@ -165,6 +176,7 @@ export class ActivityReporter {
               occurred_at: event.occurredAt,
               ...(usage.length > 0 ? { usage: usage.map(usageRow) } : {}),
               ...(errorKind !== null ? { error_kind: errorKind } : {}),
+              ...(body.outputTokens !== undefined ? { output_tokens: body.outputTokens } : {}),
             },
           },
         ];
@@ -194,6 +206,9 @@ export class ActivityReporter {
               ...place(item.turnId, item.kind === 'user-message' ? item.origin : null),
               occurred_at: event.occurredAt,
               ...(item.kind === 'user-message' && item.delivery ? { delivery: item.delivery } : {}),
+              ...(item.kind === 'tool-activity' && item.description
+                ? { description: truncate(item.description, MAX_TITLE) }
+                : {}),
             },
           },
         ];

@@ -50,6 +50,7 @@ const item = z.strictObject({
   attachments: z.array(attachmentSchema),
   origin: origin.nullable(),
   delivery: z.enum(['steered', 'queued']).optional(),
+  description: z.string().optional(),
 });
 const option = z.strictObject({
   optionId: id,
@@ -135,6 +136,7 @@ const turn = z.strictObject({
   turnId: id,
   status: z.enum(['queued', 'running', 'completed', 'interrupted', 'error']),
   commandId: id.nullable(),
+  outputTokens: counter.optional(),
 });
 const settlement = z.strictObject({
   type: z.literal('request.settled'),

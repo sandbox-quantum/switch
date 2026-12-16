@@ -247,6 +247,8 @@ class AgentSessionActivityService:
         subagent: bool = False,
         delivery: str | None = None,
         error_kind: str | None = None,
+        description: str | None = None,
+        output_tokens: int | None = None,
         announcer: Announcer | None = None,
     ) -> bool:
         """Record one step of a turn. False when a revision at least as new is stored.
@@ -272,6 +274,20 @@ class AgentSessionActivityService:
             raise SessionError(
                 "INVALID_EVENT",
                 "Only a person's message says how it was delivered: steered or queued.",
+            )
+        if description is not None and kind != "tool-activity":
+            raise SessionError(
+                "INVALID_EVENT", "Only a tool call carries the agent's description."
+            )
+        if description is not None and len(description) > MAX_TITLE_CHARS:
+            raise SessionError(
+                "INVALID_EVENT",
+                f"A step's description is at most {MAX_TITLE_CHARS} characters.",
+            )
+        if output_tokens is not None and (kind != "turn" or output_tokens < 0):
+            raise SessionError(
+                "INVALID_EVENT",
+                "Only the turn's own row counts the tokens written, never negative.",
             )
         if status not in ITEM_STATUSES[kind]:
             raise SessionError(
@@ -347,6 +363,8 @@ class AgentSessionActivityService:
                         kind=kind,
                         subagent=subagent,
                         delivery=delivery,
+                        description=description,
+                        output_tokens=output_tokens,
                         revision=revision,
                         status=status,
                         title=title,

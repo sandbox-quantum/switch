@@ -51,6 +51,11 @@ export type Item = {
    * turn of its own. Absent for a message that started a turn straight away.
    */
   delivery?: 'steered' | 'queued';
+  /**
+   * For a tool call: what it is for, in the agent's own words, where the
+   * agent said ("Run the unit tests"). Absent where it did not.
+   */
+  description?: string;
 };
 export type ApprovalOption = {
   optionId: Id;
@@ -109,6 +114,11 @@ export type HostBody =
       turnId: Id;
       status: 'queued' | 'running' | 'completed' | 'interrupted' | 'error';
       commandId: Id | null;
+      /**
+       * Tokens the agent has written so far in this turn, where the provider
+       * counts them as they stream. Absent where it does not.
+       */
+      outputTokens?: number;
     }
   | { type: 'item.upsert'; item: Item }
   | { type: 'request.opened'; request: Request }

@@ -375,6 +375,8 @@ class AgentSessionActivityStore:
                 "thread_id",
                 "message_id",
                 "delivery",
+                "description",
+                "output_tokens",
                 "occurred_at",
             )
         }

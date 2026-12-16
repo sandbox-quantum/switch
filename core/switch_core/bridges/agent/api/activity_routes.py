@@ -109,6 +109,12 @@ class ActivityReport(BaseModel):
     # On a user message sent while another turn ran: "steered" into that turn,
     # or "queued" behind it. Hosts that predate steering do not send it.
     delivery: Literal["steered", "queued"] | None = None
+    # On a tool call: what it is for, in the agent's own words. Hosts that
+    # predate it do not send it.
+    description: str | None = Field(default=None, max_length=MAX_TITLE_CHARS)
+    # On the turn's own row: tokens written so far. Hosts that predate it do
+    # not send it.
+    output_tokens: int | None = Field(default=None, ge=0, le=MAX_TOKENS)
     # Hosts that predate usage reporting do not send it.
     usage: list[TokenUsageIn] = Field(
         default_factory=list, max_length=MAX_MODELS_PER_TURN
@@ -263,6 +269,8 @@ async def report_activity(
         subagent=body.subagent,
         delivery=body.delivery,
         error_kind=body.error_kind,
+        description=body.description,
+        output_tokens=body.output_tokens,
         revision=body.revision,
         status=body.status,
         title=body.title,

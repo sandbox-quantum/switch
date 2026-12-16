@@ -11,6 +11,7 @@ reads it the same way rather than each keeping its own copy to drift.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -33,6 +34,60 @@ from .subagents import is_tool_call
 # is worth redrawing a message for. Seconds would sit still between those
 # redraws and read as a card that had stopped.
 RUNNING_CLOCK_SECONDS = 60
+
+#: How often a running turn's clock moves on, as `(until, step)` pairs read in
+#: order: until `until` seconds into the turn the clock moves every `step`
+#: seconds. The last pair's `until` is `math.inf`. Each `until` is a multiple
+#: of the steps either side of it, so a reading floored to its step never runs
+#: backwards where the step changes.
+ClockSchedule = tuple[tuple[float, float], ...]
+
+
+def every(step: float) -> ClockSchedule:
+    """A clock that moves every `step` seconds for as long as the turn runs."""
+    return ((math.inf, step),)
+
+
+#: Fine while a reader is still watching for the turn to start moving, then
+#: coarser the longer it runs: a status edited every few seconds for an hour
+#: would spend a platform's whole edit allowance on clocks.
+WATCHED_CLOCK: ClockSchedule = (
+    (30, 5),
+    (5 * 60, 15),
+    (60 * 60, 60),
+    (math.inf, 5 * 60),
+)
+
+
+def clock_step(elapsed_seconds: float, schedule: ClockSchedule) -> float:
+    """How far the clock moves at a time, this far into the turn."""
+    return next(step for until, step in schedule if elapsed_seconds < until)
+
+
+def clock_reading(elapsed_seconds: float, schedule: ClockSchedule) -> float:
+    """The time the clock shows: the elapsed time floored to its step."""
+    elapsed = max(elapsed_seconds, 0.0)
+    return elapsed - elapsed % clock_step(elapsed, schedule)
+
+
+def until_the_clock_moves(elapsed_seconds: float, schedule: ClockSchedule) -> float:
+    """Seconds until the clock shows another reading."""
+    elapsed = max(elapsed_seconds, 0.0)
+    step = clock_step(elapsed, schedule)
+    return step - elapsed % step
+
+
+def format_clock(seconds: float) -> str:
+    """A clock reading as a reader says it: `45s`, `2m 15s`, `12m`, `1h 5m`."""
+    total = max(int(seconds), 0)
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}h {minutes}m" if minutes else f"{hours}h"
+    if minutes:
+        return f"{minutes}m {secs}s" if secs else f"{minutes}m"
+    return f"{secs}s"
+
 
 # Where the turn itself has got to. One message per turn is edited in place, so
 # without this a turn that finished and a turn that stalled read identically:

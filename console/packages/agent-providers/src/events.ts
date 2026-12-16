@@ -67,6 +67,12 @@ export interface ProviderItem {
   nativeChildId?: string;
   /** Vendor-specific structured payload preserved verbatim. */
   payload?: Record<string, unknown>;
+  /**
+   * What a tool call is for, in the agent's own words, where the agent said
+   * ("Run the unit tests"). Never the command itself: this is what a person
+   * watching the turn is shown in place of it.
+   */
+  description?: string;
 }
 
 /** Why a provider is blocked waiting for a decision. */
@@ -124,6 +130,8 @@ export type ProviderRuntimeEvent = EventBase &
     | { type: 'session.state.changed'; status: SessionStatus; message?: string }
     | { type: 'session.exited'; reason: string }
     | { type: 'turn.started'; turnId: string }
+    /** Tokens the agent has written so far in a running turn, as it streams. */
+    | { type: 'turn.progress'; turnId: string; outputTokens: number }
     /**
      * `usage` is what the turn spent, one entry per model. Empty when the
      * provider reports nothing — not a claim that the turn was free.

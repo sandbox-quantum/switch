@@ -75,6 +75,8 @@ from switch_core.bridges.collaboration.models import (
 )
 from switch_core.bridges.collaboration.session.renderers import (
     PICKS_ACTION,
+    WATCHED_CLOCK,
+    ClockSchedule,
     position_action,
 )
 from switch_core.bridges.collaboration.session.renderers.slack import (
@@ -993,6 +995,12 @@ class SlackAdapter(PlatformAdapter):
     #: limited at 100+/min and redraws nothing, so the clock ticks in the one
     #: message without disturbing what is open in front of a reader.
     redraws_for_elapsed_time: ClassVar[bool] = True
+    #: An edit is limited to about fifty a minute across the workspace, so the
+    #: clock moves often only while a turn is young: twelve edits a minute for
+    #: its first half minute, four until five minutes, then one a minute and
+    #: one every five past the hour. A throttled workspace holds every clock
+    #: back until Slack's wait is over (`rich_updates_held_for`).
+    clock_schedule: ClassVar[ClockSchedule] = WATCHED_CLOCK
     supports_activity_reactions: ClassVar[bool] = True
     supports_queue_reaction: ClassVar[bool] = True
     recovers_uncertain_posts: ClassVar[bool] = True

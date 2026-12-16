@@ -16,6 +16,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
+from switch_core.bridges.collaboration.session.renderers import (
+    ClockSchedule,
+    clock_reading,
+)
+from switch_core.bridges.collaboration.session.renderers.subagents import (
+    background_subagents,
+)
 from switch_core.db.models import AgentSessionActivityItem
 from switch_core.db.stores.session_activity_store import TURN_ITEM_ID
 from switch_core.sessions.contract import TURN_ENDED, Item, TurnUpsert
@@ -40,16 +47,24 @@ class TurnView:
     def ended(self) -> bool:
         return self.turn.status in TURN_ENDED
 
+    @property
+    def in_background(self) -> bool:
+        """Finished well, with subagents it started still at work."""
+        return bool(background_subagents(self.items, self.turn))
+
     def elapsed_seconds(self, now: datetime) -> float | None:
         """How long the turn has run, or ran; None where nothing measures it.
 
         A queued turn has not started. An ended turn measures to when its end
         was recorded, and one whose end was recorded before its first step
         (reports arriving out of order) reports no measurement rather than a
-        negative one.
+        negative one. A turn still at work in the background measures to now,
+        as a running one does: its clock is still counting.
         """
         if self.turn.status == "queued":
             return None
+        if self.in_background:
+            return max(0.0, (now - self.started_at).total_seconds())
         until = self.row.updated_at if self.ended else now
         elapsed = (until - self.started_at).total_seconds()
         if self.ended:
@@ -76,6 +91,7 @@ def turn_view(rows: list[AgentSessionActivityItem]) -> TurnView | None:
             attachments=[],
             origin=None,
             delivery=step.delivery,  # type: ignore[arg-type]
+            description=step.description,
         )
         for step in steps
     ]
@@ -86,6 +102,7 @@ def turn_view(rows: list[AgentSessionActivityItem]) -> TurnView | None:
             turn_id=row.turn_id,
             status=row.status,  # type: ignore[arg-type]
             command_id=row.command_id,
+            output_tokens=row.output_tokens,
         ),
         items=items,
         row=row,
@@ -106,7 +123,7 @@ def status_state(
     elapsed_seconds: float | None,
     interrupt_turn_id: str | None,
     clock_redraws: bool,
-    clock_seconds: float,
+    clock_schedule: ClockSchedule,
     clock_until: float | None,
     closed_by_platform: bool,
     awaiting: str | None,
@@ -114,7 +131,7 @@ def status_state(
     """What the turn's message is showing, so an unchanged redraw can be skipped.
 
     The turn's state and its tools count. The clock counts only where the
-    platform redraws for it, and then in steps of `clock_seconds`, until
+    platform redraws for it, and then as often as `clock_schedule` moves it, until
     `clock_until` (if any): past that the clock is one value for the rest of
     the turn, so it no longer earns a redraw of its own. What the agent is saying does not: prose is
     revised on every token, and it goes out with the next change to either,
@@ -129,7 +146,7 @@ def status_state(
         if clock_until is not None and elapsed_seconds >= clock_until:
             clock = "late"
         else:
-            clock = str(int(elapsed_seconds // clock_seconds))
+            clock = str(clock_reading(elapsed_seconds, clock_schedule))
     tools = ",".join(
         f"{item.item_id}:{item.revision}"
         for item in view.items

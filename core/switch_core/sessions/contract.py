@@ -126,6 +126,9 @@ class Item(_Model):
     # For a user message sent while another turn ran: "steered" into that
     # turn, or "queued" behind it. None for every other item.
     delivery: Literal["steered", "queued"] | None = None
+    # For a tool call: what it is for, in the agent's own words, where the
+    # agent said ("Run the unit tests"). None where it did not.
+    description: str | None = None
 
 
 class ApprovalOption(_Model):
@@ -253,6 +256,9 @@ class TurnUpsert(_Model):
     turn_id: Id
     status: Literal["queued", "running", "completed", "interrupted", "error"]
     command_id: Id | None
+    # Tokens the agent has written so far in this turn, where its host counts
+    # them as they stream. None where it does not.
+    output_tokens: Counter | None = None
 
 
 TURN_ENDED = frozenset({"completed", "interrupted", "error"})

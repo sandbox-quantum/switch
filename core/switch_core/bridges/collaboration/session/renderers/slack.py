@@ -58,14 +58,24 @@ from . import (
     NO_OPTIONS,
     PICKS_ACTION,
     STEERED_MARKER,
+    WATCHED_CLOCK,
     RequestReference,
+    clock_reading,
     example_value,
+    format_clock,
+    is_steered,
     surface_label,
     turn_state,
     unanswerable,
 )
 from .neutral import SAID_MARKER, in_activity_log
-from .subagents import is_subagent, is_tool_call, subagent_lines, subagent_state
+from .subagents import (
+    background_subagents,
+    is_subagent,
+    is_tool_call,
+    subagent_lines,
+    subagent_state,
+)
 
 # Slack's own limits. Exceeding one is rejected at the API, so it is caught here
 # where the offending value can still be named.
@@ -1137,7 +1147,7 @@ def render_activity(
     just said.
     """
     if status_only:
-        state = turn_state(
+        state = status_line(items, turn, elapsed_seconds=elapsed_seconds) or turn_state(
             items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds
         )
         if turn.status not in TURN_ENDED:
@@ -1418,8 +1428,8 @@ def render_activity_stream(
     shown = [item for item in items if in_activity_log(item)]
     blocks = _step_blocks(
         [_settled(_plan_task(item), item, turn) for item in shown],
-        _running(shown, turn),
-        turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds),
+        status_line(items, turn, elapsed_seconds=elapsed_seconds)
+        or turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds),
         turn.status not in TURN_ENDED,
     )
     _fit_details(blocks, _MAX_STREAM_BYTES)
@@ -1539,7 +1549,6 @@ def _interrupt_block(
 
 def _step_blocks(
     steps: list[dict[str, Any]],
-    running: tuple[int, str] | None,
     header: str,
     live: bool,
 ) -> list[dict[str, Any]]:
@@ -1570,7 +1579,7 @@ def _step_blocks(
     if last < 2:
         pages = (first, second)
         return [
-            _step_page(steps, page, pages[page], running, header, live, last)
+            _step_page(steps, page, pages[page], header, live, last)
             for page in range(last + 1)
         ]
     gone = (last - 1) * _MAX_SECTION_ITEMS
@@ -1582,8 +1591,8 @@ def _step_blocks(
                 {"type": "mrkdwn", "text": f"_Activity 1–{gone} no longer shown_"}
             ],
         },
-        _step_page(steps, last - 1, second, running, header, live, last),
-        _step_page(steps, last, third, running, header, live, last),
+        _step_page(steps, last - 1, second, header, live, last),
+        _step_page(steps, last, third, header, live, last),
     ]
 
 
@@ -1591,7 +1600,6 @@ def _step_page(
     steps: list[dict[str, Any]],
     page: int,
     block_id: str,
-    running: tuple[int, str] | None,
     header: str,
     live: bool,
     newest: int,
@@ -1606,17 +1614,10 @@ def _step_page(
     clock. That is where a reader looking for the live end of the turn should be
     sent, and putting it on the section rather than on a line above them is what
     says which of two sections is still moving.
-
-    The live step is named on the section actually holding it, which is usually
-    but not always that one — a call left open while the agent talks past it
-    stays where it landed. Naming it on the newest section regardless would
-    point a reader at a section they can see it is not in.
     """
     start = page * _MAX_SECTION_ITEMS
     shown = steps[start : start + _MAX_SECTION_ITEMS]
     title = header if page == newest else f"Activity {start + 1}–{start + len(shown)}"
-    if running and start <= running[0] < start + len(shown):
-        title += f" · {running[1]}"
     return {
         "type": "plan",
         "block_id": block_id,
@@ -1660,56 +1661,96 @@ def _activity_title(
 ) -> str:
     """The one line a reader gets with the plan collapsed.
 
-    This message replaced a pair — a status line that ticked, and a tool log
-    that did not — so its header has to carry both jobs: where the turn got to
-    and how long it has been there, then the step it is on. A running turn
-    names that step, because "Working… 40s" alone does not say whether
-    anything is happening. An ended one does not: `turn_state` already counts
-    what it did, and the last step it ran is no longer news.
+    While the agent works it is the `status_line`. Otherwise it is where the
+    turn got to, which `turn_state` words for every platform.
 
     What is not being shown is said here for the same reason — the header is
     the only part of a collapsed block, so a cut nobody is told about is a cut
     nobody can see.
     """
+    live = status_line(items, turn, elapsed_seconds=elapsed_seconds)
+    if live is not None:
+        return live
     title = turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds)
-    running = _running(items, turn)
-    if running:
-        title += f" · {running[1]}"
     if omitted:
         line = "line" if omitted == 1 else "lines"
         title += f" · {omitted} earlier {line} not shown"
     return title
 
 
-def _running(drawn: list[Item], turn: TurnUpsert) -> tuple[int, str] | None:
-    """Where the live step is and what to call it, or nothing for an ended turn.
+def status_line(
+    items: list[Item], turn: TurnUpsert, *, elapsed_seconds: float | None
+) -> str | None:
+    """The one line a reader watches while the agent works, or None where the
+    turn's own state says more (queued, stopped, failed, or simply done).
 
-    The index is into the list as drawn, remarks and all, because it is what
-    puts the label on the page the step is actually in and a page holds
-    whatever was interleaved with it. Counting calls alone would name the right
-    step and point at the wrong page.
+    Time first, then how many messages the turn is answering, how much work it
+    has done (tokens written, tool calls; subagents are their own thing and not
+    counted), then what the agent is doing in its own words. Never the
+    command or tool behind it: a reader in the channel needs to know the agent
+    is getting on with it, not which program it ran. With nothing in the
+    agent's words, it is "Working…".
 
-    Only a call can be the live step. A sentence being written is not work in
-    progress, and a heading naming a half-finished one would report a turn busy
-    talking when it is busy working.
+    How many messages the turn is answering is said once it is more than the
+    one that started it, since a reader who added to the request wants to see
+    it was taken in.
 
-    A turn with nothing open still names the step it finished most recently:
-    between two calls there is nothing running, and a heading that went blank
-    for that moment would flicker on every step.
+    A turn that finished well while subagents it started carry on in the
+    background stays up, saying so, until the last of them ends. Its clock keeps
+    counting from the start of the turn.
     """
-    if turn.status in TURN_ENDED:
-        return None
-    calls = [index for index, item in enumerate(drawn) if item.kind == "tool-activity"]
-    if not calls:
-        return None
-    current = next(
-        (index for index in reversed(calls) if drawn[index].status == "in-progress"),
-        None,
+    clock = (
+        format_clock(clock_reading(elapsed_seconds, WATCHED_CLOCK))
+        if elapsed_seconds is not None
+        else None
     )
-    index = calls[-1] if current is None else current
-    label = "Last" if current is None else "Running"
-    title = plain_text(drawn[index].title) if drawn[index].title else "Tool"
-    return index, f"{label}: {title}"
+    background = background_subagents(items, turn)
+    if background:
+        if len(background) > 1:
+            doing = f"Running {len(background)} background tasks…"
+        else:
+            title = " ".join(background[0].title.split())
+            doing = (
+                f"Running in background · {title}"
+                if title
+                else "Running background task…"
+            )
+        return " · ".join(part for part in (clock, doing) if part)
+    if turn.status != "running":
+        return None
+    calls = sum(1 for item in items if is_tool_call(item))
+    received = 1 + sum(1 for item in items if is_steered(item))
+    parts = [
+        clock,
+        f"Got {received} messages" if received > 1 else None,
+        _tokens(turn.output_tokens) if turn.output_tokens else None,
+        (f"{calls} tool call" if calls == 1 else f"{calls} tool calls")
+        if calls
+        else None,
+        _described(items) or "Working…",
+    ]
+    return " · ".join(part for part in parts if part)
+
+
+def _described(items: list[Item]) -> str | None:
+    """What the agent said it is doing, for the newest step still open that it
+    described. A step it did not describe is never named by its command."""
+    for item in reversed(items):
+        if item.kind != "tool-activity" or item.status != "in-progress":
+            continue
+        described = " ".join((item.description or "").split())
+        if described:
+            return described
+    return None
+
+
+def _tokens(count: int) -> str:
+    """A token count as Claude Code words it: `356 tokens`, `12.3k tokens`."""
+    if count < 1000:
+        return f"{count} tokens"
+    if count < 1_000_000:
+        return f"{count / 1000:.1f}k tokens".replace(".0k", "k")
+    return f"{count / 1_000_000:.1f}M tokens".replace(".0M", "M")
 
 
 def _plan(

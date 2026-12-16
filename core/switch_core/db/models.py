@@ -5139,6 +5139,12 @@ class AgentSessionActivityItem(TenantScoped, Base):
     # On a user message sent while another turn ran: "steered" into that turn,
     # or "queued" behind it. Null on every other row.
     delivery: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # On a tool call: what it is for, in the agent's own words. Null where the
+    # agent did not say, and on every other row.
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # On the turn's own row: tokens the agent has written so far, where its
+    # host counts them. Null where it does not, and on every other row.
+    output_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )

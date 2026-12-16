@@ -71,6 +71,7 @@ import {
   resultHitUsageLimit,
   resultMessageText,
   textFromToolResultContent,
+  toolDescription,
   toolNameForItem,
   toolTitle,
   truncate,
@@ -197,6 +198,14 @@ interface ActiveTurn {
   rejectedLimit: UsageLimit | null;
   /** The error type the CLI last flagged on one of this turn's messages. */
   flaggedError: SDKAssistantMessageError | null;
+  /** Tokens written by this turn's messages that have finished streaming. */
+  outputTokensDone: number;
+  /**
+   * The message streaming now: the count the API last gave for it, or, until
+   * it gives one, an estimate from the characters streamed so far.
+   */
+  outputTokensStreaming: number;
+  charactersStreaming: number;
 }
 
 interface TextBlockState {
@@ -706,6 +715,9 @@ export class ClaudeAdapter implements ProviderAdapter {
         rateLimitText: null,
         rejectedLimit: null,
         flaggedError: null,
+        outputTokensDone: 0,
+        outputTokensStreaming: 0,
+        charactersStreaming: 0,
       };
       this.emit(session, { type: 'session.state.changed', status: 'running' });
       this.emit(session, { type: 'turn.started', turnId: input.turnId });
@@ -1129,7 +1141,20 @@ export class ClaudeAdapter implements ProviderAdapter {
       const id = event.message.id;
       session.streamMessageId = typeof id === 'string' ? id : null;
       session.textBlocks.clear();
+      this.countOutputTokens(session, { start: true });
       return;
+    }
+    if (event.type === 'message_delta' && isRecord(event.usage)) {
+      const exact = event.usage.output_tokens;
+      if (typeof exact === 'number') this.countOutputTokens(session, { exact });
+      return;
+    }
+    if (event.type === 'content_block_delta' && isRecord(event.delta)) {
+      const delta = event.delta;
+      const written = [delta.text, delta.thinking, delta.partial_json].find(
+        (value): value is string => typeof value === 'string'
+      );
+      if (written) this.countOutputTokens(session, { characters: written.length });
     }
     const index = typeof event.index === 'number' ? event.index : null;
     if (index === null || session.streamMessageId === null) return;
@@ -1180,6 +1205,38 @@ export class ClaudeAdapter implements ProviderAdapter {
         },
       });
     }
+  }
+
+  /**
+   * Keeps the running turn's count of tokens written, and reports it. A
+   * message's exact count arrives only as it ends, so until then it is
+   * estimated at four characters a token from what has streamed.
+   */
+  private countOutputTokens(
+    session: SessionState,
+    change: { start: true } | { exact: number } | { characters: number }
+  ): void {
+    const turn = session.turn;
+    if (!turn) return;
+    if ('start' in change) {
+      turn.outputTokensDone += turn.outputTokensStreaming;
+      turn.outputTokensStreaming = 0;
+      turn.charactersStreaming = 0;
+      return;
+    }
+    if ('exact' in change) {
+      turn.outputTokensStreaming = change.exact;
+      turn.charactersStreaming = -1;
+    } else {
+      if (turn.charactersStreaming < 0) return;
+      turn.charactersStreaming += change.characters;
+      turn.outputTokensStreaming = Math.ceil(turn.charactersStreaming / 4);
+    }
+    this.emit(session, {
+      type: 'turn.progress',
+      turnId: turn.turnId,
+      outputTokens: turn.outputTokensDone + turn.outputTokensStreaming,
+    });
   }
 
   private handleAssistantMessage(
@@ -1237,6 +1294,8 @@ export class ClaudeAdapter implements ProviderAdapter {
         toolName: toolNameForItem(name, toolInput),
         payload: toolInput,
       };
+      const description = toolDescription(name, toolInput);
+      if (description) item.description = description;
       session.toolItems.set(id, item);
       this.emit(session, {
         type: 'item.started',

@@ -25,6 +25,14 @@ export function itemParts(item: Item, text: string, minimum: number): Item[] {
   }));
 }
 type BufferedItem = { item: Item; emittedAt: number; dirty: boolean; parts: number };
+type TokenCount = { count: number; emittedAt: number; dirty: boolean };
+
+/**
+ * How often a running turn's token count is published. Every revision is a
+ * write wherever the turn is shown, and a reader watching a count go up does
+ * not need it more often than this.
+ */
+export const TOKEN_COUNT_INTERVAL_MS = 2000;
 
 /** Projects chat and tool summaries only. The host owns sequencing and durable publication. */
 export class ChatProjector {
@@ -32,6 +40,7 @@ export class ChatProjector {
   private readonly items = new Map<string, BufferedItem>();
   private readonly hidden = new Set<string>();
   private readonly childEvents = new Map<string, number>();
+  private readonly tokens = new Map<string, TokenCount>();
 
   /**
    * `redactions`, the service tokens the session was handed, are scrubbed
@@ -83,7 +92,20 @@ export class ChatProjector {
             commandId: this.context(event.turnId).commandId,
           },
         ];
-      case 'turn.completed':
+      case 'turn.progress': {
+        const previous = this.tokens.get(event.turnId);
+        if (previous?.count === event.outputTokens) return [];
+        const count = {
+          count: event.outputTokens,
+          emittedAt: previous?.emittedAt ?? -Infinity,
+          dirty: true,
+        };
+        this.tokens.set(event.turnId, count);
+        return this.emitTokens(event.turnId, count, now);
+      }
+      case 'turn.completed': {
+        const tokens = this.tokens.get(event.turnId);
+        this.tokens.delete(event.turnId);
         return [
           ...this.flush(now, true),
           {
@@ -91,8 +113,10 @@ export class ChatProjector {
             turnId: event.turnId,
             status: event.outcome,
             commandId: this.context(event.turnId).commandId,
+            ...(tokens ? { outputTokens: tokens.count } : {}),
           },
         ];
+      }
       case 'item.started':
       case 'item.updated':
       case 'item.completed': {
@@ -145,6 +169,14 @@ export class ChatProjector {
           text: kind === 'tool-activity' ? '' : (event.item.text ?? previous?.item.text ?? ''),
           attachments: [],
           origin: kind === 'user-message' ? context.origin : null,
+          ...(kind === 'tool-activity' && event.item.description
+            ? {
+                description: this.visible(event.item.description, true).slice(
+                  0,
+                  ITEM_PART_CHARACTERS
+                ),
+              }
+            : {}),
         };
         if (
           child &&
@@ -181,7 +213,25 @@ export class ChatProjector {
 
   /** Call on a 250ms host tick, and before publishing terminal state. */
   flush(now: number, final: boolean): HostBody[] {
-    return [...this.items.values()].flatMap((item) => this.emitItem(item, now, final));
+    return [
+      ...[...this.items.values()].flatMap((item) => this.emitItem(item, now, final)),
+      ...[...this.tokens].flatMap(([turnId, count]) => this.emitTokens(turnId, count, now)),
+    ];
+  }
+
+  private emitTokens(turnId: string, count: TokenCount, now: number): HostBody[] {
+    if (!count.dirty || now - count.emittedAt < TOKEN_COUNT_INTERVAL_MS) return [];
+    count.emittedAt = now;
+    count.dirty = false;
+    return [
+      {
+        type: 'turn.upsert',
+        turnId,
+        status: 'running',
+        commandId: this.context(turnId).commandId,
+        outputTokens: count.count,
+      },
+    ];
   }
 
   private emitItem(buffer: BufferedItem, now: number, final: boolean): HostBody[] {

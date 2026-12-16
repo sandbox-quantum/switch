@@ -380,3 +380,134 @@ describe('subagent projection', () => {
     expect(JSON.stringify(projector.ingest(event, 0))).not.toContain('demo-private-value');
   });
 });
+
+describe('status line fields', () => {
+  const redactionsOf = (token: string) => {
+    const redactions = new Redactions();
+    redactions.add(token);
+    return redactions;
+  };
+  const base = {
+    provider: 'claude' as const,
+    sessionId: 'session',
+    eventId: 'native-event',
+    createdAt: '2026-09-07T12:00:00Z',
+    turnId: 'turn',
+  };
+
+  it("carries a tool call's description in the agent's own words, and never the payload", () => {
+    const projector = new ChatProjector(session('claude'), null);
+    projector.bindTurn('turn', context);
+    const [published] = projector.ingest(
+      {
+        ...base,
+        type: 'item.started',
+        item: {
+          id: 'call',
+          type: 'command_execution',
+          status: 'in_progress',
+          title: 'npm test -- --run',
+          toolName: 'Bash',
+          payload: { command: 'npm test -- --run', description: 'Run the unit tests' },
+          description: 'Run the unit tests',
+        },
+      },
+      0
+    );
+    expect(published).toMatchObject({
+      type: 'item.upsert',
+      item: { title: 'npm test -- --run', description: 'Run the unit tests' },
+    });
+    expect(JSON.stringify(published)).not.toContain('payload');
+  });
+
+  it('leaves the description out of a call the agent did not describe', () => {
+    const projector = new ChatProjector(session('claude'), null);
+    projector.bindTurn('turn', context);
+    const [published] = projector.ingest(
+      {
+        ...base,
+        type: 'item.started',
+        item: { id: 'call', type: 'tool_call', status: 'in_progress', title: 'Read a.ts' },
+      },
+      0
+    );
+    expect(published).toMatchObject({ type: 'item.upsert' });
+    expect(published.type === 'item.upsert' && 'description' in published.item).toBe(false);
+  });
+
+  it('redacts a description before it enters the shared journal', () => {
+    const projector = new ChatProjector(session('claude'), redactionsOf("secret-token-123"));
+    projector.bindTurn('turn', context);
+    const [published] = projector.ingest(
+      {
+        ...base,
+        type: 'item.started',
+        item: {
+          id: 'call',
+          type: 'command_execution',
+          status: 'in_progress',
+          title: 'curl',
+          description: 'Call the API with secret-token-123',
+        },
+      },
+      0
+    );
+    expect(JSON.stringify(published)).not.toContain('secret-token-123');
+  });
+
+  it("publishes a running turn's token count at most every two seconds, and the last one at its end", () => {
+    const projector = new ChatProjector(session('claude'), null);
+    projector.bindTurn('turn', context);
+    const progress = (outputTokens: number, now: number) =>
+      projector.ingest({ ...base, type: 'turn.progress', outputTokens }, now);
+
+    expect(progress(10, 0)).toEqual([
+      {
+        type: 'turn.upsert',
+        turnId: 'turn',
+        status: 'running',
+        commandId: 'command',
+        outputTokens: 10,
+      },
+    ]);
+    expect(progress(40, 500)).toEqual([]);
+    expect(progress(40, 900)).toEqual([]);
+    expect(projector.flush(1900, false)).toEqual([]);
+    expect(projector.flush(2000, false)).toEqual([
+      {
+        type: 'turn.upsert',
+        turnId: 'turn',
+        status: 'running',
+        commandId: 'command',
+        outputTokens: 40,
+      },
+    ]);
+    expect(projector.flush(5000, false)).toEqual([]);
+    expect(progress(90, 5100)).toHaveLength(1);
+    progress(120, 5200);
+    expect(
+      projector.ingest({ ...base, type: 'turn.completed', outcome: 'completed', usage: [] }, 5300)
+    ).toEqual([
+      {
+        type: 'turn.upsert',
+        turnId: 'turn',
+        status: 'completed',
+        commandId: 'command',
+        outputTokens: 120,
+      },
+    ]);
+    expect(projector.flush(9000, false)).toEqual([]);
+  });
+
+  it('says nothing about tokens for a provider that does not count them', () => {
+    const projector = new ChatProjector(session('codex'), null);
+    projector.bindTurn('turn', context);
+    expect(
+      projector.ingest(
+        { ...base, provider: 'codex', type: 'turn.completed', outcome: 'completed', usage: [] },
+        0
+      )
+    ).toEqual([{ type: 'turn.upsert', turnId: 'turn', status: 'completed', commandId: 'command' }]);
+  });
+});

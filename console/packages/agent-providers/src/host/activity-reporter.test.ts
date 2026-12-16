@@ -251,6 +251,35 @@ it('says nothing of delivery for a message that started its own turn', async () 
   expect(row).not.toHaveProperty('delivery');
 });
 
+it("reports a tool call's description, and a running turn's token count", async () => {
+  const lines = await reporter();
+  const reported = rows(
+    [
+      item({ description: 'Run the unit tests' }),
+      item({ itemId: '["turn","tool-2"]' }),
+      item({ kind: 'user-message', description: 'not a call' }),
+      { ...turn('running'), outputTokens: 356 },
+      turn('running'),
+    ].flatMap((body, index) => lines.reports(event(index + 1, body), originOf, noUsage, noKind))
+  );
+  expect(reported.map((row) => row.description)).toEqual([
+    'Run the unit tests',
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ]);
+  expect(reported.map((row) => row.output_tokens)).toEqual([
+    undefined,
+    undefined,
+    undefined,
+    356,
+    undefined,
+  ]);
+  expect(reported[1]).not.toHaveProperty('description');
+  expect(reported[4]).not.toHaveProperty('output_tokens');
+});
+
 it('truncates long titles and texts', async () => {
   const lines = await reporter();
   const [row] = rows(

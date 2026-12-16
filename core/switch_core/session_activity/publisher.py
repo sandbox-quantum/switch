@@ -74,6 +74,10 @@ from switch_core.bridges.collaboration.adapter import (
     TurnActivity,
     refused_as_gone,
 )
+from switch_core.bridges.collaboration.session.renderers import (
+    ClockSchedule,
+    until_the_clock_moves,
+)
 from switch_core.db.models import (
     Agent,
     AgentSessionActivityItem,
@@ -1430,7 +1434,7 @@ class AgentSessionActivityPublisher:
             elapsed_seconds=elapsed,
             interrupt_turn_id=interrupt_turn_id,
             clock_redraws=self._adapter.redraws_for_elapsed_time,
-            clock_seconds=self._adapter.clock_redraw_seconds,
+            clock_schedule=self._adapter.clock_schedule,
             clock_until=self._adapter.clock_redraws_for_seconds,
             closed_by_platform=drawn.platform_closes_at is not None
             and drawn.platform_closes_at <= datetime.now(UTC),
@@ -1601,7 +1605,7 @@ class AgentSessionActivityPublisher:
             elapsed_seconds=elapsed,
             interrupt_turn_id=interrupt_turn_id,
             clock_redraws=self._adapter.redraws_for_elapsed_time,
-            clock_seconds=self._adapter.clock_redraw_seconds,
+            clock_schedule=self._adapter.clock_schedule,
             clock_until=self._adapter.clock_redraws_for_seconds,
             closed_by_platform=False,
             awaiting=awaiting,
@@ -1636,7 +1640,7 @@ class AgentSessionActivityPublisher:
                 key, (MOVE_AFTER - (now - reply.sent_at)).total_seconds() + 0.2, _NOW
             )
         if anchor is None:
-            if view.ended:
+            if view.ended and not view.in_background:
                 if marked.mark is None:
                     self._unposted.pop(key, None)
                 self._live_turns.pop(key, None)
@@ -1682,7 +1686,10 @@ class AgentSessionActivityPublisher:
                 drawing.alone = None
 
         state = f"{anchor}|{shown}"
-        if self._finished_well(view):
+        # A turn still at work in the background keeps its status, and its
+        # clock, until the last of that work ends.
+        settled = view.ended and not view.in_background
+        if settled and self._finished_well(view):
             if drawing.drawn_on == anchor and post.removed_at is None:
                 await self._adapter.show_status_on_post(channel, anchor, None)
                 drawing.drawn_on = None
@@ -1691,9 +1698,9 @@ class AgentSessionActivityPublisher:
             await self._adapter.show_status_on_post(channel, anchor, activity)
             drawn.status_state = state
             drawing.drawn_on = anchor
-            if view.ended:
+            if settled:
                 await self._stamp_drawn(post)
-        if view.ended:
+        if settled:
             self._live_turns.pop(key, None)
             self._on_posts.pop(key, None)
         else:
@@ -1709,9 +1716,7 @@ class AgentSessionActivityPublisher:
             if until is not None and elapsed is not None and elapsed >= until
             else now
             + timedelta(
-                seconds=_until_the_clock_moves(
-                    elapsed, self._adapter.clock_redraw_seconds
-                )
+                seconds=_until_the_clock_moves(elapsed, self._adapter.clock_schedule)
             )
         )
         closes_at = drawn.platform_closes_at
@@ -2682,14 +2687,13 @@ class AgentSessionActivityPublisher:
         )
 
 
-def _until_the_clock_moves(elapsed: float | None, step: float) -> float:
-    """Seconds until a running turn's clock moves on by another `step`.
+def _until_the_clock_moves(elapsed: float | None, schedule: ClockSchedule) -> float:
+    """Seconds until a running turn's clock shows another reading.
 
-    A queued turn shows no clock, and is looked at again after the same while.
+    A queued turn shows no clock, and is looked at again after the clock's
+    first step.
     """
-    if elapsed is None:
-        return step
-    return step - elapsed % step
+    return until_the_clock_moves(elapsed or 0.0, schedule)
 
 
 def _ended(view: TurnView) -> str | None:
