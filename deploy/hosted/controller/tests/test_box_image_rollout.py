@@ -954,3 +954,70 @@ def test_boxes_on_images_left_off_allowed_images_moving_ahead_of_the_canary_are_
         " canary proves the target. If one of those images is still good (the last target, say), add it to"
         " allowed_images."
     ]
+
+
+# --- Only a box that ran well before its move counts towards a stop. ---
+
+
+def _health_ran(asked, ran_before, at):  # type: ignore[no-untyped-def]
+    from switch_hosted_controller.box_image_rollout import Health
+
+    return Health(frozenset(asked), frozenset(), frozenset(), at, frozenset(ran_before), True)
+
+
+def test_a_box_core_says_never_ran_well_before_fails_without_counting(caplog):  # type: ignore[no-untyped-def]
+    kube = Kube({ns(i): NEW for i in range(1, 6)})
+    s = settings(ready_within_s=60, canary=frozenset())
+    state = rollout_pass(kube, kube.sts, s, Rollout(image=NEW), 0)
+    caplog.set_level("WARNING")
+    for i, box in enumerate((ns(1), ns(2), ns(3), ns(4)), start=1):
+        kube.wake(box, ready=False)
+        state = rollout_pass(kube, kube.sts, s, state, 100 * i)
+        state = rollout_pass(
+            kube, kube.sts, s, state, 100 * i + 61, _health_ran([box], [], 100 * i + 30)
+        )
+    assert state.stopped is None and state.failures == 0
+    assert {ns(1), ns(2), ns(3), ns(4)} <= state.failed
+    assert "not counted: it hasn't run well before" in caplog.text
+
+
+def test_a_box_that_ran_well_before_counts_whether_core_or_the_operator_saw_it():
+    kube = Kube({ns(1): NEW, ns(2): NEW, ns(3): OLD}, awake={ns(3)})
+    kube.wake(ns(3))  # ready on the old image: the operator sees it ran well
+    s = settings(ready_within_s=60, canary=frozenset(), stop_after_failures=1)
+    state = rollout_pass(kube, kube.sts, s, Rollout(image=NEW), 0)
+    kube.wake(ns(1), ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, 10)
+    state = rollout_pass(kube, kube.sts, s, state, 80, _health_ran([ns(1)], [ns(1)], 50))
+    assert state.stopped == ns(1) and state.failures == 1
+
+
+def test_without_core_s_word_every_failure_counts_as_before():
+    kube = Kube({ns(1): NEW, ns(2): NEW})
+    s = settings(ready_within_s=60, canary=frozenset(), stop_after_failures=1)
+    state = rollout_pass(kube, kube.sts, s, Rollout(image=NEW), 0)
+    kube.wake(ns(1), ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, 10)
+    state = rollout_pass(kube, kube.sts, s, state, 80)
+    assert state.stopped == ns(1)
+
+
+def test_a_resume_keeps_known_failing_boxes_failed_but_checks_the_canary_again(caplog):  # type: ignore[no-untyped-def]
+    kube = Kube({ns(i): NEW for i in range(1, 6)})
+    s = settings(ready_within_s=60)
+    state = rollout_pass(kube, kube.sts, s, Rollout(image=NEW), 0)
+    caplog.set_level("ERROR")
+    for i, box in enumerate((ns(2), ns(3), ns(4)), start=1):
+        state = _fail_wake(kube, state, s, box, 100 * i)
+    assert state.stopped == ns(4)
+    alert = [r.message for r in caplog.records if "rollout stopped" in r.message][-1]
+    assert f"boxes={ns(2)},{ns(3)},{ns(4)}" in alert
+    resumed = settings(ready_within_s=60, resume="r1")
+    for box in (ns(2), ns(3), ns(4)):
+        kube.sts[box]["spec"]["replicas"] = 0
+    state = rollout_pass(kube, kube.sts, resumed, state, 500)
+    assert state.stopped is None and {ns(2), ns(3), ns(4)} <= state.failed
+    # They fail again: not counted again, so no resume loop.
+    for i, box in enumerate((ns(2), ns(3), ns(4)), start=6):
+        state = _fail_wake(kube, state, resumed, box, 100 * i)
+    assert state.stopped is None and state.failures == 0

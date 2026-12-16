@@ -711,6 +711,7 @@ def progress_to_json(state: Rollout, now: float, wall: float) -> str:
             "checked": state.checked,
             "failures": state.failures,
             "failed": sorted(state.failed)[:MAX_PROGRESS_BOXES],
+            "uncounted": sorted(state.uncounted)[:MAX_PROGRESS_BOXES],
             "proven": sorted(state.proven)[:MAX_PROGRESS_PROVEN],
             "stop_reason": state.stop_reason,
             "resumed": state.resumed,
@@ -722,6 +723,7 @@ def progress_to_json(state: Rollout, now: float, wall: float) -> str:
                     "last_awake_age_s": age(c.last_awake),
                     "ready_age_s": age(c.ready_since),
                     "was_ready": c.was_ready,
+                    "ran_before": c.ran_before,
                 }
                 for ns, c in checks
             },
@@ -787,11 +789,14 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
     if not isinstance(gate_alerted, bool):
         raise ValueError("gate_alerted isn't true or false")
     failed = raw.get("failed", [])
+    uncounted = raw.get("uncounted", [])
     proven = raw.get("proven", [])
     checks_raw = raw.get("checks", {})
     moved_raw = raw.get("moved", {})
     if (
         not isinstance(failed, list)
+        or not isinstance(uncounted, list)
+        or len(uncounted) > MAX_PROGRESS_BOXES
         or not isinstance(proven, list)
         or not isinstance(checks_raw, dict)
         or not isinstance(moved_raw, dict)
@@ -801,7 +806,11 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
         raise ValueError("a saved list is off")
     checks: dict[str, Check] = {}
     for ns, entry in checks_raw.items():
-        if not isinstance(entry, dict) or not isinstance(entry.get("was_ready"), bool):
+        if (
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("was_ready"), bool)
+            or entry.get("ran_before") not in (None, True, False)
+        ):
             raise ValueError("a saved check is off")
         awake, last = at(entry.get("awake_age_s")), at(entry.get("last_awake_age_s"))
         if awake is None or last is None:
@@ -811,6 +820,7 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
             last_awake=last,
             was_ready=entry["was_ready"],
             ready_since=at(entry.get("ready_age_s")),
+            ran_before=entry.get("ran_before"),
         )
     woke: dict[str, tuple[float | None, bool]] = {}
     for ns, entry in moved_raw.items():
@@ -820,6 +830,7 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
     state.checked = _count(raw.get("checked", 0))
     state.failures = _count(raw.get("failures", 0))
     state.failed = {_box(ns) for ns in failed}
+    state.uncounted = {_box(ns) for ns in uncounted} & state.failed
     state.proven = {_box(ns) for ns in proven}
     # The wakes this progress names are known: any other box awake now woke since, and is checked.
     state.baseline_done = True
@@ -2454,12 +2465,17 @@ class BoxOperator:
                 "Core woke %d canary box(es) asleep on the target image so they can prove it.",
                 len(woken),
             )
+        ran_before = answer.get("ran_before")
         self._health_for = self._config.image
         self._health = Health(
             asked=asked,
             healthy=asked & {ns for ns in answer["healthy"] if isinstance(ns, str)},
             not_healthy=asked & {ns for ns in answer["not_healthy"] if isinstance(ns, str)},
             at=now,
+            ran_before=asked & {ns for ns in ran_before if isinstance(ns, str)}
+            if isinstance(ran_before, list)
+            else frozenset(),
+            says_ran_before=isinstance(ran_before, list),
         )
 
     def _load_rollout(self, now: float) -> None:
@@ -2541,6 +2557,7 @@ class BoxOperator:
                 state.checked,
                 state.failures,
                 sorted(state.failed),
+                sorted(state.uncounted),
                 sorted(state.proven),
                 sorted(checks.items()),
             ]

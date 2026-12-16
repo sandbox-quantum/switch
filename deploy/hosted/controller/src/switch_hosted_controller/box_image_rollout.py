@@ -49,6 +49,8 @@ DEFAULT_SOAK_S = 5 * 60.0
 # failed wake stops it at once.
 DEFAULT_STOP_AFTER_FAILURES = 3
 DEFAULT_STOP_FAILURE_SHARE = 0.02
+# The stop ALERT names at most this many of the boxes whose failed wakes counted (namespaces only).
+MAX_NAMED_FAILURES = 20
 # The canary gate holding everyone else back this long raises an ALERT.
 CANARY_GATE_ALERT_S = 30 * 60.0
 # Core's word on the boxes' health (`Health`) is used for this long after it was given; older, the pass goes on the
@@ -98,6 +100,10 @@ class Health:
     healthy: frozenset[str]
     not_healthy: frozenset[str]
     at: float
+    # Of those asked, the boxes that ran well on an earlier start (`ran_before`), when Core says
+    # (`says_ran_before`): only a failure of one of those counts towards a stop.
+    ran_before: frozenset[str] = frozenset()
+    says_ran_before: bool = False
 
 
 @dataclass
@@ -119,6 +125,8 @@ class Check:
     last_awake: float
     was_ready: bool = False
     ready_since: float | None = None  # ready, without a break, since
+    # Whether the box ran well before this wake, as Core said: None until it has.
+    ran_before: bool | None = None
 
 
 @dataclass
@@ -143,6 +151,11 @@ class Rollout:
     # The wakes being checked, and the boxes proven in their current wake (not checked again until they sleep).
     checks: dict[str, Check] = field(default_factory=dict)
     proven: set[str] = field(default_factory=set)
+    # Boxes that failed but never ran well before (a full disk, a broken setup, no room): in `failed`, never
+    # counted, and kept across a resume so they can't stop the rollout again and again.
+    uncounted: set[str] = field(default_factory=set)
+    # Boxes seen awake and ready on an older image this rollout (not saved): they ran well before their move.
+    seen_well: set[str] = field(default_factory=set)
     # This operator's first pass has run: boxes awake and ready then were checked by the one before it.
     baseline_done: bool = False
     # The boxes to ask Core about after this pass (not saved): those whose wake is being checked.
@@ -241,6 +254,8 @@ def _check_wakes(
         if not _on(sts, settings.image):
             state.checks.pop(ns, None)
             state.proven.discard(ns)
+            if _ready(sts):
+                state.seen_well.add(ns)
             continue
         if ns in state.failed:
             continue
@@ -252,7 +267,7 @@ def _check_wakes(
                 and not check.was_ready
                 and check.last_awake - check.awake_since >= ASLEEP_FAILURE_AFTER_S
             ):
-                if _fail(ns, "back asleep without coming ready", settings, state):
+                if _fail(ns, "back asleep without coming ready", check, settings, state):
                     return ns
             continue
         if ns in state.proven:
@@ -272,6 +287,13 @@ def _check_wakes(
                 continue
             check = state.checks[ns] = Check(awake_since=now, last_awake=now)
         check.last_awake = now
+        if (
+            health is not None
+            and health.says_ran_before
+            and now - health.at <= HEALTH_FRESH_S
+            and ns in health.asked
+        ):
+            check.ran_before = bool(check.ran_before) or ns in health.ran_before
         says = _core_says(ns, health, now)
         soaking = False
         if _ready(sts):
@@ -289,7 +311,7 @@ def _check_wakes(
             awake_for > settings.ready_within_s + settings.soak_s
         ):
             why = "not healthy within the wait" if check.was_ready else "not ready within the wait"
-            if _fail(ns, why, settings, state):
+            if _fail(ns, why, check, settings, state):
                 return ns
     state.ask = frozenset(state.checks)
     return None
@@ -307,17 +329,27 @@ def _prove(ns: str, settings: RolloutSettings, state: Rollout) -> None:
         logger.info("Box image update canary came ready on the target image: namespace=%s", ns)
 
 
-def _fail(ns: str, why: str, settings: RolloutSettings, state: Rollout) -> bool:
+def _fail(ns: str, why: str, check: Check, settings: RolloutSettings, state: Rollout) -> bool:
     """Counts a failed wake. Whether it stops the rollout: a canary's always; anyone else's once the failures reach
     `stop_after_failures`, or `stop_failure_share` of the wakes checked if that is more (one slow box among
-    thousands isn't a bad image)."""
+    thousands isn't a bad image). Only a box that ran well before its move counts (Core said so, or a pass saw it
+    ready on an older image, or Core doesn't say): one already broken (a full disk, a broken setup) fails without
+    counting."""
     state.checks.pop(ns, None)
     state.failed.add(ns)
-    state.checked += 1
-    state.failures += 1
     moved = state.moved.get(ns)
     if moved is not None:
         moved.ready = True  # no longer waited for
+    if check.ran_before is False and ns not in state.seen_well and ns not in settings.canary:
+        state.uncounted.add(ns)
+        logger.warning(
+            "Box didn't come ready on the target image (%s), not counted: it hasn't run well before: namespace=%s",
+            why,
+            ns,
+        )
+        return False
+    state.checked += 1
+    state.failures += 1
     logger.warning(
         "Box didn't come ready on the target image (%s): namespace=%s failures=%d checked=%d",
         why,
@@ -354,7 +386,7 @@ def rollout_pass(
         if state.stopped is not None:
             logger.warning(
                 "Box image rollout resumed by rollout.resume: it had stopped on namespace=%s (%s) after %d failed"
-                " wake(s) of %d checked; the counts start again, and failed boxes are checked again at their next wake.",
+                " wake(s) of %d checked; the counts start again, and canaries are checked again at their next wake.",
                 state.stopped,
                 state.stop_reason,
                 state.failures,
@@ -362,7 +394,9 @@ def rollout_pass(
             )
             state.stopped = state.stop_reason = None
             state.failures = state.checked = 0
-            state.failed.clear()
+            # Boxes that failed stay failed for this target (not counted again, so they can't stop it again); a
+            # canary is checked again at its next wake, so the gate can open.
+            state.failed -= settings.canary
     if settings.paused:
         state.movable = frozenset()
         logger.info("Box image rollout paused.")
@@ -417,11 +451,12 @@ def rollout_pass(
         state.movable = frozenset()
         logger.error(
             "Box operator ALERT: a box didn't come ready on its new image; rollout stopped: namespace=%s"
-            " reason=%s failures=%d checked=%d (set a new rollout.resume to carry on)",
+            " reason=%s failures=%d checked=%d boxes=%s (set a new rollout.resume to carry on)",
             failed,
             state.stop_reason,
             state.failures,
             state.checked,
+            ",".join(sorted(state.failed - state.uncounted)[:MAX_NAMED_FAILURES]),
         )
         return state
     state.blocked = None

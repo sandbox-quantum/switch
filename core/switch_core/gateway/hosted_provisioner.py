@@ -243,6 +243,10 @@ class RolloutHealthAnswer(BaseModel):
     not_healthy: list[str]
     # The canaries asked for that Core woke.
     woken: list[str] = []
+    # Those that came up ready on an earlier start: only their failed wakes
+    # count towards stopping the rollout. None when Core can't say (no
+    # keyed-id key): then every failure counts, as with a Core from before.
+    ran_before: list[str] | None = None
 
 
 class StepReport(BaseModel):
@@ -343,6 +347,7 @@ async def rollout_health(
         healthy=health.healthy,
         not_healthy=health.not_healthy,
         woken=woken,
+        ran_before=health.ran_before,
     )
 
 

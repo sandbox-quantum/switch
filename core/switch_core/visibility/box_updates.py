@@ -358,14 +358,26 @@ def runs_healthy(machine: CloudMachine, short: str, now: datetime) -> bool:
     return True
 
 
+def ran_well_before(machine: CloudMachine) -> bool:
+    """Whether a box came up ready on an earlier start than its current one:
+    a failed wake of one that never has (a broken setup, a full disk, no
+    room) says nothing about a new image."""
+    if machine.first_ready_at is None:
+        return False
+    since = machine.running_observed_at
+    return since is None or machine.first_ready_at < since
+
+
 @dataclass(frozen=True)
 class BoxHealth:
     """Of the box namespaces asked about: those healthy on the image, and
     those Core knows (a box machine of its own) that aren't. A namespace in
-    neither is one Core can't say for."""
+    neither is one Core can't say for. `ran_before`: those that came up
+    ready on an earlier start (`ran_well_before`)."""
 
     healthy: list[str]
     not_healthy: list[str]
+    ran_before: list[str]
 
 
 async def box_namespaces(
@@ -400,7 +412,11 @@ async def box_health(
     healthy = sorted(
         ns for ns, machine in machines.items() if runs_healthy(machine, short, now)
     )
-    return BoxHealth(healthy, sorted(set(machines) - set(healthy)))
+    return BoxHealth(
+        healthy,
+        sorted(set(machines) - set(healthy)),
+        sorted(ns for ns, machine in machines.items() if ran_well_before(machine)),
+    )
 
 
 async def wake_canaries(

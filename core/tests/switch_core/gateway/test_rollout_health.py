@@ -112,6 +112,7 @@ async def test_the_operator_hears_which_boxes_are_healthy_on_its_target(
         "healthy": [mine],
         "not_healthy": [],
         "woken": [],
+        "ran_before": [],
     }
 
     await _set(
@@ -193,4 +194,37 @@ async def test_an_operator_from_before_asks_nothing_to_be_woken(
         "healthy": [],
         "not_healthy": [],
         "woken": [],
+        "ran_before": [],
     }
+
+
+def test_a_box_ran_well_before_once_it_came_up_ready_on_an_earlier_start() -> None:
+    from switch_core.visibility.box_updates import ran_well_before
+
+    assert not ran_well_before(
+        CloudMachine(first_ready_at=None, running_observed_at=STARTED)
+    )
+    assert ran_well_before(
+        CloudMachine(
+            first_ready_at=STARTED - timedelta(days=1), running_observed_at=STARTED
+        )
+    )
+    # Its first ready was this very start: it never ran before.
+    assert not ran_well_before(
+        CloudMachine(
+            first_ready_at=STARTED + timedelta(minutes=1), running_observed_at=STARTED
+        )
+    )
+    assert ran_well_before(
+        CloudMachine(first_ready_at=STARTED, running_observed_at=None)
+    )
+
+
+async def test_core_names_the_boxes_that_ran_well_before(provisioner_app) -> None:  # noqa: F811
+    app = provisioner_app
+    mine = _namespace(app.machine_id)
+    now = datetime.now(UTC)
+    await _set(app, first_ready_at=now - timedelta(days=2), running_observed_at=now)
+    assert (await _ask(app, [mine])).json()["ran_before"] == [mine]
+    await _set(app, first_ready_at=None)
+    assert (await _ask(app, [mine])).json()["ran_before"] == []

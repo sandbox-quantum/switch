@@ -784,3 +784,25 @@ def test_a_rollout_block_written_before_the_new_keys_still_loads_with_their_defa
         0.02,
         None,
     )
+
+
+def test_core_s_word_on_which_boxes_ran_before_reaches_the_pass() -> None:
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
+    rollout_kube = RolloutKube([BOX_A, BOX_B])
+    clock = Clock()
+    op = operator(kube, rollout_kube, clock, rollout={"soak_s": 0, "ready_within_s": 120})
+    op._core.health = lambda report: {
+        "image": report["image"],
+        "healthy": [],
+        "not_healthy": report["check"],
+        "ran_before": [],
+    }
+    op.run_once()  # both moved
+    for ns in (BOX_A, BOX_B):
+        rollout_kube.sts[ns]["spec"]["replicas"] = 1
+    for _ in range(4):
+        clock.now += ROLLOUT_RECHECK_S
+        op.run_once()
+    assert op._rollout.failed == {BOX_A, BOX_B} and op._rollout.uncounted == {BOX_A, BOX_B}
+    assert op._rollout.failures == 0 and op._rollout.stopped is None
