@@ -177,6 +177,12 @@ describe('buildEnvFile', () => {
       // loopback stack cannot offer (see above).
       'TELEGRAM_APP_BOT_TOKEN',
       'TELEGRAM_APP_WEBHOOK_SECRET',
+      // Switch's official WhatsApp app likewise: Meta delivers every connected
+      // number's events to a webhook on MESSAGING_PUBLIC_URL (see above).
+      'WHATSAPP_APP_ID',
+      'WHATSAPP_APP_SECRET',
+      'WHATSAPP_APP_CONFIGURATION_ID',
+      'WHATSAPP_APP_VERIFY_TOKEN',
       // The variable the agent_management feature flag replaced. switch-core
       // refuses to start with it on, so it is left to the compose default.
       'AGENT_MANAGEMENT_ENABLED',
