@@ -259,10 +259,13 @@ class RolloutHealthAnswer(BaseModel):
     not_healthy: list[str]
     # The canaries asked for that Core woke.
     woken: list[str] = []
-    # Those that came up ready on an earlier start: only their failed wakes
-    # count towards stopping the rollout. None when Core can't say (no
-    # keyed-id key): then every failure counts, as with a Core from before.
+    # Those whose last run before the move went well (Core stopped them for
+    # this update while healthy). None when Core can't say (no keyed-id
+    # key): then every failure counts, as with a Core from before.
     ran_before: list[str] | None = None
+    # Those that never came up before this start: their failed wakes don't
+    # count. A box in neither list is unknown, and its failure counts.
+    never_ran: list[str] | None = None
     # Each known box asked about's owner, by keyed id: at most one failed
     # wake per owner counts towards a stop. None when Core can't say.
     owners: dict[str, str] | None = None
@@ -381,6 +384,7 @@ async def rollout_health(
         not_healthy=health.not_healthy,
         woken=woken,
         ran_before=health.ran_before,
+        never_ran=health.never_ran,
         owners=health.owners,
         customer_canaries=customers,
         generation=body.generation,

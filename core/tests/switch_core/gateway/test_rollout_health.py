@@ -99,6 +99,7 @@ async def test_the_operator_hears_which_boxes_are_healthy_on_its_target(
     await _set(
         app,
         state="ready",
+        first_ready_at=now - timedelta(days=1),
         running_observed_at=now - timedelta(minutes=5),
         heartbeat={
             "box": {"image": ON_TARGET},
@@ -114,6 +115,7 @@ async def test_the_operator_hears_which_boxes_are_healthy_on_its_target(
         "not_healthy": [],
         "woken": [],
         "ran_before": [],
+        "never_ran": [],
         "owners": {mine: KEY.keyed_id(KeyedIdKind.USER, app.owner.id)},
         "customer_canaries": [],
         "generation": None,
@@ -199,42 +201,56 @@ async def test_an_operator_from_before_asks_nothing_to_be_woken(
         "not_healthy": [],
         "woken": [],
         "ran_before": [],
+        "never_ran": [],
         "owners": {},
         "customer_canaries": [],
         "generation": None,
     }
 
 
-def test_a_box_ran_well_before_once_it_came_up_ready_on_an_earlier_start() -> None:
-    from switch_core.visibility.box_updates import ran_well_before
+def test_a_box_never_ran_before_if_it_never_came_up_before_this_start() -> None:
+    from switch_core.visibility.box_updates import never_ran_before
 
-    assert not ran_well_before(
+    assert never_ran_before(
         CloudMachine(first_ready_at=None, running_observed_at=STARTED)
     )
-    assert ran_well_before(
+    assert not never_ran_before(
         CloudMachine(
             first_ready_at=STARTED - timedelta(days=1), running_observed_at=STARTED
         )
     )
     # Its first ready was this very start: it never ran before.
-    assert not ran_well_before(
+    assert never_ran_before(
         CloudMachine(
             first_ready_at=STARTED + timedelta(minutes=1), running_observed_at=STARTED
         )
     )
-    assert ran_well_before(
+    assert not never_ran_before(
         CloudMachine(first_ready_at=STARTED, running_observed_at=None)
     )
 
 
-async def test_core_names_the_boxes_that_ran_well_before(provisioner_app) -> None:  # noqa: F811
+async def test_core_says_which_boxes_ran_well_just_before_their_move_and_which_never_ran(
+    provisioner_app,  # noqa: F811
+) -> None:
+    """Ran well before: Core stopped it for this update while it was quiet.
+    Never ran: it never came up before this start. Anything else is unknown
+    (a box that came up once long ago, or a namespace Core doesn't know), and
+    its failure counts."""
+    from switch_core.db.stores.box_update_store import record_stopped
+
     app = provisioner_app
-    mine = _namespace(app.machine_id)
+    mine, stranger = _namespace(app.machine_id), "agents-box-k1-00000000000000ff"
     now = datetime.now(UTC)
     await _set(app, first_ready_at=now - timedelta(days=2), running_observed_at=now)
+    answer = (await _ask(app, [mine, stranger])).json()
+    assert (answer["ran_before"], answer["never_ran"]) == ([], [])  # unknown
+    async with app.factory() as session:
+        await record_stopped(session, app.machine_id, f"sha256:{SHORT}", "low", now)
+        await session.commit()
     assert (await _ask(app, [mine])).json()["ran_before"] == [mine]
     await _set(app, first_ready_at=None)
-    assert (await _ask(app, [mine])).json()["ran_before"] == []
+    assert (await _ask(app, [mine])).json()["never_ran"] == [mine]
 
 
 async def test_core_names_a_canary_that_is_a_customer_s_box(provisioner_app) -> None:  # noqa: F811

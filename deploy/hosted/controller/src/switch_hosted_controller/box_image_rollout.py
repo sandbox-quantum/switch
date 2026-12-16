@@ -109,12 +109,14 @@ class Health:
     healthy: frozenset[str]
     not_healthy: frozenset[str]
     at: float
-    # Of those asked, the boxes that ran well on an earlier start (`ran_before`), when Core says
-    # (`says_ran_before`): only a failure of one of those counts towards a stop.
+    # Of those asked, the boxes Core knows ran well just before their move (`ran_before`: it stopped them for the
+    # update while they were healthy) and those it knows never came up before this start (`never_ran`), when Core
+    # says (`says_ran_before`). A failure of one that never ran doesn't count; one Core can't say for counts.
     ran_before: frozenset[str] = frozenset()
     says_ran_before: bool = False
     # Of those asked, each box's owner by keyed id, where Core knows it: at most one failed wake per owner counts.
     owners: dict[str, str] = field(default_factory=dict)
+    never_ran: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -311,7 +313,10 @@ def _check_wakes(
             and now - health.at <= HEALTH_FRESH_S
             and ns in health.asked
         ):
-            check.ran_before = bool(check.ran_before) or ns in health.ran_before
+            if ns in health.ran_before:
+                check.ran_before = True
+            elif ns in health.never_ran and check.ran_before is None:
+                check.ran_before = False
         if health is not None and now - health.at <= HEALTH_FRESH_S and ns in health.owners:
             check.owner = health.owners[ns]
         says = _core_says(ns, health, now)

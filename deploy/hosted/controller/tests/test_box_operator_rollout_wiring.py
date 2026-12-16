@@ -842,6 +842,7 @@ def test_core_s_word_on_which_boxes_ran_before_reaches_the_pass() -> None:
         "healthy": [],
         "not_healthy": report["check"],
         "ran_before": [],
+        "never_ran": report["check"],
     }
     op.run_once()  # both moved
     for ns in (BOX_A, BOX_B):

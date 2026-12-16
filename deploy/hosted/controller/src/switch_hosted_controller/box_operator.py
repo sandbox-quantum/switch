@@ -2575,6 +2575,9 @@ class BoxOperator:
             if isinstance(ran_before, list)
             else frozenset(),
             says_ran_before=isinstance(ran_before, list),
+            never_ran=asked & {ns for ns in answer["never_ran"] if isinstance(ns, str)}
+            if isinstance(answer.get("never_ran"), list)
+            else frozenset(),
             owners={
                 ns: owner
                 for ns, owner in (answer.get("owners") or {}).items()

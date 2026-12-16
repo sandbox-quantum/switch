@@ -961,10 +961,20 @@ def test_boxes_on_images_left_off_allowed_images_moving_ahead_of_the_canary_are_
 # --- Only a box that ran well before its move counts towards a stop. ---
 
 
-def _health_ran(asked, ran_before, at):  # type: ignore[no-untyped-def]
+def _health_ran(asked, ran_before, at, never_ran=None):  # type: ignore[no-untyped-def]
     from switch_hosted_controller.box_image_rollout import Health
 
-    return Health(frozenset(asked), frozenset(), frozenset(), at, frozenset(ran_before), True)
+    never = set(asked) - set(ran_before) if never_ran is None else set(never_ran)
+    return Health(
+        frozenset(asked),
+        frozenset(),
+        frozenset(),
+        at,
+        frozenset(ran_before),
+        True,
+        {},
+        frozenset(never),
+    )
 
 
 def test_a_box_core_says_never_ran_well_before_fails_without_counting(caplog):  # type: ignore[no-untyped-def]
@@ -1155,3 +1165,14 @@ def test_a_pause_and_unpause_makes_a_new_generation():
     assert state.generation == 0
     state = rollout_pass(kube, kube.sts, settings(), state, 180)
     assert state.generation == 1
+
+
+def test_a_box_core_can_t_say_for_counts():
+    """Neither known to have run well nor known never to have: unknown, so its failure counts."""
+    kube = Kube({ns(1): NEW, ns(2): NEW})
+    s = settings(ready_within_s=60, canary=frozenset(), stop_after_failures=1)
+    state = rollout_pass(kube, kube.sts, s, Rollout(image=NEW), 0)
+    kube.wake(ns(1), ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, 10)
+    state = rollout_pass(kube, kube.sts, s, state, 80, _health_ran([ns(1)], [], 50, never_ran=[]))
+    assert state.stopped == ns(1) and state.failures == 1

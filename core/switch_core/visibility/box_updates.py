@@ -48,6 +48,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
 from switch_core.db.models import AgentSessionActivityItem, CloudMachine, User
+from switch_core.db.models import BoxUpdateRecord as BoxUpdateRow
 from switch_core.db.stores.box_update_store import (
     BoxUpdateRecord,
     owed_images,
@@ -371,26 +372,29 @@ def runs_healthy(machine: CloudMachine, short: str, now: datetime) -> bool:
     return True
 
 
-def ran_well_before(machine: CloudMachine) -> bool:
-    """Whether a box came up ready on an earlier start than its current one:
-    a failed wake of one that never has (a broken setup, a full disk, no
-    room) says nothing about a new image."""
+def never_ran_before(machine: CloudMachine) -> bool:
+    """Whether a box has never come up ready on a start before its current
+    one: a failed wake of one like that (a broken setup, no room) says
+    nothing about a new image."""
     if machine.first_ready_at is None:
-        return False
+        return True
     since = machine.running_observed_at
-    return since is None or machine.first_ready_at < since
+    return since is not None and machine.first_ready_at >= since
 
 
 @dataclass(frozen=True)
 class BoxHealth:
     """Of the box namespaces asked about: those healthy on the image, and
     those Core knows (a box machine of its own) that aren't. A namespace in
-    neither is one Core can't say for. `ran_before`: those that came up
-    ready on an earlier start (`ran_well_before`)."""
+    neither is one Core can't say for. `ran_before`: those whose last run
+    before the move went well (Core put them to sleep for this update while
+    quiet, its controllers reporting); `never_ran`: those that never came up
+    before this start (`never_ran_before`). One in neither is unknown."""
 
     healthy: list[str]
     not_healthy: list[str]
     ran_before: list[str]
+    never_ran: list[str]
     # Each known box's owner, by their keyed id (never a name or an email):
     # the operator counts at most one failed wake per owner.
     owners: dict[str, str]
@@ -428,10 +432,24 @@ async def box_health(
     healthy = sorted(
         ns for ns, machine in machines.items() if runs_healthy(machine, short, now)
     )
+    stopped_for_it: set[str] = set()
+    if machines:
+        rows = await session.execute(
+            select(BoxUpdateRow.machine_id, BoxUpdateRow.image).where(
+                BoxUpdateRow.machine_id.in_([m.id for m in machines.values()]),
+                BoxUpdateRow.stopped_at.is_not(None),
+            )
+        )
+        stopped_for_it = {
+            machine_id
+            for machine_id, image in rows.all()
+            if digest_of(image).startswith(f"sha256:{short}")
+        }
     return BoxHealth(
         healthy,
         sorted(set(machines) - set(healthy)),
-        sorted(ns for ns, machine in machines.items() if ran_well_before(machine)),
+        sorted(ns for ns, machine in machines.items() if machine.id in stopped_for_it),
+        sorted(ns for ns, machine in machines.items() if never_ran_before(machine)),
         {
             ns: key.keyed_id(KeyedIdKind.USER, machine.owner_id)
             for ns, machine in machines.items()
