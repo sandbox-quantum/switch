@@ -850,15 +850,16 @@ it('reads the version dsh prints on its first line, and nothing else', () => {
 });
 
 it('finds a verified dsh version past a warning on stderr, but not from a run that failed', async () => {
-  const binaries = await dir({ ok: '', failed: '' });
+  // Named with an extension, so Windows finds them as files it can run.
+  const binaries = await dir({ 'ok.exe': '', 'failed.exe': '' });
   installed.stderr = '(node:4242) ExperimentalWarning: something is experimental\n';
   try {
     expect(
-      await deepseekHarnessAcp.nativeSkillsDirUsable!({}, join(binaries, 'ok'), '/skills')
+      await deepseekHarnessAcp.nativeSkillsDirUsable!({}, join(binaries, 'ok.exe'), '/skills')
     ).toBe(true);
     installed.exitCode = 1;
     expect(
-      await deepseekHarnessAcp.nativeSkillsDirUsable!({}, join(binaries, 'failed'), '/skills')
+      await deepseekHarnessAcp.nativeSkillsDirUsable!({}, join(binaries, 'failed.exe'), '/skills')
     ).toBe(false);
   } finally {
     installed.stderr = '';
