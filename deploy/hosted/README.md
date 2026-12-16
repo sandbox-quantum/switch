@@ -382,7 +382,11 @@ controllers connected and no container restart. A canary's failed wake stops
 the rollout; anyone else's count towards `rollout.stop_after_failures` (3) or
 `rollout.stop_failure_share` (2%) of the wakes checked, whichever is more.
 To carry on after a stop, set `rollout.resume` to a new word. Core wakes a
-canary left asleep on the new image so it can prove it. The operator's
+canary left asleep on the new image so it can prove it, and a canary proves
+it only when Core says it's healthy: with a Core from before this, the gate
+stays shut until Core is upgraded (or `rollout.canary_needs_core: false`).
+Only boxes that ran well before their move count towards the stop. One pass
+moves at most `rollout.max_moves_per_pass` boxes (150). The operator's
 progress is saved in the `box-rollout` ConfigMap: `state` (the moves, in the
 shape older operators read) and `progress` beside it (the counts, the
 canary's pass, the wakes being checked).
