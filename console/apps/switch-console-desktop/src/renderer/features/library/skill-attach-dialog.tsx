@@ -8,11 +8,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@switch-console/chat-ui/primitives/dialog';
-import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { useState } from 'react';
 import { managedAgentLabel } from '@renderer/features/managed-agents/managed-agent-state';
-import { useManagedAgents } from '@renderer/features/managed-agents/use-managed-agents';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';
@@ -20,15 +19,14 @@ import { type BaseModalProps, useShowModal } from '@renderer/lib/modal/modal-pro
 import { useCloseGuard } from '@renderer/lib/modal/use-close-guard';
 import { ModalLayout } from '@renderer/lib/ui/modal-layout';
 import type { LibrarySkillSummary } from '@shared/core/switch-servers/skills';
-import { agentSkillsKey, invalidateSkills, isSkillNotFound } from './skill-queries';
+import { invalidateSkills, isSkillNotFound } from './skill-queries';
 import {
   agentsText,
-  attachBlock,
   attachSuccessToast,
-  outdatedControllerAttachWarning,
   ownerAndUpdated,
   stoppedSharingText,
 } from './skill-sharing-model';
+import { useAttachTargets } from './use-attach-targets';
 
 /** `gone`: the skill stopped being shared (or was deleted) while the dialog was open. */
 export type AttachSkillResult = 'attached' | 'gone';
@@ -57,22 +55,8 @@ type Props = BaseModalProps<AttachSkillResult> & {
 export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onClose }: Props) {
   const queryClient = useQueryClient();
   const showAddAgentModal = useShowModal('addAgentModal');
-  const managed = useManagedAgents(serverId);
-  const agents = (managed.data ?? [])
-    .filter((agent) => agent.workspaceId === workspaceId && agent.canEdit !== false)
-    .sort((a, b) => managedAgentLabel(a).localeCompare(managedAgentLabel(b)));
-  const limits = useQuery({
-    queryKey: ['skill-limits', workspaceId],
-    queryFn: () => rpc.workspaces.getSkillLimits({ workspaceId }),
-    staleTime: 60_000,
-    retry: false,
-  });
-  const attachedTo = useQueries({
-    queries: agents.map((agent) => ({
-      queryKey: agentSkillsKey(workspaceId, agent.agentId),
-      queryFn: () => rpc.workspaces.listAgentSkills({ workspaceId, agentId: agent.agentId }),
-    })),
-  });
+  const targets = useAttachTargets(serverId, workspaceId, skill);
+  const { agents } = targets;
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
   // What each attempt came to: true once attached here, else why it failed.
   const [outcome, setOutcome] = useState<Readonly<Record<string, true | string>>>({});
@@ -84,29 +68,18 @@ export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onCl
   const attachedAny = Object.values(outcome).some((each) => each === true);
   const failedAny = Object.values(outcome).some((each) => each !== true);
 
-  const rows = agents.map((agent, index) => {
-    const has = attachedTo[index];
-    const result = outcome[agent.agentId];
-    const block =
-      result === true
-        ? { kind: 'attached' as const, text: 'attached' }
-        : attachBlock({
-            skill,
-            attached: has?.data ?? [],
-            maxSkillsPerAgent: limits.data?.maxSkillsPerAgent ?? null,
-          });
-    const warning =
-      block === null && agent.controllerSupportsSkills === false
-        ? outdatedControllerAttachWarning(agent.machine)
-        : null;
-    return { agent, has, result, block, warning };
+  const rows = targets.rows.map((row) => {
+    const result = outcome[row.agent.agentId];
+    const block = result === true ? { kind: 'attached' as const, text: 'attached' } : row.block;
+    const warning = block === null ? row.warning : null;
+    return { ...row, result, block, warning };
   });
 
   const allAlreadyAttached =
     rows.length > 0 &&
     !attachedAny &&
     !failedAny &&
-    rows.every((row) => row.has?.isPending !== true && row.block?.kind === 'attached');
+    rows.every((row) => !row.isPending && row.block?.kind === 'attached');
 
   const toggle = (agentId: string, on: boolean) => {
     const next = new Set(chosen);
@@ -212,7 +185,7 @@ export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onCl
             <Button type="button" onClick={() => onSuccess('gone')}>
               Done
             </Button>
-          ) : (agents.length === 0 && !managed.isPending) || allAlreadyAttached ? (
+          ) : (agents.length === 0 && !targets.isPending) || allAlreadyAttached ? (
             <Button type="button" variant="outline" onClick={onClose}>
               Close
             </Button>
@@ -251,13 +224,13 @@ export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onCl
           <Alert>
             <AlertDescription>{stoppedSharingText(goneAfter)}</AlertDescription>
           </Alert>
-        ) : managed.isError ? (
+        ) : targets.isError ? (
           <Alert variant="destructive">
             <AlertDescription>
-              {failureText(managed.error, 'Could not read your agents.')}
+              {failureText(targets.error, 'Could not read your agents.')}
             </AlertDescription>
           </Alert>
-        ) : managed.isPending ? (
+        ) : targets.isPending ? (
           <p className="text-sm text-foreground-muted">Loading your agents…</p>
         ) : agents.length === 0 ? (
           <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-border p-6 text-center">
@@ -284,7 +257,7 @@ export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onCl
               </p>
             )}
             <ul aria-label="Your agents" className="flex flex-col">
-              {rows.map(({ agent, has, result, block, warning }) => {
+              {rows.map(({ agent, label, isPending, result, block, warning }) => {
                 const checked = block?.kind === 'attached' || chosen.has(agent.agentId);
                 const error = typeof result === 'string' ? result : null;
                 return (
@@ -292,10 +265,10 @@ export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onCl
                     <label className="flex items-center gap-2.5 text-sm text-foreground">
                       <Checkbox
                         checked={checked}
-                        disabled={busy || block !== null || has?.isPending === true}
+                        disabled={busy || block !== null || isPending}
                         onCheckedChange={(on) => toggle(agent.agentId, on)}
                       />
-                      <span className="min-w-0 truncate">{managedAgentLabel(agent)}</span>
+                      <span className="min-w-0 truncate">{label}</span>
                       {block && (
                         <span className="shrink-0 text-xs text-foreground-muted">{block.text}</span>
                       )}

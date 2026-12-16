@@ -614,4 +614,90 @@ describe('attaching your own skill from the skill page', () => {
     });
     expect(onSuccess).toHaveBeenCalledWith('attached');
   });
+
+  it('uses the + Attach chip to list unattached agents, show blocks/scripts, handle refusal, and attach in one tap', async () => {
+    const shared = theirs({
+      id: 'sk-ada-chip',
+      slug: 'triage',
+      title: 'Triage',
+      hasScripts: true,
+      attachedAgents: [
+        { id: 'a1', name: 'scout', displayName: 'Scout', controllerSupportsSkills: true },
+      ],
+    });
+    managedAgents.list = [
+      {
+        agentId: 'a1',
+        name: 'scout',
+        displayName: 'Scout',
+        workspaceId: 'ws',
+        canEdit: true,
+        controllerSupportsSkills: true,
+      },
+      {
+        agentId: 'a2',
+        name: 'clash-bot',
+        displayName: 'Clash Bot',
+        workspaceId: 'ws',
+        canEdit: true,
+        controllerSupportsSkills: true,
+      },
+      {
+        agentId: 'a3',
+        name: 'helper',
+        displayName: 'Helper',
+        workspaceId: 'ws',
+        canEdit: true,
+        controllerSupportsSkills: false,
+        machine: { id: 'm1', name: 'Studio Mac', kind: 'console', state: 'online' },
+      },
+    ];
+    rpcMock.getSkill.mockResolvedValue(shared);
+    rpcMock.listAgentSkills.mockImplementation(({ agentId }: { agentId: string }) => {
+      if (agentId === 'a1') return Promise.resolve([shared]);
+      if (agentId === 'a2') return Promise.resolve([{ id: 'sk-other', slug: 'triage' }]);
+      return Promise.resolve([]);
+    });
+    rpcMock.attachAgentSkill
+      .mockRejectedValueOnce(new Error('Limit reached'))
+      .mockResolvedValueOnce(undefined);
+
+    await mount(page('sk-ada-chip'));
+    // Opening the page must not fire per-agent skill queries until the chip opens.
+    expect(rpcMock.listAgentSkills).not.toHaveBeenCalled();
+
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Attach to an agent"]'
+    );
+    expect(trigger).not.toBeNull();
+    await act(async () => trigger?.click());
+
+    const popover = document.body.querySelector<HTMLElement>('[data-slot="popover-content"]');
+    expect(popover).not.toBeNull();
+    expect(popover?.textContent).toContain('By Ada Lovelace');
+    expect(popover?.textContent).toContain('includes scripts');
+    // Already-attached Scout is omitted from the popover list.
+    expect(popover?.textContent).not.toContain('Scout');
+    // Clash Bot is disabled with its reason.
+    expect(popover?.textContent).toContain('Clash Bot');
+    expect(popover?.textContent).toContain('already has a skill called triage');
+    // Helper is selectable with the old-controller hint.
+    expect(popover?.textContent).toContain('Helper');
+    expect(popover?.textContent).toContain('needs an update');
+
+    const helperBtn = [...(popover?.querySelectorAll('button') ?? [])].find((b) =>
+      b.textContent?.includes('Helper')
+    );
+    expect(helperBtn).toBeDefined();
+    // First tap fails -> popover stays open and shows refusal in place.
+    await act(async () => helperBtn?.click());
+    expect(popover?.textContent).toContain('Limit reached');
+    // Second tap succeeds -> attaches Helper.
+    await act(async () => helperBtn?.click());
+    expect(rpcMock.attachAgentSkill).toHaveBeenLastCalledWith({
+      workspaceId: 'ws',
+      agentId: 'a3',
+      skillId: 'sk-ada-chip',
+    });
+  });
 });

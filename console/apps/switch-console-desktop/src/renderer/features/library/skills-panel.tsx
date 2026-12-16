@@ -52,6 +52,7 @@ import type {
   LibrarySkillSummary,
   SkillScope,
 } from '@shared/core/switch-servers/skills';
+import { SkillAttachChip } from './skill-attach-chip';
 import {
   type EditableCompanionFile,
   filesMapFromRows,
@@ -913,28 +914,38 @@ function SkillDetailView({
       },
     });
 
+  const openAttachPicker = () =>
+    attach({
+      serverId,
+      workspaceId,
+      skill,
+      onSuccess: (result) => {
+        if (result === 'gone') {
+          appState.navigation.setLeaveGuard(null);
+          onBack();
+        }
+        void onChanged();
+      },
+    });
   const attachButton = (
-    <Button
-      type="button"
-      size="sm"
-      onClick={() =>
-        attach({
-          serverId,
-          workspaceId,
-          skill,
-          onSuccess: (result) => {
-            if (result === 'gone') {
-              appState.navigation.setLeaveGuard(null);
-              onBack();
-            }
-            void onChanged();
-          },
-        })
-      }
-    >
+    <Button type="button" size="sm" onClick={openAttachPicker}>
       <Plus className="size-3.5" />
       Attach to agent…
     </Button>
+  );
+  const attachChip = (
+    <SkillAttachChip
+      serverId={serverId}
+      workspaceId={workspaceId}
+      skill={skill}
+      onAttached={() => void onChanged()}
+      onGone={() => {
+        appState.navigation.setLeaveGuard(null);
+        onBack();
+        void onChanged();
+      }}
+      onOpenPicker={openAttachPicker}
+    />
   );
 
   const reimport = supportsImport ? (
@@ -1089,10 +1100,13 @@ function SkillDetailView({
           <h3 className="text-sm font-medium text-foreground">Attached agents</h3>
           <p className="mt-2 text-xs font-medium text-foreground-muted">Yours</p>
           {skill.attachedAgents.length === 0 ? (
-            <p className="text-muted-foreground mt-1 text-xs">None of your agents yet.</p>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+              <p className="text-muted-foreground text-xs">None of your agents yet.</p>
+              {attachChip}
+            </div>
           ) : (
             <div className="mt-1.5">
-              <SkillAgentChips agents={skill.attachedAgents} />
+              <SkillAgentChips agents={skill.attachedAgents} trailing={attachChip} />
             </div>
           )}
           {shared && (
@@ -1115,10 +1129,13 @@ function SkillDetailView({
             Attached agents ({skill.attachedAgents.length})
           </h3>
           {skill.attachedAgents.length === 0 ? (
-            <p className="text-muted-foreground mt-1 text-xs">None of your agents yet.</p>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <p className="text-muted-foreground text-xs">None of your agents yet.</p>
+              {attachChip}
+            </div>
           ) : (
             <div className="mt-2">
-              <SkillAgentChips agents={skill.attachedAgents} />
+              <SkillAgentChips agents={skill.attachedAgents} trailing={attachChip} />
             </div>
           )}
         </div>
@@ -1337,12 +1354,56 @@ function ReadOnlySkillPage({
           {kept ? 'Your agents with this version' : 'Your agents with this skill'}
         </h3>
         {skill.attachedAgents.length === 0 ? (
-          <p className="text-muted-foreground mt-1 text-xs">None of your agents yet.</p>
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            <p className="text-muted-foreground text-xs">None of your agents yet.</p>
+            {!kept && !hidden && (
+              <SkillAttachChip
+                serverId={serverId}
+                workspaceId={workspaceId}
+                skill={skill}
+                onAttached={() => void onChanged()}
+                onGone={onGone}
+                onOpenPicker={() =>
+                  attach({
+                    serverId,
+                    workspaceId,
+                    skill,
+                    onSuccess: (result) => {
+                      if (result === 'gone') onGone();
+                      else void onChanged();
+                    },
+                  })
+                }
+              />
+            )}
+          </div>
         ) : (
           <div className="mt-2">
             <SkillAgentChips
               agents={skill.attachedAgents}
               onDetach={kept ? askDetachKept : undefined}
+              trailing={
+                !kept && !hidden ? (
+                  <SkillAttachChip
+                    serverId={serverId}
+                    workspaceId={workspaceId}
+                    skill={skill}
+                    onAttached={() => void onChanged()}
+                    onGone={onGone}
+                    onOpenPicker={() =>
+                      attach({
+                        serverId,
+                        workspaceId,
+                        skill,
+                        onSuccess: (result) => {
+                          if (result === 'gone') onGone();
+                          else void onChanged();
+                        },
+                      })
+                    }
+                  />
+                ) : undefined
+              }
             />
           </div>
         )}
