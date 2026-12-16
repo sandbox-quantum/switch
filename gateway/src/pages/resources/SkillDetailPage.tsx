@@ -446,6 +446,23 @@ export default function SkillDetailPage() {
   };
 
   const shared = isShared(skill);
+  const attachChip = (
+    <SkillAttachChip
+      skill={skill}
+      onAttached={(message) => {
+        setNotice(message);
+        void refreshAgents();
+      }}
+      onGone={() => {
+        setDirty(false);
+        navigate(SKILLS_PATH, {
+          replace: true,
+          state: { notice: "This skill was deleted." } satisfies SkillPageState,
+        });
+      }}
+      onOpenPicker={() => setAttachOpen(true)}
+    />
+  );
 
   return (
     <Stack spacing={3} sx={{ maxWidth: 920 }}>
@@ -630,37 +647,10 @@ export default function SkillDetailPage() {
             <Typography variant="body2" sx={{ color: "text.secondary" }}>
               None of your agents yet.
             </Typography>
-            <SkillAttachChip
-              skill={skill}
-              onAttached={(message) => {
-                setNotice(message);
-                void refreshAgents();
-              }}
-              onGone={() => {
-                setDirty(false);
-                navigate(SKILLS_PATH, { replace: true, state: { notice: "This skill was deleted." } satisfies SkillPageState });
-              }}
-              onOpenPicker={() => setAttachOpen(true)}
-            />
+            {attachChip}
           </Stack>
         ) : (
-          <SkillAgentChips
-            agents={skill.attached_agents}
-            trailing={
-              <SkillAttachChip
-                skill={skill}
-                onAttached={(message) => {
-                  setNotice(message);
-                  void refreshAgents();
-                }}
-                onGone={() => {
-                  setDirty(false);
-                  navigate(SKILLS_PATH, { replace: true, state: { notice: "This skill was deleted." } satisfies SkillPageState });
-                }}
-                onOpenPicker={() => setAttachOpen(true)}
-              />
-            }
-          />
+          <SkillAgentChips agents={skill.attached_agents} trailing={attachChip} />
         )}
         {/* Counts only: other people's agents are not the owner's to see. */}
         {shared && (

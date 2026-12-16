@@ -132,8 +132,19 @@ export default function AttachSkillDialog({ skill, onClose, onDone }: Props) {
   // Once the skill is gone only "Done" closes it, so the page behind always learns.
   const close = () => {
     if (busy || goneAfter !== null) return;
-    if (attachedAny) onDone("attached");
-    else onClose();
+    if (attachedAny) {
+      const succeeded = (agents ?? [])
+        .filter((agent) => outcome[agent.agent_id] === true)
+        .map((agent) => ({
+          label: managedAgentLabel(agent),
+          controller_supports_skills: agent.controller_supports_skills,
+          controller_kind: agent.controller_kind,
+          controller_name: agent.controller_name,
+        }));
+      onDone("attached", succeeded.length > 0 ? attachSuccessNotice(succeeded) : undefined);
+    } else {
+      onClose();
+    }
   };
   const none = agents !== null && agents.length === 0;
 

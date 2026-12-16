@@ -1240,6 +1240,28 @@ function ReadOnlySkillPage({
     }
   };
 
+  const openAttachPicker = () =>
+    attach({
+      serverId,
+      workspaceId,
+      skill,
+      onSuccess: (result) => {
+        if (result === 'gone') onGone();
+        else void onChanged();
+      },
+    });
+  const attachChip =
+    !kept && !hidden ? (
+      <SkillAttachChip
+        serverId={serverId}
+        workspaceId={workspaceId}
+        skill={skill}
+        onAttached={() => void onChanged()}
+        onGone={onGone}
+        onOpenPicker={openAttachPicker}
+      />
+    ) : undefined;
+
   const duplicateButton = (
     <Button
       type="button"
@@ -1296,21 +1318,7 @@ function ReadOnlySkillPage({
             )}
             {!hidden && duplicateButton}
             {!kept && !hidden && (
-              <Button
-                type="button"
-                size="sm"
-                onClick={() =>
-                  attach({
-                    serverId,
-                    workspaceId,
-                    skill,
-                    onSuccess: (result) => {
-                      if (result === 'gone') onGone();
-                      else void onChanged();
-                    },
-                  })
-                }
-              >
+              <Button type="button" size="sm" onClick={openAttachPicker}>
                 <Plus className="size-3.5" />
                 Attach to agent…
               </Button>
@@ -1356,54 +1364,14 @@ function ReadOnlySkillPage({
         {skill.attachedAgents.length === 0 ? (
           <div className="mt-1.5 flex flex-wrap items-center gap-2">
             <p className="text-muted-foreground text-xs">None of your agents yet.</p>
-            {!kept && !hidden && (
-              <SkillAttachChip
-                serverId={serverId}
-                workspaceId={workspaceId}
-                skill={skill}
-                onAttached={() => void onChanged()}
-                onGone={onGone}
-                onOpenPicker={() =>
-                  attach({
-                    serverId,
-                    workspaceId,
-                    skill,
-                    onSuccess: (result) => {
-                      if (result === 'gone') onGone();
-                      else void onChanged();
-                    },
-                  })
-                }
-              />
-            )}
+            {attachChip}
           </div>
         ) : (
           <div className="mt-2">
             <SkillAgentChips
               agents={skill.attachedAgents}
               onDetach={kept ? askDetachKept : undefined}
-              trailing={
-                !kept && !hidden ? (
-                  <SkillAttachChip
-                    serverId={serverId}
-                    workspaceId={workspaceId}
-                    skill={skill}
-                    onAttached={() => void onChanged()}
-                    onGone={onGone}
-                    onOpenPicker={() =>
-                      attach({
-                        serverId,
-                        workspaceId,
-                        skill,
-                        onSuccess: (result) => {
-                          if (result === 'gone') onGone();
-                          else void onChanged();
-                        },
-                      })
-                    }
-                  />
-                ) : undefined
-              }
+              trailing={attachChip}
             />
           </div>
         )}

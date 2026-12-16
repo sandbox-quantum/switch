@@ -2113,7 +2113,6 @@ async def attach_skill_to_agent(
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
 ) -> SkillSummary:
-    del agent_store
     try:
         try:
             skill, added = await attach_skill_for_user(

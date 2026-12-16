@@ -1156,7 +1156,7 @@ async def test_list_skills_discovery_scopes_query_and_sharing(
             row = await _SKILL_STORE.get(session, bob_shared.skill.id, for_update=True)
             assert row is not None
             await _SKILL_STORE.keep_copies_for_others(session, row, "unshared")
-            row.read_visibility = "private"
+            await _SKILL_STORE.set_read_visibility(session, row, "private")
             await session.commit()
         after_unshare = await list_skills(scope="all")
         assert after_unshare["shared"] == []
@@ -1233,6 +1233,16 @@ async def test_attach_and_detach_shared_skill(
         with pytest.raises(ValueError, match="skill page in Console"):
             await attach_skill(skill_id=bob_scripted.skill.id)
 
+        # If the owner already attached that scripted shared skill (e.g. from Console),
+        # re-calling attach_skill returns already_attached instead of refusing.
+        async with session_factory() as session:
+            await _SKILL_STORE.attach_to_agent(session, mgr.id, bob_scripted.skill.id)
+            await session.commit()
+        already = await attach_skill(skill_id=bob_scripted.skill.id)
+        assert already["attached"] is True
+        assert already["already_attached"] is True
+        await detach_skill("deploy-script")
+
         # Private skill with scripts gets the same not-found error as a missing ID,
         # proving the script check runs only after `can_read_skill` (no oracle).
         async with session_factory() as session:
@@ -1240,7 +1250,7 @@ async def test_attach_and_detach_shared_skill(
                 session, bob_scripted.skill.id, for_update=True
             )
             assert row is not None
-            row.read_visibility = "private"
+            await _SKILL_STORE.set_read_visibility(session, row, "private")
             await session.commit()
         with pytest.raises(ValueError) as priv_script_exc:
             await attach_skill(skill_id=bob_scripted.skill.id)
@@ -1290,7 +1300,7 @@ async def test_attach_and_detach_shared_skill(
         async with session_factory() as session:
             row = await _SKILL_STORE.get(session, bob_shared.skill.id, for_update=True)
             assert row is not None
-            row.read_visibility = "private"
+            await _SKILL_STORE.set_read_visibility(session, row, "private")
             await session.commit()
         with pytest.raises(ValueError) as unshared_exc:
             await attach_skill(skill_id=bob_shared.skill.id)

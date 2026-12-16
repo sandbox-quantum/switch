@@ -597,7 +597,7 @@ async def list_skills(
                     "attached": s.id in attached_library_ids,
                     "file_count": file_counts.get(s.id, 1),
                     "has_scripts": s.id in with_scripts,
-                    "updated_at": str(s.updated_at),
+                    "updated_at": s.updated_at.isoformat(),
                 }
                 for s in shown_shared
             ]

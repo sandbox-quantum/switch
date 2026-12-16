@@ -82,6 +82,18 @@ export default function SkillReadOnlyView({ skill, fromAgent, admin = false, onG
     />
   );
   const owner = skillOwnerName(kept ?? skill);
+  const attachChip =
+    !kept && !hidden ? (
+      <SkillAttachChip
+        skill={skill}
+        onAttached={(message) => {
+          setNotice(message);
+          onChanged();
+        }}
+        onGone={onGone}
+        onOpenPicker={() => setAttachOpen(true)}
+      />
+    ) : undefined;
   const files = useMemo(() => webRowsFromFilesMap(skill.files ?? {}), [skill.files]);
   const back = kept && fromAgent ? fromAgent : null;
 
@@ -233,35 +245,13 @@ export default function SkillReadOnlyView({ skill, fromAgent, admin = false, onG
             <Typography variant="body2" sx={{ color: "text.secondary" }}>
               None of your agents yet.
             </Typography>
-            {!kept && !hidden && (
-              <SkillAttachChip
-                skill={skill}
-                onAttached={(message) => {
-                  setNotice(message);
-                  onChanged();
-                }}
-                onGone={onGone}
-                onOpenPicker={() => setAttachOpen(true)}
-              />
-            )}
+            {attachChip}
           </Stack>
         ) : (
           <SkillAgentChips
             agents={skill.attached_agents}
             onDetach={kept ? setDetaching : undefined}
-            trailing={
-              !kept && !hidden ? (
-                <SkillAttachChip
-                  skill={skill}
-                  onAttached={(message) => {
-                    setNotice(message);
-                    onChanged();
-                  }}
-                  onGone={onGone}
-                  onOpenPicker={() => setAttachOpen(true)}
-                />
-              ) : undefined
-            }
+            trailing={attachChip}
           />
         )}
       </Stack>

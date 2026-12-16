@@ -186,7 +186,7 @@ export function SkillAttachChip({
               size="sm"
               onClick={() => {
                 setOpen(false);
-                showAddAgentModal({ entryPoint: 'server_page', machine: null });
+                showAddAgentModal({ entryPoint: 'skill_page', machine: null });
               }}
             >
               <Plus className="size-3.5" />
@@ -213,7 +213,7 @@ export function SkillAttachChip({
               <p className="py-1 text-xs text-foreground-muted">No matching agents.</p>
             ) : (
               <ul
-                aria-label="Attach to an agent"
+                aria-label="Your agents"
                 className="flex max-h-60 flex-col gap-0.5 overflow-y-auto"
               >
                 {visibleRows.map((row) => {
@@ -250,7 +250,7 @@ export function SkillAttachChip({
           </>
         )}
 
-        {targets.agents.length > 0 && (
+        {targets.agents.length > 0 && !allAlreadyAttached && (
           <div className="border-t border-border pt-2">
             <button
               type="button"

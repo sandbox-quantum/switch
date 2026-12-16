@@ -208,7 +208,7 @@ export default function SkillAttachChip({ skill, onAttached, onGone, onOpenPicke
               ) : (
                 <Stack
                   component="ul"
-                  aria-label="Attach to an agent"
+                  aria-label="Your agents"
                   spacing={0.25}
                   sx={{ m: 0, p: 0, maxHeight: 240, overflowY: "auto" }}
                 >
@@ -260,7 +260,7 @@ export default function SkillAttachChip({ skill, onAttached, onGone, onOpenPicke
             </>
           )}
 
-          {(targets.agents?.length ?? 0) > 0 && (
+          {(targets.agents?.length ?? 0) > 0 && !allAlreadyAttached && (
             <>
               <Divider />
               <Button

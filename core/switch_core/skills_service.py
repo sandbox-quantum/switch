@@ -217,6 +217,9 @@ async def attach_skill_for_user(
     ):
         raise SkillNotReadable("Skill not found")
     if reject_shared_with_scripts and locked_skill.owner_id != user_id:
+        existing = await store.list_agent_skills(session, agent_id, sharing_on=True)
+        if any(s.id == locked_skill.id for s in existing):
+            return locked_skill, False
         with_scripts = await store.skills_with_scripts(session, [locked_skill.id])
         if locked_skill.id in with_scripts:
             raise SharedSkillWithScriptsError(

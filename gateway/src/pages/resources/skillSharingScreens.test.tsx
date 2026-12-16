@@ -540,7 +540,7 @@ describe("attaching from the skill page (picker and + Attach chip)", () => {
     const chip = await screen.findByRole("button", { name: "Attach to an agent" });
     fireEvent.click(chip);
 
-    const list = await screen.findByRole("list", { name: "Attach to an agent" });
+    const list = await screen.findByRole("list", { name: "Your agents" });
     expect(screen.getByText(/includes scripts/)).toBeTruthy();
     expect(within(list).queryByText("Scout")).toBeNull();
     expect(within(list).getByText("already has a skill called triage")).toBeTruthy();
@@ -548,5 +548,11 @@ describe("attaching from the skill page (picker and + Attach chip)", () => {
 
     fireEvent.click(within(list).getByRole("button", { name: /Helper/ }));
     await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/agents/a3/skills/s1")).toBe(true));
+
+    // Picker dialog on a shared skill with scripts also discloses "includes scripts".
+    fireEvent.click(screen.getByRole("button", { name: /Attach to agent/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/includes scripts/)).toBeTruthy();
+    expect(within(dialog).getByText(/Updates reach these agents automatically\./)).toBeTruthy();
   });
 });

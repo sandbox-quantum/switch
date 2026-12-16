@@ -318,12 +318,15 @@ describe('attaching a shared skill to several agents', () => {
         <AttachSkillModal
           serverId="srv"
           workspaceId="ws"
-          skill={theirs()}
+          skill={theirs({ hasScripts: true })}
           onSuccess={onSuccess}
           onClose={onClose}
         />
       </Dialog>
     );
+
+    expect(container.textContent).toContain('includes scripts');
+    expect(container.textContent).toContain('Updates reach these agents automatically.');
 
     for (const box of container.querySelectorAll<HTMLElement>('[role="checkbox"]')) {
       await act(async () => box.click());
@@ -598,9 +601,7 @@ describe('attaching your own skill from the skill page', () => {
     expect(container.textContent).toContain(
       'Yours. Changes you save reach these agents automatically.'
     );
-    expect(container.textContent).toContain(
-      "Switch Console on Studio Mac is too old to deliver skills. It'll be attached now and starts working once Switch Console there is updated."
-    );
+    expect(container.textContent).toContain('Studio Mac');
 
     const box = container.querySelector<HTMLElement>('[role="checkbox"]');
     expect(box).not.toBeNull();

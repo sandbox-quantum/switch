@@ -197,7 +197,23 @@ export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onCl
               {failedAny && chosen.size === 0 ? (
                 <Button
                   type="button"
-                  onClick={() => (attachedAny ? onSuccess('attached') : onClose())}
+                  onClick={() => {
+                    if (attachedAny) {
+                      const succeeded = agents
+                        .filter((agent) => outcome[agent.agentId] === true)
+                        .map((agent) => ({
+                          label: managedAgentLabel(agent),
+                          controllerSupportsSkills: agent.controllerSupportsSkills,
+                          machine: agent.machine,
+                        }));
+                      if (succeeded.length > 0) {
+                        toast(attachSuccessToast(succeeded));
+                      }
+                      onSuccess('attached');
+                    } else {
+                      onClose();
+                    }
+                  }}
                 >
                   Done
                 </Button>
@@ -242,7 +258,7 @@ export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onCl
               size="sm"
               onClick={() => {
                 onClose();
-                showAddAgentModal({ entryPoint: 'server_page', machine: null });
+                showAddAgentModal({ entryPoint: 'skill_page', machine: null });
               }}
             >
               <Plus className="size-3.5" />
