@@ -18,6 +18,7 @@ from tests.switch_core.properties.hosted_rollout_machine import (
     SHOULD_REACH,
     TARGETS,
     HostedRollout,
+    HostedRolloutWithCore,
 )
 from tests.switch_core.properties.shards import Shard
 
@@ -26,6 +27,16 @@ from tests.switch_core.properties.shards import Shard
 def test_the_operator_never_moves_a_running_box(shard: Shard) -> None:
     COVERAGE.clear()
     run_state_machine_as_test(HostedRollout, settings=shard.of(settings()))
+    shard.reached(COVERAGE, SHOULD_REACH)
+
+
+@pytest.mark.property("hosted.rollout-spares-running")
+def test_the_operator_never_moves_a_running_box_when_canaries_need_core(
+    shard: Shard,
+) -> None:
+    """The same, with `rollout.canary_needs_core` on (its default) and a Core that answers."""
+    COVERAGE.clear()
+    run_state_machine_as_test(HostedRolloutWithCore, settings=shard.of(settings()))
     shard.reached(COVERAGE, SHOULD_REACH)
 
 

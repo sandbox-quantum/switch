@@ -214,9 +214,36 @@ class HostedRollout(RuleBasedStateMachine):
         self.waiting: dict[str, float] = {}
         self.operators = [self._operator(TARGETS[0]) for _ in range(2)]
 
+    # Whether a canary needs Core's word to prove a target (the default), with a Core that answers; or goes on
+    # readiness and the soak, with a Core from before that doesn't.
+    NEEDS_CORE = False
+
+    def _core(self) -> FakeCore:
+        core = FakeCore()
+        if self.NEEDS_CORE:
+            cluster = self.cluster
+
+            def health(report: dict) -> dict:
+                ready = []
+                for ns in report["check"]:
+                    sts = cluster.statefulset(ns)
+                    if sts is not None and (sts.get("status") or {}).get(
+                        "readyReplicas"
+                    ):
+                        ready.append(ns)
+                return {
+                    "image": report["image"],
+                    "healthy": ready,
+                    "not_healthy": [ns for ns in report["check"] if ns not in ready],
+                    "generation": report.get("generation"),
+                }
+
+            core.health = health  # type: ignore[attr-defined]
+        return core
+
     def _operator(self, target: str) -> BoxOperator:
         return BoxOperator(
-            FakeCore(),
+            self._core(),
             RecordingOperatorKube(self.cluster, OPERATOR),
             self._config(target),
             clock=lambda: self.now,
@@ -224,16 +251,14 @@ class HostedRollout(RuleBasedStateMachine):
             rollout_kube=RecordingImages(image_kube(self.cluster)._call),
         )
 
-    @staticmethod
-    def _config(target: str) -> Any:
+    def _config(self, target: str) -> Any:
         return cfg(
             image=target,
             allowed_images=[OLD, *(t for t in TARGETS if t != target)],
-            # No Core health answers here: the canary goes on readiness and the soak.
             rollout={
                 "canary": [BOXES[0]],
                 "ready_within_s": READY_WITHIN_S,
-                "canary_needs_core": False,
+                "canary_needs_core": self.NEEDS_CORE,
             },
         )
 
@@ -338,3 +363,10 @@ class HostedRollout(RuleBasedStateMachine):
 
 def machine() -> type[HostedRollout]:
     return HostedRollout
+
+
+class HostedRolloutWithCore(HostedRollout):
+    """The safe default: a canary proves a target only on Core's word, from a Core that answers (healthy once the
+    box is ready)."""
+
+    NEEDS_CORE = True
