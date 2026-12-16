@@ -10,6 +10,7 @@ import type {
 import type { McpServerSpec, RuntimeMode } from '../adapter';
 import type {
   ItemType,
+  PlanEntry,
   RequestType,
   TurnErrorKind,
   TurnOutcome,
@@ -107,6 +108,28 @@ export function toolDescription(
   if (!COMMAND_TOOLS.has(toolName) && !SUBAGENT_TOOLS.has(toolName)) return undefined;
   const description = stringField(input, 'description')?.trim();
   return description ? truncate(description) : undefined;
+}
+
+const TODO_STATUS: Record<string, PlanEntry['status']> = {
+  pending: 'pending',
+  in_progress: 'in-progress',
+  completed: 'completed',
+};
+
+/** The agent's to-do list, from a TodoWrite call: the plan the turn is following. */
+export function todoPlan(
+  toolName: string,
+  input: Record<string, unknown>
+): PlanEntry[] | undefined {
+  if (toolName !== 'TodoWrite' || !Array.isArray(input.todos)) return undefined;
+  return input.todos.flatMap((todo): PlanEntry[] => {
+    if (!isRecord(todo)) return [];
+    const content = stringField(todo, 'content')?.trim();
+    const status = TODO_STATUS[stringField(todo, 'status') ?? ''];
+    if (!content || !status) return [];
+    const activeForm = stringField(todo, 'activeForm')?.trim();
+    return [{ content, status, ...(activeForm ? { activeForm } : {}) }];
+  });
 }
 
 export function toolTitle(toolName: string, input: Record<string, unknown>): string {

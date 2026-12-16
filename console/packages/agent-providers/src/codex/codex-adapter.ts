@@ -20,6 +20,7 @@ import {
 import type {
   ApprovalDecision,
   ApprovalOption,
+  PlanEntry,
   ProviderRuntimeEvent,
   RequestType,
   SessionStatus,
@@ -70,6 +71,7 @@ import {
   type CodexToolRequestUserInputParams,
   type CodexTurnError,
   type CodexTurnNotification,
+  type CodexTurnPlanNotification,
   type CodexTurnStartResponse,
   type CodexTurnSteerResponse,
   type CodexUserInput,
@@ -78,6 +80,13 @@ import {
 const PROVIDER = 'codex';
 const CLIENT_NAME = 'switch-console';
 const CLIENT_VERSION = '0.1.0';
+
+/** Codex's plan statuses, as Switch words them. */
+const CODEX_PLAN_STATUS: Record<string, PlanEntry['status']> = {
+  pending: 'pending',
+  inProgress: 'in-progress',
+  completed: 'completed',
+};
 
 export const CODEX_SIGN_IN_REQUIRED = 'Run codex login on this device to sign in.';
 
@@ -1127,6 +1136,22 @@ export class CodexAdapter implements ProviderAdapter {
           turnId,
           item,
         });
+    });
+
+    client.onNotification(CODEX_SERVER_NOTIFICATIONS.turnPlanUpdated, (params) => {
+      const payload = params as CodexTurnPlanNotification;
+      if (!this.isOwnThread(state, payload.threadId)) return;
+      const turnId = this.turnIdFor(state, payload.turnId);
+      if (!turnId || !Array.isArray(payload.plan)) return;
+      this.emit(state, {
+        type: 'turn.plan',
+        turnId,
+        entries: payload.plan.flatMap((step): PlanEntry[] => {
+          const status = CODEX_PLAN_STATUS[step.status];
+          const content = typeof step.step === 'string' ? step.step.trim() : '';
+          return status && content ? [{ content, status }] : [];
+        }),
+      });
     });
 
     client.onNotification(CODEX_SERVER_NOTIFICATIONS.agentMessageDelta, (params) => {

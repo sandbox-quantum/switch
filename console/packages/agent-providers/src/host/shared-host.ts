@@ -582,16 +582,22 @@ export async function runSharedHost(
     // then on rather than refused, and warned about, every two seconds.
     let refusesDescription = false;
     let refusesTokenCount = false;
+    let refusesPlan = false;
     const sendCompatible = async (item: Report): Promise<void> => {
       let report = item;
-      if (report.kind === 'activity' && (refusesDescription || refusesTokenCount)) {
-        const { description, output_tokens, ...row } = report.row;
+      if (
+        report.kind === 'activity' &&
+        (refusesDescription || refusesTokenCount || refusesPlan)
+      ) {
+        const { description, output_tokens, plan, background, ...row } = report.row;
         report = {
           kind: 'activity',
           row: {
             ...row,
             ...(description !== undefined && !refusesDescription ? { description } : {}),
             ...(output_tokens !== undefined && !refusesTokenCount ? { output_tokens } : {}),
+            ...(plan !== undefined && !refusesPlan ? { plan } : {}),
+            ...(background !== undefined && !refusesPlan ? { background } : {}),
           },
         };
       }
@@ -636,6 +642,13 @@ export async function runSharedHost(
             refusesTokenCount = true;
             console.warn(
               `Switch refused turn ${row.turn_id}'s token count, so platforms show no token counts: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (report.row.plan !== undefined || report.row.background !== undefined) {
+            const { plan: _plan, background: _background, ...row } = report.row;
+            refusesPlan = true;
+            console.warn(
+              `Switch refused turn ${row.turn_id}'s plan and background work, so platforms show neither: ${error.message}`
             );
             report = { kind: 'activity', row };
           } else if (report.row.subagent) {

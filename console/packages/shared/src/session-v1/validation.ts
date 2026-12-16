@@ -131,12 +131,24 @@ export const sessionSchema = z.object({
     .nullable()
     .optional(),
 });
+const planEntry = z.strictObject({
+  content: z.string(),
+  activeForm: z.string().optional(),
+  status: z.enum(['pending', 'in-progress', 'completed']),
+});
+const backgroundTask = z.strictObject({
+  taskId: id,
+  description: z.string(),
+  kind: z.enum(['subagent', 'shell', 'other']),
+});
 const turn = z.strictObject({
   type: z.literal('turn.upsert'),
   turnId: id,
   status: z.enum(['queued', 'running', 'completed', 'interrupted', 'error']),
   commandId: id.nullable(),
   outputTokens: counter.optional(),
+  plan: z.array(planEntry).optional(),
+  background: z.array(backgroundTask).optional(),
 });
 const settlement = z.strictObject({
   type: z.literal('request.settled'),

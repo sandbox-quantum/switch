@@ -1316,6 +1316,34 @@ it('shows the agents reasoning as one item per message, closed when it moves on'
   ).toEqual(['reasoning', 'reasoning', 'assistant_message']);
 });
 
+it("reports the agent's plan on the turn, as it changes", async () => {
+  const { adapter, server, events } = await start();
+  await adapter.sendTurn({ sessionId: 's', turnId: 't1', text: 'go' });
+  const prompt = await server.waitFor('session/prompt');
+  server.notify('session/update', {
+    sessionId: 'native',
+    update: {
+      sessionUpdate: 'plan',
+      entries: [
+        { content: 'Read the spec', priority: 'high', status: 'completed' },
+        { content: 'Write the code', priority: 'high', status: 'in_progress' },
+        { content: 'Ship it', priority: 'low', status: 'pending' },
+      ],
+    },
+  });
+  server.send({ id: prompt.id, result: { stopReason: 'end_turn' } });
+  await flush();
+  expect(events.find((e) => e.type === 'turn.plan')).toMatchObject({
+    type: 'turn.plan',
+    turnId: 't1',
+    entries: [
+      { content: 'Read the spec', status: 'completed' },
+      { content: 'Write the code', status: 'in-progress' },
+      { content: 'Ship it', status: 'pending' },
+    ],
+  });
+});
+
 it('reports what a turn spent under the selected model', async () => {
   agent.session = {
     configOptions: [

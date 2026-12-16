@@ -15,8 +15,8 @@ export type AgentSessionsCall = { method: string; path: string; body: unknown };
  * unreachable Switch would, and `state.refusesUsage` refuses an activity row
  * carrying usage with 422, as a server that predates it does, and
  * `state.refusesDelivery` one saying how a message sent mid-turn was delivered,
- * and `state.refusesStatusLine` one carrying a step's description or a turn's
- * token count.
+ * and `state.refusesStatusLine` one carrying a step's description, or a turn's
+ * token count, plan or background work.
  * `state.startUnknown` answers a session start report with a bare 404, as a
  * server that predates that route does, and `state.startRefused` refuses one
  * with 422.
@@ -60,7 +60,10 @@ export function stubSwitchFetch(server: Fetch, outcomes: unknown[] = []) {
         return Response.json({ detail: [{ type: 'extra_forbidden' }] }, { status: 422 });
       if (state.refusesDelivery && 'delivery' in body)
         return Response.json({ detail: [{ type: 'extra_forbidden' }] }, { status: 422 });
-      if (state.refusesStatusLine && ('description' in body || 'output_tokens' in body))
+      if (
+        state.refusesStatusLine &&
+        ['description', 'output_tokens', 'plan', 'background'].some((key) => key in body)
+      )
         return Response.json({ detail: [{ type: 'extra_forbidden' }] }, { status: 422 });
       if (state.refusesUsage && 'usage' in body)
         return Response.json({ detail: [{ type: 'extra_forbidden' }] }, { status: 422 });

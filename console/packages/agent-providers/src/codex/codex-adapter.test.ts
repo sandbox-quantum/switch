@@ -606,6 +606,32 @@ describe('CodexAdapter', () => {
     });
   });
 
+  it("reports the agent's plan on the caller's turn", async () => {
+    const { adapter, server, events } = await start();
+    server.replyAlways('turn/start', () => ({ turn: { id: 'native-a', status: 'inProgress' } }));
+    await adapter.sendTurn({ sessionId: 'session-1', turnId: 'caller-1', text: 'hi' });
+    server.notify('turn/started', turnNotification('native-a', 'inProgress'));
+    server.notify('turn/plan/updated', {
+      threadId: THREAD,
+      turnId: 'native-a',
+      explanation: null,
+      plan: [
+        { step: 'Find the bug', status: 'completed' },
+        { step: 'Fix it', status: 'inProgress' },
+        { step: 'Add a test', status: 'pending' },
+      ],
+    });
+    await vi.waitFor(() => expect(eventsOf(events, 'turn.plan')).toHaveLength(1));
+    expect(eventsOf(events, 'turn.plan')[0]).toMatchObject({
+      turnId: 'caller-1',
+      entries: [
+        { content: 'Find the bug', status: 'completed' },
+        { content: 'Fix it', status: 'in-progress' },
+        { content: 'Add a test', status: 'pending' },
+      ],
+    });
+  });
+
   it("reports each turn's share of the thread's running token total", async () => {
     const { adapter, server, events } = await start();
     const breakdown = (input: number, cached: number, output: number) => ({

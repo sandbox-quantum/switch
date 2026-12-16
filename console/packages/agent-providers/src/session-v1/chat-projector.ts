@@ -1,4 +1,11 @@
-import type { HostBody, Item, Origin, Session } from '@switch-console/shared/session-v1';
+import type {
+  BackgroundTask,
+  HostBody,
+  Item,
+  Origin,
+  PlanEntry,
+  Session,
+} from '@switch-console/shared/session-v1';
 import type { ProviderRuntimeEvent } from '../events';
 import type { Redactions } from '../host/redaction';
 
@@ -25,7 +32,22 @@ export function itemParts(item: Item, text: string, minimum: number): Item[] {
   }));
 }
 type BufferedItem = { item: Item; emittedAt: number; dirty: boolean; parts: number };
-type TokenCount = { count: number; emittedAt: number; dirty: boolean };
+type TurnStatus = Extract<HostBody, { type: 'turn.upsert' }>['status'];
+/**
+ * What the turn's own row carries beyond its status. Every publication of the
+ * turn carries all of it, since each replaces the last whole.
+ */
+type TurnState = {
+  status: TurnStatus;
+  outputTokens?: number;
+  plan?: PlanEntry[];
+  background?: BackgroundTask[];
+  /** When the token count was last published, and whether it has moved since. */
+  tokensAt: number;
+  tokensDirty: boolean;
+  /** Whether the last publication showed background work, so its end is published too. */
+  showedBackground: boolean;
+};
 
 /**
  * How often a running turn's token count is published. Every revision is a
@@ -33,6 +55,14 @@ type TokenCount = { count: number; emittedAt: number; dirty: boolean };
  * not need it more often than this.
  */
 export const TOKEN_COUNT_INTERVAL_MS = 2000;
+/** How much of a plan, and of the background work, a turn carries. */
+export const MAX_PLAN_ENTRIES = 30;
+export const MAX_BACKGROUND_TASKS = 20;
+const MAX_PLAN_TEXT = 200;
+
+function newTurnState(): TurnState {
+  return { status: 'running', tokensAt: -Infinity, tokensDirty: false, showedBackground: false };
+}
 
 /** Projects chat and tool summaries only. The host owns sequencing and durable publication. */
 export class ChatProjector {
@@ -40,7 +70,10 @@ export class ChatProjector {
   private readonly items = new Map<string, BufferedItem>();
   private readonly hidden = new Set<string>();
   private readonly childEvents = new Map<string, number>();
-  private readonly tokens = new Map<string, TokenCount>();
+  private readonly turnStates = new Map<string, TurnState>();
+  /** The turn the agent's background work is shown on: the latest to start. */
+  private backgroundTurn: string | null = null;
+  private background: BackgroundTask[] = [];
 
   /**
    * `redactions`, the service tokens the session was handed, are scrubbed
@@ -83,39 +116,61 @@ export class ChatProjector {
           ...this.flush(now, true),
           { type: 'session.upsert', session: structuredClone(this.session) },
         ];
-      case 'turn.started':
-        return [
-          {
-            type: 'turn.upsert',
-            turnId: event.turnId,
-            status: 'running',
-            commandId: this.context(event.turnId).commandId,
-          },
-        ];
+      case 'turn.started': {
+        const bodies: HostBody[] = [];
+        const previous = this.backgroundTurn;
+        const state = this.turnState(event.turnId);
+        state.status = 'running';
+        this.backgroundTurn = event.turnId;
+        // Background work moves to the newest turn: the one before stops
+        // showing it, so its status can come down.
+        const before = previous === null ? undefined : this.turnStates.get(previous);
+        if (previous !== event.turnId && before?.showedBackground)
+          bodies.push(this.turnBody(previous!, before));
+        bodies.push(this.turnBody(event.turnId, state));
+        return bodies;
+      }
       case 'turn.progress': {
-        const previous = this.tokens.get(event.turnId);
-        if (previous?.count === event.outputTokens) return [];
-        const count = {
-          count: event.outputTokens,
-          emittedAt: previous?.emittedAt ?? -Infinity,
-          dirty: true,
-        };
-        this.tokens.set(event.turnId, count);
-        return this.emitTokens(event.turnId, count, now);
+        const state = this.turnState(event.turnId);
+        if (state.outputTokens === event.outputTokens) return [];
+        state.outputTokens = event.outputTokens;
+        state.tokensDirty = true;
+        return this.emitTokens(event.turnId, state, now);
+      }
+      case 'turn.plan': {
+        const state = this.turnState(event.turnId);
+        const plan = event.entries.slice(0, MAX_PLAN_ENTRIES).map((entry) => ({
+          content: this.visible(entry.content, true).slice(0, MAX_PLAN_TEXT),
+          ...(entry.activeForm
+            ? { activeForm: this.visible(entry.activeForm, true).slice(0, MAX_PLAN_TEXT) }
+            : {}),
+          status: entry.status,
+        }));
+        if (JSON.stringify(plan) === JSON.stringify(state.plan)) return [];
+        state.plan = plan;
+        return [this.turnBody(event.turnId, state)];
+      }
+      case 'session.background': {
+        const tasks = event.tasks.slice(0, MAX_BACKGROUND_TASKS).map((task) => ({
+          taskId: task.taskId,
+          description: this.visible(task.description, true).slice(0, MAX_PLAN_TEXT),
+          kind: task.kind,
+        }));
+        if (JSON.stringify(tasks) === JSON.stringify(this.background)) return [];
+        this.background = tasks;
+        const turnId = this.backgroundTurn;
+        const state = turnId === null ? undefined : this.turnStates.get(turnId);
+        return turnId !== null && state ? [this.turnBody(turnId, state)] : [];
       }
       case 'turn.completed': {
-        const tokens = this.tokens.get(event.turnId);
-        this.tokens.delete(event.turnId);
-        return [
-          ...this.flush(now, true),
-          {
-            type: 'turn.upsert',
-            turnId: event.turnId,
-            status: event.outcome,
-            commandId: this.context(event.turnId).commandId,
-            ...(tokens ? { outputTokens: tokens.count } : {}),
-          },
-        ];
+        const state = this.turnState(event.turnId);
+        state.status = event.outcome;
+        state.tokensDirty = false;
+        // Only the turn that shows the background work is kept, for its updates.
+        for (const turnId of this.turnStates.keys())
+          if (turnId !== event.turnId && turnId !== this.backgroundTurn)
+            this.turnStates.delete(turnId);
+        return [...this.flush(now, true), this.turnBody(event.turnId, state)];
       }
       case 'item.started':
       case 'item.updated':
@@ -215,23 +270,40 @@ export class ChatProjector {
   flush(now: number, final: boolean): HostBody[] {
     return [
       ...[...this.items.values()].flatMap((item) => this.emitItem(item, now, final)),
-      ...[...this.tokens].flatMap(([turnId, count]) => this.emitTokens(turnId, count, now)),
+      ...[...this.turnStates].flatMap(([turnId, state]) => this.emitTokens(turnId, state, now)),
     ];
   }
 
-  private emitTokens(turnId: string, count: TokenCount, now: number): HostBody[] {
-    if (!count.dirty || now - count.emittedAt < TOKEN_COUNT_INTERVAL_MS) return [];
-    count.emittedAt = now;
-    count.dirty = false;
-    return [
-      {
-        type: 'turn.upsert',
-        turnId,
-        status: 'running',
-        commandId: this.context(turnId).commandId,
-        outputTokens: count.count,
-      },
-    ];
+  private emitTokens(turnId: string, state: TurnState, now: number): HostBody[] {
+    if (!state.tokensDirty || now - state.tokensAt < TOKEN_COUNT_INTERVAL_MS) return [];
+    return [this.turnBody(turnId, state, now)];
+  }
+
+  private turnState(turnId: string): TurnState {
+    let state = this.turnStates.get(turnId);
+    if (!state) {
+      state = newTurnState();
+      this.turnStates.set(turnId, state);
+    }
+    return state;
+  }
+
+  /** The turn's row as it stands, whole. */
+  private turnBody(turnId: string, state: TurnState, now?: number): HostBody {
+    if (now !== undefined) state.tokensAt = now;
+    state.tokensDirty = false;
+    const background = turnId === this.backgroundTurn ? this.background : [];
+    const showBackground = background.length > 0 || state.showedBackground;
+    state.showedBackground = background.length > 0;
+    return {
+      type: 'turn.upsert',
+      turnId,
+      status: state.status,
+      commandId: this.context(turnId).commandId,
+      ...(state.outputTokens !== undefined ? { outputTokens: state.outputTokens } : {}),
+      ...(state.plan ? { plan: structuredClone(state.plan) } : {}),
+      ...(showBackground ? { background: structuredClone(background) } : {}),
+    };
   }
 
   private emitItem(buffer: BufferedItem, now: number, final: boolean): HostBody[] {

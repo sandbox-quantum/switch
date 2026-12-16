@@ -62,6 +62,25 @@ export type ActivityRow = {
    * takes the row.
    */
   output_tokens?: number;
+  /**
+   * On the turn's own row: the agent's plan and its live background work, as
+   * they stand now. Left out where the agent has neither, so a server that
+   * predates them takes the row.
+   */
+  plan?: PlanRow[];
+  background?: BackgroundRow[];
+};
+
+export type PlanRow = {
+  content: string;
+  active_form?: string;
+  status: 'pending' | 'in-progress' | 'completed';
+};
+
+export type BackgroundRow = {
+  task_id: string;
+  description: string;
+  kind: 'subagent' | 'shell' | 'other';
 };
 
 export type UsageRow = {
@@ -177,6 +196,24 @@ export class ActivityReporter {
               ...(usage.length > 0 ? { usage: usage.map(usageRow) } : {}),
               ...(errorKind !== null ? { error_kind: errorKind } : {}),
               ...(body.outputTokens !== undefined ? { output_tokens: body.outputTokens } : {}),
+              ...(body.plan
+                ? {
+                    plan: body.plan.map((entry) => ({
+                      content: entry.content,
+                      ...(entry.activeForm ? { active_form: entry.activeForm } : {}),
+                      status: entry.status,
+                    })),
+                  }
+                : {}),
+              ...(body.background
+                ? {
+                    background: body.background.map((task) => ({
+                      task_id: task.taskId,
+                      description: task.description,
+                      kind: task.kind,
+                    })),
+                  }
+                : {}),
             },
           },
         ];

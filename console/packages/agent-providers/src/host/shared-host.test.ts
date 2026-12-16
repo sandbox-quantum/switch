@@ -1219,7 +1219,7 @@ it('reports what an ended turn spent on its row, and the row alone to a server t
   }
 }, 20000);
 
-it('leaves the status line fields out for good once Switch refuses them', async () => {
+it('leaves the status line fields and the plan out for good once Switch refuses them', async () => {
   const host = await start({ rooms: true });
   host.switchCore.state.refusesStatusLine = true;
   const activity = () =>
@@ -1231,6 +1231,16 @@ it('leaves the status line fields out for good once Switch refuses them', async 
     await until(() => expect(host.turns).toHaveLength(1));
     const turnId = host.turns[0]!.turnId;
     host.emit({ type: 'turn.progress', turnId, outputTokens: 50 });
+    host.emit({
+      type: 'turn.plan',
+      turnId,
+      entries: [{ content: 'Run the tests', status: 'in-progress' }],
+    });
+    host.emit({
+      type: 'turn.plan',
+      turnId,
+      entries: [{ content: 'Run the tests', status: 'completed' }],
+    });
     host.emit({
       type: 'item.started',
       turnId,
@@ -1258,6 +1268,7 @@ it('leaves the status line fields out for good once Switch refuses them', async 
     );
     expect(activity().filter((row) => 'output_tokens' in row)).toHaveLength(1);
     expect(activity().filter((row) => 'description' in row)).toHaveLength(1);
+    expect(activity().filter((row) => 'plan' in row)).toHaveLength(1);
     expect(activity().filter((row) => row.title === 'npm test').at(-1)).not.toHaveProperty(
       'description'
     );

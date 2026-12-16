@@ -43,6 +43,7 @@ import {
 import type {
   ApprovalDecision,
   ApprovalOption,
+  BackgroundTask,
   ItemStatus,
   ProviderItem,
   ProviderRuntimeEvent,
@@ -71,6 +72,7 @@ import {
   resultHitUsageLimit,
   resultMessageText,
   textFromToolResultContent,
+  todoPlan,
   toolDescription,
   toolNameForItem,
   toolTitle,
@@ -260,6 +262,11 @@ interface SessionState {
 
 /** Task types that are agents doing work, rather than shells or tool calls. */
 const SUBAGENT_TASK_TYPES = new Set(['local_agent', 'remote_agent', 'local_workflow']);
+
+function backgroundKind(taskType: string): BackgroundTask['kind'] {
+  if (SUBAGENT_TASK_TYPES.has(taskType)) return 'subagent';
+  return taskType === 'local_bash' ? 'shell' : 'other';
+}
 
 function isSubagentTask(task: {
   task_type?: string;
@@ -1009,6 +1016,17 @@ export class ClaudeAdapter implements ProviderAdapter {
             type: 'session.state.changed',
             status: session.turn ? 'running' : 'ready',
           });
+        } else if (message.subtype === 'background_tasks_changed') {
+          this.emit(session, {
+            type: 'session.background',
+            tasks: message.tasks
+              .filter((task) => !task.ambient)
+              .map((task) => ({
+                taskId: task.task_id,
+                description: task.description,
+                kind: backgroundKind(task.task_type),
+              })),
+          });
         }
         return;
       case 'stream_event':
@@ -1296,6 +1314,8 @@ export class ClaudeAdapter implements ProviderAdapter {
       };
       const description = toolDescription(name, toolInput);
       if (description) item.description = description;
+      const plan = todoPlan(name, toolInput);
+      if (plan) this.emit(session, { type: 'turn.plan', turnId, entries: plan });
       session.toolItems.set(id, item);
       this.emit(session, {
         type: 'item.started',

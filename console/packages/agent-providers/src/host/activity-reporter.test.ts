@@ -508,3 +508,32 @@ it('reports child progress with stable placement and identity through journal re
     )
   ).toMatchObject([{ row: { item_id: item.itemId, revision: 2, status: 'failed' } }]);
 });
+
+it("carries the turn's plan and background work on its row", async () => {
+  const lines = await reporter();
+  const [row] = rows(
+    lines.reports(
+      event(1, {
+        ...turn('running'),
+        plan: [
+          { content: 'Run the tests', activeForm: 'Running the tests', status: 'in-progress' },
+          { content: 'Open the PR', status: 'pending' },
+        ],
+        background: [{ taskId: 'bash-1', description: 'Watch the build', kind: 'shell' }],
+      } as ServerEvent['body']),
+      originOf,
+      noUsage,
+      noKind
+    )
+  );
+  expect(row!.plan).toEqual([
+    { content: 'Run the tests', active_form: 'Running the tests', status: 'in-progress' },
+    { content: 'Open the PR', status: 'pending' },
+  ]);
+  expect(row!.background).toEqual([
+    { task_id: 'bash-1', description: 'Watch the build', kind: 'shell' },
+  ]);
+  const [plain] = rows(lines.reports(event(2, turn('running')), originOf, noUsage, noKind));
+  expect(plain).not.toHaveProperty('plan');
+  expect(plain).not.toHaveProperty('background');
+});

@@ -610,6 +610,37 @@ describe('ClaudeAdapter event translation', () => {
     expect(other.item.description).toBeUndefined();
   });
 
+  it("reports the agent's to-do list as the turn's plan", async () => {
+    const { sdk, adapter, recorder } = await startSession();
+    await adapter.sendTurn({ sessionId: SESSION, turnId: 'turn-1', text: 'hi' });
+    sdk.latest().emit(
+      assistantMessage('msg_1', [
+        {
+          type: 'tool_use',
+          id: 'todo-1',
+          name: 'TodoWrite',
+          input: {
+            todos: [
+              { content: 'Add the column', activeForm: 'Adding the column', status: 'completed' },
+              { content: 'Run the tests', activeForm: 'Running the tests', status: 'in_progress' },
+              { content: 'Open the PR', activeForm: 'Opening the PR', status: 'pending' },
+              { content: '', status: 'pending' },
+            ],
+          },
+        },
+      ])
+    );
+    const plan = await recorder.waitFor('turn.plan', () => true, 1_000);
+    expect(plan).toMatchObject({
+      turnId: 'turn-1',
+      entries: [
+        { content: 'Add the column', activeForm: 'Adding the column', status: 'completed' },
+        { content: 'Run the tests', activeForm: 'Running the tests', status: 'in-progress' },
+        { content: 'Open the PR', activeForm: 'Opening the PR', status: 'pending' },
+      ],
+    });
+  });
+
   it('falls back to the whole assistant message when no partials arrived', async () => {
     const { sdk, adapter, recorder } = await startSession();
     await adapter.sendTurn({ sessionId: SESSION, turnId: 'turn-1', text: 'hi' });
@@ -1585,6 +1616,27 @@ describe('ClaudeAdapter background subagents', () => {
       })
     );
     await vi.waitFor(() => expect(adapter.hasBackgroundWork(SESSION)).toBe(true));
+    await adapter.stopAll();
+  });
+
+  it('reports the live background work, shells included, without ambient tasks', async () => {
+    const { sdk, adapter, recorder } = await startSession();
+    sdk.latest().emit(
+      task('background_tasks_changed', {
+        tasks: [
+          { task_id: 'agent-1', task_type: 'local_agent', description: 'Review the diff' },
+          { task_id: 'bash-1', task_type: 'local_bash', description: 'Watch the build' },
+          { task_id: 'mcp-1', task_type: 'mcp_task', description: 'Export the report' },
+          { task_id: 'watcher', task_type: 'local_bash', description: 'w', ambient: true },
+        ],
+      })
+    );
+    const background = await recorder.waitFor('session.background', () => true, 1_000);
+    expect(background.tasks).toEqual([
+      { taskId: 'agent-1', description: 'Review the diff', kind: 'subagent' },
+      { taskId: 'bash-1', description: 'Watch the build', kind: 'shell' },
+      { taskId: 'mcp-1', description: 'Export the report', kind: 'other' },
+    ]);
     await adapter.stopAll();
   });
 });
