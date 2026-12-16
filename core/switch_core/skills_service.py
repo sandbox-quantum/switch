@@ -55,10 +55,6 @@ class SharedSkillWithExtraFilesError(ValueError):
     """Raised when an agent tries to attach a shared skill that includes files besides SKILL.md."""
 
 
-#: Backwards-compatible alias for callers expecting the previous name.
-SharedSkillWithScriptsError = SharedSkillWithExtraFilesError
-
-
 async def notify_agent_skills_changed(
     session: AsyncSession, agent_ids: list[str]
 ) -> dict[str, int]:
