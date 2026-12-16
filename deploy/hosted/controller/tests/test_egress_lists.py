@@ -1029,7 +1029,7 @@ def _clocked_run(monkeypatch, loads, fail_passes=()):
     passes: list[float] = []
     calls = {"n": 0}
 
-    def fake_reconcile(kube, boxes, proxy, rules, layout):
+    def fake_reconcile(kube, boxes, proxy, rules, layout, cache=None):
         calls["n"] += 1
         if calls["n"] in fail_passes:
             raise RuntimeError("API down")
@@ -1739,3 +1739,127 @@ def test_the_regional_hosts_are_written_once_not_into_every_box():
     for name, text in kube.files.items():
         if not name.startswith("_"):
             assert all(r not in text for r in ("amazonaws.com", "api.aws", "aiplatform")), name
+
+
+# ---- C1: a pass reads and hashes only new, changed and due logins ----
+
+
+def _counting_hashes(monkeypatch):  # type: ignore[no-untyped-def]
+    """The real sha512-crypt, counted."""
+    from switch_hosted_controller import egress_lists
+
+    calls = {"n": 0}
+    real = egress_lists.sha512_crypt
+
+    def counted(*args, **kwargs):  # type: ignore[no-untyped-def]
+        calls["n"] += 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(egress_lists, "sha512_crypt", counted)
+    return calls
+
+
+class CountingKube(FakeKube):
+    def __init__(self, logins):  # type: ignore[no-untyped-def]
+        super().__init__(logins)
+        self.reads: list[str] = []
+
+    def login(self, namespace):  # type: ignore[no-untyped-def]
+        self.reads.append(namespace)
+        return super().login(namespace)
+
+
+def test_c1_an_unchanged_pass_reads_no_login_and_hashes_nothing(monkeypatch):
+    from switch_hosted_controller.egress_lists import LoginCache
+
+    now = {"t": 0.0}
+    cache = LoginCache(lambda: now["t"])
+    boxes = [BoxEgress(f"agents-user-k1-{n:x}", ("github",), split=True) for n in range(5)]
+    kube = CountingKube({b.namespace: {} for b in boxes})
+    hashes = _counting_hashes(monkeypatch)
+    first = reconcile_once(kube, boxes, PROXY, cache=cache)
+    assert first.logins_made == 5 and len(kube.reads) == 5 and hashes["n"] == 10
+    files, passwd = dict(kube.files), kube.passwd_text
+    kube.reads.clear()
+    hashes["n"] = 0
+    now["t"] = 30.0
+    second = reconcile_once(kube, boxes, PROXY, cache=cache)
+    assert kube.reads == [] and hashes["n"] == 0 and second.logins_read == 0
+    assert kube.files == files and kube.passwd_text == passwd  # squid's files exactly as before
+    assert second.seconds >= 0.0
+
+
+def test_c1_a_new_box_is_read_and_a_removed_one_drops_out_the_same_pass(monkeypatch):
+    from switch_hosted_controller.egress_lists import LoginCache
+
+    cache = LoginCache(lambda: 0.0)
+    a, b = (BoxEgress(f"agents-user-k1-{x}", (), split=True) for x in "ab")
+    kube = CountingKube({a.namespace: {}, b.namespace: {}})
+    reconcile_once(kube, [a], PROXY, cache=cache)
+    kube.reads.clear()
+    reconcile_once(kube, [b], PROXY, cache=cache)  # a removed, b new
+    assert kube.reads == [b.namespace]
+    assert a.user not in kube.passwd_text and b.user in kube.passwd_text
+    assert len(cache) == 1
+
+
+def test_c1_a_login_is_checked_again_when_squids_hash_changes_and_when_its_time_is_up(monkeypatch):
+    from switch_hosted_controller.egress_lists import LOGIN_RECHECK_S, LoginCache
+
+    now = {"t": 0.0}
+    cache = LoginCache(lambda: now["t"])
+    box = BoxEgress("agents-user-k1-a", ())
+    kube = CountingKube({box.namespace: {}})
+    reconcile_once(kube, [box], PROXY, cache=cache)
+    logins = dict(kube.logins)
+    hashes = _counting_hashes(monkeypatch)
+    # Its time up: read again, but a login this generator made (or one already proven) isn't hashed again.
+    kube.reads.clear()
+    now["t"] = LOGIN_RECHECK_S
+    reconcile_once(kube, [box], PROXY, cache=cache)
+    assert kube.reads == [box.namespace] and hashes["n"] == 0 and kube.logins == logins
+    # Up again: the same.
+    kube.reads.clear()
+    now["t"] = 2 * LOGIN_RECHECK_S
+    reconcile_once(kube, [box], PROXY, cache=cache)
+    assert kube.reads == [box.namespace] and hashes["n"] == 0 and kube.logins == logins
+    # squid's copy lost the line: read again at once (as today, a login with no hash gets a new one).
+    kube.passwd_text = ""
+    kube.reads.clear()
+    reconcile_once(kube, [box], PROXY, cache=cache)
+    assert kube.reads == [box.namespace] and box.user in kube.passwd_text
+    # A login changed by hand is read at its next check, and isn't trusted: it gets a new login.
+    kube.logins[box.namespace] = {"https_proxy": f"http://{box.user}:changed@{PROXY}"}
+    now["t"] = 4 * LOGIN_RECHECK_S
+    assert reconcile_once(kube, [box], PROXY, cache=cache).logins_made == 1
+    assert "changed" not in kube.logins[box.namespace]["https_proxy"]
+
+
+def test_c1_without_a_cache_every_pass_reads_every_login_as_before(monkeypatch):
+    box = BoxEgress("agents-user-k1-a", ())
+    kube = CountingKube({box.namespace: {}})
+    reconcile_once(kube, [box], PROXY)
+    reconcile_once(kube, [box], PROXY)
+    assert kube.reads == [box.namespace] * 2
+
+
+def test_c1_the_run_loop_keeps_one_cache_across_passes(monkeypatch):
+    from switch_hosted_controller import egress_lists
+
+    caches = []
+
+    def fake_reconcile(kube, boxes, proxy, rules, layout, cache=None):  # type: ignore[no-untyped-def]
+        caches.append(cache)
+
+    monkeypatch.setattr(egress_lists, "reconcile_once", fake_reconcile)
+    clock = {"now": 0.0}
+    ada = [BoxEgress("agents-user-ada", ())]
+    egress_lists.run(
+        NoShards(),  # type: ignore[arg-type]
+        lambda: ada,
+        PROXY,
+        stop=lambda: clock["now"] >= 66,
+        sleep=lambda s: clock.__setitem__("now", clock["now"] + s),
+        clock=lambda: clock["now"],
+    )
+    assert len(caches) >= 2 and all(c is caches[0] and c is not None for c in caches)

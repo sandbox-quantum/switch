@@ -1031,6 +1031,87 @@ class EgressKube(Protocol):
     ) -> dict[str, str] | None: ...  # None when it isn't there, or this account may not read it
 
 
+# How long a box's login, once read and checked, is trusted without reading its Secret again (`LoginCache`). A login
+# Secret only this generator writes (render-user makes it empty) changes by hand at most, and that is healed by then.
+LOGIN_RECHECK_S = 600.0
+
+
+@dataclass
+class _KnownLogin:
+    split: bool
+    hashes: dict[str, str]  # user -> the hash line squid has for it
+    read_at: float
+
+
+class LoginCache:
+    """What a pass learned about each box's login, kept in memory between passes (never written anywhere):
+
+    - a login read and checked is trusted for up to `LOGIN_RECHECK_S` (from half of it, spread by box): its Secret
+      isn't read again, and nothing is hashed,
+      while the box is unchanged (split or not) and squid still has the same hash line for each of its users;
+    - a password once proven to match a hash (sha512-crypt, about 5 ms each) isn't proven again: kept by the user,
+      a digest of the password and the hash line, so any change to either is checked afresh.
+
+    A box gone from the map is dropped from both at the end of the pass it went in. So a pass reads and hashes only
+    new and changed boxes, and those whose time is up, instead of every box every pass."""
+
+    def __init__(
+        self, clock: Callable[[], float] = time.monotonic, recheck_s: float = LOGIN_RECHECK_S
+    ):
+        self._clock = clock
+        self._recheck_s = recheck_s
+        self._logins: dict[str, _KnownLogin] = {}
+        self._proven: dict[str, tuple[str, str]] = {}  # user -> (password digest, hash line)
+
+    def now(self) -> float:
+        return self._clock()
+
+    def trusted(
+        self, box: BoxEgress, known: Mapping[str, str], now: float
+    ) -> dict[str, str] | None:
+        """The box's hashes, if its login can be trusted without reading it; None to read and check it."""
+        entry = self._logins.get(box.namespace)
+        if entry is None or entry.split != box.split or now - entry.read_at >= self._due_after(box):
+            return None
+        if any(known.get(user) != line_hash for user, line_hash in entry.hashes.items()):
+            return None  # squid's copy changed: check the login against it again
+        return dict(entry.hashes)
+
+    def _due_after(self, box: BoxEgress) -> float:
+        """Between half and all of `recheck_s`, fixed per box, so the boxes read in one pass come due spread out
+        rather than all in one later pass."""
+        spread = int.from_bytes(hashlib.sha256(box.namespace.encode()).digest()[:2], "big") / 65536
+        return self._recheck_s * (0.5 + 0.5 * spread)
+
+    def checked(self, box: BoxEgress, hashes: Mapping[str, str], now: float) -> None:
+        self._logins[box.namespace] = _KnownLogin(box.split, dict(hashes), now)
+
+    def made(self, user: str, password: str, line_hash: str) -> None:
+        """A login this pass made: its password is the hash's own, so it needn't be proven at its next check."""
+        self._proven[user] = (hashlib.sha256(password.encode()).hexdigest(), line_hash)
+
+    def forget(self, namespace: str) -> None:
+        self._logins.pop(namespace, None)
+
+    def matches(self, user: str, password: str, line_hash: str) -> bool:
+        digest = hashlib.sha256(password.encode()).hexdigest()
+        if self._proven.get(user) == (digest, line_hash):
+            return True
+        if hash_matches(password, line_hash):
+            self._proven[user] = (digest, line_hash)
+            return True
+        return False
+
+    def keep_only(self, boxes: Sequence[BoxEgress]) -> None:
+        namespaces = {box.namespace for box in boxes}
+        users = {user for box in boxes for user in (box.user, box.ctl_user)}
+        self._logins = {ns: entry for ns, entry in self._logins.items() if ns in namespaces}
+        self._proven = {user: proof for user, proof in self._proven.items() if user in users}
+
+    def __len__(self) -> int:
+        return len(self._logins)
+
+
 @dataclass
 class EgressResult:
     boxes: int = 0
@@ -1039,6 +1120,10 @@ class EgressResult:
     files_changed: int = 0
     passwd_changed: bool = False
     shards_changed: int = 0
+    logins_read: int = (
+        0  # login Secrets read this pass (with a `LoginCache`, only new, changed and due ones)
+    )
+    seconds: float = 0.0  # how long the pass took
 
 
 def _ensure_login(
@@ -1048,6 +1133,9 @@ def _ensure_login(
     known: Mapping[str, str],
     make_password: Callable[[], str],
     make_salt: Callable[[], str],
+    matches: Callable[[str, str, str], bool] = lambda _user, password, line_hash: hash_matches(
+        password, line_hash
+    ),
 ) -> tuple[dict[str, str], bool, dict[str, str]] | None:
     """The box's login Secret as it should be (only the URL keys P7 allows), whether that changes it, and each of
     its users' hashes for `squid-passwd`. A login is kept while its URL is ours for that user and `known` (today's
@@ -1062,7 +1150,7 @@ def _ensure_login(
     for key, user in wanted:
         password = login_from_url(current.get(key), user, proxy)
         line_hash = known.get(user)
-        if password is not None and line_hash is not None and hash_matches(password, line_hash):
+        if password is not None and line_hash is not None and matches(user, password, line_hash):
             values[key] = current[key]
             hashes[user] = line_hash
         else:
@@ -1082,6 +1170,7 @@ def reconcile_once(
     make_salt: Callable[[], str] = new_salt,
     rules: HostRules = NO_RULES,
     layout: str = LAYOUT_PER_BOX,
+    cache: LoginCache | None = None,
 ) -> EgressResult:
     """One pass: every box's login made or kept, and what squid reads written. No layout changes a login: the same
     users, passwords and hash lines, read by the same helper.
@@ -1104,6 +1193,7 @@ def reconcile_once(
         raise EgressConfigError(f"not a layout: {layout!r}")
     sharded = layout == LAYOUT_SHARDED
     unsharding = layout == LAYOUT_UNSHARDING
+    started = time.monotonic()
     result = EgressResult(boxes=len(boxes))
     files: dict[str, str] = host_rule_files(rules) | shared_files()
     passwd_lines: list[str] = []
@@ -1122,11 +1212,42 @@ def reconcile_once(
         # One box's Secret failing never stops the others, and its error is named by type only, never its text,
         # which could quote what was being written.
         try:
-            ensured = _ensure_login(kube, box, proxy, known, make_password, make_salt)
-            if ensured is not None and ensured[1]:
-                kube.set_login(box.namespace, ensured[0])
-                result.logins_made += 1
+            now = cache.now() if cache is not None else 0.0
+            hashes = cache.trusted(box, known, now) if cache is not None else None
+            ensured: tuple[dict[str, str], bool, dict[str, str]] | None
+            if hashes is not None:
+                ensured = (
+                    {},
+                    False,
+                    hashes,
+                )  # read and checked lately, and squid still has its hashes
+            else:
+                result.logins_read += 1
+                ensured = _ensure_login(
+                    kube,
+                    box,
+                    proxy,
+                    known,
+                    make_password,
+                    make_salt,
+                    *(() if cache is None else (cache.matches,)),
+                )
+                if ensured is not None and ensured[1]:
+                    kube.set_login(box.namespace, ensured[0])
+                    result.logins_made += 1
+                    if cache is not None:
+                        for key, user in ((URL_KEY, box.user), (CTL_URL_KEY, box.ctl_user)):
+                            password = login_from_url(ensured[0].get(key), user, proxy)
+                            if password is not None and user in ensured[2]:
+                                cache.made(user, password, ensured[2][user])
+                if cache is not None:
+                    if ensured is None:
+                        cache.forget(box.namespace)
+                    else:
+                        cache.checked(box, ensured[2], now)
         except Exception as error:
+            if cache is not None:
+                cache.forget(box.namespace)
             # A passing API error must not cut the box off: it keeps what squid already has for it.
             result.skipped += 1
             logger.warning(
@@ -1205,6 +1326,9 @@ def reconcile_once(
             emptied: dict[str, str | None] = {key: None for key in shard}
             kube.patch_passwd_shard(n, emptied)
             result.shards_changed += 1
+    if cache is not None:
+        cache.keep_only(boxes)
+    result.seconds = time.monotonic() - started
     summary = [
         result.boxes,
         result.logins_made,
@@ -1212,7 +1336,17 @@ def reconcile_once(
         result.files_changed,
         "changed" if result.passwd_changed else "unchanged",
     ]
-    if layout == LAYOUT_PER_BOX:
+    if cache is not None:
+        logger.info(
+            "Egress (%s layout): %d boxes, %d logins made, %d skipped, %d files changed, passwords %s, "
+            "%d login shards changed, %d logins read, in %.1fs",
+            layout,
+            *summary,
+            result.shards_changed,
+            result.logins_read,
+            result.seconds,
+        )
+    elif layout == LAYOUT_PER_BOX:
         logger.info(
             "Egress: %d boxes, %d logins made, %d skipped, %d files changed, passwords %s", *summary
         )
@@ -1625,6 +1759,8 @@ def run(
     # removed since would keep its login, and a box made while sharded would get a new one: refused until they're
     # empty. Checked once a process; only `sharded` and `unsharding` write the shards.
     shards_checked = layout in (LAYOUT_SHARDED, LAYOUT_UNSHARDING)
+    # What each pass learned about the logins: the next reads and hashes only new, changed and due ones.
+    cache = LoginCache(clock)
     while not stop():
         now = clock()
         if not shards_checked:
@@ -1661,7 +1797,7 @@ def run(
             due = last_pass is None or (boxes, rules) != last or now - last_pass >= interval
             if due and now >= retry_at:
                 try:
-                    reconcile_once(kube, boxes, proxy, rules=rules, layout=layout)
+                    reconcile_once(kube, boxes, proxy, rules=rules, layout=layout, cache=cache)
                 except Exception as error:
                     logger.error("Egress: pass failed (%s); retrying", type(error).__name__)
                     retry_at = now + backoff
