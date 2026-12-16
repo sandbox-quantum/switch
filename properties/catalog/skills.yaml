@@ -1,0 +1,69 @@
+properties:
+  - id: skills.accepted-paths-are-safe
+    title: A file path a skill accepts is safe on every computer
+    statement: >
+      A file path a skill accepts stays inside the skill's folder, can be
+      written on Windows, macOS and Linux, and names a text or script file;
+      and no two paths in one skill name the same file, or a file and a
+      folder, on a file system that ignores capitals or how accents are
+      composed.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      The code is `normalize_skill_file_path` and `validate_skill_files` in
+      `switch_core/skill_validation.py`, which every door (the gateway routes,
+      an import, an agent's `save_skill`) calls. `test_skill_paths.py` writes
+      out what safe means apart from the validator and holds the validator to
+      it on generated paths: ordinary names mixed with dots, both separators,
+      Windows device names, trailing dots and spaces, control and invisible
+      characters, letters that fold or compose into others, and segments at
+      the length limits. It also checks that an ordinary path is accepted as
+      written, so a validator that refused everything would fail. A path a
+      skill already had before the rules tightened is held only to staying
+      inside the folder and not colliding. Not claimed: device names past the
+      classic ones (`COM0`, `CONIN$`, `COM¹`, or `nul .txt` with a space
+      before the dot) are accepted today and the checker does not count them
+      as devices; `ı` and `i` are counted as different files, which a Turkish
+      locale may not agree with; and that each door calls the validator is
+      shown by the route and import tests, not here.
+  - id: skills.saved-skill-renders
+    title: A skill that is saved can be delivered, and saving rewrites only its name and description
+    statement: >
+      A SKILL.md that a save accepts is delivered to agents without a
+      warning, under the name and description it was saved with, and the save
+      changes nothing in the file but the header's `name` and `description`
+      lines: every other header line, comments included, and the body are
+      kept as written.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      The code is `render_skill_markdown`, `validate_skill_content` and
+      `get_skill_delivery_warning_cached` in `switch_core/skill_validation.py`;
+      the edit in place is `_set_frontmatter_key_in_place`.
+      `test_skill_frontmatter.py` generates saves (files with and without a
+      header; comments, extra keys, quoted and block values; a name or
+      description that is not text or runs over several lines; nesting up to
+      and past the limit, anchors, a header past the size limit; names and
+      descriptions YAML would read as something other than text) and takes
+      each through the three steps every door takes. What a kept header is,
+      and which lines a save may change, are written out in the test apart
+      from the code that saves. Not claimed: a header line holding a
+      character YAML reads as a line break (U+0085, U+2028, U+2029, a lone
+      carriage return), a blank line that ends the header, a comment indented
+      under the name or description, and mixed line endings inside one header
+      are not generated, and an edit does not keep them as written. Two kinds
+      of save break the property today and are left out of the generated
+      ones, each with a test of its own marked as an expected failure in the
+      same file. A save that clears the description is stored without one and
+      delivery writes one in afterwards; where that later edit fails (over a
+      description that is a list at the margin, or under a name YAML cannot
+      read, such as a date with no such day) the skill is saved and then
+      skipped at delivery. And a line of another key's quoted value that
+      reads `description:` at the margin is rewritten as if it were the
+      description.
