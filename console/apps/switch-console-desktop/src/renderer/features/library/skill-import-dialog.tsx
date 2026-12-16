@@ -422,17 +422,19 @@ export function SkillImportDialog({
       refuse(skillFileTooBigMessage(limits.maxSkillBytes), what);
       return;
     }
+    // A pick made while this file is read takes over: its check bumps reqId.
+    const reqId = ++reqIdRef.current;
+    const stale = () => closedRef.current || reqIdRef.current !== reqId;
     let text: string;
     try {
       text = await file.text();
     } catch {
-      if (!closedRef.current) {
+      if (!stale()) {
         refuse("Switch Console couldn't read that file. Use choose a file instead.", what);
       }
       return;
     }
-    if (!closedRef.current)
-      void checkSource({ kind: 'mdText', fileName: file.name, text }, file.size);
+    if (!stale()) void checkSource({ kind: 'mdText', fileName: file.name, text }, file.size);
   };
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {

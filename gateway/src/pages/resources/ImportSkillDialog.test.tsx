@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../data/api";
 import ImportSkillDialog from "./ImportSkillDialog";
@@ -373,5 +373,31 @@ describe("ImportSkillDialog", () => {
 
     expect(await screen.findByText("This skill's name needs at least one letter or number.")).toBeTruthy();
     expect(importSkillMock).not.toHaveBeenCalled();
+  });
+
+  it("gives a .md over the upload limit the skill's own size message", async () => {
+    render(<ImportSkillDialog open onClose={vi.fn()} />);
+    await waitFor(() => expect(loadSkillLimitsMock).toHaveBeenCalled());
+    const huge = new File(["x"], "huge.md", { type: "text/markdown" });
+    Object.defineProperty(huge, "size", { value: 11 * 1024 * 1024 });
+    pickFile(huge);
+
+    expect(
+      await screen.findByText(/That file is too big for a skill \(more than 64 KB\)/),
+    ).toBeTruthy();
+  });
+
+  it("does nothing with a drop when the dialog closed while it was being read", async () => {
+    const { rerender } = render(<ImportSkillDialog open onClose={vi.fn()} />);
+    const md = new File([SKILL_MD], "notes.md", { type: "text/markdown" });
+    // Checking a picked .md starts by reading it.
+    const read = vi.spyOn(md, "text");
+    fireEvent.drop(dropzone(), {
+      dataTransfer: { items: [{ webkitGetAsEntry: () => null }], files: [md] },
+    });
+    rerender(<ImportSkillDialog open={false} onClose={vi.fn()} />);
+
+    await act(async () => {});
+    expect(read).not.toHaveBeenCalled();
   });
 });

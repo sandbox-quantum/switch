@@ -264,6 +264,30 @@ describe('Console SkillImportDialog & SkillFilesEditor (interactive)', () => {
     expect(getPath).not.toHaveBeenCalled();
   });
 
+  it('lets a pick made while a dropped .md is read take over', async () => {
+    rpcMock.pickSkillFile.mockResolvedValue('/home/user/demo.zip');
+    rpcMock.importSkill.mockResolvedValue(mdConfirmation);
+    const md = new File(['---\nname: late\ndescription: d\n---\n'], 'late.md');
+    let finishRead!: (text: string) => void;
+    vi.spyOn(md, 'text').mockReturnValue(new Promise((resolve) => (finishRead = resolve)));
+    await mount(<SkillImportDialog workspaceId="ws-1" onClose={vi.fn()} />);
+
+    await act(async () => {
+      dropFile(md);
+    });
+    await act(async () => {
+      findButton(/choose a file/i).click();
+    });
+    await act(async () => {
+      finishRead('---\nname: late\ndescription: d\n---\n');
+    });
+
+    expect(rpcMock.importSkill).toHaveBeenCalledTimes(1);
+    expect(rpcMock.importSkill).toHaveBeenCalledWith(
+      expect.objectContaining({ source: { kind: 'zip', filePath: '/home/user/demo.zip' } })
+    );
+  });
+
   it('refuses a dropped .md bigger than a SKILL.md may be, before reading it', async () => {
     await mount(<SkillImportDialog workspaceId="ws-1" onClose={vi.fn()} />);
     const big = new File(['x'.repeat(DEFAULT_SKILL_LIMITS.maxSkillBytes + 1)], 'big.md');

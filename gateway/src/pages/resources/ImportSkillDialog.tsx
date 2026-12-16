@@ -503,15 +503,16 @@ export default function ImportSkillDialog({
       refuse(UNSUPPORTED_SKILL_FILE_MESSAGE, describeFile(file));
       return;
     }
+    // A .md gets the skill's own limit first, however big it is, as in Console.
+    if (kind === "md" && file.size > limits.maxSkillBytes) {
+      refuse(skillFileTooBigMessage(limits.maxSkillBytes), describeFile(file));
+      return;
+    }
     if (file.size > limits.uploadMaxBytes) {
       refuse(
         `That file is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}).`,
         describeFile(file),
       );
-      return;
-    }
-    if (kind === "md" && file.size > limits.maxSkillBytes) {
-      refuse(skillFileTooBigMessage(limits.maxSkillBytes), describeFile(file));
       return;
     }
     void checkSource({ kind, file });
@@ -555,8 +556,8 @@ export default function ImportSkillDialog({
         } finally {
           if (!closedRef.current) setBusy(false);
         }
+        if (closedRef.current) return;
         if (walked) {
-          if (closedRef.current) return;
           void checkSource({
             kind: "folder",
             folderName: walked.folderName,
