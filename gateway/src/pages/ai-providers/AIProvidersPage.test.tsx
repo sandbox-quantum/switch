@@ -754,11 +754,11 @@ describe("AIProvidersPage: a Switch Cloud box's model logins", () => {
     });
     renderPage();
 
-    await waitFor(() => expect(providerRow("Goose").textContent).toContain("Uses the box's Amazon Bedrock login"));
+    await waitFor(() => expect(providerRow("Goose").textContent).toContain("Box's Amazon Bedrock login"));
     expect(providerRow("Goose").textContent).not.toContain("Anthropic");
     expect(providerRow("Claude Code").textContent).toContain("Sign-in expired");
     expect(within(providerRow("Claude Code")).getByTitle(/^The box's Anthropic login didn't work/)).toBeTruthy();
-    expect(providerRow("Claude Code").textContent).not.toContain("Uses the box's");
+    expect(providerRow("Claude Code").textContent).not.toContain("Box's");
   });
 
   it("names on removal the providers the box reported using that login", async () => {
@@ -792,8 +792,12 @@ describe("AIProvidersPage: a Switch Cloud box's model logins", () => {
     expect(first.textContent).toContain("Anthropic");
     expect(first.textContent).toContain("Revision 2");
     expect(second.textContent).toContain("Amazon Bedrock");
-    await waitFor(() => expect(providerRow("Claude Code").textContent).toContain("Uses the box's Anthropic login"));
-    expect(providerRow("Goose").textContent).toContain("Uses the box's Anthropic login");
+    await waitFor(() => expect(providerRow("Claude Code").textContent).toContain("Box's Anthropic login"));
+    expect(providerRow("Goose").textContent).toContain("Box's Anthropic login");
+    // A label short enough for its column, said in full on hover.
+    expect(within(providerRow("Goose")).getByTitle("Uses the box's Anthropic login").textContent).toBe(
+      "Box's Anthropic login",
+    );
     // Signed in through the box's login, a provider can still be given its own, which comes first.
     expect(within(providerRow("Goose")).getByRole("button", { name: /^Sign in$/ })).toBeTruthy();
   });
@@ -810,7 +814,7 @@ describe("AIProvidersPage: a Switch Cloud box's model logins", () => {
     });
     renderPage();
 
-    await waitFor(() => expect(providerRow("Claude Code").textContent).toContain("Uses the box's Anthropic login"));
+    await waitFor(() => expect(providerRow("Claude Code").textContent).toContain("Box's Anthropic login"));
     expect(providerRow("Goose").textContent).toContain("Given through Switch");
     expect(screen.getByRole("button", { name: "Remove Goose's login from Switch Cloud" })).toBeTruthy();
   });
@@ -914,7 +918,7 @@ describe("AIProvidersPage: a Switch Cloud box's model logins", () => {
       renderPage();
       await waitFor(() => expect(providerRow("Claude Code").textContent).toContain("Signed in"));
       expect(screen.queryByRole("region", { name: "Model logins" })).toBeNull();
-      expect(providerRow("Claude Code").textContent).not.toContain("Uses the box's");
+      expect(providerRow("Claude Code").textContent).not.toContain("Box's");
       cleanup();
       providersQueryClient.clear();
     }

@@ -153,6 +153,13 @@ it('resumes the exact native conversation and stays in act mode', async () => {
     expect(clineAcp.sessionMode?.(mode, undefined)).toBe('act');
 });
 
+it('selects the model a model provider login names, which Cline starts on only when it lists it', () => {
+  expect(clineAcp.launchModel?.({ CLINE_MODEL: ' gemini-2.5-flash ' })).toBe('gemini-2.5-flash');
+  // A Cline API key names none: Cline's own default.
+  expect(clineAcp.launchModel?.({ CLINE_MODEL: '' })).toBeUndefined();
+  expect(clineAcp.launchModel?.({})).toBeUndefined();
+});
+
 it("allows the session's own MCP tools once, and asks for a connector's", async () => {
   const { adapter, events, server } = await setup();
   await adapter.sendTurn({ sessionId: 's', turnId: 't', text: 'read the room' });

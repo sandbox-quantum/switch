@@ -496,6 +496,7 @@ export class AcpAdapter implements ProviderAdapter {
           `${hooks.label} offered no models for this session, so it cannot run ${input.model.id}.`
         );
       if (input.model) await this.setModel(state.id, input.model);
+      else await this.selectLaunchModel(state, hooks.launchModel?.(input.env));
       const nativeSessionId = `${prefix?.prefix ?? ''}${state.nativeId}`;
       this.emit(state, { type: 'session.started', nativeSessionId });
       this.emit(state, { type: 'session.state.changed', status: 'ready' });
@@ -991,6 +992,23 @@ export class AcpAdapter implements ProviderAdapter {
     }
   }
 
+  /**
+   * `hooks.launchModel`'s model, where the session started on another and
+   * lists none by that id: selected as the agent's own picker would, without
+   * the check that it is offered.
+   */
+  private async selectLaunchModel(state: State, model: string | undefined): Promise<void> {
+    if (!model || state.models.some((choice) => choice.id === model)) return;
+    const current = modelConfigOption(state.configOptions)?.currentValue ?? state.currentModelId;
+    if (current === model) return;
+    if (modelConfigOption(state.configOptions)) {
+      await this.requestConfigOption(state, 'model', model);
+      return;
+    }
+    await state.client.request('session/set_model', { sessionId: state.nativeId, modelId: model });
+    state.currentModelId = model;
+  }
+
   /** The session config option a saved model option key sets. */
   private optionConfigId(key: string): string {
     return this.hooks.modelOptionAliases?.[key] ?? key;
@@ -1367,8 +1385,9 @@ export class AcpAdapter implements ProviderAdapter {
         output.rejected === true ||
         output.permissionDenied === true ||
         (typeof output.exitCode === 'number' && output.exitCode !== 0));
-    const resultText = output ? JSON.stringify(output, null, 2) : '';
-    const toolText = [text, resultText].filter(Boolean).join('\n');
+    const toolText =
+      this.hooks.toolResultText?.(update, text) ??
+      [text, output ? JSON.stringify(output, null, 2) : ''].filter(Boolean).join('\n');
     const item: ProviderItem = {
       id: update.toolCallId,
       type:

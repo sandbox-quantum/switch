@@ -14,7 +14,7 @@ import {
   type BoxLoginReport,
   type BoxModelLogin,
   boxLoginInUse,
-  boxLoginNote,
+  boxLoginSource,
   boxModelLogins,
   boxModelLoginsOffered,
   boxModelProviders,
@@ -156,9 +156,8 @@ export function providerRows(
       installed: report.installed,
       version: report.version,
       signIn: signIn(report, signedInWarnings),
-      source: onBoxLogin
-        ? boxLoginNote(boxLogin)
-        : report.installed && report.auth === "ok" && report.auth_source
+      source:
+        report.installed && report.auth === "ok" && report.auth_source
           ? report.auth_source === "sealed"
             ? "Given through Switch"
             : "On the device"
@@ -166,6 +165,7 @@ export function providerRows(
       ...(report.installed && report.auth === "ok" && report.auth_source === "local" && !keptOnDevice
         ? { sourceDetail: localSignInDetail(deviceName(device)) }
         : {}),
+      ...(onBoxLogin ? boxLoginSource(boxLogin) : {}),
       checked: report.checked_at
         ? {
             label: formatRelative(report.checked_at),

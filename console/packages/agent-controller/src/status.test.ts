@@ -983,6 +983,68 @@ describe('ProviderStatuses with logins given to the machine', () => {
       expect((await build(runtime).check('claude')).auth_problem).not.toContain('Switch Console');
     });
 
+    it('says a provider given no login is not signed in, even when its own check could not tell', async () => {
+      // Codex on a fresh box: its own check ran out of time, or ran before the launcher linked.
+      const runtime = new FakeRuntime();
+      runtime.readiness = {
+        status: 'unknown',
+        message: "Could not check Codex's sign-in: the check ran out of its 20 seconds.",
+        models: [],
+        loginHelps: false,
+      };
+      const notSignedIn = {
+        auth: 'missing',
+        auth_source: null,
+        reason: 'provider_login_missing',
+        auth_problem: 'Sign in from Settings → AI providers.',
+      };
+      const timedOut = await buildBox(runtime).check('codex');
+      expect(timedOut).toMatchObject(notSignedIn);
+      expect(timedOut.login_helps).toBeUndefined();
+      runtime.readiness = {
+        status: 'unknown',
+        message: 'The sign-in check did not run (launcher_lost).',
+        models: [],
+      };
+      expect(await buildBox(runtime).check('codex')).toMatchObject(notSignedIn);
+      // Off a box its own check is the answer, as before.
+      expect((await build(runtime).check('codex')).auth).toBe('unknown');
+      // So it is for a sign-in the box keeps itself (Cursor's).
+      expect((await buildBox(runtime).check('cursor')).auth).toBe('unknown');
+    });
+
+    it('says a given login refused on its first check is not accepted, not expired, whatever the refusal', async () => {
+      // A model the CLI won't run (Cline's catalogue) is a refusal too, not a sign-in that expired.
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      runtime.loginReadiness = {
+        status: 'unconfigured',
+        message: "Cline doesn't run gemini-2.5-flash for gemini.",
+        models: [],
+        loginHelps: false,
+      };
+      answer = sealedAnswer('sk-ant-given', 1, 'api-key', 'claude');
+      const statuses = buildBox(runtime);
+      const refused =
+        "The claude login given to this machine was not accepted: Cline doesn't run gemini-2.5-flash for gemini.";
+      expect(await statuses.check('claude', { verify: true })).toMatchObject({
+        auth: 'missing',
+        auth_source: 'sealed',
+        reason: 'provider_login_missing',
+        auth_problem: refused,
+      });
+      expect(statuses.loginProblem('claude')).toEqual({ code: 'login_rejected', message: refused });
+      // Expired only once it signed in here.
+      answer = sealedAnswer('sk-ant-given', 2, 'api-key', 'claude');
+      runtime.loginReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
+      expect(await statuses.check('claude', { verify: true })).toMatchObject({ auth: 'ok' });
+      runtime.loginReadiness = { status: 'unconfigured', message: 'No such model.', models: [] };
+      expect(await statuses.check('claude', { verify: true })).toMatchObject({
+        auth: 'expired',
+        reason: 'provider_login_expired',
+      });
+    });
+
     it('tries a given login with a real request when it is given or rechecked, not on a periodic check', async () => {
       const runtime = new FakeRuntime();
       runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };

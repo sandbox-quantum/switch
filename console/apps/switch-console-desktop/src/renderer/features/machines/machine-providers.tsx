@@ -11,7 +11,7 @@ import {
   type BoxLoginReport,
   type BoxModelLogin,
   boxLoginInUse,
-  boxLoginNote,
+  boxLoginSource,
   boxModelLogins,
   boxModelLoginsOffered,
   boxModelProviders,
@@ -328,14 +328,14 @@ export function providerRow(
       label: machineHeadline(provider),
       detail: provider.detail,
     },
-    source: onBoxLogin
-      ? boxLoginNote(boxLogin)
-      : installed && provider.ready && provider.authSource
+    source:
+      installed && provider.ready && provider.authSource
         ? signInSource(provider.authSource, machine)
         : null,
     ...(installed && provider.ready && provider.authSource === 'local' && !keptOnDevice
       ? { sourceDetail: localSignInDetail(machine.name) }
       : {}),
+    ...(onBoxLogin ? boxLoginSource(boxLogin) : {}),
     checked: provider.checkedAt
       ? {
           label: agoLabel(provider.checkedAt, now),

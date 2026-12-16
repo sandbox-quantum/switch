@@ -179,6 +179,18 @@ export function boxLoginNote(provider: ModelProvider, failed = false): string {
 }
 
 /**
+ * What the AI providers table says of where the sign-in of a provider on a
+ * box model login comes from: a label short enough for its column, with
+ * `boxLoginNote`'s words as its hover title.
+ */
+export function boxLoginSource(provider: ModelProvider): { source: string; sourceDetail: string } {
+  return {
+    source: `Box's ${modelProviderLabel(provider)} login`,
+    sourceDetail: boxLoginNote(provider),
+  };
+}
+
+/**
  * What a New agent card says of the box model login a provider uses (`used`):
  * that it uses it, once the box reported the provider installed and signed
  * in, or that it didn't work, where the box reported that. Null otherwise,

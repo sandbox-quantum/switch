@@ -147,6 +147,14 @@ export interface AcpProviderHooks {
    * does not know.
    */
   listsItsModels?(binaryPath: string, env: Record<string, string>): boolean;
+  /**
+   * The model the launch's environment names (Cline's `CLINE_MODEL`, from a
+   * model provider login), for an agent that starts on it only when it lists
+   * it and otherwise on a default of its own. Where the session starts on
+   * another model and lists none by this id, it is selected over ACP, which
+   * the agent takes as given. A model chosen for the session comes first.
+   */
+  launchModel?(env: Record<string, string>): string | undefined;
   /** The command, arguments and environment to run the agent with. May prepare the host first. */
   launch(input: AcpLaunchInput): Promise<AcpLaunch> | AcpLaunch;
   /**
@@ -381,6 +389,13 @@ export interface AcpProviderHooks {
    * agent's title.
    */
   toolTitle?(toolCall: AcpToolCall): string | undefined;
+  /**
+   * What a tool call's update shows, given the text of its `content`, for an
+   * agent whose `rawOutput` is a record of its own rather than words to show
+   * (Qwen's shell result, or the whole file it wrote). Undefined shows the
+   * content followed by the raw output as JSON.
+   */
+  toolResultText?(toolCall: AcpToolCall, content: string): string | undefined;
   /**
    * The ACP `kind` of a tool call, for an agent that doesn't label its tools
    * (Cline marks every one `other`). Consulted before the call's own `kind`;
