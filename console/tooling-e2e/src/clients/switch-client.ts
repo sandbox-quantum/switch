@@ -80,6 +80,7 @@ export interface ManagedAgentDefinition {
 export interface AgentSummary {
   id: string;
   name: string;
+  displayName: string | null;
   createdAt: string;
 }
 
@@ -1367,6 +1368,14 @@ export class SwitchClient {
     return this.gateway('PUT', `/rooms/${roomId}/auto-route`, body);
   }
 
+  /** `PUT /gateway/rooms/{room_id}/routing`: set the room's message routing mode. */
+  async setRoomRouting(
+    roomId: string,
+    mode: 'auto_route' | 'follow_ups' | 'mentions_only' | 'default'
+  ): Promise<Record<string, unknown>> {
+    return this.gateway('PUT', `/rooms/${roomId}/routing`, { mode });
+  }
+
   /** `PATCH /gateway/rooms/{room_id}`: change who can read the room. */
   async setRoomReadVisibility(
     roomId: string,
@@ -1797,13 +1806,13 @@ export class SwitchClient {
   }
 
   async listAgents(): Promise<AgentSummary[]> {
-    const rows = await this.gateway<{ id: string; name: string; created_at: string }[]>(
-      'GET',
-      '/agents'
-    );
+    const rows = await this.gateway<
+      { id: string; name: string; display_name?: string | null; created_at: string }[]
+    >('GET', '/agents');
     return rows.map((row) => ({
       id: row.id,
       name: row.name,
+      displayName: row.display_name ?? null,
       createdAt: row.created_at,
     }));
   }
@@ -2195,6 +2204,31 @@ export class SwitchClient {
     const id = row.bridge_id ?? row.id;
     if (!id) throw new Error(`The ${type} collaboration bridge came back without an id`);
     return { id, displayName: row.display_name };
+  }
+
+  /** Find the Slack collaboration bridge whose workspace matches `teamId` (via `home_url`). */
+  async slackBridgeForWorkspace(teamId: string): Promise<{ id: string; displayName: string }> {
+    const rows = await this.gateway<
+      {
+        bridge_id?: string;
+        id?: string;
+        bridge_type: string;
+        display_name: string;
+        home_url?: string | null;
+      }[]
+    >('GET', '/collaborations');
+    const expectedHomeUrl = `slack://open?team=${teamId}`;
+    const match = rows.find(
+      (row) => row.bridge_type === 'slack' && row.home_url === expectedHomeUrl
+    );
+    if (!match) {
+      throw new Error(
+        `No Slack collaboration bridge registered for workspace '${teamId}' (expected home_url '${expectedHomeUrl}')`
+      );
+    }
+    const id = match.bridge_id ?? match.id;
+    if (!id) throw new Error(`The Slack bridge for '${teamId}' came back without an id`);
+    return { id, displayName: match.display_name };
   }
 
   /**

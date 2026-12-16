@@ -274,7 +274,7 @@ jobs:
           # is a reviewed change; a model the key cannot use fails the run.
           SWITCH_E2E_DRIVER_MODEL: claude-sonnet-5
           SWITCH_E2E_JUDGE_MODEL: claude-sonnet-5
-          SWITCH_E2E_AGENTIC_BUDGET_USD: '2'
+          SWITCH_E2E_AGENTIC_BUDGET_USD: '5'
           # How long the explore lane explores.
           SWITCH_E2E_EXPLORE_TIME_LIMIT: ${{ inputs.explore_time_limit }}
         run: console/tooling-e2e/scripts/ephemeral-stack.sh --replicas "$REPLICAS"
