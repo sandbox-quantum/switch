@@ -1212,3 +1212,42 @@ def test_an_unknown_stage_name_sorts_last_rather_than_raising():
     from switch_hosted_controller.box_image_rollout import _move_rank
 
     assert _move_rank("no-such-stage") > _move_rank("rest")
+
+
+# --- Stacked updates: a box behind on any critical update is handled as critical, without the canary gate. ---
+
+NEWER = "registry.example/box@sha256:" + "4" * 64
+
+
+def test_critical_then_low_a_box_behind_on_both_skips_the_gate_one_on_the_first_waits():
+    """Update 1 (NEW) was critical; update 2 (NEWER) is low. A box still on OLD is behind on the critical one: it
+    moves at once, gate or not. A box already on update 1 takes update 2 as low: it waits for the canary."""
+    kube = Kube({ns(1): NEW, ns(2): OLD, ns(3): NEW, ns(4): OLD})
+    state = Rollout(image=NEW, urgency="critical")
+    s = settings(image=NEWER, allowed=frozenset({OLD, NEW}), urgency="low")
+    state = rollout_pass(kube, kube.sts, s, state, 0)
+    assert state.history == [(NEW, "critical")]
+    assert sorted(kube.updated) == [
+        ns(1),
+        ns(2),
+        ns(4),
+    ]  # the canary, and both boxes behind on the critical
+    assert state.moved[ns(2)].stage == "critical"
+    assert ns(3) not in kube.updated  # on update 1: low, behind the canary
+
+
+def test_low_then_low_keeps_the_gate_for_everyone():
+    kube = Kube({ns(1): NEW, ns(2): OLD, ns(3): NEW})
+    state = Rollout(image=NEW, urgency="low")
+    s = settings(image=NEWER, allowed=frozenset({OLD, NEW}), urgency="low")
+    rollout_pass(kube, kube.sts, s, state, 0)
+    assert kube.updated == [ns(1)]
+
+
+def test_a_box_on_an_image_the_history_doesn_t_know_counts_as_behind_on_every_update():
+    unknown = "registry.example/box@sha256:" + "9" * 64
+    kube = Kube({ns(1): NEW, ns(2): unknown})
+    state = Rollout(image=NEW, urgency="critical")
+    s = settings(image=NEWER, allowed=frozenset({OLD, NEW, unknown}), urgency="high")
+    rollout_pass(kube, kube.sts, s, state, 0)
+    assert ns(2) in kube.updated

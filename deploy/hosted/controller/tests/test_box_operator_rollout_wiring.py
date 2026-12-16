@@ -444,7 +444,12 @@ def test_the_operator_asks_core_about_the_boxes_it_checks_and_uses_the_answer() 
     _awake_ready(rollout_kube, BOX_A)
     clock.now += ROLLOUT_RECHECK_S
     op.run_once()
-    assert op._core.health_asked[-1] == {"image": "a" * 12, "check": [BOX_A], "generation": 0}
+    assert op._core.health_asked[-1] == {
+        "image": "a" * 12,
+        "check": [BOX_A],
+        "generation": 0,
+        "urgency": "low",
+    }
     for _ in range(3):
         clock.now += ROLLOUT_RECHECK_S
         op.run_once()
@@ -471,7 +476,14 @@ def test_a_core_from_before_isn_t_asked_again_for_an_hour_and_readiness_decides(
     op = operator(kube, rollout_kube, clock, rollout={"canary": [BOX_A], "soak_s": 60})
     op.run_once()  # asked to wake the canary, moved asleep
     assert op._core.health_asked == [
-        {"image": "a" * 12, "check": [], "generation": 0, "wake": [BOX_A], "canaries": [BOX_A]}
+        {
+            "image": "a" * 12,
+            "check": [],
+            "generation": 0,
+            "urgency": "low",
+            "wake": [BOX_A],
+            "canaries": [BOX_A],
+        }
     ]
     assert "Core doesn't say how boxes are doing" in caplog.text
     _awake_ready(rollout_kube, BOX_A)
@@ -1020,3 +1032,12 @@ def test_a_long_list_of_failed_boxes_survives_a_restart_whole() -> None:
     back = Rollout(image=TARGET)
     progress_from_json(progress_to_json(state, 0.0, 0.0), back, 0.0, 0.0)
     assert back.failed == failed and back.uncounted == state.uncounted
+
+
+def test_the_update_history_survives_a_restart() -> None:
+    from switch_hosted_controller.box_operator import progress_from_json, progress_to_json
+
+    state = Rollout(image=TARGET, urgency="low", history=[(OLD, "critical")])
+    back = Rollout(image=TARGET)
+    progress_from_json(progress_to_json(state, 0.0, 0.0), back, 0.0, 0.0)
+    assert back.history == [(OLD, "critical")] and back.urgency == "low"

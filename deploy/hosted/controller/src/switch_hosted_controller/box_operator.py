@@ -36,6 +36,7 @@ from .box_image_rollout import (
     DEFAULT_SOAK_S,
     DEFAULT_STOP_AFTER_FAILURES,
     DEFAULT_STOP_FAILURE_SHARE,
+    MAX_HISTORY,
     OLD_STAGES,
     STAGES,
     URGENCIES,
@@ -744,6 +745,8 @@ def progress_to_json(state: Rollout, now: float, wall: float) -> str:
             "resumed": state.resumed,
             "generation": state.generation,
             "held": state.held,
+            "urgency": state.urgency,
+            "history": [[image, urgency] for image, urgency in state.history],
             "gate_age_s": age(state.gate_since),
             "gate_alerted": state.gate_alerted,
             "checks": {
@@ -815,6 +818,23 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
     if resumed is not None and not (isinstance(resumed, str) and RESUME_RE.fullmatch(resumed)):
         raise ValueError("the resume word is off")
     generation = _count(raw.get("generation", 0))
+    urgency = raw.get("urgency", "low")
+    if urgency not in URGENCIES:
+        raise ValueError("the urgency is off")
+    history_raw = raw.get("history", [])
+    if not isinstance(history_raw, list) or len(history_raw) > MAX_HISTORY:
+        raise ValueError("the history is off")
+    history: list[tuple[str, str]] = []
+    for entry in history_raw:
+        if (
+            not isinstance(entry, list)
+            or len(entry) != 2
+            or not isinstance(entry[0], str)
+            or not DIGEST_IMAGE_RE.fullmatch(entry[0])
+            or entry[1] not in URGENCIES
+        ):
+            raise ValueError("a history entry is off")
+        history.append((entry[0], entry[1]))
     held = raw.get("held", False)
     if not isinstance(held, bool):
         raise ValueError("held isn't true or false")
@@ -899,6 +919,8 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
     state.gate_alerted = gate_alerted
     state.generation = generation
     state.held = held
+    state.urgency = urgency
+    state.history = history
     state.checks = checks
     for ns, (woke_at, came_ready) in woke.items():
         moved = state.moved.get(ns)
@@ -2540,6 +2562,7 @@ class BoxOperator:
             "image": short,
             "check": ask,
             "generation": self._rollout.generation,
+            "urgency": self._config.rollout.urgency,
         }
         if wake:
             report["wake"] = wake
@@ -2686,6 +2709,8 @@ class BoxOperator:
                 state.gate_alerted,
                 state.generation,
                 state.held,
+                state.urgency,
+                state.history,
                 state.checked,
                 state.failures,
                 sorted(state.failed),

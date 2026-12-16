@@ -52,6 +52,8 @@ DEFAULT_STOP_FAILURE_SHARE = 0.02
 # The stop ALERT names at most this many of the boxes whose failed wakes counted (namespaces only).
 MAX_NAMED_FAILURES = 20
 DEFAULT_MAX_MOVES_PER_PASS = 150
+# The earlier targets the rollout remembers, with their urgency.
+MAX_HISTORY = 20
 # The order boxes are moved in within a pass, under the speed limit (after boxes Core put to sleep for the update).
 MOVE_ORDER = ("canary", "dropped", "rest", "critical")
 
@@ -164,6 +166,10 @@ class Rollout:
     # every box's turn and notice again, whether or not Core saw the hold. `held`: the last pass found it held.
     generation: int = 0
     held: bool = False
+    # This target's urgency, and the earlier targets with theirs, oldest first (at most `MAX_HISTORY`): a box behind
+    # on any critical one is handled as critical for this target.
+    urgency: str = "low"
+    history: list[tuple[str, str]] = field(default_factory=list)
     resumed: str | None = None  # the last `rollout.resume` word acted on
     stalled_alerted: bool = False
     blocked_since: float | None = None  # a stage with boxes left, none of which could be moved
@@ -236,6 +242,13 @@ def _stage_of(namespace: str, images: list[Any], settings: RolloutSettings) -> s
     if namespace in settings.canary:
         return "canary"
     return "later"
+
+
+def _behind_on_critical(images: list[Any], history: list[tuple[str, str]]) -> bool:
+    """Whether a box on `images` hasn't received a critical update among the earlier targets (`history`, oldest
+    first): one after the latest target it runs, or any if it runs none the history knows."""
+    on = max((i for i, (image, _) in enumerate(history) if image in images), default=-1)
+    return any(urgency == "critical" for _, urgency in history[on + 1 :])
 
 
 def _canary_unproven(state: Rollout, settings: RolloutSettings, current: dict[str, dict]) -> bool:
@@ -441,12 +454,18 @@ def rollout_pass(
     """One pass over the live boxes, with Core's word on their health when it gives one (`Health`; None from a Core
     from before, and the StatefulSets' readiness and the soak decide alone). Returns the state to keep."""
     if state.image != settings.image:
+        history = [entry for entry in state.history if entry[0] != settings.image]
+        if state.image and state.image != settings.image:
+            history = [entry for entry in history if entry[0] != state.image]
+            history.append((state.image, state.urgency))
         state = Rollout(
             image=settings.image,
             resumed=state.resumed,
             movable_refused_since=state.movable_refused_since,
             movable_refused_alerted=state.movable_refused_alerted,
+            history=history[-MAX_HISTORY:],
         )
+    state.urgency = settings.urgency
     if settings.resume is not None and settings.resume != state.resumed:
         state.resumed = settings.resume
         if state.stopped is not None:
@@ -544,10 +563,14 @@ def rollout_pass(
             kube, {"critical": sorted(pending)}, current, settings, state, now
         ) or ("done" if current else "idle")
         return state
-    groups: dict[str, list[str]] = {"dropped": [], "canary": [], "rest": []}
+    groups: dict[str, list[str]] = {"dropped": [], "canary": [], "rest": [], "critical": []}
     for ns, sts in pending.items():
         stage = _stage_of(ns, _images(sts), settings)
+        if stage != "canary" and _behind_on_critical(_images(sts), state.history):
+            stage = "critical"  # as for a critical target: no gate
         groups["rest" if stage == "later" else stage].append(ns)
+    if not groups["critical"]:
+        del groups["critical"]
     # The canary must actually run the new image once before anyone else gets it: a canary that only slept past the
     # wait proves nothing.
     if groups["rest"]:
