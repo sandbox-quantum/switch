@@ -155,8 +155,44 @@ describe("reading a header the server wrote for someone else's skill", () => {
     ['---\nname: "collect"\ndescription: "--\\x2D"\n---\n\n# Steps\n', '---'],
     ['---\nname: "collect"\ndescription: "a--\\x2Db"\n---\n\n# Steps\n', 'a---b'],
     ['---\nname: "collect"\ndescription: "--\\x2D-"\n---\n\n# Steps\n', '----'],
+    ['---\nname: "collect"\ndescription: "bom\\uFEFFhere"\n---\n\n# Steps\n', 'bom\ufeffhere'],
+    ['---\nname: "collect"\ndescription: "x\\uFFFEy"\n---\n\n# Steps\n', 'x\ufffey'],
+    ['---\nname: "collect"\ndescription: "x\\uFFFFy"\n---\n\n# Steps\n', 'x\uffffy'],
+    ['---\nname: "collect"\ndescription: "bell\\ay"\n---\n\n# Steps\n', 'bell\u0007y'],
+    ['---\nname: "collect"\ndescription: "back\\by"\n---\n\n# Steps\n', 'back\by'],
+    ['---\nname: "collect"\ndescription: "vt\\vy"\n---\n\n# Steps\n', 'vt\u000by'],
+    ['---\nname: "collect"\ndescription: "ff\\fy"\n---\n\n# Steps\n', 'ff\fy'],
+    ['---\nname: "collect"\ndescription: "cr\\ry"\n---\n\n# Steps\n', 'cr\ry'],
   ];
   it.each(written)('reads the description back from %j', (content, description) => {
     expect(parseSkillFrontmatter(content)).toMatchObject({ name: 'collect', description });
+  });
+});
+
+describe('a description the editors write into the header', () => {
+  // Control characters, NEL and the separators, a tab after a colon: written
+  // quoted and escaped, as the server writes them, and read back unchanged.
+  const values = [
+    'bell\x07here',
+    'esc\x1bhere',
+    'next\x85line',
+    'line\u2028break',
+    'para\u2029break',
+    'key:\tvalue',
+    'del\x7fhere',
+    'bom\ufeffhere',
+    'tab\tafter',
+  ];
+  it.each(values)('writes %j so it reads back as it was', (value) => {
+    const written = setFrontmatterKeyInPlace('# Steps\n', 'description', value);
+    const line = written.split('\n').find((l) => l.startsWith('description: '));
+    expect(line).toBeDefined();
+    expect(line).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\ufeff]/);
+    expect(parseSkillFrontmatter(written).description).toBe(value);
+  });
+
+  it('leaves a \\U escape past the last code point as it was written', () => {
+    const content = '---\nname: collect\ndescription: "x\\U00110000y"\n---\n# Steps\n';
+    expect(parseSkillFrontmatter(content).description).toBe('x\\U00110000y');
   });
 });

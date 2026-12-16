@@ -641,6 +641,10 @@ def _needs_yaml_quoting(value: str) -> bool:
 def _yaml_scalar(value: str) -> str:
     """Format a single-line YAML scalar cleanly, quoting whenever YAML would
     misparse the scalar (special chars, booleans, numbers, dates, etc.)."""
+    if "---" in value:
+        # Claude Code ends a header at the first `---`, even mid-line: write
+        # it as the server's own header does, with the third dash escaped.
+        return _yaml_double_quoted(value)
     if _needs_yaml_quoting(value):
         escaped = (
             value.replace("\\", "\\\\")
