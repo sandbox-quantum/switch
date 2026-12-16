@@ -445,7 +445,11 @@ def _shown_request(
     finished = latest.finished_at or latest.updated_at
     if latest.state == "done":
         return latest if now - finished <= DONE_SHOWN_FOR else None
-    if now - finished > FAILED_SHOWN_FOR or _runs(machine, latest.target_image):
+    # Shown for a day, unless the box has since come up fine on the target (the
+    # rollout moved it); one left broken there (`rollback_failed`) stays shown.
+    if now - finished > FAILED_SHOWN_FOR or (
+        _runs(machine, latest.target_image) and machine.state == "ready"
+    ):
         return None
     return latest
 

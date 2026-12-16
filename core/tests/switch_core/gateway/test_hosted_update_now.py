@@ -2205,3 +2205,11 @@ async def test_a_box_in_error_on_the_new_version_is_moved_back(app) -> None:  # 
     assert await _open_alerts(app) == {"box_update_moved_back"}
     assert [n["error"] for n in app.notices.calls] == ["start_failed"]
     assert (await _version(app))["update"]["error"] == "start_failed"
+
+
+async def test_a_failed_update_left_on_the_new_version_stays_on_the_card(app) -> None:  # type: ignore[no-untyped-def]
+    """rollback_failed with the box still on the new image: the owner's card
+    keeps saying so for a day, not `update: null`."""
+    await test_a_box_moved_back_that_doesnt_start_either_is_rollback_failed(app)
+    await _box(app, image=NEW, state="error")
+    assert (await _version(app))["update"]["error"] == "rollback_failed"
