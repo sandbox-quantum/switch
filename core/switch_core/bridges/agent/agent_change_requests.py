@@ -77,8 +77,21 @@ from switch_core.clients.agent_admin import (
 )
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import Agent, User, require_tenant_id
+from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.skill_store import KeptCopyNotAttachable, SkillStore
 from switch_core.db.tenant_lookup import tenants_with_agent_changes_lapsed
 from switch_core.room_read_only import read_only_state, require_postable
+from switch_core.skill_access import can_read_skill
+from switch_core.skills_service import (
+    AttachAgentNotFound,
+    AttachNotAgentOwner,
+    SharedSkillChangedError,
+    SkillNotReadable,
+    attach_skill_for_user,
+    notify_agent_skills_changed,
+    nudge_after_commit,
+    skill_attach_digest,
+)
 from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.ui_spec import UI_CONTENT_KEY
 
@@ -1177,18 +1190,6 @@ async def _apply_skill_attach(
 ) -> None:
     """Confirm and apply a held shared-skill attachment after re-checking
     ownership, readability, attachment state, and the extra-files digest."""
-    from switch_core.db.session_scope import tenant_session
-    from switch_core.db.stores.skill_store import KeptCopyNotAttachable, SkillStore
-    from switch_core.skills_service import (
-        AttachAgentNotFound,
-        AttachNotAgentOwner,
-        SharedSkillChangedError,
-        SkillNotReadable,
-        attach_skill_for_user,
-        notify_agent_skills_changed,
-        nudge_after_commit,
-    )
-
     agent_id = str(action["agent_id"])
     skill_id = str(action["skill_id"])
     expected_digest = str(action["attach_digest"])
@@ -1616,11 +1617,6 @@ async def reopen_refusal(protocol: AgentCore, request: ChangeRequest) -> str | N
             )
         return None
     if kind == "skill_attach":
-        from switch_core.db.session_scope import tenant_session
-        from switch_core.db.stores.skill_store import SkillStore
-        from switch_core.skill_access import can_read_skill
-        from switch_core.skills_service import skill_attach_digest
-
         skill_id = str(action["skill_id"])
         expected_digest = str(action["attach_digest"])
         skill_tenant_id = str(action.get("tenant_id") or require_tenant_id())

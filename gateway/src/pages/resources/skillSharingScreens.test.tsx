@@ -618,4 +618,76 @@ describe("attaching from the skill page (picker and + Attach chip)", () => {
     expect(screen.getByRole("heading", { name: "Release notes v2" })).toBeTruthy();
     expect(save().disabled).toBe(true);
   });
+
+  it("drops out-of-order refreshAgents responses and picks up updated content when clean", async () => {
+    const initial = skill({ title: "Release notes", attached_agents: [] });
+    const firstRefresh = skill({
+      title: "Release notes (older)",
+      attached_agents: [{ id: "a1", name: "helper", display_name: "Helper", controller_supports_skills: true }],
+      attached_agents_count: 1,
+    });
+    const secondRefresh = skill({
+      title: "Release notes (latest)",
+      attached_agents: [
+        { id: "a1", name: "helper", display_name: "Helper", controller_supports_skills: true },
+        { id: "a2", name: "scout", display_name: "Scout", controller_supports_skills: true },
+      ],
+      attached_agents_count: 2,
+    });
+    let releaseFirstRefresh!: () => void;
+    let getSkillCount = 0;
+    answer({
+      "GET /skills/s1": [
+        [200, initial],
+        [200, firstRefresh],
+        [200, secondRefresh],
+      ],
+      "GET /management/agents": [
+        200,
+        [
+          { agent_id: "a1", name: "helper", display_name: "Helper", can_edit: true, controller_supports_skills: true },
+          { agent_id: "a2", name: "scout", display_name: "Scout", can_edit: true, controller_supports_skills: true },
+        ],
+      ],
+      "GET /agents/a1/skills": [200, []],
+      "GET /agents/a2/skills": [200, []],
+      "POST /agents/a1/skills/s1": [201, firstRefresh],
+      "POST /agents/a2/skills/s1": [201, secondRefresh],
+    });
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if ((init?.method ?? "GET") === "GET" && String(input).endsWith("/skills/s1")) {
+          getSkillCount += 1;
+          if (getSkillCount === 2) {
+            const resp = await baseFetch(input, init);
+            await new Promise<void>((resolve) => {
+              releaseFirstRefresh = resolve;
+            });
+            return resp;
+          }
+        }
+        return baseFetch(input, init);
+      }),
+    );
+    openSkill();
+    fireEvent.click(await screen.findByRole("button", { name: "Attach to an agent" }));
+    const list1 = await screen.findByRole("list", { name: "Your agents" });
+    fireEvent.click(within(list1).getByRole("button", { name: /Helper/ }));
+    await waitFor(() => expect(getSkillCount).toBe(2));
+
+    // Trigger a second refresh via a second attach while the first refresh is still in flight.
+    fireEvent.click(screen.getByRole("button", { name: "Attach to an agent" }));
+    const list2 = await screen.findByRole("list", { name: "Your agents" });
+    fireEvent.click(within(list2).getByRole("button", { name: /Scout/ }));
+    await screen.findByRole("heading", { name: "Release notes (latest)" });
+    expect(screen.getByText("Scout")).toBeTruthy();
+
+    // Now the older refresh resolves late: it must be ignored.
+    releaseFirstRefresh();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByRole("heading", { name: "Release notes (latest)" })).toBeTruthy();
+    expect(screen.getByText("Scout")).toBeTruthy();
+  });
 });

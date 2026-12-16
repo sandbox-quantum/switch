@@ -138,6 +138,9 @@ export default function SkillDetailPage() {
   // The page stays mounted when a duplicate opens its copy, so an answer about
   // the skill it showed before can arrive late. Only the latest load is taken.
   const requestSeqRef = useRef(0);
+  const saveSeqRef = useRef(0);
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
 
   const fetchDetail = useCallback(async () => {
     if (!id) return;
@@ -180,14 +183,16 @@ export default function SkillDetailPage() {
     void fetchDetail();
   }, [fetchDetail]);
 
-  /** Refresh which of the viewer's agents have this skill without clobbering a concurrent save. */
+  /** Refresh skill detail and attached agents after an attach without clobbering
+   * a concurrent save, an unsaved draft, or a newer refresh. */
   const refreshAgents = async () => {
     if (!id) return;
-    // Dropped if the page has started loading again since, for this skill or another.
-    const seq = requestSeqRef.current;
+    const seq = ++requestSeqRef.current;
+    const saveSeq = saveSeqRef.current;
     try {
       const data = await loadSkill(id);
-      if (seq === requestSeqRef.current) {
+      if (seq !== requestSeqRef.current) return;
+      if (saveSeq !== saveSeqRef.current || dirtyRef.current) {
         setSkill((prev) =>
           prev
             ? {
@@ -197,6 +202,13 @@ export default function SkillDetailPage() {
               }
             : data,
         );
+      } else {
+        setSkill(data);
+        setTitle(data.title);
+        setSlug(data.slug);
+        setDescription(data.description);
+        setContent(data.content);
+        setFileRows(webRowsFromFilesMap(data.files ?? {}));
       }
     } catch (err) {
       if (seq === requestSeqRef.current && isSkillGone(err)) setGone(true);
@@ -316,6 +328,7 @@ export default function SkillDetailPage() {
       if (!contentUnchanged) patch.content = content;
       if (!skill || !filesMapsEqual(nextFiles, skill.files ?? {})) patch.files = nextFiles;
       const updated = await updateSkill(id, patch);
+      saveSeqRef.current += 1;
       setSkill(updated);
       setTitle(updated.title);
       setSlug(updated.slug);

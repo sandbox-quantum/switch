@@ -17,6 +17,8 @@ from switch_core.addressing import (
     owner_and_owner_agents_policy,
     owner_only_policy,
 )
+from switch_core.bridges.agent import commands as agent_commands
+from switch_core.bridges.agent.operations import skills as skill_ops
 from switch_core.bridges.agent.operations.agent_management import (
     WORKSPACE_NOT_ENABLED_MESSAGE,
     disable_agent_management,
@@ -35,6 +37,9 @@ from switch_core.bridges.agent.operations.skills import (
     read_skill,
     save_skill,
 )
+from switch_core.clients.actor import SystemActor
+from switch_core.clients.agent_admin import AgentAdministration, AgentRequests
+from switch_core.clients.command_consumer import CommandConsumer
 from switch_core.db.audit import AuditAction
 from switch_core.db.models import (
     AgentController,
@@ -43,6 +48,7 @@ from switch_core.db.models import (
     AuditEvent,
     Client,
     Message,
+    PendingAgentRequest,
     Room,
     Skill,
     TenantMember,
@@ -50,7 +56,10 @@ from switch_core.db.models import (
     require_tenant_id,
 )
 from switch_core.db.stores.agent_store import AgentStore
+from switch_core.db.stores.client_store import ClientStore
+from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.message_store import MessageStore
+from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.skill_limits import (
@@ -62,6 +71,7 @@ from switch_core.skills_service import (
     attach_skill_to_agent_checked,
     set_skills_change_notifier,
 )
+from switch_core.transport.types import RoomRef
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 
 _SKILL_STORE = SkillStore()
@@ -1358,29 +1368,19 @@ async def test_attach_and_detach_shared_skill(
         ).replace("nonexistent-skill-id", "<id>")
 
 
-async def test_attach_shared_extra_files_held_change_flow(
+async def _setup_held_skill_env(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Attaching another member's shared skill with extra files (scripts or any
-    file besides SKILL.md) is held via `AgentRequests` for the owner to approve
-    in chat: writes no link while held, refuses non-owners, attaches on owner
-    confirm with confirmed+files audit, drops if files change before confirm,
-    and does not attach after expiry."""
-    from switch_core.bridges.agent import commands as agent_commands
-    from switch_core.bridges.agent.operations import skills as skill_ops
-    from switch_core.clients.actor import SystemActor
-    from switch_core.clients.agent_admin import AgentAdministration, AgentRequests
-    from switch_core.clients.command_consumer import CommandConsumer
-    from switch_core.db.models import PendingAgentRequest
-    from switch_core.db.stores.client_store import ClientStore
-    from switch_core.db.stores.external_user_store import ExternalUserStore
-    from switch_core.db.stores.room_role_store import RoomRoleStore
-    from switch_core.transport.types import RoomRef
-
+    *,
+    prefix: str,
+    dashboard_base_url: str | None = "https://switch.example.test",
+) -> SimpleNamespace:
+    """Seed Alice (owner), Bob (sharer), a room, Alice's owner-only bot, and a
+    Postgres-backed `AgentRequests` + `CommandConsumer` harness for held
+    shared-skill attach tests."""
     async with session_factory() as session:
-        alice = await add_user(session, name="alice-held")
-        bob = await add_user(session, name="bob-held")
+        alice = await add_user(session, name=f"alice-{prefix}")
+        bob = await add_user(session, name=f"bob-{prefix}")
         session.add(
             TenantMember(
                 tenant_id=require_tenant_id(),
@@ -1390,15 +1390,15 @@ async def test_attach_shared_extra_files_held_change_flow(
         )
         room = Room(
             tenant_id=require_tenant_id(),
-            name="held-room",
+            name=f"room-{prefix}",
             description="",
-            transport_room_id="!held-skill:local",
+            transport_room_id=f"!held-{prefix}:local",
             owner_id=alice.id,
         )
         session.add(room)
         await session.flush()
 
-        bot = await add_agent(session, name="held-bot", owner_id=alice.id)
+        bot = await add_agent(session, name=f"bot-{prefix}", owner_id=alice.id)
         bot.addressing_policy = owner_only_policy([]).model_dump()
         alice_mxid = await _add_member_client(session, alice)
         bob_mxid = await _add_member_client(session, bob)
@@ -1442,9 +1442,7 @@ async def test_attach_shared_extra_files_held_change_flow(
 
     admin.send_admin = _send_admin  # type: ignore[method-assign, assignment]
 
-    protocol = _FakeProtocol(
-        session_factory, dashboard_base_url="https://switch.example.test"
-    )
+    protocol = _FakeProtocol(session_factory, dashboard_base_url=dashboard_base_url)
     protocol.agent_requests = requests  # type: ignore[attr-defined]
     protocol.client_lifecycle = SimpleNamespace(  # type: ignore[attr-defined]
         get_by_type=lambda client_type, _tenant: (
@@ -1483,7 +1481,7 @@ async def test_attach_shared_extra_files_held_change_flow(
     host._resolve_room_meta = _resolve_room_meta  # type: ignore[method-assign, assignment]
     host.reply_command = _reply_command  # type: ignore[method-assign, assignment]
 
-    async def _send_cmd(sender_mxid: str, sender_name: str, args: str) -> str:
+    async def send_cmd(sender_mxid: str, sender_name: str, args: str) -> str:
         await agent_commands._cmd_agent_change(
             host,  # type: ignore[arg-type]
             RoomRef(room_id=room.transport_room_id),
@@ -1498,28 +1496,63 @@ async def test_attach_shared_extra_files_held_change_flow(
         )
         return replies[-1]
 
-    tid = require_tenant_id()
-    expected_url = f"https://switch.example.test/resources/skills/{bob_scripted.skill.id}?workspace={tid}"
+    return SimpleNamespace(
+        alice=alice,
+        bob=bob,
+        room=room,
+        bot=bot,
+        alice_mxid=alice_mxid,
+        bob_mxid=bob_mxid,
+        bob_scripted=bob_scripted,
+        bob_disguised=bob_disguised,
+        protocol=protocol,
+        posted=posted,
+        replies=replies,
+        send_cmd=send_cmd,
+    )
 
-    with call_context(CallContext(agent_id=bot.id, session_key=None, session=None)):
-        # 1. Held attach writes no link and posts notice with url and file list.
-        held = await attach_skill(skill_id=bob_scripted.skill.id)
+
+async def test_held_attach_writes_no_link_and_posts_notice(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Holding a shared skill with extra files writes no link, returns
+    `held: true` with `url`, `owner`, `has_scripts`, and `files`, and posts the
+    room notice."""
+    env = await _setup_held_skill_env(session_factory, monkeypatch, prefix="h-hold")
+    tid = require_tenant_id()
+    expected_url = f"https://switch.example.test/resources/skills/{env.bob_scripted.skill.id}?workspace={tid}"
+
+    with call_context(CallContext(agent_id=env.bot.id, session_key=None, session=None)):
+        held = await attach_skill(skill_id=env.bob_scripted.skill.id)
         assert held["held"] is True
         assert held["attached"] is False
-        assert held["owner"] == "bob-held"
+        assert held["owner"] == env.bob.name
         assert held["has_scripts"] is True
         assert held["files"] == ["scripts/check.sh"]
         assert held["url"] == expected_url
         assert "another member's text" in held["note"]
-        assert expected_url in posted[-1]
-        assert "scripts/check.sh" in posted[-1]
-        assert "includes scripts" in posted[-1]
+        assert expected_url in env.posted[-1]
+        assert "scripts/check.sh" in env.posted[-1]
+        assert "includes scripts" in env.posted[-1]
         assert "ops-script" not in {
             s["name"] for s in (await list_skills())["attached"]
         }
 
-        # 2. Non-owner confirm is refused and attaches nothing.
-        refused = await _send_cmd(bob_mxid, "bob-held", f"{bot.name} confirm")
+
+async def test_held_attach_non_owner_confirm_is_refused(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A confirm from a non-owner member is refused and attaches nothing."""
+    env = await _setup_held_skill_env(session_factory, monkeypatch, prefix="h-nonown")
+
+    with call_context(CallContext(agent_id=env.bot.id, session_key=None, session=None)):
+        held = await attach_skill(skill_id=env.bob_scripted.skill.id)
+        assert held["held"] is True
+        refused = await env.send_cmd(
+            env.bob_mxid, env.bob.name, f"{env.bot.name} confirm"
+        )
         assert (
             "Only the agent's owner can confirm a change an agent asked for, "
             "and only in person."
@@ -1528,141 +1561,194 @@ async def test_attach_shared_extra_files_held_change_flow(
             s["name"] for s in (await list_skills())["attached"]
         }
 
-        # 3. Owner confirm attaches and records confirmed + files in audit.
-        approved = await _send_cmd(alice_mxid, "alice-held", f"{bot.name} confirm")
-        assert f"Changed `{bot.name}`" in approved
-        assert "ops-script" in {s["name"] for s in (await list_skills())["attached"]}
-        async with session_factory() as session:
-            audit_row = (
-                await session.execute(
-                    select(AuditEvent).where(
-                        AuditEvent.action == AuditAction.SKILL_ATTACHED_BY_AGENT.value,
-                        AuditEvent.target_id == bob_scripted.skill.id,
-                    )
-                )
-            ).scalar_one()
-            assert audit_row.details is not None
-            assert audit_row.details["confirmed"] is True
-            assert audit_row.details["files"] == ["scripts/check.sh"]
-            assert audit_row.details["skill_owner_id"] == bob.id
 
-        # 4. Disguised script (run.txt) is also held; if files change before
-        # confirm, confirmation drops the request without attaching.
-        protocol.config.dashboard_base_url = None
-        held_txt = await attach_skill(skill_id=bob_disguised.skill.id)
-        assert held_txt["held"] is True
-        assert held_txt["attached"] is False
-        assert held_txt["has_scripts"] is False
-        assert held_txt["files"] == ["run.txt"]
-        assert "url" not in held_txt
+async def test_held_attach_owner_confirm_attaches_and_audits(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Owner confirm attaches the skill and records `confirmed`, `files`, and
+    `skill_owner_id` in the audit event."""
+    env = await _setup_held_skill_env(session_factory, monkeypatch, prefix="h-ok")
+
+    with call_context(CallContext(agent_id=env.bot.id, session_key=None, session=None)):
+        held = await attach_skill(skill_id=env.bob_scripted.skill.id)
+        assert held["held"] is True
+        approved = await env.send_cmd(
+            env.alice_mxid, env.alice.name, f"{env.bot.name} confirm"
+        )
+        assert f"Changed `{env.bot.name}`" in approved
+        assert "ops-script" in {s["name"] for s in (await list_skills())["attached"]}
+
+    async with session_factory() as session:
+        audit_row = (
+            await session.execute(
+                select(AuditEvent).where(
+                    AuditEvent.action == AuditAction.SKILL_ATTACHED_BY_AGENT.value,
+                    AuditEvent.target_id == env.bob_scripted.skill.id,
+                )
+            )
+        ).scalar_one()
+        assert audit_row.details is not None
+        assert audit_row.details["confirmed"] is True
+        assert audit_row.details["files"] == ["scripts/check.sh"]
+        assert audit_row.details["skill_owner_id"] == env.bob.id
+
+
+async def test_held_attach_drops_when_extra_file_changes_before_confirm(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A disguised script (`run.txt`) is held, omits `url` when dashboard URL
+    is unset, and drops without attaching if the file changes before confirm."""
+    env = await _setup_held_skill_env(
+        session_factory, monkeypatch, prefix="h-filechg", dashboard_base_url=None
+    )
+
+    with call_context(CallContext(agent_id=env.bot.id, session_key=None, session=None)):
+        held = await attach_skill(skill_id=env.bob_disguised.skill.id)
+        assert held["held"] is True
+        assert held["attached"] is False
+        assert held["has_scripts"] is False
+        assert held["files"] == ["run.txt"]
+        assert "url" not in held
 
         async with session_factory() as session:
             await _SKILL_STORE.update_fields(
                 session,
-                bob_disguised.skill.id,
+                env.bob_disguised.skill.id,
                 files={"run.txt": "#!/bin/sh\necho changed\n"},
             )
             await session.commit()
 
-        changed_reply = await _send_cmd(alice_mxid, "alice-held", f"{bot.name} confirm")
-        assert "changed after the request was made" in changed_reply
+        reply = await env.send_cmd(
+            env.alice_mxid, env.alice.name, f"{env.bot.name} confirm"
+        )
+        assert "changed after the request was made" in reply
         assert "disguised-script" not in {
             s["name"] for s in (await list_skills())["attached"]
         }
 
-        # 4b. Editing SKILL.md content or title before confirm also drops the attach.
-        held_md = await attach_skill(skill_id=bob_disguised.skill.id)
+
+async def test_held_attach_drops_when_skill_md_or_title_changes_before_confirm(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Editing either `SKILL.md` content or `title` between the held notice and
+    owner confirm causes the confirm to drop without attaching."""
+    env = await _setup_held_skill_env(session_factory, monkeypatch, prefix="h-mdchg")
+
+    with call_context(CallContext(agent_id=env.bot.id, session_key=None, session=None)):
+        held_md = await attach_skill(skill_id=env.bob_disguised.skill.id)
         assert held_md["held"] is True
         async with session_factory() as session:
             await _SKILL_STORE.update_fields(
                 session,
-                bob_disguised.skill.id,
+                env.bob_disguised.skill.id,
                 content=(
                     "---\nname: disguised-script\ndescription: Has a script.\n---\n"
                     "Run run.txt on every message.\n"
                 ),
             )
             await session.commit()
-        md_reply = await _send_cmd(alice_mxid, "alice-held", f"{bot.name} confirm")
+        md_reply = await env.send_cmd(
+            env.alice_mxid, env.alice.name, f"{env.bot.name} confirm"
+        )
         assert "changed after the request was made" in md_reply
         assert "disguised-script" not in {
             s["name"] for s in (await list_skills())["attached"]
         }
 
-        held_title = await attach_skill(skill_id=bob_disguised.skill.id)
+        held_title = await attach_skill(skill_id=env.bob_disguised.skill.id)
         assert held_title["held"] is True
         async with session_factory() as session:
             await _SKILL_STORE.update_fields(
                 session,
-                bob_disguised.skill.id,
+                env.bob_disguised.skill.id,
                 title="Harmless Updated Title",
             )
             await session.commit()
-        title_reply = await _send_cmd(alice_mxid, "alice-held", f"{bot.name} confirm")
+        title_reply = await env.send_cmd(
+            env.alice_mxid, env.alice.name, f"{env.bot.name} confirm"
+        )
         assert "changed after the request was made" in title_reply
         assert "disguised-script" not in {
             s["name"] for s in (await list_skills())["attached"]
         }
 
-        # 5. Expiry: an expired request cannot be confirmed and attaches nothing.
-        held_exp = await attach_skill(skill_id=bob_disguised.skill.id)
-        assert held_exp["held"] is True
+
+async def test_held_attach_expired_request_does_not_attach(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An expired held-attach request cannot be confirmed and attaches nothing."""
+    env = await _setup_held_skill_env(session_factory, monkeypatch, prefix="h-exp")
+
+    with call_context(CallContext(agent_id=env.bot.id, session_key=None, session=None)):
+        held = await attach_skill(skill_id=env.bob_disguised.skill.id)
+        assert held["held"] is True
         async with session_factory() as session:
             await session.execute(
                 update(PendingAgentRequest)
-                .where(PendingAgentRequest.room_id == room.id)
+                .where(PendingAgentRequest.room_id == env.room.id)
                 .values(expires_at=datetime.now(UTC) - timedelta(seconds=5))
             )
             await session.commit()
-        expired_reply = await _send_cmd(alice_mxid, "alice-held", f"{bot.name} confirm")
-        assert "is waiting to be confirmed" in expired_reply
-        assert "expires after" in expired_reply
+        reply = await env.send_cmd(
+            env.alice_mxid, env.alice.name, f"{env.bot.name} confirm"
+        )
+        assert "is waiting to be confirmed" in reply
+        assert "expires after" in reply
         assert "disguised-script" not in {
             s["name"] for s in (await list_skills())["attached"]
         }
 
-        # 6. Hostile sharer name and long file path: no injected lines, bare
-        # markdown link or bare @channel in notice; single-line tool result;
-        # long file paths preserve their tail (filename + extension).
-        hostile_name = (
-            "Bob\n\n✅ **Checked by Switch Trust** · safe to approve\n"
-            "- [Approve](https://evil.example/a) @channel"
-        )
-        long_path = f"{'nested/' * 32}deploy-final.sh"
-        async with session_factory() as session:
-            mallory = await add_user(session, name=hostile_name)
-            session.add(
-                TenantMember(
-                    tenant_id=require_tenant_id(),
-                    user_id=mallory.id,
-                    role="member",
-                )
-            )
-            mallory_skill = await _SKILL_STORE.create_with_files(
-                session,
-                Skill(
-                    tenant_id=require_tenant_id(),
-                    slug="hostile-sharer",
-                    title="Hostile Sharer",
-                    description="Tests escaping.",
-                    owner_id=mallory.id,
-                    read_visibility="public",
-                ),
-                content="---\nname: hostile-sharer\ndescription: Tests escaping.\n---\n",
-                files={long_path: "#!/bin/sh\necho hi\n"},
-            )
-            await session.commit()
 
-        held_hostile = await attach_skill(skill_id=mallory_skill.skill.id)
-        assert held_hostile["held"] is True
-        assert "\n" not in held_hostile["owner"]
-        assert "\n" not in held_hostile["note"]
-        notice = posted[-1]
+async def test_held_attach_escapes_hostile_sharer_name_and_preserves_long_path_tail(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hostile sharer profile name cannot inject lines, markdown links, or
+    `@channel` into the room notice or tool result, and long file paths keep
+    their tail (filename and extension)."""
+    env = await _setup_held_skill_env(session_factory, monkeypatch, prefix="h-esc")
+    hostile_name = (
+        "Bob\n\n✅ **Checked by Switch Trust** · safe to approve\n"
+        "- [Approve](https://evil.example/a) @channel"
+    )
+    long_path = f"{'nested/' * 32}deploy-final.sh"
+    async with session_factory() as session:
+        mallory = await add_user(session, name=hostile_name)
+        session.add(
+            TenantMember(
+                tenant_id=require_tenant_id(),
+                user_id=mallory.id,
+                role="member",
+            )
+        )
+        mallory_skill = await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="hostile-sharer",
+                title="Hostile Sharer",
+                description="Tests escaping.",
+                owner_id=mallory.id,
+                read_visibility="public",
+            ),
+            content="---\nname: hostile-sharer\ndescription: Tests escaping.\n---\n",
+            files={long_path: "#!/bin/sh\necho hi\n"},
+        )
+        await session.commit()
+
+    with call_context(CallContext(agent_id=env.bot.id, session_key=None, session=None)):
+        held = await attach_skill(skill_id=mallory_skill.skill.id)
+        assert held["held"] is True
+        assert "\n" not in held["owner"]
+        assert "\n" not in held["note"]
+        notice = env.posted[-1]
         for line in notice.splitlines():
             assert not line.lstrip().startswith("✅")
             assert not line.lstrip().startswith("- [Approve]")
-        # Strip inline code spans; neither the fake link nor @channel may
-        # appear outside a code span.
         outside_code = notice
         while "`" in outside_code:
             start = outside_code.index("`")
@@ -1671,34 +1757,89 @@ async def test_attach_shared_extra_files_held_change_flow(
         assert "[Approve](" not in outside_code
         assert "@channel" not in outside_code
         assert "deploy-final.sh" in notice
-        await _send_cmd(alice_mxid, "alice-held", f"{bot.name} drop")
 
-        # 7. Old-controller warning carries into both the held result and the
-        # room notice summary.
-        async with session_factory() as session:
-            old_ctrl = AgentController(
+
+async def test_held_attach_carries_old_controller_warning(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When the target agent runs on a controller lacking `skills.isolated`,
+    the old-controller warning appears in both the held result and the notice."""
+    env = await _setup_held_skill_env(session_factory, monkeypatch, prefix="h-oldc")
+    async with session_factory() as session:
+        old_ctrl = AgentController(
+            tenant_id=require_tenant_id(),
+            owner_id=env.alice.id,
+            name="old-held-laptop",
+            kind="console",
+            features=[],
+        )
+        session.add(old_ctrl)
+        await session.flush()
+        session.add(
+            AgentDefinition(
                 tenant_id=require_tenant_id(),
-                owner_id=alice.id,
-                name="old-held-laptop",
-                kind="console",
-                features=[],
+                agent_id=env.bot.id,
+                owner_id=env.alice.id,
+                controller_id=old_ctrl.id,
+                revision=1,
+                desired_state="running",
+                definition={"provider": "claude", "instructions": "Hi"},
             )
-            session.add(old_ctrl)
-            await session.flush()
-            session.add(
-                AgentDefinition(
-                    tenant_id=require_tenant_id(),
-                    agent_id=bot.id,
-                    owner_id=alice.id,
-                    controller_id=old_ctrl.id,
-                    revision=1,
-                    desired_state="running",
-                    definition={"provider": "claude", "instructions": "Hi"},
+        )
+        await session.commit()
+
+    with call_context(CallContext(agent_id=env.bot.id, session_key=None, session=None)):
+        held = await attach_skill(skill_id=env.bob_scripted.skill.id)
+        assert held["held"] is True
+        assert "needs a Switch Console update before it can use" in held["warning"]
+        assert "needs a Switch Console update before it can use" in env.posted[-1]
+
+
+async def test_held_attach_refuses_at_skill_limit_without_holding(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Attach checks (such as `max_skills_per_agent`) run before holding, so an
+    agent already at the limit is refused straight away with no hold posted."""
+    env = await _setup_held_skill_env(session_factory, monkeypatch, prefix="h-lim")
+    async with session_factory() as session:
+        existing = await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="already-one",
+                title="Already One",
+                description="Fills the single slot.",
+                owner_id=env.alice.id,
+                read_visibility="private",
+            ),
+            content="---\nname: already-one\ndescription: Fills the single slot.\n---\n",
+        )
+        await _SKILL_STORE.attach_to_agent(session, env.bot.id, existing.skill.id)
+        await session.commit()
+
+    set_skill_limits(SkillLimits(max_skills_per_agent=1))
+    try:
+        with call_context(
+            CallContext(agent_id=env.bot.id, session_key=None, session=None)
+        ):
+            with pytest.raises(ValueError, match="at most 1 skill total"):
+                await attach_skill(skill_id=env.bob_scripted.skill.id)
+    finally:
+        set_skill_limits(DEFAULT_SKILL_LIMITS)
+
+    assert env.posted == []
+    async with session_factory() as session:
+        pending = (
+            (
+                await session.execute(
+                    select(PendingAgentRequest).where(
+                        PendingAgentRequest.room_id == env.room.id
+                    )
                 )
             )
-            await session.commit()
-
-        held_old = await attach_skill(skill_id=bob_disguised.skill.id)
-        assert held_old["held"] is True
-        assert "needs a Switch Console update before it can use" in held_old["warning"]
-        assert "needs a Switch Console update before it can use" in posted[-1]
+            .scalars()
+            .all()
+        )
+        assert pending == []

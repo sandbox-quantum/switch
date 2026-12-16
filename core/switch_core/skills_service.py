@@ -32,7 +32,10 @@ from switch_core.skill_delivery import (
     set_skills_change_notifier as set_skills_change_notifier,
 )
 from switch_core.skill_limits import get_skill_limits
-from switch_core.skill_validation import is_executable_skill_file
+from switch_core.skill_validation import (
+    compute_skill_bundle_sha256,
+    is_executable_skill_file,
+)
 
 _SKILL_STORE = SkillStore()
 _DEFINITION_STORE = AgentDefinitionStore()
@@ -89,17 +92,8 @@ class SharedSkillChangedError(ValueError):
 def skill_attach_digest(*, title: str, content: str, files: Mapping[str, str]) -> str:
     """Deterministic SHA-256 digest of a skill's title, SKILL.md content, and
     extra files (paths and contents)."""
-    digest = hashlib.sha256()
-    digest.update(title.encode("utf-8"))
-    digest.update(b"\x00")
-    digest.update(content.encode("utf-8"))
-    digest.update(b"\x00")
-    for path in sorted(files):
-        digest.update(path.encode("utf-8"))
-        digest.update(b"\x00")
-        digest.update(files[path].encode("utf-8"))
-        digest.update(b"\x00")
-    return digest.hexdigest()
+    bundle_sha = compute_skill_bundle_sha256(content, dict(files))
+    return hashlib.sha256(f"{title}\0{bundle_sha}".encode()).hexdigest()
 
 
 async def notify_agent_skills_changed(
@@ -279,8 +273,14 @@ async def attach_skill_for_user(
                 "agent again if you still want it."
             )
     elif hold_shared_extra_files and locked_skill.owner_id != user_id:
-        existing = await store.list_agent_skills(session, agent_id, sharing_on=True)
-        if any(s.id == locked_skill.id for s in existing):
+        would_add = await check_attach_skill_to_agent(
+            session,
+            agent_id,
+            locked_skill,
+            store=store,
+            definition_store=definition_store,
+        )
+        if not would_add:
             return locked_skill, False
         bundle = await store.load_bundle(session, locked_skill)
         extra_files = sorted(bundle.files.keys())
