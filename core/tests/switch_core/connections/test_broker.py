@@ -394,6 +394,24 @@ class TestIssue:
         assert (refused.status_code, refused.code) == (403, "forbidden")
         assert "no longer has access" in refused.message
 
+    async def test_a_grant_removed_while_issuing_takes_the_token_back(
+        self, broker, session_factory, vendor
+    ) -> None:
+        world = await _world(session_factory)
+
+        async def remove_the_grant() -> None:
+            async with session_factory() as session:
+                await session.execute(
+                    delete(ServiceGrant).where(ServiceGrant.id == world.grant.id)
+                )
+                await session.commit()
+
+        vendor.during_issue = remove_the_grant
+        refused = await _refused(broker, session_factory, world.agent.id)
+        assert refused.code == "grant_missing"
+        assert vendor.revoked == [vendor.issued[0][1]]
+        assert await _issuances(session_factory) == []
+
     async def test_no_secret_or_token_reaches_the_logs(
         self, broker, session_factory, vendor, caplog
     ) -> None:
@@ -429,6 +447,15 @@ class TestIssue:
 
 
 class TestChecks:
+    async def test_an_unknown_service_is_not_found(
+        self, broker, session_factory
+    ) -> None:
+        world = await _world(session_factory)
+        refused = await _refused(
+            broker, session_factory, world.agent.id, service="nowhere"
+        )
+        assert (refused.status_code, refused.code) == (404, "not_found")
+
     async def test_a_service_with_no_adapter_is_unavailable(
         self, session_factory
     ) -> None:
@@ -574,6 +601,16 @@ class TestChecks:
         assert (refused.status_code, refused.code) == (403, "forbidden")
         assert "only reading" in refused.message
 
+    async def test_a_read_grant_asks_for_the_read_level(
+        self, broker, session_factory
+    ) -> None:
+        world = await _world(session_factory, access="read", consent="read")
+        await _issue(broker, session_factory, world.agent.id)
+        [record] = await _issuances(session_factory)
+        assert record.permissions == {
+            "permissions": {"contents": "read", "pull_requests": "read"}
+        }
+
 
 class TestRevocation:
     async def test_one_call_revokes_more_than_one_batch(
@@ -610,6 +647,20 @@ class TestRevocation:
         [record] = await _issuances(session_factory)
         assert record.revoke_requested and record.encrypted_token is not None
         assert record.attempts == 1
+
+    async def test_the_tick_revokes_the_tokens_of_a_deleted_agent(
+        self, broker, session_factory, vendor
+    ) -> None:
+        world = await _world(session_factory)
+        token = await _issue(broker, session_factory, world.agent.id)
+        async with session_factory() as session:
+            await session.execute(delete(Agent).where(Agent.id == world.agent.id))
+            await session.commit()
+
+        await maintain_once(session_factory, broker, prune=False)
+        assert vendor.revoked == [token.token]
+        [record] = await _issuances(session_factory)
+        assert record.encrypted_token is None
 
     async def test_the_tick_leaves_live_granted_tokens_alone_and_prunes_old_records(
         self, broker, session_factory, vendor
