@@ -8,10 +8,19 @@ import sys
 from pathlib import Path
 
 import httpx
+import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from seed import Admin, RequestIds, rows_left_behind, teardown  # noqa: E402
+from kube import Refused, guard_cleanup  # noqa: E402
+from seed import (  # noqa: E402
+    Admin,
+    RequestIds,
+    made_by,
+    rows_left_behind,
+    run_that_made,
+    teardown,
+)
 
 RUN = "20261215t010000"
 NAME = f"load-{RUN}-"
@@ -23,7 +32,14 @@ class Gateway:
     while more follow."""
 
     def __init__(self, agents: int, page: int) -> None:
-        self.agents = [{"id": f"a{n}", "name": f"{NAME}{n:05d}"} for n in range(agents)]
+        self.agents = [
+            {
+                "id": f"a{n}",
+                "name": f"{NAME}{n:05d}",
+                "description": f"load test {RUN}, removed when the run ends",
+            }
+            for n in range(agents)
+        ]
         self.page = page
         self.listings = 0
 
@@ -118,3 +134,58 @@ def test_rows_the_lists_did_not_show_are_named_with_their_counts() -> None:
         "31000 agent_clients_without_an_agent",
         "4 api_keys",
     ]
+
+
+def test_a_row_is_a_runs_only_when_its_name_and_its_description_both_say_so() -> None:
+    ours = {
+        "name": f"{NAME}a0001",
+        "description": f"load test {RUN}, removed when the run ends",
+    }
+    assert run_that_made(ours) == RUN
+    assert made_by(ours, RUN) and made_by(ours, "*")
+    assert not made_by(ours, "20261214t010000")
+    # A room is described with the run alone, with no comma after it.
+    assert (
+        run_that_made({"name": f"{NAME}r0001", "description": f"load test {RUN}"})
+        == RUN
+    )
+
+    for not_ours in (
+        # Someone's own agent whose name happens to start the same way.
+        {"name": "load-balancer", "description": "Balances the incoming load"},
+        # Named like the run's, described by a person.
+        {"name": f"{NAME}a0002", "description": "my agent"},
+        # Described like a run's, under a name of another run.
+        {"name": "load-other-a0001", "description": f"load test {RUN}"},
+        {"name": f"{NAME}a0003", "description": None},
+        {"name": f"{NAME}a0004"},
+    ):
+        assert run_that_made(not_ours) is None
+        assert not made_by(not_ours, "*")
+
+
+def test_a_cleanup_of_every_run_leaves_an_agent_that_is_only_named_like_one() -> None:
+    gateway = Gateway(agents=3, page=10)
+    gateway.agents.append(
+        {"id": "theirs", "name": "load-balancer", "description": "Balances the load"}
+    )
+
+    done = asyncio.run(teardown(_admin(gateway), "*", log=lambda _line: None))
+
+    assert done["agents_deleted"] == 3
+    assert [a["id"] for a in gateway.agents] == ["theirs"]
+    assert done["left_agents"] == 0
+    assert done["unmarked"] == 1
+
+
+def test_the_cleanup_command_runs_only_in_the_load_tests_own_namespace() -> None:
+    guard_cleanup("switch-staging")
+    for elsewhere in (
+        "switch",
+        "switch-dev",
+        "switch-dev-abel",
+        "switch-prod",
+        "default",
+    ):
+        with pytest.raises(Refused, match="runs only in switch-staging"):
+            guard_cleanup(elsewhere)

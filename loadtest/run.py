@@ -55,6 +55,7 @@ from kube import (  # noqa: E402
     PortForward,
     Refused,
     Sampler,
+    guard_cleanup,
     guard_target,
 )
 from report import bulk_verdict, phase_summary, render  # noqa: E402
@@ -611,6 +612,12 @@ async def cleanup(a: argparse.Namespace, kube: Kube) -> int:
     in_database = rows_left_behind(done["rows_left"])
     if in_database:
         print(f"left in the database: {', '.join(in_database)}", flush=True)
+    if done.get("unmarked"):
+        print(
+            f"{done['unmarked']} agents or rooms are named like a load run's but "
+            'were not made by one (no "load test <run>" description): left alone',
+            flush=True,
+        )
     return 1 if any(done.get(k) for k in left) or in_database else 0
 
 
@@ -1183,6 +1190,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         guard_target(a.namespace, a.api_url or "", a.gateway_url or "")
+        if a.cleanup:
+            guard_cleanup(a.namespace)
         kube = Kube(a.kube_context, a.namespace)
         if a.via == "urls":
             resolve_urls(a, kube)

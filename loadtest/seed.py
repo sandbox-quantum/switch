@@ -52,6 +52,34 @@ def prefix(run_id: str) -> str:
     return f"load-{run_id}-"
 
 
+# The second mark, beside the name: every agent, managed agent, controller and
+# room a run makes is described with these words and the run's id.
+MADE_BY = "load test "
+
+
+def run_that_made(row: dict) -> str | None:
+    """The run that made `row`, when the row says so twice: its description
+    starts with `MADE_BY` and a run id, and its name starts with that same
+    run's prefix. Both are written when the row is created and nowhere else.
+
+    A cleanup deletes only rows this returns a run for. A name alone is not
+    enough: someone's own agent called `load-balancer` starts with `load-`
+    too, and a cleanup of every run (`*`) would have taken it."""
+    description = str(row.get("description") or "")
+    if not description.startswith(MADE_BY):
+        return None
+    run_id = description[len(MADE_BY) :].split(",", 1)[0].strip()
+    if not run_id or not str(row.get("name") or "").startswith(prefix(run_id)):
+        return None
+    return run_id
+
+
+def made_by(row: dict, run_id: str) -> bool:
+    """Whether `row` carries both marks of `run_id`, or of any run for "*"."""
+    made = run_that_made(row)
+    return made is not None and run_id in ("*", made)
+
+
 def bulk_prefix(run_id: str) -> str:
     """The admin-bulk scenario's rooms: the run's own, so teardown archives
     them with the rest."""
@@ -468,9 +496,13 @@ async def archive_rooms(admin: Admin, room_ids: list[str], concurrency: int) -> 
 async def teardown(
     admin: Admin, run_id: str, log=print, concurrency: int = 8
 ) -> dict[str, int]:
-    """Remove everything named after the run: agents deleted, rooms archived,
-    the key deleted. `run_id` "*" removes every load run's leftovers.
-    Returns what it removed, and what is still there after (should be 0)."""
+    """Remove what the run made: agents deleted, rooms archived, the key
+    deleted. `run_id` "*" removes every load run's leftovers. Only rows that
+    carry a run's two marks (`run_that_made`) are touched; API keys have a
+    label and nothing else, so they go by label. Returns what it removed,
+    what is still there after (should be 0), and `unmarked`: rows named like
+    a load run's that lack the second mark, which are left alone for a
+    person to look at."""
     pre = "load-" if run_id == "*" else prefix(run_id)
     label = None if run_id == "*" else f"load-{run_id}"
     done = {
@@ -498,25 +530,25 @@ async def teardown(
 
     # Controller-backed agents go through the management routes, which also
     # drop their definitions; then their controllers are revoked.
-    managed = await _managed_agents(admin, pre)
+    managed = await _managed_agents(admin, run_id)
     await asyncio.gather(
         *(
             one("DELETE", f"/management/agents/{a['agent_id']}", "agents_deleted")
             for a in managed
         )
     )
-    controllers = await _controllers(admin, pre)
+    controllers = await _controllers(admin, run_id)
     await asyncio.gather(
         *(
             one("DELETE", f"/management/controllers/{c['id']}", "controllers_revoked")
             for c in controllers
         )
     )
-    rooms = await _rooms(admin, pre)
+    rooms = await _rooms(admin, run_id)
     await asyncio.gather(
         *(one("POST", f"/rooms/{r['id']}/archive", "rooms_archived") for r in rooms)
     )
-    agents = await _agents(admin, pre)
+    agents = await _agents(admin, run_id)
     await asyncio.gather(
         *(one("DELETE", f"/agents/{a['id']}", "agents_deleted") for a in agents)
     )
@@ -525,10 +557,11 @@ async def teardown(
         *(one("DELETE", f"/api-keys/{k['id']}", "keys_deleted") for k in keys)
     )
 
-    done["left_agents"] = len(await _agents(admin, pre))
-    done["left_rooms"] = len(await _rooms(admin, pre))
+    done["left_agents"] = len(await _agents(admin, run_id))
+    done["left_rooms"] = len(await _rooms(admin, run_id))
     done["left_keys"] = len(await _keys(admin, pre, label))
-    done["left_controllers"] = len(await _controllers(admin, pre))
+    done["left_controllers"] = len(await _controllers(admin, run_id))
+    done["unmarked"] = await _unmarked(admin, pre)
     return done
 
 
@@ -537,7 +570,6 @@ async def revoke_controllers(
 ) -> dict[str, int]:
     """Revoke the run's controllers and nothing else: what a kept run removes,
     so the agents and rooms it leaves carry no credential with them."""
-    pre = prefix(run_id)
     done = {"controllers_revoked": 0, "errors": 0}
     sem = asyncio.Semaphore(concurrency)
 
@@ -556,32 +588,28 @@ async def revoke_controllers(
             log(f"  DELETE {path}: HTTP {r.status_code} {r.text[:120]}")
             done["errors"] += 1
 
-    await asyncio.gather(*(one(c["id"]) for c in await _controllers(admin, pre)))
-    done["left_controllers"] = len(await _controllers(admin, pre))
+    await asyncio.gather(*(one(c["id"]) for c in await _controllers(admin, run_id)))
+    done["left_controllers"] = len(await _controllers(admin, run_id))
     return done
 
 
-async def _managed_agents(admin: Admin, pre: str) -> list[dict]:
+async def _managed_agents(admin: Admin, run_id: str) -> list[dict]:
     r = await admin.call("GET", "/management/agents")
     if r.status_code == 404:
         return []  # agent management is off here, so there are none
     if r.status_code != 200:
         raise _fail("listing managed agents", r)
-    return [a for a in r.json() if str(a.get("name", "")).startswith(pre)]
+    return [a for a in r.json() if made_by(a, run_id)]
 
 
-async def _controllers(admin: Admin, pre: str) -> list[dict]:
+async def _controllers(admin: Admin, run_id: str) -> list[dict]:
     # Unrevoked only: revoked is the end state, so it is not a leftover.
     r = await admin.call("GET", "/management/controllers")
     if r.status_code == 404:
         return []
     if r.status_code != 200:
         raise _fail("listing controllers", r)
-    return [
-        c
-        for c in r.json()
-        if str(c.get("name", "")).startswith(pre) and not c.get("revoked_at")
-    ]
+    return [c for c in r.json() if made_by(c, run_id) and not c.get("revoked_at")]
 
 
 async def _listed(
@@ -607,19 +635,28 @@ async def _listed(
             return rows
 
 
-async def _agents(admin: Admin, pre: str) -> list[dict]:
+async def _agents(admin: Admin, run_id: str) -> list[dict]:
     agents = await _listed(admin, "/agents", "agents")
-    return [a for a in agents if str(a.get("name", "")).startswith(pre)]
+    return [a for a in agents if made_by(a, run_id)]
 
 
-async def _rooms(admin: Admin, pre: str) -> list[dict]:
+async def _rooms(admin: Admin, run_id: str) -> list[dict]:
     # Active rooms only: archived is the end state, so it is not a leftover.
+    pre = "load-" if run_id == "*" else prefix(run_id)
     rooms = await _listed(admin, "/rooms", "rooms", {"search": pre})
-    return [
-        x
-        for x in rooms
-        if str(x.get("name", "")).startswith(pre) and not x.get("archived")
-    ]
+    return [x for x in rooms if made_by(x, run_id) and not x.get("archived")]
+
+
+async def _unmarked(admin: Admin, pre: str) -> int:
+    """Agents and active rooms named like a load run's (`pre`) that do not
+    carry a run's second mark. A cleanup never touches them."""
+    agents = await _listed(admin, "/agents", "agents")
+    rooms = await _listed(admin, "/rooms", "rooms", {"search": pre})
+    return sum(
+        1
+        for row in (*agents, *(x for x in rooms if not x.get("archived")))
+        if str(row.get("name") or "").startswith(pre) and run_that_made(row) is None
+    )
 
 
 def rows_left_behind(rows: dict[str, int]) -> list[str]:
