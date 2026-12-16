@@ -30,6 +30,7 @@ from .zulip_fakes import (
     Heard,
     error,
     form,
+    html,
     listened_before,
     make_adapter,
     start,
@@ -125,6 +126,33 @@ async def test_one_person_opening_group_dms_gets_one_pointer_in_a_while(
         json.loads(p["to"]) for p in _dms(zulip) if p["content"] == GROUP_DM_POINTER
     ]
     assert pointed == [[PERSON, OTHER], [OTHER, 12]]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [lambda: html(502), lambda: error("BAD_REQUEST", "Something went wrong")],
+    ids=["an outage", "a refusal"],
+)
+async def test_a_pointer_zulip_did_not_take_is_said_when_the_message_is_retried(
+    zulip: FakeZulip, answer: Any
+) -> None:
+    ops = zulip.add_stream("ops", bot_in=False, members=(PERSON,))
+    for said in (GROUP_DM_POINTER, "isn't in that channel"):
+        zulip.fail(
+            "POST",
+            "/api/v1/messages",
+            answer,
+            when=lambda request, said=said: said in form(request)["content"],
+        )
+    adapter, _ = await _listening(zulip)
+    zulip.dm(PERSON, "hi all", others=(OTHER,))
+    zulip.post(PERSON, ops, "deploys", "@**Switch** come help")
+    await until(lambda: not zulip.failures and len(_dms(zulip)) == 4)
+    await asyncio.sleep(0.05)
+    await adapter.stop()
+    contents = [p["content"] for p in _dms(zulip)]
+    assert contents.count(GROUP_DM_POINTER) == 2
+    assert sum("isn't in that channel" in c for c in contents) == 2
 
 
 async def test_a_post_to_the_buddy_chat_is_a_direct_message(zulip: FakeZulip) -> None:

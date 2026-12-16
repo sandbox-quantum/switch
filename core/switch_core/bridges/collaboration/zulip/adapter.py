@@ -1712,36 +1712,39 @@ class ZulipAdapter(PlatformAdapter):
             )
         )
 
-    def _paced(self, key: str) -> bool:
-        """Whether something keyed `key` was said too recently to say again;
-        otherwise remember it is being said now."""
+    async def _post_paced(self, keys: tuple[str, ...], data: dict[str, str]) -> None:
+        """Post `data` unless something keyed by any of `keys` was said too
+        recently to say again. A post that failed doesn't count, so the
+        message's retry says it."""
         now = time.monotonic()
-        said = self._pointed_at.get(key)
-        if said is not None and now - said < self.pointer_seconds:
-            return True
         self._pointed_at = {
             k: at
             for k, at in self._pointed_at.items()
             if now - at < self.pointer_seconds
         }
-        self._pointed_at[key] = now
-        return False
+        if any(key in self._pointed_at for key in keys):
+            return
+        for key in keys:
+            self._pointed_at[key] = now
+        try:
+            await self._post_message(data)
+        except Exception:
+            for key in keys:
+                self._pointed_at.pop(key, None)
+            raise
 
     async def _point_group(self, sender_id: int, user_ids: list[int]) -> None:
         """Point a group DM elsewhere, once in a while for each group and for
         each sender whatever the group: every pointer is a post of the bot's,
         which a person opening new groups must not be able to spend."""
-        if self._paced(f"group-sender:{sender_id}"):
-            return
-        if self._paced("group:" + ",".join(map(str, user_ids))):
-            return
-        await self._post_message(
+        await self._post_paced(
+            (f"group-sender:{sender_id}", "group:" + ",".join(map(str, user_ids))),
             {
                 "type": "direct",
                 "to": json.dumps(user_ids),
                 "content": GROUP_DM_POINTER,
                 "read_by_sender": "true",
-            }
+            },
         )
 
     async def _joined_for_mention(
@@ -1793,10 +1796,9 @@ class ZulipAdapter(PlatformAdapter):
                             self._subscribed.discard(stream_id)
                     raise
             return True
-        if self._paced(f"absent:{sender_id}:{stream_id}"):
-            return False
         name = stream.name if stream is not None else str(message["display_recipient"])
-        await self._post_message(
+        await self._post_paced(
+            (f"absent:{sender_id}:{stream_id}",),
             {
                 "type": "direct",
                 "to": json.dumps([int(sender_id)]),
@@ -1807,7 +1809,7 @@ class ZulipAdapter(PlatformAdapter):
                     "me again."
                 ),
                 "read_by_sender": "true",
-            }
+            },
         )
         return False
 
