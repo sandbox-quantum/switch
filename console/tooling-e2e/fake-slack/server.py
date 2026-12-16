@@ -53,7 +53,7 @@ class FakeSlackState:
     bot_id: str = "B_SWITCH_BOT"
     bot_username: str = "switch-bot"
     events_url: str | None = None
-    signing_secret: str = "fake-slack-signing-secret"
+    signing_secret: str = ""
     users: dict[str, dict[str, Any]] = field(default_factory=dict)
     channels: dict[str, dict[str, Any]] = field(default_factory=dict)
     channel_members: dict[str, set[str]] = field(
@@ -179,7 +179,7 @@ def create_app(state: FakeSlackState | None = None) -> FastAPI:
         if not st.events_url:
             return
         envelope = {
-            "token": "fake-verification-token",
+            "token": "",
             "team_id": st.team_id,
             "api_app_id": "A_FAKE",
             "type": "event_callback",
@@ -191,7 +191,7 @@ def create_app(state: FakeSlackState | None = None) -> FastAPI:
         ts = str(int(time.time()))
         sig = sign_slack_webhook(st.signing_secret, ts, raw)
         async with httpx.AsyncClient(timeout=10.0) as client:
-            await client.post(
+            resp = await client.post(
                 st.events_url,
                 content=raw,
                 headers={
@@ -200,6 +200,7 @@ def create_app(state: FakeSlackState | None = None) -> FastAPI:
                     "X-Slack-Signature": sig,
                 },
             )
+            resp.raise_for_status()
 
     @app.api_route("/api/{method}", methods=["GET", "POST"])
     async def slack_api(method: str, request: Request) -> Response:
@@ -491,7 +492,18 @@ def create_app(state: FakeSlackState | None = None) -> FastAPI:
         }
         if thread_ts:
             event["thread_ts"] = thread_ts
-        await _dispatch_event(event)
+        try:
+            await _dispatch_event(event)
+        except httpx.HTTPError as exc:
+            detail = (
+                f"{exc.response.status_code} {exc.response.text[:200]}"
+                if isinstance(exc, httpx.HTTPStatusError)
+                else str(exc)
+            )
+            return JSONResponse(
+                {"ok": False, "error": f"webhook_delivery_failed: {detail}"},
+                status_code=502,
+            )
         return JSONResponse({"ok": True, "ts": ts, "message": msg})
 
     @app.post("/_control/fault")
@@ -523,9 +535,11 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8066)
     parser.add_argument("--events-url", default=None)
-    parser.add_argument("--signing-secret", default="fake-slack-signing-secret")
+    parser.add_argument("--signing-secret", default="")
     parser.add_argument("--team-id", default="T_FAKE")
     args = parser.parse_args()
+    if args.events_url and not args.signing_secret:
+        parser.error("--signing-secret is required when --events-url is set")
     state = FakeSlackState(
         team_id=args.team_id,
         events_url=args.events_url,

@@ -2369,11 +2369,29 @@ class SwitchConfig(BaseSettings):
                     f"got {self.messaging_public_url!r}."
                 )
             if parts.scheme != "https":
-                raise ValueError(
-                    "MESSAGING_PUBLIC_URL must be https. Slack refuses to "
-                    "register an http redirect or event URL, so an http origin "
-                    f"cannot work, got {self.messaging_public_url!r}."
-                )
+                host = parts.hostname or ""
+                is_loopback = host.lower() == "localhost"
+                if not is_loopback:
+                    try:
+                        import ipaddress
+
+                        is_loopback = ipaddress.ip_address(host).is_loopback
+                    except ValueError:
+                        is_loopback = False
+                if parts.scheme == "http" and is_loopback:
+                    import logging
+
+                    logging.getLogger(__name__).warning(
+                        "MESSAGING_PUBLIC_URL is plain HTTP on loopback (%s); "
+                        "intended only for local E2E simulators.",
+                        self.messaging_public_url,
+                    )
+                else:
+                    raise ValueError(
+                        "MESSAGING_PUBLIC_URL must be https. Slack refuses to "
+                        "register an http redirect or event URL, so an http origin "
+                        f"cannot work, got {self.messaging_public_url!r}."
+                    )
         return self
 
     @model_validator(mode="after")

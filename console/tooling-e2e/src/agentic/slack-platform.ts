@@ -7,9 +7,10 @@ import type { ChatPlatform, PlatformActor, PlatformPost } from './platform.ts';
  * `console/tooling-e2e/fake-slack/server.py` and Switch's real `SlackAdapter`.
  *
  * On Slack, all Switch agents post through one bot user and differentiate by
- * per-message `username` (`"<agent_name> (AI agent)"`). `SlackPlatform` maps
- * that username back to the agent's logical id / synthetic author key so the
- * multi-party runner works identically on Slack and Mattermost.
+ * per-message `username` (`agent.field_label`, which is `display_name || name`,
+ * with no suffix). `SlackPlatform` resolves `msg.username` through registered
+ * agent labels back to the agent's synthetic author key so the multi-party
+ * runner works identically on Slack and Mattermost.
  */
 
 const AI_AGENT_SUFFIX = /\s*\(AI agent\)\s*$/i;
@@ -74,6 +75,7 @@ export class SlackPlatform implements ChatPlatform {
   readonly kind = 'slack' as const;
   private readonly sim: SlackSimClient;
   private readonly registeredUserIds = new Set<string>();
+  private readonly labelToAuthorKey = new Map<string, string>();
   private readonly botUserId: string;
 
   constructor(sim: SlackSimClient, botUserId: string) {
@@ -83,6 +85,11 @@ export class SlackPlatform implements ChatPlatform {
 
   registerActor(userId: string): void {
     this.registeredUserIds.add(userId);
+  }
+
+  /** Register a posted `username` label (e.g. `display_name` or `agent.name`) for an agent. */
+  registerAgentLabel(label: string, authorKey: string): void {
+    this.labelToAuthorKey.set(label.trim(), authorKey);
   }
 
   async post(params: {
@@ -117,9 +124,13 @@ export class SlackPlatform implements ChatPlatform {
     for (const msg of raw) {
       let authorId = msg.user;
       if (msg.user === this.botUserId && msg.username) {
-        const cleanName = msg.username.replace(AI_AGENT_SUFFIX, '').trim();
-        const synthetic = slackAuthorKeyForAgent(cleanName);
-        if (wanted.has(synthetic)) authorId = synthetic;
+        const rawLabel = msg.username.trim();
+        const strippedLabel = rawLabel.replace(AI_AGENT_SUFFIX, '').trim();
+        const mapped =
+          this.labelToAuthorKey.get(rawLabel) ??
+          this.labelToAuthorKey.get(strippedLabel) ??
+          slackAuthorKeyForAgent(strippedLabel);
+        if (wanted.has(mapped)) authorId = mapped;
       }
       if (!wanted.has(authorId)) continue;
       const { isStatusCard, turnState } = parseSlackStatusCard(msg);

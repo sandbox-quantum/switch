@@ -71,3 +71,13 @@ def test_slack_api_base_url_refuses_non_loopback_http_and_malformed_urls(
     monkeypatch.setenv("SLACK_API_BASE_URL", bad_url)
     with pytest.raises(ValueError):
         slack_api_base_url()
+
+
+def test_messaging_public_url_allows_loopback_http_and_refuses_remote_http() -> None:
+    from tests.switch_core.test_config_slack_app import _config
+
+    cfg = _config(messaging_public_url="http://127.0.0.1:8000")
+    assert cfg.messaging_public_url == "http://127.0.0.1:8000"
+
+    with pytest.raises(ValueError, match="MESSAGING_PUBLIC_URL must be https"):
+        _config(messaging_public_url="http://switch.example")

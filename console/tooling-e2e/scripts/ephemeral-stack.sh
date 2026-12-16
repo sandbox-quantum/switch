@@ -267,7 +267,8 @@ start_server() {
 }
 
 if [ "$LANE" = agentic ]; then
-  SLACK_SIM_SIGNING_SECRET="e2e-slack-signing-secret"
+  SLACK_SIM_SIGNING_SECRET="$(openssl rand -hex 16)"
+  printf '%s\n' "$SLACK_SIM_SIGNING_SECRET" >>"$SECRETS"
   echo "Starting Fake Slack server on 127.0.0.1:8066…"
   uv run --project core python "$HARNESS/fake-slack/server.py" \
     --host 127.0.0.1 --port 8066 \

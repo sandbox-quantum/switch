@@ -199,7 +199,19 @@ async function provisionSlackScenarioEnvironment(
       agents.set(spec.id, { id: spec.id, agent: created, bot: null });
     }
 
-    const bridge = await switchClient.defaultBridge('slack');
+    const bridge = await switchClient.slackBridgeForWorkspace(health.team_id);
+    const listedAgents = await switchClient.listAgents();
+    const displayNameById = new Map(
+      listedAgents
+        .filter((a) => a.displayName && a.displayName.trim() !== '')
+        .map((a) => [a.id, a.displayName!.trim()])
+    );
+    for (const entry of agents.values()) {
+      const authorKey = slackAuthorKeyForAgent(entry.agent.name);
+      platform.registerAgentLabel(entry.agent.name, authorKey);
+      const displayName = displayNameById.get(entry.agent.id);
+      if (displayName) platform.registerAgentLabel(displayName, authorKey);
+    }
     const roomSpecs: RoomSpec[] =
       scenario.rooms.length > 0
         ? scenario.rooms

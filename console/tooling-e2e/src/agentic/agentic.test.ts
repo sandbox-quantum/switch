@@ -966,7 +966,7 @@ rubric:
             ts: '1.000002',
             channel: 'C1',
             user: 'U_BOT',
-            username: 'e2e-claude (AI agent)',
+            username: 'Claude',
             text: '5432',
             blocks: [],
             thread_ts: '1.000000',
@@ -978,6 +978,9 @@ rubric:
     };
     const slackPlatform = new SlackPlatform(fakeSim as never, 'U_BOT');
     slackPlatform.registerActor('U_ALICE');
+    const agentKey = slackAuthorKeyForAgent('e2e-claude-abc');
+    slackPlatform.registerAgentLabel('e2e-claude-abc', agentKey);
+    slackPlatform.registerAgentLabel('Claude', agentKey);
 
     await expect(
       slackPlatform.post({
@@ -996,7 +999,6 @@ rubric:
     expect(ts).toBe('1.000010');
     expect(posted[0]).toMatchObject({ channelId: 'C1', userId: 'U_ALICE', threadTs: '1.000000' });
 
-    const agentKey = slackAuthorKeyForAgent('e2e-claude');
     const replies = await slackPlatform.postsFrom({
       channelId: 'C1',
       authorIds: [agentKey],

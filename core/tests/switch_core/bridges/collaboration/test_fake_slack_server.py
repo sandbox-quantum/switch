@@ -131,3 +131,50 @@ async def test_fake_slack_webhook_signature_verified_by_real_slack_installer() -
         query={},
         body=body,
     )
+
+
+async def test_fake_slack_control_post_message_fails_loudly_on_webhook_rejection(
+    monkeypatch: Any,
+) -> None:
+    mod = _load_fake_slack()
+    state = mod.FakeSlackState(
+        team_id="T_TEST",
+        events_url="http://127.0.0.1:1/messaging/slack/events",
+        signing_secret="test-secret",
+    )
+    app = mod.create_app(state)
+
+    class _RejectingClient:
+        def __init__(self, **_kw: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> _RejectingClient:
+            return self
+
+        async def __aexit__(self, *_args: Any) -> None:
+            return None
+
+        async def post(self, url: str, **_kw: Any) -> httpx.Response:
+            return httpx.Response(
+                401,
+                text="bad signature",
+                request=httpx.Request("POST", url),
+            )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8066"
+    ) as client:
+        monkeypatch.setattr(mod.httpx, "AsyncClient", _RejectingClient)
+        cid = (
+            await client.post("/api/conversations.create", json={"name": "ops"})
+        ).json()["channel"]["id"]
+        uid = (await client.post("/_control/users", json={"username": "alice"})).json()[
+            "user"
+        ]["id"]
+        resp = await client.post(
+            "/_control/messages",
+            json={"channel_id": cid, "user_id": uid, "text": "hello"},
+        )
+        assert resp.status_code == 502
+        assert resp.json()["ok"] is False
+        assert "401" in resp.json()["error"]
