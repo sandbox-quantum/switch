@@ -3890,6 +3890,17 @@ class Message(TenantScoped, Base):
             postgresql_where=text("thread_root_event_id IS NOT NULL"),
         ),
         UniqueConstraint("id", "tenant_id", name="uq_messages_id_tenant"),
+        # Deleting a client clears `sender_client_id` on what it sent
+        # (`fk_messages_sender_client`), which finds those rows by this pair.
+        # Without it each deleted client scanned the whole table: seconds a
+        # client once messages are in the millions. The unique index below
+        # covers only rows with a `client_txn_id`, so it cannot serve that.
+        Index(
+            "ix_messages_tenant_sender_client",
+            "tenant_id",
+            "sender_client_id",
+            postgresql_where=text("sender_client_id IS NOT NULL"),
+        ),
         # A sender's retry of the same part is the same row, never a second one.
         Index(
             "uq_messages_sender_client_txn",

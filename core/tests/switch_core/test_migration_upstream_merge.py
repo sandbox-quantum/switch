@@ -149,6 +149,7 @@ _AFTER_SEVENTEENTH = (
     "d5f1c3a8e204",  # user_skills.imported_at
     "d9e4f1a2b3c4",  # service_grants.destructive_mode and allowed_destructive_tools
     "8c41e7a2d5f3",  # trust agent inventory
+    "e7a41c9d2b63",  # the index for clearing a deleted client from messages
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
