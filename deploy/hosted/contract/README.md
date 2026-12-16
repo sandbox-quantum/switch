@@ -31,8 +31,8 @@ kept.
   (`box_namespace`), in `namespace`, or in `name` for the namespace itself; `names` lists the other names a service
   chooses at run time, each standing for every name of its shape. An empty `namespace` on a namespaced resource is a
   call across every namespace, needing a cluster-wide grant: the scaler's and the provisioner's `list` on
-  `statefulsets` is the paged list of every box StatefulSet (`labelSelector=app=switch-box`), one per pass instead of
-  one read per box. RBAC can't limit it by label, so grant exactly that: `list` on `apps/statefulsets`, in a
+  `statefulsets` is the list of every box StatefulSet (`labelSelector=app=switch-box`), from the API server's cache
+  (`resourceVersion=0`), at most once a minute instead of one read per box per round. RBAC can't limit it by label, so grant exactly that: `list` on `apps/statefulsets`, in a
   ClusterRole of its own bound to those two accounts, never `get` or `watch` across namespaces. Both read each box by
   name while the cluster refuses it (403), so the grant can follow the release. `groups` names the callers that are people, not
   service accounts (the migration copy runner's operators, each under their own sign-in), with the groups their

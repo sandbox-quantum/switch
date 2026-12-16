@@ -24,17 +24,17 @@ import ssl
 import threading
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import IO, Any, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request
 from uuid import UUID
 
 from . import list_shards
-from .box_listing import PAGE_TIMEOUT_S, BoxLister
+from .box_listing import PAGE_TIMEOUT_S, BoxLister, slim
 from .box_names import KNOWN_BOX_NAMESPACE_RE, is_box_keyed
 from .cluster_watch import ClusterWatch, RestartCounter, box_image, box_node, template_image
 from .evictions import EvictionWatch, status_document
@@ -59,6 +59,10 @@ ENROL_TIMEOUT_S = 10.0
 # scaler, eviction watch, cluster report and restarts all share one loop.
 KUBE_CALL_TIMEOUT_S = 5.0
 CORE_CALL_TIMEOUT_S = 10.0
+# The full round's box StatefulSet LIST (`box_listing`): taken at most this often, rounds in between reusing it, and
+# while it backs off after a failure, its last snapshot used up to this old.
+LIST_EVERY_S = 60.0
+LIST_STALE_S = 600.0
 RUNNING, STOPPED = "running", "stopped"
 # What the readers accept from the box map: exact box-keyed names, and person-keyed ones as before (`box_names`).
 NAMESPACE_RE = KNOWN_BOX_NAMESPACE_RE
@@ -621,8 +625,11 @@ def reconcile_once(
             if reported_missing is not None:
                 reported_missing.pop(machine_id, None)  # there again: a later loss is reported anew
             action, observed = decide(desired, replicas, ready)
-            if action and _listed(kube, namespace):
-                # Read at the round's start: the box is read again by name before it's written, as it always was.
+            if (action or (desired == RUNNING and observed != RUNNING)) and _listed(
+                kube, namespace
+            ):
+                # From the LIST, which can be a minute old: a box to be written, or one waiting to come up (whose wait
+                # may end in an error report), is read again by name and decided on that.
                 replicas, ready = kube.scale_now(namespace)  # type: ignore[attr-defined]
                 action, observed = decide(desired, replicas, ready)
             if action == "scale_up":
@@ -909,6 +916,7 @@ class KubeApi:
         self._token = token
         self._ctx = ssl.create_default_context(cafile=ca_file)
         self._template_images: dict[str, str | None] = {}
+        self._list_in_background = True
 
     def _call(
         self, method: str, path: str, body: dict | None = None, timeout: float = KUBE_CALL_TIMEOUT_S
@@ -929,12 +937,38 @@ class KubeApi:
             return json.load(r)
 
     def begin_round(self) -> None:
-        """A full round starts: every box's StatefulSet read in one LIST (`box_listing`), which `scale` then answers
-        from. Without the cluster's `list` grant, or if the LIST fails, `scale` reads box by box as before."""
+        """A full round starts: every box's StatefulSet from one LIST (`box_listing`), at most every `LIST_EVERY_S`,
+        which `scale` then answers from. Without the cluster's `list` grant, `scale` reads box by box as before. While
+        the LIST backs off after a failure with no snapshot young enough, this raises (`ListUnavailable`) and the
+        round's box steps wait; the fast passes go on starting and waking boxes, reading each by name."""
         lister = getattr(self, "_lister", None)
         if lister is None:
-            lister = self._lister = BoxLister(self._call, timeout=PAGE_TIMEOUT_S)
-        self._listed: dict[str, dict] | None = lister.read()
+            lister = self._lister = BoxLister(
+                self.open_list,
+                every_s=LIST_EVERY_S,
+                stale_s=LIST_STALE_S,
+                timeout=PAGE_TIMEOUT_S,
+                # Off the workers' loop, so a start or wake never waits behind it (a client made without
+                # `__init__`, as the contract's, lists in line).
+                background=getattr(self, "_list_in_background", False),
+            )
+        self._listed: dict[str, Any] | None = None
+        self._listed = lister.read()
+
+    @property
+    def list_mode(self) -> str | None:
+        """How the last full round read the boxes (`BoxLister.mode`), for the round's log line."""
+        lister = getattr(self, "_lister", None)
+        return lister.mode or None if lister is not None else None
+
+    def open_list(self, path: str, timeout: float) -> AbstractContextManager[IO[bytes]]:
+        """A GET whose reply is read as it streams in (the box StatefulSet LIST), on a connection of its own."""
+        req = Request(
+            self._server + path,
+            method="GET",
+            headers={"Authorization": "Bearer " + self._token, "Accept": "application/json"},
+        )
+        return _stream(req, self._ctx, timeout)
 
     def end_round(self) -> None:
         """The round is over: `scale` reads each box again (the fast passes look at a few boxes, freshly)."""
@@ -963,8 +997,9 @@ class KubeApi:
         ready = int(sts.get("status", {}).get("readyReplicas") or 0)
         self._template_images[namespace] = template_image(sts)
         listed = getattr(self, "_listed", None)
-        if listed is not None and namespace in listed:
-            listed[namespace] = sts
+        fresh = slim(sts) if listed is not None and namespace in listed else None
+        if fresh is not None and listed is not None:
+            listed[namespace] = fresh[1]  # kept in the snapshot, which later rounds may reuse
         return spec, ready
 
     def last_template_image(self, namespace: str) -> str | None:
@@ -1177,6 +1212,40 @@ def _open(
                 )
             return io.BytesIO(data)
     raise AssertionError("unreachable: the second attempt returns or raises")
+
+
+@contextmanager
+def _stream(req: Request, ctx: ssl.SSLContext | None, timeout: float) -> Iterator[IO[bytes]]:
+    """`req` on a connection of its own, its reply read as the caller goes (a large list never held whole): HTTPS, or
+    plain HTTP to this machine only, as `_open`. No redirects: a status from 300 up is an `HTTPError`, with at most
+    64 KiB of its body. A failed connection is a `URLError`."""
+    parts = urlsplit(req.full_url)
+    tunnel = parts.scheme == "http" and parts.hostname in LOOPBACK
+    if not parts.hostname or not (parts.scheme == "https" or tunnel):
+        raise URLError("only an https URL, or http on this machine, is called")
+    port = parts.port or (80 if tunnel else 443)
+    path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+    connection = (
+        http.client.HTTPConnection(parts.hostname, port, timeout=timeout)
+        if tunnel
+        else http.client.HTTPSConnection(
+            parts.hostname, port, timeout=timeout, context=_context_or_system(ctx)
+        )
+    )
+    try:
+        try:
+            connection.request(req.get_method(), path, headers=dict(req.header_items()))
+            response = connection.getresponse()
+        except (OSError, http.client.HTTPException) as exc:
+            raise URLError(exc) from None
+        if response.status >= 300:
+            body = response.read(64 * 1024)
+            raise HTTPError(
+                req.full_url, response.status, response.reason, response.headers, io.BytesIO(body)
+            )
+        yield response
+    finally:
+        connection.close()
 
 
 def _report_missing(

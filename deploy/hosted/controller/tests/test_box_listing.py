@@ -1,18 +1,29 @@
-"""One LIST of every box's StatefulSet per pass (`box_listing`), for the scaler's full round and the update pass.
+"""One LIST of every box's StatefulSet (`box_listing`), for the scaler's full round and the update pass.
 
-Against an in-memory API server at the HTTP-path level that copies what it answers, as a real one does: a pass over
-10,000 boxes makes one paged list and no per-box reads; a box is read again by name just before any write, and a
-change made after the list (`after_list`) is seen by that read; objects that aren't a box's are never used; and a
-cluster refusing the list (403) gets exactly today's per-box reads, call for call, with the list asked again only
-every ten minutes.
+Against an in-memory API server at the HTTP-path level that copies what it answers, as a real one does:
+- a pass over 10,000 boxes makes one list, from the API server's cache, and no per-box reads;
+- a server that ignores `limit` sends 50,000 boxes in one reply, which is read as it streams and kept small;
+- the scaler lists once a minute and reuses the list in between, re-reading by name any box it writes or that waits;
+- a failed list backs off, with the last list used while young enough, and never turns into a read per box;
+- a cluster refusing the list (403) gets exactly today's per-box reads, call for call;
+- a box is read again by name just before any write (`after_list` changes boxes after the list is served);
+- objects that aren't a box's are never used, and nothing of a StatefulSet's contents is logged.
 """
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import io
+import json
 import logging
 import math
 import re
+import threading
+import time
+import tracemalloc
+from collections.abc import Iterator
+from email.message import Message
 from typing import Any
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
@@ -22,8 +33,25 @@ import pytest
 from switch_hosted_controller import box_listing
 from switch_hosted_controller.box_image_rollout import Rollout, RolloutSettings, rollout_pass
 from switch_hosted_controller.box_image_update import BoxImageKubeApi
-from switch_hosted_controller.box_listing import BOX_SELECTOR, PAGE, RETRY_REFUSED_S, BoxLister
-from switch_hosted_controller.box_scaler import KubeApi, full_round, reconcile_once
+from switch_hosted_controller.box_listing import (
+    BACKOFF_FIRST_S,
+    BACKOFF_MAX_S,
+    BOX_SELECTOR,
+    PAGE,
+    RETRY_REFUSED_S,
+    BoxLister,
+    ListUnavailable,
+    open_from_call,
+    slim,
+)
+from switch_hosted_controller.box_scaler import (
+    LIST_EVERY_S,
+    LIST_STALE_S,
+    START_LIMIT_S,
+    KubeApi,
+    full_round,
+    reconcile_once,
+)
 from switch_hosted_controller.workers_main import Workers
 
 OLD = "registry.example/box@sha256:" + "1" * 64
@@ -55,7 +83,12 @@ def sts(
         },
         "spec": {
             "replicas": replicas,
-            "template": {"spec": {"containers": [{"name": "box", "image": image}]}},
+            "template": {
+                "spec": {
+                    "initContainers": [{"name": "starter", "image": image}],
+                    "containers": [{"name": "box", "image": image}],
+                }
+            },
         },
         "status": {"readyReplicas": ready},
     }
@@ -78,17 +111,33 @@ class Clock:
         return self.now
 
 
-class ApiServer:
-    """The Kubernetes API, as far as StatefulSets go: the list across namespaces (paged, by label) and each one and
-    its scale by name, keyed by (namespace, name). Every answer is a copy, as from a real server. Every call is logged
-    as (kind, namespace)."""
+def http_error(code: int, headers: dict[str, str] | None = None) -> HTTPError:
+    message = Message()
+    for key, value in (headers or {}).items():
+        message[key] = value
+    return HTTPError("https://cluster/x", code, "status", message, io.BytesIO(b""))
 
-    def __init__(self, objects: dict[str, dict[str, Any]], list_allowed: bool = True):
+
+class ApiServer:
+    """The Kubernetes API, as far as StatefulSets go: the list across namespaces (by label, paged unless
+    `ignore_limit`, as a cache without paging), and each one and its scale by name, keyed by (namespace, name). Every
+    answer is a copy, as from a real server. Every call is logged as (kind, namespace), each list's query in
+    `list_queries`. `list_fails` is a queue of statuses the next lists answer."""
+
+    def __init__(
+        self,
+        objects: dict[str, dict[str, Any]],
+        list_allowed: bool = True,
+        ignore_limit: bool = False,
+    ):
         self.objects = {
             (o["metadata"]["namespace"], o["metadata"]["name"]): o for o in objects.values()
         }
         self.list_allowed = list_allowed
+        self.ignore_limit = ignore_limit
         self.calls: list[tuple[str, str]] = []
+        self.list_queries: list[dict[str, list[str]]] = []
+        self.list_fails: list[HTTPError] = []
         self.after_list: Any = (
             None  # run once the last page is served: a change between the list and a write
         )
@@ -100,28 +149,43 @@ class ApiServer:
     def count(self, kind: str) -> int:
         return sum(1 for k, _ in self.calls if k == kind)
 
+    def by_name(self) -> list[tuple[str, str]]:
+        return [c for c in self.calls if c[0] != "list"]
+
+    def open_list(self, path: str, timeout: float = 0.0) -> io.BytesIO:
+        return io.BytesIO(json.dumps(self.call("GET", path)).encode())
+
     def call(self, method: str, path: str, body: Any = None, timeout: float = 0.0) -> Any:
         parts = urlsplit(path)
         if method == "GET" and parts.path == "/apis/apps/v1/statefulsets":
             self.calls.append(("list", ""))
-            if not self.list_allowed:
-                raise HTTPError(path, 403, "Forbidden", {}, None)  # type: ignore[arg-type]
             query = parse_qs(parts.query)
+            self.list_queries.append(query)
+            if not self.list_allowed:
+                raise http_error(403)
+            if self.list_fails:
+                raise self.list_fails.pop(0)
             assert query["labelSelector"] == [BOX_SELECTOR]
+            # The API server refuses a resourceVersion beside a page token.
+            assert not ("continue" in query and "resourceVersion" in query)
             start = int(query.get("continue", ["0"])[0])
             if start and self.expire_next_page:
                 self.expire_next_page = False
-                raise HTTPError(path, 410, "Gone", {}, None)  # type: ignore[arg-type]
-            limit = int(query["limit"][0])
+                raise http_error(410)
             labelled = [
                 o
                 for _, o in sorted(self.objects.items())
                 if (o["metadata"].get("labels") or {}).get("app") == "switch-box"
             ]
+            limit = len(labelled) + 1 if self.ignore_limit else int(query["limit"][0])
             more = start + limit < len(labelled)
             answer = {
+                "kind": "StatefulSetList",
+                "metadata": {
+                    "resourceVersion": "9",
+                    **({"continue": str(start + limit)} if more else {}),
+                },
                 "items": copy.deepcopy(labelled[start : start + limit]),
-                "metadata": {"continue": str(start + limit)} if more else {},
             }
             if not more and self.after_list is not None:
                 self.after_list()
@@ -135,7 +199,7 @@ class ApiServer:
         self.calls.append((kind, namespace))
         current = self.objects.get((namespace, name))
         if current is None:
-            raise HTTPError(path, 404, "Not Found", {}, None)  # type: ignore[arg-type]
+            raise http_error(404)
         if method == "GET":
             if scale:
                 return {"spec": {"replicas": current["spec"]["replicas"]}}
@@ -145,9 +209,10 @@ class ApiServer:
             return {}
         if method == "PATCH":
             if body["metadata"]["resourceVersion"] != current["metadata"]["resourceVersion"]:
-                raise HTTPError(path, 409, "Conflict", {}, None)  # type: ignore[arg-type]
-            for container in current["spec"]["template"]["spec"]["containers"]:
-                container["image"] = body["spec"]["template"]["spec"]["containers"][0]["image"]
+                raise http_error(409)
+            for group in ("initContainers", "containers"):
+                for container in current["spec"]["template"]["spec"][group]:
+                    container["image"] = body["spec"]["template"]["spec"][group][0]["image"]
             current["metadata"]["resourceVersion"] = str(
                 int(current["metadata"]["resourceVersion"]) + 1
             )
@@ -156,16 +221,21 @@ class ApiServer:
 
 
 class ScalerKube(KubeApi):
-    """The scaler's real client, on the in-memory API server."""
+    """The scaler's real client, on the in-memory API server, its LIST on the test's clock."""
 
     def __init__(self, server: ApiServer, clock: Clock | None = None):
         self._fake = server
         self._template_images = {}
         if clock is not None:
-            self._lister = BoxLister(self._call, clock)
+            self._lister = BoxLister(
+                self.open_list, clock, every_s=LIST_EVERY_S, stale_s=LIST_STALE_S
+            )
 
     def _call(self, method: str, path: str, body: dict | None = None, timeout: float = 0.0) -> dict:
         return self._fake.call(method, path, body)
+
+    def open_list(self, path: str, timeout: float = 0.0) -> io.BytesIO:  # type: ignore[override]
+        return self._fake.open_list(path, timeout)
 
     def enrol_code(self, namespace: str) -> str | None:
         return None
@@ -178,7 +248,7 @@ class PerBoxKube(ScalerKube):
     """The scaler's client as it was: no list."""
 
     def __getattribute__(self, name: str) -> Any:
-        if name in ("begin_round", "end_round", "from_listing"):
+        if name in ("begin_round", "end_round", "from_listing", "list_mode"):
             raise AttributeError(name)
         return super().__getattribute__(name)
 
@@ -214,84 +284,295 @@ def pages(objects: int) -> int:
     return math.ceil(objects / PAGE)
 
 
+def lister(server: ApiServer, clock: Clock | None = None, **kwargs: float) -> BoxLister:
+    return BoxLister(server.open_list, clock or Clock(), **kwargs)
+
+
 # ---- the list itself ----
 
 
-def test_twenty_thousand_boxes_in_one_paged_list_and_nothing_that_isnt_a_box():
+def test_twenty_thousand_boxes_from_the_cache_in_pages_and_nothing_that_isnt_a_box():
     boxes = {ns(i): sts(ns(i), 0, 0) for i in range(20_000)}
     boxes["other"] = not_a_box(ns(0), "other")  # another name in a box namespace
     boxes["system"] = not_a_box("kube-system", "box")  # the name, outside any box namespace
     server = ApiServer(boxes)
-    listed = BoxLister(server.call).read()
+    listed = lister(server).read()
     assert listed is not None and set(listed) == {ns(i) for i in range(20_000)}
-    assert all(o["metadata"]["name"] == "box" for o in listed.values())
     assert server.count("list") == pages(20_002)
     assert len(server.calls) == server.count("list")
+    # The first page from the API server's cache; each continued page by its token alone.
+    first, *rest = server.list_queries
+    assert first["resourceVersion"] == ["0"] and "continue" not in first
+    assert rest and all("continue" in q and "resourceVersion" not in q for q in rest)
+
+
+def test_a_server_that_ignores_the_page_size_sends_every_box_in_one_reply():
+    server = ApiServer({ns(i): sts(ns(i), 0, 0) for i in range(3_000)}, ignore_limit=True)
+    listed = lister(server).read()
+    assert listed is not None and len(listed) == 3_000
+    assert server.count("list") == 1
+
+
+def test_each_box_keeps_only_its_replicas_ready_and_images_frozen_and_shared():
+    boxes = {ns(i): sts(ns(i), 1, 1, NEW) for i in range(4)}
+    boxes[ns(9)] = sts(ns(9), 0, 0, OLD)
+    for box in boxes.values():
+        box["metadata"]["annotations"] = {"big": "x" * 5000}
+        box["spec"]["template"]["spec"]["containers"][0]["env"] = [{"name": "A", "value": "b"}]
+        box["spec"]["template"]["spec"]["volumes"] = [{"name": "data"}]
+    listed = lister(ApiServer(boxes)).read()
+    assert listed is not None
+    one = listed[ns(0)]
+    as_json = json.loads(
+        json.dumps(one, default=lambda o: dict(o) if hasattr(o, "keys") else list(o))
+    )
+    assert as_json == {
+        "spec": {
+            "replicas": 1,
+            "template": {
+                "spec": {
+                    "containers": [{"name": "box", "image": NEW}],
+                    "initContainers": [{"name": "starter", "image": NEW}],
+                }
+            },
+        },
+        "status": {"readyReplicas": 1},
+    }
+    assert all(listed[ns(i)] is one for i in range(4))  # one object for boxes in the same state
+    assert listed[ns(9)] is not one
+    with pytest.raises(TypeError):
+        one["spec"] = {}  # type: ignore[index]
+
+
+def test_fifty_thousand_full_size_boxes_in_one_reply_stay_small():
+    """The worst case: a server that ignores `limit` sends all 50,000 boxes, about 10 KB each (half a gigabyte), in
+    one reply. Read as it streams, the lister's memory stays a few MB, and so does what it keeps."""
+    count = 50_000
+    template = sts("NAMESPACE", 0, 0, OLD)
+    template["metadata"]["annotations"] = {"pad": "p" * 7000}
+    template["metadata"]["managedFields"] = [
+        {"manager": "kube-controller-manager", "fieldsV1": {"f:x": {}}}
+    ]
+    template["spec"]["template"]["spec"]["containers"][0]["env"] = [
+        {"name": f"E{i}", "value": "v" * 40} for i in range(30)
+    ]
+    item = json.dumps(template)
+    head, tail = item.split('"NAMESPACE"')
+    size = len(item) * count
+
+    class Reply(io.RawIOBase):
+        """The reply, made as it's read: never all in memory, here either."""
+
+        def __init__(self) -> None:
+            self.parts = self._parts()
+            self.left = b""
+
+        def _parts(self) -> Iterator[bytes]:
+            yield b'{"kind":"StatefulSetList","metadata":{"resourceVersion":"9"},"items":['
+            for i in range(count):
+                yield ((", " if i else "") + head + f'"{ns(i)}"' + tail).encode()
+            yield b"]}"
+
+        def readable(self) -> bool:
+            return True
+
+        def read(self, n: int = -1) -> bytes:
+            while len(self.left) < n:
+                part = next(self.parts, None)
+                if part is None:
+                    break
+                self.left += part
+            out, self.left = self.left[:n], self.left[n:]
+            return out
+
+    started = time.monotonic()
+    tracemalloc.start()
+    try:
+        listed = BoxLister(lambda path, timeout: Reply()).read()
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    took = time.monotonic() - started
+    assert listed is not None and len(listed) == count
+    assert size > 450_000_000
+    assert peak < 24 * 1024 * 1024, (
+        f"peak {peak / 1e6:.1f} MB"
+    )  # the namespaces themselves are about 5 MB
+    print(f"50k boxes, {size / 1e6:.0f} MB reply: peak {peak / 1e6:.1f} MB, {took:.1f}s")
+
+
+@pytest.mark.parametrize("chunk", [1, 7, 4096])
+def test_the_reply_is_read_right_across_any_chunk_boundary(monkeypatch, chunk):
+    monkeypatch.setattr(box_listing, "CHUNK", chunk)
+    boxes = {ns(i): sts(ns(i), i % 2, 0) for i in range(5)}
+    boxes[ns(1)]["metadata"]["annotations"] = {"note": 'é ☃ "quoted" \\ ]}'}
+    reply = json.dumps(
+        {"items": list(boxes.values()), "metadata": {"continue": ""}, "kind": "L"}, indent=1
+    )
+    listed = BoxLister(lambda path, timeout: io.BytesIO(reply.encode())).read()
+    assert listed is not None and sorted(listed) == sorted(boxes)
+    assert [listed[ns(i)]["spec"]["replicas"] for i in range(5)] == [0, 1, 0, 1, 0]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        b'{"items":null,"metadata":{}}',
+        b'{"items":[]}',
+        b"{}",
+    ],
+)
+def test_an_empty_list_reads_as_no_boxes(reply):
+    assert BoxLister(lambda path, timeout: io.BytesIO(reply)).read() == {}
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [b'{"items":[{"metadata":', b"[1,2]", b"not json", b'{"items":[{}] "x"', b""],
+)
+def test_a_reply_cut_short_or_out_of_shape_backs_off(reply):
+    with pytest.raises(ListUnavailable):
+        BoxLister(lambda path, timeout: io.BytesIO(reply)).read()
 
 
 def test_an_expired_page_token_starts_the_list_again_once():
     server = ApiServer({ns(i): sts(ns(i), 0, 0) for i in range(600)})
     server.expire_next_page = True
-    listed = BoxLister(server.call).read()
+    listed = lister(server).read()
     assert listed is not None and len(listed) == 600
     assert server.count("list") == 2 + pages(
         600
     )  # the first page, the expired one, then the whole list again
 
 
-def test_a_list_that_fails_for_another_reason_falls_back_for_that_pass_only():
+def test_a_failed_list_backs_off_doubling_and_uses_its_last_list_meanwhile():
+    clock = Clock()
     server = ApiServer({ns(0): sts(ns(0), 0, 0)})
-    real = server.call
-    failures = iter([HTTPError("x", 500, "Server Error", {}, None)])  # type: ignore[arg-type]
+    reader = lister(server, clock, every_s=60, stale_s=600)
+    first = reader.read()
+    assert reader.mode == "list"
+    server.list_fails = [http_error(500), http_error(429), http_error(503)]
+    clock.now += 60
+    assert reader.read() is first and reader.mode == "stale"  # failed: asked again in 30 s
+    lists = server.count("list")
+    clock.now += BACKOFF_FIRST_S - 1
+    assert reader.read() is first and server.count("list") == lists  # not asked again yet
+    clock.now += 1
+    assert reader.read() is first and server.count("list") == lists + 1  # failed again: now 60 s
+    clock.now += 2 * BACKOFF_FIRST_S - 1
+    reader.read()
+    assert server.count("list") == lists + 1
+    clock.now += 1
+    reader.read()
+    assert server.count("list") == lists + 2  # failed a third time: 120 s
+    clock.now += 4 * BACKOFF_FIRST_S
+    fresh = reader.read()
+    assert reader.mode == "list" and fresh is not first  # listed again: the wait starts over
+    assert len(server.by_name()) == 0  # never a read per box
 
-    def flaky(method: str, path: str, body: Any = None, timeout: float = 0.0) -> Any:
-        if path.startswith("/apis/apps/v1/statefulsets?"):
-            failure = next(failures, None)
-            if failure is not None:
-                raise failure
-        return real(method, path, body)
 
-    lister = BoxLister(flaky)
-    assert lister.read() is None
-    assert lister.read() is not None  # asked again at once: only a refusal waits
+def test_past_its_age_limit_the_last_list_isnt_used_and_the_pass_waits():
+    clock = Clock()
+    server = ApiServer({ns(0): sts(ns(0), 0, 0)})
+    reader = lister(server, clock, every_s=60, stale_s=600)
+    reader.read()
+    server.list_fails = [http_error(500)] * 20
+    clock.now += 601
+    with pytest.raises(ListUnavailable):
+        reader.read()
+    assert reader.mode == "off"
+    assert len(server.by_name()) == 0
 
 
-def test_a_reply_out_of_shape_falls_back():
-    assert BoxLister(lambda method, path, **_: {"kind": "Status"}).read() is None
+def test_a_retry_after_is_honoured_up_to_the_longest_wait():
+    clock = Clock()
+    server = ApiServer({ns(0): sts(ns(0), 0, 0)})
+    server.list_fails = [http_error(429, {"Retry-After": "120"})]
+    reader = lister(server, clock, stale_s=600)
+    with pytest.raises(ListUnavailable):
+        reader.read()
+    clock.now += 119
+    with pytest.raises(ListUnavailable):
+        reader.read()
+    assert server.count("list") == 1
+    clock.now += 1
+    assert reader.read() is not None
+
+
+def test_a_refused_list_reads_box_by_box_and_is_asked_again_later(caplog):
+    caplog.set_level(logging.INFO, logger=box_listing.__name__)
+    clock = Clock()
+    server = ApiServer({ns(0): sts(ns(0), 0, 0)}, list_allowed=False)
+    reader = lister(server, clock, every_s=60, stale_s=600)
+    assert reader.read() is None and reader.mode == "get"
+    clock.now += RETRY_REFUSED_S - 1
+    assert reader.read() is None
+    assert server.count("list") == 1
+    clock.now += 1
+    server.list_allowed = True
+    assert reader.read() is not None
+    assert sum("can't be listed" in r.getMessage() for r in caplog.records) == 1
 
 
 def test_no_statefulset_contents_are_logged_on_success_or_failure(caplog: pytest.LogCaptureFixture):
     caplog.set_level(logging.DEBUG)
     boxes = {ns(0): sts(ns(0), 0, 0), "other": not_a_box(ns(0), "other")}
-    BoxLister(ApiServer(boxes).call).read()
-    BoxLister(ApiServer(boxes, list_allowed=False).call).read()
-
-    def leaky(method: str, path: str, **_: Any) -> Any:
-        raise HTTPError(path, 500, f"error with {SECRET_IN_ENV}", {}, None)  # type: ignore[arg-type]
-
-    BoxLister(leaky).read()
-    BoxLister(
-        lambda method, path, **_: {"items": [not_a_box(ns(0), "x")], "metadata": {"continue": 7}}
-    ).read()
+    lister(ApiServer(boxes)).read()
+    lister(ApiServer(boxes, list_allowed=False)).read()
+    failing = ApiServer(boxes)
+    failing.list_fails = [http_error(500)]
+    with pytest.raises(ListUnavailable):
+        lister(failing).read()
+    leaky = json.dumps({"items": [not_a_box(ns(0), "x")], "metadata": {"continue": 7}})
+    with pytest.raises(ListUnavailable):
+        BoxLister(lambda path, timeout: io.BytesIO(leaky[:-30].encode())).read()
     assert caplog.records  # the failures were logged
     assert not [
         r for r in caplog.records if SECRET_IN_ENV in r.getMessage() or ns(0) in r.getMessage()
     ]
 
 
+def test_slim_leaves_out_anything_that_isnt_a_box():
+    assert slim(not_a_box(ns(0), "other")) is None
+    assert slim(not_a_box("kube-system", "box")) is None
+    assert (
+        slim({"metadata": {"name": "box", "namespace": ns(0)}, "spec": {"replicas": True}})[1][
+            "spec"
+        ]["replicas"]
+        == 0
+    )  # not a count: none
+
+
 # ---- the scaler's full round ----
 
 
-def test_a_full_round_over_10000_boxes_reads_them_in_one_paged_list():
+def test_a_full_round_over_10000_boxes_reads_them_in_one_list():
     boxes, box_map, core = fleet(10_000)
     server = ApiServer(boxes)
     workers = Workers(core, ScalerKube(server), lambda: box_map, SCALER)
-    for _ in range(2):
+    assert workers.run_round()["scaler"] == "ok"
+    # One list, in pages, and not one read or write of a single box.
+    assert server.count("list") == pages(10_000)
+    assert len(server.calls) == server.count("list")
+
+
+def test_rounds_within_a_minute_reuse_the_list(caplog):
+    caplog.set_level(logging.INFO, logger="switch_hosted_controller.workers_main")
+    boxes, box_map, core = fleet(100)
+    clock = Clock()
+    server = ApiServer(boxes)
+    workers = Workers(core, ScalerKube(server, clock), lambda: box_map, SCALER)
+    workers.run_round()
+    for _ in range(5):
+        clock.now += 10
         server.calls.clear()
         assert workers.run_round()["scaler"] == "ok"
-        # One list a round, in pages, and not one read or write of a single box.
-        assert server.count("list") == pages(10_000)
-        assert len(server.calls) == server.count("list")
+        assert server.calls == []  # nothing read: the list is reused, and every box is as wanted
+    clock.now += 10
+    workers.run_round()
+    assert server.count("list") == 1
+    rounds = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Round:")]
+    assert "list=list" in rounds[0] and "list=cached" in rounds[1]
 
 
 def test_only_a_box_being_scaled_is_read_by_name_and_just_before_its_write():
@@ -301,7 +582,7 @@ def test_only_a_box_being_scaled_is_read_by_name_and_just_before_its_write():
     expected: list[tuple[str, str]] = []
     for i in (7, 4242, 9999):
         expected += [("get_scale", ns(i)), ("get", ns(i)), ("patch_scale", ns(i))]
-    assert [c for c in server.calls if c[0] != "list"] == expected
+    assert server.by_name() == expected
     assert all(server.box(ns(i))["spec"]["replicas"] == 1 for i in (7, 4242, 9999))
 
 
@@ -320,6 +601,52 @@ def test_a_box_started_between_the_list_and_the_write_is_not_scaled_again():
     assert not [c for c in server.calls if c[0] == "patch_scale"]
 
 
+def test_a_box_that_came_up_after_the_list_is_never_reported_failed_from_it():
+    """A box waiting to come up past the start limit is reported failed: from a list a minute old, it's read again by
+    name first, and a box that has since come up is reported running instead."""
+    boxes, box_map, core = fleet(3)
+    for i in range(3):
+        boxes[ns(i)]["status"]["readyReplicas"] = 0
+    server = ApiServer(boxes)
+    kube = ScalerKube(server, Clock())
+    with full_round(kube):
+        pass  # the list, taken now
+    server.box(ns(1))["status"]["readyReplicas"] = 1  # came up since
+    started = 0.0
+    waiting = {machine(i): started for i in range(3)}
+    with full_round(kube):  # reused
+        reconcile_once(core, kube, box_map, waiting, now=lambda: started + START_LIMIT_S + 1)
+    assert (machine(1), "running") in core.observed
+    assert (machine(1), "error") not in core.observed
+    assert {n for k, n in server.calls if k == "get_scale"} == {ns(0), ns(1), ns(2)}
+
+
+def test_while_the_list_backs_off_rounds_use_the_last_one_then_wait_and_starts_go_on():
+    boxes, box_map, core = fleet(200)
+    clock = Clock()
+    server = ApiServer(boxes)
+    workers = Workers(core, ScalerKube(server, clock), lambda: box_map, SCALER)
+    workers.run_round()
+    server.list_fails = [http_error(500)] * 100
+    for _ in range(
+        6
+    ):  # ten minutes of failing lists: the last list is used, and no box is read by name
+        clock.now += 100
+        server.calls.clear()
+        assert workers.run_round()["scaler"] == "ok"
+        assert server.by_name() == []
+    clock.now += 100
+    server.calls.clear()
+    assert workers.run_round()["scaler"] == "failed"  # too old now: the round's box steps wait
+    assert server.by_name() == []
+    # A box Core wants started still is, by the fast pass, which reads only it, by name.
+    server.box(ns(5))["spec"]["replicas"] = 0
+    server.calls.clear()
+    workers._fast_pass(core.listed, {machine(5)})
+    assert server.by_name()[-1] == ("patch_scale", ns(5))
+    assert {n for _, n in server.by_name()} == {ns(5)}
+
+
 def test_a_box_the_list_lacks_is_read_by_name_so_a_missing_box_is_still_reported():
     boxes, box_map, core = fleet(5)
     boxes[ns(1)]["metadata"]["labels"] = {}  # made by hand before the operator: no label
@@ -329,11 +656,7 @@ def test_a_box_the_list_lacks_is_read_by_name_so_a_missing_box_is_still_reported
     kube = ScalerKube(server)
     with full_round(kube):
         steps = reconcile_once(core, kube, box_map)
-    assert [c for c in server.calls if c[0] != "list"] == [
-        ("get_scale", ns(1)),
-        ("get", ns(1)),
-        ("get_scale", ns(2)),
-    ]
+    assert server.by_name() == [("get_scale", ns(1)), ("get", ns(1)), ("get_scale", ns(2))]
     assert {s.machine_id for s in steps} == {machine(i) for i in (0, 1, 3, 4)}
     assert (machine(2), "error") in core.observed
 
@@ -356,25 +679,17 @@ def test_a_cluster_without_the_list_grant_gets_exactly_todays_reads(
     assert server.calls[1:] == today.calls  # then today's round, call for call
     assert sum("can't be listed" in r.getMessage() for r in caplog.records) == 1
 
-    # Within ten minutes the list isn't asked again: every round is today's.
-    for _ in range(3):
+    for _ in range(3):  # within ten minutes it isn't asked again: every round is today's
         clock.now += 60
         server.calls.clear()
         workers.run_round()
         assert server.count("list") == 0
         assert server.count("get_scale") == 40 and server.count("get") == 40
 
-    # Then it's asked again, still refused, with no second line.
-    clock.now += RETRY_REFUSED_S
-    server.calls.clear()
-    caplog.clear()
-    with caplog.at_level(logging.INFO, logger=box_listing.__name__):
-        workers.run_round()
-    assert server.count("list") == 1
-    assert not [r for r in caplog.records if "can't be listed" in r.getMessage()]
-
-    # Once granted, the next try lists, and the round reads no box by name.
-    server.list_allowed = True
+    server.list_allowed = (
+        True  # once granted, the next try lists, and the round reads no box by name
+    )
+    server.box(ns(5))["status"]["readyReplicas"] = 1  # the box started above has come up
     clock.now += RETRY_REFUSED_S
     server.calls.clear()
     workers.run_round()
@@ -412,9 +727,14 @@ def test_the_dead_code_restart_reads_the_box_again_first():
     clock = iter(range(0, 10_000, 1000))
     with full_round(kube):
         reconcile_once(core, kube, box_map, codes=Codes(), now=lambda: float(next(clock)))  # type: ignore[arg-type]
-    # Only the box still up and not ready is restarted; each was read by name before deciding.
-    assert [c for c in server.calls if c[0] == "patch_scale"] == [("patch_scale", ns(0))]
+    # Each was read by name before deciding: only the box still up and not ready is restarted (scaled to 0), the one
+    # that came up is left alone, and the one stopped meanwhile is started, as Core wants.
     assert {n for k, n in server.calls if k == "get_scale"} == {ns(0), ns(1), ns(2)}
+    assert [c for c in server.calls if c[0] == "patch_scale"] == [
+        ("patch_scale", ns(0)),
+        ("patch_scale", ns(2)),
+    ]
+    assert [server.box(ns(i))["spec"]["replicas"] for i in range(3)] == [0, 1, 1]
 
 
 # ---- the operator's update pass ----
@@ -424,17 +744,38 @@ def settings_for(canary: int) -> RolloutSettings:
     return RolloutSettings(image=NEW, allowed=frozenset({OLD}), canary=frozenset({ns(canary)}))
 
 
-def test_an_update_pass_over_10000_boxes_reads_them_in_one_paged_list():
+def images(server: ApiServer) -> BoxImageKubeApi:
+    return BoxImageKubeApi(server.call, server.open_list)
+
+
+def test_an_update_pass_over_10000_boxes_reads_them_in_one_list():
     boxes = {ns(i): sts(ns(i), 1, 1, NEW) for i in range(10_000)}
     boxes[ns(1)] = sts(ns(1), 0, 0, OLD)  # the canary, asleep on the old image
     server = ApiServer(boxes)
-    state = rollout_pass(
-        BoxImageKubeApi(server.call), sorted(boxes), settings_for(1), Rollout(), 0.0
-    )
+    state = rollout_pass(images(server), sorted(boxes), settings_for(1), Rollout(), 0.0)
     assert server.count("list") == pages(10_000)
+    assert server.list_queries[0]["resourceVersion"] == ["0"]
     # The one box moved is read again by name just before its write; no other box is read by name.
-    assert [c for c in server.calls if c[0] != "list"] == [("get", ns(1)), ("patch", ns(1))]
+    assert server.by_name() == [("get", ns(1)), ("patch", ns(1))]
     assert set(state.moved) == {ns(1)}
+
+
+def test_each_update_pass_lists_afresh():
+    boxes = {ns(i): sts(ns(i), 1, 1, NEW) for i in range(10)}
+    server = ApiServer(boxes)
+    api = images(server)
+    rollout_pass(api, sorted(boxes), settings_for(1), Rollout(), 0.0)
+    rollout_pass(api, sorted(boxes), settings_for(1), Rollout(), 60.0)
+    assert server.count("list") == 2
+
+
+def test_an_update_pass_while_the_list_backs_off_waits_rather_than_read_each_box():
+    boxes = {ns(i): sts(ns(i), 0, 0, OLD) for i in range(30)}
+    server = ApiServer(boxes)
+    server.list_fails = [http_error(503)]
+    with pytest.raises(ListUnavailable):
+        rollout_pass(images(server), sorted(boxes), settings_for(1), Rollout(), 0.0)
+    assert server.by_name() == []
 
 
 def test_an_update_pass_without_the_list_grant_reads_each_box_as_today():
@@ -451,9 +792,9 @@ def test_an_update_pass_without_the_list_grant_reads_each_box_as_today():
     rollout_pass(PerBoxImages(today.call), sorted(boxes), settings_for(1), Rollout(), 0.0)
 
     server = ApiServer(boxes, list_allowed=False)
-    api = BoxImageKubeApi(server.call)
+    api = images(server)
     clock = Clock()
-    api._lister = BoxLister(server.call, clock)
+    api._lister = BoxLister(server.open_list, clock)
     first = rollout_pass(api, sorted(boxes), settings_for(1), Rollout(), 0.0)
     assert server.calls[0] == ("list", "")
     assert server.calls[1:] == today.calls
@@ -473,9 +814,7 @@ def test_a_box_woken_between_the_list_and_the_write_is_never_patched():
         server.box(ns(1))["spec"]["replicas"] = 1
 
     server.after_list = woken
-    state = rollout_pass(
-        BoxImageKubeApi(server.call), sorted(boxes), settings_for(1), Rollout(), 0.0
-    )
+    state = rollout_pass(images(server), sorted(boxes), settings_for(1), Rollout(), 0.0)
     assert ("get", ns(1)) in server.calls  # read again by name, and found awake
     assert not state.moved
     assert not [c for c in server.calls if c[0] == "patch"]
@@ -488,18 +827,108 @@ def test_a_box_the_update_list_lacks_is_read_by_name_and_non_boxes_are_never_tou
     boxes["system"] = not_a_box("kube-system", "box")
     server = ApiServer(boxes)
     rollout_pass(
-        BoxImageKubeApi(server.call),
+        images(server),
         [ns(0), ns(1), ns(2), ns(9)],
         RolloutSettings(image=NEW, allowed=frozenset({OLD})),
         Rollout(),
         0.0,
     )
-    assert [c for c in server.calls if c[0] != "list"] == [("get", ns(2)), ("get", ns(9))]
-    assert (
-        server.objects[(ns(0), "other")]["spec"]["template"]["spec"]["containers"][0]["image"]
-        == OLD
+    assert server.by_name() == [("get", ns(2)), ("get", ns(9))]
+    for key in ((ns(0), "other"), ("kube-system", "box")):
+        assert server.objects[key]["spec"]["template"]["spec"]["containers"][0]["image"] == OLD
+
+
+def test_a_client_without_a_streaming_read_still_lists():
+    server = ApiServer({ns(0): sts(ns(0), 0, 0)})
+    assert BoxLister(open_from_call(server.call)).read() is not None
+
+
+# ---- off the loop, and the alert ----
+
+
+class SlowServer(ApiServer):
+    """Its list waits until `go` is set, as 50,000 boxes take seconds to send."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.go = threading.Event()
+        self.go.set()
+        self.listing = threading.Event()
+
+    def open_list(self, path: str, timeout: float = 0.0) -> io.BytesIO:
+        self.listing.set()
+        assert self.go.wait(10)
+        return super().open_list(path, timeout)
+
+
+def test_a_wake_during_a_slow_list_isnt_delayed():
+    boxes, box_map, core = fleet(100)
+    clock = Clock()
+    server = SlowServer(boxes)
+    kube = ScalerKube(server)
+    kube._lister = BoxLister(
+        kube.open_list, clock, every_s=LIST_EVERY_S, stale_s=LIST_STALE_S, background=True
     )
+    workers = Workers(core, kube, lambda: box_map, SCALER)
     assert (
-        server.objects[("kube-system", "box")]["spec"]["template"]["spec"]["containers"][0]["image"]
-        == OLD
-    )
+        workers.run_round()["scaler"] == "failed"
+    )  # the first list is on its way: the round's box steps wait
+    kube._lister.wait(10)
+    assert workers.run_round()["scaler"] == "ok"
+    # A minute on, the next list is slow: the round goes on with the last one, without waiting.
+    clock.now += LIST_EVERY_S
+    server.go.clear()
+    server.listing.clear()
+    started = time.monotonic()
+    assert workers.run_round()["scaler"] == "ok"
+    assert server.listing.wait(5)  # the list is running, and the round didn't wait for it
+    server.box(ns(5))["spec"]["replicas"] = 0
+    server.calls.clear()
+    workers._fast_pass(core.listed, {machine(5)})  # a wake, while the list still runs
+    assert time.monotonic() - started < 2
+    assert server.by_name()[-1] == ("patch_scale", ns(5))
+    server.go.set()
+    kube._lister.wait(10)
+    assert kube._lister.read() is not None and kube._lister.mode == "list"
+
+
+def test_an_update_pass_in_the_background_never_waits_for_its_list():
+    boxes = {ns(i): sts(ns(i), 1, 1, NEW) for i in range(5)}
+    server = SlowServer(boxes)
+    server.go.clear()
+    api = BoxImageKubeApi(server.call, server.open_list, every_s=60, stale_s=180, background=True)
+    started = time.monotonic()
+    with pytest.raises(
+        ListUnavailable
+    ):  # the first list is still on its way: the pass waits for the next
+        rollout_pass(api, sorted(boxes), settings_for(1), Rollout(), 0.0)
+    assert time.monotonic() - started < 2
+    server.go.set()
+    api._lister.wait(10)
+    rollout_pass(api, sorted(boxes), settings_for(1), Rollout(), 60.0)
+    assert server.by_name() == []
+
+
+def test_a_list_failing_for_ten_minutes_alerts_once(caplog):
+    caplog.set_level(logging.WARNING, logger=box_listing.__name__)
+    clock = Clock()
+    server = ApiServer({ns(0): sts(ns(0), 0, 0)})
+    reader = lister(server, clock, every_s=60, stale_s=600)
+    reader.read()
+    server.list_fails = [http_error(500)] * 100
+
+    def alerts() -> int:
+        return sum("Box StatefulSets ALERT" in r.getMessage() for r in caplog.records)
+
+    for _ in range(9):
+        clock.now += 60
+        reader.read()
+    assert alerts() == 0
+    for _ in range(10):
+        clock.now += 120
+        with contextlib.suppress(ListUnavailable):
+            reader.read()
+    assert alerts() == 1
+    server.list_fails = []
+    clock.now += BACKOFF_MAX_S
+    assert reader.read() is not None and alerts() == 1

@@ -72,8 +72,9 @@ import ssl
 import threading
 import time
 from collections.abc import Callable, Mapping, MutableMapping
+from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
@@ -200,6 +201,10 @@ class InClusterKubeApi(KubeApi):
     ) -> dict:
         self._token = read_token(self._token_file)
         return super()._call(method, path, body, timeout)
+
+    def open_list(self, path: str, timeout: float) -> AbstractContextManager[IO[bytes]]:
+        self._token = read_token(self._token_file)
+        return super().open_list(path, timeout)
 
     def _list(self, base: str, decode: Callable[[Any], dict[str, str]]) -> ShardedList:
         """One of the add-only lists, every shard by name (`list_shards`): the account's `get` on those names,
@@ -568,7 +573,9 @@ class Workers:
             ),  # a count only, never a name (`box_names`)
             self._scaled,
             0 if self.watch is None else self.watch.found,
-            " ".join(f"{name}={state}" for name, state in outcome.items()),
+            " ".join(f"{name}={state}" for name, state in outcome.items())
+            # How the round read the boxes, where the client reads them in one LIST (`box_listing`).
+            + (f" list={mode}" if (mode := getattr(self.kube, "list_mode", None)) else ""),
             took,
             " ".join(f"{name.replace(' ', '_')}={secs:.1f}s" for name, secs in self._took.items()),
         )

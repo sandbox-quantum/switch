@@ -32,6 +32,7 @@ import argparse
 import base64
 import copy
 import hashlib
+import io
 import ipaddress
 import json
 import re
@@ -483,6 +484,10 @@ def _client(cls: type, cluster: Cluster, *args: Any) -> Any:
     client._server = "https://kubernetes.example"
     client._call = lambda method, path, body=None, content_type=None, **_: cluster.call(
         method, path, body, content_type
+    )
+    # A LIST's reply as a stream, from the same server (`box_listing`).
+    client.open_list = lambda path, timeout=None: io.BytesIO(
+        json.dumps(cluster.call("GET", path)).encode()
     )
     for name, value in args:
         setattr(client, name, value)
@@ -2322,6 +2327,10 @@ LOG_LINES: list[dict[str, Any]] = [
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT", "source": "box_operator.py",
      "pages": True, "only_with_any_of": ["removal", "retired"]},
     {"service": "switch-egress-lists", "words": "egress-held ALERT", "source": "egress_lists.py", "pages": True},
+    # The box StatefulSet list failing for 10 minutes: the scaler's full rounds and the update pass wait on it.
+    {"service": "switch-hosted-workers", "words": "Box StatefulSets ALERT", "source": "box_listing.py", "pages": True},
+    {"service": "switch-hosted-provisioner", "words": "Box StatefulSets ALERT", "source": "box_listing.py",
+     "pages": True},
     # The egress layouts: leaving `sharded` any way but `unsharding`, with the login shards still holding logins.
     {"service": "switch-egress-lists", "words": "Egress ALERT", "source": "egress_lists.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: a pool box being bound already has another owner",
