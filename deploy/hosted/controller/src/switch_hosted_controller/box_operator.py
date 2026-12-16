@@ -2273,6 +2273,11 @@ class BoxOperator:
                     raise ProvisionFailed("object_refused") from None
             if action.direction == "back":
                 note_moved_back(self._rollout, namespace)
+            else:
+                # Pressed: Core watches its start now (and moves it back if it fails), so it leaves the rollout's own
+                # watch, even if the rollout's pass moved it while Core had it asleep for the press. A press never
+                # stops the fleet's rollout.
+                self._rollout.moved.pop(namespace, None)
             self._save_rollout(self._clock())
         except ProvisionFailed as failure:
             failed_at = failure.code

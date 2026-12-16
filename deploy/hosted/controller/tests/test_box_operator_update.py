@@ -566,3 +566,25 @@ def test_releases_past_what_core_takes_are_dropped_with_an_alert(monkeypatch, ca
     config = cfg(allowed_images=[OLD], releases={TARGET: "0.3.0", OLD: "0.2.9"})
     assert config.releases == {TARGET: "0.3.0"}
     assert "Box operator ALERT: more release names than Core takes" in caplog.text
+
+
+def test_a_box_the_rollout_moved_then_pressed_never_stops_the_rollout():
+    """Found on a local cluster: Core put a pressed box to sleep, the rollout's own pass moved it meanwhile (an asleep
+    box behind its target), and when it then failed to come ready the rollout's wake check stopped the fleet. Once
+    pressed, a box leaves the rollout's watch, whichever moved it."""
+    rollout_kube = RolloutKube([BOX_A])
+    clock = Clock()
+    core = FakeCore([update_action()])
+    op = operator_with(core, rollout_kube, clock)
+    _open(op)
+    assert BOX_A in op._rollout.moved  # the rollout's own pass moved the asleep box
+    op._rollout_checked = clock.now
+    op.run_once()
+    assert core.calls == [("result", "u1", "done", BOX_A, None)]
+    assert BOX_A not in op._rollout.moved
+    # Woken, and never ready on the new image: not the rollout's to stop on.
+    rollout_kube.sts[BOX_A]["spec"]["replicas"] = 1
+    clock.now += 10_000
+    op._rollout_checked = None
+    op.rollout_once()
+    assert op._rollout.stopped is None
