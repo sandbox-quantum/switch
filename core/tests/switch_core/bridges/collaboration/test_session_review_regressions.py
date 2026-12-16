@@ -11,6 +11,7 @@ from switch_core.bridges.collaboration import cooldown as cooldown_module
 from switch_core.bridges.collaboration.adapter import RichContentThrottled, TurnActivity
 from switch_core.bridges.collaboration.session.renderers.slack import (
     render_activity_plan,
+    render_activity_stream,
     render_request,
 )
 from switch_core.bridges.collaboration.slack.adapter import (
@@ -33,22 +34,39 @@ from .test_session_questions_cards import FORM, _requests
     ("status", "title", "counted"),
     [
         ("running", "Working… · 1m 30s", "60 tool calls"),
-        ("completed", "11 earlier lines not shown", "Switch session"),
+        ("completed", "Worked for 1m 30s", "Switch session"),
     ],
 )
-def test_a_cut_plan_keeps_the_newest_steps_and_accounts_for_all(status, title, counted):
-    """A list cut to what Slack takes keeps the newest steps. A running turn's
-    first card counts every call it made; an ended one's header says what it
-    left out."""
+def test_a_long_turn_draws_where_it_stands_and_counts_every_call(
+    status, title, counted
+):
+    """A turn's finished calls are not listed one by one. A running turn's first
+    card counts every call it made, and nothing in the header speaks of lines
+    left out, because none are."""
     items = [_item(itemId=f"step-{i}", title=f"Step {i}") for i in range(60)]
 
     plan = render_activity_plan(items, _turn(status), elapsed_seconds=90).blocks[0]
 
-    assert len(plan["tasks"]) == 50
     assert title in plan["title"]
-    assert plan["tasks"][0]["task_id"] == "switch-session"
+    assert "not shown" not in plan["title"]
+    assert [task["task_id"] for task in plan["tasks"]] == ["switch-session"]
     assert plan["tasks"][0]["title"] == counted
-    assert plan["tasks"][1]["task_id"] == "step-11"
+
+
+@pytest.mark.parametrize("render", [render_activity_plan, render_activity_stream])
+def test_the_open_calls_are_cut_to_the_cards_slack_takes(render):
+    """Slack caps a plan block at fifty cards, so sixty calls open at once are
+    cut to fit, and the session card is still the first of them."""
+    items = [
+        _item(itemId=f"step-{i}", title=f"Step {i}", status="in-progress")
+        for i in range(60)
+    ]
+
+    plan = render(items, _turn("running"), elapsed_seconds=90).blocks[0]
+
+    assert len(plan["tasks"]) == 50
+    assert plan["tasks"][0]["title"] == "60 tool calls"
+    assert all(task["status"] == "in_progress" for task in plan["tasks"])
 
 
 def test_a_finished_plan_counts_the_steps_it_ran_not_the_ones_it_shows():

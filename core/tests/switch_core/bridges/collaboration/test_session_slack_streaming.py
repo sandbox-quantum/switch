@@ -19,14 +19,14 @@ plan chunks at all still draws its blocks, and a plan with no cards in it draws
 neither itself nor its title. So the header moved onto the newest section, and
 the Console link moved into the first row of every section.
 
-Three blocks rotate — a line saying what is no longer shown, then the newest two
-sections — and a turn of any length draws the same three. A section holds
-forty-nine of the turn's cards, the fiftieth row being the session card, because
-Slack caps a plan block at fifty.
+The message is one plan block, in `switch-steps-top`, holding where the turn
+stands now: the session card, the agent's plan, and what is running. The stop
+control, while there is one, follows it in `switch-interrupt`. A turn of any
+length draws those two blocks and no more.
 
 What these cover is the adapter's half: that it opens a stream where it can,
-sends only what moved, discloses what it had to leave out, stops at the end of
-the turn, and falls back visibly to an ordinary post everywhere else.
+sends only what moved, stops at the end of the turn, and falls back visibly to
+an ordinary post everywhere else.
 """
 
 from __future__ import annotations
@@ -161,12 +161,12 @@ async def test_the_asker_is_whoever_last_spoke_in_the_thread_and_not_a_bot() -> 
 # ── Sending only what moved ──────────────────────────────────────────────────
 
 
-async def test_only_the_sections_that_moved_are_appended() -> None:
+async def test_an_update_rewrites_the_one_plan_block_in_one_chunk() -> None:
     """The whole point of a stream over an edit.
 
     An edit replaces the message's whole blocks array; an append replaces the
-    one block it names. A section is rewritten whole, and a message with one
-    section in it is one chunk however much of the turn changed.
+    one block it names. The plan block is rewritten whole, so a message is one
+    chunk however much of the turn changed.
     """
     client = FakeWebClient()
     adapter = _adapter(client)
@@ -184,45 +184,31 @@ async def test_only_the_sections_that_moved_are_appended() -> None:
     later = _chunks(client)[1]
     assert [c["type"] for c in later] == ["blocks"]
     assert later[0]["blocks"][0]["title"] == "Working… · 5s"
+    # Only what is running now: the call that finished leaves the block.
     assert [(t["title"], t["status"]) for t in later[0]["blocks"][0]["tasks"][1:]] == [
-        ("Read", "complete"),
         ("Grep", "in_progress"),
     ]
 
 
-async def test_a_blocks_chunk_never_carries_more_than_one_plan() -> None:
+async def test_the_stream_is_one_plan_block_however_long_the_turn() -> None:
     """Measured, not read: Slack refuses a `blocks` chunk holding two plan
-    blocks and takes the whole append with it. Several such chunks in one
-    append are fine, which is how both pages move together."""
+    blocks and takes the whole append with it. The turn is drawn in one plan
+    block, so a long turn sends one such chunk and never a second plan."""
     client = FakeWebClient()
     adapter = _adapter(client)
-    many = [_tool(f"t{n}", f"Tool {n}", status="completed") for n in range(50)]
+    many = [_tool(f"t{n}", f"Tool {n}", status="completed") for n in range(120)]
 
-    await adapter.post_rich(CHANNEL, "Agent", TurnActivity(many, _turn()), THREAD)
+    await adapter.post_rich(
+        CHANNEL, "Agent", TurnActivity(many, _turn(), interrupt_turn_id=TURN), THREAD
+    )
 
     sent = [c for c in _chunks(client)[0] if c["type"] == "blocks"]
-    assert len(sent) == 2
     assert all(len(chunk["blocks"]) == 1 for chunk in sent)
-
-
-async def test_a_section_that_did_not_move_is_not_sent_again() -> None:
-    """A full section is fifty cards and several kilobytes. Once a step lands in
-    one it never moves to another, so a settled section is left where it is."""
-    client = FakeWebClient()
-    adapter = _adapter(client)
-    many = [_tool(f"t{n}", f"Tool {n}", status="completed") for n in range(50)]
-
-    ref = await adapter.post_rich(
-        CHANNEL, "Agent", TurnActivity(many, _turn(), 1.0), THREAD
-    )
-    over = [*many, _tool("t50", "Tool 50", status="completed")]
-    await adapter.update_rich(
-        CHANNEL, "Agent", ref, TurnActivity(over, _turn(), 9.0), THREAD
-    )
-
-    later = [c for c in _chunks(client)[1] if c["type"] == "blocks"]
-    assert len(later) == 1
-    assert later[0]["blocks"][0]["title"] == "Working… · 5s"
+    assert [chunk["blocks"][0]["block_id"] for chunk in sent] == [
+        "switch-steps-top",
+        "switch-interrupt",
+    ]
+    assert [chunk["blocks"][0]["type"] for chunk in sent] == ["plan", "actions"]
 
 
 async def test_a_publish_that_changed_nothing_appends_nothing() -> None:
@@ -237,27 +223,33 @@ async def test_a_publish_that_changed_nothing_appends_nothing() -> None:
     assert len(client.appended) == 1
 
 
-async def test_the_clock_moves_the_live_section_and_nothing_above_it() -> None:
+async def test_the_clock_moves_the_plan_block_and_nothing_else() -> None:
     """What the second message existed to buy, bought inside the first.
 
-    The clock is in a block's heading now rather than in a header of its own, so
+    The clock is in the block's heading rather than in a header of its own, so
     a tick rewrites that block — there is no call that moves a block's title on
-    its own. What it must not do is disturb a settled section above it, which is
-    the one a reader is likely to have open.
+    its own. The stop control under it does not move.
     """
     client = FakeWebClient()
     adapter = _adapter(client)
     many = [_tool(f"t{n}", f"Tool {n}", status="completed") for n in range(50)]
 
     ref = await adapter.post_rich(
-        CHANNEL, "Agent", TurnActivity(many, _turn(), 65.0), THREAD
+        CHANNEL,
+        "Agent",
+        TurnActivity(many, _turn(), 65.0, interrupt_turn_id=TURN),
+        THREAD,
     )
     await adapter.update_rich(
-        CHANNEL, "Agent", ref, TurnActivity(many, _turn(), 125.0), THREAD
+        CHANNEL,
+        "Agent",
+        ref,
+        TurnActivity(many, _turn(), 125.0, interrupt_turn_id=TURN),
+        THREAD,
     )
 
     assert [c["blocks"][0]["block_id"] for c in _chunks(client)[1]] == [
-        "switch-interrupt"
+        "switch-steps-top"
     ]
     assert _chunks(client)[1][0]["blocks"][0]["title"] == "Working… · 2m"
 
@@ -268,47 +260,28 @@ async def test_a_detail_is_rich_text_because_that_is_what_a_card_takes() -> None
     Measured, not read: `details` on a `task_update` chunk is a plain string and
     the live API refuses every rich_text form of it, while `details` on a
     `task_card` inside a `plan` block requires rich_text and refuses the string.
-    Every card the message holds is now in a block, the session card included,
-    so all of them take the second shape — and getting it wrong takes down the
-    whole append.
+    Every card the message holds is in a block, so all of them take the second
+    shape — and getting it wrong takes down the whole append.
     """
     client = FakeWebClient()
     adapter = _adapter(client)
-
-    await adapter.post_rich(
-        CHANNEL,
-        "Agent",
-        TurnActivity(
-            [_tool("t1", "Read", status="completed", text="312 lines")],
-            _turn(),
-        ),
-        THREAD,
+    step = _tool("t1", "Read config.yaml").model_copy(
+        update={"description": "Check the retry setting"}
     )
 
+    await adapter.post_rich(CHANNEL, "Agent", TurnActivity([step], _turn()), THREAD)
+
+    assert _steps(client)[0]["title"] == "Check the retry setting"
     assert _steps(client)[0]["details"]["type"] == "rich_text"
     assert _steps(client)[0]["details"]["elements"][0]["elements"][0] == {
         "type": "text",
-        "text": "312 lines",
+        "text": "Read config.yaml",
     }
 
 
-async def test_the_session_card_is_in_every_section() -> None:
-    client = FakeWebClient()
-    adapter = _adapter(client)
-    many = [_tool(f"t{n}", f"Tool {n}", status="completed") for n in range(60)]
-
-    await adapter.post_rich(CHANNEL, "Agent", TurnActivity(many, _turn(), 9.0), THREAD)
-
-    assert len(_pages(client)) == 2
-    assert [card["title"] for card in _cards(client)] == [
-        "Switch session",
-        "60 tool calls",
-    ]
-
-
 async def test_the_session_card_says_what_it_is_and_links_nowhere() -> None:
-    """The card is drawn before the turn has anything else to put in its
-    section, so its title is what the section shows."""
+    """The card is drawn before the turn has anything else to put in the
+    block, so its title is what the block shows."""
     client = FakeWebClient()
     adapter = _adapter(client)
 
@@ -321,7 +294,7 @@ async def test_the_session_card_says_what_it_is_and_links_nowhere() -> None:
 
 
 async def test_the_live_session_card_counts_what_the_turn_has_done() -> None:
-    """The counts are for whoever opens the section, so they are the first
+    """The counts are for whoever opens the block, so they are the first
     card's title rather than part of the heading everyone reads."""
     client = FakeWebClient()
     adapter = _adapter(client)
@@ -338,15 +311,13 @@ async def test_the_live_session_card_counts_what_the_turn_has_done() -> None:
     assert _cards(client)[0]["title"] == "Switch session"
 
 
-async def test_the_live_section_spins_while_the_turn_runs_and_settles_with_it() -> None:
+async def test_the_session_card_spins_while_the_turn_runs_and_settles_with_it() -> None:
     """Slack draws a block's glyph from the cards in it, and between two calls
-    every step card in a running turn is settled.
+    a running turn may have no card of its own in progress.
 
-    So the session card carries the turn's state on the live section: sent
-    complete it showed a check beside "Working…", which is the one thing the top
-    of the message should never say while the turn is still going. On a settled
-    section above it the same card is complete, because a spinner there points
-    at a place where nothing is happening.
+    So the session card carries the turn's state: sent complete it would show a
+    check beside "Working…", which is the one thing the top of the message
+    should never say while the turn is still going.
     """
     client = FakeWebClient()
     adapter = _adapter(client)
@@ -360,20 +331,18 @@ async def test_the_live_section_spins_while_the_turn_runs_and_settles_with_it() 
         CHANNEL, "Agent", ref, TurnActivity(many, _turn("completed"), 9.0), THREAD
     )
 
-    assert running == ["complete", "in_progress"]
-    assert [card["status"] for card in _cards(client)] == ["complete", "complete"]
+    assert running == ["in_progress"]
+    assert [card["status"] for card in _cards(client)] == ["complete"]
 
 
-# ── Paging ───────────────────────────────────────────────────────────────────
+# ── Length ───────────────────────────────────────────────────────────────────
 
 
-async def test_a_turn_of_any_length_draws_the_same_three_step_blocks() -> None:
+async def test_a_turn_of_any_length_draws_the_same_one_block() -> None:
     """Slack keeps a block where it was first written and has no call that
-    removes one, so a block per section would grow the message without bound.
-    Rotating a disclosure line and the newest two sections through a fixed three
-    ids keeps both the length and the order of the message fixed however long
-    the turn runs.
-    """
+    removes one. The block holds where the turn stands rather than what it did,
+    so however long the turn runs it is rewritten in place and the message
+    neither grows nor reorders."""
     client = FakeWebClient()
     adapter = _adapter(client)
     many = [_tool(f"t{n}", f"Tool {n}", status="completed") for n in range(240)]
@@ -390,83 +359,45 @@ async def test_a_turn_of_any_length_draws_the_same_three_step_blocks() -> None:
             THREAD,
         )
 
-    gone, older, newer = _drawn(client).values()
-    assert gone["elements"][0]["text"] == "_Activity 1–147 no longer shown_"
-    assert older["title"] == "Activity 148–196"
-    assert [task["title"] for task in older["tasks"][1:]][:1] == ["Tool 147"]
-    assert newer["title"] == "Working… · 4m"
-    assert _session(older)["title"] == "Switch session"
-    assert _session(newer)["title"] == "240 tool calls"
-    assert [task["title"] for task in newer["tasks"][1:]][-1:] == ["Tool 239"]
+    [block] = _drawn(client).values()
+    assert block["block_id"] == "switch-steps-top"
+    assert block["title"] == "Working… · 4m"
+    assert [task["title"] for task in block["tasks"]] == ["240 tool calls"]
 
 
-async def test_what_is_no_longer_shown_is_one_line_above_the_sections() -> None:
-    """One cumulative line naming the whole missing range, not a count tucked
-    into the title of a section — and not there at all until a third section
-    has pushed the first one out.
-
-    It is above the sections because it has to be created before them: Slack
-    fixes a block where it was first written, so a line added later would
-    describe them from underneath. That is why the top block starts as the first
-    section and is replaced in place — same id, same position — by the line once
-    there is something to disclose.
-    """
+async def test_a_running_call_keeps_its_card_across_redraws() -> None:
+    """A card's id is its call's, so the call still running when another one
+    finishes is the same card in the next draw rather than a new one in the
+    place of the one the reader had open."""
     client = FakeWebClient()
     adapter = _adapter(client)
-    many = [_tool(f"t{n}", f"Tool {n}", status="completed") for n in range(99)]
+    first, second = _tool("t1", "Read"), _tool("t2", "Grep")
 
     ref = await adapter.post_rich(
-        CHANNEL, "Agent", TurnActivity(many[:98], _turn(), 1.0), THREAD
+        CHANNEL, "Agent", TurnActivity([first, second], _turn(), 1.0), THREAD
     )
-    before = list(_drawn(client).values())
+    before = {task["title"]: task["task_id"] for task in _steps(client)}
+    done = first.model_copy(update={"revision": 2, "status": "completed"})
     await adapter.update_rich(
-        CHANNEL, "Agent", ref, TurnActivity(many, _turn(), 9.0), THREAD
+        CHANNEL,
+        "Agent",
+        ref,
+        TurnActivity([done, second, _tool("t3", "Bash")], _turn(), 9.0),
+        THREAD,
     )
+    after = {task["title"]: task["task_id"] for task in _steps(client)}
 
-    assert [block["title"] for block in before] == [
-        "Activity 1–49",
-        "Working… · 0s",
-    ]
-    after = list(_drawn(client).values())
-    assert [block["type"] for block in after] == ["context", "plan", "plan"]
-    assert after[0]["block_id"] == before[0]["block_id"]
-    assert after[0]["elements"][0]["text"] == "_Activity 1–49 no longer shown_"
-    assert [block["title"] for block in after[1:]] == [
-        "Activity 50–98",
-        "Working… · 5s",
-    ]
+    assert list(after) == ["Grep", "Bash"]
+    assert after["Grep"] == before["Grep"]
+    assert after["Bash"] != before["Grep"]
 
 
-async def test_a_step_never_moves_between_sections_once_it_has_landed() -> None:
-    """Sections are cut on fixed boundaries — the first forty-nine, the next
-    forty-nine — rather than as a window on the newest ninety-eight. A window
-    would shuffle every card down one on every step, which is a redraw of both
-    blocks each time and a card that is not the one the reader opened."""
-    client = FakeWebClient()
-    adapter = _adapter(client)
-    many = [_tool(f"t{n}", f"Tool {n}", status="completed") for n in range(120)]
-
-    ref = await adapter.post_rich(
-        CHANNEL, "Agent", TurnActivity(many[:50], _turn(), 1.0), THREAD
-    )
-    await adapter.update_rich(
-        CHANNEL, "Agent", ref, TurnActivity(many[:51], _turn(), 9.0), THREAD
-    )
-
-    moved = [c for c in _chunks(client)[1] if c["type"] == "blocks"]
-    assert [chunk["blocks"][0]["title"] for chunk in moved] == ["Working… · 5s"]
-    older, newer = _pages(client)
-    assert [task["title"] for task in older["tasks"][1:]][:1] == ["Tool 0"]
-    assert [task["title"] for task in newer["tasks"][1:]] == ["Tool 49", "Tool 50"]
+# ── What the heading says ────────────────────────────────────────────────────
 
 
-# ── What the headings say ────────────────────────────────────────────────────
-
-
-async def test_no_section_names_the_tool_behind_the_live_step() -> None:
-    """A heading says what the agent is doing in its own words, on the newest
-    section where the clock is, and never the tool behind it — not even on an
-    older section still holding a step that is open."""
+async def test_the_heading_never_names_the_tool_behind_the_live_step() -> None:
+    """The heading says what the agent is doing in its own words, beside the
+    clock, and never the tool behind it."""
     client = FakeWebClient()
     adapter = _adapter(client)
     many = [_tool(f"t{n}", f"Tool {n}", status="completed") for n in range(60)]
@@ -477,42 +408,9 @@ async def test_no_section_names_the_tool_behind_the_live_step() -> None:
     await adapter.post_rich(CHANNEL, "Agent", TurnActivity(many, _turn(), 40.0), THREAD)
 
     assert [page["title"] for page in _pages(client)] == [
-        "Activity 1–49",
         "Find who calls retry() · 30s",
     ]
-    assert [card["title"] for card in _cards(client)] == [
-        "Switch session",
-        "60 tool calls",
-    ]
-
-
-async def test_the_status_line_leaves_a_section_once_it_fills() -> None:
-    """The status line belongs to the newest section. Crossing a section
-    boundary is the one moment a settled section is rewritten, and it is
-    rewritten to give the line up to the new one rather than to change its
-    steps."""
-    client = FakeWebClient()
-    adapter = _adapter(client)
-    many = [_tool(f"t{n}", f"Tool {n}", status="completed") for n in range(50)]
-
-    ref = await adapter.post_rich(
-        CHANNEL, "Agent", TurnActivity(many[:49], _turn(), 1.0), THREAD
-    )
-    await adapter.update_rich(
-        CHANNEL, "Agent", ref, TurnActivity(many, _turn(), 9.0), THREAD
-    )
-
-    first = [c for c in _chunks(client)[0] if c["type"] == "blocks"]
-    assert [chunk["blocks"][0]["title"] for chunk in first] == ["Working… · 0s"]
-    later = [c for c in _chunks(client)[1] if c["type"] == "blocks"]
-    assert [chunk["blocks"][0]["title"] for chunk in later] == [
-        "Activity 1–49",
-        "Working… · 5s",
-    ]
-    assert [card["title"] for card in _cards(client)] == [
-        "Switch session",
-        "50 tool calls",
-    ]
+    assert [card["title"] for card in _cards(client)] == ["60 tool calls"]
 
 
 async def test_a_step_title_is_not_escaped_because_nothing_in_it_is_parsed() -> None:
@@ -529,15 +427,17 @@ async def test_a_step_title_is_not_escaped_because_nothing_in_it_is_parsed() -> 
         CHANNEL, "Agent", TurnActivity([step], _turn(), 1.0), THREAD
     )
 
-    assert _steps(client)[0]["title"] == shell
+    assert _steps(client)[0]["title"] == said
+    assert _steps(client)[0]["details"]["elements"][0]["elements"][0]["text"] == shell
     assert _pages(client)[0]["title"] == f"{said} · 0s"
 
 
 # ── Ending ───────────────────────────────────────────────────────────────────
 
 
-async def test_an_unfinished_step_is_named_rather_than_left_spinning() -> None:
-    """A turn can stop with a call still open, and nothing will ever close it."""
+async def test_a_call_left_open_when_the_turn_stops_leaves_nothing_spinning() -> None:
+    """A turn can stop with a call still open, and nothing will ever close it,
+    so it is not drawn as running once the turn has stopped."""
     client = FakeWebClient()
     adapter = _adapter(client)
     tool = _tool("t1", "Read")
@@ -545,13 +445,13 @@ async def test_an_unfinished_step_is_named_rather_than_left_spinning() -> None:
     ref = await adapter.post_rich(
         CHANNEL, "Agent", TurnActivity([tool], _turn()), THREAD
     )
+    assert [task["title"] for task in _steps(client)] == ["Read"]
     await adapter.update_rich(
         CHANNEL, "Agent", ref, TurnActivity([tool], _turn("interrupted"), 4.0), THREAD
     )
 
-    last = _steps(client)[-1]
-    assert last["status"] == "complete"
-    assert last["title"] == "Unfinished: Read"
+    assert _steps(client) == []
+    assert [card["status"] for card in _cards(client)] == ["complete"]
 
 
 async def test_the_stream_is_forgotten_once_it_is_stopped() -> None:
@@ -918,41 +818,6 @@ async def test_a_stream_slack_timed_out_has_its_turn_redrawn_in_the_same_call() 
     assert "Working… · 10m" in edit["text"]
 
 
-async def test_a_turn_of_two_sections_is_left_as_the_stream_drew_it(
-    caplog: Any,
-) -> None:
-    """The one thing an edit cannot take back.
-
-    Measured, not read: `chat.update` refuses a message carrying two plan
-    blocks exactly as `chat.postMessage` does, and refuses it on a message a
-    stream itself built. So a turn long enough to have overflowed its first
-    section can only be redrawn as the single section the fallback draws — the
-    whole turn replaced by its last forty-nine lines, under a reader who
-    watched it run. Once the stream has closed, the message stands.
-    """
-    client = FakeWebClient()
-    adapter = _adapter(client)
-    many = [_tool(f"t{n}", f"Tool {n}", status="completed") for n in range(60)]
-
-    ref = await adapter.post_rich(
-        CHANNEL, "Agent", TurnActivity(many, _turn(), 1.0), THREAD
-    )
-    await adapter.update_rich(
-        CHANNEL, "Agent", ref, TurnActivity(many, _turn("completed"), 9.0), THREAD
-    )
-    with caplog.at_level(logging.WARNING):
-        await adapter.update_rich(
-            CHANNEL, "Agent", ref, TurnActivity(many, _turn("completed"), 9.0), THREAD
-        )
-
-    assert client.updated == []
-    assert "holds two sections" in caplog.text
-    assert [page["title"] for page in _pages(client)] == [
-        "Activity 1–49",
-        "Worked for 9s. 60 tool calls.",
-    ]
-
-
 async def test_a_turn_whose_last_append_was_refused_is_still_drawn_by_an_edit() -> None:
     """The guard preserves a finished turn, not an interrupted one.
 
@@ -996,35 +861,6 @@ async def test_a_stream_dropped_to_make_room_leaves_its_message_editable() -> No
 
     assert first not in adapter._streams
     assert adapter._unredrawable == {}
-
-
-async def test_a_message_that_says_it_cannot_be_redrawn_says_it_once(
-    caplog: Any,
-) -> None:
-    """A turn that has ended is still published for as long as anything about
-    it moves, and a line of log on each of those would bury the one that
-    matters."""
-    client = FakeWebClient()
-    adapter = _adapter(client)
-    many = [_tool(f"t{n}", f"Tool {n}", status="completed") for n in range(60)]
-
-    ref = await adapter.post_rich(
-        CHANNEL, "Agent", TurnActivity(many, _turn(), 1.0), THREAD
-    )
-    with caplog.at_level(logging.WARNING):
-        for elapsed in (9.0, 10.0, 11.0, 12.0):
-            await adapter.update_rich(
-                CHANNEL,
-                "Agent",
-                ref,
-                TurnActivity(many, _turn("completed"), elapsed),
-                THREAD,
-            )
-
-    said = [
-        record for record in caplog.records if "holds two sections" in record.message
-    ]
-    assert len(said) == 1
 
 
 async def test_a_turn_that_never_left_one_section_is_still_redrawn() -> None:
@@ -1249,7 +1085,7 @@ async def test_an_edit_refused_by_a_stranded_stream_takes_the_stream_back(
     ]
 
 
-async def test_a_stranded_stream_resends_every_section_it_cannot_account_for() -> None:
+async def test_a_stranded_stream_resends_every_block_it_cannot_account_for() -> None:
     """The adopted record is empty of the turn, so the whole turn goes again.
 
     This is the repair. Nothing here knows what of the message Slack is still
@@ -1269,53 +1105,49 @@ async def test_a_stranded_stream_resends_every_section_it_cannot_account_for() -
         CHANNEL, "Agent", ref, TurnActivity(many, _turn("completed"), 9.0), THREAD
     )
 
+    # Every slot an earlier draw could have used is written over: the two the
+    # turn is drawn in, and the two only an earlier release used, as dividers.
     assert _appended_ids(client)[-1] == [
         "switch-steps-top",
         "switch-interrupt",
         "switch-steps-middle",
+        "switch-steps-bottom",
     ]
 
 
 @pytest.mark.parametrize("status", ["running", "completed"])
 @pytest.mark.parametrize(
-    ("steps", "held"),
+    "held",
     [
-        (1, ["switch-steps-top", "switch-interrupt"]),
-        (50, ["switch-steps-top", "switch-interrupt", "switch-steps-middle"]),
-        (
-            99,
-            [
-                "switch-steps-top",
-                "switch-interrupt",
-                "switch-steps-middle",
-                "switch-steps-bottom",
-            ],
-        ),
+        ["switch-steps-top", "switch-interrupt"],
+        ["switch-steps-top", "switch-interrupt", "switch-steps-middle"],
+        [
+            "switch-steps-top",
+            "switch-interrupt",
+            "switch-steps-middle",
+            "switch-steps-bottom",
+        ],
     ],
 )
 async def test_a_stream_opened_before_the_handoff_is_repaired_and_not_doubled(
-    steps: int, held: list[str], status: str
+    held: list[str], status: str
 ) -> None:
     """The upgrade case: a stream still open across the deploy that changed this.
 
-    `held` is what the release before the hand-down had physically created on
-    the message by the time it had that many section blocks — the sections and
-    the control, in the order it made them. The redraw writes to exactly those
-    ids and no others, so every block it sends replaces one Slack is already
-    holding, in the position it already occupies.
-
-    That is the whole of the compatibility argument. Slack addresses blocks by
-    id and removes none, so an id this draw invented would leave the old
-    sections on screen and add a second copy of the turn underneath them, with
-    the old stop button live between the two. Instead the old control's slot is
-    taken by a section and the control moves to the end, which is the same
-    hand-down an unbroken stream does — the restart makes no difference to it.
+    `held` is what an earlier release had physically created on the message:
+    one section and its control, or, once a turn had overflowed, a second and a
+    third section with the control handed down below them. A restart strands
+    every stream that was open, so the redraw is the adopted-stream repair, and
+    it has to write over every one of those ids. Slack addresses blocks by id
+    and removes none, so a slot the redraw leaves alone keeps an old section on
+    screen under the new block — and an old stop control, live-looking over a
+    turn that may have ended.
     """
     client = FakeWebClient()
     adapter = _adapter(client)
-    many = [_tool(f"t{n}", f"Tool {n}", status="completed") for n in range(steps)]
+    tool = _tool("t1", "Read", status="completed")
     ref = await adapter.post_rich(
-        CHANNEL, "Agent", TurnActivity(many, _turn(), 1.0), THREAD
+        CHANNEL, "Agent", TurnActivity([tool], _turn(), 1.0), THREAD
     )
     _strand(adapter, ref)
 
@@ -1324,31 +1156,23 @@ async def test_a_stream_opened_before_the_handoff_is_repaired_and_not_doubled(
         CHANNEL,
         "Agent",
         ref,
-        TurnActivity(many, _turn(status), 9.0, interrupt_turn_id=TURN),
+        TurnActivity([tool], _turn(status), 9.0, interrupt_turn_id=TURN),
         THREAD,
     )
 
-    assert _appended_ids(client)[-1] == held
+    assert set(held) <= set(_appended_ids(client)[-1])
     live = [
         chunk["blocks"][0]
         for chunk in client.appended[-1]["chunks"]
         if chunk["blocks"][0]["type"] == "actions"
     ]
-    assert bool(live) is (status == "running")
+    assert len(live) == (1 if status == "running" else 0)
 
 
-async def test_a_stranded_two_section_turn_is_repaired_rather_than_left_alone() -> None:
-    """The case an edit can never fix, which is why reattaching is worth it.
-
-    `chat.update` refuses a message holding two plan blocks, so the older
-    recovery could only close the stream and leave the turn on whatever the
-    stream last wrote. An append replaces a block Slack already has, two
-    sections or not, so the heading is brought up to date instead.
-
-    The message is still recorded as unredrawable once the stream closes behind
-    it, and that is right: from then on it really is beyond an edit. The
-    difference the repair makes is what it is left showing.
-    """
+async def test_a_stranded_long_turn_is_brought_up_to_date_on_its_stream() -> None:
+    """An append replaces a block Slack already has, so the heading of a turn
+    whose stream was stranded is brought up to date on the stream rather than
+    left on whatever the stream last wrote."""
     client = FakeWebClient()
     adapter = _adapter(client)
     many = [_tool(f"t{n}", f"Tool {n}", status="completed") for n in range(60)]
@@ -1367,11 +1191,11 @@ async def test_a_stranded_two_section_turn_is_repaired_rather_than_left_alone() 
         for chunk in client.appended[-1]["chunks"]
         if chunk["blocks"][0]["type"] == "plan"
     ]
-    assert len(sections) == 2
+    assert len(sections) == 1
     # The heading a finished turn gets, on the message an edit could not reach.
-    assert sections[-1]["title"].startswith("Worked for 9s")
+    assert sections[0]["title"].startswith("Worked for 9s")
     assert client.updated == []
-    assert adapter._unredrawable[ref] is False
+    assert ref not in adapter._unredrawable
 
 
 async def test_a_stranded_stream_whose_turn_has_ended_loses_its_stop_control() -> None:
@@ -1396,13 +1220,18 @@ async def test_a_stranded_stream_whose_turn_has_ended_loses_its_stop_control() -
         CHANNEL, "Agent", ref, TurnActivity([tool], _turn("completed"), 9.0), THREAD
     )
 
-    # One section, so the control was in the slot below it.
+    # The control's slot, and the slots only an earlier release drew in, are
+    # all written over.
     spent = [
         chunk["blocks"][0]
         for chunk in client.appended[-1]["chunks"]
         if chunk["blocks"][0]["type"] == "divider"
     ]
-    assert spent == [{"type": "divider", "block_id": "switch-interrupt"}]
+    assert spent == [
+        {"type": "divider", "block_id": "switch-interrupt"},
+        {"type": "divider", "block_id": "switch-steps-middle"},
+        {"type": "divider", "block_id": "switch-steps-bottom"},
+    ]
 
 
 async def test_a_stranded_turn_still_running_keeps_its_stop_control() -> None:
@@ -1991,8 +1820,9 @@ async def test_a_stranded_stream_closed_but_not_redrawn_in_time_is_waited_out() 
 
 
 async def test_child_progress_updates_the_same_stream_without_another_message() -> None:
-    """A subagent is a task card in the streamed plan, drawn once, whose status
-    follows it; it is never a block of its own beside the plan."""
+    """A running subagent is a card in the streamed plan, drawn once while it
+    runs and gone once it has finished; it is never a block of its own beside
+    the plan, nor a message of its own."""
     client = FakeWebClient()
     adapter = _adapter(client)
     child = _tool("child-a", "Reviewer: Check changes").model_copy(
@@ -2011,7 +1841,10 @@ async def test_child_progress_updates_the_same_stream_without_another_message() 
     ref = await adapter.post_rich(CHANNEL, "Agent", content, THREAD)
     assert all(block["type"] == "plan" for block in _drawn(client).values())
     [card] = child_cards()
-    assert (card["status"], card["icon"]["name"]) == ("in_progress", "bot")
+    assert (card["title"], card["status"]) == (
+        "Subagent: Reviewer: Check changes",
+        "in_progress",
+    )
     before = len(client.appended)
     await adapter.update_rich(CHANNEL, "Agent", ref, content, THREAD)
     assert len(client.appended) == before
@@ -2019,16 +1852,16 @@ async def test_child_progress_updates_the_same_stream_without_another_message() 
     await adapter.update_rich(
         CHANNEL, "Agent", ref, TurnActivity([child], _turn("completed")), THREAD
     )
-    [card] = child_cards()
-    assert card["status"] == "complete"
+    assert child_cards() == []
     assert len(client.started) == 1
     assert client.posted == []
 
 
 async def test_a_subagent_finishing_after_its_turn_edits_the_closed_stream() -> None:
     """A background subagent outlives its turn. The turn's end closes the
-    stream with the subagent still running; when it finishes, the same message
-    is edited to say so rather than left spinning or posted again."""
+    stream with the subagent still running, and still drawn as running; when
+    it finishes, the same message is edited to say so rather than left
+    spinning or posted again."""
     client = FakeWebClient()
     adapter = _adapter(client)
     child = _tool("child-a", "Find the retry setting").model_copy(
@@ -2042,6 +1875,9 @@ async def test_a_subagent_finishing_after_its_turn_edits_the_closed_stream() -> 
     )
     assert ref not in adapter._streams
     assert client.updated == []
+    assert [(task["title"], task["status"]) for task in _steps(client)] == [
+        ("Subagent: Find the retry setting", "in_progress")
+    ]
 
     done = child.model_copy(update={"revision": 2, "status": "completed"})
     await adapter.update_rich(
@@ -2049,14 +1885,9 @@ async def test_a_subagent_finishing_after_its_turn_edits_the_closed_stream() -> 
     )
     [edit] = client.updated
     assert edit["ts"] == "1.0"
-    tasks = [
-        task
-        for block in edit["blocks"]
-        for task in block.get("tasks", [])
-        if task["title"].startswith("Subagent:")
-    ]
-    assert [(task["status"], task["icon"]["name"]) for task in tasks] == [
-        ("complete", "bot")
+    tasks = [task for block in edit["blocks"] for task in block.get("tasks", [])]
+    assert [(task["task_id"], task["status"]) for task in tasks] == [
+        ("switch-session", "complete")
     ]
     assert len(client.started) == 1
     assert client.posted == []

@@ -11,19 +11,6 @@
               "title": "2 tool calls"
             },
             {
-              "icon": {
-                "name": "code",
-                "type": "icon"
-              },
-              "status": "complete",
-              "task_id": "i1",
-              "title": "Read README.md"
-            },
-            {
-              "icon": {
-                "name": "code",
-                "type": "icon"
-              },
               "status": "in_progress",
               "task_id": "i2",
               "title": "Run pytest"
@@ -75,24 +62,6 @@
               "status": "complete",
               "task_id": "switch-session",
               "title": "Switch session"
-            },
-            {
-              "icon": {
-                "name": "code",
-                "type": "icon"
-              },
-              "status": "complete",
-              "task_id": "i1",
-              "title": "Read README.md"
-            },
-            {
-              "icon": {
-                "name": "code",
-                "type": "icon"
-              },
-              "status": "complete",
-              "task_id": "i2",
-              "title": "Run pytest"
             }
           ],
           "title": "Worked for 42s. 2 tool calls.",

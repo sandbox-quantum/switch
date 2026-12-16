@@ -2636,6 +2636,15 @@ class SlackAdapter(PlatformAdapter):
             # turn ending is not enough to take the stop control away. It has to
             # be written over, and only this end knows it was ever there.
             blocks = [*blocks, spent]
+        # The same for any other block the stream holds and this draw does not:
+        # the sections and control an earlier release drew further down a long
+        # turn, which a stream adopted after a restart still shows.
+        drawn_ids = {block["block_id"] for block in blocks}
+        blocks += [
+            {"type": "divider", "block_id": block_id}
+            for block_id in stream.blocks
+            if block_id not in drawn_ids
+        ]
         moved = [
             block for block in blocks if stream.blocks.get(block["block_id"]) != block
         ]

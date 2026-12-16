@@ -30,12 +30,12 @@ async def test_plan_keeps_tool_details_but_fallback_is_compact():
     assert len(message.text.splitlines()) == 1
 
 
-async def test_a_finished_plan_keeps_its_tools_and_stays_off_the_fallback():
+async def test_a_finished_plan_settles_and_stays_off_the_fallback():
     adapter, _ = _adapter()
     message = adapter._render_rich(TurnActivity(await _items(), _turn("completed")))
     assert message.blocks[0]["type"] == "plan"
-    assert len(message.blocks[0]["tasks"]) > 1
     assert message.blocks[0]["tasks"][0]["status"] == "complete"
+    assert all(task["status"] != "in_progress" for task in message.blocks[0]["tasks"])
     assert "Worked for" not in message.text
 
 

@@ -42,6 +42,25 @@ def background_subagents(items: list[Item], turn: TurnUpsert) -> list[Item]:
     ]
 
 
+def background_work(items: list[Item], turn: TurnUpsert) -> list[str]:
+    """What is still running after a turn finished well, each in a few words
+    ("" where nothing names it).
+
+    The host's own list where it reports one (`TurnUpsert.background`), which
+    covers shells as well as subagents and is the whole truth: a list that is
+    empty says nothing is left, whatever the subagent rows last said. A host
+    that predates it is read from its subagents.
+    """
+    if turn.status != "completed":
+        return []
+    if turn.background is not None:
+        return [" ".join(task.description.split()) for task in turn.background]
+    return [
+        " ".join((item.description or item.title).split())
+        for item in background_subagents(items, turn)
+    ]
+
+
 def subagent_state(item: Item) -> str:
     """How a subagent stands, in the words the card shows.
 

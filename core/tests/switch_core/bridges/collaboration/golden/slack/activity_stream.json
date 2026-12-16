@@ -26,10 +26,6 @@
                   "title": "1 tool call"
                 },
                 {
-                  "icon": {
-                    "name": "code",
-                    "type": "icon"
-                  },
                   "status": "in_progress",
                   "task_id": "i1",
                   "title": "Read README.md"
@@ -80,15 +76,6 @@
                   "status": "complete",
                   "task_id": "switch-session",
                   "title": "Switch session"
-                },
-                {
-                  "icon": {
-                    "name": "code",
-                    "type": "icon"
-                  },
-                  "status": "complete",
-                  "task_id": "i1",
-                  "title": "Read README.md"
                 }
               ],
               "title": "Worked for 9s. 1 tool call.",

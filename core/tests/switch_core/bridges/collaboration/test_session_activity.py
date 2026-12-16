@@ -22,8 +22,7 @@ from switch_core.bridges.collaboration.session.renderers import (
     turn_state,
 )
 from switch_core.bridges.collaboration.session.renderers.slack import (
-    _MAX_SAID_DETAILS,
-    _MAX_SECTION_ITEMS,
+    _MAX_PLAN_TASK_DETAILS,
     StreamedActivity,
     render_activity,
     render_activity_plan,
@@ -77,11 +76,11 @@ def _plan(items: list[Item]) -> dict[str, Any]:
 
 
 def _turn_cards(block: dict[str, Any]) -> list[dict[str, Any]]:
-    """A section's cards without the session card that heads every one of them.
+    """A plan block's cards without the session card that heads it.
 
-    The Console link is the first row of every section by design, so a test
-    about what the turn drew has to say which cards it means — otherwise every
-    one of them is also a test of where the link sits.
+    The session card is the first row by design, so a test about what the turn
+    drew has to say which cards it means — otherwise every one of them is also
+    a test of where the session card sits.
     """
     tasks = block["tasks"]
     assert tasks[0]["task_id"] == "switch-session"
@@ -693,7 +692,8 @@ async def test_the_one_message_leads_with_the_step_it_is_on_and_its_clock() -> N
     plan = drawn.blocks[0]
     assert plan["type"] == "plan"
     assert plan["title"] == "Check the retry settings · 2m 15s"
-    assert _turn_cards(plan)[-1]["title"] == "Read"
+    assert _turn_cards(plan)[-1]["title"] == "Check the retry settings"
+    assert _detail(_turn_cards(plan)[-1]) == "Read"
 
 
 async def test_a_turn_with_nothing_to_plan_yet_still_shows_it_is_working() -> None:
@@ -711,7 +711,7 @@ async def test_a_turn_with_nothing_to_plan_yet_still_shows_it_is_working() -> No
     assert [task["status"] for task in ended.blocks[0]["tasks"]] == ["complete"]
 
 
-# ── What the agent said, in the one block a reader opens ─────────────────────
+# ── What the agent said, and what a long turn weighs ─────────────────────────
 
 
 def _said(text: str, *, item_id: str = "said", status: str = "completed") -> Item:
@@ -721,150 +721,18 @@ def _said(text: str, *, item_id: str = "said", status: str = "completed") -> Ite
     )
 
 
-async def test_what_the_agent_said_is_a_card_in_the_plan_marked_as_speech() -> None:
-    """Slack's plan is the only part of the message a reader opens rather than
-    is shown, so it is the only place prose can go without putting it in the
-    channel. The marker is what keeps it from reading as another call."""
-    drawn = render_activity_plan(
-        [_item(itemId="call", title="Ran the tests"), _said("All green.")],
-        _turn("completed"),
-    )
-
-    titles = [task["title"] for task in _turn_cards(drawn.blocks[0])]
-    assert titles == ["Ran the tests", "❝ All green."]
-
-
-async def test_a_sentence_is_never_marked_unfinished_when_the_turn_stops() -> None:
-    """A host fills a prose item token by token, so the last one is routinely
-    still open when the turn ends. "Unfinished" belongs to a call that never
-    came back, not to the sentence the agent had just finished saying."""
-    drawn = render_activity_plan(
-        [_said("Handing it over.", status="in-progress")], _turn("completed")
-    )
-
-    card = _turn_cards(drawn.blocks[0])[0]
-    assert card["title"] == "❝ Handing it over."
-    assert "Unfinished" not in card["title"]
-
-
-async def test_a_turn_that_only_talked_has_a_plan_rather_than_a_bare_line() -> None:
-    """It called nothing, so it used to have no disclosure at all — and the
-    thing it produced was exactly what a reader would have opened it for."""
-    drawn = render_activity_plan([_said("Fixed that yesterday.")], _turn("completed"))
-
-    assert drawn.blocks[0]["type"] == "plan"
-    assert _turn_cards(drawn.blocks[0])[0]["title"] == "❝ Fixed that yesterday."
-
-
-async def test_a_paragraph_is_folded_onto_the_one_line_its_card_gives_it() -> None:
-    """A card title is one line. Prose arrives with its own breaks in it, and
-    four lines of sentence in a list of calls reads as four things happening."""
-    drawn = render_activity_plan(
-        [_said("First thought.\n\nSecond thought.")], _turn("completed")
-    )
-
-    assert (
-        _turn_cards(drawn.blocks[0])[0]["title"] == "❝ First thought. Second thought."
-    )
-
-
-async def test_a_remark_too_long_for_its_line_keeps_the_rest_where_it_expands() -> None:
-    """A card title is one line and a remark is not bounded by one. Cutting it
-    there threw the rest away, which is the part a reader opened the block for
-    — the detail is the one place in this block Slack offers to expand."""
-    said = "Right. " + "The failure is in the retry path. " * 12
-    drawn = render_activity_plan([_said(said)], _turn("completed"))
-
-    card = _turn_cards(drawn.blocks[0])[0]
-    assert card["title"].endswith("…")
-    assert len(card["title"]) <= 200
-    assert _detail(card).startswith("Right. The failure is in the retry path.")
-    assert len(_detail(card)) > len(card["title"])
-
-
-async def test_even_a_remark_that_would_fit_a_line_is_drawn_in_the_detail() -> None:
-    """The detail used to be the overflow and is now the whole card: the title
-    is hidden, so a remark left out of the detail is a remark nobody sees."""
-    drawn = render_activity_plan([_said("All green.")], _turn("completed"))
-
-    card = _turn_cards(drawn.blocks[0])[0]
-    assert card["hide_title"] is True
-    assert _detail(card) == "All green."
-
-
-async def test_a_hidden_title_still_says_what_the_card_is() -> None:
-    """Hiding is the card asking; a client that does not honour it falls back to
-    the title, and an empty one would leave the remark showing as nothing."""
-    drawn = render_activity_plan([_said("All green.")], _turn("completed"))
-
-    assert _turn_cards(drawn.blocks[0])[0]["title"] == "❝ All green."
-
-
-async def test_prose_and_calls_are_told_apart_by_the_glyph_not_by_the_status() -> None:
-    """Slack settles both with the same check, and a check beside a sentence
-    claims an outcome the sentence never had. The glyph is what separates them,
-    now that the marker carrying it sits in a title nobody is shown."""
-    drawn = render_activity_plan(
-        [_said("Looking now."), _item(status="completed", title="Read backoff.py")],
-        _turn("completed"),
-    )
-
-    said, call = _turn_cards(drawn.blocks[0])
-    assert said["icon"] == {"type": "icon", "name": "comment"}
-    assert call["icon"] == {"type": "icon", "name": "code"}
-
-
-async def test_the_markdown_an_agent_wrote_reaches_the_reader_unstripped() -> None:
-    """Slack renders none of it in this slot, so it arrives literally. Stripping
-    it instead loses the distinction between a code span and a word, which is
-    worse than a reader seeing the backticks that were always there."""
-    drawn = render_activity_plan(
-        [_said("The failure is in **retry** — see `backoff.reset()`.")],
-        _turn("completed"),
-    )
-
-    assert (
-        _detail(_turn_cards(drawn.blocks[0])[0])
-        == "The failure is in **retry** — see `backoff.reset()`."
-    )
-
-
-async def test_the_expansion_keeps_the_breaks_the_line_had_to_fold_out() -> None:
-    """Folding is what stops a paragraph reading as four separate steps in a
-    list of calls. That reason is about the line; it does not apply to the body
-    behind it, where the breaks are how the remark was written."""
-    said = "First thought.\n\nSecond thought. " + "More on that. " * 20
-    drawn = render_activity_plan([_said(said)], _turn("completed"))
-
-    card = _turn_cards(drawn.blocks[0])[0]
-    assert "\n" not in card["title"]
-    assert "First thought.\n\nSecond thought." in _detail(card)
-
-
-async def test_a_remark_longer_than_the_expansion_is_says_so_where_it_was_cut() -> None:
-    """A detail has nothing below it, so a cut there loses words for good.
-
-    An ellipsis would not tell the reader that: agents write them, and one on
-    the end of a sentence reads as punctuation rather than as a warning. The
-    notice has to be something no agent would have typed.
-    """
-    drawn = render_activity_plan([_said("word " * 4000)], _turn("completed"))
-
-    detail = _detail(_turn_cards(drawn.blocks[0])[0])
-    assert len(detail) <= _MAX_SAID_DETAILS
-    assert detail.endswith("[…truncated]")
-
-
-async def test_a_remark_that_fits_is_not_accused_of_being_cut() -> None:
-    """The notice is a claim about missing text, so it has to be false silently."""
-    drawn = render_activity_plan([_said("A short remark. " * 30)], _turn("completed"))
-
-    assert "truncated" not in _detail(_turn_cards(drawn.blocks[0])[0])
-
-
-def _talkative(count: int, text: str) -> list[Item]:
-    """`count` remarks, every one of them at the per-card budget."""
-    return [_said(text, item_id=f"said-{index}") for index in range(count)]
+def _worst_turn() -> list[Item]:
+    """More calls open at once than a plan block holds, each of them titled
+    and described at length in the costliest language there is to send."""
+    return [
+        _item(
+            itemId=f"call-{index}",
+            status="in-progress",
+            title="漢" * 10_000,
+            description="字" * 10_000,
+        )
+        for index in range(60)
+    ]
 
 
 def _streamed_bytes(drawn: StreamedActivity) -> int:
@@ -879,76 +747,34 @@ def _streamed_bytes(drawn: StreamedActivity) -> int:
 async def test_the_worst_streamed_message_is_one_slack_would_accept() -> None:
     """Every card a stream can draw, all at the budget, in the costliest language.
 
-    No per-card number holds this. A stream draws two sections of forty-nine,
-    and ninety-eight details at 3,000 characters is over a million bytes once
-    the serialiser has escaped them — so the budget that has to bind is the one
-    on the assembled message, applied after the turn is drawn and the card
-    count is finally known.
-
     CJK rather than English because the escaping is what makes the arithmetic
     counter-intuitive: six bytes a character is the worst any prose can cost,
     and a margin that only survives ASCII is not a margin.
     """
-    drawn = render_activity_stream(
-        _talkative(2 * _MAX_SECTION_ITEMS, "漢" * _MAX_SAID_DETAILS),
-        _turn("completed"),
-        elapsed_seconds=90,
-    )
+    drawn = render_activity_stream(_worst_turn(), _turn("running"), elapsed_seconds=90)
 
-    assert (
-        sum(len(_turn_cards(block)) for block in drawn.blocks) == 2 * _MAX_SECTION_ITEMS
-    )
+    assert [len(block["tasks"]) for block in drawn.blocks] == [50]
     assert _streamed_bytes(drawn) < ACCEPTED_BYTES
 
 
 async def test_the_worst_ordinary_post_is_one_slack_would_accept() -> None:
-    """The same defect on the path a thread without a stream falls back to.
+    """The same on the path a thread without a stream falls back to, which is
+    refused by a different guard with a different error, and so is a separate
+    measurement."""
+    drawn = render_activity_plan(_worst_turn(), _turn("running"), elapsed_seconds=90)
 
-    One section rather than two, because `chat.postMessage` refuses a second
-    plan block outright — so it is the easier case, and it is refused by a
-    different guard with a different error, which makes it a separate
-    measurement. Forty-nine cards of 3,000-character details is 880,000 bytes
-    in CJK; the post that was seen to go through carried a quarter of that.
-    """
-    drawn = render_activity_plan(
-        _talkative(_MAX_SECTION_ITEMS, "漢" * _MAX_SAID_DETAILS),
-        _turn("completed"),
-        elapsed_seconds=90,
-    )
-
-    assert len(_turn_cards(drawn.blocks[0])) == _MAX_SECTION_ITEMS
+    assert len(drawn.blocks[0]["tasks"]) == 50
     assert len(json.dumps(drawn.blocks).encode()) < POST_ACCEPTED_BYTES
 
 
-async def test_a_message_cut_down_to_fit_says_so_on_every_card_it_cut() -> None:
-    """Shrinking to fit is still losing words, so it is still disclosed.
+async def test_a_command_cut_to_its_card_says_so_where_it_was_cut() -> None:
+    """A detail has nothing below it, so a command cut there loses words for
+    good, and the cut is said in words no command would have."""
+    drawn = render_activity_plan(_worst_turn()[:1], _turn("running"))
 
-    The alternative is a card that quietly dropped its expansion, or one whose
-    remark simply stops — either reads as a remark that had no more to say.
-    """
-    drawn = render_activity_stream(
-        _talkative(2 * _MAX_SECTION_ITEMS, "漢" * _MAX_SAID_DETAILS),
-        _turn("completed"),
-        elapsed_seconds=90,
-    )
-
-    details = [_detail(task) for block in drawn.blocks for task in _turn_cards(block)]
-    assert len(details) == 2 * _MAX_SECTION_ITEMS
-    assert all(detail.endswith("[…truncated]") for detail in details)
-
-
-async def test_a_turn_that_fits_keeps_every_word_the_per_card_budget_allows() -> None:
-    """The message-wide budget is a backstop, not a second cap on every turn.
-
-    A hundred cards is the shape that breaks it; one talkative card is not, and
-    a reader of that card should get the whole 3,000 characters the per-card
-    budget was widened to give them.
-    """
-    drawn = render_activity_stream(
-        [_said("漢" * 10_000)], _turn("completed"), elapsed_seconds=90
-    )
-
-    assert len(_detail(_turn_cards(drawn.blocks[0])[0])) == _MAX_SAID_DETAILS
+    detail = _detail(_turn_cards(drawn.blocks[0])[0])
+    assert len(detail) == _MAX_PLAN_TASK_DETAILS
+    assert detail.endswith("[…truncated]")
 
 
 async def test_the_header_still_counts_calls_rather_than_everything_drawn() -> None:
@@ -963,10 +789,9 @@ async def test_the_header_still_counts_calls_rather_than_everything_drawn() -> N
     assert "1 tool call" in drawn.blocks[0]["title"]
 
 
-async def test_no_page_of_a_long_turn_names_the_tool_it_is_running() -> None:
-    """A call left open while the agent talks past it stays on the page it
-    landed on, but no page header names it: the live end of the turn is the
-    newest page, and it says what the agent is doing in its own words."""
+async def test_a_long_turn_heading_never_names_the_tool_it_is_running() -> None:
+    """However much the agent did before it, the heading of a long turn says
+    what the agent is doing in its own words, never the tool behind it."""
     talked = [_said(f"Thinking {n}.", item_id=f"said-{n}") for n in range(10)]
     calls = [
         _item(itemId=f"call-{n}", title=f"Tool {n}", status="completed")
@@ -980,11 +805,9 @@ async def test_no_page_of_a_long_turn_names_the_tool_it_is_running() -> None:
         [*talked, *calls, live], _turn("running"), elapsed_seconds=10
     )
 
-    pages = [block for block in drawn.blocks if block["type"] == "plan"]
-    assert all("Grep" not in page["title"] for page in pages)
-    assert all("Running" not in page["title"] for page in pages)
-    assert pages[0]["title"].startswith("Activity ")
-    assert pages[-1]["title"] == "Find callers · 10s"
+    [plan] = [block for block in drawn.blocks if block["type"] == "plan"]
+    assert plan["title"] == "Find callers · 10s"
+    assert [task["title"] for task in _turn_cards(plan)] == ["Find callers"]
 
 
 async def test_activity_shows_how_messages_were_delivered() -> None:
@@ -1016,19 +839,22 @@ def test_activity_cards_identify_each_steered_message() -> None:
         ),
         _item(itemId="original", kind="user-message", title="", text="Original prompt"),
     ]
-    for drawn in (
-        render_activity(items, _turn()),
-        render_activity_plan(items, _turn()),
-    ):
-        cards = json.dumps(drawn.blocks)
-        assert "Steered into this turn: Use file A" in cards
-        assert "Steered into this turn: Use file B" in cards
-        assert "Original prompt" not in cards
+    cards = json.dumps(render_activity(items, _turn()).blocks)
+    assert "Steered into this turn: Use file A" in cards
+    assert "Steered into this turn: Use file B" in cards
+    assert "Original prompt" not in cards
     text = render_activity_text(items, _turn())
     assert "Steered into this turn: Use file A" in text
     assert "Original prompt" not in text
-    stream = json.dumps(render_activity_stream(items, _turn()).blocks)
-    assert "Steered into this turn: Use file A" in stream
+    # The expanded status counts them, the message that started the turn too,
+    # rather than listing them.
+    for drawn in (
+        render_activity_plan(items, _turn()),
+        render_activity_stream(items, _turn()),
+    ):
+        [plan] = drawn.blocks
+        assert plan["tasks"][0]["title"] == "Got 3 messages"
+        assert "Original prompt" not in json.dumps(drawn.blocks)
 
     mention = _item(kind="user-message", delivery="steered", text="<!here>")
     assert "&lt;!here&gt;" in render_activity_text([mention], _turn())

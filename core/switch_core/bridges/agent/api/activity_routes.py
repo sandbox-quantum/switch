@@ -28,10 +28,12 @@ from switch_core.bridges.agent.dependencies import (
 from switch_core.db.models import Agent, ApprovalRequest, require_tenant_id
 from switch_core.session_activity.allowance import ActivityAllowance
 from switch_core.session_activity.service import (
+    MAX_BACKGROUND_TASKS,
     MAX_DETAIL_CHARS,
     MAX_MODEL_CHARS,
     MAX_MODELS_PER_TURN,
     MAX_OPTIONS,
+    MAX_PLAN_ENTRIES,
     MAX_QUESTION_OPTIONS,
     MAX_QUESTIONS,
     MAX_TEXT_CHARS,
@@ -85,6 +87,22 @@ class TokenUsageIn(BaseModel):
     cache_write_tokens: int = Field(ge=0, le=MAX_TOKENS)
 
 
+class PlanEntryIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    content: str = Field(min_length=1, max_length=MAX_TITLE_CHARS)
+    active_form: str | None = Field(default=None, max_length=MAX_TITLE_CHARS)
+    status: Literal["pending", "in-progress", "completed"]
+
+
+class BackgroundTaskIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: _Id
+    description: str = Field(max_length=MAX_TITLE_CHARS)
+    kind: Literal["subagent", "shell", "other"]
+
+
 class ActivityReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
     turn_id: _Id
@@ -115,6 +133,12 @@ class ActivityReport(BaseModel):
     # On the turn's own row: tokens written so far. Hosts that predate it do
     # not send it.
     output_tokens: int | None = Field(default=None, ge=0, le=MAX_TOKENS)
+    # On the turn's own row: the agent's plan and its live background work.
+    # Hosts that predate them do not send them.
+    plan: list[PlanEntryIn] | None = Field(default=None, max_length=MAX_PLAN_ENTRIES)
+    background: list[BackgroundTaskIn] | None = Field(
+        default=None, max_length=MAX_BACKGROUND_TASKS
+    )
     # Hosts that predate usage reporting do not send it.
     usage: list[TokenUsageIn] = Field(
         default_factory=list, max_length=MAX_MODELS_PER_TURN
@@ -271,6 +295,16 @@ async def report_activity(
         error_kind=body.error_kind,
         description=body.description,
         output_tokens=body.output_tokens,
+        plan=(
+            [entry.model_dump(exclude_none=True) for entry in body.plan]
+            if body.plan is not None
+            else None
+        ),
+        background=(
+            [task.model_dump() for task in body.background]
+            if body.background is not None
+            else None
+        ),
         revision=body.revision,
         status=body.status,
         title=body.title,

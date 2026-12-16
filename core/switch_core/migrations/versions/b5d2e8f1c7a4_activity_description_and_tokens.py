@@ -1,10 +1,12 @@
-"""session activity: a tool call's description, and a turn's tokens so far
+"""session activity: a tool call's description, a turn's tokens, plan and background work
 
 `session_activity_items.description` holds what a tool call is for, in the
 agent's own words, where the agent said. `session_activity_items.output_tokens`
 holds, on a turn's own row, the tokens the agent has written so far, where its
-host counts them as they stream. Both are what a platform's status line shows
-while a turn runs.
+host counts them as they stream. `plan` and `background` hold, on a turn's own
+row, the agent's plan (its to-do list) and the work it has left running in the
+background, as they stand now. They are what a platform's status shows while a
+turn runs.
 
 Expand only: a release from before this revision never reads the columns.
 
@@ -18,6 +20,7 @@ from collections.abc import Sequence
 
 import sqlalchemy as sa
 from alembic import op
+from sqlalchemy.dialects.postgresql import JSONB
 
 revision: str = "b5d2e8f1c7a4"
 down_revision: str | None = "8c41e7a2d5f3"
@@ -35,8 +38,18 @@ def upgrade() -> None:
         "session_activity_items",
         sa.Column("output_tokens", sa.BigInteger(), nullable=True),
     )
+    op.add_column(
+        "session_activity_items",
+        sa.Column("plan", JSONB(), nullable=True),
+    )
+    op.add_column(
+        "session_activity_items",
+        sa.Column("background", JSONB(), nullable=True),
+    )
 
 
 def downgrade() -> None:
+    op.drop_column("session_activity_items", "background")
+    op.drop_column("session_activity_items", "plan")
     op.drop_column("session_activity_items", "output_tokens")
     op.drop_column("session_activity_items", "description")

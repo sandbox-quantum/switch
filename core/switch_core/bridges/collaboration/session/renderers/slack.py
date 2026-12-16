@@ -71,6 +71,7 @@ from . import (
 from .neutral import SAID_MARKER, in_activity_log
 from .subagents import (
     background_subagents,
+    background_work,
     is_subagent,
     is_tool_call,
     subagent_lines,
@@ -149,7 +150,6 @@ _MAX_ACTIVITY_LINES = 12
 # limit, and a card is read at a glance.
 _MAX_PLAN_TASKS = 50
 # What a section spends on the turn, the remaining row being the session card.
-_MAX_SECTION_ITEMS = _MAX_PLAN_TASKS - 1
 _MAX_PLAN_TITLE = 150
 _MAX_PLAN_TASK_TITLE = 200
 _MAX_PLAN_TASK_DETAILS = 200
@@ -276,6 +276,14 @@ _TASK_STATUS = {
 # prompt would ideally be.
 _SAID_ICON = "comment"
 _TOOL_ICON = "code"
+# A plan step's status as a card's.
+_PLAN_STATUS = {"pending": "pending", "completed": "complete"}
+# How a piece of background work is introduced on its card.
+_BACKGROUND_KIND = {
+    "subagent": "Subagent",
+    "shell": "In background",
+    "other": "In background",
+}
 # A call that started another agent, so a subagent stands apart from a tool.
 _SUBAGENT_ICON = "bot"
 
@@ -1344,25 +1352,12 @@ def render_activity_plan(
     both of the two it replaced, and the second of those was a status line that
     appeared before the turn had done anything.
     """
-    shown = [item for item in items if in_activity_log(item)]
-    kept = shown[len(shown) - _MAX_SECTION_ITEMS :]
     title = _truncate(
-        _activity_title(
-            items, turn, elapsed_seconds=elapsed_seconds, omitted=len(shown) - len(kept)
-        ),
+        _activity_title(items, turn, elapsed_seconds=elapsed_seconds),
         _MAX_PLAN_TITLE,
     )
     blocks: list[dict[str, Any]] = [
-        {
-            "type": "plan",
-            "title": title,
-            "tasks": [
-                _session_card(
-                    live=_live(items, turn), details=status_details(items, turn)
-                ),
-                *(_settled(_plan_task(item), item, turn) for item in kept),
-            ],
-        }
+        {"type": "plan", "title": title, "tasks": _now_cards(items, turn)}
     ]
     _fit_details(blocks, _MAX_POST_BYTES)
     # After the fit, and never part of it: the control is a fixed few hundred
@@ -1427,14 +1422,18 @@ def render_activity_stream(
     draws its blocks, and the title of a plan with no cards in it draws nothing
     — so there is no invisible header left behind by dropping it.
     """
-    shown = [item for item in items if in_activity_log(item)]
-    blocks = _step_blocks(
-        [_settled(_plan_task(item), item, turn) for item in shown],
-        status_line(items, turn, elapsed_seconds=elapsed_seconds)
-        or turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds),
-        status_details(items, turn),
-        _live(items, turn),
+    title = _truncate(
+        _activity_title(items, turn, elapsed_seconds=elapsed_seconds),
+        _MAX_PLAN_TITLE,
     )
+    blocks: list[dict[str, Any]] = [
+        {
+            "type": "plan",
+            "block_id": STREAM_SLOTS[0],
+            "title": title,
+            "tasks": _now_cards(items, turn),
+        }
+    ]
     _fit_details(blocks, _MAX_STREAM_BYTES)
     # Read off the last section before the control is appended: the title is the
     # heading of the newest plan block, and the control has no title at all.
@@ -1474,7 +1473,7 @@ def _spent_control(block_id: str) -> dict[str, Any]:
 def _live(items: list[Item], turn: TurnUpsert) -> bool:
     """Whether the turn's status is still moving: it runs, or work it started
     carries on in the background."""
-    return turn.status not in TURN_ENDED or bool(background_subagents(items, turn))
+    return turn.status not in TURN_ENDED or bool(background_work(items, turn))
 
 
 def _session_card(*, live: bool, details: str | None) -> dict[str, Any]:
@@ -1561,143 +1560,122 @@ def _interrupt_block(
     }
 
 
-def _step_blocks(
-    steps: list[dict[str, Any]],
-    header: str,
-    details: str | None,
-    live: bool,
-) -> list[dict[str, Any]]:
-    """The turn as the three blocks that hold it: what is gone, then two sections.
-
-    Sections are cut on fixed boundaries — the first forty-nine, the next
-    forty-nine — so a step never moves between them once it has landed in one,
-    which keeps a settled section from being rewritten under a reader who has it
-    open. Forty-nine rather than fifty because Slack caps a plan block at fifty
-    cards and the session card takes the first of them.
-
-    Only the newest two sections are drawn, and everything before them is gone
-    from the message. That is said on one line of its own above them, naming the
-    whole range rather than only the most recent thing dropped, so the reader is
-    never left to add up several disclosures to find out what is missing. Below
-    two sections there is nothing to disclose and no line: a turn that has not
-    overflowed twice collapses to a single heading.
-
-    The line has to be the first of the three blocks written, because Slack
-    fixes a block where it was created and one made later would render *below*
-    the sections it is describing. So the top block starts life as the first
-    section and is replaced by the line when there is finally something to
-    disclose — a substitution in place, which keeps its position. There is no
-    call that removes a block, and this needs none.
-    """
-    first, second, third = STREAM_SLOTS[:3]
-    last = max(len(steps) - 1, 0) // _MAX_SECTION_ITEMS
-    if last < 2:
-        pages = (first, second)
-        return [
-            _step_page(steps, page, pages[page], header, details, live, last)
-            for page in range(last + 1)
-        ]
-    gone = (last - 1) * _MAX_SECTION_ITEMS
-    return [
-        {
-            "type": "context",
-            "block_id": first,
-            "elements": [
-                {"type": "mrkdwn", "text": f"_Activity 1–{gone} no longer shown_"}
-            ],
-        },
-        _step_page(steps, last - 1, second, header, details, live, last),
-        _step_page(steps, last, third, header, details, live, last),
-    ]
-
-
-def _step_page(
-    steps: list[dict[str, Any]],
-    page: int,
-    block_id: str,
-    header: str,
-    details: str | None,
-    live: bool,
-    newest: int,
-) -> dict[str, Any]:
-    """One section as the plan block that draws it.
-
-    A section holds the turn as it happened, so a card in it is a call or a
-    thing the agent said. It is headed "Activity" rather than "Steps" because
-    half of what can be in there is not a step.
-
-    The newest section carries the header instead: the turn's state and its
-    clock. That is where a reader looking for the live end of the turn should be
-    sent, and putting it on the section rather than on a line above them is what
-    says which of two sections is still moving.
-    """
-    start = page * _MAX_SECTION_ITEMS
-    shown = steps[start : start + _MAX_SECTION_ITEMS]
-    title = header if page == newest else f"Activity {start + 1}–{start + len(shown)}"
-    return {
-        "type": "plan",
-        "block_id": block_id,
-        "title": _truncate(title, _MAX_PLAN_TITLE),
-        "tasks": [
-            _session_card(
-                live=live and page == newest,
-                details=details if page == newest else None,
-            ),
-            *shown,
-        ],
-    }
-
-
-def _settled(task: dict[str, Any], item: Item, turn: TurnUpsert) -> dict[str, Any]:
-    """A card's status as the log shows it, rather than as the item stands.
-
-    A historical call that finished unsuccessfully keeps its warning in the
-    title but not in its status, because one failed step does not make the
-    whole plan a failed plan. A call still open when the turn stopped will
-    never close, so the title says so rather than leaving a step spinning for
-    good.
-
-    None of that is about what the agent said. A host opens a prose item and
-    fills it token by token, so it is routinely still in progress when the turn
-    stops — marking that "Unfinished" would put the word on the one line of the
-    turn where nothing was left undone.
-    """
-    if item.kind == "assistant-message":
-        return task
-    if is_subagent(item) and item.status == "in-progress":
-        # A subagent can outlive its turn: still at work is still running.
-        return task
-    if item.status != "in-progress" or turn.status in TURN_ENDED:
-        task["status"] = "complete"
-    if item.status == "in-progress" and turn.status in TURN_ENDED:
-        task["title"] = _truncate("Unfinished: " + task["title"], _MAX_PLAN_TASK_TITLE)
-    return task
-
-
 def _activity_title(
     items: list[Item],
     turn: TurnUpsert,
     *,
     elapsed_seconds: float | None = None,
-    omitted: int = 0,
 ) -> str:
     """The one line a reader gets with the plan collapsed.
 
     While the agent works it is the `status_line`. Otherwise it is where the
     turn got to, which `turn_state` words for every platform.
-
-    What is not being shown is said here for the same reason — the header is
-    the only part of a collapsed block, so a cut nobody is told about is a cut
-    nobody can see.
     """
     live = status_line(items, turn, elapsed_seconds=elapsed_seconds)
     if live is not None:
         return live
-    title = turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds)
-    if omitted:
-        line = "line" if omitted == 1 else "lines"
-        title += f" · {omitted} earlier {line} not shown"
-    return title
+    return turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds)
+
+
+def _now_cards(items: list[Item], turn: TurnUpsert) -> list[dict[str, Any]]:
+    """What the expanded status shows: where the turn stands now, not a log.
+
+    The counts card first (`_session_card`), then the agent's plan with each
+    step done, in hand or still to do, then what is running this moment: the
+    calls still open and the work left in the background. What the agent has
+    already done shows only as the plan's checked steps: no history of
+    commands, and none of its narration, which is in the agent's own posts.
+    """
+    cards = [
+        _session_card(live=_live(items, turn), details=status_details(items, turn))
+    ]
+    cards += _plan_cards(turn)
+    cards += _running_cards(items, turn)
+    return cards[:_MAX_PLAN_TASKS]
+
+
+def _plan_cards(turn: TurnUpsert) -> list[dict[str, Any]]:
+    """The agent's plan, a card a step. The step in hand is worded as it is
+    being done ("Running the tests"), where the agent gave that wording, and a
+    step done carries a tick. On a turn that has ended nothing is in hand, so
+    such a step reads as not done.
+    """
+    cards = []
+    ended = turn.status in TURN_ENDED
+    for index, entry in enumerate(turn.plan or []):
+        doing = entry.status == "in-progress" and not ended
+        title = (entry.active_form or entry.content) if doing else entry.content
+        if entry.status == "completed":
+            # Slack draws a settled card with the same bullet as one still to
+            # do, so the tick is in the words.
+            title = f"✓ {title}"
+        cards.append(
+            {
+                "task_id": f"plan-{index}",
+                "title": _truncate(" ".join(title.split()), _MAX_PLAN_TASK_TITLE)
+                or "(untitled)",
+                "status": "in_progress"
+                if doing
+                else _PLAN_STATUS.get(entry.status, "pending"),
+            }
+        )
+    return cards
+
+
+def _running_cards(items: list[Item], turn: TurnUpsert) -> list[dict[str, Any]]:
+    """What is running this moment: each call still open while the turn runs,
+    named in the agent's words with the command under it, and each piece of
+    work left in the background."""
+    cards: list[dict[str, Any]] = []
+    background = turn.background
+    in_background = {" ".join(task.description.split()) for task in background or []}
+    if turn.status == "running":
+        for item in items:
+            if item.kind != "tool-activity" or item.status != "in-progress":
+                continue
+            described = " ".join((item.description or "").split())
+            command = " ".join(plain_text(item.title).split()) if item.title else ""
+            if is_subagent(item) and (described or command) in in_background:
+                continue
+            title = described or command or "Working…"
+            if is_subagent(item):
+                title = f"Subagent: {title}"
+            card: dict[str, Any] = {
+                "task_id": _task_id(item.item_id),
+                "title": _truncate(title, _MAX_PLAN_TASK_TITLE),
+                "status": "in_progress",
+            }
+            if described and command and command != described:
+                card["details"] = _rich_text(
+                    _truncate_prose(command, _MAX_PLAN_TASK_DETAILS)
+                )
+            cards.append(card)
+    if background is not None:
+        for task in background:
+            what = " ".join(task.description.split())
+            cards.append(
+                {
+                    "task_id": _task_id(f"background-{task.task_id}"),
+                    "title": _truncate(
+                        f"{_BACKGROUND_KIND[task.kind]}: {what or 'untitled'}",
+                        _MAX_PLAN_TASK_TITLE,
+                    ),
+                    "status": "in_progress",
+                }
+            )
+    elif turn.status != "running":
+        for item in background_subagents(items, turn):
+            what = " ".join((item.description or item.title).split())
+            cards.append(
+                {
+                    "task_id": _task_id(item.item_id),
+                    "title": _truncate(
+                        f"Subagent: {what or 'untitled'}", _MAX_PLAN_TASK_TITLE
+                    ),
+                    "status": "in_progress",
+                }
+            )
+    return cards
 
 
 def status_line(
@@ -1720,20 +1698,16 @@ def status_line(
         if elapsed_seconds is not None
         else None
     )
-    background = background_subagents(items, turn)
+    background = background_work(items, turn)
     if background:
         if len(background) > 1:
             doing = f"Running {len(background)} background tasks…"
+        elif background[0]:
+            doing = f"Running in background · {background[0]}"
         else:
-            task = background[0]
-            title = " ".join((task.description or task.title).split())
-            doing = (
-                f"Running in background · {title}"
-                if title
-                else "Running background task…"
-            )
+            doing = "Running background task…"
     elif turn.status == "running":
-        doing = _described(items) or "Working…"
+        doing = _planned(turn) or _described(items) or "Working…"
     else:
         return None
     return " · ".join(part for part in (doing, clock) if part)
@@ -1745,7 +1719,7 @@ def status_details(items: list[Item], turn: TurnUpsert) -> str | None:
     it), the tokens written, and the tool calls made (subagents are their own
     thing and not counted). None while there is nothing to count, or once the
     turn has nothing live to report."""
-    if turn.status != "running" and not background_subagents(items, turn):
+    if turn.status != "running" and not background_work(items, turn):
         return None
     calls = sum(1 for item in items if is_tool_call(item))
     received = 1 + sum(1 for item in items if is_steered(item))
@@ -1760,14 +1734,28 @@ def status_details(items: list[Item], turn: TurnUpsert) -> str | None:
 
 
 def _described(items: list[Item]) -> str | None:
-    """What the agent said it is doing, for the newest step still open that it
-    described. A step it did not describe is never named by its command."""
+    """What the agent said it is doing: the newest step still open that it
+    described, or failing that the last one it described, which holds the line
+    between two steps rather than dropping to "Working…" and back. A step it
+    did not describe is never named by its command."""
+    latest = None
     for item in reversed(items):
-        if item.kind != "tool-activity" or item.status != "in-progress":
+        if item.kind != "tool-activity":
             continue
         described = " ".join((item.description or "").split())
-        if described:
+        if not described:
+            continue
+        if item.status == "in-progress":
             return described
+        latest = latest or described
+    return latest
+
+
+def _planned(turn: TurnUpsert) -> str | None:
+    """The plan step the agent has in hand, worded as it is being done."""
+    for entry in turn.plan or []:
+        if entry.status == "in-progress":
+            return " ".join((entry.active_form or entry.content).split()) or None
     return None
 
 

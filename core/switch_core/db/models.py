@@ -5145,6 +5145,11 @@ class AgentSessionActivityItem(TenantScoped, Base):
     # On the turn's own row: tokens the agent has written so far, where its
     # host counts them. Null where it does not, and on every other row.
     output_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # On the turn's own row: the agent's plan, `[{content, active_form?,
+    # status}]`, and its live background work, `[{task_id, description,
+    # kind}]`, as they stand now. Null where its host does not report them.
+    plan: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    background: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )

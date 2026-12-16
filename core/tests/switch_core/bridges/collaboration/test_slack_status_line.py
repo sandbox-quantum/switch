@@ -19,6 +19,7 @@ from switch_core.bridges.collaboration.session.renderers.slack import (
     status_details,
     status_line,
 )
+from switch_core.session_activity.bridge_turns import TurnView, status_state
 from switch_core.sessions.contract import Item, TurnUpsert
 
 from .session_fixtures import _item, _turn
@@ -131,10 +132,27 @@ def test_the_newest_open_call_the_agent_described_says_what_it_is_doing() -> Non
     )
 
 
-def test_a_finished_calls_description_is_not_what_the_agent_is_doing() -> None:
-    items = [_call("done", status="completed", description="Read the config")]
+def test_between_steps_the_line_holds_the_last_step_the_agent_described() -> None:
+    items = [
+        _call("first", status="completed", description="Read the config"),
+        _call("second", status="completed", description="Check the fixtures"),
+        _call("quiet", status="completed"),
+    ]
 
-    assert status_line(items, _turn(), elapsed_seconds=5) == "Working… · 5s"
+    assert status_line(items, _turn(), elapsed_seconds=5) == "Check the fixtures · 5s"
+
+
+def test_an_open_described_step_wins_over_a_finished_one() -> None:
+    items = [
+        _call("open", status="in-progress", description="Run the tests"),
+        _call("done", status="completed", description="Read the config"),
+    ]
+
+    assert status_line(items, _turn(), elapsed_seconds=5) == "Run the tests · 5s"
+
+
+def test_with_nothing_described_yet_the_agent_is_working() -> None:
+    assert status_line([_call("quiet")], _turn(), elapsed_seconds=5) == "Working… · 5s"
 
 
 def test_the_status_line_never_names_a_tool_or_counts_anything() -> None:
@@ -291,3 +309,175 @@ def test_a_stopped_or_failed_turn_is_not_running_in_the_background(
 
     assert status_line(items, _turn(status), elapsed_seconds=10) is None
     assert status_details(items, _turn(status)) is None
+
+
+# ── The plan and the background work the host reports ────────────────────────
+
+
+def _planned(status: str = "running", **fields: object) -> TurnUpsert:
+    return TurnUpsert.model_validate(
+        {
+            "type": "turn.upsert",
+            "turnId": "turn",
+            "status": status,
+            "commandId": None,
+            **fields,
+        }
+    )
+
+
+_PLAN = [
+    {
+        "content": "Add the column",
+        "activeForm": "Adding the column",
+        "status": "completed",
+    },
+    {
+        "content": "Run the tests",
+        "activeForm": "Running the tests",
+        "status": "in-progress",
+    },
+    {"content": "Open the PR", "activeForm": "Opening the PR", "status": "pending"},
+]
+
+
+def _cards(items: list[Item], turn: TurnUpsert) -> list[tuple[str, str]]:
+    plan = render_activity_plan(items, turn, elapsed_seconds=10).blocks[0]
+    return [(task["title"], task["status"]) for task in plan["tasks"]]
+
+
+def test_with_nothing_described_the_line_names_the_plan_step_in_hand() -> None:
+    turn = _planned(plan=_PLAN)
+
+    assert status_line(
+        [_call("c1", status="in-progress")], turn, elapsed_seconds=10
+    ) == ("Running the tests · 10s")
+
+
+def test_the_plan_step_in_hand_wins_over_the_call_it_is_making() -> None:
+    items = [_call("c1", status="in-progress", description="Run pytest on core")]
+
+    assert status_line(items, _planned(plan=_PLAN), elapsed_seconds=10) == (
+        "Running the tests · 10s"
+    )
+
+
+def test_the_expanded_status_shows_now_the_plan_then_what_is_running() -> None:
+    items = [
+        _call("done", title="git status"),
+        _call(
+            "c1",
+            status="in-progress",
+            title="npm test",
+            description="Run the unit tests",
+        ),
+    ]
+    turn = _planned(
+        plan=_PLAN,
+        background=[
+            {"taskId": "b1", "description": "Watch the build", "kind": "shell"}
+        ],
+        outputTokens=1200,
+    )
+
+    assert _cards(items, turn) == [
+        ("1.2k tokens · 2 tool calls", "in_progress"),
+        ("✓ Add the column", "complete"),
+        ("Running the tests", "in_progress"),
+        ("Open the PR", "pending"),
+        ("Run the unit tests", "in_progress"),
+        ("In background: Watch the build", "in_progress"),
+    ]
+
+
+def test_an_open_calls_command_is_under_its_description() -> None:
+    items = [
+        _call(
+            "c1",
+            status="in-progress",
+            title="npm test",
+            description="Run the unit tests",
+        )
+    ]
+
+    task = render_activity_plan(items, _turn(), elapsed_seconds=10).blocks[0]["tasks"][
+        1
+    ]
+
+    assert task["details"]["elements"][0]["elements"][0]["text"] == "npm test"
+
+
+def test_no_history_of_what_the_turn_already_did_is_shown() -> None:
+    items = [
+        _call("c1", title="git status"),
+        _item(itemId="said", kind="assistant-message", title="", text="Looking now."),
+    ]
+
+    assert _cards(items, _turn()) == [("1 tool call", "in_progress")]
+
+
+def test_a_shell_left_in_the_background_keeps_the_status_up() -> None:
+    turn = _planned(
+        "completed",
+        background=[
+            {"taskId": "b1", "description": "Watch the build", "kind": "shell"}
+        ],
+    )
+
+    assert status_line([], turn, elapsed_seconds=10) == (
+        "Running in background · Watch the build · 10s"
+    )
+    assert _cards([], turn)[-1] == ("In background: Watch the build", "in_progress")
+
+
+def test_the_hosts_empty_background_list_overrides_a_stale_subagent_row() -> None:
+    turn = _planned("completed", background=[])
+
+    assert (
+        status_line([_subagent("a1", "Review the diff")], turn, elapsed_seconds=10)
+        is None
+    )
+
+
+def test_a_background_subagent_is_not_shown_twice() -> None:
+    items = [_subagent("a1", "Reviewer", description="Review the diff")]
+    turn = _planned(
+        background=[
+            {"taskId": "t1", "description": "Review the diff", "kind": "subagent"}
+        ]
+    )
+
+    assert _cards(items, turn)[1:] == [("Subagent: Review the diff", "in_progress")]
+
+
+def test_on_a_stopped_turn_no_plan_step_is_in_hand() -> None:
+    assert _cards([], _planned("interrupted", plan=_PLAN))[1:] == [
+        ("✓ Add the column", "complete"),
+        ("Run the tests", "pending"),
+        ("Open the PR", "pending"),
+    ]
+
+
+def test_a_plan_step_checked_off_or_background_work_ending_redraws_the_status() -> None:
+    def state(turn: TurnUpsert) -> str:
+        return status_state(
+            TurnView(
+                turn=turn, items=[], row=None, started_at=None, steered_messages=[]
+            ),  # type: ignore[arg-type]
+            elapsed_seconds=None,
+            interrupt_turn_id=None,
+            clock_redraws=False,
+            clock_schedule=WATCHED_CLOCK,
+            clock_until=None,
+            closed_by_platform=False,
+            awaiting=None,
+        )
+
+    working = _planned(plan=_PLAN)
+    checked = _planned(plan=[*_PLAN[:1], {**_PLAN[1], "status": "completed"}, _PLAN[2]])
+    shell = [{"taskId": "b1", "description": "Watch the build", "kind": "shell"}]
+
+    assert state(working) != state(checked)
+    assert state(_planned("completed", background=shell)) != state(
+        _planned("completed", background=[])
+    )
