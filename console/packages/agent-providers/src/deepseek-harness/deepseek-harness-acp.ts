@@ -7,7 +7,7 @@ import { parseDocument, stringify } from 'yaml';
 import { createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
 import type { AcpAdapterOptions, AcpLaunch, AcpLaunchInput, AcpProviderHooks } from '../acp/hooks';
 import type { AcpToolCall } from '../acp/protocol';
-import { cliOutput } from '../cli-flag';
+import { cliRun } from '../cli-flag';
 import type { ItemType } from '../events';
 import { sessionFilesDir } from '../host/managed-skills';
 import { writeFileReplacing } from '../host/replace-file';
@@ -589,6 +589,17 @@ export async function dshSkillsPatch(skillsDir: string): Promise<string> {
   return path;
 }
 
+/**
+ * The version `dsh --version` printed on stdout: its first line, either the
+ * bare version (as commander prints it) or `dsh <version>`. Anything else on
+ * that line, later lines (an update notice naming another version) and
+ * stderr (a Node warning) don't count. Null when the line is neither.
+ */
+export function dshPrintedVersion(stdout: string): string | null {
+  const first = stdout.split(/\r?\n/).find((line) => line.trim()) ?? '';
+  return first.trim().match(/^(?:dsh\s+)?v?(\d[^\s]*)$/)?.[1] ?? null;
+}
+
 /** The installed dsh's version, as `dsh --version` prints it. */
 export async function dshVersion(binaryPath: string, input: AcpLaunchInput): Promise<string> {
   const { stdout } = await execProvider(binaryPath, ['--version'], {
@@ -698,9 +709,8 @@ export const deepseekHarnessAcp: AcpProviderHooks = {
   // `customSkillDirs` is known for the versions Switch verifies its gate with;
   // any other version gets the list, full access included.
   nativeSkillsDirUsable: async (env, binaryPath) => {
-    const printed = await cliOutput(binaryPath, ['--version'], env);
-    // Any word of it, so a warning printed after the version doesn't hide it.
-    return printed?.split(/\s+/).some((word) => DSH_GATE_VERSIONS.includes(word)) ?? false;
+    const run = await cliRun(binaryPath, ['--version'], env);
+    return run?.ok === true && DSH_GATE_VERSIONS.includes(dshPrintedVersion(run.stdout) ?? '');
   },
   loginCommand: DSH_LOGIN,
   inheritEnv: [KEY, 'DEEPSEEK_BASE_URL', 'DSH_HOME', DSH_LOGIN_ROUTE],

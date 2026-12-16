@@ -32,7 +32,7 @@ vi.mock('../cli-flag', () => ({
   },
   cliVersionAtLeast: async () => cliHasTheFlag,
   // A DeepSeek Harness version Switch verifies.
-  cliOutput: async () => (cliHasTheFlag ? 'dsh 0.2.2-rc.5' : null),
+  cliRun: async () => (cliHasTheFlag ? { stdout: '0.2.2-rc.5\n', stderr: '', ok: true } : null),
 }));
 
 const NO_SERVICES = { grants: [], unavailable: null };

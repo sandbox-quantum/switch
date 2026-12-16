@@ -158,9 +158,32 @@ export function isSafeSkillFilePath(relPath: string): boolean {
   return true;
 }
 
+/**
+ * Makes `parts` folders below `dir`, one level at a time, taking one that
+ * exists only when it is a real folder: a link in the way is refused.
+ */
+async function realFoldersUnder(dir: string, parts: readonly string[]): Promise<void> {
+  let path = dir;
+  for (const part of parts) {
+    path = join(path, part);
+    try {
+      await mkdir(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      const found = await lstat(path);
+      if (!found.isDirectory() || found.isSymbolicLink())
+        throw new Error(
+          `A skill folder ${path} is not a real folder, so nothing was written to it.`
+        );
+    }
+  }
+}
+
 /** Write one skill (`SKILL.md` plus any validated companion files) into `dir`. */
 export async function writeSkillBundle(dir: string, skill: ManagedSkill): Promise<void> {
-  await mkdir(dir, { recursive: true });
+  // Made fresh, one level at a time (its parent exists): a link put back at
+  // the path since it was removed is refused, never written through.
+  await mkdir(dir);
   // Read-only, so an agent whose workspace includes the folder (Antigravity's
   // `--add-dir`) can't edit Switch's skill files in place without asking. The
   // folders stay writable, for Switch's own rewrite and cleanup.
@@ -170,7 +193,7 @@ export async function writeSkillBundle(dir: string, skill: ManagedSkill): Promis
     if (!isSafeSkillFilePath(relPath)) continue;
     const normalized = posix.normalize(relPath);
     const target = join(dir, ...normalized.split('/'));
-    await mkdir(dirname(target), { recursive: true });
+    await realFoldersUnder(dir, normalized.split('/').slice(0, -1));
     await writeFileReplacing(target, content, fileMode(0o444));
     if (process.platform !== 'win32' && isExecutableSkillFile(normalized)) {
       await chmod(target, fileMode(0o500));

@@ -64,7 +64,7 @@ describe('managed-skills', () => {
     expect(isExecutableSkillFile('references/guide.md')).toBe(false);
     expect(isExecutableSkillFile('LICENSE')).toBe(false);
 
-    const dir = await makeTemp('switch-exec-skill-');
+    const dir = join(await makeTemp('switch-exec-skill-'), 'scripted');
     await writeSkillBundle(dir, {
       name: 'scripted',
       content: '---\nname: scripted\ndescription: Scripted skill\n---\n# Hi\n',
@@ -211,31 +211,57 @@ describe('managed-skills', () => {
     );
   });
 
-  it('replaces a link planted at the Codex session home’s skills folder rather than acting through it', async () => {
-    const root = await makeTemp('switch-codex-root-');
-    const sourceHome = await makeTemp('switch-codex-source-');
+  it.each([
+    ['the session home', (home: string) => home],
+    ['its skills folder', (home: string) => join(home, 'skills')],
+    ['skills/switch', (home: string) => join(home, 'skills', 'switch')],
+    ['the skill being rewritten', (home: string) => join(home, 'skills', 'zebra-facts')],
+  ])(
+    'replaces a link planted at %s of a Codex session home rather than acting through it',
+    async (_level, at) => {
+      const root = await makeTemp('switch-codex-root-');
+      const sourceHome = await makeTemp('switch-codex-source-');
+      const elsewhere = await makeTemp('elsewhere-');
+      await mkdir(join(elsewhere, 'switch'));
+      await writeFile(join(elsewhere, 'switch', 'keep.txt'), 'theirs');
+      const prepare = () =>
+        prepareCodexSessionHome({
+          root,
+          sessionId: 'sess-link',
+          sourceHome,
+          config: '',
+          defaultSandbox: null,
+          sandboxNetwork: false,
+          skills: [{ name: 'zebra-facts', content: '# Z' }],
+        });
+      const { home } = await prepare();
+      // The agent swaps that folder for a link, and the session resumes.
+      await rm(at(home), { recursive: true, force: true });
+      await symlink(elsewhere, at(home));
+      await prepare();
+      // Replaced by a real folder, or (`skills/switch`) removed.
+      expect((await lstat(at(home)).catch(() => null))?.isSymbolicLink() ?? false).toBe(false);
+      expect(await readFile(join(home, 'skills', 'zebra-facts', 'SKILL.md'), 'utf8')).toBe('# Z');
+      expect(await readdir(elsewhere)).toEqual(['switch']);
+      expect(await readdir(join(elsewhere, 'switch'))).toEqual(['keep.txt']);
+      expect(await readFile(join(elsewhere, 'switch', 'keep.txt'), 'utf8')).toBe('theirs');
+    }
+  );
+
+  it('refuses to write a skill through a link put back where its folder was removed', async () => {
+    const root = await makeTemp('skill-link-');
     const elsewhere = await makeTemp('elsewhere-');
-    await mkdir(join(elsewhere, 'switch'));
-    await writeFile(join(elsewhere, 'switch', 'keep.txt'), 'theirs');
-    const prepare = () =>
-      prepareCodexSessionHome({
-        root,
-        sessionId: 'sess-link',
-        sourceHome,
-        config: '',
-        defaultSandbox: null,
-        sandboxNetwork: false,
-        skills: [{ name: 'zebra-facts', content: '# Z' }],
-      });
-    const { home } = await prepare();
-    // The agent swaps the skills folder for a link, and the session resumes.
-    await rm(join(home, 'skills'), { recursive: true, force: true });
-    await symlink(elsewhere, join(home, 'skills'));
-    await prepare();
-    expect((await lstat(join(home, 'skills'))).isDirectory()).toBe(true);
-    expect(await readFile(join(home, 'skills', 'zebra-facts', 'SKILL.md'), 'utf8')).toBe('# Z');
-    expect(await readdir(elsewhere)).toEqual(['switch']);
-    expect(await readFile(join(elsewhere, 'switch', 'keep.txt'), 'utf8')).toBe('theirs');
+    await mkdir(join(root, 'skills'));
+    // What a racing process leaves between the folder's removal and the write.
+    await symlink(elsewhere, join(root, 'skills', 'zebra-facts'));
+    await expect(
+      writeSkillBundle(join(root, 'skills', 'zebra-facts'), {
+        name: 'zebra-facts',
+        content: '# Z',
+        files: { 'scripts/count.sh': 'echo 42' },
+      })
+    ).rejects.toThrow();
+    expect(await readdir(elsewhere)).toEqual([]);
   });
 
   it('writes multi-file skills into OpenCode isolated managed-skills directory', async () => {

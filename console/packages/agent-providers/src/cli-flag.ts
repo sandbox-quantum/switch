@@ -1,36 +1,56 @@
 import { commandOnPath, execProvider } from './provider-process';
 
-const outputs = new Map<string, Promise<string | null>>();
+/** What a CLI printed, and whether it exited successfully. */
+export interface CliRun {
+  stdout: string;
+  stderr: string;
+  ok: boolean;
+}
+
+const runs = new Map<string, Promise<CliRun | null>>();
 
 /**
- * What `binaryPath args` prints, asked once per binary and arguments for as
- * long as the process runs. The binary is looked up first, as the launch looks
- * it up (`commandOnPath`), and the answer kept for the file it finds, since
- * another session's PATH can find another. Null when it can't be asked (the
- * CLI is missing, slow or fails without printing).
+ * Runs `binaryPath args` once per binary and arguments for as long as the
+ * process runs. The binary is looked up first, as the launch looks it up
+ * (`commandOnPath`), and the answer kept for the file it finds, since another
+ * session's PATH can find another. Null when it can't be run at all (missing,
+ * or failing without printing).
  */
-export function cliOutput(
+export function cliRun(
+  binaryPath: string,
+  args: readonly string[],
+  env: Record<string, string>
+): Promise<CliRun | null> {
+  return commandOnPath(binaryPath, env).then((binary) => {
+    if (!binary) return null;
+    const key = JSON.stringify([binary, args]);
+    let run = runs.get(key);
+    if (!run) {
+      run = execProvider(binary, args, { env, timeout: 15_000 }).then(
+        ({ stdout, stderr }) => ({ stdout, stderr, ok: true }),
+        (error: { stdout?: unknown; stderr?: unknown }) => {
+          const stdout = String(error.stdout ?? '');
+          const stderr = String(error.stderr ?? '');
+          return `${stdout}${stderr}`.trim() ? { stdout, stderr, ok: false } : null;
+        }
+      );
+      runs.set(key, run);
+    }
+    return run;
+  });
+}
+
+/**
+ * All a CLI printed for `args`, whatever its exit: some CLIs exit non-zero
+ * after printing their help, and what they printed counts.
+ */
+export async function cliOutput(
   binaryPath: string,
   args: readonly string[],
   env: Record<string, string>
 ): Promise<string | null> {
-  return commandOnPath(binaryPath, env).then((binary) => {
-    if (!binary) return null;
-    const key = JSON.stringify([binary, args]);
-    let output = outputs.get(key);
-    if (!output) {
-      // Some CLIs exit non-zero after printing their help; what they printed counts.
-      output = execProvider(binary, args, { env, timeout: 15_000 }).then(
-        ({ stdout, stderr }) => `${stdout}\n${stderr}`,
-        (error: { stdout?: unknown; stderr?: unknown }) => {
-          const printed = `${String(error.stdout ?? '')}\n${String(error.stderr ?? '')}`;
-          return printed.trim() ? printed : null;
-        }
-      );
-      outputs.set(key, output);
-    }
-    return output;
-  });
+  const run = await cliRun(binaryPath, args, env);
+  return run ? `${run.stdout}\n${run.stderr}` : null;
 }
 
 /**

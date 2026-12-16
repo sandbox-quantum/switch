@@ -120,6 +120,7 @@ export async function prepareOpencodeHome(
     if (inherited.skills !== undefined) settings.skills = { ...nativeSkills, paths: skillPaths };
     if (skills.length) {
       const skillRoot = join(configHome, MANAGED_SKILLS_DIRNAME);
+      await mkdir(skillRoot, { mode: 0o700 });
       for (const skill of skills) {
         if (!/^[a-zA-Z0-9_-]+$/.test(skill.name)) throw new Error('Invalid managed skill name.');
         const dir = join(skillRoot, skill.name);
