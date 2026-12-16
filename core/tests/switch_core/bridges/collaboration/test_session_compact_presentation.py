@@ -24,7 +24,7 @@ async def test_plan_keeps_tool_details_but_fallback_is_compact():
     assert len(message.blocks[0]["tasks"]) > 1
     assert message.blocks[0]["tasks"][0] == {
         "task_id": "switch-session",
-        "title": "Switch session",
+        "title": "9 tool calls",
         "status": "in_progress",
     }
     assert len(message.text.splitlines()) == 1

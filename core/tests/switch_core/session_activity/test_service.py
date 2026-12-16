@@ -11,6 +11,7 @@ from sqlalchemy import select, update
 from switch_core.addressing import owner_only_policy
 from switch_core.db.models import AgentSessionActivityItem, ApprovalRequest, TenantUsage
 from switch_core.session_activity import service as activity_service
+from switch_core.session_activity.bridge_turns import turn_view
 from switch_core.session_activity.service import (
     ApprovalOption,
     PlatformPerson,
@@ -304,6 +305,23 @@ async def test_a_turns_steps_are_read_in_the_order_first_reported(service):
         ({"kind": "notice", "status": "info"}, "starts with"),
         ({"command_id": "c-1"}, "carries a command id"),
         ({"title": "x" * 501}, "at most"),
+        (
+            {"kind": "user-message", "status": "completed", "description": "Asks"},
+            "Only a tool call carries the agent's description",
+        ),
+        ({"description": "x" * 501}, "description is at most"),
+        ({"output_tokens": 12}, "Only the turn's own row counts the tokens"),
+        (
+            {
+                "item_id": "turn",
+                "kind": "turn",
+                "status": "running",
+                "title": "",
+                "text": "",
+                "output_tokens": -1,
+            },
+            "never negative",
+        ),
     ],
 )
 async def test_malformed_steps_are_refused(service, overrides, message):
@@ -860,6 +878,37 @@ async def test_a_message_sent_mid_turn_keeps_how_it_was_delivered(service):
     }
     assert rows["user-correction"].delivery == "steered"
     assert rows["user-plain"].delivery is None
+
+
+async def test_a_calls_description_and_the_turns_tokens_are_kept(service):
+    await service.report_item(
+        AGENT,
+        SESSION,
+        **_step(
+            item_id="turn",
+            kind="turn",
+            status="running",
+            title="",
+            text="",
+            output_tokens=12_345,
+        ),
+    )
+    await service.report_item(
+        AGENT, SESSION, **_step(item_id="tool-1", description="Run the unit tests")
+    )
+    await service.report_item(AGENT, SESSION, **_step(item_id="tool-2"))
+
+    rows = await service.turn_items(AGENT, SESSION, "turn-1")
+    stored = {row.item_id: (row.description, row.output_tokens) for row in rows}
+    assert stored == {
+        "turn": (None, 12_345),
+        "tool-1": ("Run the unit tests", None),
+        "tool-2": (None, None),
+    }
+    view = turn_view(rows)
+    assert view is not None
+    assert view.turn.output_tokens == 12_345
+    assert [item.description for item in view.items] == ["Run the unit tests", None]
 
 
 async def test_subagent_progress_survives_duplicate_and_out_of_order_reports(service):

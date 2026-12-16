@@ -29,16 +29,25 @@ from .session_fixtures import _item, _turn
 from .test_session_questions_cards import FORM, _requests
 
 
-@pytest.mark.parametrize("status", ["running", "completed"])
-def test_a_plan_header_always_discloses_the_steps_it_left_out(status):
-    """A list cut to what Slack takes says so, whatever the turn is doing."""
+@pytest.mark.parametrize(
+    ("status", "title", "counted"),
+    [
+        ("running", "Working… · 1m 30s", "60 tool calls"),
+        ("completed", "11 earlier lines not shown", "Switch session"),
+    ],
+)
+def test_a_cut_plan_keeps_the_newest_steps_and_accounts_for_all(status, title, counted):
+    """A list cut to what Slack takes keeps the newest steps. A running turn's
+    first card counts every call it made; an ended one's header says what it
+    left out."""
     items = [_item(itemId=f"step-{i}", title=f"Step {i}") for i in range(60)]
 
     plan = render_activity_plan(items, _turn(status), elapsed_seconds=90).blocks[0]
 
     assert len(plan["tasks"]) == 50
-    assert "11 earlier lines not shown" in plan["title"]
+    assert title in plan["title"]
     assert plan["tasks"][0]["task_id"] == "switch-session"
+    assert plan["tasks"][0]["title"] == counted
     assert plan["tasks"][1]["task_id"] == "step-11"
 
 

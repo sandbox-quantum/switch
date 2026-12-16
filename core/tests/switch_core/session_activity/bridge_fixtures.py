@@ -20,6 +20,7 @@ from switch_core.bridges.collaboration.adapter import (
     RichContentThrottledAfterPost,
     TurnActivity,
 )
+from switch_core.bridges.collaboration.session.renderers import ClockSchedule, every
 from switch_core.db.models import Client, CollaborationBridge, Room, room_agents
 
 
@@ -88,7 +89,7 @@ class RecordingPlatform:
     broadcasts_thread_replies: bool = False
     threads_answers_to_root_messages: bool = True
     redraws_for_elapsed_time: bool = False
-    clock_redraw_seconds: float = 60.0
+    clock_schedule: ClockSchedule = every(60.0)
     clock_redraws_for_seconds: float | None = None
     removes_cleared_attention: bool = False
     removes_finished_status: bool = False

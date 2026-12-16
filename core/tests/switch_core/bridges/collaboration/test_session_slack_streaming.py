@@ -183,7 +183,7 @@ async def test_only_the_sections_that_moved_are_appended() -> None:
     assert [c["type"] for c in _chunks(client)[0]] == ["blocks"]
     later = _chunks(client)[1]
     assert [c["type"] for c in later] == ["blocks"]
-    assert later[0]["blocks"][0]["title"] == "Working… · Running: Grep"
+    assert later[0]["blocks"][0]["title"] == "Working… · 5s"
     assert [(t["title"], t["status"]) for t in later[0]["blocks"][0]["tasks"][1:]] == [
         ("Read", "complete"),
         ("Grep", "in_progress"),
@@ -222,7 +222,7 @@ async def test_a_section_that_did_not_move_is_not_sent_again() -> None:
 
     later = [c for c in _chunks(client)[1] if c["type"] == "blocks"]
     assert len(later) == 1
-    assert later[0]["blocks"][0]["title"] == "Working… · Last: Tool 50"
+    assert later[0]["blocks"][0]["title"] == "Working… · 5s"
 
 
 async def test_a_publish_that_changed_nothing_appends_nothing() -> None:
@@ -259,7 +259,7 @@ async def test_the_clock_moves_the_live_section_and_nothing_above_it() -> None:
     assert [c["blocks"][0]["block_id"] for c in _chunks(client)[1]] == [
         "switch-interrupt"
     ]
-    assert _chunks(client)[1][0]["blocks"][0]["title"] == "Working… 2m · Last: Tool 49"
+    assert _chunks(client)[1][0]["blocks"][0]["title"] == "Working… · 2m"
 
 
 async def test_a_detail_is_rich_text_because_that_is_what_a_card_takes() -> None:
@@ -300,7 +300,10 @@ async def test_the_session_card_is_in_every_section() -> None:
     await adapter.post_rich(CHANNEL, "Agent", TurnActivity(many, _turn(), 9.0), THREAD)
 
     assert len(_pages(client)) == 2
-    assert [card["title"] for card in _cards(client)] == ["Switch session"] * 2
+    assert [card["title"] for card in _cards(client)] == [
+        "Switch session",
+        "60 tool calls",
+    ]
 
 
 async def test_the_session_card_says_what_it_is_and_links_nowhere() -> None:
@@ -309,14 +312,30 @@ async def test_the_session_card_says_what_it_is_and_links_nowhere() -> None:
     client = FakeWebClient()
     adapter = _adapter(client)
 
-    await adapter.post_rich(
-        CHANNEL, "Agent", TurnActivity([_tool("t1", "Read")], _turn()), THREAD
-    )
+    await adapter.post_rich(CHANNEL, "Agent", TurnActivity([], _turn()), THREAD)
 
     card = _cards(client)[0]
     assert "hide_title" not in card
     assert "details" not in card
     assert card["title"] == "Switch session"
+
+
+async def test_the_live_session_card_counts_what_the_turn_has_done() -> None:
+    """The counts are for whoever opens the section, so they are the first
+    card's title rather than part of the heading everyone reads."""
+    client = FakeWebClient()
+    adapter = _adapter(client)
+
+    ref = await adapter.post_rich(
+        CHANNEL, "Agent", TurnActivity([_tool("t1", "Read")], _turn()), THREAD
+    )
+    assert _cards(client)[0]["title"] == "1 tool call"
+
+    done = _tool("t1", "Read", status="completed")
+    await adapter.update_rich(
+        CHANNEL, "Agent", ref, TurnActivity([done], _turn("completed")), THREAD
+    )
+    assert _cards(client)[0]["title"] == "Switch session"
 
 
 async def test_the_live_section_spins_while_the_turn_runs_and_settles_with_it() -> None:
@@ -375,7 +394,9 @@ async def test_a_turn_of_any_length_draws_the_same_three_step_blocks() -> None:
     assert gone["elements"][0]["text"] == "_Activity 1–147 no longer shown_"
     assert older["title"] == "Activity 148–196"
     assert [task["title"] for task in older["tasks"][1:]][:1] == ["Tool 147"]
-    assert newer["title"] == "Working… 4m · Last: Tool 239"
+    assert newer["title"] == "Working… · 4m"
+    assert _session(older)["title"] == "Switch session"
+    assert _session(newer)["title"] == "240 tool calls"
     assert [task["title"] for task in newer["tasks"][1:]][-1:] == ["Tool 239"]
 
 
@@ -404,7 +425,7 @@ async def test_what_is_no_longer_shown_is_one_line_above_the_sections() -> None:
 
     assert [block["title"] for block in before] == [
         "Activity 1–49",
-        "Working… · Last: Tool 97",
+        "Working… · 0s",
     ]
     after = list(_drawn(client).values())
     assert [block["type"] for block in after] == ["context", "plan", "plan"]
@@ -412,7 +433,7 @@ async def test_what_is_no_longer_shown_is_one_line_above_the_sections() -> None:
     assert after[0]["elements"][0]["text"] == "_Activity 1–49 no longer shown_"
     assert [block["title"] for block in after[1:]] == [
         "Activity 50–98",
-        "Working… · Last: Tool 98",
+        "Working… · 5s",
     ]
 
 
@@ -433,51 +454,43 @@ async def test_a_step_never_moves_between_sections_once_it_has_landed() -> None:
     )
 
     moved = [c for c in _chunks(client)[1] if c["type"] == "blocks"]
-    assert [chunk["blocks"][0]["title"] for chunk in moved] == [
-        "Working… · Last: Tool 50"
-    ]
+    assert [chunk["blocks"][0]["title"] for chunk in moved] == ["Working… · 5s"]
     older, newer = _pages(client)
     assert [task["title"] for task in older["tasks"][1:]][:1] == ["Tool 0"]
     assert [task["title"] for task in newer["tasks"][1:]] == ["Tool 49", "Tool 50"]
 
 
-# ── Where the live step is named ─────────────────────────────────────────────
+# ── What the headings say ────────────────────────────────────────────────────
 
 
-async def test_the_live_step_is_named_on_its_own_section_and_not_in_the_header() -> (
-    None
-):
-    """Said once, where it is useful.
-
-    A heading is the whole of a collapsed section, so the label belongs on the
-    heading of the section actually holding the live step — that is both what is
-    running and where to open to watch it. It is not always the newest section:
-    the clock sits there, and a step that is still open can be a section behind
-    it.
-    """
+async def test_no_section_names_the_tool_behind_the_live_step() -> None:
+    """A heading says what the agent is doing in its own words, on the newest
+    section where the clock is, and never the tool behind it — not even on an
+    older section still holding a step that is open."""
     client = FakeWebClient()
     adapter = _adapter(client)
     many = [_tool(f"t{n}", f"Tool {n}", status="completed") for n in range(60)]
-    many[20] = _tool("t20", "Grep")
+    many[20] = _tool("t20", "Grep").model_copy(
+        update={"description": "Find who calls retry()"}
+    )
 
     await adapter.post_rich(CHANNEL, "Agent", TurnActivity(many, _turn(), 40.0), THREAD)
 
     assert [page["title"] for page in _pages(client)] == [
-        "Activity 1–49 · Running: Grep",
-        "Working…",
+        "Activity 1–49",
+        "Find who calls retry() · 30s",
+    ]
+    assert [card["title"] for card in _cards(client)] == [
+        "Switch session",
+        "60 tool calls",
     ]
 
 
-async def test_the_label_leaves_a_settled_section_when_the_live_step_moves_past_it() -> (
-    None
-):
-    """A heading saying what is running has to stop saying it once nothing is.
-
-    Crossing a section boundary is the one moment a settled section is
-    rewritten, and it is rewritten to drop the label rather than to change its
-    steps. Leaving it would put "Last: …" on a section whose last step is no
-    longer the turn's, and the reader would open the wrong one.
-    """
+async def test_the_status_line_leaves_a_section_once_it_fills() -> None:
+    """The status line belongs to the newest section. Crossing a section
+    boundary is the one moment a settled section is rewritten, and it is
+    rewritten to give the line up to the new one rather than to change its
+    steps."""
     client = FakeWebClient()
     adapter = _adapter(client)
     many = [_tool(f"t{n}", f"Tool {n}", status="completed") for n in range(50)]
@@ -490,13 +503,15 @@ async def test_the_label_leaves_a_settled_section_when_the_live_step_moves_past_
     )
 
     first = [c for c in _chunks(client)[0] if c["type"] == "blocks"]
-    assert [chunk["blocks"][0]["title"] for chunk in first] == [
-        "Working… · Last: Tool 48"
-    ]
+    assert [chunk["blocks"][0]["title"] for chunk in first] == ["Working… · 0s"]
     later = [c for c in _chunks(client)[1] if c["type"] == "blocks"]
     assert [chunk["blocks"][0]["title"] for chunk in later] == [
         "Activity 1–49",
-        "Working… · Last: Tool 49",
+        "Working… · 5s",
+    ]
+    assert [card["title"] for card in _cards(client)] == [
+        "Switch session",
+        "50 tool calls",
     ]
 
 
@@ -507,13 +522,15 @@ async def test_a_step_title_is_not_escaped_because_nothing_in_it_is_parsed() -> 
     client = FakeWebClient()
     adapter = _adapter(client)
     shell = 'Bash echo "x" && ls 2>/dev/null'
+    said = "List files <here> && tidy up"
+    step = _tool("t1", shell).model_copy(update={"description": said})
 
     await adapter.post_rich(
-        CHANNEL, "Agent", TurnActivity([_tool("t1", shell)], _turn(), 1.0), THREAD
+        CHANNEL, "Agent", TurnActivity([step], _turn(), 1.0), THREAD
     )
 
     assert _steps(client)[0]["title"] == shell
-    assert _pages(client)[0]["title"] == f"Working… · Running: {shell}"
+    assert _pages(client)[0]["title"] == f"{said} · 0s"
 
 
 # ── Ending ───────────────────────────────────────────────────────────────────
@@ -898,7 +915,7 @@ async def test_a_stream_slack_timed_out_has_its_turn_redrawn_in_the_same_call() 
     assert ref not in adapter._streams
     [edit] = client.updated
     assert edit["ts"] == "1.0"
-    assert "Working… 10m" in edit["text"]
+    assert "Working… · 10m" in edit["text"]
 
 
 async def test_a_turn_of_two_sections_is_left_as_the_stream_drew_it(
@@ -1063,7 +1080,7 @@ async def test_a_throttled_append_asks_the_caller_to_wait_and_keeps_the_stream(
     assert refused.value.retry_after == 7.0
     assert ref in adapter._streams
     assert [block["title"] for block in adapter._streams[ref].blocks.values()] == [
-        "Working… · Running: Read"
+        "Working… · 0s"
     ]
 
 

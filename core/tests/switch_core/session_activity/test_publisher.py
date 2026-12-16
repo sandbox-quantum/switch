@@ -22,6 +22,7 @@ from switch_core.bridges.collaboration.adapter import (
     RichContentThrottled,
     TurnActivity,
 )
+from switch_core.bridges.collaboration.session.renderers import every
 from switch_core.db.models import (
     Agent,
     AgentSessionActivityItem,
@@ -1119,7 +1120,7 @@ def test_the_clock_stops_earning_redraws_where_the_platform_says_so():
         status_state,
         interrupt_turn_id=None,
         clock_redraws=True,
-        clock_seconds=10.0,
+        clock_schedule=every(10.0),
         clock_until=3600.0,
         closed_by_platform=False,
         awaiting=None,

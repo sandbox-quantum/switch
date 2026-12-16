@@ -23,7 +23,7 @@
                 {
                   "status": "in_progress",
                   "task_id": "switch-session",
-                  "title": "Switch session"
+                  "title": "1 tool call"
                 },
                 {
                   "icon": {
@@ -35,7 +35,7 @@
                   "title": "Read README.md"
                 }
               ],
-              "title": "Working… · Running: Read README.md",
+              "title": "Working… · 0s",
               "type": "plan"
             }
           ],

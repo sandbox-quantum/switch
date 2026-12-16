@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import select
 
 from switch_core.bridges.collaboration.adapter import TurnActivity
+from switch_core.bridges.collaboration.session.renderers.slack import status_line
 from switch_core.db.models import Agent, BridgeMessageMap, Message
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.session_activity import publisher as publisher_module
@@ -211,6 +212,56 @@ async def test_a_turn_that_ends_well_with_nothing_said_takes_its_status_down(
     [(ref, _)] = platform.alone
 
     await _turn(service, bridged.room_id, "completed", 2)
+    await platform.wait_until(lambda: platform.statuses[-1] == (ref, None))
+    await platform.wait_until(lambda: publisher._live_turns == {})
+    assert platform.sent() == []
+
+
+async def test_a_turn_with_a_subagent_still_at_work_keeps_its_status_until_it_ends(
+    service, publisher, platform, bridged
+):
+    await _turn(service, bridged.room_id, "running", 1)
+    await _step(
+        service,
+        bridged.room_id,
+        item_id="agent-1",
+        kind="tool-activity",
+        status="in-progress",
+        revision=1,
+        title="Review the diff",
+        subagent=True,
+    )
+    await platform.wait_until(lambda: bool(platform.alone))
+    [(ref, _)] = platform.alone
+
+    await _turn(service, bridged.room_id, "completed", 2)
+
+    def in_background() -> bool:
+        status = platform.status_on(ref)
+        return status is not None and status.turn.status == "completed"
+
+    await platform.wait_until(in_background)
+    await asyncio.sleep(0.2)
+    status = platform.status_on(ref)
+    assert status is not None
+    line = status_line(
+        status.items, status.turn, elapsed_seconds=status.elapsed_seconds
+    )
+    assert line is not None
+    assert line.startswith("Running in background · Review the diff · ")
+    assert (ref, None) not in platform.statuses
+    assert publisher._live_turns != {}
+
+    await _step(
+        service,
+        bridged.room_id,
+        item_id="agent-1",
+        kind="tool-activity",
+        status="completed",
+        revision=2,
+        title="Review the diff",
+        subagent=True,
+    )
     await platform.wait_until(lambda: platform.statuses[-1] == (ref, None))
     await platform.wait_until(lambda: publisher._live_turns == {})
     assert platform.sent() == []

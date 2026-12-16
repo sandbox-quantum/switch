@@ -1357,7 +1357,9 @@ def render_activity_plan(
             "type": "plan",
             "title": title,
             "tasks": [
-                _session_card(live=turn.status not in TURN_ENDED),
+                _session_card(
+                    live=_live(items, turn), details=status_details(items, turn)
+                ),
                 *(_settled(_plan_task(item), item, turn) for item in kept),
             ],
         }
@@ -1430,7 +1432,8 @@ def render_activity_stream(
         [_settled(_plan_task(item), item, turn) for item in shown],
         status_line(items, turn, elapsed_seconds=elapsed_seconds)
         or turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds),
-        turn.status not in TURN_ENDED,
+        status_details(items, turn),
+        _live(items, turn),
     )
     _fit_details(blocks, _MAX_STREAM_BYTES)
     # Read off the last section before the control is appended: the title is the
@@ -1468,7 +1471,13 @@ def _spent_control(block_id: str) -> dict[str, Any]:
     return {"type": "divider", "block_id": block_id}
 
 
-def _session_card(*, live: bool) -> dict[str, Any]:
+def _live(items: list[Item], turn: TurnUpsert) -> bool:
+    """Whether the turn's status is still moving: it runs, or work it started
+    carries on in the background."""
+    return turn.status not in TURN_ENDED or bool(background_subagents(items, turn))
+
+
+def _session_card(*, live: bool, details: str | None) -> dict[str, Any]:
     """The first card of a section, which holds the section's glyph.
 
     `live` rather than the turn's status, because only the section holding the
@@ -1479,10 +1488,15 @@ def _session_card(*, live: bool) -> dict[str, Any]:
     settled, and the heading would show a check beside "Working…". A section is
     still drawn for a turn that has not done anything yet, and this card is what
     it holds.
+
+    Its title carries the live counts (`status_details`), which are for whoever
+    opens the section rather than for the line everyone reads.
     """
     return {
         "task_id": _SESSION_CARD,
-        "title": "Switch session",
+        "title": _truncate(details, _MAX_PLAN_TASK_TITLE)
+        if details
+        else "Switch session",
         "status": "in_progress" if live else "complete",
     }
 
@@ -1550,6 +1564,7 @@ def _interrupt_block(
 def _step_blocks(
     steps: list[dict[str, Any]],
     header: str,
+    details: str | None,
     live: bool,
 ) -> list[dict[str, Any]]:
     """The turn as the three blocks that hold it: what is gone, then two sections.
@@ -1579,7 +1594,7 @@ def _step_blocks(
     if last < 2:
         pages = (first, second)
         return [
-            _step_page(steps, page, pages[page], header, live, last)
+            _step_page(steps, page, pages[page], header, details, live, last)
             for page in range(last + 1)
         ]
     gone = (last - 1) * _MAX_SECTION_ITEMS
@@ -1591,8 +1606,8 @@ def _step_blocks(
                 {"type": "mrkdwn", "text": f"_Activity 1–{gone} no longer shown_"}
             ],
         },
-        _step_page(steps, last - 1, second, header, live, last),
-        _step_page(steps, last, third, header, live, last),
+        _step_page(steps, last - 1, second, header, details, live, last),
+        _step_page(steps, last, third, header, details, live, last),
     ]
 
 
@@ -1601,6 +1616,7 @@ def _step_page(
     page: int,
     block_id: str,
     header: str,
+    details: str | None,
     live: bool,
     newest: int,
 ) -> dict[str, Any]:
@@ -1622,7 +1638,13 @@ def _step_page(
         "type": "plan",
         "block_id": block_id,
         "title": _truncate(title, _MAX_PLAN_TITLE),
-        "tasks": [_session_card(live=live and page == newest), *shown],
+        "tasks": [
+            _session_card(
+                live=live and page == newest,
+                details=details if page == newest else None,
+            ),
+            *shown,
+        ],
     }
 
 
@@ -1684,16 +1706,10 @@ def status_line(
     """The one line a reader watches while the agent works, or None where the
     turn's own state says more (queued, stopped, failed, or simply done).
 
-    Time first, then how many messages the turn is answering, how much work it
-    has done (tokens written, tool calls; subagents are their own thing and not
-    counted), then what the agent is doing in its own words. Never the
-    command or tool behind it: a reader in the channel needs to know the agent
-    is getting on with it, not which program it ran. With nothing in the
-    agent's words, it is "Working…".
-
-    How many messages the turn is answering is said once it is more than the
-    one that started it, since a reader who added to the request wants to see
-    it was taken in.
+    What the agent is doing in its own words, then how long the turn has run.
+    Nothing technical: no command or tool, and none of the counts, which are
+    on the first card inside (`status_details`) for whoever opens it. With
+    nothing in the agent's words, it is "Working…".
 
     A turn that finished well while subagents it started carry on in the
     background stays up, saying so, until the last of them ends. Its clock keeps
@@ -1709,27 +1725,38 @@ def status_line(
         if len(background) > 1:
             doing = f"Running {len(background)} background tasks…"
         else:
-            title = " ".join(background[0].title.split())
+            task = background[0]
+            title = " ".join((task.description or task.title).split())
             doing = (
                 f"Running in background · {title}"
                 if title
                 else "Running background task…"
             )
-        return " · ".join(part for part in (clock, doing) if part)
-    if turn.status != "running":
+    elif turn.status == "running":
+        doing = _described(items) or "Working…"
+    else:
+        return None
+    return " · ".join(part for part in (doing, clock) if part)
+
+
+def status_details(items: list[Item], turn: TurnUpsert) -> str | None:
+    """The counts behind the status line, for the first card inside it: how
+    many messages the turn is answering (once more than the one that started
+    it), the tokens written, and the tool calls made (subagents are their own
+    thing and not counted). None while there is nothing to count, or once the
+    turn has nothing live to report."""
+    if turn.status != "running" and not background_subagents(items, turn):
         return None
     calls = sum(1 for item in items if is_tool_call(item))
     received = 1 + sum(1 for item in items if is_steered(item))
     parts = [
-        clock,
         f"Got {received} messages" if received > 1 else None,
         _tokens(turn.output_tokens) if turn.output_tokens else None,
         (f"{calls} tool call" if calls == 1 else f"{calls} tool calls")
         if calls
         else None,
-        _described(items) or "Working…",
     ]
-    return " · ".join(part for part in parts if part)
+    return " · ".join(part for part in parts if part) or None
 
 
 def _described(items: list[Item]) -> str | None:
@@ -1748,7 +1775,7 @@ def _tokens(count: int) -> str:
     """A token count as Claude Code words it: `356 tokens`, `12.3k tokens`."""
     if count < 1000:
         return f"{count} tokens"
-    if count < 1_000_000:
+    if count < 999_950:
         return f"{count / 1000:.1f}k tokens".replace(".0k", "k")
     return f"{count / 1_000_000:.1f}M tokens".replace(".0M", "M")
 

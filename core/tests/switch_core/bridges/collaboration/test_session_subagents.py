@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from switch_core.bridges.collaboration.session.renderers import MARKDOWN
+from switch_core.bridges.collaboration.session.renderers import MARKDOWN, every
 from switch_core.bridges.collaboration.session.renderers.neutral import (
     activity_log,
     turn_status,
@@ -218,7 +218,7 @@ def test_persisted_child_revision_changes_the_platform_redraw_key():
         elapsed_seconds=None,
         interrupt_turn_id=None,
         clock_redraws=False,
-        clock_seconds=60.0,
+        clock_schedule=every(60.0),
         clock_until=None,
         closed_by_platform=False,
         awaiting=None,
@@ -233,7 +233,7 @@ def test_persisted_child_revision_changes_the_platform_redraw_key():
             elapsed_seconds=None,
             interrupt_turn_id=None,
             clock_redraws=False,
-            clock_seconds=60.0,
+            clock_schedule=every(60.0),
             clock_until=None,
             closed_by_platform=False,
             awaiting=None,

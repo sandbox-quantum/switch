@@ -35,7 +35,10 @@ from switch_core.bridges.collaboration.discord.adapter import (
     DiscordAdapter,
     DiscordConnectionConfig,
 )
-from switch_core.bridges.collaboration.session.renderers import RequestReference
+from switch_core.bridges.collaboration.session.renderers import (
+    RequestReference,
+    clock_step,
+)
 from switch_core.sessions.contract import ApprovalResult, DecidedBy, RequestSettled
 
 from .agent_senders import every_sender_an_agent
@@ -629,7 +632,7 @@ def test_the_line_s_clock_moves_at_least_every_three_seconds() -> None:
     publisher looks at running turns often enough for the step to hold."""
     adapter, _channel, _thread, _webhook = _guild_setup()
     assert adapter.redraws_for_elapsed_time
-    assert adapter.clock_redraw_seconds <= 3
+    assert clock_step(0, adapter.clock_schedule) <= 3
     assert publisher_module._TICK_SECONDS <= 1
 
 

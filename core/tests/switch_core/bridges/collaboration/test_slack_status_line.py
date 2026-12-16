@@ -1,0 +1,293 @@
+"""The line a Slack reader watches while an agent works, the clock in it, and
+the counts on the first card behind it."""
+
+from __future__ import annotations
+
+import math
+
+import pytest
+
+from switch_core.bridges.collaboration.session.renderers import (
+    WATCHED_CLOCK,
+    clock_reading,
+    every,
+    format_clock,
+    until_the_clock_moves,
+)
+from switch_core.bridges.collaboration.session.renderers.slack import (
+    render_activity_plan,
+    status_details,
+    status_line,
+)
+from switch_core.sessions.contract import Item, TurnUpsert
+
+from .session_fixtures import _item, _turn
+
+
+def _call(item_id: str, **fields: object) -> Item:
+    return _item(itemId=item_id, **fields)
+
+
+def _subagent(
+    item_id: str, title: str, status: str = "in-progress", **fields: object
+) -> Item:
+    return _item(itemId=item_id, subagent=True, status=status, title=title, **fields)
+
+
+def _steered(item_id: str) -> Item:
+    return _item(
+        itemId=item_id,
+        kind="user-message",
+        title="",
+        text="also this",
+        delivery="steered",
+    )
+
+
+def _with_tokens(count: int | None) -> TurnUpsert:
+    return _turn().model_copy(update={"output_tokens": count})
+
+
+# ── The clock ────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("elapsed", "reading", "until_next"),
+    [
+        (0, 0, 5),
+        (4, 0, 1),
+        (29, 25, 1),
+        (31, 30, 14),
+        (299, 285, 1),
+        (301, 300, 59),
+        (3599, 3540, 1),
+        (3601, 3600, 299),
+        (4000, 3900, 200),
+    ],
+)
+def test_the_watched_clock_moves_finely_at_first_and_coarser_later(
+    elapsed: float, reading: float, until_next: float
+) -> None:
+    assert clock_reading(elapsed, WATCHED_CLOCK) == reading
+    assert until_the_clock_moves(elapsed, WATCHED_CLOCK) == until_next
+
+
+def test_a_reading_never_runs_backwards_where_the_step_changes() -> None:
+    readings = [clock_reading(second, WATCHED_CLOCK) for second in range(0, 4000)]
+
+    assert readings == sorted(readings)
+
+
+def test_a_clock_measured_before_the_turn_started_reads_zero() -> None:
+    assert clock_reading(-3, WATCHED_CLOCK) == 0
+    assert until_the_clock_moves(-3, WATCHED_CLOCK) == 5
+
+
+def test_a_steady_clock_moves_every_step_for_as_long_as_the_turn_runs() -> None:
+    assert every(3.0) == ((math.inf, 3.0),)
+    assert clock_reading(7, every(3.0)) == 6
+    assert until_the_clock_moves(7, every(3.0)) == 2
+
+
+@pytest.mark.parametrize(
+    ("seconds", "said"),
+    [
+        (0, "0s"),
+        (45, "45s"),
+        (60, "1m"),
+        (135, "2m 15s"),
+        (720, "12m"),
+        (3600, "1h"),
+        (3900, "1h 5m"),
+        (-1, "0s"),
+    ],
+)
+def test_a_clock_reading_is_said_the_way_a_reader_says_it(
+    seconds: float, said: str
+) -> None:
+    assert format_clock(seconds) == said
+
+
+# ── The status line of a running turn ────────────────────────────────────────
+
+
+def test_a_turn_that_has_done_nothing_yet_says_it_is_working_from_zero() -> None:
+    assert status_line([], _turn(), elapsed_seconds=0) == "Working… · 0s"
+
+
+def test_a_turn_with_nothing_measuring_it_leaves_the_clock_out() -> None:
+    assert status_line([], _turn(), elapsed_seconds=None) == "Working…"
+
+
+def test_the_newest_open_call_the_agent_described_says_what_it_is_doing() -> None:
+    items = [
+        _call("older", status="in-progress", description="Read the config"),
+        _call("newer", status="in-progress", description="Run   the\nunit tests"),
+        _call("undescribed", status="in-progress"),
+    ]
+
+    assert status_line(items, _turn(), elapsed_seconds=75) == (
+        "Run the unit tests · 1m 15s"
+    )
+
+
+def test_a_finished_calls_description_is_not_what_the_agent_is_doing() -> None:
+    items = [_call("done", status="completed", description="Read the config")]
+
+    assert status_line(items, _turn(), elapsed_seconds=5) == "Working… · 5s"
+
+
+def test_the_status_line_never_names_a_tool_or_counts_anything() -> None:
+    items = [
+        _steered("m1"),
+        _call("c1"),
+        _call("live", status="in-progress", title="Bash rm -rf build"),
+    ]
+
+    line = status_line(items, _with_tokens(12_345), elapsed_seconds=5)
+
+    assert line == "Working… · 5s"
+
+
+# ── The counts on the first card ─────────────────────────────────────────────
+
+
+def test_a_turn_with_nothing_to_count_has_no_details() -> None:
+    assert status_details([], _turn()) is None
+
+
+@pytest.mark.parametrize(
+    ("tokens", "said"),
+    [
+        (356, "356 tokens"),
+        (1000, "1k tokens"),
+        (12_345, "12.3k tokens"),
+        (999_960, "1M tokens"),
+        (2_000_000, "2M tokens"),
+    ],
+)
+def test_the_tokens_written_are_counted_the_way_claude_code_counts_them(
+    tokens: int, said: str
+) -> None:
+    assert status_details([], _with_tokens(tokens)) == said
+
+
+@pytest.mark.parametrize("tokens", [None, 0])
+def test_a_turn_with_no_tokens_counted_does_not_mention_them(
+    tokens: int | None,
+) -> None:
+    assert status_details([_call("c1")], _with_tokens(tokens)) == "1 tool call"
+
+
+def test_one_tool_call_is_singular_and_more_are_plural() -> None:
+    assert status_details([_call("c1")], _turn()) == "1 tool call"
+    assert status_details([_call("c1"), _call("c2")], _turn()) == "2 tool calls"
+
+
+def test_subagents_are_not_counted_as_tool_calls() -> None:
+    items = [_call("c1"), _subagent("a1", "Explore the repo")]
+
+    assert status_details(items, _turn()) == "1 tool call"
+
+
+def test_the_messages_a_turn_answers_are_counted_once_there_is_more_than_one() -> None:
+    plain = [_item(itemId="m0", kind="user-message", title="", text="do it")]
+    steered = [*plain, _steered("m1"), _steered("m2")]
+
+    assert status_details(plain, _turn()) is None
+    assert status_details(steered, _turn()) == "Got 3 messages"
+
+
+def test_the_details_read_messages_then_tokens_then_calls() -> None:
+    items = [_steered("m1"), _steered("m2"), *[_call(f"c{n}") for n in range(4)]]
+
+    assert status_details(items, _with_tokens(12_345)) == (
+        "Got 3 messages · 12.3k tokens · 4 tool calls"
+    )
+
+
+def test_the_counts_are_the_first_cards_title_and_not_the_heading() -> None:
+    items = [
+        _call("c1"),
+        _call("live", status="in-progress", description="Run the unit tests"),
+    ]
+
+    plan = render_activity_plan(items, _turn(), elapsed_seconds=40).blocks[0]
+
+    assert plan["title"] == "Run the unit tests · 30s"
+    assert plan["tasks"][0]["task_id"] == "switch-session"
+    assert plan["tasks"][0]["title"] == "2 tool calls"
+    assert plan["tasks"][0]["status"] == "in_progress"
+
+
+# ── A turn still at work in the background ───────────────────────────────────
+
+
+def test_one_background_subagent_is_named_by_its_title() -> None:
+    items = [_call("c1"), _subagent("a1", "Review   the\ndiff")]
+
+    assert status_line(items, _turn("completed"), elapsed_seconds=200) == (
+        "Running in background · Review the diff · 3m 15s"
+    )
+
+
+def test_a_background_subagents_description_is_preferred_to_its_title() -> None:
+    items = [_subagent("a1", "Reviewer", description="Check the error handling")]
+
+    assert status_line(items, _turn("completed"), elapsed_seconds=10) == (
+        "Running in background · Check the error handling · 10s"
+    )
+
+
+def test_one_untitled_background_subagent_is_a_background_task() -> None:
+    items = [_subagent("a1", "")]
+
+    assert status_line(items, _turn("completed"), elapsed_seconds=40) == (
+        "Running background task… · 30s"
+    )
+
+
+def test_several_background_subagents_are_counted() -> None:
+    items = [
+        _subagent("a1", "Review the diff"),
+        _subagent("a2", "Check the docs"),
+        _subagent("a3", "Finished one", status="completed"),
+    ]
+
+    assert status_line(items, _turn("completed"), elapsed_seconds=10) == (
+        "Running 2 background tasks… · 10s"
+    )
+
+
+def test_a_turn_in_the_background_keeps_its_counts_and_its_spinner() -> None:
+    items = [_call("c1"), _subagent("a1", "Review the diff")]
+
+    plan = render_activity_plan(items, _turn("completed"), elapsed_seconds=10)
+
+    session = plan.blocks[0]["tasks"][0]
+    assert status_details(items, _turn("completed")) == "1 tool call"
+    assert session["title"] == "1 tool call"
+    assert session["status"] == "in_progress"
+
+
+# ── Where the turn's own state says more ─────────────────────────────────────
+
+
+@pytest.mark.parametrize("status", ["queued", "interrupted", "error", "completed"])
+def test_a_turn_that_is_not_working_has_no_status_line_or_details(
+    status: str,
+) -> None:
+    items = [_call("c1"), _subagent("a1", "Review the diff", status="completed")]
+
+    assert status_line(items, _turn(status), elapsed_seconds=10) is None
+    assert status_details(items, _turn(status)) is None
+
+
+@pytest.mark.parametrize("status", ["interrupted", "error"])
+def test_a_stopped_or_failed_turn_is_not_running_in_the_background(
+    status: str,
+) -> None:
+    items = [_subagent("a1", "Review the diff")]
+
+    assert status_line(items, _turn(status), elapsed_seconds=10) is None
+    assert status_details(items, _turn(status)) is None

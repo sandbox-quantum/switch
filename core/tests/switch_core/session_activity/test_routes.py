@@ -104,6 +104,10 @@ async def test_a_status_that_is_not_the_kinds_is_a_422_with_its_code(client):
         {"unexpected": 1},
         {"kind": "user-message", "status": "completed", "delivery": "sideways"},
         {"delivery": "steered"},
+        {"description": "x" * 501},
+        {"output_tokens": -1},
+        {"kind": "user-message", "status": "completed", "description": "Asks"},
+        {"output_tokens": 12},
     ],
 )
 async def test_malformed_activity_is_a_422(client, overrides):
@@ -130,6 +134,32 @@ async def test_a_message_steered_mid_turn_is_recorded_as_such(client, service):
     assert [(row.item_id, row.delivery) for row in rows] == [
         ("user-correction", "steered")
     ]
+
+
+async def test_a_calls_description_and_the_turns_tokens_are_recorded(client, service):
+    turn = await client.post(
+        f"/agent-sessions/{SESSION}/activity",
+        json=_activity(
+            item_id="turn",
+            kind="turn",
+            status="running",
+            title="",
+            text="",
+            command_id="command-1",
+            output_tokens=356,
+        ),
+    )
+    call = await client.post(
+        f"/agent-sessions/{SESSION}/activity",
+        json=_activity(description="Run the unit tests"),
+    )
+    assert turn.json() == {"recorded": True}
+    assert call.json() == {"recorded": True}
+    rows = await service.turn_items(AGENT, SESSION, "turn-1")
+    assert {row.item_id: (row.description, row.output_tokens) for row in rows} == {
+        "turn": (None, 356),
+        "tool-1": ("Run the unit tests", None),
+    }
 
 
 _USAGE = {

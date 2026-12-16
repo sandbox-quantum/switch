@@ -8,7 +8,7 @@
             {
               "status": "in_progress",
               "task_id": "switch-session",
-              "title": "Switch session"
+              "title": "2 tool calls"
             },
             {
               "icon": {
@@ -29,7 +29,7 @@
               "title": "Run pytest"
             }
           ],
-          "title": "Working… · Running: Run pytest",
+          "title": "Working… · 5s",
           "type": "plan"
         },
         {
@@ -57,7 +57,7 @@
         },
         "event_type": "switch_publication"
       },
-      "text": "Working… · Running: Run pytest",
+      "text": "Working… · 5s",
       "thread_ts": null,
       "unfurl_links": false,
       "unfurl_media": false,

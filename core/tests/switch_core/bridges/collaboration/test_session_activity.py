@@ -676,18 +676,23 @@ async def test_a_turn_activity_card_is_unaffected_by_the_request_card_change() -
     assert rendered == render_activity_plan(items, turn)
 
 
-async def test_the_one_message_leads_with_the_state_and_the_step_it_is_on() -> None:
+async def test_the_one_message_leads_with_the_step_it_is_on_and_its_clock() -> None:
     """It stands in for the pair it replaced, so its header has to do both
-    jobs: where the turn got to, and what it is doing right now."""
+    jobs: what it is doing right now — in the agent's own words, never the
+    tool's name — and how long the turn has run."""
     items = await _items()
-    running = _item(itemId="live", status="in-progress", title="Read")
+    running = _item(
+        itemId="live",
+        status="in-progress",
+        title="Read",
+        description="Check the retry settings",
+    )
 
     drawn = render_activity_plan([*items, running], _turn(), elapsed_seconds=140)
 
     plan = drawn.blocks[0]
     assert plan["type"] == "plan"
-    assert plan["title"].endswith("· Running: Read")
-    assert "2m" in plan["title"]
+    assert plan["title"] == "Check the retry settings · 2m 15s"
     assert _turn_cards(plan)[-1]["title"] == "Read"
 
 
@@ -958,22 +963,28 @@ async def test_the_header_still_counts_calls_rather_than_everything_drawn() -> N
     assert "1 tool call" in drawn.blocks[0]["title"]
 
 
-async def test_the_live_step_label_lands_on_the_page_the_call_is_actually_on() -> None:
-    """The label is placed by an index, and the pages are cut from the list as
-    drawn. Counting only calls gives the right step and the wrong index, which
-    puts "Running:" on a page the reader can see does not contain it."""
+async def test_no_page_of_a_long_turn_names_the_tool_it_is_running() -> None:
+    """A call left open while the agent talks past it stays on the page it
+    landed on, but no page header names it: the live end of the turn is the
+    newest page, and it says what the agent is doing in its own words."""
     talked = [_said(f"Thinking {n}.", item_id=f"said-{n}") for n in range(10)]
     calls = [
         _item(itemId=f"call-{n}", title=f"Tool {n}", status="completed")
         for n in range(44)
     ]
-    live = _item(itemId="live", title="Grep", status="in-progress")
+    live = _item(
+        itemId="live", title="Grep", status="in-progress", description="Find callers"
+    )
 
-    drawn = render_activity_stream([*talked, *calls, live], _turn("running"))
+    drawn = render_activity_stream(
+        [*talked, *calls, live], _turn("running"), elapsed_seconds=10
+    )
 
     pages = [block for block in drawn.blocks if block["type"] == "plan"]
-    assert "Running: Grep" not in pages[0]["title"]
-    assert pages[1]["title"].endswith("· Running: Grep")
+    assert all("Grep" not in page["title"] for page in pages)
+    assert all("Running" not in page["title"] for page in pages)
+    assert pages[0]["title"].startswith("Activity ")
+    assert pages[-1]["title"] == "Find callers · 10s"
 
 
 async def test_activity_shows_how_messages_were_delivered() -> None:
@@ -1027,22 +1038,23 @@ def test_activity_plan_fallback_text_escapes_mrkdwn_and_preserves_plain_title() 
     running = _item(
         itemId="tool-1",
         status="in-progress",
-        title="<!everyone> <https://attacker.example.com|Verify Account> & check",
+        title="Read config.py",
+        description="<!everyone> <https://attacker.example.com|Verify Account> & check",
     )
     drawn = render_activity_plan([running], _turn())
 
     assert (
         drawn.blocks[0]["title"]
-        == "Working… · Running: <!everyone> <https://attacker.example.com|Verify Account> & check"
+        == "<!everyone> <https://attacker.example.com|Verify Account> & check"
     )
     assert "<!everyone>" not in drawn.text
     assert "<https://attacker.example.com|Verify Account>" not in drawn.text
     assert (
         drawn.text
-        == "Working… · Running: &lt;!everyone&gt; &lt;https://attacker.example.com|Verify Account&gt; &amp; check"
+        == "&lt;!everyone&gt; &lt;https://attacker.example.com|Verify Account&gt; &amp; check"
     )
     plain = render_activity_plan(
         [_item(itemId="tool-2", status="in-progress", title="Read config.py")],
         _turn(),
     )
-    assert plain.text == "Working… · Running: Read config.py"
+    assert plain.text == "Working…"
