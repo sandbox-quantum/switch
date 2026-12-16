@@ -68,6 +68,7 @@ from switch_core.db.models import (
     MessagingInstall,
     TenantMember,
     User,
+    require_tenant_id,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
@@ -1188,8 +1189,15 @@ class CollaborationBridgeLifecycleService:
             display_name=f"bridge-{bridge_type}-{display_name}",
             localpart=_workspace_consumer_localpart(bridge_type, display_name),
         )
+        raw_tenant_id = getattr(workspace_consumer_record, "tenant_id", None)
+        tenant_id = (
+            raw_tenant_id
+            if isinstance(raw_tenant_id, str) and raw_tenant_id
+            else require_tenant_id()
+        )
 
         bridge = CollaborationBridge(
+            tenant_id=tenant_id,
             type=bridge_type,
             display_name=display_name,
             connection_config=connection_config,  # type: ignore[arg-type]
@@ -1198,7 +1206,7 @@ class CollaborationBridgeLifecycleService:
             channel_creation_enabled=channel_creation_enabled,
             preconfigured=preconfigured,
         )
-        async with self._session_factory() as session:
+        async with tenant_session(self._session_factory, tenant_id) as session:
             await self._bridge_store.create(session, bridge)
             await session.commit()
 
@@ -2636,8 +2644,7 @@ class CollaborationBridgeLifecycleService:
                         )
                     except Exception:
                         logger.warning(
-                            "Could not email workspace admin %s about disconnected bridge %s",
-                            admin_email,
+                            "Could not email workspace admin about disconnected bridge %s",
                             bridge_id,
                             exc_info=True,
                         )

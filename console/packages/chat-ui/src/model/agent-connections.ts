@@ -98,6 +98,8 @@ export function levelLabel(access: 'read' | 'write'): string {
 export function connectionCardTrouble(
   card: AgentConnectionCard
 ): { label: string; short: string | null } | null {
+  if (card.service?.status === 'needs_reauthorization')
+    return { label: 'Reconnect needed', short: null };
   const { grant } = card;
   if (grant === null) return null;
   if (!grantStands(grant)) return { label: 'No access', short: null };
@@ -160,6 +162,8 @@ export function connectionCardDetail(card: AgentConnectionCard): string {
       return card.kind === 'on-off'
         ? accountChangedNote(card.name)
         : grantCardNote(grant, card.kind === 'github');
+    if (service?.status === 'needs_reauthorization')
+      return `Your ${service.name} sign-in expired. Reconnect it to restore access.`;
     if (grant.access === 'write' && service?.read_only_reason) return service.read_only_reason;
     return grant.summary;
   }

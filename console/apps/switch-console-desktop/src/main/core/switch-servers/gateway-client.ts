@@ -376,6 +376,12 @@ function parseErrorDetail(body: string): string | undefined {
   try {
     const parsed = JSON.parse(body) as { detail?: unknown };
     if (typeof parsed.detail === 'string') return parsed.detail;
+    if (Array.isArray(parsed.detail) && parsed.detail.length > 0) {
+      const first = parsed.detail[0] as { msg?: unknown } | null | undefined;
+      if (typeof first?.msg === 'string' && first.msg.trim()) {
+        return first.msg.trim().replace(/^Value error,\s*/i, '');
+      }
+    }
     const structured = parsed.detail as { message?: unknown } | null | undefined;
     return typeof structured?.message === 'string' ? structured.message : undefined;
   } catch {
@@ -383,15 +389,19 @@ function parseErrorDetail(body: string): string | undefined {
   }
 }
 
-/** The `code` beside `detail` in a coded refusal, or the `error` inside a
+/** The `code` beside `detail` in a coded refusal, or the `error` / `error_code` inside a
  * structured `detail`; undefined without one. */
 function parseErrorCode(body: string): string | undefined {
   if (!body) return undefined;
   try {
     const parsed = JSON.parse(body) as { code?: unknown; detail?: unknown };
     if (typeof parsed.code === 'string') return parsed.code;
-    const structured = parsed.detail as { error?: unknown } | null | undefined;
-    return typeof structured?.error === 'string' ? structured.error : undefined;
+    const structured = parsed.detail as
+      | { error?: unknown; error_code?: unknown }
+      | null
+      | undefined;
+    if (typeof structured?.error === 'string') return structured.error;
+    return typeof structured?.error_code === 'string' ? structured.error_code : undefined;
   } catch {
     return undefined;
   }
@@ -5270,6 +5280,7 @@ function catalogEntry(entry: ServiceConnectionWire): ConnectionCatalogEntry {
     publisher: entry.publisher,
     links: entry.links,
     enabled: entry.enabled,
+    beta: entry.beta,
     auth_type: entry.auth_type,
     connectable: entry.connectable,
     status: !entry.enabled ? 'coming_soon' : entry.status === 'active' ? 'connected' : entry.status,
@@ -5587,10 +5598,27 @@ export async function setServiceGrant(
   server: SwitchServer,
   agentId: string,
   service: string,
-  grant: { access: 'read' | 'write' | null; resources: Record<string, unknown> }
+  grant: {
+    access: 'read' | 'write' | null;
+    resources: Record<string, unknown>;
+    destructive_mode?: 'off' | 'allow';
+    allowed_destructive_tools?: string[];
+  }
 ): Promise<string | null> {
   // An on/off grant names no level: Switch gives it the connection's.
-  const body = grant.access === null ? { resources: grant.resources } : grant;
+  const body =
+    grant.access === null
+      ? { resources: grant.resources }
+      : {
+          access: grant.access,
+          resources: grant.resources,
+          ...(grant.destructive_mode !== undefined
+            ? { destructive_mode: grant.destructive_mode }
+            : {}),
+          ...(grant.allowed_destructive_tools !== undefined
+            ? { allowed_destructive_tools: grant.allowed_destructive_tools }
+            : {}),
+        };
   const response = await gatewayFetch(
     server,
     `/agents/${encodeURIComponent(agentId)}/service-grants/${encodeURIComponent(service)}`,
@@ -5602,6 +5630,7 @@ export async function setServiceGrant(
 const toolLevelsSchema = z.object({
   read: z.array(z.string()),
   write: z.array(z.string()),
+  destructive: z.array(z.string()).default([]),
   never: z.array(z.string()),
 });
 

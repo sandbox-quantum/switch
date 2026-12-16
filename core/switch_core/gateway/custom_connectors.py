@@ -176,7 +176,7 @@ def _tools_refusal(name: str, error: ServiceAdapterError) -> HTTPException:
         return HTTPException(status_code=422, detail=str(error))
     return HTTPException(
         status_code=422,
-        detail=f"{error} Check that the address is an MCP server's.",
+        detail=f"{error} Check that the address is the connector's URL.",
     )
 
 

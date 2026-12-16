@@ -1746,3 +1746,72 @@ describe('a probe token', () => {
     expect(log.lines.join('\n')).not.toContain(token);
   });
 });
+
+describe('Meta Muse Code API', () => {
+  const KEY = 'LLM-REAL-MUSE-KEY-OF-AGENT';
+  const META = 'https://api.meta.ai';
+
+  it('forwards Muse’s responses, catalog and search calls with the key as a bearer token', async () => {
+    expect(upstreamFor('muse')).toBe(META);
+    const token = gateway.mint('agent-m', bareKey('muse', KEY, META));
+    const resp = await call(gateway.endpoint, '/v1/responses?extra=dropped', {
+      headers: {
+        authorization: `Bearer ${token}`,
+        'x-client-id': 'tbh:serve',
+        'x-meta-ai-gateway-session-id': 'sess-1',
+        'x-tbh-session-id': 'sess-1',
+        'x-tbh-thread-id': 'thread-1',
+        'x-tbh-agent-role': 'main',
+        traceparent: '00-01900000000070008000000000000002-67a9d13e1df2ff6a-01',
+        'x-api-key': 'other',
+        cookie: 'secret=1',
+      },
+    });
+    expect(resp.status).toBe(200);
+    expect(chosen.map(String)).toEqual([`${META}/v1/responses`]);
+    const seen = upstream.seen[0]!;
+    expect(seen.headers).toMatchObject({
+      authorization: `Bearer ${KEY}`,
+      'x-client-id': 'tbh:serve',
+      'x-meta-ai-gateway-session-id': 'sess-1',
+      'x-tbh-session-id': 'sess-1',
+      'x-tbh-thread-id': 'thread-1',
+      'x-tbh-agent-role': 'main',
+      traceparent: '00-01900000000070008000000000000002-67a9d13e1df2ff6a-01',
+    });
+    expect(seen.headers['x-api-key']).toBeUndefined();
+    expect(seen.headers.cookie).toBeUndefined();
+
+    const models = await call(gateway.endpoint, '/muse-code/models', {
+      method: 'GET',
+      body: '',
+      headers: { authorization: `Bearer ${token}`, 'x-client-id': 'tbh:serve' },
+    });
+    expect(models.status).toBe(200);
+    expect(chosen[1]?.toString()).toBe(`${META}/muse-code/models`);
+  });
+
+  it('refuses every other path or method', async () => {
+    const token = gateway.mint('agent-m', bareKey('muse', KEY, META));
+    const headers = { authorization: `Bearer ${token}` };
+    for (const [method, path] of [
+      ['GET', '/v1/responses'],
+      ['POST', '/muse-code/models'],
+      ['POST', '/muse-code/feedback'],
+      ['POST', '/muse-code/telemetry/traces'],
+      ['POST', '/v1/files'],
+      ['POST', '/v1/messages'],
+    ] as const)
+      expect(
+        (
+          await call(gateway.endpoint, path, {
+            method,
+            ...(method === 'GET' ? { body: '' } : {}),
+            headers,
+          })
+        ).status,
+        `${method} ${path}`
+      ).toBe(403);
+    expect(upstream.seen).toEqual([]);
+  });
+});

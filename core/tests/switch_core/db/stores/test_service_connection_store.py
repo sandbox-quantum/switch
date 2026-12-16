@@ -93,6 +93,8 @@ async def _grant(
         chosen_resources={},
         account_id=account_id,
         created_by=owner_id,
+        destructive_mode="off",
+        allowed_destructive_tools=[],
     )
 
 
@@ -211,6 +213,8 @@ class TestGrants:
                 chosen_resources={},
                 account_id="1001",
                 created_by=owner.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
             assert replaced.id == first.id
             assert replaced.access == "write"
@@ -277,6 +281,8 @@ class TestGrants:
                 chosen_resources={},
                 account_id="ex-1",
                 created_by=ada.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
             await session.commit()
         grants = (
@@ -468,4 +474,6 @@ class TestTenantIsolation:
                     chosen_resources={},
                     account_id="1001",
                     created_by=user_b,
+                    destructive_mode="off",
+                    allowed_destructive_tools=[],
                 )

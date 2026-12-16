@@ -1013,7 +1013,12 @@ class MattermostAdapter(PlatformAdapter):
 
     async def _revoke_token(self, token_id: str) -> None:
         try:
-            await self._mm_api("post", "/users/tokens/revoke", {"token_id": token_id})
+            # Another replica taking over the bridge revokes our token before
+            # we stop, so Mattermost answering 404 is expected.
+            with refusals_expected(404):
+                await self._mm_api(
+                    "post", "/users/tokens/revoke", {"token_id": token_id}
+                )
         except Exception as exc:
             if (
                 self.classify_error(exc) == "not_found"
@@ -4153,9 +4158,7 @@ class MattermostAdapter(PlatformAdapter):
         except Exception as e:
             logger.exception("Failed to create token for bot %s: %s", agent_name, e)
             return
-        await self._revoke_other_switch_tokens(
-            bot_id, token_description, keep=token_id
-        )
+        await self._revoke_other_switch_tokens(bot_id, token_description, keep=token_id)
 
         self._agent_bots[agent_name] = {
             "bot_id": bot_id,

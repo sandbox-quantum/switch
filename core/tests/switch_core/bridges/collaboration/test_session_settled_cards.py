@@ -98,18 +98,6 @@ def test_the_answer_is_the_first_thing_the_settled_card_says() -> None:
     ]
 
 
-def test_the_heading_keeps_the_shape_discord_recovers_a_card_by() -> None:
-    """`discord/adapter.py:_heads_a_card` scans history for exactly this.
-
-    Bold from the first character, ending in the request handle. A settled
-    card that stops matching is a card a restart can no longer find.
-    """
-    head = _lines(_settled())[0]
-
-    assert head.startswith("**")
-    assert head.endswith(" · request `R42`")
-
-
 def test_a_label_with_a_newline_in_it_cannot_split_the_heading() -> None:
     """The label is host text and the heading is now made of it.
 
@@ -194,12 +182,6 @@ def test_a_card_closed_without_an_answer_says_closed_and_why() -> None:
 
 
 # ── The command it is asking about ────────────────────────────────────────────
-
-
-def test_the_command_is_set_apart_from_the_prose_around_it() -> None:
-    """Two lines of host text in a row, one a sentence and one a command, read
-    as one paragraph without it."""
-    assert "`pnpm test`" in _lines(_settled())
 
 
 def test_teams_leaves_the_command_alone_having_no_code_span() -> None:

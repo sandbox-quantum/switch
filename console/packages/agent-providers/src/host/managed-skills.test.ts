@@ -6,10 +6,12 @@ import { prepareCodexSessionHome } from '../codex/home';
 import { prepareOpencodeHome } from '../opencode/home';
 import {
   buildFallbackSkillsContext,
+  isExecutableSkillFile,
   isSafeSkillFilePath,
   managedSkillSchema,
   parseSkillDescription,
   prepareClaudeSkillsPlugin,
+  writeSkillBundle,
 } from './managed-skills';
 
 const tempDirs: string[] = [];
@@ -35,6 +37,43 @@ describe('managed-skills', () => {
     expect(isSafeSkillFilePath('a\\b.md')).toBe(false);
     expect(isSafeSkillFilePath('SKILL.md')).toBe(false);
     expect(isSafeSkillFilePath('skill.md')).toBe(false);
+    expect(isSafeSkillFilePath('SKILL.md/x.md')).toBe(false);
+    expect(isSafeSkillFilePath('skill.md/nested/a.txt')).toBe(false);
+  });
+
+  it('writes runnable scripts (.sh/.py/.js/.ps1) executable on disk while keeping docs non-executable', async () => {
+    expect(isExecutableSkillFile('scripts/run.sh')).toBe(true);
+    expect(isExecutableSkillFile('scripts/check.py')).toBe(true);
+    expect(isExecutableSkillFile('scripts/build.js')).toBe(true);
+    expect(isExecutableSkillFile('scripts/setup.ps1')).toBe(true);
+    expect(isExecutableSkillFile('references/guide.md')).toBe(false);
+    expect(isExecutableSkillFile('LICENSE')).toBe(false);
+
+    const dir = await makeTemp('switch-exec-skill-');
+    await writeSkillBundle(dir, {
+      name: 'scripted',
+      content: '---\nname: scripted\ndescription: Scripted skill\n---\n# Hi\n',
+      files: {
+        'scripts/run.sh': '#!/bin/sh\necho ok\n',
+        'scripts/check.py': '#!/usr/bin/env python3\nprint("ok")\n',
+        'scripts/build.js': 'console.log("ok");\n',
+        'scripts/setup.ps1': 'Write-Host "ok"\n',
+        'references/guide.md': '# Guide\n',
+      },
+    });
+    if (process.platform !== 'win32') {
+      for (const script of [
+        'scripts/run.sh',
+        'scripts/check.py',
+        'scripts/build.js',
+        'scripts/setup.ps1',
+      ]) {
+        const st = await lstat(join(dir, ...script.split('/')));
+        expect(st.mode & 0o100).toBe(0o100);
+      }
+      const docStat = await lstat(join(dir, 'references', 'guide.md'));
+      expect(docStat.mode & 0o111).toBe(0);
+    }
   });
 
   it('parses single-line and multiline descriptions from SKILL.md frontmatter', () => {

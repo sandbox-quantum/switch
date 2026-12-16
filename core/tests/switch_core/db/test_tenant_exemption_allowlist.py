@@ -43,6 +43,7 @@ use `tenant_session` and bind the tenant of the row the work is acting on.
 from __future__ import annotations
 
 import ast
+import functools
 from pathlib import Path
 
 import switch_core
@@ -86,6 +87,11 @@ _ALLOWED_MODULES = {
     # workspace: enumerate, then read each one's connections under its own
     # policy, the same shape as service-token upkeep above.
     "switch_core.gateway.connector_apps",
+    # The Switch Trust agent inventory sends each organization's workspaces'
+    # agents to the Switch Trust it connected: enumerate the organizations
+    # and their workspaces, then read each organization's settings and each
+    # workspace's agents under its own policy.
+    "switch_core.trust.inventory",
     # The room routing migration's dry run reports on every workspace's rooms
     # for the operator: enumerate, then read each one's rooms under its own
     # policy in a read-only transaction, the same shape as the Connectors
@@ -442,6 +448,12 @@ _RAW_SESSION_FACTORY_MODULES = {
     # deployment and service, shared by every tenant's sign-ins, so read at
     # boot and after the operator changes one, in a session bound to none.
     "switch_core.connections.app_credentials",
+    # Where the Switch Trust agent inventory was sent and what each
+    # workspace's last did there (`trust_inventory_targets`,
+    # `trust_inventory_sent`, in `rls_ddl.GLOBAL_TABLES`): one process sends
+    # it for every organization, and a row outlives the organization it was
+    # sent for. Every organization and workspace it reads is bound.
+    "switch_core.trust.inventory",
     #
     # ── The hosted alerts: raised and cleared as `server_audit_events` rows, decided
     # from `cloud_machines` heartbeats, both tables with no tenant and no
@@ -679,14 +691,17 @@ def _calls_session_factory(path: Path) -> bool:
     )
 
 
-def _modules_where(predicate: object, *, skip: Path | None = None) -> set[str]:
+@functools.cache
+def _modules_where(predicate: object, *, skip: Path | None = None) -> frozenset[str]:
+    """Walked and parsed once per (predicate, skip): the tree does not change
+    while the tests run."""
     found = set()
     for path in _PACKAGE_ROOT.rglob("*.py"):
         if skip is not None and path == skip:
             continue
         if predicate(path):  # type: ignore[operator]
             found.add(_module_name(path))
-    return found
+    return frozenset(found)
 
 
 def test_only_the_allowed_modules_reach_the_exemption() -> None:

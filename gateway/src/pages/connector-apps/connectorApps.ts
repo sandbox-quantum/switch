@@ -36,6 +36,24 @@ export type MenuAction = "update_secret" | "switch_app" | "remove";
 
 export type Audience = "internal" | "external";
 
+export interface InstructionDownload {
+  filename: string;
+  label: string;
+  content: string;
+  /** Short reassurance shown beneath the download button. */
+  note?: string;
+}
+
+export interface ManualSetupFallback {
+  title: string;
+  redirectHeading: string;
+  redirectText: string;
+  redirectUris: string[];
+  scopesHeading: string;
+  scopesText: string;
+  scopes: string[];
+}
+
 export interface Instruction {
   text: string;
   /** Values to paste at the vendor, each offered with a copy button. */
@@ -48,6 +66,8 @@ export interface Instruction {
   fields: SetupField[];
   /** The step as an action, shown above its text; absent where the text says it all. */
   title?: string;
+  /** Optional locally generated file download (e.g. a vendor app manifest JSON). */
+  download?: InstructionDownload;
   /** Said after the step's link and values: what to do once they are in, or a limit to know. */
   after?: string;
 }
@@ -73,6 +93,10 @@ const GITLAB = "gitlab";
 const SALESFORCE = "salesforce";
 const ASANA = "asana";
 const SNOWFLAKE = "snowflake";
+const HUBSPOT = "hubspot";
+const PAGERDUTY = "pagerduty";
+const BOX = "box";
+const ZOOM = "zoom";
 
 export function vendorName(app: Pick<ConnectorApp, "slug" | "kind" | "name">): string {
   if (app.kind === "github_app") return "GitHub";
@@ -702,6 +726,117 @@ export function setupInstructions(
         fields: [],
       },
     ];
+  if (app.slug === HUBSPOT)
+    return [
+      {
+        title: "Create an MCP Connector in HubSpot",
+        text: "In your HubSpot account, open Development → MCP Connectors and click Create MCP connector (do not use Legacy Apps — HubSpot's remote MCP server requires an MCP Connector).",
+        copy: [],
+        link: { label: "Open HubSpot MCP Guide", href: "https://developers.hubspot.com/mcp" },
+        items: [],
+        fields: [],
+      },
+      redirectStep("Name the connector Switch and add this under Redirect URL:", app.redirect_uris),
+      {
+        title: "Copy the Client ID and Client Secret",
+        text: "MCP Connectors don't set scopes on the app — users choose their maximum access (View-only, All, or specific permissions) at HubSpot, and narrow access per agent in Switch. Save and copy the Client ID and Client Secret.",
+        copy: [],
+        link: null,
+        items: [],
+        fields: [],
+      },
+    ];
+  if (app.slug === PAGERDUTY)
+    return [
+      {
+        title: "Register a Scoped OAuth app in PagerDuty",
+        text: "In PagerDuty, open Integrations → App Registration → New App, name it Switch, enable OAuth 2.0, choose Scoped OAuth (not Classic User OAuth), and leave Confidential client checked.",
+        copy: [],
+        link: { label: "Open PagerDuty App Registration Guide", href: "https://developer.pagerduty.com/docs/register-an-app" },
+        items: [],
+        fields: [],
+      },
+      redirectStep("Under Redirect URL, add this one:", app.redirect_uris),
+      {
+        title: "Select Permission Scopes and copy credentials",
+        text: "Minimal scopes required — adding extra scopes is optional and up to you. Use Search Resource to tick these:",
+        copy: [],
+        link: null,
+        items: scopeRows(app.scopes),
+        fields: [],
+        after: "Click Register App and copy the Client ID and Client Secret (the secret is shown only once).",
+      },
+    ];
+  if (app.slug === BOX)
+    return [
+      {
+        title: "Create a User app in Box",
+        text: "In the Box Developer Console, click Create a New App, name it Switch, and choose App Type: User. If your Box enterprise blocks unpublished apps, ask a Box admin to allow it under Admin Console → Integrations → MCP.",
+        copy: [],
+        link: { label: "Open Box Developer Console", href: "https://app.box.com/developers/console" },
+        items: [],
+        fields: [],
+      },
+      redirectStep(
+        "Under Configuration → OAuth 2.0 Redirect URI, add this exact address:",
+        app.redirect_uris,
+      ),
+      {
+        title: "Select Application Scopes and copy credentials",
+        text: "Minimal scopes required — adding extra scopes is optional and up to you. Under Application Scopes, tick Read all files and folders stored in Box (root_readonly) and Write all files and folders stored in Box (root_readwrite):",
+        copy: [],
+        link: null,
+        items: app.scopes,
+        fields: [],
+        after: "Click Save Changes, then copy the Client ID and Client Secret from Configuration.",
+      },
+    ];
+  if (app.slug === ZOOM) {
+    const redirect = app.redirect_uris[0] ?? app.redirect_uri;
+    const manifestJson = JSON.stringify(
+      {
+        display_information: {
+          display_name: "Switch",
+          description: "Connect Zoom meetings, recordings, notes, and docs to Switch.",
+        },
+        oauth_information: {
+          usage: "USER_OPERATION",
+          development_redirect_uri: redirect,
+          production_redirect_uri: redirect,
+          oauth_allow_list: app.redirect_uris,
+          strict_mode: true,
+          scopes: app.scopes.map((scope) => ({ scope, optional: false })),
+        },
+      },
+      null,
+      2,
+    );
+    return [
+      {
+        title: "Download the manifest",
+        text: "Pre-fills User-managed mode, redirect URL, and minimal scopes.",
+        copy: [],
+        link: null,
+        items: [],
+        fields: [],
+        download: {
+          filename: "switch-zoom-manifest.json",
+          label: "Download manifest",
+          content: manifestJson,
+          note: "Generated locally — no secrets included.",
+        },
+      },
+      {
+        title: "Upload in Zoom & copy credentials",
+        text: "Open Develop → Build from an app manifest, upload the file, and click Create.",
+        copy: [],
+        link: { label: "Open Zoom App Marketplace", href: "https://marketplace.zoom.us/develop/create" },
+        items: [],
+        fields: [],
+        after: "Stay on Development (no review needed), then copy Client ID and Client Secret.",
+      },
+    ];
+  }
   const steps = [
     redirectStep(
       `Register an OAuth client for Switch at ${app.name}, with ${app.redirect_uris.length > 1 ? "these redirect URIs" : "this redirect URI"}:`,
@@ -712,6 +847,20 @@ export function setupInstructions(
   if (app.scopes.length > 0)
     steps.push({ text: "Give it exactly these scopes:", copy: [], link: null, items: app.scopes, fields: [] });
   return steps;
+}
+
+/** Optional collapsible manual fallback shown beneath manifest-based setup steps. */
+export function manualSetupFallback(app: ConnectorApp): ManualSetupFallback | null {
+  if (app.slug !== ZOOM) return null;
+  return {
+    title: "Set up manually instead",
+    redirectHeading: "Redirect URL (OAuth & Allow List)",
+    redirectText: "Open Develop → Build App → General App → User-managed (Development tab).",
+    redirectUris: app.redirect_uris,
+    scopesHeading: `Scopes (${app.scopes.length})`,
+    scopesText: "Minimal scopes required — adding extra scopes is optional and up to you.",
+    scopes: app.scopes,
+  };
 }
 
 export const UPDATE_SECRET_NOTE = "Nobody is disconnected.";
@@ -854,6 +1003,10 @@ const HELM_VALUES: Record<string, string> = {
   [GITLAB]: "switchCore.gitlabClientSecret",
   [SALESFORCE]: "switchCore.salesforceClientSecret",
   [ASANA]: "switchCore.asanaClientSecret",
+  [HUBSPOT]: "switchCore.hubspotClientSecret",
+  [PAGERDUTY]: "switchCore.pagerdutyClientSecret",
+  [BOX]: "switchCore.boxClientSecret",
+  [ZOOM]: "switchCore.zoomClientSecret",
 };
 
 /** Moving off configuration: copy in, remove the configuration, restart. */

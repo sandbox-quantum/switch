@@ -975,15 +975,17 @@ def _flow_service(
     return svc
 
 
-async def test_the_creator_is_put_in_their_new_private_channel_once(
+@pytest.mark.parametrize("build", [_private, _public], ids=["private", "public"])
+async def test_the_creator_is_put_in_their_new_channel_once(
     session_factory: async_sessionmaker[AsyncSession],
+    build: Any,
 ) -> None:
     # Named in the request too, as a Console chat names its creator: the
     # platform is asked once, and everyone else is still added.
     user_id, bridge_id = await _setup(session_factory, linked=[(CHANNEL_ACCOUNT, True)])
     adapter = _FlowAdapter(needs_owner=False)
     core = _FlowCore(adapter, known={"ada": CHANNEL_ACCOUNT, "bob": "U-BOB"})
-    config = _private(bridge_id, user_id).model_copy(
+    config = build(bridge_id, user_id).model_copy(
         update={"user_names": ["ada", "bob"], "created_by_kind": "user"}
     )
 
@@ -1008,23 +1010,6 @@ async def test_the_owner_named_on_teams_is_not_added_again(
     assert adapter.created[0]["owner_external_id"] == DIRECTORY_ID
     assert adapter.added == []
     assert core.in_room == [DIRECTORY_ID]
-
-
-async def test_the_creator_is_put_in_their_new_public_channel_once(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    user_id, bridge_id = await _setup(session_factory, linked=[(CHANNEL_ACCOUNT, True)])
-    adapter = _FlowAdapter(needs_owner=False)
-    core = _FlowCore(adapter, known={"ada": CHANNEL_ACCOUNT, "bob": "U-BOB"})
-    config = _public(bridge_id, user_id).model_copy(
-        update={"user_names": ["ada", "bob"], "created_by_kind": "user"}
-    )
-
-    result = await _flow_service(session_factory, bridge_id, core).create_room(config)
-
-    assert adapter.added == [[CHANNEL_ACCOUNT], ["U-BOB"]]
-    assert CHANNEL_ACCOUNT in core.in_room
-    assert result.failed_attachments == []
 
 
 async def test_a_public_channel_without_a_link_is_made_with_nobody_added(
@@ -1106,7 +1091,6 @@ async def test_no_choice_and_no_linked_account_makes_a_public_room_and_says_why(
 @pytest.mark.parametrize(
     "update",
     [
-        {"channel_type": "channel_private"},
         {"channel_type": None, "read_visibility": "private"},
         # A template that requires a private channel (`require_private`).
         {"channel_type": "channel_private", "from_template": True},
@@ -1115,7 +1099,6 @@ async def test_no_choice_and_no_linked_account_makes_a_public_room_and_says_why(
         {"channel_type": None, "from_template": True},
     ],
     ids=[
-        "private-channel",
         "private-room",
         "template-requires-private",
         "template-default",

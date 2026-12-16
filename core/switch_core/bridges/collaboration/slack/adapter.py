@@ -156,6 +156,13 @@ _READ_BACK_SECONDS = 10.0
 _RATE_LIMIT_MAX_ATTEMPTS = 5
 _RATE_LIMIT_DEFAULT_DELAY = 30
 
+# An org-wide install asks Slack which workspaces it was added to
+# (`auth.teams.list`) at start, and again when its answer is this old: an Org
+# Admin adds the app to another workspace in Slack's admin settings, and
+# nothing tells a Socket Mode app that happened.
+_ORG_TEAMS_PAGE = 100
+_ORG_TEAMS_MAX_AGE_SECONDS = 300.0
+
 # A message is posted as many messages of at most this much text: Slack
 # refuses longer text (`msg_too_long`). Slack may count a part longer than
 # Python does, so a part it still calls too long is split again at the 4,000
@@ -214,6 +221,13 @@ _USERGROUPS_UNAVAILABLE_ERRORS = {
     "missing_scope": (
         "the Slack app is missing the usergroups:read / usergroups:write "
         "scopes — reinstall it with the scopes from SLACK_SETUP.md."
+    ),
+    # Not Slack's: Switch's own word for an org-wide install it cannot place
+    # the groups of (`SlackAdapter._home_team`).
+    "no_home_workspace": (
+        "the app is installed across an Enterprise org and added to more than "
+        "one of its workspaces, and nobody said which one holds the groups — "
+        "set Home workspace on the messaging app."
     ),
 }
 
@@ -399,6 +413,20 @@ class SlackConnectionConfig(BridgeConnectionConfig):
     # The descriptions are not decoration: both registration forms build
     # themselves from this schema, so what is written here is the only
     # explanation an operator gets next to the checkbox.
+    #: An app installed across an Enterprise org has one token for every
+    #: workspace an Org Admin added it to, and Slack makes a channel or a user
+    #: group in one workspace only, so it has to be told which. With the app
+    #: in a single workspace that one is used, and this can stay empty.
+    home_workspace_id: str | None = Field(
+        default=None,
+        title="Home workspace",
+        description=(
+            "Only for an app installed across a Slack Enterprise org and added "
+            "to more than one of its workspaces: the id (T…) of the workspace "
+            "Switch makes new channels and agent user groups in. Leave it empty "
+            "for an app installed in one workspace."
+        ),
+    )
     agent_usergroups: bool = Field(
         default=True,
         title="Agent name autocomplete",
@@ -559,6 +587,14 @@ class _StreamNotClosed(RichContentFailed):
     To every other caller it is the `RichContentFailed` it inherits from: the
     publication did not finish, so the turn is still owed.
     """
+
+
+@dataclass(frozen=True)
+class _Requester:
+    """Who asked in a thread, and the workspace they asked from."""
+
+    user_id: str
+    team_id: str
 
 
 @dataclass
@@ -739,6 +775,33 @@ def _slack_response_field(exc: SlackApiError, key: str) -> Any:
         return None
 
 
+def _slack_failure(exc: BaseException) -> str:
+    """A failed Slack call in a few words: Slack's error code, or what went
+    wrong reaching it."""
+    if isinstance(exc, SlackApiError):
+        return str(_slack_response_field(exc, "error") or exc)
+    return str(exc) or type(exc).__name__
+
+
+async def _org_team_ids(client: AsyncWebClient) -> tuple[str, ...]:
+    """The workspaces an org-wide install was added to, by id.
+
+    Only an Org Admin adds the app to a workspace, and until one does the
+    install reaches none: Slack's `auth.teams.list` answers for an org token
+    and is the one place that says which.
+    """
+    ids: list[str] = []
+    cursor: str | None = None
+    while True:
+        page = await client.auth_teams_list(limit=_ORG_TEAMS_PAGE, cursor=cursor)
+        ids.extend(
+            str(team["id"]) for team in page.get("teams") or [] if team.get("id")
+        )
+        cursor = (page.get("response_metadata") or {}).get("next_cursor") or None
+        if cursor is None:
+            return tuple(dict.fromkeys(ids))
+
+
 def _channel_creation_refused(
     exc: SlackApiError, channel_name: str, *, named_by_caller: bool
 ) -> BridgeOperationError | ValueError:
@@ -818,7 +881,7 @@ COULD_NOT_PROCESS = (
 def _failure_without_message(error: BaseException) -> str:
     """An exception's type and where it was raised, without its message.
 
-    Logged for a press or an account command that failed. Its message is left
+    Logged for a press or a slash command that failed. Its message is left
     out because it can carry what the person sent: a link code, a prompt's
     token, or a database error quoting either as a bound parameter.
     """
@@ -1004,6 +1067,31 @@ class SlackAdapter(PlatformAdapter):
                 f"{auth.get('team_id')}, not {config.workspace_id}. Set "
                 "workspace_id to the workspace the app is installed in."
             )
+        home = config.home_workspace_id
+        if not home:
+            return
+        if not auth.get("is_enterprise_install"):
+            if home != auth.get("team_id"):
+                raise BridgeCredentialError(
+                    f"Home workspace is only for an app installed across a "
+                    f"Slack Enterprise org. This app is installed in workspace "
+                    f"{auth.get('team_id')} alone, so leave Home workspace empty."
+                )
+            return
+        try:
+            teams = await _org_team_ids(AsyncWebClient(token=config.bot_token))
+        except (SlackApiError, aiohttp.ClientError, TimeoutError) as exc:
+            raise BridgeCredentialError(
+                "Could not ask Slack which workspaces the app was added to, to "
+                f"check Home workspace: {_slack_failure(exc)}. Try again."
+            ) from exc
+        if home not in teams:
+            added = ", ".join(teams) if teams else "none yet"
+            raise BridgeCredentialError(
+                f"Home workspace {home} is not one of the workspaces this app "
+                f"was added to in the org ({added}). An Org Admin adds it to a "
+                "workspace in Slack's admin settings, or pick one of those."
+            )
 
     def __init__(self, *, config: SlackConnectionConfig) -> None:
         super().__init__()
@@ -1020,11 +1108,29 @@ class SlackAdapter(PlatformAdapter):
         self._bot_user_id: str = ""
         self._bot_id: str = ""
         self._team_id: str = ""
+        # The Enterprise org the token belongs to, when it belongs to one, and
+        # whether it was installed across that org rather than in one of its
+        # workspaces. An org-wide token reaches every workspace an Org Admin
+        # added the app to (`_org_team_ids`), and Slack asks it to name one
+        # for the calls that act in a workspace (`_home_team`).
+        self._enterprise_id: str = ""
+        self._org_install = False
+        self._org_team_ids: tuple[str, ...] = ()
+        self._org_teams_read_at: float | None = None
+        # The workspace an org-wide install keeps agent user groups in, found
+        # when they are first loaded; None from any other token, which has
+        # one workspace and is not asked to name it.
+        self._group_team_id: str | None = None
         # The bot token's scopes as Slack listed them when the adapter
         # started, or None when Slack did not say.
         self._granted_scopes: frozenset[str] | None = None
         self._tenant_id: str | None = None
         self._user_cache: dict[str, SlackUser] = {}
+        # Each person's workspace as Slack last described them, for a message
+        # that does not say which one it came from (one read back after a
+        # reconnect carries no `user_team`): an org-wide install's stream has
+        # to name it (`_stream_team`).
+        self._user_teams: dict[str, str] = {}
         # Whether each Slack user seen in a channel's member list is a bot (an
         # app's bot user, Slackbot) or a deactivated account, so lining a room
         # up with its channel asks Slack once per person, not on every pass.
@@ -1045,7 +1151,9 @@ class SlackAdapter(PlatformAdapter):
         # to name the person it is being streamed to, and the person who asked
         # is the one waiting on the answer. A thread nobody has touched in the
         # last few hundred is one no turn is about to be published into.
-        self._thread_requester: OrderedDict[tuple[str, str], str] = OrderedDict()
+        # With the workspace they wrote from, which an org-wide install's
+        # stream has to name and has no single one of its own to fall back on.
+        self._thread_requester: OrderedDict[tuple[str, str], _Requester] = OrderedDict()
         self._thread_requester_max = 500
         # Open activity streams by message ref, holding what has already been
         # appended so a redraw can send only what changed.
@@ -1057,9 +1165,10 @@ class SlackAdapter(PlatformAdapter):
         # a publication after that collapses the message. See `_settle_stream`.
         self._unredrawable: OrderedDict[str, bool] = OrderedDict()
         # Agent posts as Slack holds them before a turn's status was drawn on
-        # them (`show_status_on_post`), so taking it off restores them.
+        # them (`show_status_on_post`), so taking it off restores them. None
+        # for a post that is a status alone (`post_status`).
         self._posts_before_status: OrderedDict[
-            str, tuple[str, list[dict[str, Any]]]
+            str, tuple[str, list[dict[str, Any]]] | None
         ] = OrderedDict()
         # Folded Slack username → user id, for resolving outbound @mentions to
         # real Slack mentions. Primed from the bridge's known external users and
@@ -1141,12 +1250,16 @@ class SlackAdapter(PlatformAdapter):
         # workspace id on an Enterprise Grid org. Agent group lookup uses
         # the authenticated team identity rather than the configured org.
         self._team_id = str(auth.get("team_id", ""))
+        self._enterprise_id = str(auth.get("enterprise_id") or "")
+        self._org_install = bool(auth.get("is_enterprise_install"))
         self._granted_scopes = _granted_scopes(auth.headers)
         logger.info(
             "Slack adapter authenticated as %s (workspace %s)",
             auth.get("user", ""),
             auth.get("team", ""),
         )
+        if self._org_install:
+            await self._read_org_teams(at_start=True)
 
         if self._config.event_delivery == "webhook":
             # Nothing to connect: events are posted to the public endpoint,
@@ -1190,6 +1303,142 @@ class SlackAdapter(PlatformAdapter):
             )
         return self._tenant_id
 
+    # ── Installed across an Enterprise org ───────────────────────────────────
+
+    def channel_scope(self) -> frozenset[str]:
+        """The workspace, and the Enterprise org when there is one.
+
+        A channel id is unique across a whole Enterprise org, so any two
+        connections in one org see a channel under the same id: two apps in
+        the org, or an app installed across it and one installed in a
+        workspace of it. An org-wide install also names every workspace it
+        was added to, which is what a connection elsewhere in the org saved
+        as its `workspace_id` when it was set up with a workspace's id.
+        """
+        return frozenset({self._team_id, self._enterprise_id, *self._org_team_ids}) - {
+            ""
+        }
+
+    @classmethod
+    def configured_channel_scope(
+        cls, connection_config: Mapping[str, object]
+    ) -> frozenset[str]:
+        """The `workspace_id` it was saved with, which the credential check
+        made the token's workspace or its Enterprise org."""
+        workspace_id = connection_config.get("workspace_id")
+        return (
+            frozenset({workspace_id}) if isinstance(workspace_id, str) else frozenset()
+        )
+
+    async def _read_org_teams(self, *, at_start: bool) -> tuple[str, ...]:
+        """Ask Slack which workspaces this org-wide install was added to.
+
+        A failure keeps what was known, says so, and is asked again on the
+        next use: the bridge still sends to every channel it is in, and what
+        needs the list (finding people, making a channel) waits for it rather
+        than guessing.
+        """
+        client = self._require_web_client()
+        try:
+            teams = await _org_team_ids(client)
+        except (SlackApiError, aiohttp.ClientError, TimeoutError) as exc:
+            logger.warning(
+                "Could not ask Slack which workspaces the app installed across "
+                "Enterprise org %s was added to (%s); finding people and making "
+                "channels wait until it answers",
+                self._enterprise_id,
+                _slack_failure(exc),
+            )
+            return self._org_team_ids
+        if at_start or teams != self._org_team_ids:
+            logger.info(
+                "Slack app is installed across Enterprise org %s and added to "
+                "%d of its workspaces: %s",
+                self._enterprise_id,
+                len(teams),
+                ", ".join(teams) or "none yet",
+            )
+        self._org_team_ids = teams
+        self._org_teams_read_at = time.monotonic()
+        return teams
+
+    async def _org_teams(self) -> tuple[str, ...]:
+        """The workspaces the org-wide install reaches, asked again once the
+        last answer is `_ORG_TEAMS_MAX_AGE_SECONDS` old."""
+        read_at = self._org_teams_read_at
+        if read_at is None or time.monotonic() - read_at > _ORG_TEAMS_MAX_AGE_SECONDS:
+            return await self._read_org_teams(at_start=False)
+        return self._org_team_ids
+
+    async def _home_team(self, what: str) -> str:
+        """The workspace an org-wide install makes channels and user groups
+        in: Home workspace when it is set, the one workspace when the app was
+        added to only one. Raises `BridgeOperationError` saying what to do
+        when there is no such answer, `what` saying what could not be done.
+        """
+        wanted = self._config.home_workspace_id
+        teams = await self._org_teams()
+        if self._org_teams_read_at is None:
+            if wanted:
+                return wanted
+            raise BridgeOperationError(
+                f"Switch couldn't {what}: Slack did not say which workspaces of "
+                "the Enterprise org the app was added to. Try again shortly."
+            )
+        if wanted:
+            if wanted not in teams:
+                raise BridgeOperationError(
+                    f"Switch couldn't {what}: Home workspace {wanted} is not one "
+                    "of the workspaces the Slack app was added to "
+                    f"({', '.join(teams) or 'none yet'}). An Org Admin adds the "
+                    "app to a workspace in Slack's admin settings, or set Home "
+                    "workspace to one it is in."
+                )
+            return wanted
+        if len(teams) == 1:
+            return teams[0]
+        if not teams:
+            raise BridgeOperationError(
+                f"Switch couldn't {what}: the Slack app is installed across the "
+                "Enterprise org but not added to any of its workspaces yet. An "
+                "Org Admin adds it to them in Slack's admin settings."
+            )
+        raise BridgeOperationError(
+            f"Switch couldn't {what}: the Slack app is added to {len(teams)} "
+            "workspaces of the Enterprise org, and Slack has to be told which "
+            "one. Set Home workspace on the messaging app to one of "
+            f"{', '.join(teams)}."
+        )
+
+    def _group_workspace(self) -> str:
+        """The workspace this bridge's agent groups are published under in
+        `agent_group_directory`: where an org-wide install keeps them, or the
+        token's own workspace."""
+        return self._group_team_id or self._team_id
+
+    async def _team_argument(self, what: str) -> str | None:
+        """`team_id` for a call that acts in one workspace: the home workspace
+        from an org-wide token, which Slack requires, and None from any
+        other, which leaves it out (slack_sdk drops arguments that are None).
+        """
+        if not self._org_install:
+            return None
+        return await self._home_team(what)
+
+    async def _listing_teams(self) -> list[str | None]:
+        """The workspaces to list people in: each one an org-wide install was
+        added to, or None for the token's own. `users.list` needs a workspace
+        from an org-wide token and lists only that one's members."""
+        if not self._org_install:
+            return [None]
+        teams = await self._org_teams()
+        if self._org_teams_read_at is None:
+            raise RuntimeError(
+                "Slack did not say which workspaces of the Enterprise org the "
+                "app was added to, so its people cannot be listed yet"
+            )
+        return list(teams)
+
     async def stop(self) -> None:
         self._socket_connected = False
         if self._socket_client:
@@ -1200,7 +1449,7 @@ class SlackAdapter(PlatformAdapter):
             self._socket_client = None
         self._web_client = None
         if self._tenant_id is not None:
-            self.agent_group_directory.forget(self._tenant_id, self._team_id)
+            self.agent_group_directory.forget(self._tenant_id, self._group_workspace())
         logger.info("Slack adapter stopped")
 
     # ── Messaging ────────────────────────────────────────────────────────────
@@ -1667,37 +1916,69 @@ class SlackAdapter(PlatformAdapter):
             **metadata,
         )
 
+    async def post_status(
+        self,
+        channel_id: str,
+        agent_name: str,
+        activity: TurnActivity,
+        thread_root_id: str | None,
+    ) -> str:
+        """The turn's plan as a message of the agent's, with nothing above it."""
+        plan = self._status_plan(activity)
+        ref = await self.post_blocks(
+            channel_id,
+            agent_name,
+            plan.text,
+            plan.blocks,
+            thread_root_id,
+            reply_broadcast=False,
+        )
+        self._remember_post_before_status(ref, None)
+        return ref
+
+    def _status_plan(self, activity: TurnActivity) -> SlackMessage:
+        return render_activity_plan(
+            activity.items,
+            activity.turn,
+            elapsed_seconds=activity.elapsed_seconds,
+            interrupt_turn_id=activity.interrupt_turn_id,
+        )
+
     async def show_status_on_post(
         self, channel_id: str, message_ref: str, activity: TurnActivity | None
     ) -> None:
         """The post's own blocks, then the turn's plan as its own message
-        draws it, stop control and all; or the post's own blocks alone."""
-        text, blocks = await self._post_before_status(channel_id, message_ref)
+        draws it, stop control and all; or the post's own blocks alone. A post
+        that is a status alone is redrawn whole, or deleted."""
+        before = await self._post_before_status(channel_id, message_ref)
+        if before is None:
+            if activity is None:
+                await self.remove_publication(channel_id, message_ref)
+                self._posts_before_status.pop(message_ref, None)
+            else:
+                plan = self._status_plan(activity)
+                await self._write_blocks(
+                    channel_id, message_ref, plan.text, plan.blocks, {}
+                )
+            return
+        text, blocks = before
         if activity is not None:
             # A post Slack holds as text alone shows it only while it has no
             # blocks, so drawing beside it takes the text along.
             body = blocks or [
                 {"type": "section", "text": {"type": "mrkdwn", "text": text[:3000]}}
             ]
-            blocks = (
-                body
-                + render_activity_plan(
-                    activity.items,
-                    activity.turn,
-                    elapsed_seconds=activity.elapsed_seconds,
-                    interrupt_turn_id=activity.interrupt_turn_id,
-                ).blocks
-            )
+            blocks = body + self._status_plan(activity).blocks
         await self._write_blocks(channel_id, message_ref, text, blocks, {})
 
     async def _post_before_status(
         self, channel_id: str, message_ref: str
-    ) -> tuple[str, list[dict[str, Any]]]:
-        """An agent's post as it was before any status was drawn on it: read
-        from Slack once, then remembered."""
-        cached = self._posts_before_status.get(message_ref)
-        if cached is not None:
-            return cached
+    ) -> tuple[str, list[dict[str, Any]]] | None:
+        """An agent's post as it was before any status was drawn on it, or
+        None for a post that is a status alone: read from Slack once, then
+        remembered."""
+        if message_ref in self._posts_before_status:
+            return self._posts_before_status[message_ref]
         _, ts = self._parse_message_ref(message_ref)
         result = await self._require_web_client().conversations_replies(
             channel=channel_id, ts=ts, oldest=ts, latest=ts, inclusive=True, limit=1
@@ -1710,20 +1991,24 @@ class SlackAdapter(PlatformAdapter):
                 f"Cannot draw a status on Slack message {message_ref}: not found"
             )
         # A status an earlier process drew is not part of the post: this
-        # process never saw the post without it.
-        original = (
-            str(found.get("text") or ""),
-            [
-                block
-                for block in found.get("blocks") or []
-                if block.get("type") != "plan"
-                and block.get("block_id") not in STREAM_SLOTS
-            ],
-        )
-        self._posts_before_status[message_ref] = original
+        # process never saw the post without it. A post holding a status and
+        # nothing else is one `post_status` made.
+        held = found.get("blocks") or []
+        own = [
+            block
+            for block in held
+            if block.get("type") != "plan" and block.get("block_id") not in STREAM_SLOTS
+        ]
+        original = (str(found.get("text") or ""), own) if own or not held else None
+        self._remember_post_before_status(message_ref, original)
+        return original
+
+    def _remember_post_before_status(
+        self, message_ref: str, before: tuple[str, list[dict[str, Any]]] | None
+    ) -> None:
+        self._posts_before_status[message_ref] = before
         while len(self._posts_before_status) > 500:
             self._posts_before_status.popitem(last=False)
-        return original
 
     async def post_rich(
         self,
@@ -2117,10 +2402,10 @@ class SlackAdapter(PlatformAdapter):
             if thread_root_id is None
             else "no Slack client"
             if self._web_client is None
-            else "the workspace id is unknown"
-            if not self._team_id
             else "nobody in the thread to address it to"
-            if not self._requester_for(thread_root_id)
+            if (requester := self._requester_for(thread_root_id)) is None
+            else "the workspace id is unknown"
+            if not self._stream_team(requester)
             else None
         )
         if missing is None:
@@ -2140,6 +2425,7 @@ class SlackAdapter(PlatformAdapter):
         thread_ts: str | None,
         user_id: str | None,
         bot_id: str | None,
+        team_id: str,
     ) -> None:
         """Remember who spoke in a thread, so a stream there has an addressee.
 
@@ -2149,18 +2435,36 @@ class SlackAdapter(PlatformAdapter):
         if not user_id or bot_id:
             return
         key = (channel_id, thread_ts or message_ts)
-        self._thread_requester[key] = user_id
+        self._thread_requester[key] = _Requester(user_id=user_id, team_id=team_id)
         self._thread_requester.move_to_end(key)
         if len(self._thread_requester) > self._thread_requester_max:
             self._thread_requester.popitem(last=False)
 
-    def _requester_for(self, thread_root_id: str | None) -> str | None:
+    def _requester_for(self, thread_root_id: str | None) -> _Requester | None:
         """The person a stream in this thread would be addressed to."""
         thread_ts = self._thread_ts_of(thread_root_id)
         if thread_ts is None:
             return None
         channel_id = (thread_root_id or "").split(":", 1)[0]
         return self._thread_requester.get((channel_id, thread_ts))
+
+    def _event_team(self, event: Mapping[str, Any], user_id: str | None) -> str:
+        """The workspace a message's sender wrote from: the event says, or a
+        message read back after a reconnect, which does not, falls back on
+        the one Slack last described them in. Empty when neither knows."""
+        return str(
+            event.get("user_team")
+            or event.get("team")
+            or self._user_teams.get(user_id or "", "")
+        )
+
+    def _stream_team(self, requester: _Requester) -> str:
+        """The workspace a stream to `requester` names: the token's own, or
+        on an org-wide install, which has none of its own, the one they wrote
+        from. Empty when neither is known."""
+        if self._org_install:
+            return requester.team_id
+        return self._team_id
 
     async def _open_stream(
         self,
@@ -2187,8 +2491,8 @@ class SlackAdapter(PlatformAdapter):
             opened = await client.chat_startStream(
                 channel=channel_id,
                 thread_ts=thread_ts,
-                recipient_user_id=requester,
-                recipient_team_id=self._team_id,
+                recipient_user_id=requester.user_id,
+                recipient_team_id=self._stream_team(requester),
                 task_display_mode="plan",
                 username=agent.field_label,
                 icon_url=slack_icon_argument(agent.icon_url, agent_name),
@@ -2712,9 +3016,10 @@ class SlackAdapter(PlatformAdapter):
         """Slack's `app_redirect`, which opens the app's conversation with them
         in the desktop app, the browser or on mobile. The team is the one the
         bot authenticated in, which on an Enterprise Grid org is the workspace
-        and not the org."""
+        and not the org. An app installed across the org has no workspace of
+        its own to name, so the link leaves it to Slack."""
         channel, _, _ = message_ref.partition(":")
-        if not self._team_id:
+        if not self._team_id or self._org_install:
             return f"https://slack.com/app_redirect?channel={channel}"
         return f"https://slack.com/app_redirect?channel={channel}&team={self._team_id}"
 
@@ -3528,9 +3833,10 @@ class SlackAdapter(PlatformAdapter):
         `_channel_creation_refused` makes of it."""
         if not self._web_client:
             raise RuntimeError("Slack client not connected")
+        team_id = await self._team_argument(f"make Slack channel #{channel_name}")
         try:
             result = await self._web_client.conversations_create(
-                name=channel_name, is_private=is_private
+                name=channel_name, is_private=is_private, team_id=team_id
             )
         except SlackApiError as error:
             if _slack_response_field(error, "error") != "name_taken":
@@ -3540,7 +3846,7 @@ class SlackAdapter(PlatformAdapter):
             channel_name = f"{channel_name[:71]}-{uuid.uuid4().hex[:8]}"
             try:
                 result = await self._web_client.conversations_create(
-                    name=channel_name, is_private=is_private
+                    name=channel_name, is_private=is_private, team_id=team_id
                 )
             except SlackApiError as retry_error:
                 raise _channel_creation_refused(
@@ -3859,6 +4165,8 @@ class SlackAdapter(PlatformAdapter):
                 user.get("is_bot") or user.get("deleted") or user_id == "USLACKBOT"
             )
             self._not_a_person[user_id] = excluded
+            if user.get("team_id"):
+                self._user_teams[user_id] = str(user["team_id"])
             if not excluded and user_id not in self._user_cache:
                 name = user.get("name", user_id)
                 self._user_cache[user_id] = SlackUser(
@@ -3884,18 +4192,22 @@ class SlackAdapter(PlatformAdapter):
                     continue
                 learn({"id": user_id, **result["user"]})
             return ok
-        cursor: str | None = None
         try:
-            while True:
-                page = await self._web_client.users_list(limit=200, cursor=cursor)
-                for user in page.get("members") or []:
-                    learn(user)
-                cursor = (page.get("response_metadata") or {}).get(
-                    "next_cursor"
-                ) or None
-                if not cursor:
-                    break
-        except SlackApiError as e:
+            teams = await self._listing_teams()
+            for team_id in teams:
+                cursor: str | None = None
+                while True:
+                    page = await self._web_client.users_list(
+                        limit=200, cursor=cursor, team_id=team_id
+                    )
+                    for user in page.get("members") or []:
+                        learn(user)
+                    cursor = (page.get("response_metadata") or {}).get(
+                        "next_cursor"
+                    ) or None
+                    if not cursor:
+                        break
+        except (SlackApiError, RuntimeError) as e:
             logger.warning("Could not read every Slack user in the workspace: %s", e)
             ok = False
         return ok
@@ -4292,7 +4604,7 @@ class SlackAdapter(PlatformAdapter):
         if group.disabled:
             await self._rate_limited(
                 lambda: self._require_web_client().usergroups_enable(
-                    usergroup=group_id
+                    usergroup=group_id, team_id=self._group_team_id
                 ),
                 what=f"re-enable the user group for agent '{agent.name}'",
             )
@@ -4323,6 +4635,7 @@ class SlackAdapter(PlatformAdapter):
                         name=changes.get("name"),
                         handle=changes.get("handle"),
                         description=changes.get("description"),
+                        team_id=self._group_team_id,
                     ),
                     what=f"update the user group for agent '{agent.name}'",
                 )
@@ -4431,7 +4744,10 @@ class SlackAdapter(PlatformAdapter):
         client = self._require_web_client()
         try:
             return await client.usergroups_create(
-                name=name, handle=handle, description=description
+                name=name,
+                handle=handle,
+                description=description,
+                team_id=self._group_team_id,
             )
         except SlackApiError as e:
             error = e.response.get("error", "")
@@ -4453,6 +4769,7 @@ class SlackAdapter(PlatformAdapter):
                     f"{_AGENT_GROUP_MARKER}"
                     f"{_group_tag(agent.agent_id, self._bridge_mark())}"
                 ),
+                team_id=self._group_team_id,
             )
 
     async def _retire_agent_group(self, group_id: str, agent_name: str) -> None:
@@ -4469,7 +4786,10 @@ class SlackAdapter(PlatformAdapter):
             try:
                 await self._rate_limited(
                     lambda: self._require_web_client().usergroups_update(
-                        usergroup=group_id, name=retired_name, handle=retired_handle
+                        usergroup=group_id,
+                        name=retired_name,
+                        handle=retired_handle,
+                        team_id=self._group_team_id,
                     ),
                     what=f"free the user group handle of agent '{agent_name}'",
                 )
@@ -4487,7 +4807,7 @@ class SlackAdapter(PlatformAdapter):
         try:
             await self._rate_limited(
                 lambda: self._require_web_client().usergroups_disable(
-                    usergroup=group_id
+                    usergroup=group_id, team_id=self._group_team_id
                 ),
                 what=f"disable the user group of agent '{agent_name}'",
             )
@@ -4504,7 +4824,7 @@ class SlackAdapter(PlatformAdapter):
             if gid == group_id:
                 del self._agent_group_by_agent[agent_id]
         self.agent_group_directory.discard(
-            self._directory_tenant(), self._team_id, group_id
+            self._directory_tenant(), self._group_workspace(), group_id
         )
         logger.info("Retired Slack user group %s for agent %s", group_id, agent_name)
 
@@ -4516,7 +4836,7 @@ class SlackAdapter(PlatformAdapter):
         self._agent_group_names[group_id] = agent.name
         self._agent_group_by_agent[agent.agent_id] = group_id
         self.agent_group_directory.add(
-            self._directory_tenant(), self._team_id, group_id, agent.name
+            self._directory_tenant(), self._group_workspace(), group_id, agent.name
         )
 
     @staticmethod
@@ -4546,10 +4866,26 @@ class SlackAdapter(PlatformAdapter):
         if not self._web_client:
             raise RuntimeError("Cannot load Slack user groups: Slack not connected")
 
+        if self._org_install:
+            # Slack makes a user group in one workspace, and only that
+            # workspace's composer offers it: in the org's other workspaces an
+            # agent is addressed by typing its name.
+            try:
+                self._group_team_id = await self._home_team("keep agent user groups")
+            except BridgeOperationError as e:
+                if self._org_teams_read_at is None:
+                    # Slack did not say which workspaces the app is in: asked
+                    # again on the next load, like a list that failed.
+                    raise
+                logger.warning("%s", e)
+                self._disable_agent_usergroups("no_home_workspace")
+                self._agent_groups_loaded = True
+                return
+
         try:
             result = await self._rate_limited(
                 lambda: self._require_web_client().usergroups_list(
-                    include_disabled=True
+                    include_disabled=True, team_id=self._group_team_id
                 ),
                 what="list Slack user groups",
             )
@@ -4587,7 +4923,7 @@ class SlackAdapter(PlatformAdapter):
                 self._agent_group_names[group.group_id] = group.name
 
         self.agent_group_directory.replace(
-            self._directory_tenant(), self._team_id, self._agent_group_names
+            self._directory_tenant(), self._group_workspace(), self._agent_group_names
         )
         self._agent_groups_loaded = True
         ours = [g for g in self._groups.values() if g.ours]
@@ -5471,7 +5807,14 @@ class SlackAdapter(PlatformAdapter):
         # indicator can be posted into the same conversation.
         if latest:
             self._last_thread_ts[channel_id] = thread_ts or message_ts
-            self._note_requester(channel_id, message_ts, thread_ts, user_id, bot_id)
+            self._note_requester(
+                channel_id,
+                message_ts,
+                thread_ts,
+                user_id,
+                bot_id,
+                self._event_team(event, user_id),
+            )
         message_ref = f"{channel_id}:{message_ts}"
         stripped = text.strip()
         if user_id and not bot_id:
@@ -5533,12 +5876,31 @@ class SlackAdapter(PlatformAdapter):
         channel root.
         """
         command = str(payload.get("command", "")).lstrip("/")
+        channel_id = str(payload.get("channel_id", ""))
+        if not command or not channel_id:
+            return
+        try:
+            await self._run_slash_command(payload)
+        except Exception as error:
+            # Slack never sends a slash command again, so one that fails here
+            # is otherwise answered with nothing at all.
+            logger.error(
+                "Could not act on /%s from %s in %s: %s",
+                command,
+                payload.get("user_id", ""),
+                channel_id,
+                _failure_without_message(error),
+            )
+            response_url = str(payload.get("response_url", ""))
+            if response_url:
+                await self._answer_by_response_url(response_url, COULD_NOT_PROCESS)
+
+    async def _run_slash_command(self, payload: dict[str, object]) -> None:
+        """Run a slash command (`_handle_slash_command`)."""
+        command = str(payload.get("command", "")).lstrip("/")
         text = str(payload.get("text", ""))
         channel_id = str(payload.get("channel_id", ""))
         user_id = str(payload.get("user_id", ""))
-
-        if not command or not channel_id:
-            return
 
         user = await self._resolve_user_name(user_id)
         channel_name = str(payload.get("channel_name", "")) or None
@@ -5572,20 +5934,9 @@ class SlackAdapter(PlatformAdapter):
                     args=args,
                     channel_name=channel_name,
                     reply_ref=str(payload.get("response_url", "")) or None,
+                    only_this_app=True,
                 )
-                try:
-                    await self._on_command(inbound)
-                except Exception as error:
-                    # Slack never sends a slash command again, so one that
-                    # fails here is otherwise answered with nothing at all.
-                    logger.error(
-                        "Could not act on /%s from %s in %s: %s",
-                        command,
-                        user_id,
-                        channel_id,
-                        _failure_without_message(error),
-                    )
-                    await self.answer_command(inbound, COULD_NOT_PROCESS)
+                await self._on_command(inbound)
             return
 
         # Post the visible "Running …" message as the app and use it as the
@@ -5613,8 +5964,13 @@ class SlackAdapter(PlatformAdapter):
                     if self._bot_user_id
                     else "the Switch app"
                 )
+                typed = f"!{command} {args}".rstrip()
                 await self._answer_by_response_url(
-                    response_url, f"Add {app} to this channel to use /{command} here."
+                    response_url,
+                    f"Add {app} to this channel to use /{command} here. If "
+                    f"another Switch app is in it, type `{typed}` instead: "
+                    f"Slack sends /{command} to the Switch app installed most "
+                    "recently, which may not be the one in this channel.",
                 )
             return
 
@@ -5629,6 +5985,7 @@ class SlackAdapter(PlatformAdapter):
                     args=args,
                     message_ref=running_ref,
                     channel_name=channel_name,
+                    only_this_app=True,
                 )
             )
 
@@ -5803,11 +6160,29 @@ class SlackAdapter(PlatformAdapter):
             return []
 
         matches: list[DirectoryUser] = []
+        # Someone in several of an org-wide install's workspaces is listed in
+        # each, under the one id they have across the org.
+        found: set[str] = set()
+        for team_id in await self._listing_teams():
+            await self._search_directory_team(needle, team_id, matches, found)
+        matches.sort(key=lambda u: u.display_name.lower())
+        return matches
+
+    async def _search_directory_team(
+        self,
+        needle: str,
+        team_id: str | None,
+        matches: list[DirectoryUser],
+        found: set[str],
+    ) -> None:
+        """`search_directory_users` in one workspace: the token's own when
+        `team_id` is None."""
+        assert self._web_client is not None
         cursor: str | None = None
         while True:
             try:
                 result = await self._web_client.users_list(
-                    limit=200, cursor=cursor or None
+                    limit=200, cursor=cursor or None, team_id=team_id
                 )
             except SlackApiError as e:
                 raise RuntimeError(f"Slack user directory lookup failed: {e}") from e
@@ -5817,6 +6192,8 @@ class SlackAdapter(PlatformAdapter):
                 if member.get("deleted") or member.get("is_bot"):
                     continue
                 if member.get("id") == "USLACKBOT":
+                    continue
+                if str(member.get("id")) in found:
                     continue
                 profile: dict[str, Any] = member.get("profile") or {}
                 handle = member.get("name", "") or ""
@@ -5829,6 +6206,7 @@ class SlackAdapter(PlatformAdapter):
                     if part
                 ):
                     continue
+                found.add(str(member.get("id")))
                 matches.append(
                     DirectoryUser(
                         external_user_id=str(member.get("id")),
@@ -5841,10 +6219,7 @@ class SlackAdapter(PlatformAdapter):
             metadata: dict[str, Any] = result.get("response_metadata") or {}
             cursor = metadata.get("next_cursor")
             if not cursor:
-                break
-
-        matches.sort(key=lambda u: u.display_name.lower())
-        return matches
+                return
 
     async def _resolve_user_name(self, slack_user_id: str) -> SlackUser:
         cached = self._user_cache.get(slack_user_id)
@@ -5865,6 +6240,8 @@ class SlackAdapter(PlatformAdapter):
             )
             resolved = SlackUser(name=name, display_name=display_name)
             self._user_cache[slack_user_id] = resolved
+            if user.get("team_id"):
+                self._user_teams[slack_user_id] = str(user["team_id"])
             self._remember_mention_target(name, slack_user_id)
             return resolved
         except SlackApiError as e:

@@ -74,6 +74,7 @@ export const PROVIDER_FLAGS: Readonly<Record<string, string>> = {
   cline: 'additional_agent_providers',
   junie: 'additional_agent_providers',
   hermes: 'additional_agent_providers',
+  muse: 'additional_agent_providers',
 };
 
 /** The flag that offers the experimental providers, and on a box their model providers and box model logins. */

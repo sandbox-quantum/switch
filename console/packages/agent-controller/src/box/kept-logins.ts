@@ -123,6 +123,9 @@ export function keptLoginEnvironment(
  */
 export function keptLoginVariables(provider: string): readonly string[] {
   const runtime = PROVIDER_RUNTIMES.find((each) => each.id === provider);
-  if (!runtime?.box || runtime.box.login !== 'kept') return [];
-  return loginVariables(runtime, runtime.box.loginKinds);
+  if (!runtime?.box) return [];
+  const box = runtime.box;
+  const keptKinds = box.loginKinds.filter((kind) => boxLoginMode(box, kind) === 'kept');
+  if (keptKinds.length === 0) return [];
+  return loginVariables(runtime, keptKinds);
 }

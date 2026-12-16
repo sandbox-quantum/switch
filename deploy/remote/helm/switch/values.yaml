@@ -33,7 +33,10 @@ ingress:
   mode: existing
   className: ""
   host: ""
-  # Extra annotations, merged over the streaming defaults below (yours win).
+  # Extra annotations, merged over the managed defaults below (yours win).
+  # Managed mode sets `nginx.ingress.kubernetes.io/proxy-body-size` from
+  # `switchCore.skills.uploadMaxBytes` (+ 1 MiB for multipart framing; "26m"
+  # by default) so skill uploads aren't rejected by ingress-nginx's 1 MB default.
   # For cert-manager TLS, add e.g.:
   #   cert-manager.io/cluster-issuer: letsencrypt-prod
   annotations: {}
@@ -724,6 +727,24 @@ switchCore:
   # the dashboard) is still accepted and is on exactly when hosted_agents is.
   featureFlags:
     enabled: []
+  # Skills library size and count limits (`core/switch_core/skill_limits.py`).
+  # `uploadMaxBytes` drives `SKILL_UPLOAD_MAX_BYTES`, the gateway nginx
+  # `client_max_body_size`, and the managed Ingress `proxy-body-size`
+  # annotation (each gets `ceil(uploadMaxBytes / 1 MiB) + 1` MiB for multipart
+  # framing). Leave the other fields empty to use switch-core's defaults:
+  #   SKILL_UPLOAD_MAX_BYTES  (default 26214400 = 25 MiB)
+  #   SKILL_MAX_BYTES         (default 65536 = 64 KiB, SKILL.md max)
+  #   SKILL_MAX_FILE_BYTES    (default 65536 = 64 KiB, companion file max)
+  #   SKILL_MAX_TOTAL_BYTES   (default 262144 = 256 KiB, total skill max)
+  #   SKILL_MAX_EXTRA_FILES   (default 20, companion files per skill)
+  #   SKILL_MAX_PER_AGENT     (default 16, skills per agent)
+  skills:
+    uploadMaxBytes: 26214400
+    maxSkillBytes: ""
+    maxFileBytes: ""
+    maxTotalBytes: ""
+    maxExtraFiles: ""
+    maxSkillsPerAgent: ""
   # Catalog services turned off on this server, each with the reason people
   # see (DISABLED_SERVICES), e.g. {"google-workspace": "Paused while we review
   # access."}. An empty reason shows "Switched off on this server." People

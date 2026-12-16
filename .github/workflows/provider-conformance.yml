@@ -53,6 +53,7 @@ name: Provider conformance
 #                                  OPENAI_API_KEY, GEMINI_API_KEY or
 #                                  DEEPSEEK_API_KEY), and HERMES_TEST_MODEL
 #                                  for a model other than its default
+#   PROVIDER_ENV_MUSE              META_API_KEY
 #
 # The value of every variable whose name says it is a secret (…KEY…, …TOKEN…
 # and the like) is masked in the log; settings such as a model name are not.
@@ -96,8 +97,9 @@ jobs:
           HAS_kiro: ${{ secrets.PROVIDER_ENV_KIRO != '' }}
           HAS_deepseek_harness: ${{ secrets.PROVIDER_ENV_DEEPSEEK_HARNESS != '' }}
           HAS_hermes: ${{ secrets.PROVIDER_ENV_HERMES != '' }}
+          HAS_muse: ${{ secrets.PROVIDER_ENV_MUSE != '' }}
         run: |
-          PROVIDERS="copilot pi droid qwen cline goose junie mistral-vibe kiro deepseek-harness hermes"
+          PROVIDERS="copilot pi droid qwen cline goose junie mistral-vibe kiro deepseek-harness hermes muse"
           [ "$REQUESTED" = all ] && REQUESTED="$PROVIDERS"
           run='[]'
           not_run='[]'

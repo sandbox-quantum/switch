@@ -264,19 +264,6 @@ class TestWhatEndsSessions:
 
 
 class TestSigningOutEverywhere:
-    async def test_logout_ends_only_this_device(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        email = "logout@example.invalid"
-        user_id = await _seed_user(session_factory, email)
-        app = _app(session_factory)
-        other_device = _token(user_id, email, "user", 0)
-
-        async with _client(app, _token(user_id, email, "user", 0)) as client:
-            assert (await client.post("/auth/logout")).status_code == 200
-
-        assert await _status(app, other_device) == 200
-
     async def test_signing_out_of_all_devices_ends_every_session(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:

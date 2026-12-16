@@ -23,7 +23,11 @@ import pytest_asyncio
 from sqlalchemy import insert, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
+from switch_core.bridges.agent.protocol.agent_connections import (
+    PROTOCOL_VERSION,
+    AgentConnectionRegistry,
+    ClientDeclaration,
+)
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.controller_presence import (
     Binding,
@@ -32,6 +36,7 @@ from switch_core.bridges.agent.protocol.controller_presence import (
     UnknownControllerConnectionError,
 )
 from switch_core.bridges.agent.protocol.liveness import HEARTBEAT_TTL_SECONDS
+from switch_core.bridges.agent.protocol.positions import OWN_EVENTS
 from switch_core.bridges.agent.protocol.presence import (
     agents_present_in,
     rooms_occupied,
@@ -276,9 +281,20 @@ class TestTheRegistryAsksTheController:
 
     def test_an_unbound_agent_is_the_registrys_as_before(self) -> None:
         registry = AgentConnectionRegistry()
-        assert not registry.controllers.is_bound("direct")
         assert not registry.is_live("direct")
-        assert registry.live_connection_count() == 0
+        registry.open(
+            agent_id="direct",
+            connection_id="c1",
+            scope="single",
+            delivery_filter="all",
+            spawn_capable=False,
+            position={OWN_EVENTS: 0},
+            declaration=ClientDeclaration(speaks=PROTOCOL_VERSION),
+            expected_generation=None,
+        )
+        assert not registry.controllers.is_bound("direct")
+        assert registry.is_live("direct")
+        assert registry.live_connection_count() == 1
 
 
 class TestAMachineMoving:
@@ -445,7 +461,6 @@ def _client(
     )
     ns._agent_settings_url = AgentRecipient._agent_settings_url.__get__(ns)
     ns._is_available = AgentRecipient._is_available.__get__(ns)
-    ns._wake_for_follow_up = AgentRecipient._wake_for_follow_up.__get__(ns)
     ns._reply_when_unavailable_here = (
         AgentRecipient._reply_when_unavailable_here.__get__(ns)
     )
@@ -896,26 +911,6 @@ class TestTheAgentClientsReplies:
             "I can't answer until they release it."
         )
 
-    async def test_a_follow_up_wakes_a_revoked_controllers_box_too(self) -> None:
-        registry = AgentConnectionRegistry()
-        _bind(registry, "auto")
-        registry.controllers.revoke_controller(CONTROLLER)
-        client = _client(registry, "auto")
-        await client._wake_for_follow_up()
-        assert (client.woken_lifted, client.woken) == ([CONTROLLER], [])
-        # A controller that isn't revoked takes the ordinary wake.
-        live = AgentConnectionRegistry()
-        _bind(live, "auto")
-        asleep = _client(live, "auto")
-        await asleep._wake_for_follow_up()
-        assert (asleep.woken_lifted, asleep.woken) == ([], [CONTROLLER])
-        # A stopped agent's box is still left alone.
-        stopped = AgentConnectionRegistry()
-        _bind(stopped, "auto", running=False)
-        idle = _client(stopped, "auto")
-        await idle._wake_for_follow_up()
-        assert (idle.woken_lifted, idle.woken) == ([], [])
-
     async def test_an_always_on_agent_is_available_while_its_controller_is(
         self,
     ) -> None:
@@ -1005,6 +1000,8 @@ def _addressing_client(
     ns._sender_handle = AgentRecipient._sender_handle.__get__(ns)
     ns._post_auto_reply = AgentRecipient._post_auto_reply.__get__(ns)
     ns._after_message = AgentRecipient._after_message.__get__(ns)
+    ns._unavailable_now = AgentRecipient._unavailable_now.__get__(ns)
+    ns._post_unavailable = AgentRecipient._post_unavailable.__get__(ns)
     return ns, sent, enqueued
 
 
@@ -1287,47 +1284,3 @@ def test_only_a_failed_host_counts_as_given_up_not_a_crashed_one() -> None:
     for process in ("crashed", "running", "starting", "pending", "stopped", "stopping"):
         assert _host_failure_reason({**gave_up, "process": process}) is None
     assert _host_failure_reason(None) is None
-
-
-class TestV1Machines:
-    """A v1 machine's message path answers as it did before boxes."""
-
-    @staticmethod
-    def _meta() -> SimpleNamespace:
-        return SimpleNamespace(
-            room_id=ROOM, name="Room", bridge_id=None, agent_greeting=None
-        )
-
-    async def test_a_machine_in_error_reads_offline_as_before(self) -> None:
-        registry = AgentConnectionRegistry()
-        _bind(registry, "auto")
-        client = _client(
-            registry,
-            "auto",
-            CloudMachineState(
-                state="error", revision=4, owner_stopped=False, admin_stopped=False
-            ),
-        )
-        reply = await client._reply_when_unavailable_here(
-            object(), _agent("auto", "auto_session"), self._meta(), "u"
-        )
-        assert reply is not None
-        assert reply.startswith("My device, **machine**, is offline or reconnecting")
-
-    async def test_a_v1_machine_still_wakes_with_its_line(self) -> None:
-        registry = AgentConnectionRegistry()
-        _bind(registry, "auto")
-        client = _client(
-            registry,
-            "auto",
-            CloudMachineState(
-                state="stopped", revision=4, owner_stopped=False, admin_stopped=False
-            ),
-        )
-        reply = await client._reply_when_unavailable_here(
-            object(), _agent("auto", "auto_session"), self._meta(), "u"
-        )
-        assert reply == (
-            "My device, **machine**, was asleep and is starting now. I'll pick "
-            "this up as soon as it's back, usually within a few minutes."
-        )

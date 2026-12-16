@@ -4,7 +4,7 @@ import { connectIntro, levelReach, sameAccountNote } from './connect-level-choic
 describe("the connect step's words", () => {
   it('says what a Google product reaches in its own words', () => {
     expect(connectIntro({ slug: 'google-calendar', name: 'Google Calendar' })).toBe(
-      'Choose which agents can access your calendar after connecting.'
+      "Sets the maximum access for your calendar. Fine-tune each agent's permissions after connecting."
     );
     expect(levelReach('google-calendar', 'Google Calendar', 'read')).toBe('View calendar events.');
     expect(levelReach('google-calendar', 'Google Calendar', 'write')).toBe(
@@ -14,7 +14,7 @@ describe("the connect step's words", () => {
 
   it('says any other service in general terms', () => {
     expect(connectIntro({ slug: 'linear', name: 'Linear' })).toBe(
-      'Choose which agents can access Linear after connecting.'
+      "Sets the maximum access for Linear. Fine-tune each agent's permissions after connecting."
     );
     expect(levelReach('linear', 'Linear', 'write')).toBe('View and change what you can in Linear.');
   });
