@@ -114,7 +114,8 @@ _CONSOLE_SIGN_IN = {
     # None offered: Pi's own sign-in offers a Claude subscription.
     "pi": (
         "providers/registry.ts",
-        r"id: 'pi',(?:\s*//[^\n]*)*\s*loginCommand: (null)",
+        # Anywhere in Pi's own entry, which stops at the next `  },`.
+        r"id: 'pi',(?:(?!\n  \},)[\s\S])*?\n\s*loginCommand: (null)",
     ),
     "copilot": ("copilot/sign-in.ts", r"COPILOT_LOGIN = '([^']+)'"),
     "kiro": ("kiro/kiro-acp.ts", r"KIRO_LOGIN = '([^']+)'"),

@@ -57,6 +57,11 @@ class _FakeRoomStore:
     async def get(self, _session: Any, _room_id: str) -> Any:
         return SimpleNamespace(group_id=self._group_id, bridge_id=self._bridge_id)
 
+    async def agent_settings_in_room(
+        self, session: Any, room_id: str
+    ) -> dict[str, dict]:
+        return {}
+
     async def list_aliases(self, _session: Any, _room_id: str) -> dict[str, str]:
         return {}
 

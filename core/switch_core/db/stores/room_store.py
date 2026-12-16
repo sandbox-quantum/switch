@@ -1546,6 +1546,64 @@ class RoomStore:
         )
         return result.scalar_one_or_none()
 
+    async def get_by_channel_elsewhere(
+        self,
+        session: AsyncSession,
+        bridge_id: str,
+        external_channel_id: str,
+    ) -> list[Room]:
+        """The rooms bound to `external_channel_id` through any bridge of the
+        bound tenant but `bridge_id`, oldest first. Whether the id names the
+        same channel there is the caller's to decide: on most platforms two
+        connections' channel ids say nothing about each other."""
+        result = await session.execute(
+            select(Room)
+            .where(
+                Room.tenant_id == require_tenant_id(),
+                Room.external_channel_id == external_channel_id,
+                Room.bridge_id.is_not(None),
+                Room.bridge_id != bridge_id,
+            )
+            .order_by(Room.created_at, Room.id)
+        )
+        return list(result.scalars().all())
+
+    async def follow_connection_name(
+        self,
+        session: AsyncSession,
+        room_id: str,
+        *,
+        old_display_name: str,
+        new_display_name: str,
+    ) -> bool:
+        """Rename a room that moved to another connection of its channel from
+        "<old>: <channel>" to "<new>: <channel>", the name a room made for the
+        channel on the new connection would have had. Only while it still
+        carries the name it was given for the channel (`NAME_SOURCE_KEY`
+        "channel", or none from before that was kept): a name someone chose
+        stays. Its description follows the same way. True when it was renamed.
+        """
+        room = (
+            await session.execute(
+                select(Room).where(Room.id == room_id).with_for_update()
+            )
+        ).scalar_one_or_none()
+        if room is None:
+            return False
+        source = (room.metadata_ or {}).get(NAME_SOURCE_KEY)
+        old_prefix = f"{old_display_name}: "
+        if source not in (None, "channel") or not room.name.startswith(old_prefix):
+            return False
+        room.name = f"{new_display_name}: {room.name[len(old_prefix) :]}"
+        old_description = f"Auto-bridged from {old_display_name} channel "
+        if room.description.startswith(old_description):
+            room.description = (
+                f"Auto-bridged from {new_display_name} channel "
+                f"{room.description[len(old_description) :]}"
+            )
+        await session.flush()
+        return True
+
     async def update_external_channel(
         self, session: AsyncSession, room_id: str, external_channel_id: str
     ) -> None:

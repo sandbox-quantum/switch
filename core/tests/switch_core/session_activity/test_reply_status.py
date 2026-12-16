@@ -171,7 +171,24 @@ async def test_a_turn_has_a_status_of_its_own_from_its_start(
     assert platform.of("post_rich") == []
 
 
-async def test_the_agents_first_post_takes_the_status_at_once(
+async def test_the_agents_first_post_takes_the_status_once_it_works_on(
+    service, publisher, platform, bridged, session_factory
+):
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: bool(platform.alone))
+    [(ref, _)] = platform.alone
+
+    await _agent_posts(session_factory, bridged, publisher, "C:5.1")
+    await asyncio.sleep(0.2)
+    assert platform.status_on("C:5.1") is None
+    assert (ref, None) not in platform.statuses
+    await platform.wait_until(lambda: platform.status_on("C:5.1") is not None)
+    assert (ref, None) in platform.statuses
+    assert len(platform.alone) == 1
+    assert platform.sent() == []
+
+
+async def test_a_turn_answered_in_one_post_never_draws_on_the_answer(
     service, publisher, platform, bridged, session_factory, monkeypatch
 ):
     monkeypatch.setattr(publisher_module, "MOVE_AFTER", timedelta(hours=1))
@@ -179,11 +196,11 @@ async def test_the_agents_first_post_takes_the_status_at_once(
     await platform.wait_until(lambda: bool(platform.alone))
     [(ref, _)] = platform.alone
 
-    await _agent_posts(session_factory, bridged, publisher, "C:5.1")
-    await platform.wait_until(lambda: platform.status_on("C:5.1") is not None)
-    assert (ref, None) in platform.statuses
-    assert len(platform.alone) == 1
-    assert platform.sent() == []
+    await _agent_posts(session_factory, bridged, publisher, "C:7.1")
+    await _turn(service, bridged.room_id, "completed", 2)
+    await platform.wait_until(lambda: (ref, None) in platform.statuses)
+    await platform.wait_until(lambda: publisher._live_turns == {})
+    assert all(drawn != "C:7.1" for drawn, _ in platform.statuses)
 
 
 async def test_a_turn_that_ends_well_with_nothing_said_takes_its_status_down(
@@ -235,10 +252,10 @@ async def test_the_status_moves_down_only_once_the_agent_works_on(
 async def test_a_turn_that_ends_well_leaves_no_status_and_no_mark(
     service, publisher, platform, bridged, session_factory, monkeypatch
 ):
-    monkeypatch.setattr(publisher_module, "MOVE_AFTER", timedelta(hours=1))
     await _turn(service, bridged.room_id, "running", 1)
     await _agent_posts(session_factory, bridged, publisher, "C:2.1")
     await platform.wait_until(lambda: platform.status_on("C:2.1") is not None)
+    monkeypatch.setattr(publisher_module, "MOVE_AFTER", timedelta(hours=1))
     await _agent_posts(session_factory, bridged, publisher, "C:2.2")
     await _turn(service, bridged.room_id, "completed", 2)
 

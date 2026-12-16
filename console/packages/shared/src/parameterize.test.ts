@@ -201,4 +201,27 @@ describe('parameterize: structure and keys', () => {
     expect(out).toContain("    default: 'true'");
     expect(out).toContain("    default: 'null'");
   });
+
+  it('does not interpret $ replacement patterns in values or descriptions when room: is preceded by comments', () => {
+    const yaml = [
+      '# Exported Room Template',
+      'room:',
+      '  name: demo-$100-room',
+      '  secret_note: confidential-token',
+    ].join('\n');
+    const out = parameterize(yaml, [
+      {
+        key: 'price_param',
+        value: 'demo-$100-room',
+        description:
+          "Cost is $100 and template rest: $' and prefix: $` and match: $& and literal: $$",
+      },
+    ]);
+    expect(out).toContain('    default: demo-$100-room');
+    expect(out).toContain(
+      "    description: 'Cost is $100 and template rest: $'' and prefix: $` and match: $& and literal: $$'"
+    );
+    expect(out).not.toContain('demo-room:00-room');
+    expect(out).toContain("  name: '{price_param}'");
+  });
 });

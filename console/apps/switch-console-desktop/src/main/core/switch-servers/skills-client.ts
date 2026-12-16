@@ -3,7 +3,13 @@ import {
   DEFAULT_SKILL_LIMITS,
   formatSkillBytes,
   type SkillLimits,
+  skillFileTooBigMessage,
 } from '@switch-console/chat-ui/model/skill-files';
+import {
+  isFallbackSkillName,
+  SKILL_HEADER_MISSING_MESSAGE,
+  skillHeaderProblem,
+} from '@switch-console/chat-ui/model/skill-frontmatter';
 import type {
   LibrarySkillChanges,
   LibrarySkillDetail,
@@ -18,7 +24,11 @@ import type {
 } from '@shared/core/switch-servers/skills';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import { gatewayFetch } from './gateway-client';
-import { readRegularFileNoFollow, readSkillFolderSafe } from './skill-folder-reader';
+import {
+  readRegularFileNoFollow,
+  readSkillFolderSafe,
+  SkillFileTooLargeError,
+} from './skill-folder-reader';
 import { confineUserSkillPath } from './skill-fs-picker';
 
 type SkillSummaryJson = {
@@ -300,11 +310,21 @@ export async function deleteSkill(server: SwitchServer, skillId: string): Promis
   });
 }
 
+/** A lone .md picked for import that Console refuses before uploading: no
+ * skill header, or too big for a SKILL.md. Its message is the sentence the
+ * import dialog shows. */
+export class SkillFileRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SkillFileRefusedError';
+  }
+}
+
 async function buildImportFormData(
   source: SkillImportSource,
   fields: Record<string, string>,
   limits: SkillLimits
-): Promise<FormData> {
+): Promise<{ form: FormData; mdText?: string }> {
   const form = new FormData();
   for (const [k, v] of Object.entries(fields)) {
     form.append(k, v);
@@ -312,7 +332,7 @@ async function buildImportFormData(
   if (source.kind === 'zip') {
     const confinedZip = await confineUserSkillPath(source.filePath, {
       kind: 'zip',
-      allowPickedZip: true,
+      allowPickedFile: true,
     });
     const tooLargeMessage = `That zip is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}).`;
     const raw = await readRegularFileNoFollow(confinedZip, {
@@ -321,7 +341,52 @@ async function buildImportFormData(
     });
     const filename = path.basename(confinedZip);
     form.append('file', new Blob([new Uint8Array(raw)], { type: 'application/zip' }), filename);
-    return form;
+    return { form };
+  }
+
+  if (source.kind === 'md') {
+    // A lone skill file goes up as a one-file folder holding SKILL.md, so the
+    // server's folder checks and naming apply. Without a header the server
+    // would name it after the file, so refuse it here.
+    const confinedMd = await confineUserSkillPath(source.filePath, {
+      kind: 'md',
+      allowPickedFile: true,
+    });
+    // The size is checked before anything is read.
+    const raw = await readRegularFileNoFollow(confinedMd, {
+      maxBytes: limits.maxSkillBytes,
+    }).catch((err: unknown) => {
+      if (err instanceof SkillFileTooLargeError) {
+        throw new SkillFileRefusedError(skillFileTooBigMessage(limits.maxSkillBytes));
+      }
+      throw err;
+    });
+    const mdText = raw.toString('utf8');
+    const headerProblem = skillHeaderProblem(mdText);
+    if (headerProblem) {
+      throw new SkillFileRefusedError(headerProblem);
+    }
+    // No folder_name: a SKILL.md with no name of its own must not be named
+    // after the file. The server falls back to "imported-skill" instead.
+    form.append('paths', 'SKILL.md');
+    form.append('files', new Blob([new Uint8Array(raw)], { type: 'text/plain' }), 'SKILL.md');
+    return { form, mdText };
+  }
+
+  if (source.kind === 'mdText') {
+    // Read by the renderer from a drop: no path is opened here. The same
+    // size cap and header check apply as to a picked .md.
+    const mdText = typeof source.text === 'string' ? source.text : '';
+    if (Buffer.byteLength(mdText, 'utf8') > limits.maxSkillBytes) {
+      throw new SkillFileRefusedError(skillFileTooBigMessage(limits.maxSkillBytes));
+    }
+    const headerProblem = skillHeaderProblem(mdText);
+    if (headerProblem) {
+      throw new SkillFileRefusedError(headerProblem);
+    }
+    form.append('paths', 'SKILL.md');
+    form.append('files', new Blob([mdText], { type: 'text/plain' }), 'SKILL.md');
+    return { form, mdText };
   }
 
   const folder = await readSkillFolderSafe(source.dirPath, { limits });
@@ -337,7 +402,7 @@ async function buildImportFormData(
       path.basename(entry.relativePath)
     );
   }
-  return form;
+  return { form };
 }
 
 export async function importSkill(
@@ -351,7 +416,7 @@ export async function importSkill(
   }
 ): Promise<SkillImportOutcome> {
   const limits = await fetchSkillLimits(server);
-  const form = await buildImportFormData(
+  const { form, mdText } = await buildImportFormData(
     params.source,
     {
       ...(params.preview ? { preview: 'true' } : {}),
@@ -369,6 +434,10 @@ export async function importSkill(
   });
   const data = (await res.json()) as ImportConfirmationJson | SkillDetailJson;
   if ('requires_confirmation' in data && data.requires_confirmation) {
+    // The server found no name in the .md's header after all.
+    if (mdText !== undefined && isFallbackSkillName(data.slug, mdText)) {
+      throw new SkillFileRefusedError(SKILL_HEADER_MISSING_MESSAGE);
+    }
     return { kind: 'confirmation', confirmation: mapImportConfirmation(data) };
   }
   return { kind: 'created', skill: mapDetail(data as SkillDetailJson) };
@@ -385,7 +454,7 @@ export async function reimportSkill(
 ): Promise<SkillReimportOutcome> {
   const limits = await fetchSkillLimits(server);
   const endpoint = `/skills/${encodeURIComponent(skillId)}/reimport`;
-  const form = await buildImportFormData(
+  const { form } = await buildImportFormData(
     params.source,
     {
       confirm: params.confirm ? 'true' : 'false',

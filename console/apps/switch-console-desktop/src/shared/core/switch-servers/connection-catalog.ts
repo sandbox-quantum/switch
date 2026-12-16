@@ -142,6 +142,7 @@ export const connectionCatalogEntrySchema = z.object({
   /** The vendor's documentation, support and privacy pages; null when the catalog has none. */
   links: connectionLinksSchema.nullable(),
   enabled: z.boolean(),
+  beta: z.boolean().optional(),
   auth_type: z.enum(AUTH_TYPES),
   /** Whether it can be connected on this server: there is something to connect it to. */
   connectable: z.boolean(),
@@ -358,6 +359,7 @@ export const serviceConnectionWireSchema = z.object({
   category: z.string().nullable(),
   description: z.string(),
   enabled: z.boolean(),
+  beta: z.boolean().default(false),
   auth_type: z.enum(AUTH_TYPES),
   connectable: z.boolean(),
   unavailable_reason: z.string().nullable(),

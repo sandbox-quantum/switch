@@ -41,7 +41,7 @@ import { useInvitePeople } from "../../layout/useInvitePeople";
 import { webChatsClient, webFailures } from "./webChatClient";
 import { WEB_PARTICIPANT_MARKS } from "./WebChatHost";
 
-type RoomTab = "chat" | "resources" | "configuration";
+export type RoomTab = "chat" | "resources" | "configuration";
 
 export const RoomChat = observer(function RoomChat({
   serverId,
@@ -75,7 +75,7 @@ export const RoomChat = observer(function RoomChat({
       <div className="flex min-h-0 flex-1">
         {tab === "chat" && (
           <>
-            <WebRoomRoster serverId={serverId} chat={chat} />
+            <WebRoomRoster serverId={serverId} roomId={roomId} bridgeType={chat.bridgeType} chat={chat} />
             <div className="relative flex min-w-0 flex-1 flex-col">
               <ChatPanel key={roomId} serverId={serverId} roomId={roomId} />
             </div>
@@ -128,32 +128,7 @@ function RoomHeader({
           </span>
         </div>
       </div>
-      <nav aria-label="Room" className="flex shrink-0 items-center gap-1">
-        <Button
-          size="sm"
-          variant={tab === "chat" ? "secondary" : "ghost"}
-          aria-current={tab === "chat" ? "page" : undefined}
-          onClick={() => onTabChange("chat")}
-        >
-          Chat
-        </Button>
-        <Button
-          size="sm"
-          variant={tab === "resources" ? "secondary" : "ghost"}
-          aria-current={tab === "resources" ? "page" : undefined}
-          onClick={() => onTabChange("resources")}
-        >
-          Resources
-        </Button>
-        <Button
-          size="sm"
-          variant={tab === "configuration" ? "secondary" : "ghost"}
-          aria-current={tab === "configuration" ? "page" : undefined}
-          onClick={() => onTabChange("configuration")}
-        >
-          Configuration
-        </Button>
-      </nav>
+      <RoomTabsNav tab={tab} onTabChange={onTabChange} />
       <ChatHeaderControls
         serverId={serverId}
         chat={chat}
@@ -164,21 +139,52 @@ function RoomHeader({
   );
 }
 
-/** Who is in the room, from the web's own reads: the chat's members, or the room's roster on Switch. */
-const WebRoomRoster = observer(function WebRoomRoster({
+/** The room's tabs, the same for a room talked in here and one talked in on a messaging app. */
+export function RoomTabsNav({ tab, onTabChange }: { tab: RoomTab; onTabChange: (tab: RoomTab) => void }) {
+  const tabs: { value: RoomTab; label: string }[] = [
+    { value: "chat", label: "Chat" },
+    { value: "resources", label: "Resources" },
+    { value: "configuration", label: "Configuration" },
+  ];
+  return (
+    <nav aria-label="Room" className="flex shrink-0 items-center gap-1">
+      {tabs.map(({ value, label }) => (
+        <Button
+          key={value}
+          size="sm"
+          variant={tab === value ? "secondary" : "ghost"}
+          aria-current={tab === value ? "page" : undefined}
+          onClick={() => onTabChange(value)}
+        >
+          {label}
+        </Button>
+      ))}
+    </nav>
+  );
+}
+
+/**
+ * Who is in the room, from the web's own reads: the chat's members, or the
+ * room's roster on Switch. `chat` is the person's chat there, or null for a
+ * room that is not one of their chats (one talked in on a messaging app).
+ */
+export const WebRoomRoster = observer(function WebRoomRoster({
   serverId,
+  roomId,
+  bridgeType,
   chat,
 }: {
   serverId: string;
-  chat: ChatSummary;
+  roomId: string;
+  bridgeType: string | null;
+  chat: ChatSummary | null;
 }) {
   const { chats, isOwnBuddy } = useChatHost();
   const { user, session } = useAuth();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [adding, setAdding] = useState(false);
-  const roomId = chat.roomId;
-  const inSwitch = chat.bridgeType === null;
+  const inSwitch = bridgeType === null;
   const viewerId = user?.id ?? null;
 
   const room = useQuery({
@@ -189,17 +195,18 @@ const WebRoomRoster = observer(function WebRoomRoster({
   const members = useQuery({
     // Keyed by who the pushed summary says is in the room, so a person an
     // agent adds or removes shows without this page's own refresh.
-    queryKey: ["chat-members", roomId, chat.memberUserIds.join(",")],
+    queryKey: ["chat-members", roomId, chat?.memberUserIds.join(",") ?? ""],
     queryFn: () => webChatsClient.listChatMembers(roomId),
     enabled: inSwitch,
   });
   const agents = useQuery({ queryKey: ["chat-agents"], queryFn: loadAgents });
   const byId = new Map((agents.data ?? []).map((agent) => [agent.id, agent]));
-  const chatAgents = new Map(chat.agents.map((agent) => [agent.id, agent]));
+  const chatAgents = new Map((chat?.agents ?? []).map((agent) => [agent.id, agent]));
   const detail = room.data ?? null;
-  const agentIds = inSwitch ? chat.agents.map((agent) => agent.id) : (detail?.agent_ids ?? []);
-  const manageChat = isConsoleGroupChatSummary(chat) && chat.canManage;
-  const addToChat = isConsoleGroupChatSummary(chat) && canAddToChat(chat);
+  const agentIds = inSwitch ? [...chatAgents.keys()] : (detail?.agent_ids ?? []);
+  const groupChat = chat !== null && isConsoleGroupChatSummary(chat) ? chat : null;
+  const manageChat = groupChat !== null && groupChat.canManage;
+  const addToChat = groupChat !== null && canAddToChat(groupChat);
   const manageRoom = !inSwitch && detail?.can_manage === true;
 
   const refresh = async () => {
@@ -353,7 +360,8 @@ const WebRoomRoster = observer(function WebRoomRoster({
             <DialogContentArea className="flex flex-col gap-3 pt-0">
               {adding && (
                 <AddToRoom
-                  chat={chat}
+                  roomId={roomId}
+                  inSwitch={inSwitch}
                   serverId={serverId}
                   tenantId={session?.tenant?.id ?? null}
                   viewerId={viewerId}
@@ -384,7 +392,8 @@ function SmallButton(props: ComponentProps<typeof Button>) {
  * messaging app takes agents only, those the server lets the viewer invite.
  */
 function AddToRoom({
-  chat,
+  roomId,
+  inSwitch,
   serverId,
   tenantId,
   viewerId,
@@ -394,7 +403,8 @@ function AddToRoom({
   memberIds,
   onAdded,
 }: {
-  chat: ChatSummary;
+  roomId: string;
+  inSwitch: boolean;
   serverId: string;
   tenantId: string | null;
   viewerId: string | null;
@@ -407,15 +417,14 @@ function AddToRoom({
   const { isOwnBuddy } = useChatHost();
   const { capabilities } = useAuth();
   const invite = useInvitePeople();
-  const inSwitch = chat.bridgeType === null;
   const allowed = useQuery({
-    queryKey: ["chat-agent-candidates", chat.roomId],
-    queryFn: () => webChatsClient.listAgentCandidates(chat.roomId),
+    queryKey: ["chat-agent-candidates", roomId],
+    queryFn: () => webChatsClient.listAgentCandidates(roomId),
     enabled: inSwitch,
   });
   const invitable = useQuery({
-    queryKey: ["room-agent-candidates", chat.roomId],
-    queryFn: () => fetchRoomAgentCandidates(chat.roomId),
+    queryKey: ["room-agent-candidates", roomId],
+    queryFn: () => fetchRoomAgentCandidates(roomId),
     enabled: !inSwitch,
   });
   const people = useQuery({
@@ -470,9 +479,9 @@ function AddToRoom({
         }
         errors={errors}
         add={async (participant) => {
-          if (participant.kind === "person") await webChatsClient.addChatMember(chat.roomId, participant.id);
-          else if (inSwitch) await webChatsClient.addChatAgent(chat.roomId, participant.id);
-          else await addRoomAgents(chat.roomId, [participant.id]);
+          if (participant.kind === "person") await webChatsClient.addChatMember(roomId, participant.id);
+          else if (inSwitch) await webChatsClient.addChatAgent(roomId, participant.id);
+          else await addRoomAgents(roomId, [participant.id]);
           await onAdded();
         }}
         describe={describe}

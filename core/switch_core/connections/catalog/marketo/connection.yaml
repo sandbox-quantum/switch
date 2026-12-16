@@ -3,6 +3,7 @@ name: Marketo
 category: Marketing
 description: Read and update Marketo leads, programs and campaigns.
 enabled: true
+feature_flag: beta_connectors
 publisher: Adobe
 links:
   documentation: https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/mcp-server

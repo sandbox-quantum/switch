@@ -302,6 +302,7 @@ from switch_core.transport.invites import InviteBus
 from switch_core.transport.membership_signals import MembershipSignals
 from switch_core.transport.room_cache import RoomCacheLimits, RoomDeliveryCache
 from switch_core.trust.connection_check import TrustConnectionCheck
+from switch_core.trust.inventory import own_inventory_sync
 from switch_core.trust.setup import build_trust_client
 from switch_core.trust.signals import TrustSettingsSignals
 from switch_core.user_changes import LocalUserChanges, SignalUserChanges
@@ -1037,8 +1038,11 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     own_session_activity_maintenance(ownership, session_factory, telemetry)
 
     # ── Switch Trust guardrails ──────────────────────────────────────────────
-    trust_client, trust_http = build_trust_client(session_factory, config)
+    trust_client, trust_inventory, trust_http = await build_trust_client(
+        session_factory, config
+    )
     trust_signals = TrustSettingsSignals(client=trust_client, bus=signal_bus)
+    own_inventory_sync(ownership, trust_inventory)
 
     # ── Decision routing ─────────────────────────────────────────────────────
     decision_client = build_decision_client(config, session_factory, telemetry)
@@ -2773,6 +2777,7 @@ def build_service_broker(
             oauth_clients=connector_apps.oauth_clients(),
             http=http,
             registration=registration,
+            feature_flags=config.feature_flags,
         ),
         organization_apps=organization_apps,
         # A service whose feature flag is off may still be switched off here:
@@ -2788,6 +2793,7 @@ def build_service_broker(
         workspace_gate=True,
         public_url=config.gateway_public_url,
         allow_non_expiring_keys=config.allow_non_expiring_keys,
+        feature_flags=config.feature_flags,
     )
 
 

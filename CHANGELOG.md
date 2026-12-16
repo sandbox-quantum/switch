@@ -53,6 +53,17 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **One Slack app can serve a whole Enterprise org.** A Switch app made
+  org-ready in Slack and installed across the org works in every workspace it
+  is added to: Switch names the workspace on the Slack calls that need one,
+  lists people across all of them, and makes new channels and agent user
+  groups in the connection's new **Home workspace**. An app in one workspace
+  needs no change.
+- **Adding a Switch app to a channel another Switch app in the same Slack org
+  serves moves the room over.** Its agents, history, threads and people come
+  with it, people keep their linked accounts, and a room named after the old
+  app's channel takes the new app's name. This is how channels move off an
+  app before it is deleted.
 - **Switch can create Google Chat spaces and add people, signed in as a
   person.** A Chat app can do neither with its own credentials. A connection
   that holds a person's sign-in (the optional OAuth step, with three more
@@ -126,6 +137,22 @@ version of their own to them without also giving them a release of their own.
   `switch-box-v` releases for pilot and production are unchanged.
 
 #### Changed
+- **Beta connectors are gated behind `beta_connectors`.** Stripe, Marketo,
+  Snowflake, Grafana, and LaunchDarkly are offered only when `beta_connectors`
+  is in `FEATURE_FLAGS_ENABLED`; without it they show as Coming soon, and
+  existing connections are kept and return when the flag is on. Vercel, Canva,
+  Calendly, Miro, Intercom, Box, PagerDuty, HubSpot, and Zoom are generally
+  available (with Box, PagerDuty, HubSpot, and Zoom configurable via server or
+  organization OAuth apps). Destructive tools on Write grants are Off by
+  default and must be allowed per tool.
+- **A message that tags nobody is told when the agent it reached cannot
+  answer.** A message that reaches an agent without naming it (auto-route, a
+  follow-up, a room with one agent) used to get nothing when the agent was
+  unavailable: a sleeping Switch Cloud machine was woken silently, and a
+  stopped, offline or removed one left the message unanswered with no word.
+  It now gets the notice a mention gets ("My device … was asleep and is
+  starting now", and the others). A sender the agent's policy or budget
+  refuses is still told only when they named the agent.
 - **A Slack turn shows its progress from the start, under the agent's own
   messages.** The progress line (what the agent is doing, with Stop) appears as
   soon as the turn starts, on its own until the agent posts, then under the
@@ -332,6 +359,23 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **One stuck box removal no longer holds up every other.** The box operator
+  lets go of a removal that hasn't moved on for 15 minutes and logs
+  `Box operator ALERT: removal of <namespace> stuck: <reason>`, naming the
+  namespace or the persistent volumes still left. Core then offers the
+  removals nobody has claimed first, so account deletions and resets waiting
+  on other boxes go through. The stuck-removal alert (A13) fires after an hour
+  instead of a day, or after 15 minutes when an account deletion or reset is
+  waiting on the removal. A volume the cluster kept is still deleted by hand.
+- **A Slack slash command that fails is answered.** A room command that
+  failed partway left the person with no reply at all, as Slack never sends a
+  slash command again. They are now told Switch couldn't process it, as a
+  failed `/link-account` already was.
+- **A Slack slash command that reaches the wrong Switch app says what to do.**
+  Slack gives a slash command to the Switch app installed most recently,
+  whichever app is in the channel. Where that app isn't in the channel, its
+  reply now says so and suggests typing the `!` command instead, which every
+  app in the channel receives.
 - **The dashboard's Agents page shows your agents online once your Switch
   Cloud device is awake.** The page read the agent list once, while the
   device slept, so its agents went from "Waking up" to "Offline" and stayed
@@ -2246,6 +2290,26 @@ version of their own to them without also giving them a release of their own.
   Renovate keeps the digests current.
 
 #### Added
+- **Switch Trust lists your agents.** When an organization connects a Switch
+  Trust policy, Switch sends Switch Trust the agents of each of its
+  workspaces, under the policy's API key, so they appear in its AI
+  inventory: each agent's coding agent, model, tools (with their parameter
+  schemas, so a tool matches the same tool in checked traffic), granted
+  services, permission settings, who may address it, and its owner. Changes
+  reach it within a minute or two, and a deleted agent or workspace leaves the
+  inventory. Disconnecting, or connecting a policy under another key,
+  removes the organization's agents from the Switch Trust they were sent to.
+  A managed agent's instructions are included only when an organization
+  admin turns on **Share agent instructions** under Organization settings ›
+  Guardrails (`PATCH /organizations/current/guardrails`, off by default);
+  the choice is kept when another policy is connected. Listing agents does
+  not count toward guardrails usage.
+- **Guardrail checks name the agent that sent the message.** A message an
+  agent sends is checked as that agent, the one the inventory lists, instead
+  of as one shared "Switch Rooms Agents" identity. A person's message is
+  still checked under the shared identity. Each agent whose messages are
+  checked now counts toward Switch Trust's agents under management on its
+  own, where all of an organization's checks counted as one agent before.
 - **The decision service can use open-weights models on Amazon Bedrock.**
   `DECISION_BACKEND=bedrock_openai` (or a request's `X-Decision-Backend:
   bedrock_openai` with `DECISION_BEDROCK_OPENAI_ENABLED=1`) asks Qwen3 235B

@@ -382,6 +382,8 @@ class TestIssue:
                 chosen_resources={},
                 account_id="1001",
                 created_by=owner.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
             await session.commit()
 
@@ -550,6 +552,8 @@ class TestSwitchingWays:
                 chosen_resources={},
                 account_id="1001",
                 created_by=owner.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
             await session.commit()
 
@@ -656,6 +660,8 @@ class TestAppTakenAway:
                 chosen_resources={},
                 account_id="1001",
                 created_by=owner.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
             await session.commit()
         without = _broker(session_factory, None, allow_non_expiring_keys=False)
