@@ -963,6 +963,9 @@ def test_frontmatter_for_others_writes_any_name_or_description_as_a_header_that_
         "del\x7f",
         'quote " and \\ slash',
         "é漢🙂",
+        "---",
+        "----",
+        "a---b",
     ]
     for value in awkward:
         for name, description in ((value, "Steps."), ("steps", value)):
@@ -973,3 +976,41 @@ def test_frontmatter_for_others_writes_any_name_or_description_as_a_header_that_
             assert header == {"name": name, "description": description}, value
             if name == "steps":
                 render_skill_markdown_cached("steps", description.strip(), out)
+
+
+def test_frontmatter_for_others_never_writes_three_dashes_and_replaces_a_lone_surrogate() -> (
+    None
+):
+    # Claude Code ends a header at the first `---`, even inside a quoted value.
+    for value in ("---", "----", "a---b", "------"):
+        for name, description in ((value, "Steps."), ("steps", value)):
+            header = frontmatter_for_others(
+                "# Steps\n", name=name, description=description
+            ).split("\n---\n", 1)[0]
+            assert "---" not in header.removeprefix("---\n"), value
+    out = frontmatter_for_others(
+        "# Steps\n", name="steps", description="half \ud800 pair"
+    )
+    assert (
+        yaml.safe_load(out.split("\n---\n", 1)[0][4:])["description"]
+        == "half \ufffd pair"
+    )
+
+
+def test_delivery_keeps_the_dashes_escaped_when_it_fills_in_a_description() -> None:
+    """A shared skill named `a---b` with no description: delivery's render
+    writes the name as the description too, and must not write `---` there."""
+    out = frontmatter_for_others("# Steps\n", name="a---b", description="")
+    rendered = render_skill_markdown("a---b", "", out)
+    header = rendered.split("\n---\n", 1)[0].removeprefix("---\n")
+    assert "---" not in header
+    assert yaml.safe_load(header) == {"name": "a---b", "description": "a---b"}
+    # The same values in the editors' escape set (d): every one comes back.
+    for value in ("\ufeff", "\ufffe", "\uffff", "\a", "\b", "\v", "\f", "\r"):
+        out = frontmatter_for_others(
+            "# Steps\n", name="steps", description=f"x{value}y"
+        )
+        assert (
+            yaml.safe_load(out.split("\n---\n", 1)[0][4:])["description"]
+            == f"x{value}y"
+        )

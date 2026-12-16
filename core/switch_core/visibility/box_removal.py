@@ -45,7 +45,7 @@ from sqlalchemy import and_, func, literal_column, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
-from switch_core.db.models import CloudMachine, HostedMigration, ServerAuditEvent
+from switch_core.db.models import CloudMachine, HostedMigration, ServerAuditEvent, User
 from switch_core.db.stores.hosted_machine_store import lock_machine
 from switch_core.visibility.box_identity import box_keyed_id
 from switch_core.visibility.dependencies import process_keyed_id_key
@@ -60,8 +60,13 @@ CANCELLED = ServerAuditAction.HOSTED_BOX_TO_REMOVE_CANCELLED.value
 # A removal can outlive a short lease (the namespace delete is asynchronous,
 # and its volumes go after it): no other claim for this long.
 LEASE = timedelta(minutes=15)
-# A removal named this long ago and not confirmed gone alerts.
-STUCK_AFTER = timedelta(hours=24)
+# A removal named this long ago and not confirmed gone alerts: one normally
+# takes minutes.
+STUCK_AFTER = timedelta(hours=1)
+# Sooner while the owner's account deletion or reset waits on it
+# (`users.hosted_deleting_at`): a person is waiting. The provisioner lets go of
+# a removal that hasn't moved on for a lease, so by then it's stuck.
+WAITED_ON_STUCK_AFTER = LEASE
 
 # The entry's machine id as one SQL expression with the key written inline, so
 # a GROUP BY and its SELECT are the same expression (a bound key wouldn't be).
@@ -264,9 +269,12 @@ async def removal_state(session: AsyncSession, machine_id: str) -> RemovalState:
 
 
 async def claim_removal(session: AsyncSession, now: datetime) -> ClaimedRemoval | None:
-    """The oldest box named for removal whose lease is free, claimed for
+    """The next box named for removal whose lease is free, claimed for
     `LEASE`: a machine still `deleted`, named and not cancelled, not yet
-    confirmed gone. No machine is claimed again while a lease on it is live.
+    confirmed gone. Those never claimed come first, oldest named first; then
+    the least recently claimed, so a removal stuck on the cluster, let go by
+    the provisioner and claimed again, never holds up the others. No machine
+    is claimed again while a lease on it is live.
     One claim at a time under its own lock; the claim records the namespace
     (a re-claim after a lease lapsed keeps it), so the remover's check and
     every later reader agree on it. The caller commits."""
@@ -324,6 +332,13 @@ async def claim_removal(session: AsyncSession, now: datetime) -> ClaimedRemoval 
         ).all()
     )
     entries_of = await _entries_of(session, candidates)
+
+    def _queue_order(machine_id: str) -> tuple[int, float]:
+        claims = _claims(_round(entries_of[machine_id]))
+        return (1, claims[-1].occurred_at.timestamp()) if claims else (0, 0.0)
+
+    # Stable: within each group the order by naming holds.
+    candidates.sort(key=_queue_order)
     for machine_id in candidates:
         entries = _round(entries_of[machine_id])
         if not _named_and_not_cancelled(entries) or _leased(entries, now):
@@ -533,15 +548,37 @@ async def removal_claimed(session: AsyncSession, machine_id: str) -> bool:
 
 
 async def stuck_removals(session: AsyncSession, now: datetime) -> list[str]:
-    """Machines named for removal over `STUCK_AFTER` ago, still not cancelled
-    or confirmed gone. Two queries."""
-    named = await session.scalars(
-        select(_MACHINE)
+    """Machines named for removal over `STUCK_AFTER` ago, or over
+    `WAITED_ON_STUCK_AFTER` ago when the owner's account deletion or reset
+    waits on it, still not cancelled or confirmed gone. Three queries."""
+    named = await session.execute(
+        select(_MACHINE, func.max(ServerAuditEvent.occurred_at))
         .where(ServerAuditEvent.action == TO_REMOVE)
         .group_by(_MACHINE)
-        .having(func.max(ServerAuditEvent.occurred_at) < now - STUCK_AFTER)
+        .having(func.max(ServerAuditEvent.occurred_at) < now - WAITED_ON_STUCK_AFTER)
     )
-    ids = [machine_id for machine_id in named.all() if isinstance(machine_id, str)]
+    named_at = {
+        machine_id: at for machine_id, at in named.all() if isinstance(machine_id, str)
+    }
+    waited_on = (
+        set(
+            await session.scalars(
+                select(CloudMachine.id)
+                .join(User, User.id == CloudMachine.owner_id)
+                .where(
+                    CloudMachine.id.in_(list(named_at)),
+                    User.hosted_deleting_at.is_not(None),
+                )
+            )
+        )
+        if named_at
+        else set()
+    )
+    ids = [
+        machine_id
+        for machine_id, at in named_at.items()
+        if machine_id in waited_on or at < now - STUCK_AFTER
+    ]
     entries_of = await _entries_of(session, ids)
     return [
         mid for mid in ids if _state(_round(entries_of[mid])) in ("pending", "claimed")

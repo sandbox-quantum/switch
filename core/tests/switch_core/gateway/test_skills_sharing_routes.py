@@ -698,6 +698,14 @@ async def test_a_duplicate_of_a_kept_copy_leaves_out_tool_permissions_and_hooks(
         who[0] = grace
         [kept] = (await client.get(f"/gateway/agents/{grace_bot.id}/skills")).json()
         assert kept["kept"] is not None
+        # Attaching the copy again to the agent that has it changes nothing.
+        again = await _attach(client, grace_bot.id, kept["id"])
+        assert again.status_code == 201, again.text
+        assert again.json()["id"] == kept["id"]
+        assert [
+            s["id"]
+            for s in (await client.get(f"/gateway/agents/{grace_bot.id}/skills")).json()
+        ] == [kept["id"]]
         copy = (await _duplicate(client, kept["id"])).json()
         assert "allowed-tools" not in copy["content"]
         assert "hooks" not in copy["content"]

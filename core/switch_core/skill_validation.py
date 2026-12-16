@@ -564,11 +564,19 @@ def _yaml_double_quoted(value: str) -> str:
     library anything. Every character YAML wouldn't print as it is (control
     characters, line and paragraph separators, a byte-order mark, a lone
     surrogate) is escaped, so the result is always one valid line that loads
-    back as exactly ``value`` (a lone surrogate as U+FFFD)."""
+    back as exactly ``value`` (a lone surrogate as U+FFFD), and no run of
+    three dashes appears in it."""
     out = ['"']
+    dashes = 0
     for ch in value:
         code = ord(ch)
-        if ch in _DOUBLE_QUOTED_ESCAPES:
+        # Claude Code ends a header at the first `---` anywhere, even inside
+        # a quoted value: the third `-` of a run is written escaped.
+        dashes = dashes + 1 if ch == "-" else 0
+        if dashes == 3:
+            out.append("\\x2D")
+            dashes = 0
+        elif ch in _DOUBLE_QUOTED_ESCAPES:
             out.append(_DOUBLE_QUOTED_ESCAPES[ch])
         elif 0x20 <= code <= 0x7E:
             out.append(ch)
@@ -633,6 +641,10 @@ def _needs_yaml_quoting(value: str) -> bool:
 def _yaml_scalar(value: str) -> str:
     """Format a single-line YAML scalar cleanly, quoting whenever YAML would
     misparse the scalar (special chars, booleans, numbers, dates, etc.)."""
+    if "---" in value:
+        # Claude Code ends a header at the first `---`, even mid-line: write
+        # it as the server's own header does, with the third dash escaped.
+        return _yaml_double_quoted(value)
     if _needs_yaml_quoting(value):
         escaped = (
             value.replace("\\", "\\\\")

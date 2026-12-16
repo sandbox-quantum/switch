@@ -187,6 +187,12 @@ async def attach_skill_to_agent_checked(
     ).scalar_one_or_none()
     if locked_agent is None:
         raise ValueError(f"Agent not found: {agent_id}")
+    if skill.is_kept_copy:
+        # Decided before any skill lock: a kept copy is never attached anew,
+        # and locking it here would take a copy before the originals.
+        if await store.is_attached(session, agent_id, skill.id):
+            return False
+        raise KeptCopyNotAttachable
     locked_skill = (
         await session.execute(
             select(Skill)
@@ -248,6 +254,15 @@ async def attach_skill_for_user(
         raise AttachAgentNotFound("Agent not found")
     if locked_agent.owner_id != user_id:
         raise AttachNotAgentOwner("Only the agent's owner can manage its skills")
+    # A kept copy is decided before any skill lock, so this never takes a
+    # copy ahead of the originals: it is never attached anew.
+    unlocked = await store.get(session, skill_id)
+    if unlocked is not None and unlocked.is_kept_copy:
+        if not can_read_skill(unlocked, user_id, sharing_on=sharing_on):
+            raise SkillNotReadable("Skill not found")
+        if not await store.is_attached(session, agent_id, unlocked.id):
+            raise KeptCopyNotAttachable
+        return unlocked, False
     # Whether the caller may use the skill is read once its row is locked:
     # an owner who stops sharing it takes the same lock, so this attach
     # either lands first and is given a kept copy, or finds it private.
