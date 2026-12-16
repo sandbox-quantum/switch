@@ -1140,6 +1140,12 @@ async def _step(
             _sleep(store, session, machine, now)
         return interrupt
     if request.state == "ready_on_wake":
+        rollout = await read_rollout(session, now)
+        if rollout.target is not None and rollout.target != request.target_image:
+            # The rollout has moved on past the version pressed for: the box is
+            # its now, checked by its own wake watch; nothing more to check here.
+            _finish(session, request, "done", now)
+            return False
         if machine.desired_state == "running":
             # Woken (a message, its owner): the same start check, and move
             # back, as a box woken for its update.
@@ -1221,8 +1227,15 @@ async def _step(
         if request.phase == "forward"
         else request.previous_image or "-"
     )
+    # Running the rollout's newer target (it moved the box on meanwhile) is
+    # as good as the version pressed for.
+    newer = (
+        (await read_rollout(session, now)).target
+        if request.phase == "forward"
+        else None
+    )
     if (
-        _runs(machine, started_on)
+        (_runs(machine, started_on) or (newer is not None and _runs(machine, newer)))
         and reported_since
         and (machine.state == "ready" or machine.desired_state == "stopped")
     ):

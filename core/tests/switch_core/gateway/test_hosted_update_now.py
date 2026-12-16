@@ -1807,3 +1807,51 @@ async def test_pressing_again_from_the_busy_dialog_covers_replies_that_started_s
     assert again.status_code == 202
     await _sweep(app)
     assert (await _request(app)).state == "restarting"
+
+
+async def test_a_newer_rollout_target_after_an_asleep_move_is_left_to_the_rollout(
+    app,
+) -> None:  # type: ignore[no-untyped-def]
+    """Ready on wake for days, the rollout moves the asleep box on to a newer
+    target: on wake it runs that, and the request is done, never moved back,
+    paged or emailed."""
+    await _box(app, desired_state="stopped", stop_reason="idle", state="stopped")
+    await _press(app)
+    await _sweep(app)
+    await _sweep(app)
+    await _moved(app)
+    await _sweep(app)
+    assert (await _request(app)).state == "ready_on_wake"
+    await _newer(app)
+    await _box(
+        app,
+        image=NEWER,
+        desired_state="running",
+        stop_reason=None,
+        state="provisioning",
+    )
+    await _sweep(app)
+    await _box(app, state="ready", reported_at=datetime.now(UTC) + timedelta(seconds=1))
+    await _sweep(app, datetime.now(UTC) + START_WITHIN + timedelta(minutes=1))
+    request = await _request(app)
+    assert (request.state, request.phase) == ("done", "forward")
+    assert app.notices.calls == []
+    assert await _open_alerts(app) == set()
+
+
+async def test_a_box_starting_on_a_newer_rollout_target_is_done(app) -> None:  # type: ignore[no-untyped-def]
+    await _press(app)
+    await _sweep(app)
+    await _to_action(app)
+    await _moved(app)
+    await _sweep(app)
+    assert (await _request(app)).state == "starting"
+    await _newer(app)
+    await _box(
+        app,
+        image=NEWER,
+        state="ready",
+        reported_at=datetime.now(UTC) + timedelta(seconds=1),
+    )
+    await _sweep(app)
+    assert (await _request(app)).state == "done"
