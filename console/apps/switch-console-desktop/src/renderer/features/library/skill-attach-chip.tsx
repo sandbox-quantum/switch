@@ -97,8 +97,9 @@ export function SkillAttachChip({
     });
     try {
       await rpc.workspaces.attachAgentSkill({ workspaceId, agentId, skillId: skill.id });
-      await invalidateSkills(queryClient, workspaceId);
-      if (!mountedRef.current) return;
+      // Notify and close before invalidating queries: when attached agents go
+      // from 0 to 1, the page switches from the empty-state chip slot to
+      // SkillAgentChips's trailing slot and remounts this component mid-refetch.
       toast(
         attachSuccessToast([
           {
@@ -108,21 +109,25 @@ export function SkillAttachChip({
           },
         ])
       );
-      setAttachingId(null);
-      setOpen(false);
-      setSearch('');
-      setRowError({});
-      onAttached();
-    } catch (err) {
-      if (isSkillNotFound(err)) {
-        await invalidateSkills(queryClient, workspaceId);
-        if (!mountedRef.current) return;
+      if (mountedRef.current) {
         setAttachingId(null);
         setOpen(false);
+        setSearch('');
+        setRowError({});
+      }
+      onAttached();
+      void invalidateSkills(queryClient, workspaceId);
+    } catch (err) {
+      if (isSkillNotFound(err)) {
         if (skill.canEdit) {
           toast({ title: 'This skill was deleted.' });
         }
+        if (mountedRef.current) {
+          setAttachingId(null);
+          setOpen(false);
+        }
         onGone();
+        void invalidateSkills(queryClient, workspaceId);
         return;
       }
       if (!mountedRef.current) return;

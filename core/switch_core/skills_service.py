@@ -182,7 +182,7 @@ async def attach_skill_for_user(
     skill_id: str,
     store: SkillStore = _SKILL_STORE,
     definition_store: AgentDefinitionStore = _DEFINITION_STORE,
-    reject_shared_with_scripts: bool = False,
+    reject_shared_with_extra_files: bool = False,
 ) -> tuple[Skill, bool]:
     """Attach `skill_id` to `agent_id` for `user_id` under the full lock order.
 
@@ -216,7 +216,7 @@ async def attach_skill_for_user(
         locked_skill, user_id, sharing_on=sharing_on
     ):
         raise SkillNotReadable("Skill not found")
-    if reject_shared_with_scripts and locked_skill.owner_id != user_id:
+    if reject_shared_with_extra_files and locked_skill.owner_id != user_id:
         existing = await store.list_agent_skills(session, agent_id, sharing_on=True)
         if any(s.id == locked_skill.id for s in existing):
             return locked_skill, False

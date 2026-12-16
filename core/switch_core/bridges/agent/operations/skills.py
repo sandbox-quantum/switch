@@ -882,14 +882,15 @@ async def attach_skill(
                 skill_id=resolved_skill_id,
                 store=_SKILL_STORE,
                 definition_store=_DEFINITION_STORE,
-                reject_shared_with_scripts=True,
+                reject_shared_with_extra_files=True,
             )
         except AttachAgentNotFound as exc:
             raise ValueError(f"Managed agent {target.name!r} not found.") from exc
         except AttachNotAgentOwner as exc:
             raise PermissionError(str(exc)) from exc
         except SkillNotReadable as exc:
-            raise ValueError(f"Skill {resolved_skill_id!r} not found.") from exc
+            label = slug if slug is not None else resolved_skill_id
+            raise ValueError(f"Skill {label!r} not found.") from exc
         except KeptCopyNotAttachable as exc:
             raise ValueError(str(exc)) from exc
 
@@ -993,7 +994,10 @@ async def detach_skill(name: str, agent_name: str | None = None) -> dict[str, An
         if skill is None:
             skill = await _SKILL_STORE.get_by_owner_slug(session, owner_id, slug)
         if skill is None:
-            raise ValueError(f"Skill {slug!r} not found in your owner's Library.")
+            raise ValueError(
+                f"Skill {slug!r} is not attached to {target.name} and was not "
+                "found in your owner's Library."
+            )
 
         removed = await _SKILL_STORE.detach_from_agent(session, target.id, skill.id)
         if removed:
@@ -1018,10 +1022,13 @@ async def detach_skill(name: str, agent_name: str | None = None) -> dict[str, An
             if revisions:
                 nudge_after_commit(revisions)
 
-        return {
+        result: dict[str, Any] = {
             "skill_id": skill.id,
             "name": skill.slug,
             "agent_id": target.id,
             "agent_name": target.name,
             "attached": False,
         }
+        if not removed:
+            result["already_detached"] = True
+        return result

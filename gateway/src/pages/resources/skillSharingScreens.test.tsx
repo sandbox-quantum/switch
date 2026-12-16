@@ -504,6 +504,9 @@ describe("attaching from the skill page (picker and + Attach chip)", () => {
     fireEvent.click(within(dialog).getByRole("checkbox", { name: /Ops helper/ }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Attach to 1 agent" }));
     await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/agents/a-old/skills/s1")).toBe(true));
+    await screen.findByText(
+      "Attached to Ops helper. Ops helper gets it once Switch Console on Studio Mac is updated.",
+    );
   });
 
   it("uses the + Attach chip on a shared skill to omit attached agents, show blocks/scripts, and attach in one tap", async () => {
@@ -548,6 +551,9 @@ describe("attaching from the skill page (picker and + Attach chip)", () => {
 
     fireEvent.click(within(list).getByRole("button", { name: /Helper/ }));
     await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/agents/a3/skills/s1")).toBe(true));
+    await screen.findByText(
+      "Attached to Helper. Helper gets it once your Switch Cloud device updates by itself.",
+    );
 
     // Picker dialog on a shared skill with scripts also discloses "includes scripts".
     fireEvent.click(screen.getByRole("button", { name: /Attach to agent/ }));

@@ -180,14 +180,24 @@ export default function SkillDetailPage() {
     void fetchDetail();
   }, [fetchDetail]);
 
-  /** Which of the viewer's agents have a skill they can't edit, read again in place. */
+  /** Refresh which of the viewer's agents have this skill without clobbering a concurrent save. */
   const refreshAgents = async () => {
     if (!id) return;
     // Dropped if the page has started loading again since, for this skill or another.
     const seq = requestSeqRef.current;
     try {
       const data = await loadSkill(id);
-      if (seq === requestSeqRef.current) setSkill(data);
+      if (seq === requestSeqRef.current) {
+        setSkill((prev) =>
+          prev
+            ? {
+                ...prev,
+                attached_agents: data.attached_agents,
+                attached_agents_count: data.attached_agents_count,
+              }
+            : data,
+        );
+      }
     } catch (err) {
       if (seq === requestSeqRef.current && isSkillGone(err)) setGone(true);
     }
