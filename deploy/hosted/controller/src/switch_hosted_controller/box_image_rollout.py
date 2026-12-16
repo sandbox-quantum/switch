@@ -81,8 +81,10 @@ class Rollout:
     # The boxes the last pass would have moved had they been asleep (not saved): Core only puts those to sleep for
     # the update, so a box waiting its turn isn't stopped and woken again on its old image.
     movable: frozenset[str] = frozenset()
-    # Whether the last pass found the canaries proven on this target (never with none configured), and the rollout
-    # neither paused nor stopped (not saved): only then does the operator move a box at its owner's press (`update`).
+    # Whether the last pass that completed found the canaries proven on this target (never with none configured), and
+    # the rollout neither paused nor stopped (not saved): only then does the operator move a box at its owner's press
+    # (`update`). Not saved: a restarted operator's first pass, run before its first claim, finds it again (saving
+    # it would change the saved progress's shape, which an older operator refuses whole).
     canaries_passed: bool = False
 
 
@@ -135,11 +137,14 @@ def rollout_pass(
     if state.image != settings.image:
         state = Rollout(image=settings.image)
     state.movable = frozenset()
-    state.canaries_passed = False
+    # `canaries_passed` is set only by an outcome this pass reaches: a read that fails part-way leaves it as the
+    # last complete pass found it, so one flaky read never closes owners' presses.
     if settings.paused:
         logger.info("Box image rollout paused.")
+        state.canaries_passed = False
         return state
     if state.stopped is not None:
+        state.canaries_passed = False
         return state
     namespaces = sorted(set(boxes))
     current: dict[str, dict] = {}
@@ -176,6 +181,7 @@ def rollout_pass(
             moved.woke_at = now
         if now - moved.woke_at > settings.ready_within_s:
             state.stopped = moved.namespace
+            state.canaries_passed = False
             logger.error(
                 "Box operator ALERT: a box didn't come ready on its new image; rollout stopped: namespace=%s",
                 moved.namespace,

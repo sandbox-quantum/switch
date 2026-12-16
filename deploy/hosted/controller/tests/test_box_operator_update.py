@@ -496,3 +496,41 @@ def test_forward_naming_the_current_target_moves_as_before():
     assert parsed.target_image == "sha256:" + "a" * 12
     with pytest.raises(ActionError):
         ProvisionAction.parse(update_action(target_image="sha256:" + "a" * 64))
+
+
+def test_a_pass_cut_short_by_a_failed_read_leaves_the_canaries_as_they_were():
+    """One StatefulSet read failing mid-pass never closes owners' presses: the flag is only published by a pass that
+    completes."""
+    kube = RolloutKube(
+        [
+            BOX_A,
+            BOX_B,
+            "agents-user-k1-1111111111111111",
+            "agents-user-k1-2222222222222222",
+            "agents-user-k1-3333333333333333",
+        ]
+    )
+    canary = "agents-user-k1-1111111111111111"
+    kube.sts[canary]["spec"]["replicas"] = 1
+    kube.sts[canary]["status"] = {"readyReplicas": 1}
+    kube.sts[canary]["spec"]["template"]["spec"]["containers"][0]["image"] = TARGET
+    settings = RolloutSettings(
+        image=TARGET, allowed=frozenset({TARGET, OLD}), canary=frozenset({canary})
+    )
+    boxes = sorted(kube.sts)
+    state = rollout_pass(kube, boxes, settings, Rollout(), 0.0)
+    assert state.canaries_passed
+
+    reads = {"n": 0}
+    read = kube.statefulset
+
+    def flaky(namespace):  # type: ignore[no-untyped-def]
+        reads["n"] += 1
+        if reads["n"] == 5:
+            raise OSError("the API server dropped the connection")
+        return read(namespace)
+
+    kube.statefulset = flaky  # type: ignore[method-assign]
+    with pytest.raises(OSError):
+        rollout_pass(kube, boxes, settings, state, 60.0)
+    assert state.canaries_passed
