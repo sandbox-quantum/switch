@@ -1,11 +1,10 @@
-import { rmSync } from 'node:fs';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parse, type ParseError } from 'jsonc-parser/lib/esm/main.js';
 import { writeSkillBundle } from '../host/managed-skills';
 import { linkHomeAsset, linkSkills, optionalText } from '../host/provider-home';
-import { removeTree } from '../host/replace-file';
+import { removeTree, removeTreeSync } from '../host/replace-file';
 import {
   applySkillPrecedence,
   skillFolders,
@@ -86,7 +85,8 @@ export async function prepareOpencodeHome(
     configHome,
     onProviderTermination(() => {
       homeCleanups.delete(configHome);
-      rmSync(configHome, { recursive: true, force: true });
+      // Its managed skills are read-only, which Windows won't delete as they are.
+      removeTreeSync(configHome);
     })
   );
   try {

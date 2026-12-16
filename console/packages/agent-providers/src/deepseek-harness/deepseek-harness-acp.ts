@@ -699,7 +699,8 @@ export const deepseekHarnessAcp: AcpProviderHooks = {
   // any other version gets the list, full access included.
   nativeSkillsDirUsable: async (env, binaryPath) => {
     const printed = await cliOutput(binaryPath, ['--version'], env);
-    return DSH_GATE_VERSIONS.includes(printed?.trim().split(/\s+/).at(-1) ?? '');
+    // Any word of it, so a warning printed after the version doesn't hide it.
+    return printed?.split(/\s+/).some((word) => DSH_GATE_VERSIONS.includes(word)) ?? false;
   },
   loginCommand: DSH_LOGIN,
   inheritEnv: [KEY, 'DEEPSEEK_BASE_URL', 'DSH_HOME', DSH_LOGIN_ROUTE],

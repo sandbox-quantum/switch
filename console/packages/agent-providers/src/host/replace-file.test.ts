@@ -2,7 +2,7 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
-import { removeTree, sweepRemovals, writeFileReplacing } from './replace-file';
+import { removeTree, removeTreeSync, sweepRemovals, writeFileReplacing } from './replace-file';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -87,3 +87,26 @@ it.skipIf(process.platform === 'win32')('never sweeps through a link', async () 
   await sweepRemovals(join(root, 'claude-skills-plugin'));
   expect(await readdir(join(root, 'elsewhere'))).toEqual(['.switch-removing-theirs']);
 });
+
+it.skipIf(process.platform === 'win32')(
+  'removes a tree of read-only files at once, making them writable first where Windows needs it, never through a link',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'replace-file-'));
+    roots.push(root);
+    await mkdir(join(root, 'elsewhere'));
+    await writeFile(join(root, 'elsewhere', 'keep.txt'), 'theirs', { mode: 0o644 });
+    const tree = join(root, 'home');
+    await mkdir(join(tree, 'managed-skills', 'zebra'), { recursive: true });
+    await writeFileReplacing(join(tree, 'managed-skills', 'zebra', 'SKILL.md'), '# Z', 0o444);
+    await symlink(join(root, 'elsewhere'), join(tree, 'linked'));
+    const platform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    try {
+      removeTreeSync(tree);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+    }
+    await expect(lstat(tree)).rejects.toThrow();
+    expect((await lstat(join(root, 'elsewhere', 'keep.txt'))).mode & 0o777).toBe(0o644);
+  }
+);

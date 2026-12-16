@@ -89,8 +89,11 @@ export async function prepareCodexSessionHome(input: {
     await linkHomeAsset(join(input.sourceHome, name), join(home, name));
   // Earlier builds wrote the Switch skill here; it now arrives as developer
   // instructions, and a leftover copy would only be read again by shell.
-  await removeTree(join(home, 'skills', 'switch'));
-  await syncCodexManagedSkills(home, input.sourceHome, input.skills ?? []);
+  // Its skills folder is checked too: a link planted there is replaced, so
+  // nothing below acts outside the home.
+  const skillsDir = await realDirectoryUnder(home, ['skills']);
+  await removeTree(join(skillsDir, 'switch'));
+  await syncCodexManagedSkills(home, skillsDir, input.sourceHome, input.skills ?? []);
   return { home, keyringLogin };
 }
 
@@ -105,10 +108,10 @@ const MANAGED_SKILLS_MARKER = '.switch-managed-skills.json';
  */
 async function syncCodexManagedSkills(
   home: string,
+  skillsDir: string,
   sourceHome: string,
   skills: readonly ManagedSkill[]
 ): Promise<void> {
-  const skillsDir = join(home, 'skills');
   const markerPath = join(home, MANAGED_SKILLS_MARKER);
   const previousRaw = await optionalText(markerPath);
   if (previousRaw) {

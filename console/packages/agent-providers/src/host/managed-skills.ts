@@ -64,7 +64,7 @@ export function connectionSkill(skill: ManagedSkill): ManagedSkill {
 }
 
 /** A SKILL.md's frontmatter block (after any byte-order mark), empty or not, and its text. */
-const FRONTMATTER = /^\uFEFF?---\r?\n([\s\S]*?)(?:\r?\n)?---[ \t]*(?:\r?\n|$)/;
+const FRONTMATTER = /^\uFEFF?---\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/;
 
 /**
  * `content` with its frontmatter `name` set to `name`, the rest of it kept as
@@ -80,14 +80,14 @@ function withSkillName(content: string, name: string, service: string): string {
   const eol = content.includes('\r\n') ? '\r\n' : '\n';
   const match = content.match(FRONTMATTER);
   const body = match ? content.slice(match[0].length) : `${eol}${content.replace(/^\uFEFF/, '')}`;
-  const frontmatter = match ? parseDocument(match[1]!) : null;
+  const frontmatter = match ? parseDocument(match[1] ?? '') : null;
   const usable = frontmatter && !frontmatter.errors.length && isMap(frontmatter.contents);
   const document = usable
     ? frontmatter
     : new Document({
         name,
         description:
-          (match && descriptionLine(match[1]!)) ||
+          (match && descriptionLine(match[1] ?? '')) ||
           `How to use the ${service} connection granted to this agent. Read before acting on ${service}.`,
       });
   document.set('name', name);
@@ -371,7 +371,7 @@ export async function noAskSkillsDir(dir: string | undefined): Promise<string | 
 export function parseSkillDescription(content: string): string {
   const match = content.match(FRONTMATTER);
   if (!match) return '';
-  const frontmatter = parseDocument(match[1]!);
+  const frontmatter = parseDocument(match[1] ?? '');
   if (frontmatter.errors.length || !isMap(frontmatter.contents)) return '';
   const description: unknown = frontmatter.get('description');
   return typeof description === 'string' ? description.replace(/\s+/g, ' ').trim() : '';

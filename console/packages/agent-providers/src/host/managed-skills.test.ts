@@ -211,6 +211,33 @@ describe('managed-skills', () => {
     );
   });
 
+  it('replaces a link planted at the Codex session home’s skills folder rather than acting through it', async () => {
+    const root = await makeTemp('switch-codex-root-');
+    const sourceHome = await makeTemp('switch-codex-source-');
+    const elsewhere = await makeTemp('elsewhere-');
+    await mkdir(join(elsewhere, 'switch'));
+    await writeFile(join(elsewhere, 'switch', 'keep.txt'), 'theirs');
+    const prepare = () =>
+      prepareCodexSessionHome({
+        root,
+        sessionId: 'sess-link',
+        sourceHome,
+        config: '',
+        defaultSandbox: null,
+        sandboxNetwork: false,
+        skills: [{ name: 'zebra-facts', content: '# Z' }],
+      });
+    const { home } = await prepare();
+    // The agent swaps the skills folder for a link, and the session resumes.
+    await rm(join(home, 'skills'), { recursive: true, force: true });
+    await symlink(elsewhere, join(home, 'skills'));
+    await prepare();
+    expect((await lstat(join(home, 'skills'))).isDirectory()).toBe(true);
+    expect(await readFile(join(home, 'skills', 'zebra-facts', 'SKILL.md'), 'utf8')).toBe('# Z');
+    expect(await readdir(elsewhere)).toEqual(['switch']);
+    expect(await readFile(join(elsewhere, 'switch', 'keep.txt'), 'utf8')).toBe('theirs');
+  });
+
   it('writes multi-file skills into OpenCode isolated managed-skills directory', async () => {
     const xdg = await makeTemp('switch-opencode-xdg-');
     const configHome = await prepareOpencodeHome(
@@ -393,6 +420,15 @@ describe('managed-skills', () => {
     // Empty: a description made from the service.
     expect(named('---\n---\n# L\n')).toBe(
       '---\nname: switch-linear\ndescription: How to use the linear connection granted to this agent. Read before acting on linear.\n---\n# L\n'
+    );
+  });
+
+  it('closes frontmatter only at a line of its own, not at a line ending in ---', () => {
+    const content =
+      '---\nname: linear\n# --- settings ---\ndescription: Use this ---\n---\n# Body\n';
+    expect(parseSkillDescription(content)).toBe('Use this ---');
+    expect(connectionSkill({ name: 'linear', content }).content).toBe(
+      '---\nname: switch-linear\n# --- settings ---\ndescription: Use this ---\n---\n# Body\n'
     );
   });
 

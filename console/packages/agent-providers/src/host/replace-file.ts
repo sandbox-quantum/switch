@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { chmodSync, lstatSync, readdirSync, rmSync } from 'node:fs';
 import { chmod, lstat, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -91,4 +92,33 @@ async function makeWritable(path: string): Promise<void> {
     return;
   }
   await chmod(path, 0o666).catch(() => undefined);
+}
+
+/**
+ * `removeTree` for a moment nothing can be awaited in (a termination signal's
+ * handler): files made writable first on Windows, which refuses to delete
+ * read-only ones, links removed and never followed.
+ */
+export function removeTreeSync(path: string): void {
+  if (process.platform === 'win32') makeWritableSync(path);
+  rmSync(path, { recursive: true, force: true });
+}
+
+function makeWritableSync(path: string): void {
+  let found;
+  try {
+    found = lstatSync(path);
+  } catch {
+    return;
+  }
+  if (found.isSymbolicLink()) return;
+  if (found.isDirectory()) {
+    for (const entry of readdirSync(path)) makeWritableSync(join(path, entry));
+    return;
+  }
+  try {
+    chmodSync(path, 0o666);
+  } catch {
+    // Left to `rmSync` to report.
+  }
 }

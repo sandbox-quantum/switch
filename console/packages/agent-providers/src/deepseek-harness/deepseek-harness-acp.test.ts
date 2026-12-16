@@ -63,7 +63,7 @@ vi.mock('node:child_process', () => ({
   },
 }));
 const { installed, versionChecks } = vi.hoisted(() => ({
-  installed: { version: '0.2.2-rc.5', node: 'v24.14.0' as string | null },
+  installed: { version: '0.2.2-rc.5', node: 'v24.14.0' as string | null, stderr: '' },
   versionChecks: [] as string[],
 }));
 vi.mock('../provider-process', async (original) => ({
@@ -76,7 +76,7 @@ vi.mock('../provider-process', async (original) => ({
       return { stdout: `${installed.node}\n`, stderr: '' };
     }
     versionChecks.push([command, ...args].join(' '));
-    return { stdout: `${installed.version}\n`, stderr: '' };
+    return { stdout: `${installed.version}\n`, stderr: installed.stderr };
   },
 }));
 const {
@@ -831,4 +831,15 @@ it('shows MCP calls and subagents as such on the activity card', async () => {
     ['subagent', 'Read the readme'],
   ]);
   await adapter.stopAll();
+});
+
+it('finds a verified dsh version whatever else it prints', async () => {
+  // An existing file, as the launch would find dsh; what it prints is `installed`.
+  const binary = process.execPath;
+  installed.stderr = '(node:4242) ExperimentalWarning: something is experimental\n';
+  try {
+    expect(await deepseekHarnessAcp.nativeSkillsDirUsable!({}, binary, '/skills')).toBe(true);
+  } finally {
+    installed.stderr = '';
+  }
 });
