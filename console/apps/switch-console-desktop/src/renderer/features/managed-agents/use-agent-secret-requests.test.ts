@@ -17,7 +17,8 @@ vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
 }));
 
 const { seenSecretRequest } = await import('./seen-secret-requests');
-const { secretRequestsOwner, useAgentSecretRequests } = await import('./use-agent-secret-requests');
+const { PENDING_MS, secretRequestsOwner, useAgentSecretRequests } =
+  await import('./use-agent-secret-requests');
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -36,6 +37,7 @@ function request(id: string): AgentSecretRequest {
 let unmount: () => void = () => {};
 afterEach(() => {
   unmount();
+  vi.useRealTimers();
   localStorage.clear();
   rpc.managedAgents.agentSecretRequests.mockReset();
   Object.assign(signedIn, { user: 'ada', workspace: 'w-a' });
@@ -81,5 +83,16 @@ describe('useAgentSecretRequests', () => {
     expect(shown.at(-1)!.data?.map((each) => each.request_id)).toEqual(['bob-1']);
     expect(seenSecretRequest(bob, 'bob-1')).toEqual({ name: 'KEY_bob-1', purpose: 'for bob-1' });
     expect(shown.some((each) => each.data?.some((r) => r.request_id === 'ada-1'))).toBe(false);
+  });
+
+  it.each([
+    ['reads a list with a request waiting again soon', [request('a')], 2],
+    ['leaves an empty list alone', [], 1],
+  ])('%s', async (_, requests, reads) => {
+    vi.useFakeTimers();
+    rpc.managedAgents.agentSecretRequests.mockResolvedValue(requests);
+    await mount();
+    await act(() => vi.advanceTimersByTimeAsync(PENDING_MS + 100));
+    expect(rpc.managedAgents.agentSecretRequests).toHaveBeenCalledTimes(reads);
   });
 });
