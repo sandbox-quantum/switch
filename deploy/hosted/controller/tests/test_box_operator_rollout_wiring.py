@@ -1146,3 +1146,28 @@ def test_while_core_holds_wakes_the_operator_asks_again_within_seconds() -> None
     clock.now += CRITICAL_RECHECK_S
     op.run_once()
     assert len(op._core.health_asked) == asked + 1
+
+
+def test_the_operator_asks_core_every_few_seconds_whatever_it_remembers() -> None:
+    """A held wake or a critical target may exist that the operator knows nothing of (its history lost): it asks
+    Core every few seconds all the same, so a held box is moved within seconds."""
+    from switch_hosted_controller.box_operator import CRITICAL_RECHECK_S
+
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A}
+    rollout_kube = RolloutKube([BOX_A])
+    rollout_kube.sts[BOX_A]["spec"]["template"]["spec"]["containers"][0]["image"] = TARGET
+    clock = Clock()
+    op = operator(kube, rollout_kube, clock, rollout={})
+    op._core.health = lambda report: {
+        "image": report["image"],
+        "healthy": [],
+        "not_healthy": [],
+        "generation": report.get("generation"),
+    }
+    op.run_once()
+    asked = len(op._core.health_asked)
+    for _ in range(3):
+        clock.now += CRITICAL_RECHECK_S
+        op.run_once()
+    assert len(op._core.health_asked) == asked + 3

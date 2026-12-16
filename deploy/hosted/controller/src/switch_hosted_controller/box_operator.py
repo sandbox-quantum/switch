@@ -2499,10 +2499,10 @@ class BoxOperator:
             return
         every = CRITICAL_RECHECK_S if self._rollout.critical_left else ROLLOUT_RECHECK_S
         if self._rollout_checked is not None and now - self._rollout_checked < every:
-            if self._move_first_pending and (
-                self._asked_at is None or now - self._asked_at >= CRITICAL_RECHECK_S
-            ):
-                self._ask_core(now)
+            # Core may hold a wake, or know of a critical target, that this operator doesn't (its history lost): it's
+            # asked every few seconds whatever this operator remembers.
+            if self._asked_at is None or now - self._asked_at >= CRITICAL_RECHECK_S:
+                self._ask_core(now, always=True)
                 self._save_rollout(now)
             return
         self._rollout_checked = now
@@ -2581,7 +2581,7 @@ class BoxOperator:
             self._rollout.backlog = []
         self._save_rollout(now)
 
-    def _ask_core(self, now: float) -> None:
+    def _ask_core(self, now: float, always: bool = False) -> None:
         """Asks Core about the boxes whose wake the pass is checking (`Rollout.ask`), for the next pass, and to wake
         the canaries asleep on the target while the gate holds (`Rollout.wake`): Core wakes only a box it put to
         sleep as idle, never one held (paused, suspended). Never raises: without an answer the pass goes on readiness
@@ -2599,7 +2599,8 @@ class BoxOperator:
         if (
             short is None
             or not (
-                ask
+                always
+                or ask
                 or wake
                 or canaries
                 or tell
