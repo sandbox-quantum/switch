@@ -738,6 +738,7 @@ def test_a_room_command_is_still_run_in_the_open() -> None:
     assert "Running" in interaction.responses[0]["content"]
     assert commands[0].reply_ref is None
     assert commands[0].message_ref == f"{CHANNEL_ID}:999"
+    assert commands[0].only_this_app is True
     assert adapter._held_commands == {}
 
 

@@ -291,13 +291,18 @@ class OperatorKubeApi:
             raise ValueError("the saved progress went missing")
         return read
 
-    def volumes_left(self, namespace: str) -> int:
-        """How many persistent volumes still name a claim in `namespace` (read only: `list` on volumes)."""
+    def volumes_left(self, namespace: str) -> list[str]:
+        """The persistent volumes that still name a claim in `namespace`, each as `name (phase, reclaim policy)`, so a
+        removal stuck on a kept volume says which (read only: `list` on volumes)."""
         if not NAMESPACE_RE.fullmatch(namespace):
             raise ValueError("not a box namespace")
         listed = self._call("GET", "/api/v1/persistentvolumes") or {}
-        return sum(
-            1
+        return sorted(
+            "{} ({}, {})".format(
+                (pv.get("metadata") or {}).get("name") or "unnamed",
+                (pv.get("status") or {}).get("phase") or "unknown",
+                (pv.get("spec") or {}).get("persistentVolumeReclaimPolicy") or "unknown",
+            )
             for pv in listed.get("items") or []
             if ((pv.get("spec") or {}).get("claimRef") or {}).get("namespace") == namespace
         )

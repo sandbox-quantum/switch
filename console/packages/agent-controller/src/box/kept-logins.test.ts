@@ -126,6 +126,9 @@ describe('a key kept in the agents’ environment on a box', () => {
     // Cursor is kept, but a box signs it in only through its browser.
     expect(keptGivenLogin(login('cursor'))).toBe(false);
     expect(keptLoginEnvironment('/root', login('cursor'))).toBeNull();
+    // Muse's browser sign-in is kept, but its META_API_KEY is fronted by the gateway.
+    expect(keptGivenLogin(login('muse'))).toBe(false);
+    expect(keptLoginEnvironment('/root', login('muse'))).toBeNull();
     expect(keptGivenLogin(login('kiro'))).toBe(false);
   });
 
@@ -150,6 +153,7 @@ describe('a key kept in the agents’ environment on a box', () => {
     expect(keptLoginVariables('junie')).toEqual(['JUNIE_API_KEY']);
     expect(keptLoginVariables('claude')).toEqual([]);
     expect(keptLoginVariables('cursor')).toEqual([]);
+    expect(keptLoginVariables('muse')).toEqual([]);
     expect(keptLoginVariables('kiro')).toEqual([]);
   });
 });

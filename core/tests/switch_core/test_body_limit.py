@@ -180,6 +180,7 @@ class _Config:
     request_max_bytes = REQUEST_CAP
     upload_max_bytes = UPLOAD_CAP
     skill_limits = DEFAULT_SKILL_LIMITS
+    feature_flags: dict[str, bool] = {}
     keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
     oauth_issuer_url = None
     oauth_audience = None

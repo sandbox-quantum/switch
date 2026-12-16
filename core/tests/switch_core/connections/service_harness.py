@@ -220,6 +220,8 @@ async def grant_directly(
             chosen_resources={},
             account_id="1001",
             created_by=owner_id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
         return grant

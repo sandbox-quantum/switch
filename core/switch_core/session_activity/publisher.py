@@ -291,6 +291,7 @@ class AgentSessionActivityPublisher:
         # platform can draw it there.
         self._on_replies = adapter.draws_status_on_posts
         self._on_posts: dict[_Key, _OnPosts] = {}
+        self._posted_during_read: set[str] | None = None
         self._bridge_id = bridge_id
         self._bridge_type = bridge_type
         self._bridge_name = bridge_name
@@ -1494,6 +1495,8 @@ class AgentSessionActivityPublisher:
     def posted_in(self, channel_id: str) -> None:
         """A post reached `channel_id`: its live turns look again for where
         their status goes."""
+        if self._posted_during_read is not None:
+            self._posted_during_read.add(channel_id)
         for key, drawing in list(self._on_posts.items()):
             if drawing.channel_id == channel_id:
                 self._enqueue(key, _NOW)
@@ -1504,72 +1507,81 @@ class AgentSessionActivityPublisher:
         """`_publish_turn` where the status is drawn on the agent's posts: the
         asking message's marker as ever, and the status under the agent's
         latest post, or on a post of its own until the agent has posted."""
-        async with tenant_session(self._sessions, self._tenant_id) as db:
-            view = turn_view(
-                await self._activity.turn(db, agent_id, session_id, turn_id)
-            )
-            if view is None or view.row.room_id is None:
-                self._forget_turn(key)
-                return
-            target = await self._target(
-                db, key, agent_id, view.row.room_id, view.row.thread_id
-            )
-            if target is None:
-                self._forget_turn(key)
-                return
-            asked_on = (
-                await self._platform_ref(db, target.channel_id, view.row.message_id)
-                or target.thread_ref
-            )
-            steered_refs = {
-                message_id: await self._platform_ref(db, target.channel_id, message_id)
-                for message_id in view.steered_messages
-            }
-            steered_marks = await self._steered_marks_store.of_turn(
-                db, self._bridge_id, agent_id, session_id, turn_id
-            )
-            post = await self._turn_posts.get(
-                db, self._bridge_id, agent_id, session_id, turn_id, for_update=False
-            )
-            now: datetime = (await db.execute(select(func.now()))).scalar_one()
-            unended = [
-                row.turn_id
-                for row in await self._activity.turns_of_session(
-                    db, agent_id, session_id
+        posted_during_read: set[str] = set()
+        try:
+            async with tenant_session(self._sessions, self._tenant_id) as db:
+                view = turn_view(
+                    await self._activity.turn(db, agent_id, session_id, turn_id)
                 )
-                if row.status in ("queued", "running") and row.turn_id != turn_id
-            ]
-            running = await self._running_turn(db, agent_id, session_id)
-            open_kinds = (
-                set()
-                if view.ended
-                else await self._approvals.open_kinds_for_turn(
-                    db, agent_id, session_id, turn_id
+                if view is None or view.row.room_id is None:
+                    self._forget_turn(key)
+                    return
+                target = await self._target(
+                    db, key, agent_id, view.row.room_id, view.row.thread_id
                 )
-            )
-            reply = (
-                await latest_reply(
-                    db,
-                    bridge_id=self._bridge_id,
-                    channel_id=target.channel_id,
-                    agent_client_id=target.agent.client_id,
-                    turn_row=view.row,
-                    ended=view.ended,
+                if target is None:
+                    self._forget_turn(key)
+                    return
+                asked_on = (
+                    await self._platform_ref(db, target.channel_id, view.row.message_id)
+                    or target.thread_ref
                 )
-                if target.agent.client_id
-                else None
-            )
-            db.expunge_all()
-        self._online_seen[agent_id] = self._agent_online(agent_id)
-        channel = target.channel_id
-        drawing = self._on_posts.get(key)
-        if drawing is None:
-            # A status this bridge drew before on a post that is not the
-            # agent's is the one made to carry it alone.
-            carrying = post.external_post_id if post else None
-            drawing = self._on_posts[key] = _OnPosts(
-                channel, carrying, alone=carrying if reply is None else None
-            )
+                steered_refs = {
+                    message_id: await self._platform_ref(
+                        db, target.channel_id, message_id
+                    )
+                    for message_id in view.steered_messages
+                }
+                steered_marks = await self._steered_marks_store.of_turn(
+                    db, self._bridge_id, agent_id, session_id, turn_id
+                )
+                post = await self._turn_posts.get(
+                    db, self._bridge_id, agent_id, session_id, turn_id, for_update=False
+                )
+                now: datetime = (await db.execute(select(func.now()))).scalar_one()
+                unended = [
+                    row.turn_id
+                    for row in await self._activity.turns_of_session(
+                        db, agent_id, session_id
+                    )
+                    if row.status in ("queued", "running") and row.turn_id != turn_id
+                ]
+                running = await self._running_turn(db, agent_id, session_id)
+                open_kinds = (
+                    set()
+                    if view.ended
+                    else await self._approvals.open_kinds_for_turn(
+                        db, agent_id, session_id, turn_id
+                    )
+                )
+                self._posted_during_read = posted_during_read
+                reply = (
+                    await latest_reply(
+                        db,
+                        bridge_id=self._bridge_id,
+                        channel_id=target.channel_id,
+                        agent_client_id=target.agent.client_id,
+                        turn_row=view.row,
+                        ended=view.ended,
+                    )
+                    if target.agent.client_id
+                    else None
+                )
+                db.expunge_all()
+            self._online_seen[agent_id] = self._agent_online(agent_id)
+            channel = target.channel_id
+            drawing = self._on_posts.get(key)
+            if drawing is None:
+                # A status this bridge drew before on a post that is not the
+                # agent's is the one made to carry it alone.
+                carrying = post.external_post_id if post else None
+                drawing = self._on_posts[key] = _OnPosts(
+                    channel, carrying, alone=carrying if reply is None else None
+                )
+            if channel in posted_during_read:
+                self._enqueue(key, _NOW)
+        finally:
+            self._posted_during_read = None
         marked = post
         if marked is None:
             marked = self._unposted.get(key)
@@ -1625,7 +1637,7 @@ class AgentSessionActivityPublisher:
         if (
             reply is not None
             and anchor == reply.ref
-            and drawing.drawn_on not in (None, anchor, drawing.alone)
+            and drawing.drawn_on not in (None, anchor)
             and not view.ended
             and now - reply.sent_at < MOVE_AFTER
         ):

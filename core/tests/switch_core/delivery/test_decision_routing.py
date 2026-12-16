@@ -86,7 +86,7 @@ def decision_records(caplog: pytest.LogCaptureFixture) -> list[dict[str, Any]]:
     return [
         getattr(r, STRUCTURED_FIELDS)["decision"]
         for r in caplog.records
-        if isinstance(getattr(r, STRUCTURED_FIELDS, None), dict)
+        if "decision" in (getattr(r, STRUCTURED_FIELDS, None) or {})
     ]
 
 

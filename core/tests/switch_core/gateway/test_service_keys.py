@@ -182,6 +182,8 @@ async def _connected_before(
             chosen_resources={},
             account_id="acct-1",
             created_by=owner_id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
 

@@ -187,6 +187,8 @@ async def _world(
             chosen_resources={},
             account_id="1001",
             created_by=owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
         return World(owner, agent, grant)
@@ -528,6 +530,8 @@ class TestChecks:
                 chosen_resources={},
                 account_id="2002",
                 created_by=other.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
             await session.commit()
         refused = await _refused(broker, session_factory, world.agent.id)
@@ -1099,6 +1103,8 @@ async def _pass_through(
             chosen_resources={},
             account_id="acct-1",
             created_by=owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
     return PassThrough(broker, vendor, World(owner, agent, grant))
@@ -1191,6 +1197,8 @@ async def _two_pass_through(
                 chosen_resources={},
                 account_id="acct-1",
                 created_by=owner.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
         await session.commit()
     for slug in ("example", "other"):
@@ -2068,7 +2076,14 @@ class TestVendorLabelledPassThrough:
         assert caught.value.status_code == 403
         assert caught.value.code == "forbidden"
         assert "Update Switch Console" in caught.value.message
-        labelled.broker.require_level_enforcement("example", enforces=True)
+        with pytest.raises(ServiceError) as caught_destructive:
+            labelled.broker.require_level_enforcement(
+                "example", enforces=True, enforces_destructive=False
+            )
+        assert caught_destructive.value.status_code == 403
+        labelled.broker.require_level_enforcement(
+            "example", enforces=True, enforces_destructive=True
+        )
 
     async def test_an_unlabelled_entry_asks_nothing_of_the_host(
         self, session_factory, tmp_path
@@ -2096,6 +2111,7 @@ class TestToolLevels:
         assert levels == {
             "read": ["search_items"],
             "write": ["update_item"],
+            "destructive": [],
             "never": ["move_money"],
         }
         [(token, url)] = pt.vendor.labels_read
@@ -2244,6 +2260,8 @@ async def _gated(
             chosen_resources={},
             account_id="acct-1",
             created_by=world.owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
     return Gated(broker, github, example, world)

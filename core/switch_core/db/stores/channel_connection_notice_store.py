@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sqlalchemy import ColumnElement, and_, func, or_, select
+from sqlalchemy import ColumnElement, and_, func, literal, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from switch_core.db.models import ChannelConnectionNotice, Room
@@ -72,6 +72,50 @@ class ChannelConnectionNoticeStore:
         )
         result = await session.execute(statement)
         return result.scalar_one_or_none() is not None
+
+    async def carry(
+        self,
+        session: AsyncSession,
+        *,
+        from_bridge_id: str,
+        to_bridge_id: str,
+        external_channel_id: str,
+    ) -> bool:
+        """Count a channel told through one bridge as told through another
+        that now carries its room: the people in it have read the notice, and
+        the room moving between two apps of the same channel shows its
+        messages to nobody new. True when it was told and is now counted."""
+        told = select(
+            ChannelConnectionNotice.tenant_id,
+            literal(to_bridge_id),
+            ChannelConnectionNotice.external_channel_id,
+            ChannelConnectionNotice.posted_at,
+            ChannelConnectionNotice.predates_notice,
+        ).where(
+            ChannelConnectionNotice.bridge_id == from_bridge_id,
+            ChannelConnectionNotice.external_channel_id == external_channel_id,
+        )
+        await session.execute(
+            insert(ChannelConnectionNotice)
+            .from_select(
+                [
+                    "tenant_id",
+                    "bridge_id",
+                    "external_channel_id",
+                    "posted_at",
+                    "predates_notice",
+                ],
+                told,
+            )
+            .on_conflict_do_nothing(index_elements=["bridge_id", "external_channel_id"])
+        )
+        counted = await session.execute(
+            select(ChannelConnectionNotice.external_channel_id).where(
+                ChannelConnectionNotice.bridge_id == to_bridge_id,
+                ChannelConnectionNotice.external_channel_id == external_channel_id,
+            )
+        )
+        return counted.scalar_one_or_none() is not None
 
     async def unannounced_channels(
         self, session: AsyncSession, bridge_id: str

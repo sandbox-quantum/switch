@@ -295,3 +295,20 @@ export function formatSkillApiError(err: unknown, fallback = 'Something went wro
   msg = msg.replace(/\s*\(HTTP \d{3}\)\s*$/i, '');
   return msg.trim() || fallback;
 }
+
+export const UNSUPPORTED_SKILL_FILE_MESSAGE =
+  'Only a folder, a .zip archive, or a .md skill file can be imported.';
+
+/** How a single picked or dropped file is imported: a `.zip` archive, a lone
+ * skill `.md` file (stored as SKILL.md), or neither. */
+export function classifySkillImportFile(name: string): 'zip' | 'md' | null {
+  const lower = name.toLowerCase();
+  if (lower.endsWith('.zip')) return 'zip';
+  if (lower.endsWith('.md')) return 'md';
+  return null;
+}
+
+/** Step 1 error for a lone skill .md bigger than a SKILL.md may be. */
+export function skillFileTooBigMessage(maxSkillBytes: number): string {
+  return `That file is too big for a skill (more than ${formatSkillBytes(maxSkillBytes)}).`;
+}

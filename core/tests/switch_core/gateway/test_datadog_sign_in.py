@@ -213,6 +213,8 @@ async def _grant(session: AsyncSession, owner: User, account_id: str) -> Agent:
         chosen_resources={},
         account_id=account_id,
         created_by=owner.id,
+        destructive_mode="off",
+        allowed_destructive_tools=[],
     )
     await session.commit()
     return agent

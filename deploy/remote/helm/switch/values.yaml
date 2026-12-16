@@ -492,6 +492,11 @@ switchCore:
   # Empty: the public one (https://app.switchagents.ai). Set it where this
   # deployment pairs with another Trust, a staging one say.
   trustAppUrl: ""
+  # Switch Trust's API endpoint, where organizations' guardrails policies are
+  # checked and their agent inventories sent. Empty: the public one
+  # (https://api.switchagents.ai). Set it where this deployment pairs with a
+  # non-prod Trust (e.g. https://api.dev.switchagents.ai).
+  trustApiUrl: ""
   # Public origin (scheme + host, no path) of the gateway HTTP API itself, used
   # to build the switchdash:// deeplink HTTP redirect so the "Open in Switch
   # Console" link is clickable on Discord, Telegram and other http-only

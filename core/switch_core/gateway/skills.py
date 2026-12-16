@@ -8,7 +8,7 @@ import json
 import sys
 import tempfile
 from datetime import UTC, datetime
-from typing import Annotated, Any, Protocol
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
@@ -59,6 +59,23 @@ from switch_core.skill_validation import (
     validate_skill_title,
     validate_skill_total_bytes,
 )
+from switch_core.skills_service import (
+    SkillAttachConflictError,
+    SkillAttachLimitError,
+    attach_skill_to_agent_checked,
+)
+from switch_core.skills_service import (
+    SkillsChangeNotifier as SkillsChangeNotifier,
+)
+from switch_core.skills_service import (
+    notify_agent_skills_changed as _notify_agent_skills_changed,
+)
+from switch_core.skills_service import (
+    nudge_after_commit as _nudge_after_commit,
+)
+from switch_core.skills_service import (
+    set_skills_change_notifier as set_skills_change_notifier,
+)
 
 router = APIRouter()
 _skill_store = SkillStore()
@@ -67,39 +84,6 @@ _definition_store = AgentDefinitionStore()
 
 def get_skill_store() -> SkillStore:
     return _skill_store
-
-
-class SkillsChangeNotifier(Protocol):
-    async def agent_skills_changed(
-        self, session: AsyncSession, tenant_id: str, agent_ids: list[str]
-    ) -> dict[str, int]: ...
-
-    def nudge_controllers(self, tenant_id: str, revisions: dict[str, int]) -> None: ...
-
-
-_skills_change_notifier: SkillsChangeNotifier | None = None
-
-
-def set_skills_change_notifier(notifier: SkillsChangeNotifier | None) -> None:
-    """Register the management-layer notifier for skill attachment/edit changes."""
-    global _skills_change_notifier
-    _skills_change_notifier = notifier
-
-
-async def _notify_agent_skills_changed(
-    session: AsyncSession, agent_ids: list[str]
-) -> dict[str, int]:
-    """Bump managed agent definitions + controller revisions before commit."""
-    if _skills_change_notifier is None or not agent_ids:
-        return {}
-    return await _skills_change_notifier.agent_skills_changed(
-        session, require_tenant_id(), agent_ids
-    )
-
-
-def _nudge_after_commit(revisions: dict[str, int]) -> None:
-    if _skills_change_notifier is not None and revisions:
-        _skills_change_notifier.nudge_controllers(require_tenant_id(), revisions)
 
 
 _ISOLATED_SKILLS_FEATURE = "skills.isolated"
@@ -1486,37 +1470,18 @@ async def attach_skill_to_agent(
         skill = await _require_owned_skill(
             session, store, skill_id, user, for_update=True
         )
-        existing = await store.list_agent_skills(session, agent_id)
-        already = any(s.id == skill.id for s in existing)
-        if not already:
-            def_row = await _definition_store.get_for_agent(
-                session, tenant_id, agent_id
+        try:
+            added = await attach_skill_to_agent_checked(
+                session,
+                agent_id,
+                skill,
+                store=store,
+                definition_store=_definition_store,
             )
-            system_names = (
-                {
-                    str(s.get("name") or "")
-                    for s in (def_row.definition.get("skills") or [])
-                    if isinstance(s, dict) and s.get("name")
-                }
-                if def_row is not None
-                else set()
-            )
-            if skill.slug in system_names:
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"This agent already has a built-in skill named '{skill.slug}'",
-                )
-            max_skills = get_skill_limits().max_skills_per_agent
-            combined_names = system_names | {s.slug for s in existing} | {skill.slug}
-            if len(combined_names) > max_skills:
-                raise HTTPException(
-                    status_code=422,
-                    detail=(
-                        f"An agent can have at most {max_skills} skills total "
-                        "(including built-in template skills)"
-                    ),
-                )
-        added = await store.attach_to_agent(session, agent_id, skill.id)
+        except SkillAttachConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except SkillAttachLimitError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         revisions = (
             await _notify_agent_skills_changed(session, [agent_id]) if added else {}
         )

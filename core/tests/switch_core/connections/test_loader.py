@@ -29,24 +29,13 @@ from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS, KNOWN_FEATURE_
 
 PLACEHOLDERS = {
     "azure-devops",
-    "box",
-    "calendly",
-    "canva",
     "clickup",
     "dropbox",
-    "grafana",
-    "hubspot",
-    "intercom",
-    "launchdarkly",
     "microsoft-365",
-    "miro",
     "new-relic",
-    "pagerduty",
     "servicenow",
     "shopify",
-    "vercel",
     "zendesk",
-    "zoom",
 }
 
 
@@ -60,6 +49,9 @@ def test_shipped_catalog_enables_its_live_connectors():
         "atlassian",
         "bigquery",
         "bitbucket",
+        "box",
+        "calendly",
+        "canva",
         "cloudflare",
         "datadog",
         "google-calendar",
@@ -68,18 +60,26 @@ def test_shipped_catalog_enables_its_live_connectors():
         "google-sheets",
         "google-slides",
         "google-workspace",
+        "hubspot",
         "gitlab",
+        "grafana",
+        "intercom",
         "notion",
+        "pagerduty",
         "pendo",
         "sentry",
+        "launchdarkly",
         "linear",
         "monday",
         "marketo",
+        "miro",
         "salesforce",
         "snowflake",
         "stripe",
         "supabase",
         "trello",
+        "vercel",
+        "zoom",
     }
     assert [slug for slug, entry in CATALOG.items() if entry.definition.enabled] == [
         "airtable",
@@ -88,6 +88,9 @@ def test_shipped_catalog_enables_its_live_connectors():
         "atlassian",
         "bigquery",
         "bitbucket",
+        "box",
+        "calendly",
+        "canva",
         "cloudflare",
         "datadog",
         "github",
@@ -98,10 +101,16 @@ def test_shipped_catalog_enables_its_live_connectors():
         "google-sheets",
         "google-slides",
         "google-workspace",
+        "grafana",
+        "hubspot",
+        "intercom",
+        "launchdarkly",
         "linear",
         "marketo",
+        "miro",
         "monday",
         "notion",
+        "pagerduty",
         "pendo",
         "salesforce",
         "sentry",
@@ -109,6 +118,8 @@ def test_shipped_catalog_enables_its_live_connectors():
         "stripe",
         "supabase",
         "trello",
+        "vercel",
+        "zoom",
     ]
     assert all(not CATALOG[slug].skill_files for slug in PLACEHOLDERS)
     assert "SKILL.md" in CATALOG["github"].skill_files
@@ -118,20 +129,27 @@ def test_shipped_catalog_enables_its_live_connectors():
     assert "SKILL.md" in CATALOG["atlassian"].skill_files
     assert "SKILL.md" in CATALOG["bigquery"].skill_files
     assert "SKILL.md" in CATALOG["bitbucket"].skill_files
+    assert "SKILL.md" in CATALOG["box"].skill_files
+    assert "SKILL.md" in CATALOG["calendly"].skill_files
     assert "SKILL.md" in CATALOG["cloudflare"].skill_files
     assert "SKILL.md" in CATALOG["snowflake"].skill_files
     assert "SKILL.md" in CATALOG["datadog"].skill_files
     assert "SKILL.md" in CATALOG["google-workspace"].skill_files
     assert "SKILL.md" in CATALOG["gitlab"].skill_files
+    assert "SKILL.md" in CATALOG["grafana"].skill_files
+    assert "SKILL.md" in CATALOG["intercom"].skill_files
     assert "SKILL.md" in CATALOG["notion"].skill_files
     assert "SKILL.md" in CATALOG["sentry"].skill_files
+    assert "SKILL.md" in CATALOG["launchdarkly"].skill_files
     assert "SKILL.md" in CATALOG["linear"].skill_files
+    assert "SKILL.md" in CATALOG["miro"].skill_files
     assert "SKILL.md" in CATALOG["monday"].skill_files
     assert "SKILL.md" in CATALOG["pendo"].skill_files
     assert "SKILL.md" in CATALOG["salesforce"].skill_files
     assert "SKILL.md" in CATALOG["stripe"].skill_files
     assert "SKILL.md" in CATALOG["supabase"].skill_files
     assert "SKILL.md" in CATALOG["trello"].skill_files
+    assert "SKILL.md" in CATALOG["zoom"].skill_files
 
 
 def test_every_shipped_entry_that_can_be_connected_names_its_publisher_and_pages():
@@ -2173,7 +2191,10 @@ def test_the_vendors_whose_admin_allows_the_web_callback_say_so():
         if connection.definition.auth.oauth is not None
         and connection.definition.auth.oauth.manual_sign_in
     }
-    assert manual == allowing
+    # Canva and Intercom hosted MCP servers reject unapproved non-loopback HTTPS
+    # redirects without an org admin allow-list UI, so they offer manual
+    # loopback sign-in without `allow_list`.
+    assert manual == allowing | {"canva", "intercom"}
 
 
 GET_IDENTITY = (
@@ -2263,25 +2284,25 @@ def test_a_static_client_may_name_its_choices_in_its_endpoints(catalog_copy):
             GET_IDENTITY.replace(
                 "  identity:\n", "  identity:\n    introspection: true\n"
             ),
-            "exactly one of url, mcp_tool, introspection or token_response",
+            "exactly one of url, mcp_tool, introspection, token_response or opaque",
         ),
         (
             INTROSPECTION_IDENTITY.replace(
                 "  identity:\n", "  identity:\n    mcp_tool: whoami\n"
             ),
-            "exactly one of url, mcp_tool, introspection or token_response",
+            "exactly one of url, mcp_tool, introspection, token_response or opaque",
         ),
         (
             INTROSPECTION_IDENTITY.replace(
                 "introspection: true", "introspection: false"
             ),
-            "exactly one of url, mcp_tool, introspection or token_response",
+            "exactly one of url, mcp_tool, introspection, token_response or opaque",
         ),
         (
             GET_IDENTITY.replace(
                 "  identity:\n", "  identity:\n    token_response: true\n"
             ),
-            "exactly one of url, mcp_tool, introspection or token_response",
+            "exactly one of url, mcp_tool, introspection, token_response or opaque",
         ),
         (
             INTROSPECTION_IDENTITY.replace(
@@ -3394,7 +3415,7 @@ def test_an_oauth_entry_takes_its_levels_from_the_vendors_labels(catalog_copy):
         ),
         (
             "tools: { mode: listed, read: [list_items], write: [], never: [x] }",
-            "only vendor_labels tools name tools never offered",
+            "only vendor_labels or classified tools name tools never offered",
         ),
     ],
 )
@@ -3643,10 +3664,24 @@ def test_only_the_google_products_ask_the_level_before_signing_in():
         for slug, entry in CATALOG.items()
         if entry.definition.pick_level_at_connect
     }
-    assert picking == set(GOOGLE_PRODUCTS)
+    assert picking == set(GOOGLE_PRODUCTS) | {
+        "box",
+        "grafana",
+        "launchdarkly",
+        "pagerduty",
+    }
     # Every other entry is signed in to at its highest level, as before.
     assert connect_levels(CATALOG["linear"].definition) == ["write"]
     assert connect_levels(CATALOG["google-docs"].definition) == ["read", "write"]
+    for slug in (
+        "box",
+        "grafana",
+        "launchdarkly",
+        "pagerduty",
+    ):
+        assert connect_levels(CATALOG[slug].definition) == ["read", "write"]
+    for slug in ("calendly", "canva", "miro", "zoom"):
+        assert connect_levels(CATALOG[slug].definition) == ["write"]
 
 
 def test_google_workspace_is_replaced_by_the_products():

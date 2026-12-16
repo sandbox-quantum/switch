@@ -378,7 +378,7 @@ class AppService implements IInitializable, IDisposable {
     return result.filePaths[0];
   }
 
-  async openSelectZipFileDialog(args: {
+  async openSelectSkillFileDialog(args: {
     title: string;
     message: string;
   }): Promise<string | undefined> {
@@ -386,7 +386,7 @@ class AppService implements IInitializable, IDisposable {
       title: args.title,
       properties: ['openFile'],
       message: args.message,
-      filters: [{ name: 'Zip archives', extensions: ['zip'] }],
+      filters: [{ name: 'Skill files', extensions: ['zip', 'md'] }],
     });
     if (result.canceled) return undefined;
     return result.filePaths[0];
