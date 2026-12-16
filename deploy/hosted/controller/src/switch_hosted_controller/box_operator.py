@@ -1617,10 +1617,11 @@ EXISTS_UNREAD: dict = {}
 
 
 BOX_MAP_TRIES = 5
-# A held removal that hasn't moved on (namespace gone, a volume fewer) for this long, Core's claim lease, is let go
-# with an alert, so one removal stuck on the cluster never holds up every other: Core offers the removals nobody has
-# claimed first, then the least recently claimed, so this one comes back after the others.
-REMOVAL_STALL_S = 15 * 60.0
+# A held removal that hasn't moved on (namespace gone, a volume fewer) for this long is let go with an alert, so one
+# removal stuck on the cluster never holds up every other. It's under Core's 15-minute claim lease, so the next claim
+# skips this one while its lease runs (#2818); after that Core offers the removals nobody has claimed first, then the
+# least recently claimed, so it comes back after the others.
+REMOVAL_STALL_S = 10 * 60.0
 # A cluster call in a box's steps that fails for a reason that may pass (a 5xx, a 429, a timeout, no connection) is
 # tried again after these waits; still failing, it's reported to Core as a failure, so the person sees an error at
 # once and can retry, rather than the box sitting queued while the action's lease runs out.
@@ -2283,6 +2284,7 @@ class BoxOperator:
         now = self._clock()
         if held.get("waiting_on") != reason:
             held["waiting_on"], held["since"] = reason, now
+            logger.warning("Box %s: removal waiting: %s.", held["namespace"], reason)
             return
         if now - held["since"] < REMOVAL_STALL_S:
             return
