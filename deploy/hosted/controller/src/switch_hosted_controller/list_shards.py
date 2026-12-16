@@ -48,6 +48,9 @@ SHARD_SEAL_BYTES = 512 * 1024
 HARD_MAX_BYTES = 960 * 1024
 #: The longest entry ever written (key and value, in bytes). Real entries are under 100.
 MAX_ENTRY_BYTES = 512
+#: The labels a shard made new is given: exactly the ones the cluster's policies match a list on, and nothing copied
+#: from the base, so another tool's tracking labels (Argo CD's, say) never mark a shard it didn't make, and prune it.
+SHARD_LABELS = {"app.kubernetes.io/managed-by": "switch-hosted"}
 #: Conflicting ids named in one alert line; the count is always given.
 MAX_CONFLICTS_LOGGED = 20
 #: Annotations the cluster acts on in a Secret: one naming a service account has the cluster fill it with that
