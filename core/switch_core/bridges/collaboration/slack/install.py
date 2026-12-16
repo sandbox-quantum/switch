@@ -207,7 +207,7 @@ class SlackAppInstaller(MessagingAppInstaller):
             platform_data={},
         )
 
-    async def revoke(self, *, bot_token: str) -> None:
+    async def revoke(self, *, bot_token: str, external_workspace_id: str) -> None:
         try:
             response = await AsyncWebClient(token=bot_token).auth_revoke()
         except (aiohttp.ClientError, TimeoutError) as error:

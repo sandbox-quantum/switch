@@ -169,7 +169,7 @@ class TestTheWebhookHalfIsStubbed:
 
     async def test_revoke_raises(self, installer: DiscordAppInstaller) -> None:
         with pytest.raises(NotImplementedError):
-            await installer.revoke(bot_token="whatever")
+            await installer.revoke(bot_token="whatever", external_workspace_id="G1")
 
     def test_the_app_posts_to_no_webhook(self, installer: DiscordAppInstaller) -> None:
         """So every `/messaging/discord/*` request is answered as if nothing

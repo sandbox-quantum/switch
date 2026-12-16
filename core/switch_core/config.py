@@ -1183,6 +1183,21 @@ class SwitchConfig(BaseSettings):
     telegram_app_bot_token: str | None = None
     telegram_app_webhook_secret: str | None = None
 
+    # The official WhatsApp app: one Meta app, registered as a Tech Provider,
+    # that a customer connects their WhatsApp Business account to through
+    # Meta's Embedded Signup, as opposed to the bring-your-own Meta app whose
+    # credentials an operator pastes into a bridge. Meta grants a token per
+    # business, which lives in the bridge row; the app secret signs every
+    # webhook and every Graph call, so like Teams' credential it lives here
+    # and never in a bridge row. The configuration id names the Embedded
+    # Signup flow configured in Meta's App Dashboard, and the verify token is
+    # the one the app's webhook was registered with. Setting all four is what
+    # enables it; setting some is a startup error.
+    whatsapp_app_id: str | None = None
+    whatsapp_app_secret: str | None = None
+    whatsapp_app_configuration_id: str | None = None
+    whatsapp_app_verify_token: str | None = None
+
     # Public origin (scheme + host, no path) that a messaging platform reaches
     # Switch on: the base of the OAuth redirect and of the three event URLs
     # under `/messaging`, and the one registered with the app.
@@ -2756,6 +2771,34 @@ class SwitchConfig(BaseSettings):
             raise ValueError(
                 "Telegram delivers webhooks only to ports 443, 80, 88 and 8443, "
                 f"and MESSAGING_PUBLIC_URL names port {port}."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_whatsapp_app(self) -> "SwitchConfig":
+        settings = {
+            "WHATSAPP_APP_ID": self.whatsapp_app_id,
+            "WHATSAPP_APP_SECRET": self.whatsapp_app_secret,
+            "WHATSAPP_APP_CONFIGURATION_ID": self.whatsapp_app_configuration_id,
+            "WHATSAPP_APP_VERIFY_TOKEN": self.whatsapp_app_verify_token,
+        }
+        missing = [name for name, value in settings.items() if not value]
+        if len(missing) == len(settings):
+            return self
+        if missing:
+            raise ValueError(
+                "Partial official WhatsApp app config: set all of "
+                f"{' / '.join(settings)}, or none of them. Missing: "
+                f"{', '.join(missing)}."
+            )
+        # The signup page and the webhook Meta posts to are both built from
+        # the public origin, and Meta refuses Embedded Signup on a domain the
+        # app does not list.
+        if not self.messaging_public_url:
+            raise ValueError(
+                "An official WhatsApp app is configured but MESSAGING_PUBLIC_URL "
+                "is not. The signup page and the webhook are served from it, and "
+                "Meta allows Embedded Signup only on a domain listed with the app."
             )
         return self
 

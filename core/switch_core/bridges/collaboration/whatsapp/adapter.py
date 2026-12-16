@@ -12,11 +12,18 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar
 from datetime import UTC, datetime
-from typing import Any, ClassVar, NamedTuple, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, TypeVar
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import Field, ValidationInfo, field_validator
+from pydantic import (
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
+from pydantic.json_schema import SkipJsonSchema
 
 from switch_core.bridges.collaboration.adapter import (
     UNSENT_HTTPX_ERRORS,
@@ -127,6 +134,11 @@ from switch_core.ui_spec import (
     parse_button_press_id,
     to_text,
 )
+
+if TYPE_CHECKING:
+    from switch_core.bridges.collaboration.whatsapp.shared_app import (
+        WhatsAppSharedApp,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -239,7 +251,22 @@ class _WhatsAppMarkup(Markup):
 WHATSAPP_MARKUP = _WhatsAppMarkup()
 
 
+#: What the registration form asks for. It only ever creates a connection on
+#: the operator's own Meta app, so it asks for all five; the model lets the
+#: app's three be absent, because a connection to the official app carries
+#: none (the app is the deployment's) and the validator below decides.
+_FORM_REQUIRED = (
+    "access_token",
+    "app_id",
+    "phone_number_id",
+    "app_secret",
+    "verify_token",
+)
+
+
 class WhatsAppConnectionConfig(BridgeConnectionConfig):
+    model_config = ConfigDict(json_schema_extra={"required": list(_FORM_REQUIRED)})
+
     access_token: str = Field(
         title="Access token",
         description=(
@@ -251,7 +278,8 @@ class WhatsAppConnectionConfig(BridgeConnectionConfig):
             "also works, but expires within hours."
         ),
     )
-    app_id: str = Field(
+    app_id: str | None = Field(
+        default=None,
         title="App ID",
         description=(
             "The numeric ID of your Meta app. App dashboard → App settings → "
@@ -267,7 +295,8 @@ class WhatsAppConnectionConfig(BridgeConnectionConfig):
             "number."
         ),
     )
-    app_secret: str = Field(
+    app_secret: str | None = Field(
+        default=None,
         title="App secret",
         description=(
             "Meta signs every webhook with it, and Switch refuses a webhook "
@@ -275,7 +304,8 @@ class WhatsAppConnectionConfig(BridgeConnectionConfig):
             "→ App secret."
         ),
     )
-    verify_token: str = Field(
+    verify_token: str | None = Field(
+        default=None,
         title="Verify token",
         description=(
             "Any string you choose. Enter the same string as the Verify token "
@@ -284,12 +314,31 @@ class WhatsAppConnectionConfig(BridgeConnectionConfig):
             "the webhook address."
         ),
     )
+    #: Which Meta app the number is connected through. `own_app` is the
+    #: operator's own, whose id, secret and verify token are above, and whose
+    #: webhook is this connection's own address. `shared` is Switch's official
+    #: app, connected through Meta's Embedded Signup: its id and secret are
+    #: the deployment's (`WhatsAppSharedApp`), and its webhook is the one
+    #: address every connection to it shares. Hidden from the form, which only
+    #: creates the first; the install flow writes the second.
+    event_delivery: SkipJsonSchema[Literal["own_app", "shared"]] = "own_app"
+    #: The WhatsApp Business account the number is in, on a connection to the
+    #: official app: the install is the account's, and its events are routed
+    #: by it.
+    waba_id: SkipJsonSchema[str | None] = None
+    #: The two-step verification PIN Switch registered the number with, which
+    #: registering it again needs. Only on a connection to the official app
+    #: whose number Switch registered; one already registered keeps the PIN
+    #: its business set.
+    two_step_pin: SkipJsonSchema[str | None] = None
 
     @field_validator(
         "access_token", "app_id", "phone_number_id", "app_secret", "verify_token"
     )
     @classmethod
-    def _not_blank(cls, value: str, info: ValidationInfo) -> str:
+    def _not_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None:
+            return None
         stripped = value.strip()
         if not stripped:
             raise ValueError(f"{info.field_name} is empty.")
@@ -308,12 +357,41 @@ class WhatsAppConnectionConfig(BridgeConnectionConfig):
 
     @field_validator("app_id")
     @classmethod
-    def _numeric_app_id(cls, value: str) -> str:
-        if not value.isdigit():
+    def _numeric_app_id(cls, value: str | None) -> str | None:
+        if value is not None and not value.isdigit():
             raise ValueError(
                 "app_id is the numeric App ID on the app's App settings → Basic page."
             )
         return value
+
+    @model_validator(mode="after")
+    def _app_matches_delivery(self) -> WhatsAppConnectionConfig:
+        """Refuse the half-states that look configured and cannot work: a
+        connection on the operator's own app without that app's id, secret or
+        verify token, and a connection to the official app carrying an app of
+        its own, or no WhatsApp Business account to be routed by."""
+        own_app = {
+            "app_id": self.app_id,
+            "app_secret": self.app_secret,
+            "verify_token": self.verify_token,
+        }
+        if self.event_delivery == "own_app":
+            missing = [name for name, value in own_app.items() if not value]
+            if missing:
+                raise ValueError(f"{', '.join(missing)} is required.")
+            return self
+        carried = [name for name, value in own_app.items() if value]
+        if carried:
+            raise ValueError(
+                f"{', '.join(carried)} must be empty on a connection to the "
+                "official WhatsApp app, whose app is the deployment's."
+            )
+        if not self.waba_id or not self.waba_id.isdigit():
+            raise ValueError(
+                "A connection to the official WhatsApp app needs the numeric id "
+                "of its WhatsApp Business account."
+            )
+        return self
 
 
 class WhatsAppAdapter(PlatformAdapter):
@@ -388,12 +466,17 @@ class WhatsAppAdapter(PlatformAdapter):
         super().__init__()
         self._config = config
         self._http = httpx.AsyncClient(timeout=30)
-        self._client = WhatsAppGraphClient(
-            http=self._http,
-            token=config.access_token,
-            app_secret=config.app_secret,
-            phone_number_id=config.phone_number_id,
-        )
+        # A connection to the official app is handed the deployment's app
+        # secret as it starts (`attach_shared_app`), and has no client until
+        # then.
+        self._graph: WhatsAppGraphClient | None = None
+        if config.app_secret is not None:
+            self._graph = WhatsAppGraphClient(
+                http=self._http,
+                token=config.access_token,
+                app_secret=config.app_secret,
+                phone_number_id=config.phone_number_id,
+            )
         # The business number's digits, for its `wa.me` link: from the
         # webhook's metadata, or asked of Graph the first time it is needed.
         self._business_number: str | None = None
@@ -426,9 +509,26 @@ class WhatsAppAdapter(PlatformAdapter):
         per app, not per number, so a second bridge on the same app (even for
         another of its numbers) would take the callback from the first. Read
         through the config model, so the key is the value `verify_credentials`
-        checked and not its raw spelling."""
+        checked and not its raw spelling.
+
+        The official app is the exception: every connection to it shares the
+        one app and its one webhook, which routes each event by the account
+        it is for. Such a connection claims its phone number."""
         config = WhatsAppConnectionConfig.model_validate(connection_config)
+        if config.event_delivery == "shared":
+            return f"WhatsApp phone number {config.phone_number_id}"
         return f"WhatsApp Meta app {config.app_id}"
+
+    @classmethod
+    def editable_config_keys(
+        cls, connection_config: Mapping[str, object]
+    ) -> frozenset[str] | None:
+        """Nothing on a connection to the official app is the admin's to
+        change: its token, number and account are what Embedded Signup
+        granted, and connecting another number is signing up again."""
+        if connection_config.get("event_delivery") == "shared":
+            return frozenset()
+        return None
 
     @classmethod
     async def verify_credentials(
@@ -444,8 +544,14 @@ class WhatsAppAdapter(PlatformAdapter):
         the app's own id and secret, which proves the secret is that app's;
         then the phone number is read back with the token. The verify token is
         checked by Meta itself, when the address is saved.
+
+        A connection to the official app has no app of its own to check: its
+        token was checked against the deployment's app as it was installed.
         """
         config = WhatsAppConnectionConfig.model_validate(connection_config)
+        if config.event_delivery == "shared":
+            return
+        assert config.app_id is not None and config.app_secret is not None
         async with httpx.AsyncClient(timeout=30) as http:
             client = WhatsAppGraphClient(
                 http=http,
@@ -608,6 +714,12 @@ class WhatsAppAdapter(PlatformAdapter):
         on_app_joined: Callable[[InboundAppJoin], Awaitable[None]],
     ) -> None:
         """Opens nothing: WhatsApp delivers every event to the webhook address."""
+        if self.serves_shared_app and self._graph is None:
+            raise BridgeOperationError(
+                "This connection is to Switch's official WhatsApp app, which "
+                "this deployment has not configured (WHATSAPP_APP_*), so it "
+                "cannot reach WhatsApp."
+            )
         if self.webhook_url is None:
             raise BridgeOperationError(
                 "This deployment has no public https address "
@@ -624,9 +736,46 @@ class WhatsAppAdapter(PlatformAdapter):
     async def stop(self) -> None:
         await self._http.aclose()
 
+    @property
+    def serves_shared_app(self) -> bool:
+        return self._config.event_delivery == "shared"
+
+    def attach_shared_app(self, app: WhatsAppSharedApp) -> None:
+        """Be handed the official app's secret, before starting.
+
+        Only a connection to the official app takes one. Every Graph call
+        carries the app's `appsecret_proof`, so the secret is what the client
+        is built with.
+        """
+        if not self.serves_shared_app:
+            raise ValueError(
+                "a WhatsApp connection on the operator's own Meta app carries "
+                "its own app and cannot be attached to the official one"
+            )
+        self._graph = WhatsAppGraphClient(
+            http=self._http,
+            token=self._config.access_token,
+            app_secret=app.app_secret,
+            phone_number_id=self._config.phone_number_id,
+        )
+
+    @property
+    def _client(self) -> WhatsAppGraphClient:
+        if self._graph is None:
+            raise BridgeOperationError(
+                "This WhatsApp connection is to the official app and has not "
+                "been handed it, so it cannot reach WhatsApp."
+            )
+        return self._graph
+
     # ── Webhooks ─────────────────────────────────────────────────────────────
 
     async def verify_webhook(self, request: WebhookRequest) -> None:
+        if self._config.app_secret is None or self._config.verify_token is None:
+            raise WebhookAuthenticityError(
+                "This connection is to the official WhatsApp app, whose events "
+                "arrive at the app's own address, not this connection's"
+            )
         if request.method == "GET":
             mode = request.query.get("hub.mode", "")
             token = request.query.get("hub.verify_token", "")
@@ -650,7 +799,11 @@ class WhatsAppAdapter(PlatformAdapter):
                 "The signature does not match this connection's app secret"
             )
 
-    def parse_webhook(self, request: WebhookRequest) -> InboundWebhook:
+    @staticmethod
+    def parse_webhook(request: WebhookRequest) -> InboundWebhook:
+        """Static, because the official app's one address reads each change
+        with it before knowing which connection it is for
+        (`WhatsAppAppInstaller.parse_webhook`)."""
         if request.method == "GET":
             challenge = request.query.get("hub.challenge")
             if not challenge:

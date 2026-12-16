@@ -84,7 +84,7 @@ class _RelayInstaller(MessagingAppInstaller):
     async def redeem(self, *, code: str, redirect_uri: str) -> InstallGrant:
         raise NotImplementedError
 
-    async def revoke(self, *, bot_token: str) -> None:
+    async def revoke(self, *, bot_token: str, external_workspace_id: str) -> None:
         raise NotImplementedError
 
     def unsigned_handshake(

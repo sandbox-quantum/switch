@@ -67,7 +67,7 @@ class _Installer:
         self.revoked: list[str] = []
         self.released: list[str] = []
 
-    async def revoke(self, *, bot_token: str) -> None:
+    async def revoke(self, *, bot_token: str, external_workspace_id: str) -> None:
         self.revoked.append(bot_token)
 
     async def release(self, *, external_workspace_id: str) -> None:

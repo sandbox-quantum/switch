@@ -197,6 +197,7 @@ _INSTALL_PLACES: dict[str, tuple[str, str]] = {
     "discord": ("Discord", "server"),
     "teams": ("Microsoft Teams", "organisation"),
     "telegram": ("Telegram", "chat"),
+    "whatsapp": ("WhatsApp", "business account"),
 }
 
 
@@ -235,6 +236,11 @@ def _installed_refusal(installs: list[MessagingInstall]) -> str:
         effect = "revokes Switch's token at Slack and removes this messaging app"
     elif platform == "teams":
         effect = "takes the app out of every team and removes this messaging app"
+    elif platform == "whatsapp":
+        effect = (
+            "stops Meta delivering the account's messages to Switch and removes "
+            "this messaging app"
+        )
     else:
         effect = "removes this messaging app"
     return (

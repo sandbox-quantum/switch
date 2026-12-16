@@ -258,7 +258,7 @@ class TestRevoke:
 
         monkeypatch.setattr(AsyncWebClient, "auth_revoke", fake)
         with pytest.raises(MessagingInstallError, match="Could not reach Slack"):
-            await installer.revoke(bot_token="xoxb-granted")
+            await installer.revoke(bot_token="xoxb-granted", external_workspace_id="T1")
 
 
 class TestParsingAWebhook:

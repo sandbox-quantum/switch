@@ -414,7 +414,7 @@ class TeamsAppInstaller(MessagingAppInstaller):
         """
         await self._app.withdraw_from_org(external_workspace_id)
 
-    async def revoke(self, *, bot_token: str) -> None:
+    async def revoke(self, *, bot_token: str, external_workspace_id: str) -> None:
         raise NotImplementedError(
             "a Teams install has no per-install token to revoke; the app's "
             "credential is deployment config shared by every install"

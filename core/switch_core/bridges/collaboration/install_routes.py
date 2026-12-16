@@ -700,6 +700,31 @@ def create_messaging_install_router(
     ) -> Response:
         return await _inbound(platform, "events", request, background)
 
+    @router.get("/{platform}/events")
+    async def events_check(platform: str, request: Request) -> Response:
+        """A platform checking its events URL with a GET before it posts there.
+
+        Meta's, for the official WhatsApp app: a `hub.challenge` to echo back,
+        with the verify token the app's webhook was registered with. The GET
+        carries no event, so the check is all it can be; anything that does
+        not pass it is refused.
+        """
+        try:
+            answer = service.unsigned_handshake(
+                platform=platform,
+                endpoint="events",
+                query=dict(request.query_params),
+            )
+        except MessagingInstallError:
+            return Response(status_code=404)
+        if answer is None:
+            logger.warning(
+                "Refused a check of the %s events URL that did not pass", platform
+            )
+            return Response(status_code=403)
+        logger.info("Answered a %s URL verification", platform)
+        return PlainTextResponse(answer)
+
     @router.post("/{platform}/interactive")
     async def interactive(
         platform: str, request: Request, background: BackgroundTasks
