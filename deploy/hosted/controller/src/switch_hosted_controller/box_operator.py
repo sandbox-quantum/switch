@@ -46,6 +46,7 @@ from .box_image_rollout import (
     Rollout,
     RolloutKube,
     RolloutSettings,
+    drain_backlog,
     rollout_pass,
     rollout_summary,
     short_digest,
@@ -1855,7 +1856,9 @@ def with_box(
 
 
 class OperatorCore(Protocol):
-    def claim(self, report: dict | None = None) -> dict | None: ...
+    def claim(
+        self, report: dict | None = None, wait: bool = True
+    ) -> dict | None: ...  # without the long-poll when not `wait`
     def is_open(
         self, action_id: str, claim_token: str
     ) -> bool: ...  # the bind is still this claim's
@@ -2060,10 +2063,17 @@ class BoxOperator:
             "boxes": sorted(set(live.values())),
         }
 
+    def _core_claim(self, report: dict) -> dict | None:
+        """A claim, without the long wait while critical boxes are still to move (`Rollout.backlog`), so the next
+        chunk goes right after."""
+        if self._rollout.backlog:
+            return self._core.claim(report, wait=False)
+        return self._core.claim(report)
+
     def _claim(self) -> dict | None:
         report = self.report()
         try:
-            claimed = self._core.claim(report)
+            claimed = self._core_claim(report)
             if MOVABLE_KEY in report:
                 self._rollout.movable_refused_since = None
                 self._rollout.movable_refused_alerted = False
@@ -2085,13 +2095,13 @@ class BoxOperator:
             if "rollout" in report:
                 report["rollout"] = summary_for_older_core(report["rollout"])
             try:
-                return self._core.claim(report)
+                return self._core_claim(report)
             except HTTPError as error:
                 if error.code != 422 or not any(key in report for key in INVENTORY_KEYS):
                     raise
         self._inventory_refused_until = self._clock() + INVENTORY_RETRY_S
         logger.info("Core doesn't take the box map report; claiming without it for an hour.")
-        return self._core.claim({k: v for k, v in report.items() if k not in INVENTORY_KEYS})
+        return self._core_claim({k: v for k, v in report.items() if k not in INVENTORY_KEYS})
 
     def _note_movable_refused(self) -> None:
         now = self._clock()
@@ -2117,7 +2127,8 @@ class BoxOperator:
         self.rollout_once()
         raw = self._claim()
         if raw is None:
-            return False
+            # Busy while critical boxes wait to move: the next round moves the next chunk at once.
+            return bool(self._rollout.backlog)
         try:
             action = ProvisionAction.parse(raw)
         except ActionError as error:
@@ -2476,6 +2487,9 @@ class BoxOperator:
         if self._rollout_kube is None:
             return
         now = self._clock()
+        if self._rollout.backlog:
+            self._drain(now)
+            return
         if self._rollout_checked is not None and now - self._rollout_checked < ROLLOUT_RECHECK_S:
             return
         self._rollout_checked = now
@@ -2535,6 +2549,23 @@ class BoxOperator:
                     self._rollout_failed_passes,
                 )
             self._rollout_failed_passes = 0
+        self._save_rollout(now)
+
+    def _drain(self, now: float) -> None:
+        """The next chunk of critical boxes the last pass left. Never raises."""
+        rollout = self._config.rollout
+        settings = RolloutSettings(
+            image=self._config.image,
+            allowed=self._config.allowed_images,
+            canary=rollout.canary,
+            paused=rollout.paused,
+            urgency=rollout.urgency,
+        )
+        try:
+            drain_backlog(self._rollout_kube, self._rollout, settings, now)  # type: ignore[arg-type]
+        except Exception as error:
+            logger.warning("Box image update chunk not moved (%s).", type(error).__name__)
+            self._rollout.backlog = []
         self._save_rollout(now)
 
     def _ask_core(self, now: float) -> None:

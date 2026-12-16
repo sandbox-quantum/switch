@@ -52,6 +52,9 @@ DEFAULT_STOP_FAILURE_SHARE = 0.02
 # The stop ALERT names at most this many of the boxes whose failed wakes counted (namespaces only).
 MAX_NAMED_FAILURES = 20
 DEFAULT_MAX_MOVES_PER_PASS = 150
+# A critical update moves its boxes in chunks this size, with no cap on the total: the operator claims between
+# chunks so new boxes aren't held up.
+CRITICAL_CHUNK = 150
 # The earlier targets the rollout remembers, with their urgency.
 MAX_HISTORY = 20
 # The order boxes are moved in within a pass, under the speed limit (after boxes Core put to sleep for the update).
@@ -199,6 +202,9 @@ class Rollout:
     baseline_done: bool = False
     # The boxes to ask Core about after this pass (not saved): those whose wake is being checked.
     ask: frozenset[str] = frozenset()
+    # Critical boxes asleep that the last pass left for the chunks right after it (not saved: the next pass finds
+    # them again).
+    backlog: list[str] = field(default_factory=list)
     # Canaries on the target that are asleep while the gate holds, for Core to wake (not saved).
     wake: frozenset[str] = frozenset()
     # Since when the canary gate has held everyone else back, and whether that has been alerted.
@@ -704,8 +710,31 @@ def _move_pass(
     for stage in sorted((g for g in groups if g != "canary"), key=_move_rank):
         order += [(stage, ns) for ns in groups[stage] if ns not in put_to_sleep]
     by_stage: dict[str, int] = dict.fromkeys(groups, 0)
+    # A critical update puts speed first: its boxes (canaries aside) aren't held to the speed limit. One chunk moves
+    # in this pass and the rest wait in `backlog` for the chunks right after (`drain_backlog`), with the operator's
+    # claims in between.
+    critical = [(stage, ns) for stage, ns in order if stage == "critical"]
+    others = [(stage, ns) for stage, ns in order if stage != "critical"]
+    canaries = [item for item in others if item[0] == "canary"]
+    rest = [item for item in others if item[0] != "canary"]
     left = settings.max_moves_per_pass
-    for stage, ns in order:
+    for stage, ns in canaries:
+        if left <= 0:
+            break
+        moved = _move_asleep(kube, [ns], current, stage, settings, state, now, left)
+        by_stage[stage] += moved
+        left -= moved
+    chunk = CRITICAL_CHUNK
+    state.backlog = []
+    for stage, ns in critical:
+        if chunk <= 0:
+            if _asleep(current[ns]):
+                state.backlog.append(ns)
+            continue
+        moved = _move_asleep(kube, [ns], current, stage, settings, state, now, chunk)
+        by_stage[stage] += moved
+        chunk -= moved
+    for stage, ns in rest:
         if left <= 0:
             break
         moved = _move_asleep(kube, [ns], current, stage, settings, state, now, left)
@@ -730,6 +759,34 @@ def _move_pass(
     else:
         _note_stall(state, at, len(state.movable), moved_now, settings, now)
     return at
+
+
+def drain_backlog(kube: RolloutKube, state: Rollout, settings: RolloutSettings, now: float) -> int:
+    """The next chunk (`CRITICAL_CHUNK`) of the critical boxes a pass left (`Rollout.backlog`), each read again just
+    before its write and moved only if still asleep. How many moved."""
+    chunk, state.backlog = state.backlog[:CRITICAL_CHUNK], state.backlog[CRITICAL_CHUNK:]
+    if state.stopped is not None or settings.paused or state.image != settings.image:
+        state.backlog = []
+        return 0
+    current: dict[str, dict] = {}
+    for ns in chunk:
+        try:
+            sts = kube.statefulset(ns)
+        except Exception as error:  # this box waits for the next pass
+            logger.warning("Box not read for its move (%s): namespace=%s", type(error).__name__, ns)
+            continue
+        if sts is not None and _asleep(sts) and not _on(sts, settings.image):
+            current[ns] = sts
+    moved = _move_asleep(
+        kube, list(current), current, "critical", settings, state, now, len(current)
+    )
+    if moved:
+        logger.info(
+            "Box image update moved %d more critical box(es) to the target image; %d left.",
+            moved,
+            len(state.backlog),
+        )
+    return moved
 
 
 def _move_asleep(

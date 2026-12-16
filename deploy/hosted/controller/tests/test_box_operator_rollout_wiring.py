@@ -1041,3 +1041,33 @@ def test_the_update_history_survives_a_restart() -> None:
     back = Rollout(image=TARGET)
     progress_from_json(progress_to_json(state, 0.0, 0.0), back, 0.0, 0.0)
     assert back.history == [(OLD, "critical")] and back.urgency == "low"
+
+
+def test_a_critical_backlog_drains_chunk_by_chunk_with_a_claim_between_each() -> None:
+    boxes = [f"agents-box-k1-{i:016x}" for i in range(1, 1001)]
+    kube = FakeKube()
+    kube.boxes = {f"m-{i}": ns for i, ns in enumerate(boxes)}
+    rollout_kube = RolloutKube(boxes)
+    events: list[str] = []
+
+    class Core(FakeCore):
+        def claim(self, report=None, wait=True):  # type: ignore[no-untyped-def]
+            events.append(f"claim wait={wait} moved={len(rollout_kube.written)}")
+            return super().claim(report)
+
+    op = BoxOperator(
+        Core(),
+        kube,
+        cfg(allowed_images=[OLD], rollout={"urgency": "critical"}),
+        clock=Clock(),
+        rollout_kube=rollout_kube,
+    )
+    rounds = 0
+    while len(rollout_kube.written) < 1000:
+        assert (
+            op.run_once() is True or len(rollout_kube.written) == 1000
+        )  # busy while the backlog drains
+        rounds += 1
+    assert rounds == 7  # 150 a chunk
+    # A claim after every chunk, without the long wait while there's more to move.
+    assert events[0] == "claim wait=False moved=150" and events[5] == "claim wait=False moved=900"

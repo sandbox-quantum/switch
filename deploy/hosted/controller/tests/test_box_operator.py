@@ -85,7 +85,7 @@ class FakeCore:
         self.calls: list[tuple] = []
         self.reports: list = []  # what each claim told Core (revision and capabilities)
 
-    def claim(self, report=None):  # type: ignore[no-untyped-def]
+    def claim(self, report=None, wait=True):  # type: ignore[no-untyped-def]
         self.reports.append(report)
         return self.actions.pop(0) if self.actions else None
 

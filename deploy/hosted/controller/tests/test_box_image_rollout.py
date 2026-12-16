@@ -1251,3 +1251,41 @@ def test_a_box_on_an_image_the_history_doesn_t_know_counts_as_behind_on_every_up
     s = settings(image=NEWER, allowed=frozenset({OLD, NEW, unknown}), urgency="high")
     rollout_pass(kube, kube.sts, s, state, 0)
     assert ns(2) in kube.updated
+
+
+# --- Critical: speed first. No move cap; the pass moves a chunk and leaves the rest for chunks right after. ---
+
+
+def test_critical_boxes_move_in_chunks_with_no_cap_on_the_total():
+    from switch_hosted_controller.box_image_rollout import CRITICAL_CHUNK, drain_backlog
+
+    kube = Kube({ns(i): OLD for i in range(1, 10_001)})
+    s = critical(max_moves_per_pass=150)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    assert len(kube.updated) == CRITICAL_CHUNK and len(state.backlog) == 10_000 - CRITICAL_CHUNK
+    chunks = 1
+    while state.backlog:
+        drain_backlog(kube, state, s, 1)
+        chunks += 1
+    assert len(kube.updated) == 10_000 and chunks == -(-10_000 // CRITICAL_CHUNK)
+    assert {m.stage for m in state.moved.values()} == {"critical"}
+
+
+def test_a_backlogged_box_that_woke_meanwhile_is_left_alone():
+    from switch_hosted_controller.box_image_rollout import drain_backlog
+
+    kube = Kube({ns(i): OLD for i in range(1, 400)})
+    state = rollout_pass(kube, kube.sts, critical(), Rollout(), 0)
+    woken = state.backlog[0]
+    kube.sts[woken]["spec"]["replicas"] = 1
+    while state.backlog:
+        drain_backlog(kube, state, critical(), 1)
+    assert woken not in kube.updated
+
+
+def test_low_and_high_keep_the_cap_and_no_backlog():
+    kube = Kube({ns(i): OLD for i in range(1, 400)})
+    state = rollout_pass(
+        kube, kube.sts, settings(canary=frozenset(), max_moves_per_pass=150), Rollout(), 0
+    )
+    assert len(kube.updated) == 150 and state.backlog == []

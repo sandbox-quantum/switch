@@ -375,13 +375,12 @@ class OperatorCoreApi:
             raw = r.read()
             return json.loads(raw) if raw else None
 
-    def claim(self, report: dict | None = None) -> dict | None:
+    def claim(self, report: dict | None = None, wait: bool = True) -> dict | None:
         """Core's next action, telling it this build's template revision and capabilities, waiting up to
         `CLAIM_WAIT_S` for one (a Core from before answers at once). Unknown keys in the answer are ignored
         (`ProvisionAction.parse`)."""
-        return self._call(
-            f"/claim?wait_s={CLAIM_WAIT_S}", report, timeout=CLAIM_WAIT_S + CALL_TIMEOUT_S
-        )
+        wait_s = CLAIM_WAIT_S if wait else 0
+        return self._call(f"/claim?wait_s={wait_s}", report, timeout=wait_s + CALL_TIMEOUT_S)
 
     def _checked(self, action_id: str, claim_token: str) -> str:
         if not ACTION_ID_RE.fullmatch(action_id) or not CLAIM_TOKEN_RE.fullmatch(claim_token):
