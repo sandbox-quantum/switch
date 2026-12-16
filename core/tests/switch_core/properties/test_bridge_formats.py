@@ -8,6 +8,7 @@ Pure functions, so each property runs many more examples than a machine.
 from __future__ import annotations
 
 import re
+from collections import Counter
 
 import hypothesis.strategies as st
 import pytest
@@ -41,16 +42,18 @@ _WORD = st.text(
 # A word with no space to break at, longer than any limit drawn.
 _LONG_WORD = st.text(alphabet="abcdefghij", min_size=60, max_size=400)
 _PROSE = st.lists(st.one_of(_WORD, _WORD, _WORD, _LONG_WORD), max_size=40).map(" ".join)
-_FENCE = st.sampled_from(["```", "````", "~~~"])
-_INFO = st.sampled_from(["", "python", "ts", "json"])
+_FENCE = st.sampled_from(["```", "````", "~~~", "~~~~"])
+_INFO = st.sampled_from(["", "python", "ts", "json", "md"])
 _INDENT = st.sampled_from(["", " ", "   ", "    "])
+_TRAILING_SPACE = st.sampled_from(["", " ", "   "])
 
 
 @st.composite
 def _blocks(draw: st.DrawFn) -> list[str]:
     """Lines of one block: prose, a blank line, a fenced code block (closed
-    or, last of all, left open), or a line that starts with backticks and is
-    not a fence."""
+    or, last of all, left open; indented 0–4 spaces, with optional inner
+    non-closing fence-shaped lines and trailing whitespace on closers), or a
+    line that starts with backticks and is not a fence."""
     kind = draw(st.sampled_from(["prose", "blank", "code", "ticks"]))
     if kind == "prose":
         return [draw(_INDENT) + draw(_PROSE)]
@@ -59,9 +62,23 @@ def _blocks(draw: st.DrawFn) -> list[str]:
     if kind == "ticks":
         return [f"```{draw(_WORD)}``` {draw(_PROSE)}"]
     fence = draw(_FENCE)
-    body = draw(st.lists(_PROSE, max_size=8))
+    other = "~~~" if fence[0] == "`" else "```"
+    inner_line = st.one_of(
+        _PROSE,
+        st.just(f"{fence} not a close"),
+        st.just(other),
+        st.just("    " + fence),
+        st.just(fence[:-1]) if len(fence) > 3 else _PROSE,
+    )
+    body = draw(st.lists(inner_line, max_size=8))
     closed = draw(st.booleans())
-    return [fence + draw(_INFO), *body, *([fence] if closed else [])]
+    open_indent = draw(_INDENT)
+    close_indent = draw(_INDENT)
+    info = draw(_INFO)
+    if fence[0] == "~" and draw(st.booleans()):
+        info = f" {info}`x"
+    closer = close_indent + fence + draw(_TRAILING_SPACE)
+    return [open_indent + fence + info, *body, *([closer] if closed else [])]
 
 
 @st.composite
@@ -81,10 +98,28 @@ def _fence_line(line: str) -> bool:
 
 def _text(content: str) -> str:
     """What `content` says: every character but whitespace, in order, with
-    its fence lines left out, since a split adds and repeats those."""
-    return "".join(
-        "".join(line.split()) for line in content.split("\n") if not _fence_line(line)
-    )
+    actual opening/closing fence lines left out (keeping inner code lines that
+    merely look like another fence)."""
+    kept: list[str] = []
+    marker: str | None = None
+    for line in content.split("\n"):
+        text = line.lstrip(" ")
+        indent = len(line) - len(text)
+        run = len(text) - len(text.lstrip(text[:1])) if text[:1] in "`~" else 0
+        if marker is None:
+            if indent <= 3 and run >= 3 and _fence_line(line):
+                marker = text[:run]
+                continue
+        elif (
+            indent <= 3
+            and text.startswith(marker[0])
+            and run >= len(marker)
+            and not text[run:].strip()
+        ):
+            marker = None
+            continue
+        kept.append("".join(line.split()))
+    return "".join(kept)
 
 
 def _open_at_end(part: str) -> bool:
@@ -128,6 +163,40 @@ def test_a_split_fits_the_limit_and_keeps_what_was_said(
 @pytest.mark.property("bridge.split-preserves-content")
 @settings(_many())
 @given(
+    fence=_FENCE,
+    info=_INFO,
+    indent=st.sampled_from(["", " ", "   "]),
+    code_lines=st.lists(_WORD, min_size=15, max_size=40),
+    limit=st.integers(min_value=60, max_value=140),
+)
+def test_a_split_code_block_reopens_with_its_marker_and_language(
+    fence: str,
+    info: str,
+    indent: str,
+    code_lines: list[str],
+    limit: int,
+) -> None:
+    """When a fenced code block is split across parts, every earlier part closes
+    with the block's own marker and every reopened part starts with the block's
+    marker and language info string."""
+    body = f"{indent}{fence}{info}\n" + "\n".join(code_lines) + f"\n{indent}{fence}"
+    parts = split_markdown(body, limit)
+    note(f"parts: {parts!r}")
+
+    expected_reopener = fence + info if len(fence + info) <= limit // 4 else fence
+    for index, part in enumerate(parts):
+        assert len(part) <= limit
+        assert not _open_at_end(part), f"part {index} leaves a fence open"
+    if len(parts) > 1:
+        for part in parts[:-1]:
+            assert part.endswith(f"\n{fence}")
+        for part in parts[1:]:
+            assert part.startswith(f"{expected_reopener}\n")
+
+
+@pytest.mark.property("bridge.split-preserves-content")
+@settings(_many())
+@given(
     lines=st.lists(_WORD.map(lambda w: w * 3), min_size=1, max_size=60),
     limit=st.integers(min_value=40, max_value=400),
 )
@@ -143,7 +212,12 @@ def test_a_split_on_line_boundaries_joins_back_to_the_original(
 
 # ── Slack ────────────────────────────────────────────────────────────────────
 
-_PEOPLE = {"alice": "U0ALICE", "bob.smith": "U0BOB", "carol-x": "W0CAROL"}
+_PEOPLE = {
+    "alice": "U0ALICE",
+    "bob": "U0OTHER",
+    "bob.smith": "U0BOB",
+    "carol-x": "W0CAROL",
+}
 
 
 def _slack() -> SlackAdapter:
@@ -169,7 +243,8 @@ _PLAIN = st.text(
     max_size=20,
 ).filter(lambda text: not re.search(r"&(?:amp|lt|gt);", text))
 _MENTION = st.tuples(
-    st.sampled_from(sorted(_PEOPLE)), st.sampled_from(["", ".", ",", "!", "?", ":"])
+    st.sampled_from(sorted(_PEOPLE)),
+    st.sampled_from(["", ".", "...", "-", "_", ",", "!", "?", ":"]),
 ).map(lambda m: f"@{m[0]}{m[1]}")
 # Path segments with balanced parentheses, as in an encyclopedia's
 # `Mercury_(planet)`; Markdown ends a link at an unbalanced one.
@@ -228,11 +303,15 @@ def test_a_body_sent_to_slack_reads_back_as_written(body: str) -> None:
 def test_a_known_person_named_in_a_body_is_mentioned_on_slack(body: str) -> None:
     adapter = _slack()
     sent = adapter.translate_outbound(body)
-    named = set(re.findall(r"@([a-z.-]+?)[.,!?:]?(?=\s|$)", body))
+    counts = Counter(
+        re.findall(r"(?:^|(?<=\s))@([a-z.-]+?)(?:\.\.\.|[.,!?:_-])?(?=\s|$)", body)
+    )
     note(f"sent to Slack: {sent!r}")
 
-    for name in named & set(_PEOPLE):
-        assert f"<@{_PEOPLE[name]}>" in sent, f"@{name} is not a Slack mention"
+    for name, user_id in _PEOPLE.items():
+        assert sent.count(f"<@{user_id}>") == counts[name], (
+            f"@{name} mention count mismatch"
+        )
 
 
 @pytest.mark.property("bridge.slack-markup-roundtrip")

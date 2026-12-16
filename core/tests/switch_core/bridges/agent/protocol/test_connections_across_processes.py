@@ -1841,6 +1841,10 @@ class TestTheRecheck:
         no longer waiting, so a pass that took any keeps no fingerprint, and
         the next one reads."""
         _, b = processes
+        # Stop background signal/watcher loops so no concurrent recheck_all()
+        # runs after the pass that takes the command and re-populates
+        # `_fingerprints` before the assertion.
+        await _stop_process(b)
         await b.shared.recheck_all()
         async with session_factory() as session:
             session.add(

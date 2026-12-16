@@ -44,6 +44,7 @@ export interface ScenarioHeader {
  */
 export type Prerequisite =
   | 'mattermost'
+  | 'slack-sim'
   | 'agent-dir'
   | 'gateway-ui'
   | 'agentic-models'
@@ -137,6 +138,8 @@ function satisfied(prerequisite: Prerequisite, env: HarnessEnv): boolean {
   switch (prerequisite) {
     case 'mattermost':
       return env.mattermost !== null;
+    case 'slack-sim':
+      return env.slackSimUrl !== null;
     case 'agent-dir':
       return env.provider.agentRepoDir !== null;
     case 'gateway-ui':
@@ -158,6 +161,8 @@ function describePrerequisite(prerequisite: Prerequisite): string {
   switch (prerequisite) {
     case 'mattermost':
       return 'Mattermost (MATTERMOST_URL, MATTERMOST_TOKEN, MATTERMOST_TEAM)';
+    case 'slack-sim':
+      return 'Fake Slack simulator (SLACK_SIM_URL)';
     case 'agent-dir':
       return 'the session working directory (SWITCH_E2E_AGENT_DIR)';
     case 'gateway-ui':
