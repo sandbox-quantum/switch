@@ -51,12 +51,18 @@ from switch_core.db.models import (
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.db.stores.skill_blob_store import DefaultSkillBlobStore
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.skill_limits import (
     DEFAULT_SKILL_LIMITS,
     SkillLimits,
     set_skill_limits,
 )
+from switch_core.skill_object_client import (
+    InMemoryObjectClient,
+    ObjectStorageUnavailableError,
+)
+from switch_core.skill_storage import reset_skill_blob_store, set_skill_blob_store
 from switch_core.skills_service import (
     attach_skill_to_agent_checked,
     set_skills_change_notifier,
@@ -1030,3 +1036,120 @@ async def test_tools_follow_skill_sharing(
                 await attach_skill(name=kept["name"], agent_name=peer.name)
         finally:
             disable_agent_management()
+
+
+async def test_list_skills_surfaces_storage_unavailable(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`list_skills` maps S3 storage unavailability to the clean RuntimeError."""
+    owner, mgr, _peer = await _seed_owner_agents(session_factory, owner_name="s-s3u")
+    mem = InMemoryObjectClient()
+    set_skill_blob_store(
+        DefaultSkillBlobStore(write_mode="s3", object_client=mem, cache_max_bytes=0)
+    )
+    try:
+        async with session_factory() as session:
+            saved = await _SKILL_STORE.create_with_files(
+                session,
+                Skill(
+                    tenant_id=require_tenant_id(),
+                    slug="s3-unavail",
+                    title="S3 Unavail",
+                    description="Stored in S3.",
+                    owner_id=owner.id,
+                ),
+                content="---\nname: s3-unavail\ndescription: Stored in S3.\n---\n# Hi\n",
+            )
+            await _SKILL_STORE.attach_to_agent(session, mgr.id, saved.skill.id)
+            await session.commit()
+
+        async def _down(key: str, **_kwargs: Any) -> bytes:
+            raise ObjectStorageUnavailableError(f"s3 down for {key}")
+
+        monkeypatch.setattr(mem, "get", _down)
+        init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+        with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
+            with pytest.raises(
+                RuntimeError, match="temporarily unavailable"
+            ) as exc_info:
+                await list_skills()
+            assert type(exc_info.value) is RuntimeError
+    finally:
+        reset_skill_blob_store()
+
+
+async def test_save_skill_missing_object_reports_unavailable_and_writes_nothing(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """`save_skill` on an existing skill whose S3 object is missing raises the
+    clean 'files are unavailable' error and leaves DB, S3, and audit untouched."""
+    _owner, mgr, _peer = await _seed_owner_agents(session_factory, owner_name="s-s3m")
+    mem = InMemoryObjectClient()
+    set_skill_blob_store(
+        DefaultSkillBlobStore(write_mode="s3", object_client=mem, cache_max_bytes=0)
+    )
+    try:
+        init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+        with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
+            created = await save_skill(
+                name="broken-s3",
+                title="Original Title",
+                description="Original desc",
+                content="# Original\n",
+            )
+
+        async with session_factory() as session:
+            before = await _SKILL_STORE.get(session, created["id"])
+            assert before is not None
+            before_updated_at = before.updated_at
+            audit_before = (
+                (
+                    await session.execute(
+                        select(AuditEvent).where(
+                            AuditEvent.action == AuditAction.SKILL_SAVED_BY_AGENT,
+                            AuditEvent.target_id == created["id"],
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert len(audit_before) == 1
+
+        # Remove the S3 object out from under the skill row.
+        assert len(mem.objects) == 1
+        mem.objects.clear()
+
+        with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
+            with pytest.raises(RuntimeError, match="files are unavailable") as exc_info:
+                await save_skill(
+                    name="broken-s3",
+                    title="Updated Title",
+                    description="Updated desc",
+                    content="# Updated\n",
+                )
+            assert type(exc_info.value) is RuntimeError
+
+        assert mem.objects == {}
+        async with session_factory() as session:
+            after = await _SKILL_STORE.get(session, created["id"])
+            assert after is not None
+            assert after.title == "Original Title"
+            assert after.description == "Original desc"
+            assert after.updated_at == before_updated_at
+            audit_after = (
+                (
+                    await session.execute(
+                        select(AuditEvent).where(
+                            AuditEvent.action == AuditAction.SKILL_SAVED_BY_AGENT,
+                            AuditEvent.target_id == created["id"],
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert len(audit_after) == 1
+    finally:
+        reset_skill_blob_store()
