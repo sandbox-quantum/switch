@@ -534,7 +534,7 @@ def test_a_box_that_falls_asleep_later_moves_without_waiting_for_the_others_to_w
 def test_canaries_move_with_the_dropped_boxes_without_waiting_for_them():
     kube = Kube({ns(1): OLD, ns(2): OLD, ns(9): DROPPED})
     state = rollout_pass(kube, kube.sts, settings(), Rollout(), 0)
-    assert kube.updated == [ns(9), ns(1)]
+    assert kube.updated == [ns(1), ns(9)]  # canaries first
     assert state.moved[ns(9)].stage == "dropped" and state.moved[ns(1)].stage == "canary"
     assert state.movable == frozenset({ns(9), ns(1)})
 
@@ -1021,3 +1021,25 @@ def test_a_resume_keeps_known_failing_boxes_failed_but_checks_the_canary_again(c
     for i, box in enumerate((ns(2), ns(3), ns(4)), start=6):
         state = _fail_wake(kube, state, resumed, box, 100 * i)
     assert state.stopped is None and state.failures == 0
+
+
+# --- A speed limit on moves per pass, so a pass stays short when the gate opens on a large fleet. ---
+
+
+def test_at_most_the_cap_moves_in_one_pass_canaries_first():
+    kube = Kube({ns(i): OLD for i in range(1, 1001)} | {ns(2000): DROPPED})
+    s = settings(urgency="low", max_moves_per_pass=150, canary=frozenset({ns(999)}))
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    assert kube.updated[0] == ns(999)  # the canary before anyone
+    kube.wake(ns(999))
+    state = rollout_pass(kube, kube.sts, s, state, 60)
+    assert len(kube.updated) == 2 + 150  # canary, dropped box, then the cap
+    state = rollout_pass(kube, kube.sts, s, state, 120)
+    assert len(kube.updated) == 2 + 300
+    assert len(state.movable) == 1001 - 152  # every box still behind stays movable
+
+
+def test_the_cap_defaults_to_150():
+    from switch_hosted_controller.box_image_rollout import RolloutSettings
+
+    assert RolloutSettings(image=NEW, allowed=frozenset()).max_moves_per_pass == 150

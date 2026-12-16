@@ -51,6 +51,9 @@ DEFAULT_STOP_AFTER_FAILURES = 3
 DEFAULT_STOP_FAILURE_SHARE = 0.02
 # The stop ALERT names at most this many of the boxes whose failed wakes counted (namespaces only).
 MAX_NAMED_FAILURES = 20
+DEFAULT_MAX_MOVES_PER_PASS = 150
+# The order boxes are moved in within a pass, under the speed limit.
+MOVE_ORDER = ("canary", "dropped", "rest", "critical")
 # The canary gate holding everyone else back this long raises an ALERT.
 CANARY_GATE_ALERT_S = 30 * 60.0
 # Core's word on the boxes' health (`Health`) is used for this long after it was given; older, the pass goes on the
@@ -88,6 +91,9 @@ class RolloutSettings:
     stop_failure_share: float = DEFAULT_STOP_FAILURE_SHARE
     # A word that, when it changes, lifts a stop (`rollout.resume`); None: nothing to lift.
     resume: str | None = None
+    # The most boxes moved in one pass: a speed limit, so a pass (and the claims waiting on it) stays short when
+    # the gate opens on a large fleet. Canaries go first, then boxes on a dropped image.
+    max_moves_per_pass: int = DEFAULT_MAX_MOVES_PER_PASS
 
 
 @dataclass(frozen=True)
@@ -598,10 +604,13 @@ def _move_pass(
     the canary gate holds (`gated`), only the canaries can stall it: boxes on a dropped image move whenever they
     sleep, and hold no one up."""
     state.movable = frozenset(ns for boxes in groups.values() for ns in boxes)
-    by_stage = {
-        stage: _move_asleep(kube, boxes, current, stage, settings, state, now)
-        for stage, boxes in groups.items()
-    }
+    by_stage: dict[str, int] = {}
+    left = settings.max_moves_per_pass
+    for stage in sorted(groups, key=MOVE_ORDER.index):
+        by_stage[stage] = _move_asleep(
+            kube, groups[stage][:], current, stage, settings, state, now, left
+        )
+        left -= by_stage[stage]
     moved_now = sum(by_stage.values())
     if moved_now:
         logger.info(
@@ -630,11 +639,14 @@ def _move_asleep(
     settings: RolloutSettings,
     state: Rollout,
     now: float,
+    limit: int,
 ) -> int:
-    """Move each of `namespaces` that is asleep to the target image. How many moved. A box this pass's first read
-    found awake isn't read again: it can't be moved this pass."""
+    """Move each of `namespaces` that is asleep to the target image, at most `limit` of them (the rest go on a later
+    pass). How many moved. A box this pass's first read found awake isn't read again: it can't be moved this pass."""
     moved_now = 0
     for ns in namespaces:
+        if moved_now >= limit:
+            break
         if not _asleep(current[ns]):
             continue
         try:

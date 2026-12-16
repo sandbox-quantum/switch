@@ -806,3 +806,21 @@ def test_core_s_word_on_which_boxes_ran_before_reaches_the_pass() -> None:
         op.run_once()
     assert op._rollout.failed == {BOX_A, BOX_B} and op._rollout.uncounted == {BOX_A, BOX_B}
     assert op._rollout.failures == 0 and op._rollout.stopped is None
+
+
+def test_a_large_fleet_moves_at_the_cap_and_every_round_still_claims() -> None:
+    boxes = [f"agents-box-k1-{i:016x}" for i in range(1, 1001)]
+    kube = FakeKube()
+    kube.boxes = {f"m-{i}": ns for i, ns in enumerate(boxes)}
+    rollout_kube = RolloutKube(boxes)
+    clock = Clock()
+    op = operator(kube, rollout_kube, clock, rollout={"urgency": "critical"})
+    for round_ in range(1, 4):
+        op.run_once()
+        assert len(op._core.reports) == round_  # the claim still goes each round
+        assert len(rollout_kube.written) == 150 * round_
+        clock.now += ROLLOUT_RECHECK_S
+    assert cfg(rollout={"max_moves_per_pass": 20}).rollout.max_moves_per_pass == 20
+    for bad in (0, 10_001, 1.5, True):
+        with pytest.raises(ConfigError):
+            cfg(rollout={"max_moves_per_pass": bad})

@@ -31,6 +31,7 @@ from uuid import UUID
 
 from . import server_endpoint as endpoint
 from .box_image_rollout import (
+    DEFAULT_MAX_MOVES_PER_PASS,
     DEFAULT_READY_WITHIN_S,
     DEFAULT_SOAK_S,
     DEFAULT_STOP_AFTER_FAILURES,
@@ -170,6 +171,8 @@ class RolloutConfig:
     stop_failure_share: float = DEFAULT_STOP_FAILURE_SHARE
     # Change it to lift a stop once the cause is dealt with; None: nothing to lift.
     resume: str | None = None
+    # The most boxes moved in one pass (a speed limit, not batches).
+    max_moves_per_pass: int = DEFAULT_MAX_MOVES_PER_PASS
 
 
 def rollout_config_from(raw: Any) -> RolloutConfig:
@@ -187,6 +190,7 @@ def rollout_config_from(raw: Any) -> RolloutConfig:
         "stop_after_failures",
         "stop_failure_share",
         "resume",
+        "max_moves_per_pass",
     }
     if unknown:
         raise ConfigError(f"unknown rollout keys: {sorted(unknown)}")
@@ -231,6 +235,9 @@ def rollout_config_from(raw: Any) -> RolloutConfig:
         raise ConfigError(
             "rollout.resume must be a word of 1 to 64 letters, digits, '.', '_' or '-'"
         )
+    moves = raw.get("max_moves_per_pass", DEFAULT_MAX_MOVES_PER_PASS)
+    if not isinstance(moves, int) or isinstance(moves, bool) or not 1 <= moves <= 10_000:
+        raise ConfigError("rollout.max_moves_per_pass must be a whole number from 1 to 10000")
     return RolloutConfig(
         paused=paused,
         canary=frozenset(canary),
@@ -240,6 +247,7 @@ def rollout_config_from(raw: Any) -> RolloutConfig:
         stop_after_failures=after,
         stop_failure_share=float(share),
         resume=resume,
+        max_moves_per_pass=moves,
     )
 
 
@@ -2392,6 +2400,7 @@ class BoxOperator:
                 stop_after_failures=rollout.stop_after_failures,
                 stop_failure_share=rollout.stop_failure_share,
                 resume=rollout.resume,
+                max_moves_per_pass=rollout.max_moves_per_pass,
             )
             health = self._health if self._health_for == self._config.image else None
             self._rollout = rollout_pass(
