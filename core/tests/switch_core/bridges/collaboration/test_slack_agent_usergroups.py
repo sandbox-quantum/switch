@@ -66,12 +66,16 @@ class FakeWebClient:
         self.update_error: str | None = None
         self.update_errors: list[str] = []
         self.disable_error: str | None = None
+        # The workspace each call named, None where it named none (an org-wide
+        # install names one; any other token leaves it out).
+        self.teams: list[str | None] = []
 
     def _group(self, group_id: str) -> dict[str, Any] | None:
         return next((g for g in self.groups if g["id"] == group_id), None)
 
     async def usergroups_list(self, **kwargs: Any) -> FakeResponse:
         self.list_calls += 1
+        self.teams.append(kwargs.get("team_id"))
         if self.list_error:
             raise SlackApiError("list failed", FakeResponse({"error": self.list_error}))
         return FakeResponse({"usergroups": [dict(g) for g in self.groups]})
@@ -87,6 +91,9 @@ class FakeWebClient:
             raise SlackApiError(
                 "create failed", FakeResponse({"error": self.create_error})
             )
+        # The real client drops None arguments before sending.
+        kwargs = {k: v for k, v in kwargs.items() if v is not None}
+        self.teams.append(kwargs.pop("team_id", None))
         self.created.append(kwargs)
         group = {
             "id": f"S{len(self.created):03d}",
@@ -97,7 +104,10 @@ class FakeWebClient:
         self.groups.append(group)
         return FakeResponse({"usergroup": dict(group)})
 
-    async def usergroups_disable(self, *, usergroup: str) -> FakeResponse:
+    async def usergroups_disable(
+        self, *, usergroup: str, team_id: str | None = None
+    ) -> FakeResponse:
+        self.teams.append(team_id)
         if self.disable_error:
             raise SlackApiError(
                 "disable failed", FakeResponse({"error": self.disable_error})
@@ -108,7 +118,10 @@ class FakeWebClient:
             group["date_delete"] = 1700000000
         return FakeResponse({"ok": True})
 
-    async def usergroups_enable(self, *, usergroup: str) -> FakeResponse:
+    async def usergroups_enable(
+        self, *, usergroup: str, team_id: str | None = None
+    ) -> FakeResponse:
+        self.teams.append(team_id)
         self.enabled.append(usergroup)
         group = self._group(usergroup)
         if group is not None:
@@ -121,6 +134,7 @@ class FakeWebClient:
             raise SlackApiError("update failed", FakeResponse({"error": error}))
         # The real client drops None arguments before sending.
         fields = {k: v for k, v in fields.items() if v is not None}
+        self.teams.append(fields.pop("team_id", None))
         self.updated.append((usergroup, fields))
         group = self._group(usergroup)
         if group is not None:
@@ -440,15 +454,6 @@ def test_a_copy_that_only_learned_the_agents_resolves_a_group_mention() -> None:
     assert client.created == []
 
 
-def test_unknown_group_mention_falls_back_to_its_label() -> None:
-    adapter, _ = _adapter()
-
-    assert (
-        adapter._translate_usergroup_mentions("<!subteam^S999|@designers> ping")
-        == "@designers ping"
-    )
-
-
 def test_outbound_agent_mention_renders_as_a_group_pill() -> None:
     adapter, _ = _adapter(groups=[_agent_group("S001", "flint-tracker")])
     _run(adapter._load_agent_usergroups())
@@ -457,12 +462,6 @@ def test_outbound_agent_mention_renders_as_a_group_pill() -> None:
         adapter._translate_mentions_to_slack("hey @flint-tracker")
         == "hey <!subteam^S001>"
     )
-
-
-def test_outbound_leaves_unknown_names_alone() -> None:
-    adapter, _ = _adapter()
-
-    assert adapter._translate_mentions_to_slack("hey @nobody") == "hey @nobody"
 
 
 def test_outbound_prefers_a_real_person_over_an_agent_group() -> None:

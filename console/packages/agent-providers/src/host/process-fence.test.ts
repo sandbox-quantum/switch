@@ -180,7 +180,9 @@ it.skipIf(process.platform === 'win32')(
       await killProcessTree(parentPid);
       await exited;
       expect(() => process.kill(parentPid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
-      expect(() => process.kill(childPid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+      await vi.waitFor(() => {
+        expect(() => process.kill(childPid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+      });
     } finally {
       terminateGroup(parentPid);
       if (childPid > 1) terminateGroup(childPid);

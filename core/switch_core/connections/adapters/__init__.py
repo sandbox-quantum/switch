@@ -184,6 +184,14 @@ class GrantResources:
     truncated: bool = False
 
 
+@dataclass(frozen=True)
+class ToolAnnotation:
+    """MCP annotations a vendor reports for one tool."""
+
+    read_only: bool
+    destructive: bool
+
+
 @runtime_checkable
 class ToolLabelAdapter(Protocol):
     """An adapter that can read which of a vendor's MCP tools the vendor
@@ -192,6 +200,17 @@ class ToolLabelAdapter(Protocol):
     async def tool_labels(self, access_token: str, mcp_url: str) -> dict[str, bool]:
         """Each tool the MCP server at `mcp_url` lists, and whether it is
         annotated `readOnlyHint: true`."""
+        ...
+
+
+@runtime_checkable
+class ToolAnnotationAdapter(Protocol):
+    """An adapter that can read both read-only and destructive MCP hints."""
+
+    async def tool_annotations(
+        self, access_token: str, mcp_url: str
+    ) -> dict[str, ToolAnnotation]:
+        """Each tool the MCP server at `mcp_url` lists with its MCP hints."""
         ...
 
 

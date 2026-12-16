@@ -42,6 +42,7 @@ from switch_core.bridges.collaboration.session.renderers.slack import (
 from switch_core.bridges.collaboration.slack.adapter import (
     SlackAdapter,
     SlackConnectionConfig,
+    _Requester,
 )
 from switch_core.sessions.contract import Item, TurnUpsert
 
@@ -70,7 +71,7 @@ def _adapter(client: FakeWebClient, *, streaming: bool) -> SlackAdapter:
     adapter._team_id = "T123"
     adapter._channel_type_cache[CHANNEL] = "channel"
     if streaming:
-        adapter._thread_requester[(CHANNEL, "root")] = ASKER
+        adapter._thread_requester[(CHANNEL, "root")] = _Requester(ASKER, "T123")
     return adapter
 
 

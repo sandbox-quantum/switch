@@ -1,4 +1,4 @@
-import { SegmentedControl } from '../primitives/segmented-control';
+import { cn } from '../model/cn';
 
 /** The level a person connects a service at. */
 export type ConnectLevel = 'read' | 'write';
@@ -35,15 +35,60 @@ export function ConnectLevelChoice({
   // Agents with it on take the connection's level, so raising it raises them.
   const raises = connectedAt === 'read' && value === 'write' && agentsOn.length > 0;
   return (
-    <div className="flex flex-col items-start gap-2" data-testid="connect-level-choice">
-      <p className="text-sm text-foreground-muted">Access level</p>
-      <SegmentedControl
-        value={value}
-        onChange={onChange}
-        options={levels.map((level) => ({ value: level, label: CONNECT_LEVEL_LABEL[level] }))}
-        ariaLabel={`Access to connect ${name} with`}
-      />
-      <p className="text-sm text-foreground-muted">{levelReach(slug, name, value)}</p>
+    <div className="flex w-full flex-col gap-2.5" data-testid="connect-level-choice">
+      <p className="text-xs font-medium tracking-wide text-foreground-muted uppercase">
+        Maximum connection access
+      </p>
+      <div
+        role="group"
+        aria-label={`Access to connect ${name} with`}
+        className="flex flex-col gap-2"
+      >
+        {levels.map((level) => {
+          const selected = level === value;
+          return (
+            <button
+              key={level}
+              type="button"
+              aria-pressed={selected}
+              aria-label={CONNECT_LEVEL_LABEL[level]}
+              onClick={() => onChange(level)}
+              className={cn(
+                'focus-visible:ring-ring flex w-full cursor-pointer items-start gap-3 rounded-xl border p-3.5 text-left transition-colors focus-visible:ring-2 focus-visible:outline-none',
+                selected
+                  ? 'border-foreground bg-background-1 shadow-[0_1px_2px_rgb(0_0_0_/_0.05)]'
+                  : 'border-border bg-background hover:border-border-1 hover:bg-background-tertiary-2'
+              )}
+            >
+              <span
+                aria-hidden
+                className={cn(
+                  'mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border transition-colors',
+                  selected ? 'border-foreground bg-foreground' : 'border-border-1 bg-background'
+                )}
+              >
+                {selected && <span className="size-1.5 rounded-full bg-background" />}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-medium text-foreground">
+                    {CONNECT_LEVEL_LABEL[level]}
+                  </span>
+                  {level === 'read' && (
+                    <span className="rounded-full border border-border-success bg-background-success px-2 py-0.5 text-[11px] font-medium text-foreground-success">
+                      Safest default
+                    </span>
+                  )}
+                </span>
+                <span className="mt-0.5 block text-xs text-foreground-muted">
+                  {levelReach(slug, name, level)}
+                  {level === 'write' && ' Individual agents still start at Read only.'}
+                </span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
       {raises && (
         <p className="text-sm text-foreground-warning" data-testid="connect-level-raises">
           {raisedAgentsText(agentsOn)}
@@ -98,7 +143,7 @@ export function levelReach(slug: string, name: string, level: ConnectLevel): str
 /** The connect step's opening line, before the sign-in. */
 export function connectIntro(connection: { slug: string; name: string }): string {
   const reaches = PRODUCT_WORDS[connection.slug]?.reaches ?? connection.name;
-  return `Choose which agents can access ${reaches} after connecting.`;
+  return `Sets the maximum access for ${reaches}. Fine-tune each agent's permissions after connecting.`;
 }
 
 /** Who a move from Read to Read and write lets write, in one sentence. */
@@ -150,13 +195,13 @@ export function canReconnectForWrite(connection: {
 
 /**
  * The level to connect at before the person picks one: the one they
- * connected at, when reconnecting, else the highest the service offers, as
- * a sign-in that names none asks for.
+ * connected at, when reconnecting, else the safest (lowest) level the service
+ * offers (`read`).
  */
 export function initialConnectLevel(
   levels: readonly ConnectLevel[],
   connectedAt: ConnectLevel | null
 ): ConnectLevel | null {
   if (connectedAt !== null && levels.includes(connectedAt)) return connectedAt;
-  return levels.at(-1) ?? null;
+  return levels[0] ?? null;
 }

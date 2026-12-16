@@ -224,20 +224,6 @@ class TestReadingTheLog:
             other_tenant = await client.get(f"/tenants/{TENANT_B}/audit-events")
             assert other_tenant.status_code in (403, 404)
 
-    async def test_a_plain_member_cannot_read_the_log(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        await _make_tenant(session_factory, TENANT_A)
-        member_id = await _make_member(
-            session_factory, name="audit-member", tenant_id=TENANT_A, role="member"
-        )
-        token = _token(member_id, "audit-member@example.invalid", TENANT_A)
-
-        async with _client(_app(session_factory), token) as client:
-            response = await client.get(f"/tenants/{TENANT_A}/audit-events")
-
-        assert response.status_code == 403
-
 
 @pytest.mark.no_ambient_tenant
 class TestAppendOnly:

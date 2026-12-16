@@ -147,6 +147,7 @@ const RENDERER_TELEMETRY_SCHEMAS = {
       'cline',
       'junie',
       'hermes',
+      'muse',
       'none',
     ]),
     rehearsal: z.boolean(),

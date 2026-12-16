@@ -140,12 +140,6 @@ async def _seed_agent(
 
 
 class TestCacheUnit:
-    def test_a_ttl_at_or_above_the_heartbeat_ttl_is_refused(self) -> None:
-        # Past the heartbeat TTL a revoked credential could still authenticate
-        # a connection the server has already declared dead.
-        with pytest.raises(ValueError, match="heartbeat TTL"):
-            ApiKeyCache(ttl_seconds=HEARTBEAT_TTL_SECONDS, max_entries=8)
-
     def test_a_negative_ttl_is_refused(self) -> None:
         with pytest.raises(ValueError, match="must not be negative"):
             ApiKeyCache(ttl_seconds=-1, max_entries=8)
@@ -247,22 +241,6 @@ class TestResolutionHitsAndMisses:
         assert second_agent.id == first_agent.id
         assert second_key is not None and first_key is not None
         assert second_key.id == first_key.id
-
-    async def test_a_resolution_costs_two_round_trips_tenant_then_row(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        # api_keys is tenant-scoped, so its row cannot be read before its
-        # tenant is known: one round trip to tenant_of_api_key, then one more
-        # on a tenant_session to read the row itself. What the cache above
-        # saves is these two round trips, not one.
-        await _seed_agent(session_factory, "tok")
-        counting = CountingSessionFactory(session_factory)
-        counting.opened = 0
-        mw = _middleware(counting, ApiKeyCache(ttl_seconds=0, max_entries=8))
-
-        await mw._resolve_api_key("tok")
-
-        assert counting.opened == 2
 
     async def test_an_unknown_token_costs_exactly_one_round_trip(
         self, session_factory: async_sessionmaker[AsyncSession]

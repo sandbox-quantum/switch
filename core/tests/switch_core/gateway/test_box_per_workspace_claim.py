@@ -488,6 +488,18 @@ async def test_a_box_never_wakes_for_a_workspace_its_owner_left(
             controller_id = (await link_controller(session, machine)).id
             machine.desired_state, machine.stop_reason = "stopped", "idle"
             await session.commit()
+        async with factory() as session:
+            await wake_controller_machine(
+                session, controller_id, datetime.now(UTC), "message"
+            )
+            await session.commit()
+    assert (await _machine(factory, box.id)).desired_state == "running"
+    with tenant_scope(TENANT_B):
+        async with factory() as session:
+            machine = await CloudMachineStore().locked(session, box.id)
+            assert machine is not None
+            machine.desired_state, machine.stop_reason = "stopped", "idle"
+            await session.commit()
     await _leave(factory, owner, TENANT_B)
     with tenant_scope(TENANT_B):
         async with factory() as session:

@@ -34,8 +34,12 @@ def _fake_bridge(  # noqa: ANN202
     mention_only: bool = False,
     suggested: list[InviteOffer] | None = None,
     owner_id: str | None = None,
+    invite_follows_add: bool = False,
+    already_told: bool = False,
 ):
     notices: list[tuple[str, str, str | None]] = []
+    claimed: list[str] = []
+    announced: list[str] = []
     invite_notices: list[tuple[str, str, list[InviteOffer]]] = []
     asked: list[tuple[str, str | None, str | None]] = []
     room = SimpleNamespace(
@@ -43,6 +47,9 @@ def _fake_bridge(  # noqa: ANN202
     )
 
     class _Adapter:
+        def invite_may_follow_the_add(self) -> bool:
+            return invite_follows_add
+
         def slash_invite_hint(self, channel_id: str) -> str | None:
             return slash_hint
 
@@ -70,6 +77,11 @@ def _fake_bridge(  # noqa: ANN202
         async def create_room(self, config: Any) -> SimpleNamespace:
             self.configs.append(config)
             return SimpleNamespace(room=room)
+
+        async def room_for_channel_elsewhere(
+            self, bridge_id: str, external_channel_id: str
+        ) -> None:
+            return None
 
     async def _resolve_agents_for_channel(
         channel_id: str, channel_type: str
@@ -120,7 +132,39 @@ def _fake_bridge(  # noqa: ANN202
     async def _adopt_existing_room(channel_id: str) -> tuple[str, str] | None:
         return None
 
+    class _Session:
+        async def __aenter__(self) -> _Session:
+            return self
+
+        async def __aexit__(self, *exc: object) -> None:
+            return None
+
+        async def commit(self) -> None:
+            return None
+
+    class _ConnectionNotices:
+        """Which channels were told they are connected to Switch."""
+
+        async def get(
+            self, session: object, bridge_id: str, channel_id: str
+        ) -> object | None:
+            return object() if already_told or channel_id in claimed else None
+
+        async def claim(self, session: object, bridge_id: str, channel_id: str) -> bool:
+            claimed.append(channel_id)
+            return True
+
+    async def announce_connection(channel_id: str) -> bool:
+        announced.append(channel_id)
+        return True
+
     bridge = SimpleNamespace(
+        _channel_connection_notice_store=_ConnectionNotices(),
+        _session_factory=lambda: _Session(),
+        _bridge_tenant_id="tenant-1",
+        announce_connection=announce_connection,
+        claimed=claimed,
+        announced=announced,
         _adapter=_Adapter(),
         _room_service=_RoomService(),
         _resolve_agents_for_channel=_resolve_agents_for_channel,
@@ -146,8 +190,19 @@ def _fake_bridge(  # noqa: ANN202
     bridge.log_scope = lambda channel_id=None: CollaborationCore.log_scope(
         bridge, channel_id
     )
-    bridge._post_no_agents_notice = lambda room_id, channel_id, added_by: (
-        CollaborationCore._post_no_agents_notice(bridge, room_id, channel_id, added_by)
+    bridge._post_no_agents_notice = (
+        lambda room_id, channel_id, added_by, announcing_connection=False: (
+            CollaborationCore._post_no_agents_notice(
+                bridge,
+                room_id,
+                channel_id,
+                added_by,
+                announcing_connection=announcing_connection,
+            )
+        )
+    )
+    bridge._post_first_notice = lambda room_id, channel_id, added_by: (
+        CollaborationCore._post_first_notice(bridge, room_id, channel_id, added_by)
     )
     bridge._no_agents_notice_soon = lambda room_id, channel_id, added_by: (
         bridge.soon.append((room_id, channel_id, added_by))
@@ -304,8 +359,9 @@ async def test_a_channel_the_app_was_just_added_to_waits_before_saying_it_has_no
     None
 ):
     """Telegram's one-tap add invites an agent with the add, and the join
-    arrives first: the notice waits rather than greeting the group wrongly."""
-    bridge = _fake_bridge(agent_ids=[])
+    arrives first: the notice waits rather than greeting the group wrongly.
+    The channel is told it is connected meanwhile, by room creation."""
+    bridge = _fake_bridge(agent_ids=[], invite_follows_add=True)
 
     await CollaborationCore._create_room_for_channel(
         bridge,
@@ -317,6 +373,82 @@ async def test_a_channel_the_app_was_just_added_to_waits_before_saying_it_has_no
 
     assert bridge.notices == []
     assert bridge.soon == [("room-uuid", "C0BGC39BFSR", None)]
+    assert bridge._room_service.configs[0].announce_connection is True
+
+
+async def test_a_channel_the_app_was_added_to_is_told_everything_in_one_post() -> None:
+    """Where no invite can follow the add there is nothing to wait for: that
+    the channel is connected and that its room has no agents go out together,
+    at once, and room creation does not post the connection notice as well."""
+    bridge = _fake_bridge(agent_ids=[])
+
+    await CollaborationCore._create_room_for_channel(
+        bridge,
+        channel_id="C1",
+        channel_type="channel_public",
+        channel_name="general",
+        app_joined=True,
+    )
+
+    assert bridge.soon == []
+    assert bridge._room_service.configs[0].announce_connection is False
+    [(channel, content, message_type)] = bridge.notices
+    assert (channel, message_type) == ("C1", "no_agents")
+    assert collaboration_core.CONNECTION_NOTICE in content
+    assert "no agents" in content.lower()
+    assert "!invite-agent" in content
+    # Recorded as told, so the start sweep does not tell it again.
+    assert bridge.claimed == ["C1"]
+
+
+async def test_a_channel_already_told_is_not_told_again_it_is_connected() -> None:
+    """A channel bound before, whose app was added back to a new room."""
+    bridge = _fake_bridge(agent_ids=[], already_told=True)
+
+    await CollaborationCore._create_room_for_channel(
+        bridge,
+        channel_id="C1",
+        channel_type="channel_public",
+        channel_name="general",
+        app_joined=True,
+    )
+
+    [(_channel, content, _type)] = bridge.notices
+    assert collaboration_core.CONNECTION_NOTICE not in content
+    assert "no agents" in content.lower()
+    assert bridge.claimed == []
+
+
+async def test_a_first_post_that_fails_still_tells_the_channel_it_is_connected() -> (
+    None
+):
+    bridge = _fake_bridge(agent_ids=[])
+
+    async def _fails(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("the room took no post")
+
+    bridge._post_no_agents_notice = _fails
+
+    result = await CollaborationCore._create_room_for_channel(
+        bridge,
+        channel_id="C1",
+        channel_type="channel_public",
+        channel_name="general",
+        app_joined=True,
+    )
+
+    assert result == ("room-uuid", "!m:switch.local")
+    assert bridge.claimed == []
+    assert bridge.announced == ["C1"]
+
+
+def test_only_telegram_s_add_can_carry_an_invite() -> None:
+    assert TelegramAdapter(
+        config=TelegramConnectionConfig(bot_token="t", bot_username="b")
+    ).invite_may_follow_the_add()
+    assert not DiscordAdapter(
+        config=DiscordConnectionConfig(bot_token="t", guild_id="1")
+    ).invite_may_follow_the_add()
 
 
 async def test_the_welcome_offers_the_agents_it_suggests_as_invite_buttons() -> None:
@@ -333,8 +465,6 @@ async def test_the_welcome_offers_the_agents_it_suggests_as_invite_buttons() -> 
         added_by_external_user_id="U1",
         app_joined=True,
     )
-    room_id, channel_id, added_by = bridge.soon[0]
-    await bridge._post_no_agents_notice(room_id, channel_id, added_by)
 
     assert bridge.asked == [("room-uuid", "U1")]
     [(channel, content, offers)] = bridge.invite_notices

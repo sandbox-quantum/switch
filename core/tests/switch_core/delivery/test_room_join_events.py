@@ -127,14 +127,6 @@ class TestRoomJoinEnqueue:
         # The agent is opted in → listening is True.
         assert event.payload.listening is True
 
-    async def test_listening_reflects_store_setting(self) -> None:
-        # The per-room, per-agent receives_join_events setting (off here)
-        # decides whether the arrival is one of the agent's own events. Off, it
-        # is the room's conversation: nothing is stored, and a reader that
-        # wants the conversation reads the arrival from the room's log, with
-        # `listening` False.
-        assert await _enqueued(_client(receives=False), _member_event()) == []
-
     async def test_the_member_is_named_the_way_switch_knows_them(self) -> None:
         """A profile carries the source platform's spelling of a name; the log
         records the Switch one. Delivering the profile name would make live
@@ -186,31 +178,32 @@ class TestRoomJoinEnqueue:
         assert isinstance(built.payload, RoomLeavePayload)
         assert built.payload.removed_by == "Rita"
 
-    async def test_a_quiet_arrival_wakes_nobody(self) -> None:
-        """Someone the member sync found already in the channel is history,
-        not news: listeners are not woken for each of a channel's people."""
-        event = _member_event()
-        event.content["quiet"] = True
+    @pytest.mark.parametrize(
+        ("receives", "membership", "prev_membership", "quiet"),
+        [
+            # The per-room, per-agent receives_join_events setting (off here)
+            # decides whether the arrival is one of the agent's own events.
+            # Off, it is the room's conversation: nothing is stored, and a
+            # reader that wants the conversation reads the arrival from the
+            # room's log, with `listening` False.
+            pytest.param(False, "join", "leave", False, id="not-listening"),
+            # Someone the member sync found already in the channel is
+            # history, not news: listeners are not woken for each of a
+            # channel's people.
+            pytest.param(True, "join", "leave", True, id="quiet-arrival"),
+            pytest.param(False, "leave", "join", False, id="leave-not-listening"),
+            # A membership-preserving update, such as a display-name change.
+            pytest.param(True, "join", "join", False, id="profile-update"),
+        ],
+    )
+    async def test_what_is_not_news_for_the_agent_stores_nothing(
+        self, receives: bool, membership: str, prev_membership: str, quiet: bool
+    ) -> None:
+        event = _member_event(membership=membership, prev_membership=prev_membership)
+        if quiet:
+            event.content["quiet"] = True
 
-        assert await _enqueued(_client(), event) == []
-
-    async def test_leave_does_not_enqueue_for_an_agent_not_listening(self) -> None:
-        assert (
-            await _enqueued(
-                _client(receives=False),
-                _member_event(membership="leave", prev_membership="join"),
-            )
-            == []
-        )
-
-    async def test_profile_update_does_not_enqueue(self) -> None:
-        # membership-preserving update (e.g. display-name change): join -> join.
-        assert (
-            await _enqueued(
-                _client(), _member_event(membership="join", prev_membership="join")
-            )
-            == []
-        )
+        assert await _enqueued(_client(receives=receives), event) == []
 
     async def test_no_room_meta_does_not_enqueue(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -277,24 +270,3 @@ class TestArrivalsThroughTheRouter:
         assert payload.listening is True
         assert payload.timestamp > 0
         assert await own_events(session_factory, deaf.id) == []
-
-
-class TestRoomJoinPayloadRegistry:
-    def test_agent_event_parses_room_join_payload(self) -> None:
-        event = AgentEvent.model_validate(
-            {
-                "type": "room_join",
-                "room_id": "room-1",
-                "bridge_id": None,
-                "channel_type": "channel_public",
-                "payload": {
-                    "member": "@alice:switch.local",
-                    "member_name": "Alice",
-                    "timestamp": 123,
-                    "listening": True,
-                },
-            }
-        )
-        assert isinstance(event.payload, RoomJoinPayload)
-        assert event.payload.member_name == "Alice"
-        assert event.payload.listening is True

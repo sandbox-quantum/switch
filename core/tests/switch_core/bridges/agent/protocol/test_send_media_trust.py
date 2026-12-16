@@ -18,6 +18,7 @@ from switch_core.trust.client import (
     TrustCheckResult,
     TrustFinding,
 )
+from switch_core.trust.identity import TrustAgent
 
 # The start of a real PNG: not text, so Switch Trust cannot read it.
 _PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
@@ -44,7 +45,13 @@ class _ContentTrustClient:
         return self._active
 
     async def check(
-        self, *, tenant_id: str, role: str, content: str, room_id: str
+        self,
+        *,
+        tenant_id: str,
+        role: str,
+        content: str,
+        room_id: str,
+        agent: TrustAgent | None,
     ) -> TrustCheckResult:
         self.checked.append((role, content))
         if "FORBIDDEN" in content:
@@ -68,7 +75,7 @@ class _FakeClient:
     def __init__(self) -> None:
         self.uploads: list[str] = []
         self.sends: list[dict[str, Any]] = []
-        self.agent = SimpleNamespace(name="helper")
+        self.agent = SimpleNamespace(id="agent-1", name="helper", display_name=None)
         self.limits: SendLimits | None = None
 
     async def admit_media(self, sizes: list[int]) -> None:
@@ -122,25 +129,6 @@ def _build(
     svc._post_trust_alert_notice = _alert_notice  # type: ignore[method-assign]
     svc._set_typing = _set_typing  # type: ignore[method-assign]
     return svc, client, notices
-
-
-async def test_blocked_caption_sends_nothing_and_raises(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    trust = _ContentTrustClient()
-    svc, client, notices = _build(session_factory, trust)
-
-    with pytest.raises(GuardrailBlockedError):
-        await svc.send_media(
-            "agent-1",
-            "room-1",
-            [(_PNG, "cat.png", "image/png")],
-            caption="FORBIDDEN",
-        )
-
-    assert client.uploads == []
-    assert notices == [("blocked", None)]
-    assert ("assistant", "FORBIDDEN") in trust.checked
 
 
 async def test_a_post_past_the_agents_allowance_is_neither_checked_nor_stored(

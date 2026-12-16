@@ -1,6 +1,7 @@
 import {
   boxLoginMode,
   type GoogleCredentials,
+  MUSE_BASE_URL_ENV,
   type ModelKeyLogin,
   PROVIDER_RUNTIMES,
   parseBedrockLogin,
@@ -505,6 +506,22 @@ export function gatewayPlanFor(login: GivenLogin, caches: LoginCaches): GatewayP
         credential: async () => ({ header: 'authorization', value: login.credential }),
       },
       env: (endpoint, token) => openCodeGoGatewayEnv(endpoint, token),
+    };
+  // Meta's Muse Code API key: the gateway holds META_API_KEY and calls
+  // api.meta.ai; Muse's adapter passes SWITCH_MUSE_BASE_URL to `muse serve`
+  // via `-c endpoint_transport.base_url=<url>` with the opaque token as
+  // META_API_KEY, so the real key never enters the agents container.
+  if (login.provider === 'muse' && login.kind === 'api-key')
+    return {
+      route: {
+        provider: 'muse',
+        upstream: upstreamFor('muse'),
+        credential: () => bareKey(login.credential),
+      },
+      env: (endpoint, token) => ({
+        META_API_KEY: token,
+        [MUSE_BASE_URL_ENV]: `${endpoint}/v1`,
+      }),
     };
   // OpenCode's ChatGPT sign-in: the same tokens, backend and renewal as Codex's.
   // No longer offered on a box, but one given before is still fronted.

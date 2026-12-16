@@ -244,6 +244,10 @@ class RoomDetailDescriptor(BaseModel):
     # Per-room agent aliases, keyed by agent name → alias (only agents that
     # have an alias in this room appear).
     aliases: dict[str, str] = {}
+    # What each agent runs with in this room in place of its own settings
+    # (`model`, `advanced_config`, `instructions`, each only when set), keyed
+    # by agent name; an agent that runs here as it does everywhere is absent.
+    agent_room_settings: dict[str, dict[str, Any]] = {}
     # The room's assumable roles, mirroring `list_roles`: each entry carries
     # `name`, `exclusive`, `instructions_preview`, `held_by` (holder objects
     # with presence), and `assumable_by_me`.

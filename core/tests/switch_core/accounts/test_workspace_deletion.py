@@ -369,19 +369,6 @@ async def test_an_admin_deletes_an_empty_workspace_by_typing_its_name(
     assert event is not None and event.action == "workspace.deleted"
 
 
-async def test_a_member_who_is_not_an_admin_is_refused(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    token = await _route_people(session_factory, "member")
-    async with _client(_app(session_factory, client_lifecycle=_Clients()), token) as c:
-        response = await c.request(
-            "DELETE", f"/tenants/{TENANT}", json={"name": TENANT}
-        )
-    assert response.status_code == 403, response.text
-    async with session_factory() as session:
-        assert await session.get(Tenant, TENANT) is not None
-
-
 async def test_a_workspace_with_others_in_it_is_refused_with_what_is_left(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

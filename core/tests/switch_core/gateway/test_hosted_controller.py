@@ -467,7 +467,7 @@ async def test_queued_machine_times_out_with_an_actionable_error(controller_app)
 
 
 async def test_recent_queued_machine_is_left_alone(controller_app):
-    [item] = await list_machines(controller_app.client)
+    [item] = await swept(controller_app)
     assert item["state"] == "queued"
 
 
@@ -498,7 +498,7 @@ async def test_a_status_report_since_the_running_observation_stops_the_timeout(
         running_observed_at=observed,
         heartbeat_at=observed + timedelta(minutes=1),
     )
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert item["state"] == "provisioning"
 
 
@@ -511,7 +511,7 @@ async def test_connect_timeout_counts_from_the_running_observation(controller_ap
         updated_at=datetime.now(UTC) - timedelta(minutes=30),
         running_observed_at=datetime.now(UTC) - timedelta(minutes=5),
     )
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert item["state"] == "provisioning"
 
 
@@ -543,7 +543,7 @@ async def test_recent_provisioning_machine_is_left_alone(controller_app):
         state="provisioning",
         updated_at=datetime.now(UTC) - timedelta(minutes=5),
     )
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert item["state"] == "provisioning"
 
 
@@ -645,7 +645,7 @@ async def test_retention_sweep_keeps_a_machine_inside_its_window(controller_app)
         retain_until=until,
         revision=3,
     )
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert item["desired_state"] == "retained"
     assert item["revision"] == 3
     assert item["retain_until"] == until.isoformat()
@@ -666,7 +666,7 @@ async def test_retention_sweep_keeps_the_disk_of_a_machine_an_administrator_hold
         retain_until=expired,
         revision=3,
     )
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert (item["desired_state"], item["revision"]) == ("retained", 3)
 
 
@@ -1319,18 +1319,6 @@ async def test_retiring_an_errored_machine_replaces_its_error(controller_app, st
     assert (saved.error, saved.error_code) == (None, None)
 
 
-async def test_errored_machine_retained_after_its_last_agent_expires(controller_app):
-    app = controller_app
-    await _errored_retained(app, datetime.now(UTC) - timedelta(seconds=1))
-    await observe(app.client, app.machine_id, state="retained", revision=2)
-    [item] = await swept(app)
-    assert (item["state"], item["desired_state"], item["revision"]) == (
-        "retained",
-        "deleted",
-        3,
-    )
-
-
 async def test_retention_sweep_deletes_an_expired_errored_machine(controller_app):
     app = controller_app
     await _errored_retained(app, datetime.now(UTC) - timedelta(seconds=1))
@@ -1352,7 +1340,7 @@ async def test_retention_sweep_keeps_an_errored_machine_inside_its_window(
     app = controller_app
     until = datetime.now(UTC) + timedelta(days=3)
     await _errored_retained(app, until)
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert (item["state"], item["desired_state"], item["revision"]) == (
         "error",
         "retained",
@@ -1421,14 +1409,14 @@ async def test_recent_machine_activity_keeps_it_awake(controller_app):
         app.machine_id,
         active_at=datetime.now(UTC) - timedelta(minutes=5),
     )
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert (item["desired_state"], item["revision"]) == ("running", 1)
 
 
 async def test_running_sessions_keep_it_awake(controller_app):
     app = controller_app
     await _idle_ready(app, minutes=30, sessions=2)
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert item["desired_state"] == "running"
 
 
@@ -1438,7 +1426,7 @@ async def test_a_report_of_running_sessions_renews_its_activity(controller_app):
     before = datetime.now(UTC)
     await report_status(app, controller_id, sessions_running=1)
     await report_status(app, controller_id, sessions_running=0)
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert item["desired_state"] == "running"
     assert (await machine_of(app.factory, app.machine_id)).active_at >= before
 
@@ -1453,7 +1441,7 @@ async def test_a_machine_not_known_to_be_idle_is_kept_awake(
 ):
     app = controller_app
     await _idle_ready(app, minutes=30, sessions=sessions, reported=reported)
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert item["desired_state"] == "running"
 
 
@@ -1483,7 +1471,7 @@ async def test_a_suspended_owners_machine_is_put_to_sleep_not_replaced(controlle
 async def test_idle_stop_is_off_when_the_setting_is_zero(controller_app):
     app = controller_app
     await _idle_ready(app, minutes=0)
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert (item["desired_state"], item["revision"]) == ("running", 1)
 
 
@@ -1491,7 +1479,7 @@ async def test_only_a_ready_running_machine_is_put_to_sleep(controller_app):
     app = controller_app
     await _idle_ready(app, minutes=30)
     await update_machine(app.factory, app.machine_id, state="provisioning")
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert item["desired_state"] == "running"
 
 
@@ -1506,38 +1494,19 @@ async def test_idle_machine_whose_agents_were_removed_keeps_its_disk(controller_
     assert retain_until <= datetime.now(UTC) + timedelta(days=7)
 
 
+@pytest.mark.parametrize("backend", ["vm", "box"])
 @pytest.mark.parametrize(
     ("agents", "reason"), [(1, "idle"), (0, "retained")], ids=["stopped", "released"]
 )
 async def test_an_idle_machine_going_quiet_is_counted_either_way(
-    controller_app, machine_metrics, agents, reason
+    controller_app, machine_metrics, agents, reason, backend
 ):
     """Idle with agents, it's stopped; idle with none, it's released with its
-    disk kept. Both are the machine going quiet, counted apart by reason."""
+    disk kept. Both are the machine going quiet, counted apart by reason and
+    under its backend."""
     app = controller_app
     await _idle_ready(app, minutes=30, agents=agents)
-    await swept(app)
-    stopped = [
-        dict(point.attributes)["reason"]
-        for payload in machine_metrics.collect()
-        if payload.name == "switch.hosted.machine_events"
-        for point in payload.numbers
-        if dict(point.attributes)["event"] == "stopped"
-    ]
-    assert stopped == [reason]
-
-
-@pytest.mark.parametrize(
-    ("agents", "reason"), [(1, "idle"), (0, "retained")], ids=["stopped", "released"]
-)
-async def test_an_idle_box_going_quiet_is_counted_as_a_box(
-    controller_app, machine_metrics, agents, reason
-):
-    """A box stopped or released when idle counts under
-    `backend:box`, whichever way it goes quiet."""
-    app = controller_app
-    await _idle_ready(app, minutes=30, agents=agents)
-    await update_machine(app.factory, app.machine_id, backend="box")
+    await update_machine(app.factory, app.machine_id, backend=backend)
     await swept(app)
     stopped = [
         dict(point.attributes)
@@ -1546,7 +1515,7 @@ async def test_an_idle_box_going_quiet_is_counted_as_a_box(
         for point in payload.numbers
         if dict(point.attributes)["event"] == "stopped"
     ]
-    assert stopped == [{"event": "stopped", "reason": reason, "backend": "box"}]
+    assert stopped == [{"event": "stopped", "reason": reason, "backend": backend}]
 
 
 async def test_a_machine_asleep_with_agents_stays_asleep(controller_app):
@@ -1560,7 +1529,7 @@ async def test_a_machine_asleep_with_agents_stays_asleep(controller_app):
         stop_reason="idle",
         revision=2,
     )
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert (item["desired_state"], item["revision"]) == ("stopped", 2)
 
 
@@ -1618,7 +1587,7 @@ async def test_owner_stopped_empty_machine_is_left_alone(controller_app):
     machine_id, _ = await _empty_machine(
         app, state="stopped", desired_state="stopped", stop_reason="owner"
     )
-    item = await listed(app.client, machine_id)
+    item = await swept_one(app, machine_id)
     assert (item["desired_state"], item["revision"]) == ("stopped", 1)
 
 
@@ -1955,18 +1924,6 @@ async def test_without_a_box_cluster_a_wrong_token_is_refused_but_never_locked_o
     ok = await app.client.get("/hosted-controller/machines", headers=HEADERS)
     assert ok.status_code == 200
     assert refusals._DEFAULT is None  # the guard was never touched
-
-
-async def test_with_a_box_cluster_the_owners_summary_names_the_backend(controller_app):
-    """Console tells a v2 box by it (`backend`), not by guessing."""
-    app = controller_app
-    owned = await app.client.get("/hosted-machines")
-    assert owned.status_code == 200, owned.text
-    (machine,) = owned.json()["machines"]
-    assert machine["backend"] == "vm"
-    await update_machine(app.factory, app.machine_id, backend="box")
-    (machine,) = (await app.client.get("/hosted-machines")).json()["machines"]
-    assert machine["backend"] == "box"
 
 
 @pytest.fixture

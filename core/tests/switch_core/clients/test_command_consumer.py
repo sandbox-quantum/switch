@@ -155,31 +155,15 @@ class TestAdminUnreachableRoleWarning:
     async def test_warns_when_no_live_holder(self) -> None:
         roles = [SimpleNamespace(id="r-mgr", name="manager")]
         client, sent = _admin_client(roles=roles, live_role_ids=set())
-        event = _event("@manager please review")
+        event = _event("@manager please review", sender_name="bob")
         await MentionWarnings._warn_unreachable_roles(
-            client, _room(), event, "room-1", None
+            client, _room(), event, "room-1", "thread-42"
         )
         assert len(sent) == 1
         assert "currently holds the **manager** role" in sent[0]["body"]
         assert _marker_type(sent[0]) == AdminMessageType.UNREACHABLE_ROLE.value
-
-    async def test_warning_tags_the_asker(self) -> None:
-        roles = [SimpleNamespace(id="r-mgr", name="manager")]
-        client, sent = _admin_client(roles=roles, live_role_ids=set())
-        event = _event("@manager review?", sender_name="bob")
-        await MentionWarnings._warn_unreachable_roles(
-            client, _room(), event, "room-1", None
-        )
         assert "@bob" in sent[0]["body"]
         assert sent[0]["mentions"] == ["@bob:switch.local"]
-
-    async def test_warning_threads_under_trigger(self) -> None:
-        roles = [SimpleNamespace(id="r-mgr", name="manager")]
-        client, sent = _admin_client(roles=roles, live_role_ids=set())
-        event = _event("@manager please review")
-        await MentionWarnings._warn_unreachable_roles(
-            client, _room(), event, "room-1", "thread-42"
-        )
         assert sent[0]["thread_root_id"] == "thread-42"
 
     async def test_no_warning_when_holder_live(self) -> None:
@@ -218,40 +202,16 @@ class TestAdminAbsentAgentWarning:
             )
         }
         client, sent = _admin_client(agents_by_name=agents)
-        event = _event("@web-searcher can you look this up?")
+        event = _event("@web-searcher can you look this up?", sender_name="carol")
         await MentionWarnings._warn_absent_agents(
-            client, _room(), event, "room-1", None
+            client, _room(), event, "room-1", "thread-42"
         )
         assert len(sent) == 1
         assert "web-searcher" in sent[0]["body"]
         assert "isn't in this room" in sent[0]["body"]
         assert _marker_type(sent[0]) == AdminMessageType.ABSENT_AGENT.value
-
-    async def test_warning_tags_the_asker(self) -> None:
-        agents = {
-            "web-searcher": SimpleNamespace(
-                id="a-web", name="web-searcher", display_name=None
-            )
-        }
-        client, sent = _admin_client(agents_by_name=agents)
-        event = _event("@web-searcher ping", sender_name="carol")
-        await MentionWarnings._warn_absent_agents(
-            client, _room(), event, "room-1", None
-        )
         assert "@carol" in sent[0]["body"]
         assert sent[0]["mentions"] == ["@carol:switch.local"]
-
-    async def test_warning_threads_under_trigger(self) -> None:
-        agents = {
-            "web-searcher": SimpleNamespace(
-                id="a-web", name="web-searcher", display_name=None
-            )
-        }
-        client, sent = _admin_client(agents_by_name=agents)
-        event = _event("@web-searcher ping")
-        await MentionWarnings._warn_absent_agents(
-            client, _room(), event, "room-1", "thread-42"
-        )
         assert sent[0]["thread_root_id"] == "thread-42"
 
     async def test_no_warning_when_agent_is_member(self) -> None:

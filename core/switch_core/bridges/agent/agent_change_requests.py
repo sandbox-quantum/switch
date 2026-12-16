@@ -13,7 +13,8 @@ machine's own workspace for it; and giving another agent its owner's
 connection to a service (`set_agent_service`); and a rule letting more
 people or agents talk to an agent (`request_agent_rule`), which an agent may
 also ask for itself, as it may ask for settings of its own in one room
-(`request_room_settings`). It is posted in the room the
+(`request_room_settings`) or everywhere (`request_own_settings`: its model,
+advanced settings and instructions, never what it may do). It is posted in the room the
 asking agent is connected to and kept in Postgres (`AgentRequests`) until the
 owner confirms it there with `!agent-change <name> confirm`, or the notice's
 Approve button where the platform draws one, within ten minutes. One nobody
@@ -480,6 +481,16 @@ def _bypasses_once_made(
         else changes.advanced_config
     )
     return bool(auto_approve) or advanced.get(PERMISSION_MODE) == BYPASS_PERMISSION_MODE
+
+
+def skips_permission_checks(current: Mapping[str, Any]) -> bool:
+    """Whether the agent `current` shows (as
+    `AgentManagementPort.managed_agent` does) skips every permission check:
+    bypass mode on, or the provider's permission mode set to bypass."""
+    return bool(current.get("auto_approve")) or (
+        (current.get("advanced_config") or {}).get(PERMISSION_MODE)
+        == BYPASS_PERMISSION_MODE
+    )
 
 
 def fields_to_confirm(
@@ -996,7 +1007,9 @@ async def hold_change(
             agent_name=target.name,
             agent_id=agent_id,
             asks_to=(
-                "change "
+                "change its own settings everywhere"
+                if caller.id == agent_id
+                else "change "
                 f"**{agent_label_with_identifier(target.display_name, target.name)}**"
             ),
             fields=fields,
@@ -1119,7 +1132,10 @@ async def hold_service_grant(
             agent_name=agent.name,
             agent_id=agent.id,
             asks_to=(
-                f"give **{agent_label_with_identifier(agent.display_name, agent.name)}** "
+                "use a service itself"
+                if caller.id == agent.id
+                else "give "
+                f"**{agent_label_with_identifier(agent.display_name, agent.name)}** "
                 "access to a service"
             ),
             fields=("service",),

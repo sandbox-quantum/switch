@@ -484,12 +484,14 @@ export interface UpdateRoomInput {
 export class ApiError extends Error {
   readonly status: number;
   readonly detail: unknown;
+  readonly code: string | null;
 
-  constructor(status: number, detail: unknown, message: string) {
+  constructor(status: number, detail: unknown, message: string, code: string | null = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.detail = detail;
+    this.code = code;
   }
 }
 
@@ -518,7 +520,8 @@ export function errorText(detail: unknown, fallback: string): string {
 async function failure(res: Response): Promise<ApiError> {
   const payload = await res.json().catch(() => null);
   const detail = payload?.detail ?? null;
-  return new ApiError(res.status, detail, errorText(detail, `${res.status} ${res.statusText}`));
+  const code = typeof payload?.code === "string" ? payload.code : null;
+  return new ApiError(res.status, detail, errorText(detail, `${res.status} ${res.statusText}`), code);
 }
 
 async function jsonRequest<T>(
@@ -2332,6 +2335,9 @@ export interface OrganizationGuardrails {
   api_key_last4: string | null;
   connected_by_name: string | null;
   connected_at: string | null;
+  /** Whether the agent inventory sent to Switch Trust carries managed
+   * agents' instructions; false when not connected. */
+  share_agent_instructions: boolean;
 }
 
 export async function fetchOrganizationGuardrails(): Promise<OrganizationGuardrails> {
@@ -2347,6 +2353,16 @@ export async function connectOrganizationGuardrails(
   return jsonRequest("/organizations/current/guardrails", "PUT", {
     policy_id: policyId,
     api_key: apiKey,
+  });
+}
+
+/** Turn sharing managed agents' instructions with Switch Trust's agent
+ * inventory on or off; refused while no policy is connected. */
+export async function setOrganizationGuardrailsSharing(
+  shareAgentInstructions: boolean,
+): Promise<OrganizationGuardrails> {
+  return jsonRequest("/organizations/current/guardrails", "PATCH", {
+    share_agent_instructions: shareAgentInstructions,
   });
 }
 
@@ -4501,6 +4517,8 @@ export interface ServiceGrant {
   access: "read" | "write";
   tool_mode: "allow" | "deny";
   tools: string[];
+  destructive_mode?: "off" | "allow";
+  allowed_destructive_tools?: string[];
   effective_tools: string[];
   resources: Record<string, unknown>;
   /** For a grant that names repositories (GitHub's), each one its owner
@@ -4556,10 +4574,27 @@ export async function fetchServiceGrants(agentId: string): Promise<ServiceGrants
 export async function setServiceGrant(
   agentId: string,
   service: string,
-  grant: { access: "read" | "write" | null; resources: Record<string, unknown> },
+  grant: {
+    access: "read" | "write" | null;
+    resources: Record<string, unknown>;
+    destructive_mode?: "off" | "allow";
+    allowed_destructive_tools?: string[];
+  },
 ): Promise<{ grant: ServiceGrant; warning: string | null }> {
   // An on/off grant names no level: Switch gives it the connection's.
-  const body = grant.access === null ? { resources: grant.resources } : grant;
+  const body =
+    grant.access === null
+      ? { resources: grant.resources }
+      : {
+          access: grant.access,
+          resources: grant.resources,
+          ...(grant.destructive_mode !== undefined
+            ? { destructive_mode: grant.destructive_mode }
+            : {}),
+          ...(grant.allowed_destructive_tools !== undefined
+            ? { allowed_destructive_tools: grant.allowed_destructive_tools }
+            : {}),
+        };
   return jsonRequest(`/agents/${agentId}/service-grants/${service}`, "PUT", body);
 }
 
@@ -4610,6 +4645,7 @@ export interface ServiceConnection {
   category: string | null;
   description: string;
   enabled: boolean;
+  beta?: boolean;
   connectable: boolean;
   /** Why the service cannot be granted to agents on this server; null when it can. */
   unavailable_reason: string | null;
@@ -4843,7 +4879,7 @@ export async function clearWorkspaceService(service: string): Promise<{ warning:
 }
 
 /** What each level of a service offers, by its vendor's own tool labels. */
-export type ToolLevels = { read: string[]; write: string[]; never: string[] };
+export type ToolLevels = { read: string[]; write: string[]; destructive?: string[]; never: string[] };
 
 export async function fetchToolLevels(service: string): Promise<ToolLevels> {
   return jsonRequest<ToolLevels>(`/service-connections/${encodeURIComponent(service)}/tool-levels`, "GET");

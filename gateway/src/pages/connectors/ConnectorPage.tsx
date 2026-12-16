@@ -17,7 +17,7 @@ import type { ConnectLevel } from "@switch-console/chat-ui/components/connect-le
 import { Badge } from "@switch-console/chat-ui/primitives/badge";
 import { Button, buttonVariants } from "@switch-console/chat-ui/primitives/button";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
-import { ArrowLeft, CirclePause, ExternalLink, Replace, TriangleAlert } from "lucide-react";
+import { ArrowLeft, CirclePause, Eye, ExternalLink, Pencil, Replace, ShieldAlert, TriangleAlert } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Link as RouterLink, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
@@ -119,7 +119,7 @@ function MoreAbout({ connection, onAddLinks }: { connection: ServiceConnection; 
   });
   if (!connection.publisher && links.length === 0 && connection.mcp_urls.length === 0 && !custom) return null;
   return (
-    <div className="grid grid-cols-3 gap-6 border-t border-border pt-4">
+    <div className="grid grid-cols-1 gap-6 border-t border-border pt-4 sm:grid-cols-3">
       {connection.publisher && <Fact label="Made by">{connection.publisher}</Fact>}
       {custom && (
         <Fact label="Added by">
@@ -133,7 +133,7 @@ function MoreAbout({ connection, onAddLinks }: { connection: ServiceConnection; 
         </Fact>
       )}
       {(links.length > 0 || custom) && (
-        <div className={custom ? undefined : "col-span-2"}>
+        <div className={custom ? undefined : "sm:col-span-2"}>
           <Fact label="More info">
             {links.length > 0 ? (
               <span className="flex flex-wrap gap-x-4 gap-y-1">
@@ -161,17 +161,33 @@ function MoreAbout({ connection, onAddLinks }: { connection: ServiceConnection; 
           </Fact>
         </div>
       )}
-      {connection.mcp_urls.length > 0 && (
-        <div className="col-span-3">
-          <Fact label={connection.mcp_urls.length === 1 ? "Connector URL" : "Connector URLs"}>
-            {connection.mcp_urls.map((url) => (
-              <p key={url} className="font-mono text-xs break-all text-foreground-muted">
-                {url}
-              </p>
-            ))}
-          </Fact>
-        </div>
-      )}
+      {connection.mcp_urls.length > 0 &&
+        (custom ? (
+          <div className="sm:col-span-3">
+            <Fact label={connection.mcp_urls.length === 1 ? "Connector URL" : "Connector URLs"}>
+              {connection.mcp_urls.map((url) => (
+                <p key={url} className="font-mono text-xs break-all text-foreground-muted">
+                  {url}
+                </p>
+              ))}
+            </Fact>
+          </div>
+        ) : (
+          <details className="sm:col-span-3">
+            <summary className="cursor-pointer text-xs font-medium text-foreground-muted transition-colors hover:text-foreground">
+              Technical details
+            </summary>
+            <div className="mt-2.5">
+              <Fact label={connection.mcp_urls.length === 1 ? "Connector URL" : "Connector URLs"}>
+                {connection.mcp_urls.map((url) => (
+                  <p key={url} className="font-mono text-xs break-all text-foreground-muted">
+                    {url}
+                  </p>
+                ))}
+              </Fact>
+            </div>
+          </details>
+        ))}
     </div>
   );
 }
@@ -599,6 +615,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
         slug={connection.slug}
         name={connection.name}
         iconUrl={state.iconUrl}
+        beta={Boolean(connection.beta)}
         badge={state.badge}
         tags={state.tags}
         description={state.description}
@@ -835,7 +852,11 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
               ]
             : []
         }
-        note={null}
+        note={
+          connection.slug === "hubspot"
+            ? "Permissions approved at HubSpot set the maximum access for this connector (View-only to read, or All / specific permissions to write). You can narrow each agent to Read, Write, or Destructive afterward."
+            : null
+        }
         more={
           <>
             {githubThroughApp(connection) && connection.status === "active" && github?.status === "connected" && (
@@ -865,6 +886,65 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
           </>
         }
       />
+
+      {connection.enabled && !custom && connection.grant_levels && connection.levels_from_vendor && (
+        <section aria-label="What agents can do" className="flex flex-col gap-3">
+          <h2 className="text-sm font-semibold text-foreground">What agents can do</h2>
+          <p className="text-xs text-foreground-muted">
+            Connecting sets the maximum access for {connection.name}. You choose Read, Write, or Destructive per agent
+            afterward.
+          </p>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            <div className="rounded-lg border border-border bg-background p-3">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex size-6 items-center justify-center rounded-md bg-background-tertiary text-foreground">
+                  <Eye className="size-3.5" aria-hidden />
+                </span>
+                <span className="text-sm font-medium text-foreground">Read</span>
+                <Badge variant="outline" className="ml-auto text-[11px]">
+                  Default
+                </Badge>
+              </div>
+              <p className="mt-1.5 text-xs text-foreground-muted">
+                View and search items without making changes.
+              </p>
+            </div>
+            <div className="rounded-lg border border-border bg-background p-3">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex size-6 items-center justify-center rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                  <Pencil className="size-3.5" aria-hidden />
+                </span>
+                <span className="text-sm font-medium text-foreground">Write</span>
+                <Badge variant="secondary" className="ml-auto text-[11px]">
+                  Opt-in
+                </Badge>
+              </div>
+              <p className="mt-1.5 text-xs text-foreground-muted">
+                Create and update items when enabled per agent.
+              </p>
+            </div>
+            <div className="rounded-lg border border-border bg-background p-3">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex size-6 items-center justify-center rounded-md bg-destructive/12 text-destructive">
+                  <ShieldAlert className="size-3.5" aria-hidden />
+                </span>
+                <span className="text-sm font-medium text-foreground">Destructive</span>
+                <Badge variant="secondary" className="ml-auto text-[11px]">
+                  Off by default
+                </Badge>
+              </div>
+              <p className="mt-1.5 text-xs text-foreground-muted">
+                Deletes and irreversible actions stay blocked unless explicitly confirmed.
+              </p>
+            </div>
+          </div>
+          {connection.slug === "stripe" && !connected && (
+            <p className="text-xs text-foreground-muted">
+              Tip: Connect a Stripe test-mode or sandbox account first to try it safely before using live data.
+            </p>
+          )}
+        </section>
+      )}
 
       {connected && connection.auth_type === "api_key" && connection.key && (
         <KeysSaved connection={connection} />
