@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import time
@@ -45,6 +46,7 @@ from switch_core.bridges.collaboration.zulip.adapter import (
     ZulipAdapter,
     ZulipConnectionConfig,
     ZulipError,
+    ZulipReactionsRateLimited,
     ZulipServerInfo,
     ZulipSetupCheck,
     _causes,
@@ -1633,21 +1635,32 @@ async def test_work_marks_are_the_eyes_reaction_and_a_mark_as_asked_is_fine(
     assert not ZulipAdapter.supports_queue_reaction
 
 
-async def test_a_mark_rate_limited_is_tried_again_and_a_refusal_is_for_good(
+async def test_a_mark_rate_limited_holds_marks_back_and_a_refusal_is_for_good(
     zulip: FakeZulip,
 ) -> None:
     ops = zulip.add_stream("ops")
     asked = zulip.post(PERSON, ops, "deploys", "go")
+    other = zulip.post(PERSON, ops, "deploys", "and this")
     adapter, _ = await _quiet(zulip)
     try:
         zulip.fail(
-            "POST", f"/api/v1/messages/{asked}/reactions", lambda: rate_limited(1.0)
+            "POST", f"/api/v1/messages/{asked}/reactions", lambda: rate_limited(0.5)
         )
-        with pytest.raises(ZulipError) as limited:
+        with pytest.raises(ZulipReactionsRateLimited) as limited:
             await adapter.mark_activity(
                 str(ops), str(asked), agent_name="a", mark="working", on=True
             )
         assert ZulipAdapter.classify_refusal(limited.value) == "transient"
+        with pytest.raises(ZulipReactionsRateLimited):
+            await adapter.mark_activity(
+                str(ops), str(other), agent_name="b", mark="working", on=True
+            )
+        assert not zulip.sent("POST", f"/api/v1/messages/{other}/reactions")
+        await asyncio.sleep(0.55)
+        await adapter.mark_activity(
+            str(ops), str(other), agent_name="b", mark="working", on=True
+        )
+        assert len(zulip.sent("POST", f"/api/v1/messages/{other}/reactions")) == 1
         zulip.fail(
             "POST",
             f"/api/v1/messages/{asked}/reactions",

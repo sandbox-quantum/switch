@@ -63,6 +63,7 @@ from switch_core.bridges.collaboration.adapter import (
     TurnActivity,
 )
 from switch_core.bridges.collaboration.chunking import split_markdown
+from switch_core.bridges.collaboration.cooldown import Cooldown
 from switch_core.bridges.collaboration.inbound_files import read_capped, too_large
 from switch_core.bridges.collaboration.models import (
     Attachment,
@@ -218,6 +219,8 @@ _VOTES_REMEMBERED = 200
 # How many times a message that fails to relay is tried before it is marked
 # read and given up on, so one that always fails can't be walked forever.
 _RELAY_TRIES = 3
+# How long reactions wait after a rate limit that didn't say how long.
+_REACTIONS_RETRY_SECONDS = 30.0
 # How many numbered names a new topic tries before a random one.
 _TOPIC_SUFFIXES = 5
 _DM_PREFIX = "dm:"
@@ -249,6 +252,14 @@ class _HoldLost(Exception):
 
 class _StateNotSaved(Exception):
     """The bridge's stored state could not be saved; its cause says why."""
+
+
+class ZulipReactionsRateLimited(RuntimeError):
+    """Zulip is rate limiting the bot, so this reaction was not asked for.
+
+    Not `ActivityMarkRefused`, which means refused for the life of the turn:
+    a later attempt fixes this one, and the publisher tells the two apart by
+    which one it catches."""
 
 
 @dataclass(frozen=True)
@@ -532,6 +543,11 @@ class ZulipAdapter(PlatformAdapter):
         # was moved into from another channel's room, by channel and root.
         self._restarted_roots: _Recent[tuple[str, int], int] = _Recent(_REMEMBERED)
         self._pointed_at: dict[str, float] = {}
+        # Zulip meters the bot as a whole, and the publisher asks again on each
+        # change of a turn, so without this every turn's retry meets the limit.
+        self._reactions_cooldown = Cooldown(
+            "Zulip", "reactions", "bot", "Marks on messages stop changing until then."
+        )
 
     # ── Setup and checks ─────────────────────────────────────────────────────
 
@@ -2994,8 +3010,10 @@ class ZulipAdapter(PlatformAdapter):
         """One 👀 through the one bot, whichever agent it is for.
 
         A mark already as asked is fine, which a restart's reconciliation
-        relies on. A rate limit or an outage is raised as itself, to be tried
-        again; anything else Zulip refuses, it will refuse again.
+        relies on. A rate limit holds every mark back for the wait Zulip asked
+        for (`ZulipReactionsRateLimited`), and an outage is raised as itself,
+        both to be tried again; anything else Zulip refuses, it will refuse
+        again.
 
         Only a message id names a Zulip message. A card press is relayed under
         a reference of its own (`<card>#press:<button>:<sender>`) with no
@@ -3003,6 +3021,11 @@ class ZulipAdapter(PlatformAdapter):
         if not message_ref.isdigit():
             logger.warning("Cannot mark %s: not a Zulip message id.", message_ref)
             return
+        waiting = self._reactions_cooldown.remaining()
+        if waiting > 0:
+            raise ZulipReactionsRateLimited(
+                f"Zulip is rate limiting the bot; not asking for {waiting:.0f}s."
+            )
         emoji = _ACTIVITY_EMOJI[mark]
         path = f"/api/v1/messages/{message_ref}/reactions"
         try:
@@ -3013,6 +3036,12 @@ class ZulipAdapter(PlatformAdapter):
         except ZulipError as exc:
             if exc.code in REACTION_AS_ASKED:
                 return
+            if exc.code == "RATE_LIMIT_HIT":
+                delay = exc.retry_after or _REACTIONS_RETRY_SECONDS
+                self._reactions_cooldown.start(delay)
+                raise ZulipReactionsRateLimited(
+                    f"Zulip is rate limiting the bot; not asking for {delay:.0f}s."
+                ) from exc
             if transient(exc) or dead_bot(exc):
                 self._noticed(exc)
                 raise
