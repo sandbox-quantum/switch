@@ -52,14 +52,28 @@ from tests.switch_core.management.harness import (
 SessionFactory = async_sessionmaker[AsyncSession]
 
 WAIT_SECONDS = 10.0
+# `MOVE_GRACE` in the tests that watch a machine move. The other process may
+# take up to `WAIT_SECONDS` to see the move, and a grace shorter than that
+# could end before it does on a slow run, so the machine would read gone
+# rather than moving.
+MOVE_GRACE_SECONDS = WAIT_SECONDS + 5
 
 
-async def _eventually(check: Callable[[], bool]) -> None:
-    deadline = time.monotonic() + WAIT_SECONDS
+async def _within(seconds: float, check: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + seconds
     while not check():
         if time.monotonic() > deadline:
             raise AssertionError("the other process never caught up")
         await asyncio.sleep(0.02)
+
+
+async def _eventually(check: Callable[[], bool]) -> None:
+    await _within(WAIT_SECONDS, check)
+
+
+async def _once_the_move_is_over(check: Callable[[], bool]) -> None:
+    """`_eventually`, for what follows a move's grace."""
+    await _within(MOVE_GRACE_SECONDS + WAIT_SECONDS, check)
 
 
 async def _ask(harness: Harness, agent_id: str, room_id: str, body: str) -> int:
@@ -337,7 +351,9 @@ class TestPresence:
         agents read live elsewhere, so nobody is told the machine is offline;
         once it is up, a machine that did not come back is offline and its
         owner is told, as nothing else would tell them."""
-        monkeypatch.setattr(process_lease, "MOVE_GRACE", timedelta(seconds=5))
+        monkeypatch.setattr(
+            process_lease, "MOVE_GRACE", timedelta(seconds=MOVE_GRACE_SECONDS)
+        )
         here, there = processes
         owner = await add_member(here.session_factory, "ada")
         told = _owners_told(there, monkeypatch)
@@ -364,7 +380,7 @@ class TestPresence:
         assert presence.is_live(agent_id)
         assert presence.process_holding(agent_id) is None
         assert told == []
-        await _eventually(lambda: not presence.is_live(agent_id))
+        await _once_the_move_is_over(lambda: not presence.is_live(agent_id))
         await _eventually(lambda: told == [(MACHINE, controller.controller_id)])
 
     async def test_a_machine_that_went_with_nothing_written_still_moves(
@@ -373,7 +389,9 @@ class TestPresence:
         """The holder marked its lease stopped and died before writing that
         the socket went. The other process learns of it from the lease
         alone, and the machine moves and is told gone the same way."""
-        monkeypatch.setattr(process_lease, "MOVE_GRACE", timedelta(seconds=5))
+        monkeypatch.setattr(
+            process_lease, "MOVE_GRACE", timedelta(seconds=MOVE_GRACE_SECONDS)
+        )
         monkeypatch.setattr(connection_rows, "WATCH_SECONDS", 0.2)
         here, there = processes
         owner = await add_member(here.session_factory, "ada")
@@ -393,7 +411,7 @@ class TestPresence:
 
         assert presence.is_live(agent_id)
         assert told == []
-        await _eventually(lambda: not presence.is_live(agent_id))
+        await _once_the_move_is_over(lambda: not presence.is_live(agent_id))
         await _eventually(lambda: told == [(MACHINE, controller.controller_id)])
 
     async def test_a_machine_whose_process_died_is_told_gone(

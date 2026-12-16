@@ -228,6 +228,7 @@ async def _hold_grant(
         if warning:
             logger.warning("Granting %s to agent %s: %s", service, agent_id, warning)
 
+    room_id = await require_connected_room()
     return await hold_service_grant(
         protocol,
         room_id=room_id,

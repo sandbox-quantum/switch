@@ -148,6 +148,7 @@ _AFTER_SEVENTEENTH = (
     "c2e4a8b1d903",  # skills phase 2 PR 1 provenance columns
     "d5f1c3a8e204",  # user_skills.imported_at
     "d9e4f1a2b3c4",  # service_grants.destructive_mode and allowed_destructive_tools
+    "8c41e7a2d5f3",  # trust agent inventory
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
