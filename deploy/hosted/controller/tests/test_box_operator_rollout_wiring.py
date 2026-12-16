@@ -910,7 +910,7 @@ def test_core_refusing_the_movable_boxes_for_two_hours_pages_once(caplog) -> Non
     core.accept = True
     clock.now += 3601
     op.run_once()
-    assert op._movable_refused_since is None
+    assert op._rollout.movable_refused_since is None
 
 
 def test_a_canary_that_is_a_customer_s_box_is_warned_about_once_per_target(caplog) -> None:  # type: ignore[no-untyped-def]
@@ -972,3 +972,39 @@ def test_the_generation_is_told_to_core_and_survives_a_restart() -> None:
     again._core.health = op._core.health
     again.run_once()
     assert again._rollout.generation == 1  # read back, not counted again
+
+
+def test_restarts_don_t_reset_the_movable_refusal_clock_or_what_was_seen_running_well(
+    caplog,
+) -> None:  # type: ignore[no-untyped-def]
+    from urllib.error import HTTPError
+
+    class RefusingMovable(FakeCore):
+        def claim(self, report=None):  # type: ignore[no-untyped-def]
+            self.reports.append(report)
+            if report and "rollout_movable" in report:
+                raise HTTPError("/claim", 422, "unknown key", {}, None)  # type: ignore[arg-type]
+            return None
+
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
+    rollout_kube = RolloutKube([BOX_A, BOX_B])
+    rollout_kube.sts[BOX_B]["spec"]["replicas"] = 1
+    rollout_kube.sts[BOX_B]["status"] = {"readyReplicas": 1}  # running well on the old image
+    wall = [100_000.0]
+    caplog.set_level("ERROR")
+    for _ in range(4):  # an operator restarted every hour
+        op = BoxOperator(
+            RefusingMovable(),
+            kube,
+            cfg(allowed_images=[OLD], rollout={"canary": [BOX_A]}),
+            clock=Clock(),
+            rollout_kube=rollout_kube,
+            wall=lambda: wall[0],
+        )
+        op.run_once()
+        op._rollout_checked = None
+        op.run_once()  # saves what the claim learned
+        wall[0] += 3601
+    assert BOX_B in op._rollout.seen_well
+    assert sum("Core keeps refusing the movable boxes" in r.message for r in caplog.records) == 1

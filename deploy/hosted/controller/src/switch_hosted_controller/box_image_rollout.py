@@ -183,8 +183,12 @@ class Rollout:
     counted: set[str] = field(default_factory=set)
     # The owners (keyed ids) whose failed wake counted, so one owner's boxes count once.
     counted_owners: set[str] = field(default_factory=set)
-    # Boxes seen awake and ready on an older image this rollout (not saved): they ran well before their move.
+    # Boxes seen awake and ready on an older image this rollout: they ran well before their move.
     seen_well: set[str] = field(default_factory=set)
+    # Since when Core has refused the operator's movable boxes, and whether that has paged (kept here so restarts
+    # don't reset the clock).
+    movable_refused_since: float | None = None
+    movable_refused_alerted: bool = False
     # This operator's first pass has run: boxes awake and ready then were checked by the one before it.
     baseline_done: bool = False
     # The boxes to ask Core about after this pass (not saved): those whose wake is being checked.
@@ -437,7 +441,12 @@ def rollout_pass(
     """One pass over the live boxes, with Core's word on their health when it gives one (`Health`; None from a Core
     from before, and the StatefulSets' readiness and the soak decide alone). Returns the state to keep."""
     if state.image != settings.image:
-        state = Rollout(image=settings.image, resumed=state.resumed)
+        state = Rollout(
+            image=settings.image,
+            resumed=state.resumed,
+            movable_refused_since=state.movable_refused_since,
+            movable_refused_alerted=state.movable_refused_alerted,
+        )
     if settings.resume is not None and settings.resume != state.resumed:
         state.resumed = settings.resume
         if state.stopped is not None:

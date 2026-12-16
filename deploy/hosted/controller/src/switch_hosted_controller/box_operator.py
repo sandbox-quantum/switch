@@ -733,6 +733,9 @@ def progress_to_json(state: Rollout, now: float, wall: float) -> str:
             "counted_owners": sorted(state.counted_owners)[:MAX_PROGRESS_BOXES],
             "counted": sorted(state.counted)[:MAX_PROGRESS_BOXES],
             "proven": sorted(state.proven)[:MAX_PROGRESS_PROVEN],
+            "seen_well": sorted(state.seen_well)[:MAX_PROGRESS_PROVEN],
+            "movable_refused_age_s": age(state.movable_refused_since),
+            "movable_refused_alerted": state.movable_refused_alerted,
             "stop_reason": state.stop_reason,
             "resumed": state.resumed,
             "generation": state.generation,
@@ -820,6 +823,10 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
     counted_owners = raw.get("counted_owners", [])
     counted = raw.get("counted", [])
     proven = raw.get("proven", [])
+    seen_well = raw.get("seen_well", [])
+    refused_alerted = raw.get("movable_refused_alerted", False)
+    if not isinstance(refused_alerted, bool):
+        raise ValueError("movable_refused_alerted isn't true or false")
     checks_raw = raw.get("checks", {})
     moved_raw = raw.get("moved", {})
     if (
@@ -836,6 +843,8 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
         or not isinstance(moved_raw, dict)
         or max(len(failed), len(checks_raw), len(moved_raw)) > MAX_PROGRESS_BOXES
         or len(proven) > MAX_PROGRESS_PROVEN
+        or not isinstance(seen_well, list)
+        or len(seen_well) > MAX_PROGRESS_PROVEN
     ):
         raise ValueError("a saved list is off")
     checks: dict[str, Check] = {}
@@ -873,6 +882,9 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
     state.counted_owners = set(counted_owners)
     state.counted = {_box(ns) for ns in counted}
     state.proven = {_box(ns) for ns in proven}
+    state.seen_well = {_box(ns) for ns in seen_well}
+    state.movable_refused_since = at(raw.get("movable_refused_age_s"))
+    state.movable_refused_alerted = refused_alerted
     # The wakes this progress names are known: any other box awake now woke since, and is checked.
     state.baseline_done = True
     state.canary_passed = canary_passed
@@ -1953,8 +1965,6 @@ class BoxOperator:
         self._t2_refused_until = 0.0
         self._inventory_refused_until = 0.0
         self._movable_refused_until = 0.0
-        self._movable_refused_since: float | None = None
-        self._movable_refused_alerted = False
         self._removal: dict[str, Any] | None = (
             None  # the removal this operator holds: machine, namespace, token
         )
@@ -2028,8 +2038,8 @@ class BoxOperator:
         try:
             claimed = self._core.claim(report)
             if MOVABLE_KEY in report:
-                self._movable_refused_since = None
-                self._movable_refused_alerted = False
+                self._rollout.movable_refused_since = None
+                self._rollout.movable_refused_alerted = False
             return claimed
         except HTTPError as error:
             if error.code != 422 or not (
@@ -2058,17 +2068,18 @@ class BoxOperator:
 
     def _note_movable_refused(self) -> None:
         now = self._clock()
-        if self._movable_refused_since is None:
-            self._movable_refused_since = now
+        state = self._rollout
+        if state.movable_refused_since is None:
+            state.movable_refused_since = now
         elif (
-            not self._movable_refused_alerted
-            and now - self._movable_refused_since >= MOVABLE_REFUSED_ALERT_S
+            not state.movable_refused_alerted
+            and now - state.movable_refused_since >= MOVABLE_REFUSED_ALERT_S
         ):
-            self._movable_refused_alerted = True
+            state.movable_refused_alerted = True
             logger.error(
                 "Box operator ALERT: Core keeps refusing the movable boxes: %d hours; it stops every box behind,"
                 " with deadlines from publication, until it takes them",
-                int((now - self._movable_refused_since) // 3600),
+                int((now - state.movable_refused_since) // 3600),
             )
 
     def run_once(self) -> bool:
@@ -2677,6 +2688,9 @@ class BoxOperator:
                 sorted(state.counted_owners),
                 sorted(state.counted),
                 sorted(state.proven),
+                sorted(state.seen_well),
+                state.movable_refused_since is None,
+                state.movable_refused_alerted,
                 sorted(checks.items()),
             ]
         )
