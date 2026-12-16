@@ -24,7 +24,6 @@ from urllib.parse import parse_qsl, urlencode
 import aiohttp
 from slack_sdk.errors import SlackApiError
 from slack_sdk.signature import SignatureVerifier
-from slack_sdk.web.async_client import AsyncWebClient
 
 from switch_core.bridges.collaboration.install import (
     InboundWebhook,
@@ -35,6 +34,7 @@ from switch_core.bridges.collaboration.install import (
     WebhookEndpoint,
     WebhookPayloadError,
 )
+from switch_core.bridges.collaboration.slack.api_base import slack_web_client
 
 logger = logging.getLogger(__name__)
 
@@ -163,7 +163,7 @@ class SlackAppInstaller(MessagingAppInstaller):
 
     async def redeem(self, *, code: str, redirect_uri: str) -> InstallGrant:
         try:
-            response = await AsyncWebClient().oauth_v2_access(
+            response = await slack_web_client().oauth_v2_access(
                 client_id=self._client_id,
                 client_secret=self._client_secret,
                 code=code,
@@ -209,7 +209,7 @@ class SlackAppInstaller(MessagingAppInstaller):
 
     async def revoke(self, *, bot_token: str) -> None:
         try:
-            response = await AsyncWebClient(token=bot_token).auth_revoke()
+            response = await slack_web_client(bot_token).auth_revoke()
         except (aiohttp.ClientError, TimeoutError) as error:
             raise MessagingInstallError(
                 f"Could not reach Slack to revoke the bot token: {error!r}"
