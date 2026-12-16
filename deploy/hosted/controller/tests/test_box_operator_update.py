@@ -534,3 +534,23 @@ def test_a_pass_cut_short_by_a_failed_read_leaves_the_canaries_as_they_were():
     with pytest.raises(OSError):
         rollout_pass(kube, boxes, settings, state, 60.0)
     assert state.canaries_passed
+
+
+def test_canaries_never_proven_for_a_day_page_the_team(caplog):  # type: ignore[no-untyped-def]
+    """A canary box deleted or never woken would leave Update unavailable to everyone, silently: after
+    CANARY_ALERT_S unproven the operator logs a paging ALERT, once."""
+    from switch_hosted_controller.box_image_rollout import CANARY_ALERT_S
+
+    kube = RolloutKube([BOX_A])
+    settings = RolloutSettings(
+        image=TARGET,
+        allowed=frozenset({TARGET, OLD}),
+        canary=frozenset({"agents-user-k1-9999999999999999"}),
+    )
+    state = rollout_pass(kube, [BOX_A], settings, Rollout(), 0.0)
+    assert "canary" not in caplog.text.lower()
+    state = rollout_pass(kube, [BOX_A], settings, state, CANARY_ALERT_S + 1)
+    assert "Box operator ALERT: no canary box has proven the update target" in caplog.text
+    caplog.clear()
+    rollout_pass(kube, [BOX_A], settings, state, CANARY_ALERT_S + 120)
+    assert "ALERT" not in caplog.text

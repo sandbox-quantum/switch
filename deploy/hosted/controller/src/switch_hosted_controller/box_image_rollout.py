@@ -86,6 +86,16 @@ class Rollout:
     # (`update`). Not saved: a restarted operator's first pass, run before its first claim, finds it again (saving
     # it would change the saved progress's shape, which an older operator refuses whole).
     canaries_passed: bool = False
+    # Since when canaries are configured but none has proven this target, and whether that's been raised (not saved:
+    # a restarted operator counts again from its start, so an alert may come later, never falsely).
+    canaries_unproven_since: float | None = None
+    canaries_alerted: bool = False
+
+
+#: How long canaries may be configured with none proving the target before the operator pages: a canary box deleted
+#: or never woken leaves every owner's Update unavailable (it is offered only once a canary proves the target), and
+#: a day is longer than any canary owner normally goes without a message, so it never pages for a slow one.
+CANARY_ALERT_S = 24 * 3600.0
 
 
 def _images(sts: dict) -> list[Any]:
@@ -192,6 +202,7 @@ def rollout_pass(
     state.canaries_passed = any(ns in current for ns in settings.canary) and not _canary_unproven(
         state, settings, current
     )
+    _watch_canaries(state, settings, now, sum(ns in current for ns in settings.canary))
     waiting = [m for m in state.moved.values() if not m.ready]
     state.blocked = None
     at: str | None = None
@@ -235,6 +246,24 @@ def rollout_pass(
     state.movable = frozenset(movable)
     state.stage = at or ("done" if current else "idle")
     return state
+
+
+def _watch_canaries(state: Rollout, settings: RolloutSettings, now: float, present: int) -> None:
+    """Page, once, when canaries are configured and none has proven the target for `CANARY_ALERT_S`."""
+    if state.canaries_passed or not settings.canary:
+        state.canaries_unproven_since = None
+        state.canaries_alerted = False
+        return
+    if state.canaries_unproven_since is None:
+        state.canaries_unproven_since = now
+    if not state.canaries_alerted and now - state.canaries_unproven_since > CANARY_ALERT_S:
+        state.canaries_alerted = True
+        logger.error(
+            "Box operator ALERT: no canary box has proven the update target for a day, so owners can't update their "
+            "cloud devices: canaries present=%d of %d",
+            present,
+            len(settings.canary),
+        )
 
 
 def note_moved_back(state: Rollout, namespace: str) -> None:
