@@ -419,6 +419,12 @@ version of their own to them without also giving them a release of their own.
   One of the two writes could fail instead of finding the member already
   there. At a messaging app's first start, that lost a message relayed while
   its sender was joining the room.
+- **A person is no longer cut off from Switch when a messaging app moves to
+  another server process.** If the move came while Switch was first setting
+  someone up, it could leave a half-made identity behind, and every message
+  that person sent afterwards failed. Setting someone up is now all or
+  nothing, and anyone already left that way is set up afresh on their next
+  message.
 - **A Slack slash command that fails is answered.** A room command that
   failed partway left the person with no reply at all, as Slack never sends a
   slash command again. They are now told Switch couldn't process it, as a

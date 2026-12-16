@@ -6497,22 +6497,33 @@ class CollaborationCore:
         digest = hashlib.blake2b(external_user_id.encode(), digest_size=4).hexdigest()
         candidates = (localpart, f"{localpart}-{digest}")
 
+        def whose(record: Client) -> ExternalUser:
+            return ExternalUser(
+                bridge_id=self._bridge_id,
+                external_user_id=external_user_id,
+                external_username=external_username,
+                client_id=record.id,
+            )
+
         for localpart in candidates:
             try:
                 client = await self._client_lifecycle.create_and_start(
                     client_type="user",
                     display_name=external_username,
                     localpart=localpart,
+                    whose=whose,
                 )
             except IntegrityError:
-                # Taken: by this person, minted by another process between the
-                # read above and here, or by someone else whose name
-                # sanitizes the same.
-                adopted = await self._adopt_human_actor_client(
-                    external_user_id,
-                    external_username,
-                    f"@{localpart}:{self._id_server_name}",
-                )
+                # Taken: this person, minted by another process between the
+                # read above and here (under this localpart or the other), or
+                # the localpart by someone else whose name sanitizes the same.
+                adopted = await self._adopt_human_actor(external_user_id)
+                if adopted is None:
+                    adopted = await self._adopt_human_actor_client(
+                        external_user_id,
+                        external_username,
+                        f"@{localpart}:{self._id_server_name}",
+                    )
                 if adopted is not None:
                     return adopted
                 continue
@@ -6523,16 +6534,6 @@ class CollaborationCore:
                 f"{external_user_id} ({external_username!r}) on bridge "
                 f"{self._bridge_id}"
             )
-
-        ext_user = ExternalUser(
-            bridge_id=self._bridge_id,
-            external_user_id=external_user_id,
-            external_username=external_username,
-            client_id=client.client_id,
-        )
-        async with self._session_factory() as session:
-            await self._external_user_store.create(session, ext_user)
-            await session.commit()
 
         self._human_actors[external_user_id] = client.client_id
         self._human_user_ids.add(client.transport_user_id)
@@ -6567,7 +6568,7 @@ class CollaborationCore:
         self, external_user_id: str, external_username: str, transport_user_id: str
     ) -> str | None:
         """The human actor whose client row was written first, when it is this
-        person's; None when it stands for someone else."""
+        person's; None when it stands for someone else, or for nobody."""
         deadline = time.monotonic() + _HUMAN_ACTOR_MINTING_SECONDS
         while True:
             async with self._session_factory() as session:
@@ -6588,13 +6589,20 @@ class CollaborationCore:
                 )
             if person is not None:
                 break
-            # Its process writes whose it is right after the client row.
+            # Written with the client row, or just after it by a process on an
+            # older version.
             if time.monotonic() >= deadline:
-                raise RuntimeError(
-                    f"The human actor {transport_user_id} has no external user "
-                    f"after {_HUMAN_ACTOR_MINTING_SECONDS:.0f}s, so whose it is "
-                    "cannot be told"
+                # A creation cut short between those two writes left it: it
+                # stands for nobody, and the next localpart is tried.
+                logger.warning(
+                    "The human actor %s has no external user after %.0fs; "
+                    "it is left alone and another is made for %s on bridge %s",
+                    transport_user_id,
+                    _HUMAN_ACTOR_MINTING_SECONDS,
+                    external_user_id,
+                    self._bridge_id,
                 )
+                return None
             await asyncio.sleep(0.1)
         if (
             person.bridge_id != self._bridge_id
