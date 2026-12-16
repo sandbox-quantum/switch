@@ -7,6 +7,7 @@ import {
 } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
+import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Logger } from '../log';
 import {
@@ -1370,6 +1371,212 @@ describe('Gemini on Vertex AI as Pi calls it', () => {
     ])
       expect((await call(gateway.endpoint, path, { headers })).status, path).toBe(403);
     expect(upstream.seen).toHaveLength(1);
+  });
+});
+
+describe('Gemini on Vertex AI as Antigravity calls it', () => {
+  const STREAM = '/v1beta/models/gemini-4-carbon:streamGenerateContent';
+  const AT_GLOBAL = `${VERTEX_GLOBAL}/v1/projects/p1/locations/global/publishers/google/models/gemini-4-carbon`;
+
+  it('sends agy’s Gemini API calls to the login’s own project at global, and nowhere else', async () => {
+    const token = gateway.mint('agent-g', vertexRoute());
+    const headers = {
+      authorization: `Bearer ${token}`,
+      'x-goog-api-client': 'genai-go/1.36.0',
+      'x-goog-user-project': 'someone-elses-project',
+      'x-goog-api-key': 'AIza-a-key-of-the-agents-choosing',
+    };
+    for (const path of [
+      `${STREAM}?alt=sse&key=x`,
+      '/v1beta/models/gemini-4-carbon:generateContent',
+    ])
+      expect((await call(gateway.endpoint, path, { headers })).status, path).toBe(200);
+    expect(chosen.map(String)).toEqual([
+      `${AT_GLOBAL}:streamGenerateContent?alt=sse`,
+      `${AT_GLOBAL}:generateContent`,
+    ]);
+    for (const seen of upstream.seen) {
+      expect(seen.headers.authorization).toBe('Bearer fake-google-access-token');
+      expect(seen.headers['x-goog-api-client']).toBe('genai-go/1.36.0');
+      expect(seen.headers['x-goog-user-project']).toBeUndefined();
+      expect(seen.headers['x-goog-api-key']).toBeUndefined();
+    }
+    for (const path of [
+      '/v1beta/models/gemini-4-carbon:countTokens',
+      '/v1beta/models/gemini-4-carbon:embedContent',
+      '/v1beta/models/a/b:generateContent',
+      '/v1beta/models/..:generateContent',
+      '/v1beta/tunedModels/t1:generateContent',
+      '/v1/models/gemini-4-carbon:generateContent',
+    ])
+      expect((await call(gateway.endpoint, path, { headers })).status, path).toBe(403);
+    expect(upstream.seen).toHaveLength(2);
+  });
+
+  it('sends a regional login’s calls to its own region’s host and path', async () => {
+    const regional = 'https://europe-west1-aiplatform.googleapis.com';
+    const token = gateway.mint('agent-g', {
+      ...vertexRoute(),
+      upstream: regional,
+      vertex: { project: 'p2', region: 'europe-west1' },
+    });
+    const answer = await call(gateway.endpoint, `${STREAM}?alt=sse`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(answer.status).toBe(200);
+    expect(chosen.map(String)).toEqual([
+      `${regional}/v1/projects/p2/locations/europe-west1/publishers/google/models/gemini-4-carbon:streamGenerateContent?alt=sse`,
+    ]);
+  });
+
+  describe('a streamed answer slow to start', () => {
+    const WAIT_MS = 150;
+    const EVERY_MS = 50;
+    const EVENT = 'data: {"candidates":[{"content":{"parts":[{"text":"hi"}]}}]}\n\n';
+    let kept: ProviderGateway;
+    let token: string;
+
+    beforeEach(async () => {
+      kept = makeGateway({
+        limits: {
+          sseKeepaliveAfterMs: WAIT_MS,
+          sseKeepaliveEveryMs: EVERY_MS,
+          idleTimeoutMs: 2_000,
+        },
+      });
+      await kept.start();
+      kept.setReady();
+      token = kept.mint('agent-g', vertexRoute());
+    });
+
+    afterEach(async () => {
+      await kept.close();
+    });
+
+    const stream = (path = `${STREAM}?alt=sse`, headers: Record<string, string> = {}) =>
+      call(kept.endpoint, path, { headers: { authorization: `Bearer ${token}`, ...headers } });
+    const answerAfter =
+      (ms: number, status: number, body: string, headers: Record<string, string> = {}) =>
+      async (res: ServerResponse) => {
+        await delay(ms);
+        res.writeHead(status, { 'content-type': 'text/event-stream', ...headers });
+        res.end(body);
+      };
+
+    it('keeps the provider’s own answer, a 429 included, when it starts in time', async () => {
+      const error =
+        '{"error":{"code":429,"message":"Resource exhausted.","status":"RESOURCE_EXHAUSTED"}}';
+      upstream.respond = answerAfter(10, 429, error, { 'content-type': 'application/json' });
+      const answer = await stream();
+      expect(answer.status).toBe(429);
+      expect(answer.body).toBe(error);
+      upstream.respond = answerAfter(10, 200, EVENT);
+      const fast = await stream();
+      expect(fast.status).toBe(200);
+      expect(fast.body).toBe(EVENT);
+    });
+
+    it('is answered at once and kept alive, its events following', async () => {
+      upstream.respond = answerAfter(WAIT_MS + 3 * EVERY_MS + 20, 200, EVENT);
+      const answer = await stream();
+      expect(answer.status).toBe(200);
+      expect(answer.headers['content-type']).toBe('text/event-stream');
+      expect(answer.firstChunkAt).toBeLessThan(WAIT_MS + EVERY_MS);
+      expect(answer.body.endsWith(EVENT)).toBe(true);
+      const meanwhile = answer.body.slice(0, -EVENT.length);
+      expect(meanwhile.replaceAll(': keepalive\n\n', '')).toBe('');
+      expect(meanwhile.split(': keepalive\n\n').length - 1).toBeGreaterThanOrEqual(3);
+      expect(upstream.seen[0]!.headers['accept-encoding']).toBe('identity');
+    });
+
+    it('ends with the provider’s error as one last event', async () => {
+      const said = { code: 429, message: 'Resource exhausted.', status: 'RESOURCE_EXHAUSTED' };
+      for (const body of [JSON.stringify({ error: said }), JSON.stringify([{ error: said }])]) {
+        upstream.respond = answerAfter(WAIT_MS + 60, 429, body, {
+          'content-type': 'application/json',
+        });
+        const answer = await stream();
+        expect(answer.status).toBe(200);
+        expect(answer.body.startsWith(': keepalive\n\n')).toBe(true);
+        expect(answer.body.endsWith(`data: ${JSON.stringify({ error: said })}\n\n`)).toBe(true);
+      }
+      upstream.respond = answerAfter(WAIT_MS + 60, 503, '<html>unavailable</html>');
+      const unworded = await stream();
+      expect(
+        unworded.body.endsWith(
+          'data: {"error":{"code":503,"message":"The provider answered 503."}}\n\n'
+        )
+      ).toBe(true);
+    });
+
+    it('ends with an error event when the provider never answers', async () => {
+      upstream.respond = () => {};
+      const answer = await stream();
+      expect(answer.status).toBe(200);
+      expect(
+        answer.body.endsWith(
+          'data: {"error":{"code":502,"message":"The agents controller could not reach the provider."}}\n\n'
+        )
+      ).toBe(true);
+      expect(log.lines.some((line) => line.includes('"reason":"upstream_failed"'))).toBe(true);
+    });
+
+    it('asks for an answer that isn’t compressed, so one sent after the headers is plain', async () => {
+      upstream.respond = async (res) => {
+        await delay(WAIT_MS + 60);
+        const wanted = upstream.seen.at(-1)!.headers['accept-encoding'] ?? '';
+        if (wanted.includes('gzip')) {
+          res.writeHead(200, { 'content-type': 'text/event-stream', 'content-encoding': 'gzip' });
+          res.end(gzipSync(EVENT));
+        } else {
+          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          res.end(EVENT);
+        }
+      };
+      const answer = await stream(`${STREAM}?alt=sse`, { 'accept-encoding': 'gzip, deflate' });
+      expect(answer.body.endsWith(EVENT)).toBe(true);
+    });
+
+    it('stops when the agent goes away, ending the call upstream', async () => {
+      let upstreamClosed = false;
+      upstream.respond = (res) => {
+        res.on('close', () => {
+          upstreamClosed = true;
+        });
+      };
+      await new Promise<void>((resolve, reject) => {
+        const req = request(`${kept.endpoint}${STREAM}?alt=sse`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          agent: false,
+        });
+        req.on('response', (res) => {
+          res.once('data', () => {
+            req.destroy();
+            resolve();
+          });
+        });
+        req.on('error', (error) => {
+          if (!req.destroyed) reject(error);
+        });
+        req.end('{}');
+      });
+      for (let i = 0; i < 40 && !upstreamClosed; i += 1) await delay(25);
+      expect(upstreamClosed).toBe(true);
+    });
+
+    it('never holds open Claude’s calls, a call that isn’t streamed, or a stream not in SSE', async () => {
+      for (const path of [
+        '/v1/projects/p1/locations/global/publishers/anthropic/models/claude-x:streamRawPredict',
+        '/v1beta/models/gemini-4-carbon:generateContent',
+        STREAM,
+      ]) {
+        upstream.respond = answerAfter(WAIT_MS + 60, 200, EVENT);
+        const answer = await stream(path);
+        expect(answer.body, path).toBe(EVENT);
+        expect(answer.firstChunkAt, path).toBeGreaterThanOrEqual(WAIT_MS + 40);
+      }
+    });
   });
 });
 

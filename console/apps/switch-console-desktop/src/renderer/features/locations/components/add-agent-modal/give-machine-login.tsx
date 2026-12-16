@@ -5,6 +5,7 @@ import { browserSignInAccount } from '@switch-console/chat-ui/model/buddy-setup'
 import type { ModelProvider } from '@switch-console/chat-ui/model/model-key-login';
 import {
   browserSignInOffer,
+  fixedVertexRegion,
   type LoginKind,
   type LoginKindOption,
   modelKeyOn,
@@ -24,7 +25,7 @@ import type { MachineSealingKey, OwnedMachine } from '@shared/core/managed-agent
 import {
   type AgentProviderId,
   providerDisplayName,
-  providerSupportOn,
+  providerSupportOnMachine,
 } from '@shared/core/providers/agent-provider-registry';
 
 function Fingerprint({ value }: { value: string }) {
@@ -159,12 +160,12 @@ export function SealingKeyNote({
  * machine may be current, and updating it would not help.
  */
 export function machineLoginKinds(
-  machine: Pick<OwnedMachine, 'cloud' | 'browserSignIn'>,
+  machine: Pick<OwnedMachine, 'cloud' | 'browserSignIn' | 'antigravityVertex'>,
   provider: AgentProviderId,
   /** The server's flags: a provider it does not offer is given nothing from here (`providerSupportOn`). */
   flags: FeatureFlags
 ): { kinds: LoginKindOption[]; browserNote: string | null } {
-  const support = providerSupportOn(provider, flags);
+  const support = providerSupportOnMachine(machine, provider, flags);
   const { kind: browser, note } =
     machine.browserSignIn === null
       ? { kind: null, note: null }
@@ -272,11 +273,12 @@ export function GiveMachineLogin({
       provider={provider}
       providerName={providerDisplayName(provider) ?? provider}
       account={browserSignInAccount(
-        providerSupportOn(provider, flags),
+        providerSupportOnMachine(machine, provider, flags),
         providerDisplayName(provider) ?? provider
       )}
       kinds={kinds}
-      modelKey={modelKeyOn(providerSupportOn(provider, flags), machine.cloud)}
+      modelKey={modelKeyOn(providerSupportOnMachine(machine, provider, flags), machine.cloud)}
+      vertexRegion={fixedVertexRegion(provider, machine.cloud)}
       thisComputer
       browser={
         kinds.some((kind) => kind.value === 'browser')

@@ -2350,6 +2350,7 @@ describe('StatusCollector', () => {
         'provider.login.browser',
         'skills.isolated',
         'provider.model_logins',
+        'provider.antigravity_vertex',
         'controller.unsupervised',
       ],
     });

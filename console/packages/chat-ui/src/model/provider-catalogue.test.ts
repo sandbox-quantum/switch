@@ -4,6 +4,8 @@ import {
   BROWSER_SIGN_IN_UPDATE_NOTE,
   browserSignInKind,
   browserSignInOffer,
+  cloudSupportOn,
+  fixedVertexRegion,
   keptOnCloudDevice,
   loginHint,
   modelKeyOn,
@@ -104,10 +106,16 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
       ]);
   });
 
-  it('offers Cursor and Antigravity only their browser sign-in, which the box keeps', () => {
-    for (const provider of ['cursor', 'antigravity'])
-      for (const thisComputer of [true, false])
-        expect(providerLoginKinds(s(provider), thisComputer, true)).toEqual([]);
+  it('offers Cursor only its browser sign-in, which the box keeps', () => {
+    for (const thisComputer of [true, false])
+      expect(providerLoginKinds(s('cursor'), thisComputer, true)).toEqual([]);
+  });
+
+  it('offers Antigravity, beside the sign-in the box keeps, a Vertex AI login its gateway fronts', () => {
+    for (const thisComputer of [true, false])
+      expect(providerLoginKinds(s('antigravity'), thisComputer, true)).toEqual([
+        { value: 'vertex', label: 'Vertex AI' },
+      ]);
   });
 
   it('offers OpenCode only an OpenCode Go API key', () => {
@@ -128,6 +136,49 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
         expect(providerLoginKinds(s(provider), thisComputer, true)).toEqual(
           providerLoginKinds(s(provider), thisComputer)
         );
+  });
+});
+
+describe('cloudSupportOn', () => {
+  const box = (antigravityVertex: boolean | null | undefined) => ({ antigravityVertex });
+
+  it('offers Antigravity no Vertex AI login on a box whose controller does not run it', () => {
+    for (const unsaid of [false, null, undefined]) {
+      const here = cloudSupportOn(s('antigravity'), box(unsaid));
+      expect(providerLoginKinds(here, false, true)).toEqual([]);
+      expect(here.cloud?.modelProviders).toEqual([]);
+      expect(here.cloud?.browserSignIn).toBe(true);
+    }
+  });
+
+  it("leaves Antigravity's support whole on a box that runs it", () => {
+    expect(cloudSupportOn(s('antigravity'), box(true))).toEqual(s('antigravity'));
+  });
+
+  it("leaves Antigravity's logins on a machine of the person's own as they are", () => {
+    expect(providerLoginKinds(cloudSupportOn(s('antigravity'), box(false)), false, false)).toEqual(
+      providerLoginKinds(s('antigravity'), false, false)
+    );
+  });
+
+  it("leaves every other provider's support as it is", () => {
+    for (const provider of ['claude', 'codex', 'cursor', 'opencode', 'pi'])
+      expect(cloudSupportOn(s(provider), box(false))).toBe(s(provider));
+  });
+});
+
+describe('fixedVertexRegion', () => {
+  it('holds Antigravity on a box to location global, and says why', () => {
+    expect(fixedVertexRegion('antigravity', true)).toEqual({
+      region: 'global',
+      why: expect.stringContaining('location global only'),
+    });
+  });
+
+  it("leaves the region open on a machine of the person's own, and to Claude Code", () => {
+    expect(fixedVertexRegion('antigravity', false)).toBeNull();
+    expect(fixedVertexRegion('claude', true)).toBeNull();
+    expect(fixedVertexRegion('claude', false)).toBeNull();
   });
 });
 

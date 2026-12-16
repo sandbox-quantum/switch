@@ -31,8 +31,13 @@ export const CONTROLLER_FEATURES = ['provider.login.browser', 'skills.isolated']
  * What a Switch Cloud box's controller can do besides (`controller.features`).
  * `provider.model_logins`: it takes box model logins (`model:<model
  * provider>`), and signs a provider with no login of its own in with one.
+ * `provider.antigravity_vertex`: it runs Antigravity on a Vertex AI login,
+ * its own or the box's, through the provider gateway.
  */
-export const BOX_CONTROLLER_FEATURES = ['provider.model_logins'] as const;
+export const BOX_CONTROLLER_FEATURES = [
+  'provider.model_logins',
+  'provider.antigravity_vertex',
+] as const;
 /**
  * Listed too by a supervised controller (run by Switch Console or as a
  * service): it runs a `controller.restart`, since something starts it again

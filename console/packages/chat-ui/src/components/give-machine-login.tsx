@@ -79,6 +79,7 @@ export function GiveMachineLogin({
   title,
   hint,
   succeededText,
+  vertexRegion,
 }: {
   machineName: string;
   provider: string;
@@ -111,13 +112,16 @@ export function GiveMachineLogin({
   hint?: string;
   /** Said once the machine took the login up, in place of "<provider> signs in on <machine>". */
   succeededText?: string;
+  /** The one region a Vertex AI login may name here, and why (`fixedVertexRegion`); absent where any may. */
+  vertexRegion?: { region: string; why: string } | null;
 }) {
   const queryClient = useQueryClient();
   const [kind, setKind] = useState<LoginKind>(kinds[0]!.value);
   const [credential, setCredential] = useState('');
   const [vertexSource, setVertexSource] = useState<VertexSource>('key');
   const [project, setProject] = useState('');
-  const [region, setRegion] = useState(VERTEX_DEFAULT_REGION);
+  const [typedRegion, setRegion] = useState(VERTEX_DEFAULT_REGION);
+  const region = vertexRegion ? vertexRegion.region : typedRegion;
   const [modelLogin, setModelLogin] = useState<ModelKeyDraft | null>(() =>
     modelKey ? modelKeyDraft(modelKey) : null
   );
@@ -389,26 +393,29 @@ export function GiveMachineLogin({
             </div>
           )}
           {kind === 'vertex' && (
-            <div className="flex gap-2">
-              <label className="flex-1 space-y-1 text-xs text-foreground-muted">
-                <span>Google Cloud project</span>
-                <Input
-                  aria-label="Google Cloud project"
-                  placeholder="my-gcp-project"
-                  value={project}
-                  onChange={(event) => setProject(event.target.value)}
-                  disabled={waiting}
-                />
-              </label>
-              <label className="w-32 space-y-1 text-xs text-foreground-muted">
-                <span>Region</span>
-                <Input
-                  aria-label="Region"
-                  value={region}
-                  onChange={(event) => setRegion(event.target.value)}
-                  disabled={waiting}
-                />
-              </label>
+            <div className="space-y-1">
+              <div className="flex gap-2">
+                <label className="flex-1 space-y-1 text-xs text-foreground-muted">
+                  <span>Google Cloud project</span>
+                  <Input
+                    aria-label="Google Cloud project"
+                    placeholder="my-gcp-project"
+                    value={project}
+                    onChange={(event) => setProject(event.target.value)}
+                    disabled={waiting}
+                  />
+                </label>
+                <label className="w-32 space-y-1 text-xs text-foreground-muted">
+                  <span>Region</span>
+                  <Input
+                    aria-label="Region"
+                    value={region}
+                    onChange={(event) => setRegion(event.target.value)}
+                    disabled={waiting || Boolean(vertexRegion)}
+                  />
+                </label>
+              </div>
+              {vertexRegion && <p className="text-xs text-foreground-muted">{vertexRegion.why}</p>}
             </div>
           )}
           {kind === 'auth-json' && (

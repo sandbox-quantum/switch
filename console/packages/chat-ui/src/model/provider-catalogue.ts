@@ -270,6 +270,46 @@ export function offCloudTag(provider: ProviderSupport): string | null {
 }
 
 /**
+ * `provider` as a Switch Cloud box runs it, by what its controller reported
+ * it can do: Antigravity's Vertex AI login, its own and the box's, only on a
+ * box that says it runs one (the server's `antigravity_vertex`), as an older
+ * box can't use it.
+ */
+export function cloudSupportOn(
+  provider: ProviderSupport,
+  box: { antigravityVertex: boolean | null | undefined }
+): ProviderSupport {
+  if (provider.id !== 'antigravity' || provider.cloud === null || box.antigravityVertex === true)
+    return provider;
+  return {
+    ...provider,
+    cloud: {
+      ...provider.cloud,
+      loginKinds: provider.cloud.loginKinds.filter((kind) => kind !== 'vertex'),
+      modelProviders: provider.cloud.modelProviders.filter((model) => model !== 'vertex'),
+    },
+  };
+}
+
+/**
+ * The one Vertex AI region a Vertex AI login for `provider` may name on a
+ * machine, and why; null where it may name any. Antigravity on a Switch Cloud
+ * box reaches Vertex AI through the box's gateway at `global` alone, the only
+ * location Google serves its Gemini models at.
+ */
+export function fixedVertexRegion(
+  provider: string,
+  cloud: boolean
+): { region: string; why: string } | null {
+  return cloud && provider === 'antigravity'
+    ? {
+        region: 'global',
+        why: 'Antigravity on Switch Cloud runs on Vertex AI at location global only, where Google serves its Gemini models.',
+      }
+    : null;
+}
+
+/**
  * Whether a Switch Cloud device keeps the provider's browser sign-in itself
  * (Cursor's and Antigravity's, in its agents' home) rather than being given it
  * through Switch: removing it signs the provider out on the device. A key a

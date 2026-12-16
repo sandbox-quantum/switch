@@ -14,7 +14,7 @@ import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
 import {
   type AgentProviderId,
   offeredAgentProviders,
-  providerSupportOn,
+  providerSupportOnMachine,
 } from '@shared/core/providers/agent-provider-registry';
 import { reportBuddyStep } from './buddy-telemetry';
 import type { CloudBuddyMachine } from './use-cloud-buddy-machine';
@@ -64,8 +64,11 @@ export function useHeldFor(enabled: boolean, ms: number, again: number): boolean
   return enabled && held;
 }
 
-/** A browser for a box that has not said whether its controller can sign in through one: Switch's own runs one. */
-const UNREPORTED_BOX = { cloud: true, browserSignIn: true } as const;
+/**
+ * A box that has not reported: a browser sign-in, as Switch's own controller
+ * runs one, and nothing its controller would have to say it runs.
+ */
+const UNREPORTED_BOX = { cloud: true, browserSignIn: true, antigravityVertex: null } as const;
 
 /**
  * The logins Console can give the box for `provider`: a browser sign-in on
@@ -124,7 +127,7 @@ export function CloudProviderChoice({
         cloud: true,
         started: machine !== null,
         logins: (id) => boxLogins(machine, id as AgentProviderId, flags),
-        support: (id) => providerSupportOn(id, flags),
+        support: (id) => providerSupportOnMachine(machine ?? UNREPORTED_BOX, id, flags),
       }),
     [offered, machine, settled, names.place, flags]
   );

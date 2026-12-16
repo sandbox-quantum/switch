@@ -136,6 +136,22 @@ Each item below is gated on box mode, with a test for box on and one showing box
     gateway holds the real key and forwards only Muse's inference and catalog routes to `api.meta.ai`, and
     `muse serve` is pointed at the gateway via `SWITCH_MUSE_BASE_URL` (`-c endpoint_transport.base_url=<url>`) with
     the agent's opaque token in `META_API_KEY`, so the real key never enters the agents container.
+- Antigravity also takes a Vertex AI login, its own (`vertex`) or the box's Vertex AI model login, offered only to a
+  box whose controller reports `provider.antigravity_vertex`. The gateway fronts it (`loginModes: { vertex: 'gateway' }`):
+  agy runs in its enterprise gateway mode (`antigravity/gateway.ts` in agent-providers), with the gateway as
+  `AGY_LLM_GATEWAY_URL`, the agent's opaque token as `AGY_LLM_GATEWAY_API_KEY`, the `genai` wire protocol, and the
+  model list and tiers Switch sets (`ANTIGRAVITY_GATEWAY_MODELS`, checked with the agy the image pins,
+  `ANTIGRAVITY_GATEWAY_CHECKED_WITH`, which `box-support.test.ts` holds to the image's `AGY_VERSION`). agy calls
+  `/v1beta/models/<model>:streamGenerateContent?alt=sse`, which the gateway sends to the login's own project at
+  location `global`, with a token minted from the login. Google serves its Gemini models at `global` only, so a login
+  naming another location is refused, in words of its own. agy gives up on an answer whose headers have not come in
+  60 seconds, and Vertex AI can take longer than that to start a long answer, so on that route alone the gateway
+  answers `200 text/event-stream` after 45 seconds without the provider's headers and sends an SSE comment every 15
+  seconds until the answer comes (`relayKeptAlive` in `provider-gateway.ts`). An error that comes after that is sent
+  as an SSE event carrying an `error` object, as Gemini's own errors are, and a status or encoding it can't pass on
+  is answered 502 the same way. In gateway mode agy has no Auto model; the person picks one from the list. A Google
+  sign-in kept on the box still wins, as agy's own check reads it first: sign Antigravity out on the box before giving
+  it a Vertex AI login.
 - OpenCode signs in with an OpenCode Go API key (OpenCode's subscription, provider `opencode-go`), given like any
   pasted key. The box checks it before it is used by asking opencode.ai for its usage (`login-check.ts`): a 401 says
   the key is wrong, a 403 that its account has no OpenCode Go subscription, each in words of its own. The gateway

@@ -1,4 +1,6 @@
 import {
+  ANTIGRAVITY_GATEWAY_MODELS,
+  ANTIGRAVITY_GATEWAY_TIERS,
   bedrockLoginCredential,
   boxLoginMode,
   GIVEN_LOGIN_KINDS,
@@ -93,6 +95,10 @@ describe('the CLI never gets the login', () => {
     ['a Claude API key', login({ kind: 'api-key', credential: 'sk-ant-api03-REAL' })],
     ['a Claude setup-token', login({ kind: 'setup-token', credential: 'sk-ant-oat01-REAL' })],
     ['a Claude Vertex login', login({ kind: 'vertex', credential: VERTEX })],
+    [
+      'an Antigravity Vertex login',
+      login({ provider: 'antigravity', kind: 'vertex', credential: VERTEX }),
+    ],
     ['a Codex API key', login({ provider: 'codex', kind: 'api-key', credential: 'sk-proj-REAL' })],
     [
       'a Codex ChatGPT sign-in',
@@ -228,6 +234,56 @@ describe('each login', () => {
       CLOUD_ML_REGION: 'global',
       ANTHROPIC_VERTEX_BASE_URL: `${ENDPOINT}/t/${TOKEN}/v1`,
     });
+  });
+
+  it('an Antigravity Vertex login: agy in its gateway mode, on Switch’s models, Google tokens from the gateway', async () => {
+    const plan = gatewayPlanFor(
+      login({ provider: 'antigravity', kind: 'vertex', credential: VERTEX }),
+      quietCache()
+    )!;
+    expect(plan.route).toMatchObject({
+      provider: 'vertex',
+      upstream: 'https://aiplatform.googleapis.com',
+      vertex: { project: 'example-project', region: 'global' },
+    });
+    expect(await plan.route.credential()).toEqual({
+      header: 'authorization',
+      value: 'Bearer ya29.T',
+    });
+    const env = plan.env(ENDPOINT, TOKEN);
+    expect(env).toEqual({
+      GEMINI_API_KEY: '',
+      AGY_ADC_AUTH: '',
+      GOOGLE_APPLICATION_CREDENTIALS: '',
+      AGY_LLM_GATEWAY_URL: ENDPOINT,
+      AGY_LLM_GATEWAY_API_KEY: TOKEN,
+      AGY_LLM_GATEWAY_WIRE_PROTOCOL: 'genai',
+      AGY_LLM_GATEWAY_MODELS: ANTIGRAVITY_GATEWAY_MODELS.join(','),
+      AGY_LLM_GATEWAY_TIER_FLASH_LITE: ANTIGRAVITY_GATEWAY_TIERS.flashLite,
+      AGY_LLM_GATEWAY_TIER_FLASH: ANTIGRAVITY_GATEWAY_TIERS.flash,
+      AGY_LLM_GATEWAY_TIER_PRO: ANTIGRAVITY_GATEWAY_TIERS.pro,
+    });
+    // Only a gateway token crosses into the agents' container.
+    expect(credentialsCrossing(env)).toEqual([]);
+    expect(
+      credentialsCrossing({ ...env, AGY_LLM_GATEWAY_API_KEY: 'ya29.a-real-google-token' })
+    ).toEqual(['AGY_LLM_GATEWAY_API_KEY']);
+    expect(plan.shape).toBe(JSON.stringify(['vertex', 'example-project', 'global']));
+  });
+
+  it('an Antigravity Vertex login outside global is not fronted: Vertex serves its models only there', () => {
+    for (const region of ['us-east5', 'europe-west1', 'us-central1']) {
+      const regional = JSON.parse(VERTEX) as Record<string, unknown>;
+      regional.region = region;
+      const given = login({
+        provider: 'antigravity',
+        kind: 'vertex',
+        credential: JSON.stringify(regional),
+      });
+      expect(gatewayPlanFor(given, quietCache()), region).toBeNull();
+      // Claude Code's is, on the region's own host.
+      expect(gatewayPlanFor({ ...given, provider: 'claude' }, quietCache()), region).not.toBeNull();
+    }
   });
 
   it('a Codex API key: a provider on the gateway in its configuration, the token in OPENAI_API_KEY', async () => {
@@ -517,6 +573,28 @@ describe('Vertex token cache', () => {
     cache.forget('claude');
     cache.for(two);
     expect(made).toBe(3);
+  });
+
+  it('keeps Antigravity’s and Claude Code’s apart: withdrawing one forgets only its tokens', () => {
+    const made: string[] = [];
+    const cache = new VertexTokenCache((given) => {
+      made.push(given.provider);
+      return new VertexTokens({
+        type: 'authorized_user',
+        client_id: 'c',
+        client_secret: 's',
+        refresh_token: 'r',
+      } as never);
+    });
+    const claude = login({ kind: 'vertex', credential: VERTEX });
+    const antigravity = login({ provider: 'antigravity', kind: 'vertex', credential: VERTEX });
+    const claudeTokens = cache.for(claude);
+    const antigravityTokens = cache.for(antigravity);
+    expect(antigravityTokens).not.toBe(claudeTokens);
+    cache.forget('antigravity');
+    expect(cache.for(claude)).toBe(claudeTokens);
+    expect(cache.for(antigravity)).not.toBe(antigravityTokens);
+    expect(made).toEqual(['claude', 'antigravity', 'antigravity']);
   });
 
   it('uses the regional Vertex host outside global', () => {

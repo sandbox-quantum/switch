@@ -728,6 +728,30 @@ describe('GiveMachineLogin', () => {
     });
   });
 
+  it('holds a Vertex AI login to the one region the machine takes, and says why', async () => {
+    const props = form({
+      provider: 'antigravity',
+      providerName: 'Antigravity',
+      vertexRegion: { region: 'europe-west4', why: 'Only at europe-west4 here.' },
+    });
+    renderWith(<GiveMachineLogin {...props} />);
+    await userEvent.click(screen.getByLabelText('Vertex AI'));
+    expect(screen.getByLabelText('Region')).toBeDisabled();
+    expect(screen.getByLabelText('Region')).toHaveValue('europe-west4');
+    expect(screen.getByText('Only at europe-west4 here.')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByLabelText('Service account key'));
+    await userEvent.paste('{"type":"service_account"}');
+    await userEvent.type(screen.getByLabelText('Google Cloud project'), 'acme-ai');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(props.give).toHaveBeenCalledWith({
+      source: 'vertex',
+      project: 'acme-ai',
+      region: 'europe-west4',
+      credentials: { from: 'key', json: '{"type":"service_account"}' },
+    });
+  });
+
   it('offers this computer’s Google sign-in where the app can send it', async () => {
     renderWith(<GiveMachineLogin {...form({ thisComputer: true })} />);
     await userEvent.click(screen.getByLabelText('Vertex AI'));

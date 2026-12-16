@@ -53,6 +53,13 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Antigravity runs on Vertex AI on Switch Cloud.** It can be given a
+  Vertex AI login at location `global`, or use the box's own Vertex AI login,
+  beside its Google sign-in. The dashboard offers it only for a box whose
+  controller says it can run it (`antigravity_vertex` on the controller), and
+  holds the login's region to `global`, where Google serves its Gemini
+  models. The box's Vertex AI login is offered to Antigravity only with
+  `additional_agent_providers` on.
 - **One Slack app can serve a whole Enterprise org.** A Switch app made
   org-ready in Slack and installed across the org works in every workspace it
   is added to: Switch names the workspace on the Slack calls that need one,
@@ -7373,6 +7380,11 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Added
+- **Antigravity can be given a Vertex AI login on Switch Cloud**, at
+  location `global` only, which the form fixes and says why. It is offered
+  only for a box that says it can run it.
+
 #### Changed
 - **The note before Google's unverified-app warning names the link to
   choose, not where it sits**, matching Google's current page, where "Go to …
@@ -10752,6 +10764,14 @@ tags; see RELEASING.md.
 ### [Unreleased]
 
 #### Added
+- **Antigravity runs on a Vertex AI login on a Switch Cloud box**, its own or
+  the box's, fronted by the box's provider gateway: agy runs in its
+  enterprise gateway mode with the gateway as its endpoint and an opaque
+  token, so the login never reaches the agents. Only location `global` is
+  taken. agy gives up on an answer whose headers take 60 seconds, so the
+  gateway starts a slow Gemini answer itself after 45 and keeps it open with
+  SSE comments until Vertex AI answers. A Google sign-in kept on the box
+  still comes first. The controller reports `provider.antigravity_vertex`.
 - **A Switch Cloud box offers the experimental providers only where its server
   turns on `additional_agent_providers`.** The box image carries GitHub
   Copilot, Factory Droid, Cline, Junie, Goose, Qwen Code and Pi, but the box

@@ -52,7 +52,7 @@ import {
   offeredAgentProviders,
   providerDisplayName,
   providerSupport,
-  providerSupportOn,
+  providerSupportOnMachine,
 } from '@shared/core/providers/agent-provider-registry';
 
 /**
@@ -243,7 +243,7 @@ export function boxLoginCandidates(
     return {
       id: provider.id,
       name: providerDisplayName(provider.id) ?? provider.id,
-      support: providerSupportOn(provider.id, flags),
+      support: providerSupportOnMachine(machine, provider.id, flags),
       ownLogin: given.includes(provider.id),
       report: reported ? boxLoginReport(reported) : null,
     };
@@ -308,7 +308,7 @@ export function providerRow(
   // The box login the machine reported it runs on, past one it refused; the first that fits until it has.
   const boxLogin = boxLoginInUse(
     fittingBoxLogins(
-      providerSupportOn(provider.provider, flags),
+      providerSupportOnMachine(machine, provider.provider, flags),
       boxLogins,
       given.includes(provider.provider)
     ),

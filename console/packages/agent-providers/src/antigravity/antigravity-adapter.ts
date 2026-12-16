@@ -13,6 +13,7 @@ import {
   type ProviderReadiness,
   type SignInCheckInput,
 } from '../readiness';
+import { onAntigravityGateway } from './gateway';
 import {
   AGY_LOGIN,
   ANTIGRAVITY_SIGN_IN,
@@ -165,9 +166,10 @@ export const antigravityAcp: AcpProviderHooks = {
   steersRunningTurn: (binaryPath) => !isLegacyAntigravityRuntime(binaryPath),
   // Signed in through Vertex AI, agy names its models in every session (the
   // live list or the one built into it), and names none only when it has no
-  // list to run from. That is not known to hold for its other sign-ins.
+  // list to run from; on a gateway, it names the list Switch gives it. That
+  // is not known to hold for its other sign-ins.
   listsItsModels: (binaryPath, env) =>
-    !isLegacyAntigravityRuntime(binaryPath) && signsInWithAdc(env),
+    !isLegacyAntigravityRuntime(binaryPath) && (signsInWithAdc(env) || onAntigravityGateway(env)),
   explainFailure: (message) => (NO_MODELS.test(message) ? ANTIGRAVITY_VERTEX_NO_MODELS : undefined),
   launch: antigravityLaunch,
   nativeSkillsDir: true,

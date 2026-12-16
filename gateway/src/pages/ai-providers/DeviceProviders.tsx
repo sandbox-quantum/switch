@@ -26,6 +26,8 @@ import { browserSignInAccount } from "@switch-console/chat-ui/model/buddy-setup"
 import {
   browserSignInKind,
   browserSignInOffer,
+  cloudSupportOn,
+  fixedVertexRegion,
   keptOnCloudDevice,
   modelKeyOn,
   type ProviderSupport,
@@ -274,9 +276,10 @@ export function DeviceLoginForm({
   /** Awaited before anything is sent to the device: Switch Cloud stopped is started first, after asking. */
   ready: () => Promise<void>;
 }) {
-  const { kind: browser, note: browserNote } = browserSignInOffer(support, device.kind === "ec2", device.browser_sign_in);
+  const here = cloudSupportOn(support, { antigravityVertex: device.antigravity_vertex });
+  const { kind: browser, note: browserNote } = browserSignInOffer(here, device.kind === "ec2", device.browser_sign_in);
   // A cloud box takes only the pasted logins its provider gateway fronts (Codex: an OpenAI API key).
-  const pasted = providerLoginKinds(support, false, device.kind === "ec2");
+  const pasted = providerLoginKinds(here, false, device.kind === "ec2");
   if (!browser && pasted.length === 0) return null;
   const name = deviceName(device);
   return (
@@ -284,9 +287,10 @@ export function DeviceLoginForm({
       machineName={name}
       provider={provider}
       providerName={providerName}
-      account={browserSignInAccount(support, providerName)}
+      account={browserSignInAccount(here, providerName)}
       kinds={browser ? [browser, ...pasted] : pasted}
-      modelKey={modelKeyOn(support, device.kind === "ec2")}
+      modelKey={modelKeyOn(here, device.kind === "ec2")}
+      vertexRegion={fixedVertexRegion(provider, device.kind === "ec2")}
       thisComputer={false}
       browser={browser ? readyFirst(browserSignInHost(device, provider), ready) : null}
       browserNote={browserNote}
@@ -334,6 +338,9 @@ export function DeviceProviders({
   offered?: readonly string[];
 }) {
   const name = deviceName(device);
+  // What this device can do for each provider, as its controller reported.
+  const supportHere = (provider: string) =>
+    cloudSupportOn(support(provider), { antigravityVertex: device.antigravity_vertex });
   // Read with the devices, so a login given or removed shows here at the next read.
   const listed = useQuery({
     queryKey: [...PROVIDERS_KEY, "given-logins", device.id],
@@ -382,7 +389,7 @@ export function DeviceProviders({
     <div className={SHARED_UI_CLASS}>
       <MachineProvidersTable
         machineName={name}
-        rows={providerRows(device, label, support, given, signedInWarnings, boxLogins)}
+        rows={providerRows(device, label, supportHere, given, signedInWarnings, boxLogins)}
         host={host}
         access={access}
       />
@@ -392,7 +399,7 @@ export function DeviceProviders({
           logins={listed.data && boxLogins}
           error={listed.error}
           label={label}
-          support={support}
+          support={supportHere}
           given={given}
           offered={offered}
           access={access}

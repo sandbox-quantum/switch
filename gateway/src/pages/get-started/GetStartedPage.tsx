@@ -36,6 +36,8 @@ import {
   type LoginKind,
   type LoginKindOption,
   browserSignInOffer,
+  cloudSupportOn,
+  fixedVertexRegion,
   loginHint,
   machineProviderOptions,
   modelKeyOn,
@@ -842,6 +844,8 @@ type ProviderCard = {
   account: string;
   /** How it takes a model provider key on this device (`modelKeyOn`), or null. */
   modelKey: ModelKeySupport | null;
+  /** The one Vertex AI region its Vertex AI login may name on this device (`fixedVertexRegion`), or null. */
+  vertexRegion: { region: string; why: string } | null;
 };
 
 /**
@@ -891,7 +895,9 @@ function providerCards(
     ),
   );
   return options.map(({ id, name, ready, problem }) => {
-    const support = providerSupport(providers, id);
+    const support = cloudSupportOn(providerSupport(providers, id), {
+      antigravityVertex: controller?.antigravity_vertex,
+    });
     const { kind: browser, note: browserNote } = browserSignInOffer(
       support,
       cloud,
@@ -908,6 +914,7 @@ function providerCards(
       apiKeyOnly,
       account: browserSignInAccount(support, name),
       modelKey: modelKeyOn(support, cloud),
+      vertexRegion: fixedVertexRegion(id, cloud),
     };
     if (ready && apiKeyOnly && givenThroughSwitch(controller, id))
       return { ...card, tag: "Connected", tone: "ready", disabled: false };
@@ -1269,6 +1276,7 @@ function ProviderPage({
                   account={selected.account}
                   kinds={selected.logins}
                   modelKey={selected.modelKey}
+                  vertexRegion={selected.vertexRegion}
                   onStart={(login) => onStart(selected.id, login)}
                   onUnusable={(kind) =>
                     reportBuddyStep("login_failed", {
@@ -1344,6 +1352,7 @@ function LoginForm({
   account,
   kinds,
   modelKey = null,
+  vertexRegion = null,
   onStart,
   onUnusable,
 }: {
@@ -1355,6 +1364,8 @@ function LoginForm({
   kinds: LoginKindOption[];
   /** How it takes a model provider key here, where `kinds` offers one. */
   modelKey?: ModelKeySupport | null;
+  /** The one Vertex AI region a Vertex AI login may name here, and why; null where it may name any. */
+  vertexRegion?: { region: string; why: string } | null;
   onStart: (login: ProviderLogin | "browser") => void;
   /** What was given cannot be used, which is checked here before anything is sent. */
   onUnusable: (kind: LoginKindOption["value"]) => void;
@@ -1363,7 +1374,8 @@ function LoginForm({
   const shown = kinds.find((each) => each.value === kind) ?? kinds[0]!;
   const [credential, setCredential] = useState("");
   const [project, setProject] = useState("");
-  const [region, setRegion] = useState(VERTEX_DEFAULT_REGION);
+  const [typedRegion, setRegion] = useState(VERTEX_DEFAULT_REGION);
+  const region = vertexRegion ? vertexRegion.region : typedRegion;
   const [file, setFile] = useState<{ name: string; text: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -1486,10 +1498,12 @@ function LoginForm({
                 aria-label="Region"
                 className={INPUT_CLASS}
                 value={region}
+                disabled={vertexRegion !== null}
                 onChange={(event) => setRegion(event.target.value)}
               />
             </label>
           </div>
+          {vertexRegion && <p className="text-xs text-foreground-muted">{vertexRegion.why}</p>}
           {filePicker}
         </>
       ) : signInFile ? (

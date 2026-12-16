@@ -6160,6 +6160,12 @@ export type ManagementController = {
    * server's `model_logins`); null, or absent, from a server too old to say.
    */
   modelLogins?: boolean | null;
+  /**
+   * It is a Switch Cloud box whose controller runs Antigravity on a Vertex AI
+   * login (the server's `antigravity_vertex`); null, or absent, from a server
+   * too old to say.
+   */
+  antigravityVertex?: boolean | null;
   /** Its connection as Switch last recorded it: the current one, or the last; null when it never connected. */
   connection: ControllerConnection | null;
   /** The release Switch tells it to run; null when it is told none, as for one Console updates. */
@@ -6279,6 +6285,7 @@ type ManagementControllerJson = {
   version?: string | null;
   browser_sign_in?: boolean;
   model_logins?: boolean;
+  antigravity_vertex?: boolean;
   /**
    * Whether its controller restarts itself when asked: true from one listing
    * `controller.restart`, false from one listing `controller.unsupervised`,
@@ -6428,6 +6435,8 @@ export async function fetchManagementControllers(
     version: json.version ?? null,
     browserSignIn: typeof json.browser_sign_in === 'boolean' ? json.browser_sign_in : null,
     modelLogins: typeof json.model_logins === 'boolean' ? json.model_logins : null,
+    antigravityVertex:
+      typeof json.antigravity_vertex === 'boolean' ? json.antigravity_vertex : null,
     connection: json.connection
       ? {
           connectedAt: json.connection.connected_at,
