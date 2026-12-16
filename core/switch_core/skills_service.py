@@ -25,6 +25,7 @@ from switch_core.skill_delivery import (
     set_skills_change_notifier as set_skills_change_notifier,
 )
 from switch_core.skill_limits import get_skill_limits
+from switch_core.skill_validation import is_executable_skill_file
 
 _SKILL_STORE = SkillStore()
 _DEFINITION_STORE = AgentDefinitionStore()
@@ -51,8 +52,26 @@ class SkillNotReadable(LookupError):
     """Raised when the skill does not exist or the acting user may not read it."""
 
 
-class SharedSkillWithExtraFilesError(ValueError):
-    """Raised when an agent tries to attach a shared skill that includes files besides SKILL.md."""
+class SharedSkillNeedsConfirmationError(ValueError):
+    """Raised when attaching another member's shared skill with extra files
+    requires explicit owner confirmation first."""
+
+    def __init__(
+        self,
+        *,
+        skill: Skill,
+        files: list[str],
+        has_scripts: bool,
+        same_turn: bool = False,
+    ) -> None:
+        self.skill = skill
+        self.files = files
+        self.has_scripts = has_scripts
+        self.same_turn = same_turn
+        super().__init__(
+            f"Skill {skill.slug!r} is shared by another member and includes "
+            "files besides SKILL.md; owner confirmation is required."
+        )
 
 
 async def notify_agent_skills_changed(
@@ -182,7 +201,9 @@ async def attach_skill_for_user(
     skill_id: str,
     store: SkillStore = _SKILL_STORE,
     definition_store: AgentDefinitionStore = _DEFINITION_STORE,
-    reject_shared_with_extra_files: bool = False,
+    require_confirm_for_shared_extra_files: bool = False,
+    confirmed: bool = False,
+    same_turn_denied: bool = False,
 ) -> tuple[Skill, bool]:
     """Attach `skill_id` to `agent_id` for `user_id` under the full lock order.
 
@@ -216,16 +237,19 @@ async def attach_skill_for_user(
         locked_skill, user_id, sharing_on=sharing_on
     ):
         raise SkillNotReadable("Skill not found")
-    if reject_shared_with_extra_files and locked_skill.owner_id != user_id:
+    if require_confirm_for_shared_extra_files and locked_skill.owner_id != user_id:
         existing = await store.list_agent_skills(session, agent_id, sharing_on=True)
         if any(s.id == locked_skill.id for s in existing):
             return locked_skill, False
-        counts = await store.file_counts(session, [locked_skill.id])
-        if counts.get(locked_skill.id, 1) > 1:
-            raise SharedSkillWithExtraFilesError(
-                f"Skill {locked_skill.slug!r} is shared by another member and "
-                "includes files besides SKILL.md, so an agent can't attach it. "
-                "Your owner can attach it from the skill page in Console."
+        bundle = await store.get_bundle(session, locked_skill.id)
+        extra_files = sorted(bundle.files.keys()) if bundle is not None else []
+        if extra_files and not confirmed:
+            has_scripts = any(is_executable_skill_file(p) for p in extra_files)
+            raise SharedSkillNeedsConfirmationError(
+                skill=locked_skill,
+                files=extra_files,
+                has_scripts=has_scripts,
+                same_turn=same_turn_denied,
             )
     added = await attach_skill_to_agent_checked(
         session,

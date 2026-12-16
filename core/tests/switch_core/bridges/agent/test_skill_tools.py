@@ -90,9 +90,13 @@ class _FakeProtocol:
         session_factory: async_sessionmaker[AsyncSession],
         *,
         skills_on: bool = True,
+        dashboard_base_url: str | None = None,
     ) -> None:
         self.session_factory = session_factory
-        self.config = SimpleNamespace(feature_flags={"skills": skills_on})
+        self.config = SimpleNamespace(
+            feature_flags={"skills": skills_on},
+            dashboard_base_url=dashboard_base_url,
+        )
         self.agent_store = AgentStore()
         self.room_store = RoomStore()
 
@@ -1138,6 +1142,26 @@ async def test_list_skills_discovery_scopes_query_and_sharing(
         assert entry["attached_here"] is False
         assert "attached" not in entry
         assert entry["has_scripts"] is False
+        assert "url" not in entry
+        assert all("url" not in s for s in default_res["library"])
+
+        # When dashboard_base_url is configured, both library and shared entries include `url`.
+        init_operations_protocol(
+            _FakeProtocol(
+                session_factory, dashboard_base_url="https://switch.example.test/"
+            )  # type: ignore[arg-type]
+        )
+        with_url = await list_skills(scope="all")
+        tid = require_tenant_id()
+        assert with_url["shared"][0]["url"] == (
+            f"https://switch.example.test/resources/skills/{bob_shared.skill.id}?workspace={tid}"
+        )
+        assert any(
+            s["url"]
+            == f"https://switch.example.test/resources/skills/{own_skill.skill.id}?workspace={tid}"
+            for s in with_url["library"]
+        )
+        init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
 
         # scope="all" with query filters both library and shared, never attached.
         all_q = await list_skills(query="release", scope="all")
@@ -1227,13 +1251,16 @@ async def test_attach_and_detach_shared_skill(
         )
         await session.commit()
 
-    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+    init_operations_protocol(
+        _FakeProtocol(session_factory, dashboard_base_url="https://switch.example.test")  # type: ignore[arg-type]
+    )
 
     async def set_sharing(on: bool) -> None:
         async with session_factory() as session:
             await _SKILL_STORE.set_sharing_on(session, on)
             await session.commit()
 
+    tid = require_tenant_id()
     with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
         # Both or neither of name and skill_id refused.
         with pytest.raises(ValueError, match="not both or neither"):
@@ -1245,25 +1272,45 @@ async def test_attach_and_detach_shared_skill(
         with pytest.raises(ValueError, match="skill_id"):
             await attach_skill(name="standup")
 
-        # Shared skill with scripts or any extra file (even run.txt) is refused
-        # with guidance to attach in Console.
-        with pytest.raises(ValueError, match="skill page in Console"):
-            await attach_skill(skill_id=bob_scripted.skill.id)
-        with pytest.raises(ValueError, match="skill page in Console"):
-            await attach_skill(skill_id=bob_disguised.skill.id)
+        # Shared skill with scripts or any extra file (even run.txt) returns
+        # needs_confirmation without attaching until confirmed.
+        pending_script = await attach_skill(skill_id=bob_scripted.skill.id)
+        assert pending_script["needs_confirmation"] is True
+        assert pending_script["attached"] is False
+        assert pending_script["owner"] == "s-att-bob"
+        assert pending_script["has_scripts"] is True
+        assert pending_script["files"] == ["scripts/deploy.sh"]
+        assert pending_script["url"] == (
+            f"https://switch.example.test/resources/skills/{bob_scripted.skill.id}?workspace={tid}"
+        )
+        assert "deploy-script" not in {
+            s["name"] for s in (await list_skills())["attached"]
+        }
 
-        # If the owner already attached that scripted shared skill (e.g. from Console),
-        # re-calling attach_skill returns already_attached instead of refusing.
-        async with session_factory() as session:
-            await _SKILL_STORE.attach_to_agent(session, mgr.id, bob_scripted.skill.id)
-            await session.commit()
+        pending_txt = await attach_skill(skill_id=bob_disguised.skill.id)
+        assert pending_txt["needs_confirmation"] is True
+        assert pending_txt["attached"] is False
+        assert pending_txt["has_scripts"] is False
+        assert pending_txt["files"] == ["run.txt"]
+
+        # Confirming attaches the shared skill with scripts and returns url + note.
+        confirmed_script = await attach_skill(
+            skill_id=bob_scripted.skill.id, confirm=True
+        )
+        assert confirmed_script["attached"] is True
+        assert confirmed_script["has_scripts"] is True
+        assert confirmed_script["owner"] == "s-att-bob"
+        assert confirmed_script["url"] == pending_script["url"]
+        assert "scripts included" in confirmed_script["note"]
+
+        # Re-calling without confirm when already attached returns already_attached.
         already = await attach_skill(skill_id=bob_scripted.skill.id)
         assert already["attached"] is True
         assert already["already_attached"] is True
         await detach_skill("deploy-script")
 
         # Private skill with scripts gets the same not-found error as a missing ID,
-        # proving the script check runs only after `can_read_skill` (no oracle).
+        # proving the check runs only after `can_read_skill` (no oracle).
         async with session_factory() as session:
             row = await _SKILL_STORE.get(
                 session, bob_scripted.skill.id, for_update=True
@@ -1272,20 +1319,23 @@ async def test_attach_and_detach_shared_skill(
             await _SKILL_STORE.set_read_visibility(session, row, "private")
             await session.commit()
         with pytest.raises(ValueError) as priv_script_exc:
-            await attach_skill(skill_id=bob_scripted.skill.id)
+            await attach_skill(skill_id=bob_scripted.skill.id, confirm=True)
         with pytest.raises(ValueError) as missing_ref_exc:
-            await attach_skill(skill_id="nonexistent-skill-id")
+            await attach_skill(skill_id="nonexistent-skill-id", confirm=True)
         assert str(priv_script_exc.value).replace(bob_scripted.skill.id, "<id>") == str(
             missing_ref_exc.value
         ).replace("nonexistent-skill-id", "<id>")
 
-        # Shared skill without extra files attaches by skill_id, names Bob, and warns about later updates.
+        # Shared skill without extra files attaches directly, names Bob, includes url and note.
         attached = await attach_skill(skill_id=bob_shared.skill.id)
         assert attached["attached"] is True
         assert attached["skill_id"] == bob_shared.skill.id
         assert attached["name"] == "standup"
         assert attached["owner"] == "s-att-bob"
         assert attached["has_scripts"] is False
+        assert attached["url"] == (
+            f"https://switch.example.test/resources/skills/{bob_shared.skill.id}?workspace={tid}"
+        )
         assert "s-att-bob" in attached["note"]
         assert "scripts included" in attached["note"]
 
@@ -1338,3 +1388,100 @@ async def test_attach_and_detach_shared_skill(
         assert str(unshared_exc.value).replace(bob_shared.skill.id, "<id>") == str(
             missing_exc.value
         ).replace("nonexistent-skill-id", "<id>")
+
+
+async def test_attach_shared_extra_files_requires_later_turn_confirmation(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """In a tracked room turn, confirming a shared skill with extra files in
+    the same turn as `needs_confirmation` is rejected; a later owner turn
+    succeeds."""
+    async with session_factory() as session:
+        alice = await add_user(session, name="alice-confirm")
+        bob = await add_user(session, name="bob-confirm")
+        session.add(
+            TenantMember(
+                tenant_id=require_tenant_id(),
+                user_id=bob.id,
+                role="member",
+            )
+        )
+        room = Room(
+            tenant_id=require_tenant_id(),
+            name="confirm-room",
+            description="",
+            transport_room_id="!confirm-turn:local",
+            owner_id=alice.id,
+        )
+        session.add(room)
+        await session.flush()
+
+        bot = await add_agent(session, name="confirm-bot", owner_id=alice.id)
+        alice_mxid = await _add_member_client(session, alice)
+        msg1 = await _add_room_message(session, room.id, alice_mxid)
+        msg2 = await _add_room_message(session, room.id, alice_mxid)
+        await _add_turn_under_way(
+            session,
+            agent_id=bot.id,
+            session_id="sess-turn-1",
+            room_id=room.id,
+            message_id=msg1,
+        )
+        bob_scripted = await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="ops-script",
+                title="Ops Script",
+                description="Runs ops checks.",
+                owner_id=bob.id,
+                read_visibility="public",
+            ),
+            content="---\nname: ops-script\ndescription: Runs ops checks.\n---\n",
+            files={"scripts/check.sh": "#!/bin/sh\necho ok\n"},
+        )
+        await session.commit()
+
+    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+
+    # Turn 1: initial call returns needs_confirmation (no url when dashboard_base_url unset).
+    with call_context(
+        CallContext(
+            agent_id=bot.id,
+            session_key=None,
+            session=_caller_session("sess-turn-1", room.id),
+        )
+    ):
+        first = await attach_skill(skill_id=bob_scripted.skill.id)
+        assert first["needs_confirmation"] is True
+        assert first["attached"] is False
+        assert "url" not in first
+
+        # Attempting to confirm in the SAME turn is rejected and attaches nothing.
+        same_turn = await attach_skill(skill_id=bob_scripted.skill.id, confirm=True)
+        assert same_turn["needs_confirmation"] is True
+        assert same_turn["attached"] is False
+        assert "later turn" in same_turn["note"]
+
+    # Turn 2: a later owner turn succeeds with confirm=True.
+    async with session_factory() as session:
+        await _add_turn_under_way(
+            session,
+            agent_id=bot.id,
+            session_id="sess-turn-2",
+            room_id=room.id,
+            message_id=msg2,
+        )
+        await session.commit()
+
+    with call_context(
+        CallContext(
+            agent_id=bot.id,
+            session_key=None,
+            session=_caller_session("sess-turn-2", room.id),
+        )
+    ):
+        later = await attach_skill(skill_id=bob_scripted.skill.id, confirm=True)
+        assert later["attached"] is True
+        assert later["has_scripts"] is True
+        assert "url" not in later
