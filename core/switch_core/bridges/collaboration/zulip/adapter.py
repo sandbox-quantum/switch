@@ -2259,7 +2259,7 @@ class ZulipAdapter(PlatformAdapter):
 
     async def _vote(self, submessage: dict[str, Any], message_id: int) -> None:
         """A vote on one of the poll's own options, pressed as that option
-        (Signal's token-less shape: the card is found by the poll's id).
+        (the token-less shape: the card is found by the poll's id).
 
         Each vote is pressed at most once, whatever order votes arrive in and
         whoever holds the bridge: the votes handled on a poll are kept with
