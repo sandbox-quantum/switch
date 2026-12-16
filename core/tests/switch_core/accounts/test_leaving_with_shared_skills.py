@@ -69,8 +69,16 @@ async def _on_agent(session: AsyncSession, agent: Agent, user: User) -> SkillSum
 
 
 async def _delivered(session: AsyncSession, agent: Agent) -> dict[str, str]:
+    """Each skill the agent is sent, by short name, without the header
+    delivery writes for a skill someone else wrote: the text it pins."""
     bundles = await _STORE.list_bundles_for_agents(session, [agent.id], sharing_on=True)
-    return {b.skill.slug: b.content for b in bundles.get(agent.id, [])}
+    return {b.skill.slug: _body(b.content) for b in bundles.get(agent.id, [])}
+
+
+def _body(content: str) -> str:
+    if not content.startswith("---\n"):
+        return content
+    return content.split("\n---\n", 1)[1].lstrip("\n")
 
 
 async def test_a_removed_members_skill_stops_being_shared_and_its_users_keep_a_copy(

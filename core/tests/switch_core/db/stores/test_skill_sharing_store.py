@@ -8,6 +8,7 @@ stored content, so their agent goes on running exactly what it ran before.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 
 import pytest
@@ -74,9 +75,21 @@ async def _unshare(session: AsyncSession, skill_id: str) -> list[str]:
 
 
 async def _delivered(session: AsyncSession, agent: Agent) -> list[SkillBundle]:
-    return (
-        await _STORE.list_bundles_for_agents(session, [agent.id], sharing_on=True)
-    ).get(agent.id, [])
+    """What the agent is sent, with the header delivery writes for a skill
+    someone else wrote (`frontmatter_for_others`) taken off: these compare
+    the pinned text itself."""
+    return [
+        dataclasses.replace(bundle, content=_body(bundle.content))
+        for bundle in (
+            await _STORE.list_bundles_for_agents(session, [agent.id], sharing_on=True)
+        ).get(agent.id, [])
+    ]
+
+
+def _body(content: str) -> str:
+    if not content.startswith("---\n"):
+        return content
+    return content.split("\n---\n", 1)[1].lstrip("\n")
 
 
 async def _stored_blobs(session: AsyncSession) -> set[str]:

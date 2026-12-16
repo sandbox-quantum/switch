@@ -486,8 +486,9 @@ async def test_a_shared_skill_keeps_its_short_name_and_anyone_may_duplicate_it(
         assert first.json()["read_visibility"] == "private"
         assert "name: postmortem-2\n" in second.json()["content"]
 
-        # A SKILL.md with no room for the longer name is copied as it is,
-        # rather than stored over the limit.
+        # Someone else's skill always comes over under a header the server
+        # writes, naming the duplicate, even where the longer name leaves
+        # SKILL.md a few bytes over the limit: never as it is.
         original = first.json()["content"]
         set_skill_limits(SkillLimits(max_skill_bytes=len(original.encode())))
         try:
@@ -496,7 +497,9 @@ async def test_a_shared_skill_keeps_its_short_name_and_anyone_may_duplicate_it(
             set_skill_limits(SkillLimits())
         assert third.status_code == 201, third.text
         assert third.json()["slug"] == "postmortem-3"
-        assert third.json()["content"] == original
+        assert third.json()["content"] == original.replace(
+            "name: postmortem\n", "name: postmortem-3\n"
+        )
 
         # Private again, Ada may rename it.
         who[0] = ada

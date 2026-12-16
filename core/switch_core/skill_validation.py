@@ -535,43 +535,35 @@ def extract_frontmatter_description(content: str) -> str:
     return val.strip() if isinstance(val, str) else ""
 
 
-# The only frontmatter keys a skill keeps on an agent whose owner didn't
-# write it. Others can change what the agent may do while the skill is in use
-# (Claude Code's `allowed-tools` pre-approves tools, `hooks` runs commands), so
-# someone sharing a skill must not be able to set them on other people's agents.
-DELIVERED_TO_OTHERS_KEYS = ("name", "description")
-
-
-def frontmatter_for_others(content: str) -> str:
-    """``content`` with its YAML frontmatter cut down to ``name`` and
-    ``description``: what a skill written by someone else delivers to an agent.
+# A skill reaches an agent whose owner didn't write it with only `name` and
+# `description` in its header. Other keys can change what the agent may do
+# while the skill is in use (Claude Code's `allowed-tools` pre-approves tools,
+# `hooks` runs commands), so someone sharing a skill must not be able to set
+# them on other people's agents.
+def frontmatter_for_others(content: str, *, name: str, description: str) -> str:
+    """``content`` as a skill written by someone else reaches an agent: its
+    own YAML header replaced by one the server writes, holding only ``name``
+    and ``description`` (from the skill's row), then the body.
 
     An allowlist, not a denylist, so a key no client knows about yet can't get
-    through either. The body is untouched. A header that doesn't parse as a
-    mapping is dropped whole; delivery writes ``name`` and ``description``
-    back from the skill's row.
+    through either. The header that was there is never loaded: a tag or key
+    that won't construct can neither break delivery nor make this fall back to
+    the body alone, where a second ``---`` block could pass for the header.
+    Whatever follows the server's header is body text.
     """
-    content = content.removeprefix("\ufeff")
-    match = _FRONTMATTER_RE.match(content)
-    if not match:
-        return content
-    nl = match.group(1)
-    try:
-        header = yaml.load(match.group(2) or "", Loader=_YAML_LOADER)  # noqa: S506 - a safe loader
-    except (yaml.YAMLError, RecursionError):
-        header = None
-    kept = [
-        f"{key}: {_yaml_scalar(value)}"
-        for key in DELIVERED_TO_OTHERS_KEYS
-        if isinstance(header, dict) and isinstance(value := header.get(key), str)
-    ]
-    body = content[match.end() :].lstrip("\r\n")
-    if not kept:
-        return body
-    head = nl.join(kept)
-    return (
-        f"---{nl}{head}{nl}---{nl}{nl}{body}" if body else f"---{nl}{head}{nl}---{nl}"
-    )
+    text = content.lstrip("\ufeff")
+    match = _FRONTMATTER_RE.match(text)
+    body = (text[match.end() :] if match else text).lstrip("\r\n")
+    # A row with no description of its own falls back to the header's, read
+    # as save reads it (composed and checked, nothing constructed): only the
+    # one string is taken, never the header itself.
+    if not description.strip():
+        try:
+            description = extract_frontmatter_description(text)
+        except Exception:  # noqa: BLE001 - a header that can't be read just has none
+            description = ""
+    header = f"---\nname: {_yaml_scalar(name)}\ndescription: {_yaml_scalar(description)}\n---\n"
+    return f"{header}\n{body}" if body else header
 
 
 def _needs_yaml_quoting(value: str) -> bool:

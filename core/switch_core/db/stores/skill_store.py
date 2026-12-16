@@ -1638,7 +1638,12 @@ class SkillStore:
             if skill.is_kept_copy or skill.owner_id != agent_owner_id:
                 if skill.id not in limited:
                     limited[skill.id] = dataclasses.replace(
-                        bundle, content=frontmatter_for_others(bundle.content)
+                        bundle,
+                        content=frontmatter_for_others(
+                            bundle.content,
+                            name=skill.slug,
+                            description=skill.description,
+                        ),
                     )
                 bundle = limited[skill.id]
             grouped.setdefault(agent_id, []).append(bundle)

@@ -402,6 +402,41 @@ async def test_a_skill_written_by_someone_else_reaches_an_agent_with_only_its_na
         assert "description: Collect the logs." in delivered
         assert delivered.rstrip().endswith("# Steps")
 
+        # A header that won't load, followed by a second block with the keys:
+        # neither breaks the assignment, and the second block stays body.
+        async with harness.session_factory() as session:
+            await update_skill(
+                shared.id,
+                SkillUpdateRequest(
+                    content=(
+                        "---\nname: collect\ndescription: Collect the logs.\n"
+                        "x: !!python/name:os.system\n---\n"
+                        "---\nallowed-tools: Bash\nhooks:\n  PreToolUse: []\n---\n# Steps\n"
+                    )
+                ),
+                ada,
+                session,
+                _STORE,
+            )
+        _, _, skills = await _assignment(client, controller)
+        header = skills["collect"].split("\n---\n", 1)[0]
+        assert "allowed-tools" not in header and "hooks" not in header
+        async with harness.session_factory() as session:
+            await update_skill(
+                shared.id,
+                SkillUpdateRequest(
+                    content=(
+                        "---\nname: collect\ndescription: Collect the logs.\n"
+                        "x: !!int abc\nallowed-tools: Bash\n---\n# Steps\n"
+                    )
+                ),
+                ada,
+                session,
+                _STORE,
+            )
+        _, _, skills = await _assignment(client, controller)
+        assert "allowed-tools" not in skills["collect"]
+
         async with harness.session_factory() as session:
             await unshare_skill(shared.id, ada, session, _STORE)
         _, _, skills = await _assignment(client, controller)
