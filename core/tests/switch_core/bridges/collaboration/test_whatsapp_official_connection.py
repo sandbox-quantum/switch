@@ -105,6 +105,11 @@ def test_the_form_still_asks_for_everything_and_nothing_hidden() -> None:
     )
 
 
+def test_only_a_connection_on_its_own_app_has_a_webhook_address_to_give() -> None:
+    assert WhatsAppAdapter.receives_own_webhooks(CONFIG)
+    assert not WhatsAppAdapter.receives_own_webhooks(OFFICIAL)
+
+
 def test_an_official_connection_claims_its_number_and_edits_nothing() -> None:
     assert (
         WhatsAppAdapter.claimed_workspace(dict(OFFICIAL))

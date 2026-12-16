@@ -64,6 +64,8 @@ class _FakeProvisioning:
 
 
 class _FakeAdapter:
+    adds_people_by_invitation = False
+
     adds_creator_to_public_channel = False
 
     async def create_channel(

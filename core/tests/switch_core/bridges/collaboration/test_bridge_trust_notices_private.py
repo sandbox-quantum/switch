@@ -318,6 +318,8 @@ class _NoticeAdapter:
     """A platform whose private route is declared but can be made to fail,
     recording what reached the channel instead."""
 
+    adds_people_by_invitation = False
+
     platform_name = "Fake"
 
     def __init__(

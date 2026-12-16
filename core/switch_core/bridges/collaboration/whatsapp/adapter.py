@@ -653,6 +653,12 @@ class WhatsAppAdapter(PlatformAdapter):
         return f"WhatsApp Meta app {config.app_id}"
 
     @classmethod
+    def receives_own_webhooks(cls, connection_config: Mapping[str, object]) -> bool:
+        """Not a connection to the official app, whose events arrive at the
+        app's one address."""
+        return connection_config.get("event_delivery") != "shared"
+
+    @classmethod
     def editable_config_keys(
         cls, connection_config: Mapping[str, object]
     ) -> frozenset[str] | None:

@@ -577,6 +577,16 @@ class CollaborationBridgeLifecycleService:
         adapter_cls = self._adapter_registry.get(bridge_type)
         return adapter_cls is not None and adapter_cls.receives_webhooks
 
+    def receives_own_webhooks(
+        self, bridge_type: str, connection_config: Mapping[str, object]
+    ) -> bool:
+        """Whether this connection's events arrive on its own address
+        (`webhook_url`), the one the operator gives the platform."""
+        adapter_cls = self._adapter_registry.get(bridge_type)
+        return adapter_cls is not None and adapter_cls.receives_own_webhooks(
+            connection_config
+        )
+
     def webhook_url(self, bridge_id: str, bridge_type: str) -> str | None:
         """The address to give the platform for this connection's events, or
         None where it takes none or the public origin is not configured."""

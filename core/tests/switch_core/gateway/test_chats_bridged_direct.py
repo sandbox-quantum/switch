@@ -65,6 +65,7 @@ class _FakeCore:
             dm_channel_is_private_channel=True,
             ensure_channel_subscriptions=ensure_channel_subscriptions,
             channel_web_url=channel_web_url,
+            adds_people_by_invitation=False,
         )
 
     async def resolve_external_user_id_map(

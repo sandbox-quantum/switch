@@ -2839,8 +2839,8 @@ class CollaborationCore:
             # without one the inbound path is as before, with no extra read.
             return None
         if (
-            self._adapter.adds_people_by_invitation
-            and msg.channel_type != "lobby"
+            msg.channel_type != "lobby"
+            and self._adapter.adds_people_by_invitation
             and await self._turned_away_from_invited_channel(
                 msg.channel_id, msg.sender_id, msg.sender_name
             )
@@ -3698,8 +3698,8 @@ class CollaborationCore:
             await self._handle_account_command(cmd)
             return
         if (
-            self._adapter.adds_people_by_invitation
-            and cmd.channel_type != "lobby"
+            cmd.channel_type != "lobby"
+            and self._adapter.adds_people_by_invitation
             and await self._turned_away_from_invited_channel(
                 cmd.channel_id, cmd.sender_id, cmd.sender_name
             )

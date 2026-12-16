@@ -75,7 +75,10 @@ def _service(
 
     core = SimpleNamespace(
         resolve_external_user_id_map=AsyncMock(return_value=resolved),
-        adapter=SimpleNamespace(add_users_to_channel=AsyncMock(return_value=[])),
+        adapter=SimpleNamespace(
+            add_users_to_channel=AsyncMock(return_value=[]),
+            adds_people_by_invitation=False,
+        ),
         ensure_users_in_room=ensure_users_in_room,
     )
     service = object.__new__(RoomService)

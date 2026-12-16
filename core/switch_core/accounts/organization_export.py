@@ -190,6 +190,8 @@ EXPORTED: dict[str, Scope] = {
     "collaboration_bridges": "workspace",
     # Which of the workspace's channels were told they are connected to Switch.
     "channel_connection_notices": "workspace",
+    # Who was invited to each channel joined by invitation, and who joined.
+    "channel_invitations": "workspace",
     "messaging_installs": "workspace",
     "external_users": "workspace",
     "external_user_claims": "workspace",

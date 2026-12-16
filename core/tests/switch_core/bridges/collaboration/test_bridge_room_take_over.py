@@ -65,6 +65,9 @@ def _taken(*people: SimpleNamespace, complete: bool = True) -> TakenOver:
 
 
 class _Adapter:
+    adds_people_by_invitation = False
+    makes_rooms_for_unknown_channels = True
+
     def __init__(self, *, refuse_notices: bool = False) -> None:
         self.notices: list[tuple[str, str]] = []
         self.threads: list[str | None] = []

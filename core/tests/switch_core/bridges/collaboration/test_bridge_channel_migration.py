@@ -13,6 +13,7 @@ import asyncio
 from types import SimpleNamespace
 from typing import Any
 
+from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 
 OLD_ID = "-4912345678"
@@ -20,12 +21,17 @@ NEW_ID = "-1009876543210"
 
 
 class _Adapter:
+    adds_people_by_invitation = False
+
     def __init__(self) -> None:
         self.notices: list[tuple[str, str]] = []
 
     async def admin_message(self, channel_id: str, content: str, *a: Any) -> str:
         self.notices.append((channel_id, content))
         return f"{channel_id}:1"
+
+    def channel_moved_notice(self) -> str | None:
+        return PlatformAdapter.channel_moved_notice(self)  # type: ignore[arg-type]
 
 
 class _RoomStore:
@@ -71,6 +77,7 @@ def _make_bridge(rooms: dict[str, SimpleNamespace]) -> CollaborationCore:
     bridge._adapter = _Adapter()  # type: ignore[assignment]
     bridge._room_store = _RoomStore(rooms)  # type: ignore[assignment]
     bridge._session_factory = _Session  # type: ignore[assignment]
+    bridge._rooms_changed_signal = None
     return bridge
 
 

@@ -117,6 +117,8 @@ class _FakeAgentStore:
 
 
 class _FakeAdapter:
+    adds_people_by_invitation = False
+
     platform_name = "Fakechat"
     private_channel_needs_owner = False
     adds_creator_to_public_channel = True

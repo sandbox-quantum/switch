@@ -1403,6 +1403,13 @@ class PlatformAdapter(ABC):
         return None
 
     @classmethod
+    def receives_own_webhooks(cls, connection_config: Mapping[str, object]) -> bool:
+        """Whether this connection's events arrive on the address of its own
+        that the operator gives the platform. A connection to an app the
+        deployment owns may be delivered to that app's one address instead."""
+        return cls.receives_webhooks
+
+    @classmethod
     def editable_config_keys(
         cls, connection_config: Mapping[str, object]
     ) -> frozenset[str] | None:

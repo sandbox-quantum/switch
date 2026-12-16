@@ -492,6 +492,9 @@ async def test_a_business_signs_up_and_its_chat_is_the_lobby(
         "app_id": None,
         "app_secret": None,
         "verify_token": None,
+        "group_invite_template": None,
+        "group_invite_template_language": "en",
+        "groups_eligibility": None,
     }
 
     # The state is spent: the same post again connects nothing.

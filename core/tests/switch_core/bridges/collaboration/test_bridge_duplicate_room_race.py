@@ -29,6 +29,8 @@ def _make_bridge(**overrides: Any) -> CollaborationCore:
         return SimpleNamespace(room=room)
 
     class _Adapter:
+        makes_rooms_for_unknown_channels = True
+
         async def admin_message(self, *a: Any, **k: Any) -> str:
             return "C1:1.1"
 

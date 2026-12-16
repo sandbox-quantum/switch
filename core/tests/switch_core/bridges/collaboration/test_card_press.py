@@ -151,6 +151,8 @@ async def _session() -> AsyncIterator[Any]:
 
 
 class _Adapter:
+    adds_people_by_invitation = False
+
     platform_name = "Slack"
     private_notice_delivery = "ephemeral"
 

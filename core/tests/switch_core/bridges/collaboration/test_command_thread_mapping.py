@@ -69,7 +69,9 @@ def _fake_bridge(
     bridge = SimpleNamespace(
         _bridge_id="bridge-1",
         _channel_to_room={"chan-1": ("room-uuid", "!matrix:switch.local")},
-        _adapter=SimpleNamespace(translate_inbound=translate),
+        _adapter=SimpleNamespace(
+            translate_inbound=translate, adds_people_by_invitation=False
+        ),
         _ensure_human_in_room=_ensure_human_in_room,
         _event_for_external_post=_event_for_external_post,
         _record_message_map=_record_message_map,
@@ -203,6 +205,7 @@ class TestCommandResultThreadingRace:
             _bridge_id="b",
             _bridge_message_map_store=SimpleNamespace(get_by_transport_event_id=_boom),
             _session_factory=_boom,
+            _adapter=SimpleNamespace(adds_people_by_invitation=False),
         )
         got = await CollaborationCore._external_post_for_event(bridge, "$cmd-event")
         assert got == "chan-1:100.1"
@@ -239,7 +242,9 @@ class TestCommandResultThreadingRace:
 
         bridge = SimpleNamespace(
             _channel_to_room={"chan-1": ("room-uuid", "!matrix:switch.local")},
-            _adapter=SimpleNamespace(translate_inbound=lambda s: s),
+            _adapter=SimpleNamespace(
+                translate_inbound=lambda s: s, adds_people_by_invitation=False
+            ),
             _pending_message_maps={},
             _bridge_id="b",
             _bridge_message_map_store=SimpleNamespace(
@@ -293,6 +298,7 @@ async def test_link_account_in_an_unbridged_channel_does_not_make_it_a_room() ->
         _channel_to_room={},
         _create_room_for_channel=_create_room_for_channel,
         _handle_account_command=_handle_account_command,
+        _adapter=SimpleNamespace(adds_people_by_invitation=False),
     )
     command = _cmd(message_ref="chan-1:5.0", command="link-account", args="7KQ2-M9XD")
 

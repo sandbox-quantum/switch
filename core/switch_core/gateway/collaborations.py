@@ -270,6 +270,9 @@ async def _detail(
     """One place every response shape is built, so a new field cannot reach
     some endpoints and miss others. `is_default` overrides the stored value for
     a caller that just changed it in the same request."""
+    own_webhooks = collab_lifecycle.receives_own_webhooks(
+        bridge.type, bridge.connection_config or {}
+    )
     return BridgeDetail(
         bridge_id=bridge.id,
         bridge_type=bridge.type,
@@ -310,8 +313,12 @@ async def _detail(
         ),
         attention=await _attention(bridge.id, collab_lifecycle),
         team_placement_supported=_places_app_in_teams(bridge.id, collab_lifecycle),
-        receives_webhooks=collab_lifecycle.receives_webhooks(bridge.type),
-        webhook_url=collab_lifecycle.webhook_url(bridge.id, bridge.type),
+        receives_webhooks=own_webhooks,
+        webhook_url=(
+            collab_lifecycle.webhook_url(bridge.id, bridge.type)
+            if own_webhooks
+            else None
+        ),
         commands=collab_lifecycle.typed_commands(
             bridge.type, bridge.connection_config or {}
         ),

@@ -143,6 +143,8 @@ async def _leave(world: _World, user_id: str) -> None:
 
 
 class _Adapter:
+    adds_people_by_invitation = False
+
     supports_directory_search = True
     platform_name = "Slack"
 

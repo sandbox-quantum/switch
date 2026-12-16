@@ -104,6 +104,7 @@ async def test_a_post_dropped_for_want_of_a_sender_identity_logs_one_warning(
         _handle_text_answer=nothing,
         _repair_placeholder_username=nothing,
         _ensure_human_in_room=nothing,  # the sender never got an identity in the room
+        _adapter=SimpleNamespace(adds_people_by_invitation=False),
     )
 
     await CollaborationCore._handle_inbound_message(bridge, _msg())  # type: ignore[arg-type]
@@ -130,6 +131,7 @@ async def test_the_warning_never_breaks_a_core_built_without_its_platform(
         return None
 
     core = CollaborationCore.__new__(CollaborationCore)
+    core._adapter = SimpleNamespace(adds_people_by_invitation=False)  # type: ignore[assignment]
     core._channel_to_room = {"chan-123": ("room-1", "!room:switch.local")}  # type: ignore[assignment]
     core._is_registered_agent = no  # type: ignore[method-assign]
     core._already_handed_in = no  # type: ignore[method-assign]
@@ -167,6 +169,7 @@ async def test_a_post_dropped_for_want_of_a_room_warns_at_most_once_an_hour_per_
         _already_handed_in=no,  # no copy of the post is in its room yet
         _handle_text_answer=nothing,
         _create_room_for_channel=nothing,  # no room could be made for the channel
+        _adapter=SimpleNamespace(adds_people_by_invitation=False),
     )
 
     for _ in range(3):

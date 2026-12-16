@@ -82,6 +82,7 @@ def _fake_bridge(*, agents: set[str]) -> SimpleNamespace:
         _channel_locks={},
         ensure_calls=ensure_calls,
         agent_joins=agent_joins,
+        _adapter=SimpleNamespace(adds_people_by_invitation=False),
     )
 
 
