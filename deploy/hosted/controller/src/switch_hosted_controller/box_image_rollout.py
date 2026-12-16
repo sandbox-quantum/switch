@@ -52,8 +52,15 @@ DEFAULT_STOP_FAILURE_SHARE = 0.02
 # The stop ALERT names at most this many of the boxes whose failed wakes counted (namespaces only).
 MAX_NAMED_FAILURES = 20
 DEFAULT_MAX_MOVES_PER_PASS = 150
-# The order boxes are moved in within a pass, under the speed limit.
+# The order boxes are moved in within a pass, under the speed limit (after boxes Core put to sleep for the update).
 MOVE_ORDER = ("canary", "dropped", "rest", "critical")
+
+
+def _move_rank(stage: str) -> int:
+    """A stage's place in `MOVE_ORDER`; one it doesn't name goes last."""
+    return MOVE_ORDER.index(stage) if stage in MOVE_ORDER else len(MOVE_ORDER)
+
+
 # The canary gate holding everyone else back this long raises an ALERT.
 CANARY_GATE_ALERT_S = 30 * 60.0
 # Core's word on the boxes' health (`Health`) is used for this long after it was given; older, the pass goes on the
@@ -189,6 +196,8 @@ class Rollout:
     gate_alerted: bool = False
     # The configured canaries last found not live (not saved), so each change is said once.
     canaries_missing: frozenset[str] = frozenset()
+    # The movable boxes the last pass found awake (not saved): asleep now, Core most likely put them to sleep.
+    awake_movable: frozenset[str] = frozenset()
     # Boxes on dropped images moving ahead of the canary have been said, for this target (not saved).
     dropped_noted: bool = False
     # What the last pass found, for `rollout_summary` (not saved): the stage it's at (`STAGES`, `done` or `idle`;
@@ -654,13 +663,23 @@ def _move_pass(
     the canary gate holds (`gated`), only the canaries can stall it: boxes on a dropped image move whenever they
     sleep, and hold no one up."""
     state.movable = frozenset(ns for boxes in groups.values() for ns in boxes)
-    by_stage: dict[str, int] = {}
+    # Under the speed limit: canaries first, then boxes Core put to sleep for this update (awake and movable at
+    # the last pass, asleep now), so they wake on the new image soon, then boxes on a dropped image, then the rest.
+    put_to_sleep = state.awake_movable
+    order = [("canary", ns) for ns in groups.get("canary", [])]
+    for stage in sorted((g for g in groups if g != "canary"), key=_move_rank):
+        order += [(stage, ns) for ns in groups[stage] if ns in put_to_sleep]
+    for stage in sorted((g for g in groups if g != "canary"), key=_move_rank):
+        order += [(stage, ns) for ns in groups[stage] if ns not in put_to_sleep]
+    by_stage: dict[str, int] = dict.fromkeys(groups, 0)
     left = settings.max_moves_per_pass
-    for stage in sorted(groups, key=MOVE_ORDER.index):
-        by_stage[stage] = _move_asleep(
-            kube, groups[stage][:], current, stage, settings, state, now, left
-        )
-        left -= by_stage[stage]
+    for stage, ns in order:
+        if left <= 0:
+            break
+        moved = _move_asleep(kube, [ns], current, stage, settings, state, now, left)
+        by_stage[stage] += moved
+        left -= moved
+    state.awake_movable = frozenset(ns for ns in state.movable if not _asleep(current[ns]))
     moved_now = sum(by_stage.values())
     if moved_now:
         logger.info(

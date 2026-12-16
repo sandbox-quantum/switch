@@ -1192,3 +1192,23 @@ def test_the_stop_alert_names_exactly_the_boxes_counted_since_the_last_resume(ca
         state = _fail_wake(kube, state, resumed, box, 100 * i)
     alert = [r.message for r in caplog.records if "rollout stopped" in r.message][-1]
     assert "failures=3" in alert and f"boxes={ns(4)},{ns(5)},{ns(6)} " in alert
+
+
+def test_under_the_cap_boxes_core_put_to_sleep_go_right_after_the_canaries():
+    """Boxes awake and movable at the last pass and asleep now were most likely put to sleep by Core for this update:
+    they move before boxes on a dropped image and the rest, so they wake on the new image soon."""
+    kube = Kube({ns(i): OLD for i in range(1, 40)} | {ns(90): DROPPED}, awake={ns(30), ns(31)})
+    s = settings(canary=frozenset(), max_moves_per_pass=2)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    assert kube.updated[0] == ns(90)  # nothing put to sleep yet: the dropped box first
+    for box in (ns(30), ns(31)):
+        kube.sts[box]["spec"]["replicas"] = 0  # Core put them to sleep
+    kube.updated.clear()
+    rollout_pass(kube, kube.sts, s, state, 60)
+    assert kube.updated == [ns(30), ns(31)]
+
+
+def test_an_unknown_stage_name_sorts_last_rather_than_raising():
+    from switch_hosted_controller.box_image_rollout import _move_rank
+
+    assert _move_rank("no-such-stage") > _move_rank("rest")
