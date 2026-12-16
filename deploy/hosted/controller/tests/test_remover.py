@@ -6,7 +6,7 @@ import base64
 import io
 import logging
 from typing import Any
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 import pytest
 from fake_cluster import one_shard
@@ -121,20 +121,76 @@ def test_a_failed_report_or_one_failing_box_doesnt_stop_the_others():
     assert counts["failed"] == 1 and counts["deleted"] == 1 and kube.deleted == [NS2]
 
 
-@pytest.mark.parametrize("status", [422, 500])
-def test_a_report_core_refuses_pages(status, caplog):
-    """Past Core's cap on the report (422), or with Core failing, Core can't check the list: that pages, and
-    deleting goes on under each entry's own check."""
-    kube = Kube({NS1: M1}, {NS1: _ns(M1)})
-    with caplog.at_level(logging.WARNING):
-        counts = remove_once(Core(listed_error=HTTPError("u", status, "x", None, None)), kube)  # type: ignore[arg-type]
-    paging = [
-        r
+def _paging(caplog) -> list[str]:  # type: ignore[no-untyped-def]
+    return [
+        r.getMessage()
         for r in caplog.records
         if r.levelno >= logging.ERROR and r.getMessage().startswith("Remover ALERT")
     ]
-    assert len(paging) == 1 and "not reported to Core" in paging[0].getMessage()
+
+
+@pytest.mark.parametrize("status", [400, 413, 422])
+def test_a_report_core_refuses_pages_at_once(status, caplog):
+    """Past Core's cap on the report (422, 413) or refused outright, the next pass sends the same and is refused the
+    same: that pages on the first pass, and deleting goes on under each entry's own check."""
+    kube = Kube({NS1: M1}, {NS1: _ns(M1)})
+    with caplog.at_level(logging.WARNING):
+        counts = remove_once(Core(listed_error=HTTPError("u", status, "x", None, None)), kube)  # type: ignore[arg-type]
+    (alert,) = _paging(caplog)
+    assert "not reported to Core" in alert and str(status) in alert
     assert counts["deleted"] == 1 and kube.deleted == [NS1]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        URLError("refused"),
+        TimeoutError(),
+        HTTPError("u", 503, "x", None, None),
+        HTTPError("u", 429, "x", None, None),
+    ],  # type: ignore[arg-type]
+)
+def test_a_report_failing_while_core_restarts_warns_then_pages_after_three_passes(error, caplog):
+    """A Core restart fails a call or two: a warning, as on main, and a page only once it has failed three passes
+    in a row. A pass that reports resets it."""
+    from switch_hosted_controller.remover import UnreportedRemovals
+
+    kube = Kube({NS1: M1}, {NS1: _ns(M1)})
+    unreported = UnreportedRemovals(lambda: 0.0)
+    failing = Core(listed_error=error)
+    with caplog.at_level(logging.WARNING):
+        remove_once(failing, kube, unreported)
+        remove_once(failing, kube, unreported)
+        assert _paging(caplog) == []
+        assert sum("not reported to Core" in r.getMessage() for r in caplog.records) == 2
+        remove_once(Core(), kube, unreported)  # Core back: reported
+        remove_once(failing, kube, unreported)
+        remove_once(failing, kube, unreported)
+        assert _paging(caplog) == []
+        remove_once(failing, kube, unreported)
+    (alert,) = _paging(caplog)
+    assert "Failed 3 pass(es) in a row" in alert
+
+
+def test_a_report_failing_for_ten_minutes_pages_however_few_the_passes():
+    from switch_hosted_controller.remover import UnreportedRemovals
+
+    now = {"t": 0.0}
+    unreported = UnreportedRemovals(lambda: now["t"])
+    kube = Kube({NS1: M1}, {NS1: _ns(M1)})
+    failing = Core(listed_error=URLError("down"))
+    remove_once(failing, kube, unreported)
+    now["t"] = 600.0
+    logs = logging.getLogger("switch_hosted_controller.remover")
+    records: list[logging.LogRecord] = []
+    handler = logging.Handler()
+    handler.emit = records.append  # type: ignore[method-assign]
+    logs.addHandler(handler)
+    try:
+        remove_once(failing, kube, unreported)
+    finally:
+        logs.removeHandler(handler)
+    assert any(r.levelno == logging.ERROR and "Remover ALERT" in r.getMessage() for r in records)
 
 
 # ---- the clients ----
