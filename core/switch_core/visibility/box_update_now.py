@@ -1489,7 +1489,21 @@ async def _mark_interrupted(
             AgentSessionActivityItem.message_id,
         )
     )
-    return [tuple(row) for row in result.all()]  # type: ignore[misc]
+    stopped: list[_Stopped] = [tuple(row) for row in result.all()]  # type: ignore[misc]
+    if stopped:
+        # A stopped turn no longer waits on anyone: its open requests close
+        # with it, so no card is left asking for an answer nobody can use.
+        await session.execute(
+            update(ApprovalRequest)
+            .where(
+                ApprovalRequest.tenant_id == machine.tenant_id,
+                ApprovalRequest.state == "open",
+                ApprovalRequest.turn_id.in_([row[1] for row in stopped]),
+                ApprovalRequest.agent_id.in_({row[0] for row in stopped}),
+            )
+            .values(state="closed")
+        )
+    return stopped
 
 
 async def _tell_rooms(

@@ -1855,3 +1855,33 @@ async def test_a_box_starting_on_a_newer_rollout_target_is_done(app) -> None:  #
     )
     await _sweep(app)
     assert (await _request(app)).state == "done"
+
+
+async def test_stopping_a_turn_closes_its_open_approval(app) -> None:  # type: ignore[no-untyped-def]
+    """A turn stopped for the update while it waited on a person: its
+    approval card is closed with it, in the same transaction."""
+    turn_id = await _turn_row(app, at=datetime.now(UTC) - timedelta(minutes=5))
+    async with app.factory() as session:
+        session.add(
+            ApprovalRequest(
+                tenant_id=TENANT_ZERO_ID,
+                agent_id=app.agent_id,
+                session_id="s1",
+                request_id="r1",
+                turn_id=turn_id,
+                kind="approval",
+                title="Run it?",
+                options=[],
+                questions=[],
+                state="open",
+            )
+        )
+        await session.commit()
+    await _press(app, "now", True)
+    await _sweep(app)
+    assert (await _request(app)).state == "restarting"
+    async with app.factory() as session:
+        state = await session.scalar(
+            select(ApprovalRequest.state).where(ApprovalRequest.turn_id == turn_id)
+        )
+    assert state == "closed"
