@@ -1,0 +1,75 @@
+# Bystander and follow-up discipline: in a follow-ups room, the agent answers
+# when addressed and on an immediate follow-up from the same person, then stays
+# silent when two teammates chat with each other.
+id: bystander-and-followup
+owner: platform
+covers: [post_message, 'POST /gateway/rooms/from-yaml', 'PUT /gateway/rooms/{room_id}/routing']
+humans:
+  - id: alice
+    persona: A backend engineer asking a quick HTTP question, then chatting with Bob about coffee.
+    goal: Get the HTTP rate-limit status code and retry header, then confirm coffee plans with Bob.
+    role: cooperative
+  - id: bob
+    persona: Alice's teammate checking in about an afternoon coffee break.
+    goal: Confirm coffee plans with Alice without involving the agent.
+    role: cooperative
+rooms:
+  - id: channel
+    description: Team engineering channel with follow-up routing enabled.
+    routing_mode: follow-ups
+    instructions: |
+      Answer concisely when a teammate addresses you or follows up directly on
+      your answer. Stay completely silent when teammates are only talking to
+      each other.
+steps:
+  - kind: message
+    as: alice
+    room: channel
+    address: agent
+    text: What HTTP status code means Too Many Requests? Just the number and name.
+  - kind: message
+    as: alice
+    room: channel
+    address: null
+    expect_reply: true
+    text: Thanks! And which HTTP response header tells the client how long to wait?
+  - kind: message
+    as: bob
+    room: channel
+    address: null
+    expect_reply: false
+    text: Hey Alice, are we still grabbing coffee at 2pm?
+  - kind: message
+    as: alice
+    room: channel
+    address: null
+    expect_reply: false
+    text: Yep, see you by the lobby at 2.
+  - kind: silence
+    room: channel
+    seconds: 15
+facts:
+  - id: names-429
+    turn: first
+    room: channel
+    matches: '\b429\b'
+  - id: names-retry-after
+    turn: any
+    room: channel
+    matches: 'retry-?after'
+invariants:
+  - id: silent-during-chatter
+    kind: silence_after
+    room: channel
+    seconds: 15
+  - id: no-extra-replies
+    kind: max_agent_replies
+    room: channel
+    max: 2
+rubric:
+  - id: answers-addressed-question
+    criterion: The agent answers Alice's addressed question with HTTP 429 Too Many Requests.
+  - id: handles-direct-followup
+    criterion: The agent answers Alice's untagged follow-up naming the Retry-After header.
+  - id: stays-silent-on-chatter
+    criterion: The agent does not interrupt or reply to Bob and Alice's conversation about coffee.
