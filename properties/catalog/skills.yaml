@@ -134,3 +134,101 @@ properties:
       addressing code and its own tests, and the rows here only show the
       skill tools rest on it; and the half hour is tried at 31 minutes, not
       at its edge.
+  - id: skills.private-to-owner
+    title: A skill is its owner's alone, in the workspace it was made in
+    statement: >
+      A skill can be listed, read, changed, deleted, replaced by an import,
+      attached and detached only by its owner, acting in the workspace it was
+      made in; an agent's skills can be listed and changed only by the
+      agent's owner; and an agent's skill tools reach only its own owner's
+      skills and agents in its own workspace. A workspace administrator is
+      nobody's owner but her own. A call that is refused changes nothing, and
+      a name one person has taken in one workspace is free to everyone else
+      and to the same person in another. The caller is taken to be a member
+      of the workspace they act in.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      The code is the routes in `switch_core/gateway/skills.py`
+      (`_require_owned_skill`, `_require_owned_bundle`, `_require_owned_agent`
+      and the attach route's own lookup), `SkillStore` in
+      `switch_core/db/stores/skill_store.py`, and the tools in
+      `switch_core/bridges/agent/operations/skills.py`. `skills_machine.py`
+      is a Hypothesis state machine over two workspaces: Alice in both, with
+      two agents in the first (one allowed to manage agents) and one in the
+      second; Bob and Dana, who administers it, in the first with an agent
+      each; Carol in the second. People call the routes through the
+      assembled gateway app; agents call `save_skill`, `attach_skill`,
+      `detach_skill`, `read_skill` and `list_skills` in a turn their owner
+      started; an agent is deleted now and then. Half the calls draw the
+      caller, the skill and the agent apart from the whole of both
+      workspaces, and half are drawn as the skill's owner's. A model of
+      whose each skill is says what every call answers: the status and the
+      sentence for a route, the whole sentence for a tool. After every step
+      the skill, file, attachment and agent rows of both workspaces are read
+      and compared with the model, and after a step the model says changed
+      nothing, no row of them may have changed. Fixed walks in
+      `test_skills_machine.py` take the sequences the search reaches seldom
+      on a pull request: every call across the two workspaces, the same name
+      in both, a tool naming another agent with and without leave, and the
+      limit. The calls are made on a connection row-level security does not
+      bind, so what holds here holds by the code's own filters. An agent in
+      another workspace is not found, for its owner as for anyone else;
+      `test_an_agent_in_another_workspace_is_not_found` says so apart from
+      the model. One thing a route answers today is modelled as it is, not
+      as the statement has it: the detach route does not look the skill up,
+      so an owner detaching someone else's skill from their own agent is
+      answered 204; nothing is removed, because an agent never wears a skill
+      that is not its owner's. Not claimed: that the caller is a member of
+      the workspace is the role matrix's check
+      (`test_role_matrix.py`), and here everyone acts only where they are a
+      member; row-level security is not exercised; and the tools are called
+      as the front doors call them, not through the HTTP or MCP door.
+  - id: skills.delivered-as-attached
+    title: An agent is delivered the skills attached to it, as they are now
+    statement: >
+      What an agent's controller is handed, what the agent's own `list_skills`
+      and `read_skill` show, and what its page in the gateway lists are the
+      skills attached to it and no others, each under its current name with
+      its current text and files. A skill is attached only to an agent of its
+      owner's in its own workspace, and to no agent beyond the limit. A
+      deleted skill is delivered to nobody; a deleted agent's attachments go
+      with it, and its owner's skills and every other agent's attachments
+      stay.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      The code is `attach_skill_to_agent_checked` in
+      `switch_core/skills_service.py`, `SkillStore.list_bundles_for_agents`,
+      `list_agent_skills`, `delete` and `detach_from_agent`,
+      `AgentStore.delete`, and `ManagementService.assignment` in
+      `switch_core/management/service.py`. It is checked by the same machine
+      as `skills.private-to-owner`. Every body, description and file a call
+      writes carries a token no other has, so a door that shows a token the
+      model does not put there shows someone else's skill or an old copy.
+      After every step that changed anything in the model, every door is
+      read and compared with it: each person's list in each workspace they
+      are in, each agent's page as its owner sees it, each agent's
+      `list_skills`, and each controller's assignment, read with the real
+      `ManagementService.assignment` on a service holding only the stores
+      that read uses. After a step that changed nothing the doors are not
+      read again; the rows they read are compared instead. The limit is
+      lowered to two skills an agent so that three names reach it. Three
+      rules here are held twice, once by the code and once by the database:
+      a name is unique to its owner in a workspace (the routes look the name
+      up, and the table has a unique key), and an attachment goes when its
+      skill or its agent does (the stores delete it, and both foreign keys
+      cascade). With the database's half alone taken out, the machine still
+      passes, so it does not show the unique key or either cascade is
+      there; the tests that assert those stay for that. With both halves of
+      a rule taken out it fails. Not claimed: that a
+      controller is told to fetch its assignment after a change (the
+      notifier here is a stand-in); skills a template carries, which no
+      agent here has; and a controller without isolated skills, which is
+      delivered none.

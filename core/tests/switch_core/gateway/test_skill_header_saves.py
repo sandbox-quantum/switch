@@ -9,7 +9,9 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.switch_core.gateway.agent_route_harness import add_user
-from tests.switch_core.gateway.test_skills_routes import _gateway_client
+from tests.switch_core.gateway.skills_route_harness import (
+    gateway_client as _gateway_client,
+)
 
 
 @pytest.mark.parametrize("name", ["2001-02-30", "0x_"])

@@ -5,21 +5,17 @@ from __future__ import annotations
 import asyncio
 import io
 import zipfile
-from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
 
-import httpx
 import pytest
 import yaml
-from fastapi import FastAPI, HTTPException
+from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core import skill_validation
-from switch_core.body_limit import BodyLimit
 from switch_core.bridges.agent.operations.callctx import CallContext, call_context
 from switch_core.bridges.agent.operations.context import init_operations_protocol
 from switch_core.bridges.agent.operations.skills import read_skill
@@ -29,21 +25,12 @@ from switch_core.db.models import (
     SkillBlob,
     SkillFile,
     Tenant,
-    User,
     require_tenant_id,
 )
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.organization_store import OrganizationStore
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.user_store import UserStore
-from switch_core.gateway.app import create_gateway_app
-from switch_core.gateway.auth import get_current_user, require_admin
-from switch_core.gateway.dependencies import (
-    get_session,
-    get_session_factory,
-    get_system_session,
-)
 from switch_core.gateway.skills import (
     SkillCreateRequest,
     SkillUpdateRequest,
@@ -62,17 +49,16 @@ from switch_core.management.schemas import (
     assignment_entry,
     stored_definition,
 )
-from switch_core.organization_directory import LocalDirectory
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, SkillLimits, set_skill_limits
 from switch_core.skill_validation import (
     MAX_SKILL_DESCRIPTION_CHARS,
     render_skill_markdown,
 )
-from switch_core.tenant_context import tenant_scope
 from tests.lock_waits import until_blocked_by
-from tests.route_cache import cached_routes
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
-from tests.switch_core.test_config_teams_app import _config
+from tests.switch_core.gateway.skills_route_harness import (
+    gateway_client as _gateway_client,
+)
 
 MAX_SKILL_EXTRA_FILES = DEFAULT_SKILL_LIMITS.max_extra_files
 MAX_SKILL_TOTAL_BYTES = DEFAULT_SKILL_LIMITS.max_total_bytes
@@ -842,88 +828,6 @@ class _YamlSpy:
     def reached(self, fragment: str) -> set[str]:
         """The entry points handed a header that contains `fragment`."""
         return {name for name, header in self.calls if fragment in header}
-
-
-def _gateway_client(
-    session_factory: async_sessionmaker[AsyncSession],
-    *,
-    user_ref: list[User],
-    tenant_id_ref: list[str] | None = None,
-    feature_flags_enabled: str = "skills",
-) -> httpx.AsyncClient:
-    config = _config(
-        gateway_public_url="http://test",
-        feature_flags_enabled=feature_flags_enabled,
-    )
-    # Inside the route cache, FastAPI analyses the gateway's routes once per
-    # process rather than once per app.
-    with cached_routes():
-        gw: Any = create_gateway_app(
-            agent_store=_AGENT_STORE,
-            room_store=MagicMock(),
-            room_group_store=MagicMock(),
-            room_service=MagicMock(),
-            chat_service=MagicMock(),
-            bridge_store=MagicMock(),
-            client_lifecycle=MagicMock(),
-            collab_lifecycle=MagicMock(),
-            event_buffer=MagicMock(),
-            session_factory=session_factory,
-            user_store=_USER_STORE,
-            user_changes=MagicMock(),
-            external_user_store=MagicMock(),
-            api_key_store=MagicMock(),
-            invitation_store=MagicMock(),
-            join_domain_store=MagicMock(),
-            organization_store=OrganizationStore(),
-            organization_directory=LocalDirectory(),
-            template_store=MagicMock(),
-            usage_store=MagicMock(),
-            budget_store=MagicMock(),
-            resource_service=MagicMock(),
-            protocol=MagicMock(),
-            install_service=None,
-            invite_mailer=None,
-            connector_apps=MagicMock(**{"github_app.return_value": None}),
-            config=config,
-            trust_connection_check=MagicMock(),
-        )
-
-    async def _db_session() -> AsyncIterator[AsyncSession]:
-        async with session_factory() as s:
-            if tenant_id_ref is not None:
-                with tenant_scope(tenant_id_ref[0]):
-                    yield s
-            else:
-                yield s
-
-    def _current_user() -> User:
-        return user_ref[0]
-
-    def _admin_user() -> User:
-        u = user_ref[0]
-        if u.role != "admin":
-            raise HTTPException(status_code=403, detail="Admin access required")
-        return u
-
-    gw.dependency_overrides[get_session] = _db_session
-    gw.dependency_overrides[get_system_session] = _db_session
-    gw.dependency_overrides[get_session_factory] = lambda: session_factory
-    gw.dependency_overrides[get_current_user] = _current_user
-    gw.dependency_overrides[require_admin] = _admin_user
-
-    root = FastAPI()
-    root.mount("/gateway", gw)
-    guarded = BodyLimit(
-        root,
-        request_max_bytes=4 * 1024 * 1024,
-        upload_max_bytes=26 * 1024 * 1024,
-    )
-    return httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=guarded),
-        base_url="http://test",
-        headers={"origin": "http://test"},
-    )
 
 
 class TestSkillsPhase2RealApp:
