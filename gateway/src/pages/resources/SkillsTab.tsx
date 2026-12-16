@@ -323,7 +323,7 @@ export default function SkillsTab({ refreshKey, onImport }: Props) {
       {
         field: "access",
         headerName: "Access",
-        width: 170,
+        width: 200,
         valueGetter: (_value, row) => (row.kept ? "No longer updated" : isShared(row) ? "Shared" : "Private"),
         filter: {
           value: accessValue,
