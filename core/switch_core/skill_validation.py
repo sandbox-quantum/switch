@@ -69,7 +69,6 @@ _OS_INVALID_CHARS_RE = re.compile(r'[<>:"|?*\x00-\x1f]')
 _FRONTMATTER_RE = re.compile(
     r"^---[ \t]*(\r?\n)(?:([\s\S]*?)(\r?\n))?---[ \t]*(?:\r?\n|$)"
 )
-_KEY_LINE_RE = re.compile(r"""^(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))\s*:(.*)$""")
 
 
 def validate_skill_name(value: str) -> str:
@@ -570,119 +569,46 @@ def _yaml_scalar(value: str) -> str:
     return value
 
 
-def _match_top_level_key(line: str) -> tuple[str, str] | None:
-    if line.startswith((" ", "\t")):
-        return None
-    m = _KEY_LINE_RE.match(line)
-    if not m:
-        return None
-    key = m.group(1) or m.group(2) or m.group(3)
-    return (key, m.group(4)) if key is not None else None
+def _top_level_entries(lines: list[str]) -> list[tuple[str | None, int, int]]:
+    """Each top-level entry of a header as ``(key, first line, end line)``,
+    the end exclusive, read from where YAML itself puts the key and its value.
 
-
-def _is_unclosed_quoted_scalar(raw_val: str) -> str | None:
-    """Return the opening quote char (`"` or `'`) if `raw_val` begins a
-    quoted scalar that does not close on the same line, else None."""
-    s = raw_val.lstrip(" \t")
-    if not s or s[0] not in ('"', "'"):
-        return None
-    quote = s[0]
-    i = 1
-    while i < len(s):
-        ch = s[i]
-        if quote == '"' and ch == "\\":
-            i += 2
-            continue
-        if ch == quote:
-            if quote == "'" and i + 1 < len(s) and s[i + 1] == "'":
-                i += 2
-                continue
-            return None
-        i += 1
-    return quote
-
-
-def _line_closes_quote(line: str, quote: str) -> bool:
-    i = 0
-    while i < len(line):
-        ch = line[i]
-        if quote == '"' and ch == "\\":
-            i += 2
-            continue
-        if ch == quote:
-            if quote == "'" and i + 1 < len(line) and line[i + 1] == "'":
-                i += 2
-                continue
-            return True
-        i += 1
-    return False
+    Taken from YAML rather than from how a line looks, so that a line inside
+    another key's value (a quoted string or a flow collection carried over to
+    the margin, a list written at the margin) is never mistaken for a key.
+    Comments and blank lines after a value, before the next key, are left
+    out of it. Only for a header `_compose_and_verify_frontmatter` accepted:
+    within the size and depth limits, with no anchors or aliases, a mapping
+    at the margin."""
+    root = yaml.compose("\n".join(lines), Loader=_YAML_LOADER)
+    if not isinstance(root, yaml.MappingNode):
+        return []
+    entries: list[tuple[str | None, int, int]] = []
+    for key_node, value_node in root.value:
+        start = key_node.start_mark.line
+        end_mark = value_node.end_mark
+        end = end_mark.line + (1 if end_mark.column > 0 else 0)
+        while end > start + 1 and (
+            not lines[end - 1].strip() or lines[end - 1].startswith("#")
+        ):
+            end -= 1
+        key = key_node.value if isinstance(key_node, yaml.ScalarNode) else None
+        entries.append((key, start, end))
+    return entries
 
 
 def _set_frontmatter_key_in_place(lines: list[str], key: str, value: str) -> list[str]:
     """Replace a top-level YAML key in-place, preserving comments and key order."""
     formatted = f"{key}: {_yaml_scalar(value)}"
-    out: list[str] = []
-    found = False
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        matched = _match_top_level_key(line)
-        if matched and matched[0] == key:
-            if not found:
-                out.append(formatted)
-                found = True
-            open_quote = _is_unclosed_quoted_scalar(matched[1])
-            i += 1
-            if open_quote is not None:
-                # Consume continuation lines (even unindented) until the quoted scalar closes.
-                while i < len(lines):
-                    closed = _line_closes_quote(lines[i], open_quote)
-                    i += 1
-                    if closed:
-                        break
-            else:
-                # A key with nothing after it on its line may hold a list
-                # written at the margin (`key:` then `- item`), which is part
-                # of its value as much as an indented continuation is.
-                value_on_its_line = matched[1].strip()
-                takes_margin_list = (
-                    not value_on_its_line or value_on_its_line.startswith("#")
-                )
-
-                def _continues(line: str) -> bool:
-                    return line.startswith((" ", "\t")) or (
-                        takes_margin_list
-                        and (line == "-" or line.startswith(("- ", "-\t")))
-                    )
-
-                # Skip continuation lines belonging to this key (multiline value).
-                while i < len(lines) and (
-                    _continues(lines[i]) or lines[i].strip() == ""
-                ):
-                    if lines[i].strip() == "":
-                        # Keep blank line if next non-blank line is another top-level key/comment.
-                        j = i + 1
-                        while j < len(lines) and lines[j].strip() == "":
-                            j += 1
-                        if j >= len(lines) or not _continues(lines[j]):
-                            break
-                    i += 1
-            continue
-        out.append(line)
-        i += 1
-    if not found:
-        if key == "name":
-            out.insert(0, formatted)
-        else:
-            # Insert right after `name:` if present, else at the start.
-            insert_at = 0
-            for idx, line in enumerate(out):
-                matched = _match_top_level_key(line)
-                if matched and matched[0] == "name":
-                    insert_at = idx + 1
-                    break
-            out.insert(insert_at, formatted)
-    return out
+    entries = _top_level_entries(lines)
+    for found, start, end in entries:
+        if found == key:
+            return [*lines[:start], formatted, *lines[end:]]
+    if key == "name":
+        return [formatted, *lines]
+    # Insert right after `name:` if present, else at the start.
+    after_name = next((end for found, _, end in entries if found == "name"), 0)
+    return [*lines[:after_name], formatted, *lines[after_name:]]
 
 
 def render_skill_markdown(

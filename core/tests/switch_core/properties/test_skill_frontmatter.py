@@ -345,10 +345,6 @@ def _nested(keys: int) -> tuple[str, ...]:
 
 
 # Keys people write beside the name and description, each a different key.
-# Left out, because it fails today (reported; the second test at the foot of
-# this file): a quoted value carried over to the margin, with a line there
-# that reads as `name:` or `description:`. The save takes that line for its
-# own.
 _OTHER_KEYS: list[tuple[str, ...]] = [
     ("allowed-tools: Read, Grep",),
     ("license: MIT  # spdx",),
@@ -373,6 +369,8 @@ _OTHER_KEYS: list[tuple[str, ...]] = [
     ("notes: |", "  name: looks-like-a-key", "", "  description: so does this"),
     ("folded: >", "  some", "  words"),
     ("carried: one", "  two"),
+    ('carried-quote: "over', "name: not-the-name", 'description: nor this"'),
+    ("carried-flow: [a,", "description: inside]"),
     ('"quoted key": value',),
     ("Name: Capital",),
     ("names: plural",),
@@ -686,8 +684,7 @@ def test_a_saved_skill_is_delivered_and_keeps_what_the_save_does_not_own() -> No
 
 # ── Saves that broke it ──────────────────────────────────────────────────────
 # Each was found by the property above and fixed; stated here as well so the
-# shape that broke is tried on every run, not only when it is drawn. One still
-# breaks it, marked as an expected failure.
+# shape that broke is tried on every run, not only when it is drawn.
 
 
 @pytest.mark.parametrize(
@@ -708,25 +705,22 @@ def test_a_skill_saved_with_its_description_cleared_is_delivered(
     assert get_skill_delivery_warning_cached(name, "", saved) is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "The edit in place finds `name` and `description` by the line, so a "
-        "line of another key's quoted value that is carried over to the "
-        "margin and reads `description: …` is rewritten as if it were the "
-        "header's description: the other key's value changes and the header "
-        "is left without a description of its own. Either refusing the save "
-        "or keeping the other key's value would pass. Remove this mark, and "
-        "the note above `_OTHER_KEYS`, once `_set_frontmatter_key_in_place` "
-        "tells the two apart."
-    ),
-)
-def test_a_line_inside_another_keys_value_is_not_taken_for_the_description() -> None:
-    content = '---\nname: notes\nnote: "spans\ndescription: inside\nlines"\n---\n# Hi\n'
+# Another key's value carried over to the margin, with a line there that
+# reads as the description: the save once rewrote that line as its own.
+_CARRIED_TO_THE_MARGIN = [
+    ('note: "spans', "description: inside", 'lines"'),
+    ("note: 'spans", "description: inside", "lines'"),
+    ("tags: [a,", "description: inside]"),
+    ("map: {a: 1,", "description: inside}"),
+]
+
+
+@pytest.mark.parametrize("other", _CARRIED_TO_THE_MARGIN)
+def test_a_line_inside_another_keys_value_is_not_taken_for_the_description(
+    other: tuple[str, ...],
+) -> None:
+    content = "---\n" + "\n".join(("name: notes", *other)) + "\n---\n# Hi\n"
     saved = _saved(_Save("notes", "new", False, content))
-    if saved is not None:
-        lines, _ = _split(saved)
-        header = yaml.compose("\n".join(lines), Loader=_YAML)
-        assert _text_at(header, "note") == "spans description: inside lines"
-        assert _text_at(header, "description") == "new"
+    assert saved is not None
+    lines, _ = _split(saved)
+    assert lines == ["name: notes", "description: new", *other]

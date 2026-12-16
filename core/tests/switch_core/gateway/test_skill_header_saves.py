@@ -57,3 +57,28 @@ async def test_clearing_a_description_written_as_a_list_saves_a_header_that_deli
     assert cleared.json()["delivery_warning"] is None
     assert again.status_code == 201, again.text
     assert again.json()["delivery_warning"] is None
+
+
+async def test_a_save_leaves_another_keys_value_that_reads_like_the_description(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    header = 'name: spans\nnote: "carried over\ndescription: inside the note"'
+    async with session_factory() as session:
+        alice = await add_user(session, name="alice-spans")
+        await session.commit()
+
+    async with _gateway_client(session_factory, user_ref=[alice]) as client:
+        created = await client.post(
+            "/gateway/skills",
+            json={
+                "slug": "spans",
+                "description": "Its own.",
+                "content": f"---\n{header}\n---\n# Steps\n",
+            },
+        )
+
+    assert created.status_code == 201, created.text
+    assert created.json()["content"] == (
+        '---\nname: spans\ndescription: Its own.\nnote: "carried over\n'
+        'description: inside the note"\n---\n\n# Steps\n'
+    )
