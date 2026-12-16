@@ -430,6 +430,7 @@ its controllers stop reporting for the minute or two the reboot takes.
 | `HOSTED_BOX_UPDATE` | unset | JSON `{image, urgency, published_at}` for one box image update (`critical`, `high` or `low`), ignored once the operator's target is another image. Unset: the operator's target, as `low`. |
 | `HOSTED_BOX_UPDATE_STOPS_PER_SWEEP` | 20 | Boxes one sweep (every 15 seconds) puts to sleep for an update at a quiet spell. 1–10000. |
 | `HOSTED_BOX_UPDATE_DEADLINE_STOPS_PER_SWEEP` | 50 | Boxes one sweep puts to sleep at an update's deadline, a budget of its own. 1–10000. |
+| `HOSTED_BOX_UPDATE_CRITICAL_STOPS_PER_SWEEP` | unset | Boxes behind on a critical update one sweep puts to sleep. Unset: no limit, because a critical update puts speed first. The trade-off is that every node may pull the new image at once. Set it only as a safety valve. |
 
 A machine that does not start, or whose controller does not report, within 10
 minutes goes to error. Use Retry in Switch Console. A box in error whose

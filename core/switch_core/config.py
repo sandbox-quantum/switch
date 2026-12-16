@@ -545,6 +545,12 @@ class SwitchConfig(BaseSettings):
     # update doesn't stop, and then wake, every box at once.
     hosted_box_update_stops_per_sweep: int = Field(default=20, ge=1, le=10_000)
     hosted_box_update_deadline_stops_per_sweep: int = Field(default=50, ge=1, le=10_000)
+    # Boxes behind on a critical update put to sleep per sweep, any reason:
+    # unset (the default) means no limit, as a critical update puts speed
+    # first, at the cost of every node pulling the new image at once.
+    hosted_box_update_critical_stops_per_sweep: int | None = Field(
+        default=None, ge=1, le=100_000
+    )
     # How long a record of each service token Core issued is kept: which agent,
     # on whose connection, through which controller, with what reach.
     service_token_retention_days: int = Field(default=30, ge=1)

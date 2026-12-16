@@ -805,6 +805,11 @@ class StopLimits:
 
     quiet: int = 20
     deadline: int = 50
+    # Stops of boxes behind on a critical update, any reason: none means no
+    # limit (the default), as a critical update puts speed first; a number
+    # is a safety valve. The trade-off: every node may pull the new image at
+    # once.
+    critical: int | None = None
 
 
 @dataclass
@@ -1014,7 +1019,11 @@ async def sweep_box_updates(
     target = found.target
     if target is None:
         return result
-    left = {"quiet": limits.quiet, "deadline": limits.deadline}
+    left: dict[str, float] = {
+        "quiet": limits.quiet,
+        "deadline": limits.deadline,
+        "critical": float("inf") if limits.critical is None else limits.critical,
+    }
     if found.held:
         # Nothing is stopped while the operator holds its rollout: it wouldn't
         # move them. Nor does the hold use up anyone's time: each box's turn
@@ -1053,7 +1062,13 @@ async def sweep_box_updates(
             # What was read so far only skips a box: the stop itself is
             # decided on fresh reads under the box's lock (`decide`).
             past = action == "stop"
-            if (not past and not left["quiet"]) or (past and not any(left.values())):
+            if mine.severity == "critical":
+                over = not left["critical"]
+            else:
+                over = (not past and not left["quiet"]) or (
+                    past and not (left["quiet"] or left["deadline"])
+                )
+            if over:
                 result.waiting.append(box.machine_id)  # over this sweep's limit
                 continue
             decided: dict[str, Any] = {}
@@ -1087,7 +1102,13 @@ async def sweep_box_updates(
                 told = None if record is None else record.notified_at
                 turns = await turns_of(box.machine_id, now)
                 at_deadline = may_stop(mine, turns, now, told)
-                budget = "deadline" if at_deadline else "quiet"
+                budget = (
+                    "critical"
+                    if mine.severity == "critical"
+                    else "deadline"
+                    if at_deadline
+                    else "quiet"
+                )
                 decided.update(mine=mine, budget=budget, told=told)
                 return bool(left[budget]) and (
                     at_deadline or quiet(machine, turns, now)
@@ -1118,7 +1139,7 @@ async def sweep_box_updates(
                 box.machine_id,
                 type(exc).__name__,
             )
-    if not all(left.values()):
+    if not (left["quiet"] and left["deadline"] and left["critical"]):
         logger.info(
             "Box update sweep reached its stop limit (%d quiet, %d at a deadline);"
             " the rest wait for the next sweep.",

@@ -1008,19 +1008,29 @@ async def test_a_sweep_stops_at_most_its_limit_of_quiet_boxes(
 async def test_deadline_stops_have_their_own_budget(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """A critical update: every box is at its deadline. Quiet stops can't use
-    up its budget, and its stops are bounded too."""
+    """A high update at its deadline: quiet stops can't use up its budget,
+    and its stops are bounded too."""
     from switch_core.visibility.box_updates import StopLimits
 
     boxes = [await _pending_box(session_factory) for _ in range(4)]
+    target = _target("high")
+    told = target.deadline() - STOP_NOTICE
     for box in boxes:
-        await _reports(session_factory, box.machine_id, T0)
+        await _reports(session_factory, box.machine_id, told)
+    pending = _Pending(target, boxes)
+    await sweep_box_updates(session_factory, pending, _Turns(BUSY), _Notices(), told)
+    at = target.deadline()
+    recent = TurnActivity(
+        False, at - timedelta(minutes=1)
+    )  # not quiet, no turn running
+    for box in boxes:
+        await _reports(session_factory, box.machine_id, at)
     result = await sweep_box_updates(
         session_factory,
-        _Pending(_target("critical"), boxes),
-        _Turns(),
+        pending,
+        _Turns(recent),
         _Notices(),
-        T0,
+        at,
         StopLimits(quiet=1, deadline=3),
     )
     assert len(result.stopped) == 3 and len(result.waiting) == 1
@@ -1556,3 +1566,58 @@ async def test_the_operator_s_urgency_names_its_own_target(
     assert (
         _with_seen_urgency(UpdateTarget(short, "low", T0), seen).severity == "critical"
     )
+
+
+# ── critical: no per-sweep stop limit by default ──
+
+
+async def test_every_idle_box_behind_on_critical_is_stopped_in_one_sweep_whatever_the_limits(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from switch_core.visibility.box_updates import StopLimits
+
+    idle = [await _pending_box(session_factory) for _ in range(30)]
+    busy = [await _pending_box(session_factory) for _ in range(5)]
+    for box in idle + busy:
+        await _reports(session_factory, box.machine_id, T0)
+    busy_ids = {b.machine_id for b in busy}
+
+    class Turns:
+        async def __call__(self, machine_id: str, now: datetime) -> TurnActivity:
+            return (
+                BUSY
+                if machine_id in busy_ids
+                else TurnActivity(False, now - timedelta(minutes=1))
+            )
+
+    pending = _Pending(_target("critical"), idle + busy)
+    limits = StopLimits(quiet=1, deadline=1)
+    first = await sweep_box_updates(
+        session_factory, pending, Turns(), _Notices(), T0, limits
+    )
+    assert sorted(first.stopped) == sorted(b.machine_id for b in idle)
+    assert not busy_ids & set(first.stopped)
+    pending.boxes = busy
+    cut = await sweep_box_updates(
+        session_factory, pending, Turns(), _Notices(), T0 + CUT_IN, limits
+    )
+    assert sorted(cut.stopped) == sorted(busy_ids)
+
+
+async def test_a_critical_stop_limit_can_be_set_as_a_safety_valve(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from switch_core.visibility.box_updates import StopLimits
+
+    boxes = [await _pending_box(session_factory) for _ in range(6)]
+    for box in boxes:
+        await _reports(session_factory, box.machine_id, T0)
+    result = await sweep_box_updates(
+        session_factory,
+        _Pending(_target("critical"), boxes),
+        _Turns(),
+        _Notices(),
+        T0,
+        StopLimits(quiet=1, deadline=1, critical=4),
+    )
+    assert len(result.stopped) == 4

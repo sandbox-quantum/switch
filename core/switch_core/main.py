@@ -1962,6 +1962,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                     StopLimits(
                         quiet=config.hosted_box_update_stops_per_sweep,
                         deadline=config.hosted_box_update_deadline_stops_per_sweep,
+                        critical=config.hosted_box_update_critical_stops_per_sweep,
                     ),
                 ),
             )
