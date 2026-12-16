@@ -18,31 +18,60 @@ const WINDOWS_OPENSSH_AGENT_PIPE = '\\\\.\\pipe\\openssh-ssh-agent';
 /**
  * Common SSH agent socket locations to check as fallback
  */
-const COMMON_SSH_AGENT_LOCATIONS: ReadonlyArray<{ path: string; description: string }> = [
-  // macOS launchd
-  { path: '/private/tmp/com.apple.launchd.*/Listeners', description: 'macOS launchd' },
-  // 1Password SSH agent (macOS)
-  {
-    path: path.join(os.homedir(), 'Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock'),
-    description: '1Password SSH agent',
-  },
-  // Generic temp directory patterns
-  { path: path.join(os.tmpdir(), 'ssh-??????????', 'agent.*'), description: 'OpenSSH temp' },
-  // User's .ssh directory
-  { path: path.join(os.homedir(), '.ssh', 'agent.*'), description: 'User SSH directory' },
-  // Linux keyring
-  { path: path.join(os.tmpdir(), 'keyring-*/ssh'), description: 'GNOME Keyring' },
-  // GnuPG agent SSH support
-  { path: path.join(os.homedir(), '.gnupg', 'S.gpg-agent.ssh'), description: 'GnuPG agent' },
-];
+function getCommonSshAgentLocations(): ReadonlyArray<{ path: string; description: string }> {
+  const home = process.env.HOME || os.homedir();
+  const tmp = process.env.TMPDIR || os.tmpdir();
+  return [
+    // macOS launchd
+    { path: '/private/tmp/com.apple.launchd.*/Listeners', description: 'macOS launchd' },
+    // 1Password SSH agent (macOS)
+    {
+      path: path.join(home, 'Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock'),
+      description: '1Password SSH agent',
+    },
+    // Generic temp directory patterns
+    { path: path.join(tmp, 'ssh-??????????', 'agent.*'), description: 'OpenSSH temp' },
+    // User's .ssh directory
+    { path: path.join(home, '.ssh', 'agent.*'), description: 'User SSH directory' },
+    // Linux keyring
+    { path: path.join(tmp, 'keyring-*/ssh'), description: 'GNOME Keyring' },
+    // GnuPG agent SSH support
+    { path: path.join(home, '.gnupg', 'S.gpg-agent.ssh'), description: 'GnuPG agent' },
+  ];
+}
 
 /**
- * Checks if a path is a socket file
+ * Checks if a path is a trusted socket file owned by the current user
  */
 function isSocketFile(filePath: string): boolean {
   try {
-    const stats = fs.statSync(filePath);
-    return stats.isSocket();
+    if (!path.isAbsolute(filePath)) {
+      return false;
+    }
+
+    const currentUid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+    if (currentUid === undefined) {
+      return false;
+    }
+
+    const parentDir = path.dirname(filePath);
+    const dirStats = fs.lstatSync(parentDir);
+    if (dirStats.isSymbolicLink() || !dirStats.isDirectory()) {
+      return false;
+    }
+    if (dirStats.uid !== currentUid || (dirStats.mode & 0o022) !== 0) {
+      return false;
+    }
+
+    const stats = fs.lstatSync(filePath);
+    if (stats.isSymbolicLink() || !stats.isSocket()) {
+      return false;
+    }
+    if (stats.uid !== currentUid || (stats.mode & 0o002) !== 0) {
+      return false;
+    }
+
+    return true;
   } catch {
     return false;
   }
@@ -53,9 +82,13 @@ function isSocketFile(filePath: string): boolean {
  */
 function expandGlob(pattern: string): string[] {
   try {
+    if (!path.isAbsolute(pattern)) {
+      return [];
+    }
+
     // Simple glob expansion for patterns like /tmp/ssh-*/agent.*
     const parts = pattern.split('/');
-    let matches: string[] = [''];
+    let matches: string[] = ['/'];
 
     for (const part of parts) {
       if (!part) continue;
@@ -63,14 +96,18 @@ function expandGlob(pattern: string): string[] {
       if (part.includes('*') || part.includes('?')) {
         // This part has wildcards
         const regex = new RegExp(
-          '^' + part.replace(/\./g, '\\.').replace(/\*/g, '.*').replace(/\?/g, '.') + '$'
+          '^' +
+            part
+              .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+              .replace(/\*/g, '.*')
+              .replace(/\?/g, '.') +
+            '$'
         );
         const newMatches: string[] = [];
 
         for (const currentPath of matches) {
           try {
-            const dir = currentPath || '/';
-            const entries = fs.readdirSync(dir);
+            const entries = fs.readdirSync(currentPath);
             for (const entry of entries) {
               if (regex.test(entry)) {
                 newMatches.push(path.join(currentPath, entry));
@@ -86,7 +123,7 @@ function expandGlob(pattern: string): string[] {
       }
     }
 
-    return matches.filter((m) => m !== '');
+    return matches.filter((m) => m !== '' && m !== '/');
   } catch {
     return [];
   }
@@ -136,7 +173,7 @@ export function detectSshAuthSock(): string | undefined {
   }
 
   // Check common socket locations as fallback
-  for (const location of COMMON_SSH_AGENT_LOCATIONS) {
+  for (const location of getCommonSshAgentLocations()) {
     try {
       if (location.path.includes('*') || location.path.includes('?')) {
         const matches = expandGlob(location.path);
