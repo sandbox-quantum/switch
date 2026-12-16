@@ -649,6 +649,32 @@ def test_a_cluster_without_shards_runs_per_box_and_shared_as_before(missing, cap
     assert "Egress ALERT" not in caplog.text
 
 
+@pytest.mark.parametrize("layout", ["per-box", "shared", "sharded", "unsharding"])
+def test_a_login_shard_past_the_last_this_generator_knows_stops_every_layout(layout, caplog):
+    """`squid-passwd-<PASSWD_SHARDS>` exists only if a newer generator with more shards made it: this one, rolled back
+    to, would neither read nor empty it, so a removed box's login there would stay live. It writes nothing, with an
+    alert, until that shard is gone (as the newer generator's unsharding, or platform, leaves it)."""
+    boxes = every_kind_of_box(False, False)
+    kube = FakeKube(_logins(boxes))
+    kube.shards.append({f"passwd-{PASSWD_SHARDS}": "box-gone:$6$x$y\n"})
+    kube.writes.clear()
+    assert _run_loop(kube, layout) == []
+    assert kube.writes == []
+    alerts = [r.getMessage() for r in caplog.records if "Egress ALERT" in r.getMessage()]
+    assert len(alerts) == 1 and passwd_shard_secret(PASSWD_SHARDS) in alerts[0]
+    kube.shards.pop()
+    assert _run_loop(kube, layout) != []
+
+
+def test_the_probe_past_the_last_shard_takes_403_and_404_as_no():
+    path = f"/api/v1/namespaces/egress-proxy/secrets/{passwd_shard_secret(PASSWD_SHARDS)}"
+    for code in (403, 404):
+        api = EgressKubeApi(FakeCall({("GET", path): HTTPError("u", code, "x", {}, None)}))
+        assert egress_lists.shards_beyond(api) is False
+    api = EgressKubeApi(FakeCall({("GET", path): {"data": {}}}))
+    assert egress_lists.shards_beyond(api) is True
+
+
 def test_the_shard_check_reads_each_shard_by_name_and_takes_403_and_404_as_empty():
     calls = {}
     for n in range(PASSWD_SHARDS):

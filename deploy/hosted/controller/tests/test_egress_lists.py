@@ -315,6 +315,8 @@ class FakeKube:
         return dict(self.shards[n])
 
     def passwd_shard_or_none(self, n):
+        if n >= len(self.shards):
+            return None
         return None if self.shards[n] is None else dict(self.shards[n])
 
     def patch_passwd_shard(self, n, changes):

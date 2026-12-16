@@ -1771,6 +1771,14 @@ def shards_left(kube: EgressKube) -> list[int]:
     return left
 
 
+def shards_beyond(kube: EgressKube) -> bool:
+    """Whether a login shard past this release's last exists (`squid-passwd-<PASSWD_SHARDS>`): a newer generator with
+    more shards made it, and this one rolled back to. It neither reads nor empties a shard it doesn't know, so a
+    login only there would stay live for as long as squid reads it. Missing (404) or not readable by this account
+    (403, a cluster whose rules name no further shard) is no."""
+    return kube.passwd_shard_or_none(PASSWD_SHARDS) is not None
+
+
 def run(
     kube: EgressKube,
     load: Callable[[], list[BoxEgress]],
@@ -1793,6 +1801,7 @@ def run(
     retry_at = 0.0
     backoff = check
     refused_logged: float | None = None
+    beyond_logged: float | None = None
     # Leaving `sharded` any way but `unsharding` would leave the shards' rules and hash lines in place, so a box
     # removed since would keep its login, and a box made while sharded would get a new one: refused until they're
     # empty. Checked once a process; only `sharded` and `unsharding` write the shards.
@@ -1835,6 +1844,17 @@ def run(
             due = last_pass is None or (boxes, rules) != last or now - last_pass >= interval
             if due and now >= retry_at:
                 try:
+                    if shards_beyond(kube):
+                        if beyond_logged is None or now - beyond_logged >= interval:
+                            logger.error(
+                                "Egress ALERT: %s exists, past this generator's last login shard; a newer generator"
+                                " made it, so nothing written until it runs again.",
+                                passwd_shard_secret(PASSWD_SHARDS),
+                            )
+                            beyond_logged = now
+                        sleep(check)
+                        continue
+                    beyond_logged = None
                     reconcile_once(kube, boxes, proxy, rules=rules, layout=layout, cache=cache)
                 except Exception as error:
                     logger.error("Egress: pass failed (%s); retrying", type(error).__name__)
