@@ -111,10 +111,13 @@ _CONSOLE_SIGN_IN = {
         "deepseek-harness/deepseek-harness-acp.ts",
         r"DSH_LOGIN = '([^']+)'",
     ),
-    # None offered: Pi's own sign-in offers a Claude subscription.
+    # None offered: Pi's own sign-in offers a Claude subscription. Pi has no
+    # constant of its own, so this reads its entry in the registry: any keys
+    # may come between `id` and `loginCommand`, but `[^}]` can't cross the end
+    # of the entry, so it fails rather than read the next provider's.
     "pi": (
         "providers/registry.ts",
-        r"id: 'pi',(?:\s*//[^\n]*)*\s*loginCommand: (null)",
+        r"id: 'pi',[^}]*?\bloginCommand: (null)",
     ),
     "copilot": ("copilot/sign-in.ts", r"COPILOT_LOGIN = '([^']+)'"),
     "kiro": ("kiro/kiro-acp.ts", r"KIRO_LOGIN = '([^']+)'"),
