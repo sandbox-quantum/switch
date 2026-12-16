@@ -390,8 +390,7 @@ def plan_write(current: ShardedList, wanted: Mapping[str, str]) -> ShardWrite:
 
     Refused (ValueError) if an entry would go, more or less than one would change, or the entry is over
     `MAX_ENTRY_BYTES`; `ListConflict` if the entry's id, or its value, is in a conflict (every other id is written as
-    usual); `ListFull` if there's no room. A changed entry stays in its shard, and a sealed shard is never taken back
-    under its seal. On a cluster that doesn't allow shards yet (`shards_allowed` false), a new entry goes into the
+    usual); `ListFull` if there's no room. A changed entry stays in its shard, even if that takes it under its seal. On a cluster that doesn't allow shards yet (`shards_allowed` false), a new entry goes into the
     base past its seal, up to `HARD_MAX_BYTES`, as before shards."""
     if not current.shards:
         raise ValueError("the list isn't made yet")
@@ -416,9 +415,9 @@ def plan_write(current: ShardedList, wanted: Mapping[str, str]) -> ShardWrite:
         raise ValueError("an entry held in two shards never changes")
     if holding:
         (shard,) = holding
+        # A re-map may shrink its shard under its seal (a shorter namespace): readers read every shard up to the
+        # first missing one, whatever its size, so a shard under its seal never hides the ones after it.
         target, entries = shard, {**shard.entries, key: value}
-        if shard.sealed and entries_bytes(entries) < seal_bytes(shard.index):
-            raise ValueError("a change would take a sealed shard back under its seal")
     else:
         newest = current.shards[-1]
         if not newest.sealed or (not current.shards_allowed and newest.index == 0):

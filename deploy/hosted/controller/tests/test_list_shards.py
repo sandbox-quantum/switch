@@ -667,18 +667,29 @@ def test_a_write_that_would_lose_an_entry_or_change_two_is_refused() -> None:
         plan_write(lists, dict(lists.entries))
 
 
-def test_a_sealed_shard_is_never_taken_back_under_its_seal() -> None:
-    entries = {f"k{n:05d}": "x" * 60 for n in range(16_000)}
-    size = entries_bytes(entries)
-    assert size >= BASE_SEAL_BYTES
-    while size - 66 >= BASE_SEAL_BYTES:
-        entries.popitem()
-        size -= 66
-    key = next(iter(entries))
-    lists = list_shards.merged("box-map", [list_shards.Shard("box-map", 0, entries, size, "1", {})])
-    shrinking = "x" * (60 - (size - BASE_SEAL_BYTES) - 1)
-    with pytest.raises(ValueError):
-        plan_write(lists, {**entries, key: shrinking})
+def test_a_remap_may_shrink_a_sealed_shard_that_isnt_the_newest(
+    small_seals: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A box-map re-map to a shorter namespace, in a sealed shard with shards after it: written in its shard, which
+    goes under its seal, and every reader still reads the shards after it (they read to the first missing one)."""
+    cluster = FakeCluster.deployed(enforce_policies=True)
+    base = _packed("box-map", [(_id(n), f"agents-user-k1-{n:016x}") for n in range(1, 20)])[0]
+    _lay_in(cluster, "box-map", [base, {_id(900): _box(900)}])
+    monkeypatch.setattr(
+        list_shards, "BASE_SEAL_BYTES", entries_bytes(base)
+    )  # sealed by exactly its size
+    removed = f"agents-user-k1-{1:016x}"
+    cluster.admin_put(_path("box-removals"), _secret("box-removals", {removed: _id(1)}))
+    kube = operator_kube(cluster)
+    entries, read = kube.read_list("box-map")
+    assert read.shards[0].sealed and len(read.shards) == 2
+    shorter = "agents-box-k1-00000000000000ab"
+    assert len(shorter) < len(removed)
+    kube.write_list("box-map", {**entries, _id(1): shorter}, read)
+    after = reaper_kube(cluster).read_list("box-map")
+    assert not after.shards[0].sealed and after.entries[_id(1)] == shorter
+    assert after.entries[_id(900)] == _box(900)  # the shard after it still read
+    assert cluster.policy_refusals == []
 
 
 # ---- reading to the first missing shard ----
