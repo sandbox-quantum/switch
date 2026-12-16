@@ -39,6 +39,7 @@ from .box_operator import (
     PRESS_HELD_DATA,
     ROLLOUT_CONFIGMAP,
     ROLLOUT_KEY,
+    ROLLOUT_RECHECK_S,
     UPDATE_FAILURES,
     BoxMapConflict,
     BoxOperator,
@@ -123,6 +124,18 @@ class OperatorKubeApi:
         with opener(self._ctx).open(req, timeout=CALL_TIMEOUT_S) as r:
             raw = r.read()
             return json.loads(raw) if raw else None
+
+    def open_list(self, path: str, timeout: float) -> Any:
+        """A GET whose reply is read as it streams in (the box StatefulSet LIST, `box_listing`)."""
+        req = Request(
+            self._server + path,
+            method="GET",
+            headers={
+                "Authorization": "Bearer " + read_token(self._token_file),
+                "Accept": "application/json",
+            },
+        )
+        return opener(self._ctx).open(req, timeout=timeout)
 
     def create_or_get(self, obj: dict) -> dict | None:
         kind, meta = obj["kind"], obj["metadata"]
@@ -532,7 +545,18 @@ def main() -> int:
     kube = OperatorKubeApi(server, SA_DIR / "token", str(SA_DIR / "ca.crt"))
     core = OperatorCoreApi(core_url, core_token_file, core_ca)
     # The update pass moves asleep boxes to the configured image, through the one write the cluster lets it make.
-    operator = BoxOperator(core, kube, config, rollout_kube=BoxImageKubeApi(kube._call))
+    operator = BoxOperator(
+        core,
+        kube,
+        config,
+        rollout_kube=BoxImageKubeApi(
+            kube._call,
+            kube.open_list,
+            every_s=ROLLOUT_RECHECK_S,
+            stale_s=3 * ROLLOUT_RECHECK_S,
+            background=True,
+        ),
+    )
     stopping = {"now": False}
     signal.signal(signal.SIGTERM, lambda *_: stopping.__setitem__("now", True))
     logger.info("%s", start_line(config))

@@ -399,7 +399,9 @@ def test_the_start_line_names_the_ceiling_default_size_and_sizes(tmp_path, monke
     }.items():
         monkeypatch.setenv(key, str(value))
     monkeypatch.setattr(
-        bom, "OperatorKubeApi", lambda *a, **k: SimpleNamespace(_call=lambda *c: None)
+        bom,
+        "OperatorKubeApi",
+        lambda *a, **k: SimpleNamespace(_call=lambda *c: None, open_list=lambda *c: None),
     )
     monkeypatch.setattr(bom, "OperatorCoreApi", lambda *a, **k: object())
     monkeypatch.setattr(bom, "run", lambda *a, **k: None)

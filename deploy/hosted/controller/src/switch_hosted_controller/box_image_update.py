@@ -19,7 +19,7 @@ from collections.abc import Callable
 from typing import Any
 from urllib.error import HTTPError
 
-from .box_listing import BoxLister
+from .box_listing import BoxLister, OpenList, open_from_call
 from .box_names import KNOWN_BOX_NAMESPACE_RE
 
 BOX = "box"
@@ -65,13 +65,28 @@ def image_patch(sts: dict[str, Any], image: str) -> dict[str, Any]:
 class BoxImageKubeApi:
     """The operator's one write on an existing box's StatefulSet: its image."""
 
-    def __init__(self, call: Callable[..., Any]):
+    def __init__(
+        self,
+        call: Callable[..., Any],
+        open_list: OpenList | None = None,
+        every_s: float = 0.0,
+        stale_s: float = 0.0,
+        background: bool = False,
+    ):
         self._call = call
-        self._lister = BoxLister(call)
+        # By default a fresh LIST each pass, in line, and none while it backs off (the pass waits). The operator lists
+        # in the background (`box_operator_main`), so a long LIST never holds up its claims.
+        self._lister = BoxLister(
+            open_list if open_list is not None else open_from_call(call),
+            every_s=every_s,
+            stale_s=stale_s,
+            background=background,
+        )
 
-    def statefulsets(self) -> dict[str, dict[str, Any]] | None:
-        """Every box's StatefulSet by namespace, in one LIST; None while the cluster doesn't grant it (or the LIST
-        failed), and the update pass reads box by box."""
+    def statefulsets(self) -> dict[str, Any] | None:
+        """Every box's StatefulSet by namespace (slimmed: replicas, ready and images), in one LIST; None while the
+        cluster doesn't grant it, and the update pass reads box by box. Raises `ListUnavailable` while the LIST
+        backs off after a failure: the pass waits for the next."""
         return self._lister.read()
 
     def statefulset(self, namespace: str) -> dict[str, Any] | None:

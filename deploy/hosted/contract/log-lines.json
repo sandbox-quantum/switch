@@ -23,6 +23,18 @@
   },
   {
     "pages": true,
+    "service": "switch-hosted-workers",
+    "source": "box_listing.py",
+    "words": "Box StatefulSets ALERT"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_listing.py",
+    "words": "Box StatefulSets ALERT"
+  },
+  {
+    "pages": true,
     "service": "switch-egress-lists",
     "source": "egress_lists.py",
     "words": "Egress ALERT"
