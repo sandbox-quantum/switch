@@ -1182,7 +1182,7 @@ async def _apply_skill_attach(
     from switch_core.skills_service import (
         AttachAgentNotFound,
         AttachNotAgentOwner,
-        SharedSkillFilesChangedError,
+        SharedSkillChangedError,
         SkillNotReadable,
         attach_skill_for_user,
         notify_agent_skills_changed,
@@ -1191,7 +1191,7 @@ async def _apply_skill_attach(
 
     agent_id = str(action["agent_id"])
     skill_id = str(action["skill_id"])
-    expected_digest = str(action["files_digest"])
+    expected_digest = str(action["attach_digest"])
     expected_files = [str(p) for p in (action.get("files") or ())]
     skill_store = SkillStore()
 
@@ -1209,7 +1209,7 @@ async def _apply_skill_attach(
                 agent_id=agent_id,
                 skill_id=skill_id,
                 store=skill_store,
-                expected_files_digest=expected_digest,
+                expected_digest=expected_digest,
             )
         except AttachAgentNotFound as exc:
             raise ValueError(
@@ -1224,7 +1224,7 @@ async def _apply_skill_attach(
             raise ValueError(
                 "This skill is no longer available to attach; nothing was changed."
             ) from exc
-        except (KeptCopyNotAttachable, SharedSkillFilesChangedError) as exc:
+        except (KeptCopyNotAttachable, SharedSkillChangedError) as exc:
             raise ValueError(str(exc)) from exc
 
         if not added:
@@ -1272,8 +1272,9 @@ async def hold_skill_attach(
     skill_owner_label: str,
     has_scripts: bool,
     files: Sequence[str],
-    files_digest: str,
+    attach_digest: str,
     url: str | None,
+    warning: str | None = None,
 ) -> dict[str, Any]:
     """Hold, for its owner to confirm in `room_id`, attaching another member's
     shared skill that has files besides `SKILL.md` to `agent`."""
@@ -1288,6 +1289,8 @@ async def hold_skill_attach(
     ]
     if url is not None:
         summary.append(f"review at {url}")
+    if warning is not None:
+        summary.append(warning)
     summary.append(
         f"later changes {shown_owner} saves, scripts included, reach "
         f"{_code(agent.name)} automatically"
@@ -1324,7 +1327,7 @@ async def hold_skill_attach(
                 "agent_id": agent.id,
                 "skill_id": skill_id,
                 "files": list(files),
-                "files_digest": files_digest,
+                "attach_digest": attach_digest,
             },
         ),
     )
@@ -1619,7 +1622,7 @@ async def reopen_refusal(protocol: AgentCore, request: ChangeRequest) -> str | N
         from switch_core.skills_service import skill_attach_digest
 
         skill_id = str(action["skill_id"])
-        expected_digest = str(action["files_digest"])
+        expected_digest = str(action["attach_digest"])
         skill_tenant_id = str(action.get("tenant_id") or require_tenant_id())
         skill_store = SkillStore()
         async with tenant_session(protocol.session_factory, skill_tenant_id) as session:

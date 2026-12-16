@@ -59,31 +59,31 @@ class SkillNotReadable(LookupError):
     """Raised when the skill does not exist or the acting user may not read it."""
 
 
-class SharedSkillNeedsConfirmationError(ValueError):
+class SharedSkillHoldRequiredError(ValueError):
     """Raised when attaching another member's shared skill with extra files
-    requires explicit owner confirmation first."""
+    must be held for explicit owner approval first."""
 
     def __init__(
         self,
         *,
         skill: Skill,
         files: list[str],
-        files_digest: str,
+        attach_digest: str,
         has_scripts: bool,
     ) -> None:
         self.skill = skill
         self.files = files
-        self.files_digest = files_digest
+        self.attach_digest = attach_digest
         self.has_scripts = has_scripts
         super().__init__(
             f"Skill {skill.slug!r} is shared by another member and includes "
-            "files besides SKILL.md; owner confirmation is required."
+            "files besides SKILL.md; owner approval is required."
         )
 
 
-class SharedSkillFilesChangedError(ValueError):
-    """Raised at confirmation time when a shared skill's extra files changed
-    since the approval notice was posted."""
+class SharedSkillChangedError(ValueError):
+    """Raised at confirmation time when a shared skill changed since the
+    approval notice was posted."""
 
 
 def skill_attach_digest(*, title: str, content: str, files: Mapping[str, str]) -> str:
@@ -227,8 +227,8 @@ async def attach_skill_for_user(
     skill_id: str,
     store: SkillStore = _SKILL_STORE,
     definition_store: AgentDefinitionStore = _DEFINITION_STORE,
-    require_confirm_for_shared_extra_files: bool = False,
-    expected_files_digest: str | None = None,
+    hold_shared_extra_files: bool = False,
+    expected_digest: str | None = None,
 ) -> tuple[Skill, bool]:
     """Attach `skill_id` to `agent_id` for `user_id` under the full lock order.
 
@@ -262,7 +262,7 @@ async def attach_skill_for_user(
         locked_skill, user_id, sharing_on=sharing_on
     ):
         raise SkillNotReadable("Skill not found")
-    if expected_files_digest is not None:
+    if expected_digest is not None:
         existing = await store.list_agent_skills(session, agent_id, sharing_on=True)
         if any(s.id == locked_skill.id for s in existing):
             return locked_skill, False
@@ -272,13 +272,13 @@ async def attach_skill_for_user(
             content=bundle.content,
             files=bundle.files,
         )
-        if current_digest != expected_files_digest:
-            raise SharedSkillFilesChangedError(
+        if current_digest != expected_digest:
+            raise SharedSkillChangedError(
                 "This shared skill changed after the request was made, so "
                 "nothing was attached. Review the updated skill and ask the "
                 "agent again if you still want it."
             )
-    elif require_confirm_for_shared_extra_files and locked_skill.owner_id != user_id:
+    elif hold_shared_extra_files and locked_skill.owner_id != user_id:
         existing = await store.list_agent_skills(session, agent_id, sharing_on=True)
         if any(s.id == locked_skill.id for s in existing):
             return locked_skill, False
@@ -286,10 +286,10 @@ async def attach_skill_for_user(
         extra_files = sorted(bundle.files.keys())
         if extra_files:
             has_scripts = any(is_executable_skill_file(p) for p in extra_files)
-            raise SharedSkillNeedsConfirmationError(
+            raise SharedSkillHoldRequiredError(
                 skill=locked_skill,
                 files=extra_files,
-                files_digest=skill_attach_digest(
+                attach_digest=skill_attach_digest(
                     title=locked_skill.title,
                     content=bundle.content,
                     files=bundle.files,

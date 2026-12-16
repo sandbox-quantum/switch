@@ -1671,3 +1671,34 @@ async def test_attach_shared_extra_files_held_change_flow(
         assert "[Approve](" not in outside_code
         assert "@channel" not in outside_code
         assert "deploy-final.sh" in notice
+        await _send_cmd(alice_mxid, "alice-held", f"{bot.name} drop")
+
+        # 7. Old-controller warning carries into both the held result and the
+        # room notice summary.
+        async with session_factory() as session:
+            old_ctrl = AgentController(
+                tenant_id=require_tenant_id(),
+                owner_id=alice.id,
+                name="old-held-laptop",
+                kind="console",
+                features=[],
+            )
+            session.add(old_ctrl)
+            await session.flush()
+            session.add(
+                AgentDefinition(
+                    tenant_id=require_tenant_id(),
+                    agent_id=bot.id,
+                    owner_id=alice.id,
+                    controller_id=old_ctrl.id,
+                    revision=1,
+                    desired_state="running",
+                    definition={"provider": "claude", "instructions": "Hi"},
+                )
+            )
+            await session.commit()
+
+        held_old = await attach_skill(skill_id=bob_disguised.skill.id)
+        assert held_old["held"] is True
+        assert "needs a Switch Console update before it can use" in held_old["warning"]
+        assert "needs a Switch Console update before it can use" in posted[-1]
