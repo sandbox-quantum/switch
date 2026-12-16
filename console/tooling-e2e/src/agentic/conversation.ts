@@ -38,6 +38,8 @@ export interface AgentReply {
   createdAtMs: number;
   /** Platform post ids merged into this reply (used to reconcile out-of-window posts). */
   postIds: string[];
+  /** Individual post bodies merged into this reply (checked separately by `turn: every`). */
+  posts: string[];
 }
 
 /** Post a message to a channel through `platform`, optionally `@mention`ing an agent. */
@@ -79,6 +81,8 @@ export async function waitForAgentReplies(params: {
   promptText: string;
   onRunning?: () => Promise<void>;
   requireReply?: boolean;
+  /** Logical agent ids that must each post at least once before settling. */
+  requiredAgents?: readonly string[];
   settleQuietMs?: number;
   pollMs?: number;
 }): Promise<AgentReply[]> {
@@ -91,6 +95,7 @@ export async function waitForAgentReplies(params: {
     promptText,
     onRunning,
     requireReply = true,
+    requiredAgents = [],
     settleQuietMs = QUIET_MS,
     pollMs = POLL_MS,
   } = params;
@@ -177,9 +182,14 @@ export async function waitForAgentReplies(params: {
         return [];
       }
 
+      const spokenAgents = new Set(
+        said.map((post) => agentsByBotId.get(post.authorId) ?? post.authorId)
+      );
+      const allRequiredSpoke = requiredAgents.every((id) => spokenAgents.has(id));
+
       const settled = multiAgent
-        ? said.length > 0 && (ended || states.length === 0) && quietLongEnough
-        : said.length > 0 && (ended || (states.length === 0 && quietLongEnough));
+        ? said.length > 0 && allRequiredSpoke && (ended || states.length === 0) && quietLongEnough
+        : said.length > 0 && allRequiredSpoke && (ended || (states.length === 0 && quietLongEnough));
 
       if (settled) {
         return groupRepliesByAgent(said, agentsByBotId);
@@ -218,12 +228,14 @@ export function groupRepliesByAgent(
     if (prev !== undefined && prev.agentId === agentId) {
       prev.text = `${prev.text}\n\n${post.text}`;
       prev.postIds.push(post.id);
+      prev.posts.push(post.text);
     } else {
       replies.push({
         agentId,
         text: post.text,
         createdAtMs: post.createdAtMs,
         postIds: [post.id],
+        posts: [post.text],
       });
     }
   }
@@ -259,6 +271,7 @@ export function reconcileAgentPosts(
     room: roomId,
     text: reply.text,
     postIds: reply.postIds,
+    posts: reply.posts,
     timestampMs: reply.createdAtMs,
   }));
 
@@ -279,8 +292,9 @@ export function reconcileAgentPosts(
 }
 
 /**
- * Observe a channel for `windowMs` and return any spoken (non-status-card)
- * posts from any agent in `agentBotIds`. Used for `silence_after` invariants.
+ * Observe a channel for `windowMs` and return any agent activity since
+ * `sinceMs`: either spoken posts OR status cards showing that a turn started
+ * during the silence window (catching slow turns that finish after `windowMs`).
  */
 export async function observeSilence(params: {
   platform: ChatPlatform;
@@ -296,7 +310,7 @@ export async function observeSilence(params: {
 
   for (;;) {
     for (const post of await platform.postsFrom({ channelId, authorIds: agentBotIds, sinceMs })) {
-      if (!post.isStatusCard) {
+      if (!post.isStatusCard || post.turnState !== null) {
         seen.set(post.id, post);
       }
     }

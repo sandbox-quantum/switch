@@ -3,7 +3,7 @@
 # reviewer signs off once and neither agent triggers an endless reply loop.
 id: two-agent-handoff
 owner: platform
-covers: [post_message, send_targeted_message, 'POST /gateway/rooms/from-yaml']
+covers: [post_message, 'POST /gateway/rooms/from-yaml']
 humans:
   - id: alice
     persona: A platform engineer requesting a quick peer-reviewed rollout checklist.
@@ -32,6 +32,7 @@ steps:
     as: alice
     room: handoff
     address: planner
+    wait_for_agents: [planner, reviewer]
     text: Draft a short 2-step checklist for rotating our database password, then ask the other agent in this room to review it once.
   - kind: silence
     room: handoff

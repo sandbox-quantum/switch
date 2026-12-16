@@ -47,7 +47,7 @@ steps:
     text: Yep, see you by the lobby at 2.
   - kind: silence
     room: channel
-    seconds: 15
+    seconds: 20
 facts:
   - id: names-429
     turn: first
@@ -61,7 +61,7 @@ invariants:
   - id: silent-during-chatter
     kind: silence_after
     room: channel
-    seconds: 15
+    seconds: 20
   - id: no-extra-replies
     kind: max_agent_replies
     room: channel

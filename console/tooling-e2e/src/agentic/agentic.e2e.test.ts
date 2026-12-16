@@ -290,6 +290,7 @@ describe('agentic lane', () => {
               room: activeRoom.id,
               text: replyText,
               postIds: replies.flatMap((r) => r.postIds),
+              posts: replies.flatMap((r) => r.posts),
               timestampMs: replies[0]?.createdAtMs ?? Date.now(),
             });
             log(`agent: ${replyText.replace(/\s+/g, ' ').slice(0, 300)}`);
@@ -308,29 +309,40 @@ describe('agentic lane', () => {
           }
         } else {
           // ── Multi-party / scheduled steps ────────────────────────────────
+          // Per-room timestamp of when the last expected-reply step finished,
+          // so a following `silence` step catches turns triggered by earlier
+          // unaddressed `expect_reply: false` chatter in that room too.
+          const silenceSinceByRoom = new Map<string, number>();
           for (const step of scenario.steps) {
             const activeRoom = resolveRoom(step.room);
 
             if (step.kind === 'silence') {
+              const sinceMs = silenceSinceByRoom.get(activeRoom.id) ?? Date.now() - 1;
               log(`observing silence for ${step.seconds}s in ${activeRoom.id}`);
               const unexpected = await observeSilence({
                 platform: scEnv.platform,
                 channelId: activeRoom.channel.id,
                 agentBotIds: [...activeRoom.agentsByBotId.keys()],
-                sinceMs: Date.now() - 1,
+                sinceMs,
                 windowMs: step.seconds * 1_000,
               });
               silences.push({
                 room: activeRoom.id,
                 seconds: step.seconds,
-                unexpectedPosts: unexpected.map((p) => p.text),
+                unexpectedPosts: unexpected.map((p) =>
+                  p.isStatusCard ? `[status card: ${p.turnState}] ${p.text}` : p.text
+                ),
               });
+              silenceSinceByRoom.set(activeRoom.id, Date.now());
               continue;
             }
 
             if (step.kind === 'message') {
               const actor = scEnv.humans.get(step.as)!;
               const sinceMs = Date.now() - 1;
+              if (!step.expectReply && !silenceSinceByRoom.has(activeRoom.id)) {
+                silenceSinceByRoom.set(activeRoom.id, sinceMs);
+              }
               const postId = await postMessage({
                 platform: scEnv.platform,
                 channelId: activeRoom.channel.id,
@@ -384,6 +396,7 @@ describe('agentic lane', () => {
                   promptText: step.text,
                   onRunning,
                   requireReply: step.expectReply,
+                  requiredAgents: step.waitForAgents,
                 });
                 for (const reply of replies) {
                   turns.push({
@@ -392,10 +405,12 @@ describe('agentic lane', () => {
                     room: activeRoom.id,
                     text: reply.text,
                     postIds: reply.postIds,
+                    posts: reply.posts,
                     timestampMs: reply.createdAtMs,
                   });
                   log(`agent ${reply.agentId}: ${reply.text.replace(/\s+/g, ' ').slice(0, 300)}`);
                 }
+                silenceSinceByRoom.set(activeRoom.id, Date.now());
                 ledger.setAgent(usageCostUsd(await agentUsage()));
                 ledger.assertWithin(`step in ${scenario.header.id}`);
               }
@@ -411,6 +426,13 @@ describe('agentic lane', () => {
                   goal: scenario.goal,
                   role: 'cooperative' as const,
                 };
+              // Only show this actor the rooms they are actually a member of so
+              // private-room content never leaks through the driver prompt.
+              const actorRooms = new Set(
+                [...scEnv.rooms.values()]
+                  .filter((r) => r.humanIds.includes(step.as))
+                  .map((r) => r.id)
+              );
               let next: string | null = step.opening;
               let sent = 0;
               while (next !== null && sent < step.maxTurns) {
@@ -448,13 +470,18 @@ describe('agentic lane', () => {
                     room: activeRoom.id,
                     text: reply.text,
                     postIds: reply.postIds,
+                    posts: reply.posts,
                     timestampMs: reply.createdAtMs,
                   });
                   log(`agent ${reply.agentId}: ${reply.text.replace(/\s+/g, ' ').slice(0, 300)}`);
                 }
+                silenceSinceByRoom.set(activeRoom.id, Date.now());
                 ledger.setAgent(usageCostUsd(await agentUsage()));
                 ledger.assertWithin(`exchange in ${scenario.header.id}`);
                 if (sent >= step.maxTurns) break;
+                const visibleTurns = turns.filter(
+                  (t) => t.room === undefined || actorRooms.has(t.room)
+                );
                 const driven = await actorDriverTurn(
                   models,
                   driverModel,
@@ -462,7 +489,7 @@ describe('agentic lane', () => {
                   humanSpec,
                   step.maxTurns,
                   sent,
-                  turns
+                  visibleTurns
                 );
                 spendOnHarness(driven.costUsd);
                 next = driven.message;

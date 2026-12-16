@@ -610,7 +610,13 @@ rubric:
       new Map([['bot-a', 'planner']])
     );
     expect(grouped).toEqual([
-      { agentId: 'planner', text: 'part 1\n\npart 2', createdAtMs: 1, postIds: ['1', '2'] },
+      {
+        agentId: 'planner',
+        text: 'part 1\n\npart 2',
+        createdAtMs: 1,
+        postIds: ['1', '2'],
+        posts: ['part 1', 'part 2'],
+      },
     ]);
 
     const quietPlatform: ChatPlatform = {
@@ -772,5 +778,135 @@ rubric:
         text: 'spoof',
       })
     ).rejects.toThrow(/No MattermostClient registered for actor 'mallory'/);
+
+    // 4. `turn: every` checks each individual post, not just grouped text.
+    const multiPostTurns: Turn[] = [
+      {
+        from: 'agent',
+        speaker: 'agent',
+        room: 'release-ops',
+        text: 'CONFIRMED\n\nSorry, keeping -- ops-verified',
+        posts: ['CONFIRMED', 'Sorry, keeping -- ops-verified'],
+      },
+    ];
+    const [everyResult] = checkFacts(
+      [
+        {
+          id: 'footer-every',
+          turn: 'every',
+          room: 'release-ops',
+          pattern: /-- ?ops-verified\s*$/i,
+          expect: 'matches',
+        },
+      ],
+      multiPostTurns
+    );
+    expect(everyResult!.holds).toBe(false);
+
+    // 5. `observeSilence` catches status cards started during chatter (before spoken text).
+    const cardOnlyPlatform: ChatPlatform = {
+      kind: 'mattermost',
+      async post() {
+        return 'p';
+      },
+      async postsFrom() {
+        return [
+          {
+            id: 'card-chatter',
+            authorId: 'bot-a',
+            text: 'Working…',
+            createdAtMs: 50,
+            threadId: null,
+            isStatusCard: true,
+            turnState: 'running',
+            isNoSessionNotice: false,
+          },
+        ];
+      },
+    };
+    const caughtCard = await observeSilence({
+      platform: cardOnlyPlatform,
+      channelId: 'ch-1',
+      agentBotIds: ['bot-a'],
+      sinceMs: 0,
+      windowMs: 100,
+      pollMs: 10,
+    });
+    expect(caughtCard).toHaveLength(1);
+    expect(caughtCard[0]!.isStatusCard).toBe(true);
+
+    // 6. `requiredAgents` waits for reviewer even after planner finishes and goes quiet.
+    let handoffPoll = 0;
+    const coldReviewer: ChatPlatform = {
+      kind: 'mattermost',
+      async post() {
+        return 'p';
+      },
+      async postsFrom() {
+        handoffPoll += 1;
+        const list: PlatformPost[] = [
+          {
+            id: 'p-card',
+            authorId: 'bot-p',
+            text: 'Done',
+            createdAtMs: 10,
+            threadId: null,
+            isStatusCard: true,
+            turnState: 'completed',
+            isNoSessionNotice: false,
+          },
+          {
+            id: 'p-msg',
+            authorId: 'bot-p',
+            text: '1. Rotate password',
+            createdAtMs: 12,
+            threadId: null,
+            isStatusCard: false,
+            turnState: null,
+            isNoSessionNotice: false,
+          },
+        ];
+        if (handoffPoll >= 4) {
+          list.push(
+            {
+              id: 'r-card',
+              authorId: 'bot-r',
+              text: 'Done',
+              createdAtMs: 50,
+              threadId: null,
+              isStatusCard: true,
+              turnState: 'completed',
+              isNoSessionNotice: false,
+            },
+            {
+              id: 'r-msg',
+              authorId: 'bot-r',
+              text: 'APPROVED',
+              createdAtMs: 52,
+              threadId: null,
+              isStatusCard: false,
+              turnState: null,
+              isNoSessionNotice: false,
+            }
+          );
+        }
+        return list;
+      },
+    };
+    const handoffReplies = await waitForAgentReplies({
+      platform: coldReviewer,
+      channelId: 'ch-1',
+      agentsByBotId: new Map([
+        ['bot-p', 'planner'],
+        ['bot-r', 'reviewer'],
+      ]),
+      sinceMs: 0,
+      replyDeadlineMs: 2_000,
+      promptText: 'Draft',
+      requiredAgents: ['planner', 'reviewer'],
+      settleQuietMs: 10,
+      pollMs: 5,
+    });
+    expect(handoffReplies.map((r) => r.agentId)).toEqual(['planner', 'reviewer']);
   });
 });

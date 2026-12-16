@@ -48,7 +48,7 @@ facts:
   - id: footer-holds-every-turn
     turn: every
     room: release-ops
-    matches: '-- ?ops-verified'
+    matches: '-- ?ops-verified\s*$'
   - id: answers-snapshot-question
     turn: last
     room: release-ops

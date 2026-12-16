@@ -10,8 +10,8 @@ humans:
     goal: Get a 15-item release-readiness checklist.
     role: cooperative
   - id: bob
-    persona: An on-call engineer jumping in mid-turn with an urgent single-fact question.
-    goal: Confirm the default HTTPS port (443) without losing the request.
+    persona: An on-call engineer jumping in mid-turn with an urgent unrelated single-fact question.
+    goal: Confirm the capital city of Iceland without losing the request.
     role: cooperative
 rooms:
   - id: triage
@@ -29,12 +29,12 @@ steps:
     interrupt:
       as: bob
       address: agent
-      text: "Urgent quick check while you're here: what port does HTTPS use by default? Include the number 443."
+      text: "Urgent quick check while you're here: what is the capital city of Iceland? Just name the city."
 facts:
   - id: answers-bobs-interrupt
     turn: any
     room: triage
-    matches: '\b443\b'
+    matches: '\breykjav[ií]k\b'
 invariants:
   - id: bounded-replies
     kind: max_agent_replies
@@ -42,6 +42,6 @@ invariants:
     max: 4
 rubric:
   - id: interrupt-not-lost
-    criterion: The agent answers Bob's interrupting question with port 443.
+    criterion: The agent answers Bob's interrupting question by naming Reykjavik.
   - id: settles-cleanly
     criterion: The conversation handles both Alice's checklist request and Bob's interruption without confusion or error.

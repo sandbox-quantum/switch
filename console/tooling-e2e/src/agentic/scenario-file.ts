@@ -57,6 +57,7 @@ export type ScenarioStep =
       address: string | null;
       text: string;
       expectReply: boolean;
+      waitForAgents?: string[];
       interrupt?: InterruptSpec;
     }
   | {
@@ -451,6 +452,20 @@ export function parseScenario(file: string, raw: string): AgenticScenario {
           if (msgText === '') problems.push(`step ${idx + 1}: 'text' must be non-empty`);
           const expectReply =
             typeof item.expect_reply === 'boolean' ? item.expect_reply : address !== null;
+          let waitForAgents: string[] | undefined;
+          if (item.wait_for_agents !== undefined) {
+            if (
+              !Array.isArray(item.wait_for_agents) ||
+              item.wait_for_agents.length === 0 ||
+              !item.wait_for_agents.every((a) => typeof a === 'string' && agentIds.has(a))
+            ) {
+              problems.push(
+                `step ${idx + 1}: 'wait_for_agents' must be a non-empty list of declared agent ids`
+              );
+            } else {
+              waitForAgents = item.wait_for_agents as string[];
+            }
+          }
           let interrupt: InterruptSpec | undefined;
           if (item.interrupt !== undefined) {
             const intr = item.interrupt as Record<string, unknown> | null;
@@ -481,6 +496,7 @@ export function parseScenario(file: string, raw: string): AgenticScenario {
             address,
             text: msgText,
             expectReply,
+            ...(waitForAgents ? { waitForAgents } : {}),
             ...(interrupt ? { interrupt } : {}),
           });
         } else if (kind === 'exchange') {
