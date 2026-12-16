@@ -35,7 +35,14 @@ import re
 import secrets
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, ClassVar, Literal
@@ -61,6 +68,10 @@ from switch_core.bridges.collaboration.adapter import (
     RichContentFailed,
     RichContentThrottled,
     TurnActivity,
+)
+from switch_core.bridges.collaboration.agent_icons import (
+    MAX_AGENT_ICON_BYTES,
+    fetch_agent_icon,
 )
 from switch_core.bridges.collaboration.chunking import split_markdown
 from switch_core.bridges.collaboration.cooldown import Cooldown
@@ -104,6 +115,12 @@ from switch_core.bridges.collaboration.session.renderers.neutral import (
 from switch_core.bridges.collaboration.zulip import client as zulip_client
 from switch_core.bridges.collaboration.zulip import polls, setup
 from switch_core.bridges.collaboration.zulip import text as ztext
+from switch_core.bridges.collaboration.zulip.agent_bots import (
+    AgentBot,
+    AgentBots,
+    Roster,
+    is_agent_bot_email,
+)
 from switch_core.bridges.collaboration.zulip.client import (
     DEFAULT_RETRY_AFTER,
     POLL_TIMEOUT,
@@ -268,6 +285,8 @@ class _Person:
     is_bot: bool
     #: One of Zulip's own bots, such as Notification Bot.
     system: bool
+    #: An agent's own bot (`agent_bots`), whose posts are Switch's.
+    agent_bot: bool
 
 
 @dataclass(frozen=True)
@@ -393,6 +412,11 @@ def _remember_vote(poll: dict[str, Any], submessage_id: int) -> None:
         poll["seen_through"] = max(poll.get("seen_through", 0), *let_go)
 
 
+def _poster(speaker: AgentBot | None) -> dict[str, int]:
+    """What a poll's record keeps of the agent's bot that posted it."""
+    return {"by": speaker.user_id} if speaker is not None else {}
+
+
 def _passing(exc: BaseException) -> bool:
     """A failure that may not happen again: Zulip's, a rate limit on a reply
     posted while the message was handled, or Switch's database."""
@@ -426,6 +450,9 @@ class ZulipAdapter(PlatformAdapter):
     separate_attention_slot: ClassVar[bool] = True
     direct_chats_are_buddy_chats: ClassVar[bool] = True
     private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "direct_message"
+    # The agents' bots are made and kept in line by the process holding the
+    # bridge alone; a quiet copy learns them, to post as them.
+    provisions_identities_when_quiet: ClassVar[bool] = False
 
     #: Seconds between attempts after Zulip could not be reached.
     retry_seconds: float = 5.0
@@ -462,6 +489,9 @@ class ZulipAdapter(PlatformAdapter):
     #: person writes in, and between notes to one person about the same
     #: channel the bot isn't in.
     pointer_seconds: float = 600.0
+    #: Seconds an agent posts through the Switch bot in a channel its own bot
+    #: could not post in, before its bot is tried there again.
+    speakerless_seconds: float = 600.0
 
     def __init__(self, *, config: ZulipConnectionConfig) -> None:
         super().__init__()
@@ -543,11 +573,33 @@ class ZulipAdapter(PlatformAdapter):
         # was moved into from another channel's room, by channel and root.
         self._restarted_roots: _Recent[tuple[str, int], int] = _Recent(_REMEMBERED)
         self._pointed_at: dict[str, float] = {}
-        # Zulip meters the bot as a whole, and the publisher asks again on each
-        # change of a turn, so without this every turn's retry meets the limit.
-        self._reactions_cooldown = Cooldown(
-            "Zulip", "reactions", "bot", "Marks on messages stop changing until then."
-        )
+        # Zulip meters each account as a whole, and the publisher asks again on
+        # each change of a turn, so without these every turn's retry meets the
+        # limit. By the reacting account: None for the Switch bot, else the
+        # user id of an agent's bot.
+        self._reactions_cooldowns: dict[int | None, Cooldown] = {}
+        # The agents' own bots, where the connection names an owner to make
+        # them with; None where every agent posts through the Switch bot.
+        self._agent_bots: AgentBots | None = None
+        # Why no agent posts through a bot of its own though an owner is set.
+        self._agent_bots_problem: str | None = None
+        # How many of the owner's agent bots belong to no agent here, as last
+        # said in the log.
+        self._leftover_bots = 0
+        # The icon each agent's bot was last given, by agent id: kept in the
+        # stored state, so a restart uploads none again.
+        self._agent_pictures: dict[str, str] = {}
+        # Each agent's bot and the channels this process saw it into.
+        self._bot_channels: set[tuple[int, int]] = set()
+        # An agent's bot and a channel it could not post in, with when: its
+        # agent posts through the Switch bot there for `speakerless_seconds`.
+        self._speakerless: dict[tuple[int, int], float] = {}
+        # Each agent's names (casefolded) and how they are written, with its
+        # bot's user id: whom an agent's `@name` mentions.
+        self._agent_mentions: dict[str, tuple[int, set[str]]] = {}
+        # Who posted each message Switch sent lately: the user id of an
+        # agent's bot, or the Switch bot's. Only its author edits a message.
+        self._authors: _Recent[str, int] = _Recent(_REMEMBERED)
 
     # ── Setup and checks ─────────────────────────────────────────────────────
 
@@ -704,7 +756,7 @@ class ZulipAdapter(PlatformAdapter):
         check. Asks Zulip nothing itself."""
         if self._version_pause is not None:
             return setup.version_paused(self._version_pause)
-        return self._dead
+        return self._dead or self._agent_bots_problem
 
     # ── Lifecycle ────────────────────────────────────────────────────────────
 
@@ -737,6 +789,16 @@ class ZulipAdapter(PlatformAdapter):
                 await self._http.aclose()
                 raise
             logger.warning("Zulip could not confirm the bot as it started: %s", exc)
+        if self._config.owner_email and self._config.owner_api_key:
+            self._agent_bots = AgentBots(
+                owner=zulip_client.account_client(
+                    self._config.server_url,
+                    self._config.owner_email,
+                    self._config.owner_api_key,
+                    self.outbound_policy,
+                ),
+                make_client=self._account_client,
+            )
         self._started = True
         if self._listening:
             self._start_listener()
@@ -809,6 +871,14 @@ class ZulipAdapter(PlatformAdapter):
         finally:
             if self._http is not None:
                 await self._http.aclose()
+            if self._agent_bots is not None:
+                await self._agent_bots.close()
+                self._agent_bots = None
+
+    def _account_client(self, email: str, api_key: str) -> httpx.AsyncClient:
+        return zulip_client.account_client(
+            self._config.server_url, email, api_key, self.outbound_policy
+        )
 
     def _restore_state(self) -> None:
         """What the stored state says, when it was kept for this bot on this
@@ -858,7 +928,7 @@ class ZulipAdapter(PlatformAdapter):
         if isinstance(system_bots, dict):
             for user_id, name in system_bots.items():
                 self._people[int(user_id)] = _Person(
-                    name=str(name), is_bot=True, system=True
+                    name=str(name), is_bot=True, system=True, agent_bot=False
                 )
         failures = state.get("relay_failures")
         if isinstance(failures, dict):
@@ -869,6 +939,13 @@ class ZulipAdapter(PlatformAdapter):
         if isinstance(rewalk_up_to, int):
             self._newest_message_id = rewalk_up_to
             self._rewalk_at = time.monotonic()
+        pictures = state.get("agent_pictures")
+        if isinstance(pictures, dict):
+            self._agent_pictures = {
+                str(agent_id): url
+                for agent_id, url in pictures.items()
+                if isinstance(url, str)
+            }
         self._stored_relay = self._relay_state()
 
     def _snapshot(self) -> dict[str, object]:
@@ -896,6 +973,7 @@ class ZulipAdapter(PlatformAdapter):
                 if person.system
             },
             "relay_failures": failures,
+            "agent_pictures": dict(self._agent_pictures),
         }
         if rewalk_up_to is not None:
             state["rewalk_up_to"] = rewalk_up_to
@@ -1282,10 +1360,12 @@ class ZulipAdapter(PlatformAdapter):
         }
 
     def _learn_person(self, user: dict[str, Any], *, system: bool) -> None:
+        is_bot = bool(user.get("is_bot"))
         self._people[int(user["user_id"])] = _Person(
             name=str(user.get("full_name") or ""),
-            is_bot=bool(user.get("is_bot")),
+            is_bot=is_bot,
             system=system or bool(user.get("is_system_bot")),
+            agent_bot=is_bot and is_agent_bot_email(str(user.get("email") or "")),
         )
 
     async def _person(self, user_id: int) -> _Person:
@@ -1613,7 +1693,7 @@ class ZulipAdapter(PlatformAdapter):
         sender = self._people.get(sender_id)
         if sender is None:
             sender = await self._person(sender_id)
-        if sender.system:
+        if sender.system or sender.agent_bot:
             return
         message_id = int(message["id"])
         if message.get("type") != "stream":
@@ -1650,7 +1730,7 @@ class ZulipAdapter(PlatformAdapter):
         )
         root_id = None if root == message_id else str(root)
         sender_name = str(message.get("sender_full_name") or sender.name)
-        content = ztext.translate_inbound(raw)
+        content = self.translate_inbound(raw)
         if content.strip().startswith("!") and self._on_command is not None:
             command, _, args = content.strip()[1:].partition(" ")
             await self._on_command(
@@ -1709,7 +1789,7 @@ class ZulipAdapter(PlatformAdapter):
         self._channels_of.put(message_id, channel_id)
         sender_name = str(message.get("sender_full_name") or "")
         raw = str(message["content"])
-        content = ztext.translate_inbound(raw)
+        content = self.translate_inbound(raw)
         if content.strip().startswith("!") and self._on_command is not None:
             command, _, args = content.strip()[1:].partition(" ")
             await self._on_command(
@@ -1755,7 +1835,7 @@ class ZulipAdapter(PlatformAdapter):
         for key in keys:
             self._pointed_at[key] = now
         try:
-            await self._post_message(data)
+            await self._post_message(data, None)
         except Exception:
             for key in keys:
                 self._pointed_at.pop(key, None)
@@ -1993,7 +2073,10 @@ class ZulipAdapter(PlatformAdapter):
                 for topic in (event.get("orig_subject"), event.get("subject")):
                     if isinstance(topic, str):
                         self._topic_roots.drop((stream_id, topic.lower()))
-        if "content" not in event or event.get("user_id") == self._bot_user_id:
+        editor = event.get("user_id")
+        if "content" not in event or editor == self._bot_user_id:
+            return
+        if isinstance(editor, int) and (await self._person(editor)).agent_bot:
             return
         channel_id = self._channels_of.get(message_id) or (
             str(stream_id) if isinstance(stream_id, int) else None
@@ -2001,7 +2084,7 @@ class ZulipAdapter(PlatformAdapter):
         if channel_id is None:
             return
         await self.report_message_edited(
-            channel_id, str(message_id), ztext.translate_inbound(str(event["content"]))
+            channel_id, str(message_id), self.translate_inbound(str(event["content"]))
         )
 
     async def _on_delete_message(self, event: dict[str, Any]) -> None:
@@ -2229,6 +2312,7 @@ class ZulipAdapter(PlatformAdapter):
                     name=str(person["full_name"]),
                     is_bot=known.is_bot,
                     system=known.system,
+                    agent_bot=known.agent_bot,
                 )
 
     # ── Polls ────────────────────────────────────────────────────────────────
@@ -2484,15 +2568,18 @@ class ZulipAdapter(PlatformAdapter):
         detail_ref = await self._rich_send(
             channel_id, agent_name, detail, thread_root_id
         )
-        agent = await self.agent_rendering(agent_name)
-        question = self._poll_text(
-            polls.poll_question(agent.field_label, polls.question_of(card.request))
-        )
         thread = thread_root_id or detail_ref
         try:
+            speaker = await self._author_of(detail_ref)
+            question = self._poll_text(
+                polls.poll_question(
+                    await self._poll_label(agent_name, speaker),
+                    polls.question_of(card.request),
+                )
+            )
             topic = await self._topic_for(channel_id, detail_ref, "")
             sent = await self._post_to(
-                channel_id, topic, polls.poll_content(question, labels)
+                channel_id, topic, polls.poll_content(question, labels), speaker
             )
         except Exception as exc:
             logger.error(
@@ -2514,6 +2601,7 @@ class ZulipAdapter(PlatformAdapter):
                 "question": question,
                 "settled": False,
                 "seen": [],
+                **_poster(speaker),
             },
             card.reference.handle,
         )
@@ -2535,8 +2623,11 @@ class ZulipAdapter(PlatformAdapter):
             responder=self._person_name(responder) if responder else None,
         )
         question = polls.settled_question(poll["question"], outcome)
-        await self._call(
-            "POST", "/api/v1/submessage", data=polls.retitle(poll_ref, question)
+        await self._call_as(
+            self._poll_poster(poll),
+            "POST",
+            "/api/v1/submessage",
+            data=polls.retitle(poll_ref, question),
         )
 
     async def _poll_settled(self, poll_ref: str) -> None:
@@ -2554,6 +2645,31 @@ class ZulipAdapter(PlatformAdapter):
                     poll_ref,
                     exc_info=exc.__cause__,
                 )
+
+    async def _poll_label(
+        self, agent_name: str, speaker: AgentBot | None
+    ) -> str | None:
+        """The name heading a poll's question: none where the agent's own bot
+        posts it."""
+        if speaker is not None:
+            return None
+        return (await self.agent_rendering(agent_name)).field_label
+
+    def _poll_poster(self, poll: dict[str, Any]) -> AgentBot | None:
+        """The agent's bot that posted a poll, which alone may retitle it, or
+        None where the Switch bot did. A bot let go of since is logged, and
+        the Switch bot asked, for Zulip to refuse in its words."""
+        by = poll.get("by")
+        if not isinstance(by, int):
+            return None
+        bot = self._agent_bots.of_user(by) if self._agent_bots is not None else None
+        if bot is None:
+            logger.warning(
+                "The agent's bot that posted a Zulip poll (user %s) is not one "
+                "Switch posts as now, so the poll can't be retitled",
+                by,
+            )
+        return bot
 
     def _person_name(self, external_user_id: str) -> str | None:
         if not external_user_id.isdigit():
@@ -2741,36 +2857,191 @@ class ZulipAdapter(PlatformAdapter):
         A rate limit Zulip asks to be waited out longer than a send waits is
         `PlatformThrottled`, and a refusal Zulip would repeat `PlatformRefused`
         with its words, whether it came with the post or with the look-ups
-        that place it."""
-        body = await self._labelled(sender_name, content, room_wide_mention)
+        that place it.
+
+        An agent with a Zulip bot of its own (`_speaker`) posts as it, under
+        its own name and picture, with no name at the head. Where its bot
+        can no longer post there (`_lose_speaker`), the post goes through
+        the Switch bot instead, named."""
         try:
-            topic = await self._topic_for(channel_id, thread_root_id, content)
-            try:
-                return await self._post_parts(channel_id, topic, body, thread_root_id)
-            except ZulipError as exc:
-                if not (room_wide_mention and exc.code in WILDCARD_MENTION_REFUSED):
-                    raise
-                logger.warning(
-                    "Zulip channel %s refused the bot's mention of everyone (%s); "
-                    "posting without it, with a note saying so",
-                    channel_id,
-                    exc.msg,
-                )
-            rest = content.removeprefix(self.channel_mention or "").lstrip()
-            unpaged = await self._labelled(
+            return await self._with_speaker(
+                channel_id,
                 sender_name,
-                f"{rest}\n\n{WILDCARD_MENTION_NOTE}",
-                room_wide_mention=False,
+                partial(
+                    self._send,
+                    channel_id=channel_id,
+                    sender_name=sender_name,
+                    content=content,
+                    thread_root_id=thread_root_id,
+                    room_wide_mention=room_wide_mention,
+                ),
             )
-            return await self._post_parts(channel_id, topic, unpaged, thread_root_id)
         except ZulipError as exc:
             refusal = self._refusal(exc, f"a post to {channel_id}")
             if refusal is exc:
                 raise
             raise refusal from exc
 
+    async def _send(
+        self,
+        speaker: AgentBot | None,
+        *,
+        channel_id: str,
+        sender_name: str,
+        content: str,
+        thread_root_id: str | None,
+        room_wide_mention: bool,
+    ) -> str:
+        """`send_message` as `speaker`, or the Switch bot where it is None,
+        raising Zulip's refusal as it is."""
+        body = await self._labelled(sender_name, content, room_wide_mention, speaker)
+        topic = await self._topic_for(channel_id, thread_root_id, content)
+        try:
+            return await self._post_parts(
+                channel_id, topic, body, thread_root_id, speaker
+            )
+        except ZulipError as exc:
+            if not (room_wide_mention and exc.code in WILDCARD_MENTION_REFUSED):
+                raise
+            logger.warning(
+                "Zulip channel %s refused the bot's mention of everyone (%s); "
+                "posting without it, with a note saying so",
+                channel_id,
+                exc.msg,
+            )
+        rest = content.removeprefix(self.channel_mention or "").lstrip()
+        unpaged = await self._labelled(
+            sender_name,
+            f"{rest}\n\n{WILDCARD_MENTION_NOTE}",
+            room_wide_mention=False,
+            speaker=speaker,
+        )
+        return await self._post_parts(
+            channel_id, topic, unpaged, thread_root_id, speaker
+        )
+
+    async def _with_speaker[T](
+        self,
+        channel_id: str,
+        agent_name: str,
+        attempt: Callable[[AgentBot | None], Awaitable[T]],
+    ) -> T:
+        """`attempt` as the agent's own bot, or as the Switch bot where the
+        agent has none here, or where its bot was refused for something the
+        Switch bot may still do: a bot Zulip no longer takes, a channel out
+        of its reach, a topic it may not start."""
+        speaker = await self._speaker(channel_id, agent_name)
+        if speaker is not None:
+            try:
+                return await attempt(speaker)
+            except ZulipError as exc:
+                if not (dead_bot(exc) or channel_gone(exc) or new_topic_refused(exc)):
+                    raise
+                await self._lose_speaker(speaker, channel_id, exc)
+        return await attempt(None)
+
+    async def _speaker(self, channel_id: str, agent_name: str) -> AgentBot | None:
+        """The agent's own bot, to post in the channel as; None where the
+        Switch bot posts for the agent: in a direct chat, for an agent with
+        no bot of its own, and in a channel its bot could not post in lately.
+
+        The bot is added to the channel before its first post there, once in
+        each process: a private channel takes posts from its members alone.
+        A public one takes them from anyone, so where Zulip won't add the bot
+        to one, it posts there all the same."""
+        if self._agent_bots is None or _dm_user(channel_id) is not None:
+            return None
+        bot = self._agent_bots.of_agent(agent_name)
+        if bot is None:
+            return None
+        place = (bot.user_id, int(channel_id))
+        since = self._speakerless.get(place)
+        if since is not None:
+            if time.monotonic() - since < self.speakerless_seconds:
+                return None
+            del self._speakerless[place]
+        if place in self._bot_channels:
+            return bot
+        try:
+            await self._add_bots(place[1], [bot.user_id])
+        except ZulipError as exc:
+            if transient(exc) or dead_bot(exc):
+                raise
+            if (await self._stream(place[1])).private:
+                await self._lose_speaker(bot, channel_id, exc)
+                return None
+            logger.warning(
+                "Zulip would not add the bot of agent %s to public channel %s, "
+                "so it posts there without being in it: %s",
+                bot.agent_name,
+                channel_id,
+                exc,
+            )
+            self._bot_channels.add(place)
+        return bot
+
+    async def _lose_speaker(
+        self, bot: AgentBot, channel_id: str, exc: ZulipError
+    ) -> None:
+        """The agent's bot was refused: where Zulip no longer takes it, it is
+        let go of until the agents are next brought in line; where only this
+        channel refuses it, the agent posts here through the Switch bot for a
+        while, named."""
+        assert self._agent_bots is not None
+        if dead_bot(exc):
+            logger.error(
+                "Zulip no longer takes the bot of agent %s (%s), so the agent "
+                "posts through the Switch bot until the bridge next brings the "
+                "agents' bots in line: when it restarts, or an agent changes",
+                bot.agent_name,
+                exc,
+            )
+            await self._agent_bots.forget(bot.agent_id)
+            self._learn_agent_mentions()
+            return
+        place = (bot.user_id, int(channel_id))
+        self._bot_channels.discard(place)
+        self._speakerless[place] = time.monotonic()
+        logger.warning(
+            "The bot of agent %s can't post in Zulip channel %s (%s), so the "
+            "agent posts there through the Switch bot for %gs",
+            bot.agent_name,
+            channel_id,
+            exc,
+            self.speakerless_seconds,
+        )
+
+    async def _call_as(
+        self, speaker: AgentBot | None, method: str, path: str, **kwargs: Any
+    ) -> dict[str, Any]:
+        """A call as the agent's bot, or as the Switch bot where it is None."""
+        if speaker is None:
+            return await self._call(method, path, **kwargs)
+        return await call(speaker.client, method, path, **kwargs)
+
+    async def _author_of(self, message_ref: str) -> AgentBot | None:
+        """The agent's bot that posted a message, or None where the Switch bot
+        did: only a message's author may change it."""
+        if self._agent_bots is None or not message_ref.isdigit():
+            return None
+        user_id = self._authors.get(message_ref)
+        if user_id is None:
+            answer = await self._call(
+                "GET",
+                f"/api/v1/messages/{message_ref}",
+                params={"apply_markdown": "false", "allow_empty_topic_name": "true"},
+            )
+            user_id = int(answer["message"]["sender_id"])
+            self._authors.put(message_ref, user_id)
+        return self._agent_bots.of_user(user_id)
+
     async def _post_parts(
-        self, channel_id: str, topic: str, body: str, thread_root_id: str | None
+        self,
+        channel_id: str,
+        topic: str,
+        body: str,
+        thread_root_id: str | None,
+        speaker: AgentBot | None,
     ) -> str:
         """Post `body` split at Zulip's limit, returning the first part's id.
 
@@ -2781,9 +3052,11 @@ class ZulipAdapter(PlatformAdapter):
         for index, part in enumerate(parts):
             try:
                 if first is None:
-                    topic, sent = await self._post_opening(channel_id, topic, part)
+                    topic, sent = await self._post_opening(
+                        channel_id, topic, part, speaker
+                    )
                 else:
-                    sent = await self._post_to(channel_id, topic, part)
+                    sent = await self._post_to(channel_id, topic, part, speaker)
             except (ZulipError, httpx.HTTPError) as exc:
                 if first is None:
                     raise
@@ -2794,7 +3067,9 @@ class ZulipAdapter(PlatformAdapter):
                     channel_id,
                     exc,
                 )
-                await self._note_truncation(channel_id, topic, index, len(parts))
+                await self._note_truncation(
+                    channel_id, topic, index, len(parts), speaker
+                )
                 raise MessagePartlySent(
                     platform="Zulip", first_ref=first, delivered=index, total=len(parts)
                 ) from exc
@@ -2812,17 +3087,19 @@ class ZulipAdapter(PlatformAdapter):
         ]
 
     async def _post_opening(
-        self, channel_id: str, topic: str, content: str
+        self, channel_id: str, topic: str, content: str, speaker: AgentBot | None
     ) -> tuple[str, dict[str, Any]]:
         """Post a message's first part in `topic`, and where it went with
         Zulip's answer. In a channel that lets only some people start topics,
         none of them the bot or its owner, a new topic goes to general chat
         instead, where the channel has one and it already has messages; where
-        it has none that takes the post, the refusal says what to change."""
+        it has none that takes the post, the refusal says what to change. An
+        agent's bot refused is refused as it is: the Switch bot tries next
+        (`_with_speaker`)."""
         try:
-            return topic, await self._post_to(channel_id, topic, content)
+            return topic, await self._post_to(channel_id, topic, content, speaker)
         except ZulipError as exc:
-            if not (topic and new_topic_refused(exc)):
+            if not (topic and new_topic_refused(exc)) or speaker is not None:
                 raise
             refused = exc
         if self._general_chat(await self._stream(int(channel_id))) != "forbidden":
@@ -2832,7 +3109,7 @@ class ZulipAdapter(PlatformAdapter):
                 channel_id,
             )
             try:
-                return "", await self._post_to(channel_id, "", content)
+                return "", await self._post_to(channel_id, "", content, None)
             except ZulipError as exc:
                 if not new_topic_refused(exc):
                     raise
@@ -2871,8 +3148,10 @@ class ZulipAdapter(PlatformAdapter):
             self._general_roots.put(message_id, self._general_roots.get(root) or root)
 
     async def _post_to(
-        self, channel_id: str, topic: str, content: str
+        self, channel_id: str, topic: str, content: str, speaker: AgentBot | None
     ) -> dict[str, Any]:
+        """Post one message as `speaker`, or the Switch bot where it is None,
+        remembering who posted it (`_author_of`)."""
         user = _dm_user(channel_id)
         if user is not None:
             data = {"type": "direct", "to": json.dumps([user]), "content": content}
@@ -2883,12 +3162,20 @@ class ZulipAdapter(PlatformAdapter):
                 "topic": topic,
                 "content": content,
             }
-        return await self._post_message({**data, "read_by_sender": "true"})
+        sent = await self._post_message({**data, "read_by_sender": "true"}, speaker)
+        if self._bot_user_id is not None or speaker is not None:
+            self._authors.put(
+                str(sent["id"]),
+                speaker.user_id if speaker is not None else self._bot_user_id or 0,
+            )
+        return sent
 
-    async def _post_message(self, data: dict[str, str]) -> dict[str, Any]:
+    async def _post_message(
+        self, data: dict[str, str], speaker: AgentBot | None
+    ) -> dict[str, Any]:
         """`POST /messages`, sitting out a short rate-limit wait once."""
         try:
-            return await self._call("POST", "/api/v1/messages", data=data)
+            return await self._call_as(speaker, "POST", "/api/v1/messages", data=data)
         except ZulipError as exc:
             wait = exc.retry_after
             if (
@@ -2898,7 +3185,7 @@ class ZulipAdapter(PlatformAdapter):
             ):
                 raise
             await asyncio.sleep(wait)
-            return await self._call("POST", "/api/v1/messages", data=data)
+            return await self._call_as(speaker, "POST", "/api/v1/messages", data=data)
 
     def _refusal(self, exc: ZulipError, what: str) -> Exception:
         """What a refused send is raised as: see `send_message`."""
@@ -2926,14 +3213,19 @@ class ZulipAdapter(PlatformAdapter):
         )
 
     async def _note_truncation(
-        self, channel_id: str, topic: str, delivered: int, total: int
+        self,
+        channel_id: str,
+        topic: str,
+        delivered: int,
+        total: int,
+        speaker: AgentBot | None,
     ) -> None:
         notice = (
             f"*Only {delivered} of {total} parts of this message could be "
             "delivered; Zulip refused the rest.*"
         )
         try:
-            await self._post_to(channel_id, topic, notice)
+            await self._post_to(channel_id, topic, notice, speaker)
         except (ZulipError, httpx.HTTPError) as exc:
             logger.error(
                 "Could not tell Zulip channel %s that a message is cut short; "
@@ -2971,24 +3263,49 @@ class ZulipAdapter(PlatformAdapter):
         thread_root_id: str | None = None,
     ) -> str | None:
         """Upload every file and post one message linking them all, under the
-        caption. A file Zulip refuses is named there with Zulip's reason."""
-        lines = [caption] if caption else []
-        for file in files:
-            lines.append(await self._upload_link(file))
-        return await self.send_message(
-            channel_id, sender_name, "\n".join(lines), thread_root_id
-        )
+        caption. A file Zulip refuses is named there with Zulip's reason.
 
-    async def _upload_link(self, file: OutboundAttachment) -> str:
-        """A link to `file` once uploaded, or a line naming it with the reason
-        Zulip would not take it. An outage or a dead bot is raised."""
+        Uploaded by whoever posts the message: Zulip lets only a file's
+        uploader share it in a message."""
+
+        async def attempt(speaker: AgentBot | None) -> str:
+            lines = [caption] if caption else []
+            for file in files:
+                lines.append(await self._upload_link(file, speaker))
+            return await self._send(
+                speaker,
+                channel_id=channel_id,
+                sender_name=sender_name,
+                content="\n".join(lines),
+                thread_root_id=thread_root_id,
+                room_wide_mention=False,
+            )
+
         try:
-            uploaded = await self._call(
+            return await self._with_speaker(channel_id, sender_name, attempt)
+        except ZulipError as exc:
+            refusal = self._refusal(exc, f"a post to {channel_id}")
+            if refusal is exc:
+                raise
+            raise refusal from exc
+
+    async def _upload_link(
+        self, file: OutboundAttachment, speaker: AgentBot | None
+    ) -> str:
+        """A link to `file` once uploaded, or a line naming it with the reason
+        Zulip would not take it. An outage or a dead bot is raised, an
+        agent's bot Zulip no longer takes as Zulip's refusal, for the Switch
+        bot to upload it instead (`_with_speaker`)."""
+        try:
+            uploaded = await self._call_as(
+                speaker,
                 "POST",
                 "/api/v1/user_uploads",
                 files={"file": (file.filename, file.data, file.mimetype)},
             )
         except ZulipError as exc:
+            if speaker is not None and dead_bot(exc):
+                raise
             if transient(exc) or dead_bot(exc):
                 refusal = self._refusal(exc, f"the upload of {file.filename}")
                 if refusal is exc:
@@ -3007,13 +3324,14 @@ class ZulipAdapter(PlatformAdapter):
         on: bool,
         force: bool = False,
     ) -> None:
-        """One 👀 through the one bot, whichever agent it is for.
+        """One 👀 from the agent's own bot, or the Switch bot where the agent
+        has none there (`_speaker`).
 
         A mark already as asked is fine, which a restart's reconciliation
-        relies on. A rate limit holds every mark back for the wait Zulip asked
-        for (`ZulipReactionsRateLimited`), and an outage is raised as itself,
-        both to be tried again; anything else Zulip refuses, it will refuse
-        again.
+        relies on. A rate limit holds every mark of that bot back for the
+        wait Zulip asked for (`ZulipReactionsRateLimited`), and an outage is
+        raised as itself, both to be tried again; anything else Zulip
+        refuses, it will refuse again.
 
         Only a message id names a Zulip message. A card press is relayed under
         a reference of its own (`<card>#press:<button>:<sender>`) with no
@@ -3021,7 +3339,22 @@ class ZulipAdapter(PlatformAdapter):
         if not message_ref.isdigit():
             logger.warning("Cannot mark %s: not a Zulip message id.", message_ref)
             return
-        waiting = self._reactions_cooldown.remaining()
+        await self._with_speaker(
+            channel_id,
+            agent_name,
+            partial(self._react, message_ref=message_ref, mark=mark, on=on),
+        )
+
+    async def _react(
+        self,
+        speaker: AgentBot | None,
+        *,
+        message_ref: str,
+        mark: ActivityMark,
+        on: bool,
+    ) -> None:
+        cooldown = self._reactions_cooldown(speaker)
+        waiting = cooldown.remaining()
         if waiting > 0:
             raise ZulipReactionsRateLimited(
                 f"Zulip is rate limiting the bot; not asking for {waiting:.0f}s."
@@ -3030,25 +3363,41 @@ class ZulipAdapter(PlatformAdapter):
         path = f"/api/v1/messages/{message_ref}/reactions"
         try:
             if on:
-                await self._call("POST", path, data={"emoji_name": emoji})
+                await self._call_as(speaker, "POST", path, data={"emoji_name": emoji})
             else:
-                await self._call("DELETE", path, params={"emoji_name": emoji})
+                await self._call_as(
+                    speaker, "DELETE", path, params={"emoji_name": emoji}
+                )
         except ZulipError as exc:
             if exc.code in REACTION_AS_ASKED:
                 return
             if exc.code == "RATE_LIMIT_HIT":
                 delay = exc.retry_after or _REACTIONS_RETRY_SECONDS
-                self._reactions_cooldown.start(delay)
+                cooldown.start(delay)
                 raise ZulipReactionsRateLimited(
                     f"Zulip is rate limiting the bot; not asking for {delay:.0f}s."
                 ) from exc
             if transient(exc) or dead_bot(exc):
-                self._noticed(exc)
+                if speaker is None:
+                    self._noticed(exc)
                 raise
             raise ActivityMarkRefused(
                 f"Zulip refused to {'add' if on else 'remove'} the {mark} reaction on "
                 f"{message_ref}: {exc.msg}"
             ) from exc
+
+    def _reactions_cooldown(self, speaker: AgentBot | None) -> Cooldown:
+        key = speaker.user_id if speaker is not None else None
+        cooldown = self._reactions_cooldowns.get(key)
+        if cooldown is None:
+            cooldown = Cooldown(
+                "Zulip",
+                "reactions",
+                "bot" if speaker is None else f"bot of agent {speaker.agent_name}",
+                "Marks on messages stop changing until then.",
+            )
+            self._reactions_cooldowns[key] = cooldown
+        return cooldown
 
     async def send_ui_message(
         self,
@@ -3083,15 +3432,19 @@ class ZulipAdapter(PlatformAdapter):
             return card_ref
         root = spec.elements[spec.root].props
         title = root.title if isinstance(root, CardProps) and root.title else None
-        agent = await self.agent_rendering(sender_name)
-        question = self._poll_text(
-            polls.poll_question(agent.field_label, title or "Choose one")
-        )
         thread = thread_root_id or card_ref
+        speaker: AgentBot | None = None
         try:
+            speaker = await self._author_of(card_ref)
+            question = self._poll_text(
+                polls.poll_question(
+                    await self._poll_label(sender_name, speaker),
+                    title or "Choose one",
+                )
+            )
             topic = await self._topic_for(channel_id, card_ref, "")
             sent = await self._post_to(
-                channel_id, topic, polls.poll_content(question, labels)
+                channel_id, topic, polls.poll_content(question, labels), speaker
             )
         except (ZulipError, httpx.HTTPError) as exc:
             logger.error(
@@ -3102,7 +3455,7 @@ class ZulipAdapter(PlatformAdapter):
                 channel_id,
                 exc,
             )
-            await self._list_buttons(channel_id, card_ref, thread, labels)
+            await self._list_buttons(channel_id, card_ref, thread, labels, speaker)
             return card_ref
         poll_ref = str(sent["id"])
         self._after_post(channel_id, topic, int(poll_ref), thread)
@@ -3116,13 +3469,19 @@ class ZulipAdapter(PlatformAdapter):
                 "settled": False,
                 "seen": [],
                 "card_ref": card_ref,
+                **_poster(speaker),
             },
             f"card {card_ref}",
         )
         return card_ref
 
     async def _list_buttons(
-        self, channel_id: str, card_ref: str, thread: str, labels: list[str]
+        self,
+        channel_id: str,
+        card_ref: str,
+        thread: str,
+        labels: list[str],
+        speaker: AgentBot | None,
     ) -> None:
         """Say under a card whose poll Zulip refused what its buttons were,
         to be answered in words."""
@@ -3135,7 +3494,7 @@ class ZulipAdapter(PlatformAdapter):
         )
         try:
             topic = await self._topic_for(channel_id, card_ref, "")
-            sent = await self._post_to(channel_id, topic, notice)
+            sent = await self._post_to(channel_id, topic, notice, speaker)
         except (ZulipError, httpx.HTTPError) as exc:
             logger.error(
                 "Could not list the buttons of card %s in Zulip channel %s "
@@ -3183,8 +3542,11 @@ class ZulipAdapter(PlatformAdapter):
             f"{label} · chosen by {interaction.sender_display_name}",
         )
         try:
-            await self._call(
-                "POST", "/api/v1/submessage", data=polls.retitle(poll_ref, question)
+            await self._call_as(
+                self._poll_poster(poll),
+                "POST",
+                "/api/v1/submessage",
+                data=polls.retitle(poll_ref, question),
             )
         except (ZulipError, httpx.HTTPError) as exc:
             logger.warning(
@@ -3268,7 +3630,12 @@ class ZulipAdapter(PlatformAdapter):
         try:
             await self._edit(
                 message_ref,
-                await self._labelled(agent_name, drawn, room_wide_mention=False),
+                await self._labelled(
+                    agent_name,
+                    drawn,
+                    room_wide_mention=False,
+                    speaker=await self._author_of(message_ref),
+                ),
             )
         except ZulipError as error:
             if throttled(error):
@@ -3397,14 +3764,21 @@ class ZulipAdapter(PlatformAdapter):
         )
 
     async def _labelled(
-        self, agent_name: str, content: str, room_wide_mention: bool
+        self,
+        agent_name: str,
+        content: str,
+        room_wide_mention: bool,
+        speaker: AgentBot | None,
     ) -> str:
-        """`content` as the agent says it: its name at the head, and a mass
-        mention defused unless the post is meant for the whole room."""
-        agent = await self.agent_rendering(agent_name)
+        """`content` as the agent says it: its name at the head, unless its
+        own bot posts it (`speaker`), and a mass mention defused unless the
+        post is meant for the whole room."""
         body = self._render_outbound(content)
         if not room_wide_mention:
             body = self.defuse_mass_mentions(body)
+        if speaker is not None:
+            return body
+        agent = await self.agent_rendering(agent_name)
         separator = "\n\n" if ztext.starts_block(body) else " "
         return f"**{agent.body_label}:**{separator}{body}"
 
@@ -3426,7 +3800,8 @@ class ZulipAdapter(PlatformAdapter):
                 len(content),
                 self._message_limit,
             )
-        await self._call(
+        await self._call_as(
+            await self._author_of(message_ref),
             "PATCH",
             f"/api/v1/messages/{message_ref}",
             data={"content": ztext.fit_edit(content, self._message_limit)},
@@ -3438,7 +3813,11 @@ class ZulipAdapter(PlatformAdapter):
             raise BridgeOperationError(
                 f"{message_ref} is not a Zulip message id, so there is nothing to delete."
             )
-        await self._call("DELETE", f"/api/v1/messages/{message_ref}")
+        await self._call_as(
+            await self._author_of(message_ref),
+            "DELETE",
+            f"/api/v1/messages/{message_ref}",
+        )
 
     async def send_typing(
         self, channel_id: str, sender_name: str, is_typing: bool
@@ -3624,7 +4003,8 @@ class ZulipAdapter(PlatformAdapter):
                         "to": json.dumps([int(user_id)]),
                         "content": part,
                         "read_by_sender": "true",
-                    }
+                    },
+                    None,
                 )
             except ZulipError as exc:
                 if transient(exc) or dead_bot(exc):
@@ -3906,8 +4286,43 @@ class ZulipAdapter(PlatformAdapter):
     async def add_agents_to_channel(
         self, channel_id: str, agent_names: list[str]
     ) -> None:
-        """Nothing: every agent speaks through the one bot, already in the channel."""
-        return None
+        """Add the agents' own bots to the channel, so its members show them
+        and they can post there. Agents without one speak through the Switch
+        bot, already in it. One Zulip refuses is logged and asked for again
+        before the agent's next post there (`_speaker`)."""
+        if self._agent_bots is None or _dm_user(channel_id) is not None:
+            return
+        bots = [
+            bot
+            for name in agent_names
+            if (bot := self._agent_bots.of_agent(name)) is not None
+        ]
+        if not bots:
+            return
+        try:
+            await self._add_bots(int(channel_id), [bot.user_id for bot in bots])
+        except (ZulipError, httpx.HTTPError) as exc:
+            logger.warning(
+                "Zulip would not add the bots of agents %s to channel %s; each "
+                "is asked for again before its agent's next post there: %s",
+                ", ".join(bot.agent_name for bot in bots),
+                channel_id,
+                exc,
+            )
+
+    async def _add_bots(self, stream_id: int, user_ids: list[int]) -> None:
+        """Subscribe agents' bots to a channel, as the Switch bot: a member of
+        the channel may add others to it unless an admin said otherwise."""
+        stream = await self._stream(stream_id)
+        await self._call(
+            "POST",
+            "/api/v1/users/me/subscriptions",
+            data={
+                "subscriptions": json.dumps([{"name": stream.name}]),
+                "principals": json.dumps(user_ids),
+            },
+        )
+        self._bot_channels.update((user_id, stream_id) for user_id in user_ids)
 
     async def add_users_to_channel(
         self,
@@ -3985,12 +4400,153 @@ class ZulipAdapter(PlatformAdapter):
         ]
         return sorted(found, key=lambda user: user.display_name.casefold())
 
+    # ── Agent bots ───────────────────────────────────────────────────────────
+
     async def create_agent_identity(self, agent: AgentIdentity) -> None:
-        """Nothing: Zulip gives a bot no per-message identity to create."""
-        return None
+        """Give the agent a Zulip bot of its own, named and pictured as the
+        agent, made with the connection's owner account. Without an owner
+        there is nothing to make: the agent posts through the Switch bot."""
+        if self._agent_bots is None:
+            return
+        try:
+            await self._keep_agent_bot(agent, self._agent_bots.rosters())
+        finally:
+            await self._save_pictures()
+
+    async def rename_agent_identity(self, old_name: str, agent: AgentIdentity) -> None:
+        """The same bot, renamed: it is the agent's by the agent's id, so it
+        keeps its channels and its posts."""
+        await self.create_agent_identity(agent)
+
+    async def update_agent_identity(self, agent: AgentIdentity) -> None:
+        """The bot shows the agent's display name."""
+        await self.create_agent_identity(agent)
 
     async def remove_agent_identity(self, agent: AgentIdentity) -> None:
-        return None
+        """Deactivate the agent's bot. Its posts stay, under its name, and a
+        Zulip admin can reactivate it."""
+        if self._agent_bots is None:
+            return
+        await self._agent_bots.retire(agent.agent_id)
+        self._learn_agent_mentions()
+        if self._agent_pictures.pop(agent.agent_id, None) is not None:
+            await self._save_pictures()
+
+    async def learn_agent_identities(self, agents: Sequence[AgentIdentity]) -> None:
+        """Know the agents' bots, to post as them from a process that does not
+        hold the bridge, making and changing none."""
+        if self._agent_bots is not None:
+            await self._learn_agent_bots(agents)
+
+    async def sync_agent_identities(
+        self, agents: Sequence[AgentIdentity]
+    ) -> list[tuple[str, BaseException]]:
+        """Bring every agent's bot in line: made, renamed and pictured as the
+        agent. A bot that can't be is that agent's failure, and the agent
+        posts through the Switch bot with its name in bold. Bots the owner
+        made for agents not among `agents` are left alone: another Switch
+        sharing the owner account may post as them."""
+        if self._agent_bots is None:
+            return []
+        try:
+            leftovers = await self._learn_agent_bots(agents)
+        except Exception as exc:
+            return [(agent.name, exc) for agent in agents]
+        if leftovers != self._leftover_bots:
+            self._leftover_bots = leftovers
+            if leftovers:
+                logger.info(
+                    "%d Zulip bots the agent bots owner made are no agent's of "
+                    "this Switch; they are left as they are",
+                    leftovers,
+                )
+        roster = self._agent_bots.rosters()
+        failures: list[tuple[str, BaseException]] = []
+        for agent in agents:
+            try:
+                await self._keep_agent_bot(agent, roster)
+            except Exception as exc:
+                failures.append((agent.name, exc))
+        await self._save_pictures()
+        return failures
+
+    async def _learn_agent_bots(self, agents: Sequence[AgentIdentity]) -> int:
+        """`AgentBots.learn`, with a refusal of the owner account kept as the
+        connection's attention until the owner works again."""
+        assert self._agent_bots is not None
+        try:
+            leftovers = await self._agent_bots.learn(agents)
+        except ZulipError as exc:
+            if not transient(exc):
+                self._owner_refused(exc)
+            raise
+        self._agent_bots_problem = None
+        self._learn_agent_mentions()
+        return leftovers
+
+    def _owner_refused(self, exc: ZulipError) -> None:
+        problem = (
+            "Switch can't make or find the agents' Zulip bots with the agent "
+            f"bots owner account (Zulip said: {exc.msg}), so every agent posts "
+            "through the Switch bot with its name in bold. Check the owner's "
+            "email and API key in the connection's settings: the account must "
+            "be a person allowed to create bots."
+        )
+        if problem != self._agent_bots_problem:
+            logger.error(problem)
+        self._agent_bots_problem = problem
+
+    async def _keep_agent_bot(
+        self, agent: AgentIdentity, roster: Callable[[], Awaitable[Roster]]
+    ) -> None:
+        assert self._agent_bots is not None
+        try:
+            bot = await self._agent_bots.ensure(agent, roster)
+        finally:
+            self._learn_agent_mentions()
+        await self._keep_picture(agent, bot)
+
+    async def _keep_picture(self, agent: AgentIdentity, bot: AgentBot) -> None:
+        """Give the bot the agent's icon, where it changed since it was last
+        given one. An icon that can't be had leaves the bot's picture as it
+        is, said in the log: the bot works without it."""
+        assert self._agent_bots is not None
+        url = await self.agent_icon_url(agent.name)
+        if url is None or self._agent_pictures.get(agent.agent_id) == url:
+            return
+        try:
+            image = await fetch_agent_icon(url, self.outbound_policy)
+        except (httpx.HTTPError, OutboundURLRefused) as exc:
+            logger.warning(
+                "Could not fetch the icon of agent %s (%s), so its Zulip bot "
+                "keeps the picture it has",
+                agent.name,
+                exc,
+            )
+            return
+        if image is None:
+            logger.warning(
+                "The icon of agent %s is over %d bytes, so its Zulip bot keeps "
+                "the picture it has",
+                agent.name,
+                MAX_AGENT_ICON_BYTES,
+            )
+            return
+        await self._agent_bots.set_picture(bot, image)
+        self._agent_pictures[agent.agent_id] = url
+
+    async def _save_pictures(self) -> None:
+        """Store the icons the agents' bots were given, where they changed."""
+        if self.adapter_state.get("agent_pictures", {}) == self._agent_pictures:
+            return
+        try:
+            await self._save_state()
+        except (_HoldLost, _StateNotSaved) as exc:
+            logger.warning(
+                "The icons given to the agents' Zulip bots could not be saved, "
+                "so they are uploaded again on the next start",
+                exc_info=exc.__cause__,
+            )
 
     async def get_channel_agent_names(self, channel_id: str) -> list[str]:
         """None: agents are not members of a channel, only the bot is."""
@@ -4007,12 +4563,17 @@ class ZulipAdapter(PlatformAdapter):
         anyone. A person Switch knows here (`prime_mention_targets`, or one
         a post was for, `_notifying_mention`) is mentioned so they are
         notified: their mention by id stays one, and an `@Full Name` naming
-        them, outside quotes and code, becomes one."""
+        them, outside quotes and code, becomes one. So does an agent's
+        `@name` where the agent has a bot of its own, which shows as a link
+        to it as a person's mention does."""
         defused = _DEFUSED_ID_MENTION.sub(self._rearmed, self._defused(content))
-        if not self._mentionable:
+        if not self._mentionable and not self._agent_mentions:
             return defused
         if self._mention_pattern is None:
-            self._mention_pattern = ztext.people_pattern(self._spellings)
+            spellings = {key: set(ways) for key, ways in self._spellings.items()}
+            for key, (_, ways) in self._agent_mentions.items():
+                spellings.setdefault(key, set()).update(ways)
+            self._mention_pattern = ztext.people_pattern(spellings)
         return ztext.mention_people(defused, self._mention_pattern, self._named)
 
     def _defused(self, content: str) -> str:
@@ -4029,9 +4590,30 @@ class ZulipAdapter(PlatformAdapter):
         return f"@**|{match.group(1)}**"
 
     def _named(self, name: str) -> str | None:
-        """The notifying mention of the one person Switch knows by `name`."""
-        user_id = self._mentionable.get(name)
+        """The notifying mention of the agent, or else the one person, Switch
+        knows by `name`: an agent is addressed by its name in Switch, so its
+        `@name` is the agent's whoever else shares it."""
+        agent = self._agent_mentions.get(name)
+        user_id = agent[0] if agent is not None else self._mentionable.get(name)
         return self._notifying_mention(str(user_id)) if user_id is not None else None
+
+    def _learn_agent_mentions(self) -> None:
+        """Know each agent with a bot of its own by its name and its bot's,
+        for `_render_outbound` and `translate_inbound`."""
+        mentions: dict[str, tuple[int, set[str]]] = {}
+        bots = self._agent_bots.bots() if self._agent_bots is not None else []
+        for spelling, user_id in [(bot.agent_name, bot.user_id) for bot in bots] + [
+            (bot.full_name, bot.user_id) for bot in bots
+        ]:
+            written = spelling.strip()
+            key = written.casefold()
+            if not key or mentions.get(key, (user_id, set()))[0] != user_id:
+                continue
+            mentions.setdefault(key, (user_id, set()))[1].add(written)
+            self._mentionable_ids.add(user_id)
+        if mentions != self._agent_mentions:
+            self._agent_mentions = mentions
+            self._mention_pattern = None
 
     def prime_mention_targets(self, targets: dict[str, str]) -> None:
         """Learn whom an `@Full Name` names: core's people on this bridge, by
@@ -4049,7 +4631,23 @@ class ZulipAdapter(PlatformAdapter):
             self._mention_pattern = None
 
     def translate_inbound(self, raw_message: str) -> str:
-        return ztext.translate_inbound(raw_message)
+        return ztext.translate_inbound(raw_message, self._mention_target)
+
+    def _mention_target(self, name: str, user_id: int | None) -> str:
+        """The name a Zulip mention stands for in Switch: an agent's bot, by
+        its id or its name, stands for the agent; anyone else for the name
+        the mention was written with."""
+        if self._agent_bots is not None:
+            if user_id is not None:
+                bot = self._agent_bots.of_user(user_id)
+                if bot is not None:
+                    return bot.agent_name
+            else:
+                agent = self._agent_mentions.get(name.strip().casefold())
+                bot = self._agent_bots.of_user(agent[0]) if agent else None
+                if bot is not None:
+                    return bot.agent_name
+        return name
 
     def render_app_mention(self, token: str) -> str:
         """The bot as Zulip writes a mention of it."""

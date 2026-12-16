@@ -44,12 +44,18 @@ def one_poll_line(text: str) -> bool:
     return len(text.splitlines()) == 1
 
 
-def poll_question(agent_label: str, question: str) -> str:
-    """The poll's question: the agent's name and what it asks, on one line.
-    A poll must start with `/poll`, so the name can't head the message.
-    Folding whitespace also folds every line break Zulip splits at. A poll
-    shows its question as written, so Markdown in it would show its marks."""
-    return cut(one_line(f"{agent_label}: {unmarked(question)}"), QUESTION_LIMIT)
+def poll_question(agent_label: str | None, question: str) -> str:
+    """The poll's question: the agent's name and what it asks, on one line,
+    or what it asks alone where the agent's own bot posts it (`agent_label`
+    None). A poll must start with `/poll`, so the name can't head the
+    message. Folding whitespace also folds every line break Zulip splits at.
+    A poll shows its question as written, so Markdown in it would show its
+    marks."""
+    asked = unmarked(question)
+    return cut(
+        one_line(asked if agent_label is None else f"{agent_label}: {asked}"),
+        QUESTION_LIMIT,
+    )
 
 
 def poll_labels(controls: list[Control]) -> list[str] | None:
