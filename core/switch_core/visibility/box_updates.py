@@ -71,6 +71,7 @@ from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.visibility.box_facts import BOX_KEY
 from switch_core.visibility.box_identity import box_keyed_id_at
 from switch_core.visibility.box_provision import box_namespace_for
+from switch_core.visibility.keyed_id import KeyedIdKind
 
 if TYPE_CHECKING:
     from switch_core.config import HostedBoxUpdate
@@ -378,6 +379,9 @@ class BoxHealth:
     healthy: list[str]
     not_healthy: list[str]
     ran_before: list[str]
+    # Each known box's owner, by their keyed id (never a name or an email):
+    # the operator counts at most one failed wake per owner.
+    owners: dict[str, str]
 
 
 async def box_namespaces(
@@ -416,6 +420,10 @@ async def box_health(
         healthy,
         sorted(set(machines) - set(healthy)),
         sorted(ns for ns, machine in machines.items() if ran_well_before(machine)),
+        {
+            ns: key.keyed_id(KeyedIdKind.USER, machine.owner_id)
+            for ns, machine in machines.items()
+        },
     )
 
 

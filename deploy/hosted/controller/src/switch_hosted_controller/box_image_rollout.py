@@ -113,6 +113,8 @@ class Health:
     # (`says_ran_before`): only a failure of one of those counts towards a stop.
     ran_before: frozenset[str] = frozenset()
     says_ran_before: bool = False
+    # Of those asked, each box's owner by keyed id, where Core knows it: at most one failed wake per owner counts.
+    owners: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -136,6 +138,8 @@ class Check:
     ready_since: float | None = None  # ready, without a break, since
     # Whether the box ran well before this wake, as Core said: None until it has.
     ran_before: bool | None = None
+    # Its owner's keyed id, as Core said: None until it has.
+    owner: str | None = None
 
 
 @dataclass
@@ -163,6 +167,8 @@ class Rollout:
     # Boxes that failed but never ran well before (a full disk, a broken setup, no room): in `failed`, never
     # counted, and kept across a resume so they can't stop the rollout again and again.
     uncounted: set[str] = field(default_factory=set)
+    # The owners (keyed ids) whose failed wake counted, so one owner's boxes count once.
+    counted_owners: set[str] = field(default_factory=set)
     # Boxes seen awake and ready on an older image this rollout (not saved): they ran well before their move.
     seen_well: set[str] = field(default_factory=set)
     # This operator's first pass has run: boxes awake and ready then were checked by the one before it.
@@ -303,6 +309,8 @@ def _check_wakes(
             and ns in health.asked
         ):
             check.ran_before = bool(check.ran_before) or ns in health.ran_before
+        if health is not None and now - health.at <= HEALTH_FRESH_S and ns in health.owners:
+            check.owner = health.owners[ns]
         says = _core_says(ns, health, now)
         needs_core = ns in settings.canary and settings.canary_needs_core
         soaking = False
@@ -347,7 +355,8 @@ def _fail(ns: str, why: str, check: Check, settings: RolloutSettings, state: Rol
     `stop_after_failures`, or `stop_failure_share` of the wakes checked if that is more (one slow box among
     thousands isn't a bad image). Only a box that ran well before its move counts (Core said so, or a pass saw it
     ready on an older image, or Core doesn't say): one already broken (a full disk, a broken setup) fails without
-    counting."""
+    counting. And at most one box per owner counts (Core names each box's owner by keyed id), so one person can't
+    stop the rollout by failing their own boxes."""
     state.checks.pop(ns, None)
     state.failed.add(ns)
     moved = state.moved.get(ns)
@@ -361,6 +370,21 @@ def _fail(ns: str, why: str, check: Check, settings: RolloutSettings, state: Rol
             ns,
         )
         return False
+    if (
+        check.owner is not None
+        and check.owner in state.counted_owners
+        and ns not in settings.canary
+    ):
+        state.uncounted.add(ns)
+        logger.warning(
+            "Box didn't come ready on the target image (%s), not counted: a box of the same owner's already"
+            " counted: namespace=%s",
+            why,
+            ns,
+        )
+        return False
+    if check.owner is not None:
+        state.counted_owners.add(check.owner)
     state.checked += 1
     state.failures += 1
     logger.warning(
@@ -407,6 +431,7 @@ def rollout_pass(
             )
             state.stopped = state.stop_reason = None
             state.failures = state.checked = 0
+            state.counted_owners.clear()
             # Boxes that failed stay failed for this target (not counted again, so they can't stop it again); a
             # canary is checked again at its next wake, so the gate can open.
             state.failed -= settings.canary

@@ -10,6 +10,7 @@ from switch_core.db.models import CloudMachine
 from switch_core.visibility.box_identity import box_keyed_id_at
 from switch_core.visibility.box_provision import box_namespace_for
 from switch_core.visibility.box_updates import runs_healthy
+from switch_core.visibility.keyed_id import KeyedIdKind
 from tests.switch_core.gateway.test_hosted_controller import TOKEN
 from tests.switch_core.gateway.test_hosted_provisioner import (  # noqa: F401
     KEY,
@@ -113,6 +114,7 @@ async def test_the_operator_hears_which_boxes_are_healthy_on_its_target(
         "not_healthy": [],
         "woken": [],
         "ran_before": [],
+        "owners": {mine: KEY.keyed_id(KeyedIdKind.USER, app.owner.id)},
         "customer_canaries": [],
     }
 
@@ -196,6 +198,7 @@ async def test_an_operator_from_before_asks_nothing_to_be_woken(
         "not_healthy": [],
         "woken": [],
         "ran_before": [],
+        "owners": {},
         "customer_canaries": [],
     }
 
@@ -255,3 +258,15 @@ async def test_core_names_a_canary_that_is_a_customer_s_box(provisioner_app) -> 
         owner.role = "admin"
         await session.commit()
     assert await ask() == []
+
+
+async def test_core_names_each_box_s_owner_by_keyed_id_only(provisioner_app) -> None:  # noqa: F811
+    from switch_core.visibility.keyed_id import KeyedIdKind
+
+    app = provisioner_app
+    mine = _namespace(app.machine_id)
+    owners = (await _ask(app, [mine, "agents-box-k1-00000000000000ff"])).json()[
+        "owners"
+    ]
+    assert owners == {mine: KEY.keyed_id(KeyedIdKind.USER, app.owner.id)}
+    assert app.owner.id not in str(owners) and "@" not in str(owners)

@@ -1095,3 +1095,38 @@ def test_with_canary_needs_core_off_a_canary_goes_on_readiness_and_the_soak():
     state = rollout_pass(kube, kube.sts, s, state, 10)
     state = rollout_pass(kube, kube.sts, s, state, 80)
     assert state.canary_passed
+
+
+# --- One owner can't stop the rollout alone: at most one counted failure per owner. ---
+
+
+def _health_owned(asked, owners, at):  # type: ignore[no-untyped-def]
+    from switch_hosted_controller.box_image_rollout import Health
+
+    return Health(
+        frozenset(asked), frozenset(), frozenset(), at, frozenset(asked), True, dict(owners)
+    )
+
+
+def test_failures_count_at_most_once_per_owner():
+    kube = Kube({ns(i): NEW for i in range(1, 8)})
+    s = settings(ready_within_s=60, canary=frozenset())
+    state = rollout_pass(kube, kube.sts, s, Rollout(image=NEW), 0)
+    owner = {ns(1): "k1-owner-a", ns(2): "k1-owner-a", ns(3): "k1-owner-a", ns(4): "k1-owner-b"}
+    for i, box in enumerate((ns(1), ns(2), ns(3)), start=1):
+        kube.wake(box, ready=False)
+        state = rollout_pass(kube, kube.sts, s, state, 100 * i)
+        state = rollout_pass(
+            kube, kube.sts, s, state, 100 * i + 61, _health_owned([box], owner, 100 * i + 30)
+        )
+    assert state.failures == 1 and state.stopped is None  # one owner, three boxes: one failure
+    assert {ns(2), ns(3)} <= state.uncounted
+
+
+def test_without_core_naming_owners_every_failure_counts_as_before():
+    kube = Kube({ns(i): NEW for i in range(1, 5)})
+    s = settings(ready_within_s=60, canary=frozenset())
+    state = rollout_pass(kube, kube.sts, s, Rollout(image=NEW), 0)
+    for i, box in enumerate((ns(1), ns(2), ns(3)), start=1):
+        state = _fail_wake(kube, state, s, box, 100 * i)
+    assert state.stopped == ns(3)
