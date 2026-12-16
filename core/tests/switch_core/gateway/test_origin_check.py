@@ -125,6 +125,11 @@ def test_the_config_refuses_a_bad_extra_origin() -> None:
         )
 
 
+def test_start_up_fails_with_no_origins() -> None:
+    with pytest.raises(ValueError, match="GATEWAY_PUBLIC_URL"):
+        check_origin_setup(_config(), frozenset())  # type: ignore[arg-type]
+
+
 def test_start_up_warns_about_extra_origins(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
