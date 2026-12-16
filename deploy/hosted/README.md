@@ -360,14 +360,24 @@ quiet spell: no turn running on its agents and none for 5 minutes, sessions
 open or not, and awake for 5 minutes. Once the operator has moved it, Core
 wakes it again on the new image; a box that slept on its own isn't woken. A
 box that never goes quiet is made to take the update by its deadline, set
-per update by its urgency in `HOSTED_BOX_UPDATE`: `critical` at once (a turn
-still running 15 minutes on is cut off), `high` within 4 hours, `low` (the
-default, for a target the operator reports with no setting) within 2 days.
-For `high` and `low` the owner is emailed an hour before, and the deadline
-counts from when the operator first named the box movable (its turn), if
-that is after publication. The stop never comes sooner than an hour after
-the email, and while the rollout is stopped or paused the clock starts
-again, so a resume never cuts replies off without the full hour. Nothing is stopped while the operator holds its
+per update by its urgency in `HOSTED_BOX_UPDATE`: `critical` at once,
+`high` within 4 hours, `low` (the default, for a target the operator reports
+with no setting) within 2 days.
+
+- `high` and `low`: the owner is emailed an hour before, and the deadline
+  counts from when the operator first named the box movable (its turn), if
+  that is after publication. The stop never comes sooner than an hour after
+  the email.
+- `critical`: there's no hour's notice, because the update is urgent. The
+  owner is emailed at once that their cloud machine will restart within 15
+  minutes for an urgent update and that replies still running then will be
+  stopped. A box with no reply running stops straight away; a running reply
+  is cut 15 minutes after the email.
+
+Each time the rollout is stopped or paused and then goes on, every box's
+clock starts again (its turn and its email), whether or not Core saw the
+hold, and an email over about two hours old no longer counts: a fresh one
+goes out, with the notice above, before any deadline stop. Nothing is stopped while the operator holds its
 rollout, nor while an operator that has named its movable boxes before is
 quiet or reports without them (for up to 2 hours of the latter). One sweep
 stops at most `HOSTED_BOX_UPDATE_STOPS_PER_SWEEP` quiet boxes and

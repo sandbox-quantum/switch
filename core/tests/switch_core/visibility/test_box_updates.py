@@ -89,10 +89,11 @@ def test_high_and_low_tell_the_owner_an_hour_before(
     assert due(target, deadline - STOP_NOTICE, deadline - STOP_NOTICE) == "none"
 
 
-def test_critical_tells_nobody_and_is_due_at_once() -> None:
+def test_critical_gives_no_notice_hour_but_tells_the_owner_at_once() -> None:
     target = _target("critical")
-    assert not target.tells_owners()
-    assert due(target, T0, None) == "stop"
+    assert not target.tells_owners()  # no hour's notice
+    assert due(target, T0, None) == "notify"
+    assert due(target, T0, T0) == "stop"
 
 
 def test_past_the_deadline_a_turn_holds_the_stop_until_the_cut_in() -> None:
@@ -368,6 +369,8 @@ async def test_critical_stops_a_busy_box_once_its_turn_ends_or_at_the_cut_in(
     box = await _pending_box(session_factory)
     pending, notices = _Pending(_target("critical"), [box]), _Notices()
     await _reports(session_factory, box.machine_id, T0)
+    told = await sweep_box_updates(session_factory, pending, _Turns(BUSY), notices, T0)
+    assert told.notified == [box.machine_id] and told.waiting == [box.machine_id]
     held = await sweep_box_updates(
         session_factory,
         pending,
@@ -380,7 +383,7 @@ async def test_critical_stops_a_busy_box_once_its_turn_ends_or_at_the_cut_in(
         session_factory, pending, _Turns(BUSY), notices, T0 + CUT_IN
     )
     assert cut.stopped == [box.machine_id]
-    assert notices.sent == []
+    assert len(notices.sent) == 1
 
 
 async def test_critical_stops_a_box_just_woken_as_soon_as_no_turn_runs(
@@ -1316,3 +1319,54 @@ async def test_a_stale_notice_no_longer_counts(
     assert result.notified == [box.machine_id] and result.stopped == []
     assert len(notices.sent) == 2
     assert notices.sent[-1]["stop_at"] == back + STOP_NOTICE
+
+
+# ── critical: no notice hour, but the owner is told at once and a reply gets 15 minutes ──
+
+
+async def test_a_critical_update_tells_the_owner_at_once_and_cuts_a_reply_15_minutes_later(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    box = await _pending_box(session_factory)
+    target = _target("critical")
+    pending, notices = _Pending(target, [box]), _Notices()
+    at = T0 + timedelta(hours=1)  # first seen awake behind an hour after publication
+    await _reports(session_factory, box.machine_id, at)
+    first = await sweep_box_updates(session_factory, pending, _Turns(BUSY), notices, at)
+    assert first.notified == [box.machine_id] and first.stopped == []
+    assert notices.sent[0]["severity"] == "critical"
+    assert notices.sent[0]["stop_at"] == at + CUT_IN
+    early = await sweep_box_updates(
+        session_factory,
+        pending,
+        _Turns(BUSY),
+        notices,
+        at + CUT_IN - timedelta(seconds=1),
+    )
+    assert early.stopped == []
+    cut = await sweep_box_updates(
+        session_factory, pending, _Turns(BUSY), notices, at + CUT_IN
+    )
+    assert cut.stopped == [box.machine_id]
+
+
+async def test_a_critical_update_after_a_resume_tells_the_owner_again(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    box = await _pending_box(session_factory)
+    await _operator(session_factory, T0, "b" * 12, movable=[])
+    target = _target("critical")
+    pending, notices = _Pending(target, [box]), _Notices()
+    await _reports(session_factory, box.machine_id, T0)
+    await sweep_box_updates(session_factory, pending, _Turns(BUSY), notices, T0)
+    await _generation(session_factory, 1)  # held and resumed
+    later = T0 + timedelta(minutes=30)  # past the first notice's 15 minutes
+    await _reports(session_factory, box.machine_id, later)
+    again = await sweep_box_updates(
+        session_factory, pending, _Turns(BUSY), notices, later
+    )
+    assert again.notified == [box.machine_id] and again.stopped == []
+    cut = await sweep_box_updates(
+        session_factory, pending, _Turns(BUSY), notices, later + CUT_IN
+    )
+    assert cut.stopped == [box.machine_id]

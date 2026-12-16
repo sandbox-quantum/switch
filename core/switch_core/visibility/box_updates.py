@@ -10,11 +10,14 @@ has moved it, wakes it again on the new image:
   has just woken isn't stopped before its turn starts.
 - From its update's deadline (`DEADLINES`, by urgency: `critical` at once,
   `high` within 4 hours, `low` within 2 days), as soon as no turn is
-  running; a turn still running `CUT_IN` past the deadline is cut off. For
-  `high` and `low` the owner is told `STOP_NOTICE` before, and the stop
-  never comes sooner than `STOP_NOTICE` after the notice (`stop_deadline`):
-  one past its deadline and never told is told first. While the rollout is
-  held, each box's turn and notice start again (`restart_deadlines`).
+  running, once its owner has been told (`stop_deadline`); a turn still
+  running `CUT_IN` past that is cut off. For `high` and `low` the owner is
+  told `STOP_NOTICE` before, and the stop never comes sooner than
+  `STOP_NOTICE` after the notice. For `critical` there's no notice hour:
+  the owner is told at once, of a stop within `CUT_IN`. A box past its
+  deadline and never told is told first. Each generation of the rollout
+  (a hold and resume, as the operator counts them) starts every box's turn
+  and notice again, and a notice older than `NOTICE_STALE` no longer counts.
 
 Nothing is stopped while the operator holds its rollout, nor while an
 operator that has named its movable boxes before is quiet or reports
@@ -164,27 +167,32 @@ class UpdateTarget:
 Due = Literal["none", "notify", "stop"]
 
 
+def notice_lead(target: UpdateTarget) -> timedelta:
+    """How long before its stop a box's owner is told: `STOP_NOTICE` for an
+    update with time to spare (`high`, `low`); none for `critical`, which
+    tells them at once, of a stop within `CUT_IN`."""
+    return STOP_NOTICE if target.tells_owners() else timedelta(0)
+
+
 def stop_deadline(
     target: UpdateTarget, notified_at: datetime | None
 ) -> datetime | None:
-    """When a box's deadline stop may come: the deadline, or for an update
-    that tells owners never sooner than `STOP_NOTICE` after its owner was
-    told (None while they haven't been), so a deadline that passed while
-    the rollout was held, or a notice sent late, still gives the full hour."""
-    if not target.tells_owners():
-        return target.deadline()
+    """When a box's deadline stop may come: never before its owner was told
+    (None while they haven't been), and for `high` and `low` never sooner
+    than `STOP_NOTICE` after the notice, so a deadline that passed while the
+    rollout was held, or a notice sent late, still gives the full hour."""
     if notified_at is None:
         return None
-    return max(target.deadline(), notified_at + STOP_NOTICE)
+    return max(target.deadline(), notified_at + notice_lead(target))
 
 
 def due(target: UpdateTarget, now: datetime, notified_at: datetime | None) -> Due:
     """What a box still awake on an older image is due now, quiet or not: its
-    owner told from `STOP_NOTICE` before the deadline, or at once if that
-    has passed and they weren't, where the update tells owners; then a stop
-    from `stop_deadline` (`may_stop` decides whether now)."""
-    if target.tells_owners() and notified_at is None:
-        return "notify" if now >= target.deadline() - STOP_NOTICE else "none"
+    owner told `notice_lead` before the deadline, or at once if that has
+    passed and they weren't; then a stop from `stop_deadline` (`may_stop`
+    decides whether now)."""
+    if notified_at is None:
+        return "notify" if now >= target.deadline() - notice_lead(target) else "none"
     stop = stop_deadline(target, notified_at)
     return "stop" if stop is not None and now >= stop else "none"
 
@@ -829,8 +837,13 @@ async def _notify_if_due(
     action = due(target, now, told)
     if action != "notify":
         return action
-    # The stop it's told of: the deadline, or an hour from now if that's later.
-    deadline = max(target.deadline(), now + STOP_NOTICE)
+    # The stop it's told of: the deadline, or an hour from now if that's later;
+    # for critical, within `CUT_IN` (when a running reply is cut).
+    deadline = (
+        max(target.deadline(), now + STOP_NOTICE)
+        if target.tells_owners()
+        else now + CUT_IN
+    )
     with no_tenant():
         async with session_factory() as session:
             # One notice per box and image: another process that got here
