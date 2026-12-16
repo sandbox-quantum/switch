@@ -21,10 +21,12 @@ from switch_core.bridges.agent.refusals import RefusalGuard
 from switch_core.db.audit import ServerAuditAction
 from switch_core.db.models import (
     TENANT_ZERO_ID,
+    AgentController,
     AgentSessionActivityItem,
     ApprovalRequest,
     BoxUpdateRequest,
     CloudMachine,
+    MachineWorkspace,
     Room,
     ServerAuditEvent,
     Tenant,
@@ -50,6 +52,7 @@ from switch_core.gateway.hosted_machines import router as machines_router
 from switch_core.gateway.hosted_provisioner import router as provisioner_router
 from switch_core.gateway.origin_check import OriginCheckMiddleware
 from switch_core.providers.hosted import HostedControllerSettings
+from switch_core.tenant_context import tenant_scope
 from switch_core.visibility import box_update_now
 from switch_core.visibility.alerts import open_alerts as box_update_now_alerts
 from switch_core.visibility.box_identity import box_keyed_id_at
@@ -1983,3 +1986,63 @@ async def test_back_on_the_old_version_needs_it_seen_ready(app) -> None:  # type
     assert (await _request(app)).error != "start_failed"
     await _sweep(app, datetime.now(UTC) + START_WITHIN + timedelta(minutes=2))
     assert (await _request(app)).error == "rollback_failed"
+
+
+async def test_a_box_serves_only_its_own_workspace(app) -> None:  # type: ignore[no-untyped-def]
+    """A box serves only its own workspace (`hosted_machine_store.workspace_on`):
+    another workspace's row left on it (an older box that served two) counts
+    for nothing, in the busy count, the step's turns or the marks alike."""
+    other = str(uuid.uuid4())
+    async with app.factory() as session:
+        session.add(Tenant(id=other, slug=f"other-{other[:8]}", name="Other"))
+        await session.commit()
+    with tenant_scope(other):
+        async with app.factory() as session:
+            row = MachineWorkspace(
+                id=str(uuid.uuid4()),
+                machine_id=app.machine_id,
+                owner_id=app.owner.id,
+                created_at=datetime.now(UTC),
+            )
+            session.add(row)
+            await session.flush()
+            controller = AgentController(owner_id=app.owner.id, name="old", kind="ec2")
+            session.add(controller)
+            await session.flush()
+            row.controller_id = controller.id
+            agent = await place_managed_agent(
+                session,
+                owner_id=app.owner.id,
+                controller_id=controller.id,
+                name="elsewhere",
+            )
+            now = datetime.now(UTC)
+            session.add(
+                AgentSessionActivityItem(
+                    tenant_id=other,
+                    agent_id=agent.agent_id,
+                    session_id="s9",
+                    turn_id="t9",
+                    item_id="turn",
+                    kind="turn",
+                    revision=1,
+                    status="running",
+                    title="",
+                    text="",
+                    command_id="cmd-9",
+                    occurred_at=now,
+                    updated_at=now,
+                )
+            )
+            await session.commit()
+    assert (await _version(app))["busy_agents"] == 0
+    await _press(app, "now", True)
+    await _sweep(app)
+    assert (await _request(app)).state == "restarting"
+    async with app.factory() as session:
+        status = await session.scalar(
+            select(AgentSessionActivityItem.status).where(
+                AgentSessionActivityItem.turn_id == "t9"
+            )
+        )
+    assert status == "running"

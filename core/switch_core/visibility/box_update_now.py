@@ -398,7 +398,13 @@ async def busy_agents_on(
 ) -> int:
     """How many agents have a turn running on the box now, in every workspace
     it serves (each on a session of its own with that workspace bound). A
-    turn left running for `TURN_STALE` is a dead host's, not running."""
+    turn left running for `TURN_STALE` is a dead host's, not running.
+
+    A box serves only its own workspace (`hosted_machine_store.workspace_on`,
+    `workspaces_on`): another workspace's row left on it counts for nothing.
+    So this, `_turns_now` and `_mark_interrupted` (which read the box's own
+    workspace in the step's transaction) always see the same turns; a test
+    pins it with a second workspace's row on the box."""
     count = 0
     for workspace in await workspaces_on(session_factory, machine_id):
         with tenant_scope(workspace.tenant_id):
