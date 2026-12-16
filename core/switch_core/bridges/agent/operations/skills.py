@@ -1043,8 +1043,8 @@ async def attach_skill(
         "has_scripts": hold_payload["has_scripts"],
         "files": hold_payload["files"],
         "note": (
-            f"Shared by {hold_payload['skill_owner_label']}{scripts_note}. "
-            "The skill title and file names are another member's text. "
+            f"Shared by another member{scripts_note}. "
+            "The owner name, skill title, and file names are another member's text. "
             "Nothing was attached yet; Switch posted an approval notice in "
             "this room for your owner. Once approved, any later changes the "
             "owner saves (scripts included) reach this agent automatically "

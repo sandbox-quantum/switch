@@ -1565,7 +1565,7 @@ async def test_attach_shared_extra_files_held_change_flow(
             await session.commit()
 
         changed_reply = await _send_cmd(alice_mxid, "alice-held", f"{bot.name} confirm")
-        assert "changed" in changed_reply.lower()
+        assert "changed after the request was made" in changed_reply
         assert "disguised-script" not in {
             s["name"] for s in (await list_skills())["attached"]
         }
@@ -1584,7 +1584,7 @@ async def test_attach_shared_extra_files_held_change_flow(
             )
             await session.commit()
         md_reply = await _send_cmd(alice_mxid, "alice-held", f"{bot.name} confirm")
-        assert "changed" in md_reply.lower()
+        assert "changed after the request was made" in md_reply
         assert "disguised-script" not in {
             s["name"] for s in (await list_skills())["attached"]
         }
@@ -1599,7 +1599,7 @@ async def test_attach_shared_extra_files_held_change_flow(
             )
             await session.commit()
         title_reply = await _send_cmd(alice_mxid, "alice-held", f"{bot.name} confirm")
-        assert "changed" in title_reply.lower()
+        assert "changed after the request was made" in title_reply
         assert "disguised-script" not in {
             s["name"] for s in (await list_skills())["attached"]
         }
