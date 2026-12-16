@@ -22,6 +22,7 @@ from switch_core.db.audit import ServerAuditAction
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     AgentSessionActivityItem,
+    ApprovalRequest,
     BoxUpdateRequest,
     CloudMachine,
     Room,
@@ -1685,3 +1686,81 @@ async def test_an_explicit_pause_ends_a_waiting_update_at_once(app) -> None:  # 
     await _operator(app, blocked=("paused",))
     await _sweep(app)
     assert (await _request(app)).error == "not_available"
+
+
+async def _turn_row(app, *, at: datetime) -> str:  # type: ignore[no-untyped-def]
+    """A turn last written `at`, its id returned."""
+    turn_id = f"t-{uuid.uuid4().hex[:6]}"
+    async with app.factory() as session:
+        session.add(
+            AgentSessionActivityItem(
+                tenant_id=TENANT_ZERO_ID,
+                agent_id=app.agent_id,
+                session_id="s1",
+                turn_id=turn_id,
+                item_id="turn",
+                kind="turn",
+                revision=1,
+                status="running",
+                title="",
+                text="",
+                command_id="cmd-1",
+                room_id=None,
+                thread_id="sw_ask",
+                message_id="sw_ask",
+                occurred_at=at,
+                updated_at=at,
+            )
+        )
+        await session.commit()
+    return turn_id
+
+
+async def test_a_long_reply_with_a_fresh_step_is_busy(app) -> None:  # type: ignore[no-untyped-def]
+    """The turn's own row is 31 minutes old, but a tool step moved just now:
+    the reply is still running, so it is busy and isn't cut by an idle press."""
+    old = datetime.now(UTC) - timedelta(minutes=31)
+    turn_id = await _turn_row(app, at=old)
+    async with app.factory() as session:
+        session.add(
+            AgentSessionActivityItem(
+                tenant_id=TENANT_ZERO_ID,
+                agent_id=app.agent_id,
+                session_id="s1",
+                turn_id=turn_id,
+                item_id="tool-1",
+                kind="tool-activity",
+                revision=3,
+                status="running",
+                title="Bash",
+                text="",
+                occurred_at=old,
+                updated_at=datetime.now(UTC),
+            )
+        )
+        await session.commit()
+    assert (await _version(app))["busy_agents"] == 1
+    await _press(app, "now", False)
+    await _sweep(app)
+    assert (await _request(app)).state == "waiting"
+
+
+async def test_a_reply_waiting_on_an_approval_is_busy(app) -> None:  # type: ignore[no-untyped-def]
+    turn_id = await _turn_row(app, at=datetime.now(UTC) - timedelta(hours=1))
+    async with app.factory() as session:
+        session.add(
+            ApprovalRequest(
+                tenant_id=TENANT_ZERO_ID,
+                agent_id=app.agent_id,
+                session_id="s1",
+                request_id="r1",
+                turn_id=turn_id,
+                kind="approval",
+                title="Run it?",
+                options=[],
+                questions=[],
+                state="open",
+            )
+        )
+        await session.commit()
+    assert (await _version(app))["busy_agents"] == 1

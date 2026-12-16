@@ -67,8 +67,9 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
-from sqlalchemy import func, select, update
+from sqlalchemy import ColumnElement, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import aliased
 
 from switch_core.db.audit import (
     AuditAction,
@@ -79,6 +80,7 @@ from switch_core.db.audit import (
 from switch_core.db.models import (
     AgentDefinition,
     AgentSessionActivityItem,
+    ApprovalRequest,
     BoxUpdateRequest,
     CloudMachine,
     HostedMigration,
@@ -324,6 +326,32 @@ def _asleep(machine: CloudMachine) -> bool:
 # ── Turns on the box ────────────────────────────────────────────────────────
 
 
+def live_turn(now: datetime) -> ColumnElement[bool]:
+    """Whether a turn row (still `queued` or `running`) is a reply going on,
+    as the orphan sweep judges one (`SessionActivityStore.end_orphaned_turns`):
+    anything in the turn, its own row or any step, moved within `TURN_STALE`
+    (a long reply's turn row may sit unchanged while its tools run), or it
+    waits on an open request a person hasn't answered. Otherwise it is a dead
+    host's, and neither busy nor stopped."""
+    turn = AgentSessionActivityItem
+    step = aliased(AgentSessionActivityItem)
+    moved = exists().where(
+        step.tenant_id == turn.tenant_id,
+        step.agent_id == turn.agent_id,
+        step.session_id == turn.session_id,
+        step.turn_id == turn.turn_id,
+        step.updated_at > now - TURN_STALE,
+    )
+    waiting = exists().where(
+        ApprovalRequest.tenant_id == turn.tenant_id,
+        ApprovalRequest.agent_id == turn.agent_id,
+        ApprovalRequest.session_id == turn.session_id,
+        ApprovalRequest.turn_id == turn.turn_id,
+        ApprovalRequest.state == "open",
+    )
+    return or_(moved, waiting)
+
+
 async def busy_agent_ids(
     session: AsyncSession, controller_id: str | None, now: datetime
 ) -> list[str]:
@@ -338,7 +366,7 @@ async def busy_agent_ids(
             AgentSessionActivityItem.agent_id.in_(agents),
             AgentSessionActivityItem.kind == "turn",
             AgentSessionActivityItem.status.in_(("queued", "running")),
-            AgentSessionActivityItem.updated_at > now - TURN_STALE,
+            live_turn(now),
         )
         .distinct()
     )
@@ -489,7 +517,7 @@ async def _box_facts(
                 AgentDefinition.controller_id.in_(controllers),
                 AgentSessionActivityItem.kind == "turn",
                 AgentSessionActivityItem.status.in_(("queued", "running")),
-                AgentSessionActivityItem.updated_at > now - TURN_STALE,
+                live_turn(now),
             )
             .group_by(AgentDefinition.controller_id)
         )
@@ -984,7 +1012,7 @@ async def _turns_now(
                 AgentSessionActivityItem.agent_id.in_(agents),
                 AgentSessionActivityItem.item_id == TURN_ITEM_ID,
                 AgentSessionActivityItem.status.in_(("queued", "running")),
-                AgentSessionActivityItem.updated_at > now - TURN_STALE,
+                live_turn(now),
             )
         )
     )
@@ -1403,7 +1431,7 @@ async def _mark_interrupted(
         AgentSessionActivityItem.tenant_id == machine.tenant_id,
         AgentSessionActivityItem.item_id == TURN_ITEM_ID,
         AgentSessionActivityItem.status.in_(("queued", "running")),
-        AgentSessionActivityItem.updated_at > now - TURN_STALE,
+        live_turn(now),
         AgentSessionActivityItem.agent_id.in_(agents),
     ]
     if request.forced_at is not None:
