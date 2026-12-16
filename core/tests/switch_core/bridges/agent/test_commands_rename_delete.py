@@ -27,8 +27,8 @@ from switch_core.bridges.agent.commands import (
     COMMANDS_BY_NAME,
     _cmd_delete_agent,
     _cmd_rename_agent,
-    _manage_authority,
     _cmd_tool_details,
+    _manage_authority,
 )
 from switch_core.bridges.agent.protocol.agent_core import (
     AgentDeletionResult,
