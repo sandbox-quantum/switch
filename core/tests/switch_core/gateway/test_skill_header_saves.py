@@ -82,3 +82,27 @@ async def test_a_save_leaves_another_keys_value_that_reads_like_the_description(
         '---\nname: spans\ndescription: Its own.\nnote: "carried over\n'
         'description: inside the note"\n---\n\n# Steps\n'
     )
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        pytest.param("--- # c\ndescription: d", id="a-document-marker"),
+        pytest.param("\ufeffdescription: d", id="a-byte-order-mark-inside"),
+    ],
+)
+async def test_a_header_the_name_cannot_go_above_is_refused_not_a_crash(
+    session_factory: async_sessionmaker[AsyncSession], header: str
+) -> None:
+    async with session_factory() as session:
+        alice = await add_user(session, name="alice-nameless")
+        await session.commit()
+
+    async with _gateway_client(session_factory, user_ref=[alice]) as client:
+        created = await client.post(
+            "/gateway/skills",
+            json={"slug": "nameless", "content": f"---\n{header}\n---\n# Steps\n"},
+        )
+
+    assert created.status_code == 422, created.text
+    assert "Invalid YAML frontmatter" in created.text

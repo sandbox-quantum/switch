@@ -577,10 +577,15 @@ def _top_level_entries(lines: list[str]) -> list[tuple[str | None, int, int]]:
     another key's value (a quoted string or a flow collection carried over to
     the margin, a list written at the margin) is never mistaken for a key.
     Comments and blank lines after a value, before the next key, are left
-    out of it. Only for a header `_compose_and_verify_frontmatter` accepted:
-    within the size and depth limits, with no anchors or aliases, a mapping
-    at the margin."""
-    root = yaml.compose("\n".join(lines), Loader=_YAML_LOADER)
+    out of it. For a header `_compose_and_verify_frontmatter` accepted
+    (within the size and depth limits, with no anchors or aliases), or that
+    header after one edit: the edit can put a line where YAML takes no key
+    (above a `---` or a byte order mark inside the header), and that is
+    refused as invalid YAML, as the verification would."""
+    try:
+        root = yaml.compose("\n".join(lines), Loader=_YAML_LOADER)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Invalid YAML frontmatter in SKILL.md: {exc}") from exc
     if not isinstance(root, yaml.MappingNode):
         return []
     entries: list[tuple[str | None, int, int]] = []

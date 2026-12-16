@@ -181,6 +181,8 @@ async def test_import_rejects_unusual_frontmatter_and_accepts_bom() -> None:
         "---\n{name: bad-flow, description: nope}\n---\n# Hi\n",
         "---\n  name: indented\n  description: nope\n---\n# Hi\n",
         "---\n? name\n: other\ndescription: nope\n---\n# Hi\n",
+        # No name of its own, and a name cannot be written above its first line.
+        "---\n--- # c\ndescription: nope\n---\n# Hi\n",
     ]
     for bad in bad_headers:
         with pytest.raises(ValueError):
