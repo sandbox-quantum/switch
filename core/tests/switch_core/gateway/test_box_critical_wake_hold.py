@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.stores.box_update_store import record_target
 from switch_core.gateway.cloud_controllers import wake_controller_machine
+from switch_core.visibility.alerts import SEVERITY, Condition, open_alerts
 from switch_core.visibility.critical_wake import CRITICAL_WAKE_HOLD, release_held_wakes
 from tests.switch_core.gateway.test_cloud_controller_machines import (
     _claim,
@@ -34,6 +35,18 @@ CRITICAL = "registry.example/box@sha256:" + "1" * 64
 @pytest.fixture
 def harness(session_factory: async_sessionmaker[AsyncSession]) -> Harness:
     return build_harness(session_factory)
+
+
+@pytest.fixture(autouse=True)
+def _keyed_id_key():  # type: ignore[no-untyped-def]
+    from switch_core.visibility.dependencies import set_process_keyed_id_key
+    from switch_core.visibility.keyed_id import KeyedIdKey
+
+    set_process_keyed_id_key(
+        KeyedIdKey(b"a-made-up-test-key-of-thirty-two-bytes-or-more", "k1")
+    )
+    yield
+    set_process_keyed_id_key(None)
 
 
 async def _asleep_box(harness: Harness) -> tuple[str, str]:
@@ -114,3 +127,29 @@ async def test_with_the_operator_down_it_wakes_on_the_old_image_after_the_hold(
         await _machine(harness.session_factory, machine_id)
     ).desired_state == "running"
     assert "Box update ALERT" in caplog.text
+    # A paging alert, named by the box's keyed id only.
+    async with harness.session_factory() as session:
+        alerts = await open_alerts(session, (Condition.BOX_WOKEN_ON_OLD_IMAGE,))
+    assert [a.target_id for a in alerts] == [await _box_keyed_id(harness, machine_id)]
+    assert SEVERITY[Condition.BOX_WOKEN_ON_OLD_IMAGE] == "critical"
+    # Once it's moved (at its next sleep), the alert clears.
+    await _update(
+        harness.session_factory,
+        machine_id,
+        heartbeat={"box": {"image": CRITICAL.split("@")[1]}},
+    )
+    await release_held_wakes(
+        harness.session_factory, now + CRITICAL_WAKE_HOLD + timedelta(minutes=1)
+    )
+    async with harness.session_factory() as session:
+        assert await open_alerts(session, (Condition.BOX_WOKEN_ON_OLD_IMAGE,)) == []
+
+
+async def _box_keyed_id(harness: Harness, machine_id: str) -> str:
+    from switch_core.visibility.box_identity import box_keyed_id_at
+    from switch_core.visibility.dependencies import process_keyed_id_key
+
+    key = process_keyed_id_key()
+    assert key is not None
+    machine = await _machine(harness.session_factory, machine_id)
+    return box_keyed_id_at(key, machine_id, machine.box_generation or 0)

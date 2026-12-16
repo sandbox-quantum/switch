@@ -26,9 +26,11 @@ from switch_core.db.stores.hosted_machine_store import (
 )
 from switch_core.observability.hosted import record_machine_event
 from switch_core.tenant_context import no_tenant
+from switch_core.visibility.alerts import Condition, Verdict, apply_alert, open_alerts
 from switch_core.visibility.box_facts import BOX_KEY
 from switch_core.visibility.box_identity import box_keyed_id_at
 from switch_core.visibility.box_provision import box_namespace_for
+from switch_core.visibility.dependencies import process_keyed_id_key
 from switch_core.visibility.keyed_id import KeyedIdKey
 
 logger = logging.getLogger(__name__)
@@ -70,10 +72,9 @@ async def hold_for_critical(
             machine.id,
         )
         return True
-    if now - machine.wake_held_at < CRITICAL_WAKE_HOLD:
-        return True
-    _expired(machine)
-    return False
+    # Held, or held past its time: the hosted sweep wakes it either way, and
+    # raises the alert for the latter (`release_held_wakes`).
+    return True
 
 
 def _expired(machine: CloudMachine) -> None:
@@ -103,6 +104,7 @@ async def release_held_wakes(
             )
             await session.commit()
     woken = []
+    late: list[tuple[str, int]] = []
     store = CloudMachineStore()
     for machine_id in held:
         try:
@@ -124,6 +126,7 @@ async def release_held_wakes(
                             await session.commit()
                             continue
                         _expired(machine)
+                        late.append((machine.id, machine.box_generation or 0))
                     machine.wake_held_at = None
                     try:
                         store.start(machine, now)
@@ -139,7 +142,70 @@ async def release_held_wakes(
                 machine_id,
                 type(exc).__name__,
             )
+    await _alerts(session_factory, late, now)
     return woken
+
+
+async def _alerts(
+    session_factory: async_sessionmaker[AsyncSession],
+    late: list[tuple[str, int]],
+    now: datetime,
+) -> None:
+    """A17 for each box just woken on its old image, and cleared for each box
+    it's open for that is no longer behind on a critical update (moved at its
+    next sleep). By box keyed id; without the keyed-id key, the log line is
+    all there is."""
+    key = process_keyed_id_key()
+    if key is None:
+        return
+    for machine_id, generation in late:
+        try:
+            await apply_alert(
+                session_factory,
+                Verdict(
+                    Condition.BOX_WOKEN_ON_OLD_IMAGE,
+                    box_keyed_id_at(key, machine_id, generation),
+                    True,
+                    None,
+                ),
+                now,
+            )
+        except Exception:  # noqa: BLE001 -- the wake stands without it
+            logger.exception("Could not raise a box woken-on-old-image alert")
+    with no_tenant():
+        async with session_factory() as session:
+            open_now = await open_alerts(session, (Condition.BOX_WOKEN_ON_OLD_IMAGE,))
+            if not open_now:
+                await session.commit()
+                return
+            seen = await seen_targets(session)
+            machines = (
+                await session.execute(
+                    select(
+                        CloudMachine.id,
+                        CloudMachine.box_generation,
+                        CloudMachine.heartbeat,
+                    ).where(CloudMachine.backend == "box")
+                )
+            ).all()
+            await session.commit()
+    by_box = {
+        box_keyed_id_at(key, machine_id, generation or 0): heartbeat
+        for machine_id, generation, heartbeat in machines
+    }
+    for alert in open_now:
+        if alert.target_id in by_box:
+            running = ((by_box[alert.target_id] or {}).get(BOX_KEY) or {}).get("image")
+            if behind_on_critical(seen, running):
+                continue
+        try:
+            await apply_alert(
+                session_factory,
+                Verdict(Condition.BOX_WOKEN_ON_OLD_IMAGE, alert.target_id, False, None),
+                now,
+            )
+        except Exception:  # noqa: BLE001 -- cleared at the next sweep
+            logger.exception("Could not clear a box woken-on-old-image alert")
 
 
 async def held_namespaces(session: AsyncSession, key: KeyedIdKey) -> list[str]:
