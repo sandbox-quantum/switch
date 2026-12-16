@@ -1,0 +1,19 @@
+properties:
+  - id: crypto.key-rotation-zero-downtime
+    title: Key rotation decrypts every active key and rejects retired keys loudly
+    statement: >
+      Ciphertexts encrypted with any key in `SECRET_KEYS` decrypt cleanly, new
+      encryptions always use the primary key, and removing a retired key raises
+      `UndecryptableError` rather than returning garbage.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      Checked at the code level by `test_auth_crypto_domain.py` using
+      Hypothesis over generated `SECRET_KEYS` keyrings (2–4 keys) and
+      plaintexts: a ciphertext encrypted under every key in the ring decrypts
+      cleanly after rotating in a new primary, new writes carry the new primary
+      key id, distinct purposes derive distinct 32-byte keys, and retiring a
+      key fails loudly with `UndecryptableError`.

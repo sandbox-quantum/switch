@@ -48,6 +48,7 @@ from switch_core.visibility.box_removal import (
     claim_removal,
     record_removal_gone,
     removal_state,
+    stuck_removals,
 )
 from tests.switch_core.accounts.test_account_deletion import _deletion
 from tests.switch_core.gateway.test_reset_test_account import _solo_workspace
@@ -200,6 +201,42 @@ async def test_a_box_goes_disk_and_all_before_the_account(
     assert teardowns[0].actor_user_id == user.id
     assert teardowns[0].details["requested_by"] == "self"
     assert teardowns[0].details["for"] == "deletion"
+
+
+async def test_a_removal_an_account_deletion_waits_on_alerts_after_a_lease(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A person waits on their deletion while their box's removal is stuck:
+    it counts as stuck after 15 minutes, where a box nobody waits on counts
+    after an hour."""
+    deletion, _, _ = _deletion(session_factory)
+    user = await _person(session_factory)
+    machine_id = await _machine(session_factory, user, "box")
+    with pytest.raises(AccountDeletionWaiting):
+        await _delete(session_factory, deletion, user, [ZERO])
+    await _scaler_stops(session_factory, machine_id)
+    # Another person's box, deleted without their account going.
+    other = await _machine(session_factory, await _person(session_factory), "box")
+    async with session_factory() as session:
+        row = await CloudMachineStore().locked(session, other)
+        assert row is not None
+        row.desired_state = "deleted"
+        await session.commit()
+    await _scaler_stops(session_factory, other)
+
+    now = datetime.now(UTC)
+    async with session_factory() as session:
+        assert await stuck_removals(session, now + timedelta(minutes=14)) == []
+        assert await stuck_removals(session, now + timedelta(minutes=16)) == [
+            machine_id
+        ]
+        assert sorted(
+            await stuck_removals(session, now + timedelta(minutes=61))
+        ) == sorted([machine_id, other])
+
+    await _removal_runs(session_factory, machine_id)
+    async with session_factory() as session:
+        assert await stuck_removals(session, now + timedelta(minutes=16)) == []
 
 
 async def test_a_v1_machine_goes_once_its_controller_reports_it_deleted(

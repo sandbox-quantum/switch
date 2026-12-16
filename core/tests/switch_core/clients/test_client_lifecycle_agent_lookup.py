@@ -37,6 +37,9 @@ class _Agent(AgentActor):
         _Agent.asked += 1
         return self._agent.id if self._agent is not None else None
 
+    async def set_display_name(self, display_name: str) -> None:
+        self.display_name = display_name
+
 
 def _actor(agent_id: str | None) -> _Agent:
     actor = _Agent.__new__(_Agent)
@@ -162,3 +165,17 @@ def test_an_agent_whose_row_comes_later_is_held_to_its_tenant() -> None:
 
     assert service.get_tenant_agent("agent-late", _TENANT) is None
     assert service.get_tenant_agent("agent-late", "tenant-b") is late
+
+
+async def test_a_client_is_renamed_for_its_own_tenant_only() -> None:
+    service = _running(1)
+    other = _actor("agent-b")
+    other.display_name = "before"
+    service._track("client-b", other, "agent", "tenant-b")
+
+    assert await service.rename(_TENANT, "client-b", "hijacked") is None
+    assert other.display_name == "before"
+
+    renamed = await service.rename("tenant-b", "client-b", "after")
+    assert renamed is other
+    assert other.display_name == "after"

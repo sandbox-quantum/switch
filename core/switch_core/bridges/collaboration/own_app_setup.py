@@ -243,8 +243,15 @@ async def check_slack(
             f"Slack refused the app-level token ({socket.get('error', 'unknown error')}). "
             "Check it has the connections:write scope and that Socket Mode is on."
         )
+    # An app installed across an Enterprise org is one connection for every
+    # workspace an Org Admin adds it to, so the org is what it claims.
+    workspace_id = (
+        str(auth.get("enterprise_id") or auth["team_id"])
+        if auth.get("is_enterprise_install")
+        else str(auth["team_id"])
+    )
     return SlackCheck(
-        workspace_id=str(auth["team_id"]),
+        workspace_id=workspace_id,
         workspace_name=str(auth.get("team", "")),
         bot_name=str(auth.get("user", "")),
     )

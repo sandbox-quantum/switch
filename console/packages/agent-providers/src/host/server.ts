@@ -76,7 +76,7 @@ const folder = (root: string, sessionId: string) =>
  * that loads skills from a directory it is given (OpenCode), or '' for none;
  * Codex takes it through its session home instead. `serviceSkills` are the
  * skills of the agent's service grants, which OpenCode loads the same way;
- * the other providers take them as system context (`prepareSharedConfig`).
+ * the other providers take them in `prepareSharedConfig`.
  */
 export function adapterFor(
   provider: Session['provider'],

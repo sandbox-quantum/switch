@@ -1,10 +1,15 @@
-import { rmSync } from 'node:fs';
-import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parse, type ParseError } from 'jsonc-parser/lib/esm/main.js';
 import { writeSkillBundle } from '../host/managed-skills';
 import { linkHomeAsset, linkSkills, optionalText } from '../host/provider-home';
+import { removeTree, removeTreeSync } from '../host/replace-file';
+import {
+  applySkillPrecedence,
+  skillFolders,
+  skillPrecedenceContext,
+} from '../host/skill-precedence';
 import { onProviderTermination } from '../provider-process';
 import type { OpencodeConfigFile, OpencodePermissionRule } from './config';
 import type { OpencodeSkill } from './server';
@@ -20,7 +25,8 @@ const homeCleanups = new Map<string, () => void>();
 export async function removeOpencodeHome(configHome: string): Promise<void> {
   homeCleanups.get(configHome)?.();
   homeCleanups.delete(configHome);
-  await rm(configHome, { recursive: true, force: true });
+  // Its managed skills are read-only, which Windows won't delete as they are.
+  await removeTree(configHome);
 }
 
 /**
@@ -39,9 +45,13 @@ export function managedSkillsPermissionRules(configHome: string): OpencodePermis
 
 export async function prepareOpencodeHome(
   config: OpencodeConfigFile,
-  skills: OpencodeSkill[],
-  env: Record<string, string>
+  sessionSkills: OpencodeSkill[],
+  env: Record<string, string>,
+  cwd: string
 ): Promise<string> {
+  // A skill the repository has its own of is left out (`applySkillPrecedence`).
+  const precedence = await applySkillPrecedence(sessionSkills, skillFolders('opencode', cwd, env));
+  const { skills } = precedence;
   const source = join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), '.config'), 'opencode');
   let inherited: Record<string, unknown> = {};
   for (const filename of ['config.json', 'opencode.json', 'opencode.jsonc']) {
@@ -75,7 +85,8 @@ export async function prepareOpencodeHome(
     configHome,
     onProviderTermination(() => {
       homeCleanups.delete(configHome);
-      rmSync(configHome, { recursive: true, force: true });
+      // Its managed skills are read-only, which Windows won't delete as they are.
+      removeTreeSync(configHome);
     })
   );
   try {
@@ -93,7 +104,11 @@ export async function prepareOpencodeHome(
     for (const name of ['agents', 'commands', 'plugins'])
       await linkHomeAsset(join(source, name), join(target, name));
     await mkdir(join(target, 'skills'));
-    await linkSkills(join(source, 'skills'), join(target, 'skills'));
+    await linkSkills(
+      join(source, 'skills'),
+      join(target, 'skills'),
+      new Set(skills.map((skill) => skill.name))
+    );
     // Managed skills use a separate search directory so user files are never overwritten.
     const nativeSkills = object(inherited.skills);
     const paths = nativeSkills.paths ?? [];
@@ -105,6 +120,7 @@ export async function prepareOpencodeHome(
     if (inherited.skills !== undefined) settings.skills = { ...nativeSkills, paths: skillPaths };
     if (skills.length) {
       const skillRoot = join(configHome, MANAGED_SKILLS_DIRNAME);
+      await mkdir(skillRoot, { mode: 0o700 });
       for (const skill of skills) {
         if (!/^[a-zA-Z0-9_-]+$/.test(skill.name)) throw new Error('Invalid managed skill name.');
         const dir = join(skillRoot, skill.name);
@@ -141,6 +157,19 @@ export async function prepareOpencodeHome(
           settings.permission = perm;
         }
       }
+    }
+    // What the agent is told about same-name skills, as an instructions file
+    // OpenCode loads with its own: only this home knows where Switch's copies are.
+    const clashes = skillPrecedenceContext(precedence, (name) => ({
+      path: join(configHome, MANAGED_SKILLS_DIRNAME, name, 'SKILL.md'),
+    }));
+    if (clashes) {
+      const notes = join(target, 'switch-skill-clashes.md');
+      await writeFile(notes, clashes, { mode: 0o600 });
+      settings.instructions = [
+        ...(Array.isArray(settings.instructions) ? settings.instructions : []),
+        notes,
+      ];
     }
     await writeFile(join(target, 'opencode.json'), JSON.stringify(settings), { mode: 0o600 });
     return configHome;
