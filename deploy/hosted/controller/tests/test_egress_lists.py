@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import json
 import logging
 import re
@@ -1875,3 +1877,102 @@ def test_c1_the_run_loop_keeps_one_cache_across_passes(monkeypatch):
         clock=lambda: clock["now"],
     )
     assert len(caches) >= 2 and all(c is caches[0] and c is not None for c in caches)
+
+
+# ---- the first pass after a restart: new boxes before the re-proof ----
+
+
+class OrderedKube(FakeKube):
+    """Every login read and every write squid reads, in order, and whether the new box's hash was in squid's copy
+    at each write."""
+
+    def __init__(self, logins, watch: str):  # type: ignore[no-untyped-def]
+        super().__init__(logins)
+        self.events: list[tuple[str, str]] = []
+        self.watch = watch
+
+    def login(self, namespace):  # type: ignore[no-untyped-def]
+        self.events.append(("read", namespace))
+        return super().login(namespace)
+
+    def set_login(self, namespace, values):  # type: ignore[no-untyped-def]
+        self.events.append(("login", namespace))
+        super().set_login(namespace, values)
+
+    def set_passwd(self, text):  # type: ignore[no-untyped-def]
+        super().set_passwd(text)
+        self.events.append(("passwd", "has-new" if f"{self.watch}:" in text else ""))
+
+    def patch_passwd_shard(self, n, changes):  # type: ignore[no-untyped-def]
+        super().patch_passwd_shard(n, changes)
+        held = any(f"{self.watch}:" in (v or "") for v in changes.values())
+        self.events.append(("shard", "has-new" if held else ""))
+
+
+def _quick_counted(monkeypatch):  # type: ignore[no-untyped-def]
+    """A stand-in for sha512-crypt of the same form, quick enough for 10,000 boxes, counted."""
+    from switch_hosted_controller import egress_lists
+
+    calls = {"n": 0}
+
+    def quick(password: str, salt: str, rounds: int | None = None) -> str:
+        calls["n"] += 1
+        digest = base64.b64encode(hashlib.sha512(f"{salt}{password}".encode()).digest()).decode()
+        return f"$6${salt[:16]}${digest[:86].replace('+', '.')}"
+
+    monkeypatch.setattr(egress_lists, "sha512_crypt", quick)
+    return calls
+
+
+@pytest.mark.parametrize("layout", ["per-box", "sharded"])
+def test_after_a_restart_a_new_box_gets_its_login_before_the_others_are_proved_again(
+    layout, monkeypatch
+):
+    """A restarted generator knows no login, so its first pass proves all 10,000 again (minutes of hashing). A box
+    made meanwhile mustn't wait behind that: its login is written, and its hash is in squid's copy, in the first
+    write, before any other box's login is even read; a removed box's lines go in that write too. Then the rest are
+    read and checked, and nothing they hold changes."""
+    from switch_hosted_controller.egress_lists import LoginCache
+
+    _quick_counted(monkeypatch)
+    old = [
+        BoxEgress(f"agents-box-k1-{n:016x}", ("github",), split=n % 20 != 0) for n in range(10_000)
+    ]
+    gone, new = old[7], BoxEgress("agents-box-k1-ffffffffffffffff", ("github",), split=True)
+    kube = OrderedKube({b.namespace: {} for b in old}, watch=new.user)
+    reconcile_once(kube, old, PROXY, layout=layout, cache=LoginCache())  # before the restart
+    logins = {ns: dict(v) for ns, v in kube.logins.items()}
+    kube.logins[new.namespace] = {}
+    kube.events.clear()
+    now = [b for b in old if b is not gone] + [new]
+    result = reconcile_once(
+        kube, now, PROXY, layout=layout, cache=LoginCache()
+    )  # a fresh cache: restarted
+
+    first_old_read = next(
+        i for i, (kind, ns) in enumerate(kube.events) if kind == "read" and ns != new.namespace
+    )
+    before = kube.events[:first_old_read]
+    assert ("read", new.namespace) in before and ("login", new.namespace) in before
+    assert any(kind in ("passwd", "shard") and mark == "has-new" for kind, mark in before)
+    assert result.deferred == len(now) - 1
+    # Every other box was then read and proved, and kept its login; the removed box's lines are gone.
+    assert sum(1 for kind, _ in kube.events if kind == "read") == len(now)
+    assert all(kube.logins[b.namespace] == logins[b.namespace] for b in now if b is not new)
+    text = kube.passwd_text + "".join(s.get(f"passwd-{n}", "") for n, s in enumerate(kube.shards))
+    assert f"{gone.user}:" not in text and f"{new.user}:" in text
+
+
+def test_a_warm_cache_makes_one_write_a_pass():
+    from switch_hosted_controller.egress_lists import LoginCache
+
+    boxes = [BoxEgress(f"agents-user-k1-{n:x}", ()) for n in range(5)]
+    kube = OrderedKube({b.namespace: {} for b in boxes}, watch="box-k1-new")
+    cache = LoginCache(lambda: 0.0)
+    assert (
+        reconcile_once(kube, boxes, PROXY, cache=cache).deferred == 0
+    )  # nothing known to squid yet: no deferral
+    kube.logins["agents-user-k1-new"] = {}
+    kube.events.clear()
+    result = reconcile_once(kube, [*boxes, BoxEgress("agents-user-k1-new", ())], PROXY, cache=cache)
+    assert result.deferred == 0 and [k for k, _ in kube.events].count("passwd") == 1
