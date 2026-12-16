@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -411,6 +412,122 @@ async def test_a_bridge_that_cannot_withdraw_is_still_removed(
     async with session_factory() as session:
         assert await CollaborationBridgeStore().get(session, bridge_id) is None
     assert "could not let go" in caplog.text
+
+
+class _Sibling:
+    """A bridge running here beside the one removed: its tenant, whether this
+    process holds it, and whether it was told."""
+
+    def __init__(self, tenant_id: str, *, active: bool) -> None:
+        self.tenant_id = tenant_id
+        self.active = active
+        self.adapter = self
+        self.told = 0
+
+    def tenant_bridge_removed(self) -> None:
+        self.told += 1
+
+    async def withdraw(self) -> None:
+        return None
+
+    async def stop(self) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_removing_a_bridge_tells_the_tenants_bridges_held_here(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Once the row is gone, so a sibling reading the tenant's bridges no
+    longer finds it; a quiet copy and another tenant's bridge are not told."""
+    service = _service(session_factory, _ClientLifecycle())
+    async with session_factory() as session:
+        bridge_id, _ = await _make_bridge(session)
+        sibling_id, _ = await _make_bridge(session)
+        await session.commit()
+    held = _Sibling(TENANT_ZERO_ID, active=True)
+    quiet = _Sibling(TENANT_ZERO_ID, active=False)
+    elsewhere = _Sibling("another-tenant", active=True)
+    service._bridges[bridge_id] = _Sibling(TENANT_ZERO_ID, active=True)  # type: ignore[assignment]
+    service._bridges["held"] = held  # type: ignore[assignment]
+    service._bridges["quiet"] = quiet  # type: ignore[assignment]
+    service._bridges["elsewhere"] = elsewhere  # type: ignore[assignment]
+    stored_when_told: list[frozenset[str]] = []
+
+    async def record() -> None:
+        stored_when_told.append(await service._tenant_bridge_ids(TENANT_ZERO_ID))
+
+    pending: list[Any] = []
+    held.tenant_bridge_removed = lambda: pending.append(record())  # type: ignore[method-assign]
+
+    await service.remove(bridge_id)
+    for reading in pending:
+        await reading
+
+    assert stored_when_told == [frozenset({sibling_id})]
+    assert quiet.told == 0
+    assert elsewhere.told == 0
+
+
+@pytest.mark.asyncio
+async def test_a_bridge_removed_elsewhere_tells_the_tenants_bridges_held_here(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    service = _service(session_factory, _ClientLifecycle())
+    async with session_factory() as session:
+        bridge_id, _ = await _make_bridge(session)
+        await session.commit()
+    held = _Sibling(TENANT_ZERO_ID, active=True)
+    service._bridges[bridge_id] = _Sibling(TENANT_ZERO_ID, active=False)  # type: ignore[assignment]
+    service._bridges["held"] = held  # type: ignore[assignment]
+    async with session_factory() as session:
+        await CollaborationBridgeStore().delete(session, bridge_id)
+        await session.commit()
+
+    await service.reconcile_bridge(bridge_id)
+
+    assert bridge_id not in service._bridges
+    assert held.told == 1
+
+
+@pytest.mark.asyncio
+async def test_a_bridge_switched_off_elsewhere_tells_nobody(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A bridge that is only inactive still exists, and keeps what it made."""
+    service = _service(session_factory, _ClientLifecycle())
+    async with session_factory() as session:
+        bridge_id, _ = await _make_bridge(session)
+        bridge = await CollaborationBridgeStore().get(session, bridge_id)
+        assert bridge is not None
+        bridge.status = "inactive"
+        await session.commit()
+    held = _Sibling(TENANT_ZERO_ID, active=True)
+    service._bridges[bridge_id] = _Sibling(TENANT_ZERO_ID, active=False)  # type: ignore[assignment]
+    service._bridges["held"] = held  # type: ignore[assignment]
+
+    await service.reconcile_bridge(bridge_id)
+
+    assert bridge_id not in service._bridges
+    assert held.told == 0
+
+
+@pytest.mark.asyncio
+async def test_a_switched_off_bridge_still_counts_as_the_tenants(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """What a bridge made is left alone while the bridge exists, running or
+    not: it may be switched back on."""
+    service = _service(session_factory, _ClientLifecycle())
+    async with session_factory() as session:
+        running_id, _ = await _make_bridge(session)
+        off_id, _ = await _make_bridge(session)
+        bridge = await CollaborationBridgeStore().get(session, off_id)
+        assert bridge is not None
+        bridge.status = "inactive"
+        await session.commit()
+
+    assert await service._tenant_bridge_ids(TENANT_ZERO_ID) == {running_id, off_id}
 
 
 class _RegisteringClientLifecycle(_ClientLifecycle):

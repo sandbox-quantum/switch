@@ -1490,6 +1490,9 @@ class CollaborationBridgeLifecycleService:
             adapter.set_hold_check(lambda: self._owned.surely_holds(bridge_id))
             adapter.set_tenant_id(tenant_id)
             adapter.set_bridge_id(bridge_id)
+            adapter.set_tenant_bridges_reader(
+                lambda: self._tenant_bridge_ids(tenant_id)
+            )
             adapter.set_session_factory(self._session_factory)
             adapter.set_outbound_policy(self._config.outbound_policy)
             adapter.set_feature_flags(self._config.feature_flags)
@@ -2472,8 +2475,11 @@ class CollaborationBridgeLifecycleService:
                     "Collaboration bridge %s was removed elsewhere; stopping it",
                     bridge_id,
                 )
+                running = self._bridges.get(bridge_id)
                 await self._owned.drop(bridge_id)
                 await self.stop(bridge_id)
+                if bridge is None and running is not None:
+                    self._tell_tenant_bridge_removed(running.tenant_id)
             return
         if not self._owned.wants(bridge_id):
             # New here: which process holds it is settled first, so it starts
@@ -2715,6 +2721,7 @@ class CollaborationBridgeLifecycleService:
             len(removed),
         )
         self._announce(bridge_id)
+        self._tell_tenant_bridge_removed(tenant_id)
 
         if bridge is not None:
             emit_safely(
@@ -2853,6 +2860,22 @@ class CollaborationBridgeLifecycleService:
             )
             for bridge_id in sorted(self._started)
         ]
+
+    async def _tenant_bridge_ids(self, tenant_id: str) -> frozenset[str]:
+        """Every bridge `tenant_id` has stored, running or not
+        (`PlatformAdapter.set_tenant_bridges_reader`)."""
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            return frozenset(
+                bridge.id for bridge in await self._bridge_store.get_all(session)
+            )
+
+    def _tell_tenant_bridge_removed(self, tenant_id: str) -> None:
+        """A bridge of `tenant_id` is gone: each of the tenant's bridges this
+        process holds clears up after it (`PlatformAdapter.
+        tenant_bridge_removed`)."""
+        for sibling in self.bridges_for_tenant(tenant_id):
+            if sibling.active:
+                sibling.adapter.tenant_bridge_removed()
 
     def bridges_for_tenant(self, tenant_id: str) -> list[CollaborationCore]:
         """Running bridges belonging to `tenant_id`, and none other.

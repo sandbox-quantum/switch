@@ -2928,6 +2928,28 @@ class PlatformAdapter(ABC):
         """
         return None
 
+    def set_tenant_bridges_reader(
+        self, read: Callable[[], Awaitable[frozenset[str]]]
+    ) -> None:
+        """How the adapter reads the ids of every messaging-app connection
+        its tenant has now, this one included.
+
+        Default is a no-op. Slack uses it to tell a user group left behind by
+        a connection that was deleted from one a connection still keeps.
+        """
+        return None
+
+    def tenant_bridge_removed(self) -> None:
+        """Another of the tenant's connections was removed, and this process
+        holds this one. Called by the lifecycle in every process that ran a
+        copy of the removed one.
+
+        Default is a no-op. Slack switches off the agent user groups the
+        removed connection left behind, which its own token can no longer do
+        once its app is uninstalled.
+        """
+        return None
+
     def set_tenant_id(self, tenant_id: str) -> None:
         """Tell the adapter which tenant its bridge belongs to.
 

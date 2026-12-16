@@ -366,6 +366,16 @@ version of their own to them without also giving them a release of their own.
   An edit that keeps the connection's workspace now goes ahead and the
   duplicate is logged. Moving a connection onto a workspace another one holds
   is still refused, and so is any duplicate in another Switch workspace.
+- **Slack suggests each agent once after you delete an old connection.**
+  Slack's `@` menu shows user groups from every workspace in an Enterprise
+  org, so every Switch app that made agent groups showed each agent again.
+  Deleting a connection left its groups on, and nothing could turn them off
+  once its app was uninstalled. The Slack connection that stays now turns
+  them off in the background, in every workspace it's in, at Slack's pace
+  (about 20 a minute). It only turns off a group when it already keeps its
+  own group for that agent, and only if the connection that made it is gone.
+  Groups that can't be traced to one of your agents are counted in the log
+  and left alone.
 - **One stuck box removal no longer holds up every other.** The box operator
   lets go of a removal that hasn't moved on for 15 minutes and logs
   `Box operator ALERT: removal of <namespace> stuck: <reason>`, naming the
