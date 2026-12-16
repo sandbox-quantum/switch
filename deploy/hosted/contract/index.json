@@ -1334,7 +1334,7 @@
     },
     {
       "path": "log-lines.json",
-      "sha256": "0f44f7919f00a10933edac77e8a6cd0eebbb8566d196c8fb12ebb1eb5b694f40"
+      "sha256": "3fc904e44ede9b749642343de3cb1bd048af0ce440653ec80f2949ce37bff536"
     },
     {
       "path": "rbac.json",

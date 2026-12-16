@@ -2000,6 +2000,8 @@ LOG_LINES: list[dict[str, Any]] = [
      "source": "box_image_rollout.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the box image update pass keeps failing",
      "source": "box_operator.py", "pages": True},
+    {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: Core keeps refusing the movable boxes",
+     "source": "box_operator.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: no configured canary box is live",
      "source": "box_image_rollout.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the canary gate has held the box image rollout",

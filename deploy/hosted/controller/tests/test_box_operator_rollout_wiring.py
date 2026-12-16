@@ -874,3 +874,37 @@ def test_canary_needs_core_is_read_and_checked() -> None:
     assert cfg(rollout={"canary_needs_core": False}).rollout.canary_needs_core is False
     with pytest.raises(ConfigError):
         cfg(rollout={"canary_needs_core": "no"})
+
+
+def test_core_refusing_the_movable_boxes_for_two_hours_pages_once(caplog) -> None:  # type: ignore[no-untyped-def]
+    """Without the list, Core goes back to stopping every box behind, with deadlines from publication: fine for a
+    moment (a Core from before mid-deploy), worth a page when it lasts."""
+    from urllib.error import HTTPError
+
+    class RefusingMovable(FakeCore):
+        accept = False
+
+        def claim(self, report=None):  # type: ignore[no-untyped-def]
+            self.reports.append(report)
+            if report and "rollout_movable" in report and not self.accept:
+                raise HTTPError("/claim", 422, "unknown key", {}, None)  # type: ignore[arg-type]
+            return None
+
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A}
+    clock = Clock()
+    core = RefusingMovable()
+    op = BoxOperator(
+        core, kube, cfg(allowed_images=[OLD]), clock=clock, rollout_kube=RolloutKube([BOX_A])
+    )
+    caplog.set_level("ERROR")
+    for _ in range(3):
+        op.run_once()
+        clock.now += 3601
+    op.run_once()
+    alerts = [r for r in caplog.records if "Core keeps refusing the movable boxes" in r.message]
+    assert len(alerts) == 1
+    core.accept = True
+    clock.now += 3601
+    op.run_once()
+    assert op._movable_refused_since is None

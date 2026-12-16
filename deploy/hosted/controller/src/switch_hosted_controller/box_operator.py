@@ -582,6 +582,9 @@ INVENTORY_KEYS = ("boxes_live", "ceiling", "boxes", "rollout")
 # the inventory kept, and that's how it's sent for INVENTORY_RETRY_S. So Core and the operator can be deployed in
 # either order.
 MOVABLE_KEY = "rollout_movable"
+# Core refusing the movable list this long (a Core from before left in place, or a list it won't take) raises an
+# ALERT: meanwhile Core stops every box behind, with deadlines counted from publication.
+MOVABLE_REFUSED_ALERT_S = 2 * 3600.0
 PROBE_NAMESPACE = box_namespace("k1-0000000000000000")
 PROBE_MACHINE = "00000000-0000-4000-8000-000000000000"
 # Bumped with any change to what a box is made of; with the image digest, Core's `template_revision`. Core retires
@@ -1921,6 +1924,8 @@ class BoxOperator:
         self._t2_refused_until = 0.0
         self._inventory_refused_until = 0.0
         self._movable_refused_until = 0.0
+        self._movable_refused_since: float | None = None
+        self._movable_refused_alerted = False
         self._removal: dict[str, Any] | None = (
             None  # the removal this operator holds: machine, namespace, token
         )
@@ -1992,7 +1997,11 @@ class BoxOperator:
     def _claim(self) -> dict | None:
         report = self.report()
         try:
-            return self._core.claim(report)
+            claimed = self._core.claim(report)
+            if MOVABLE_KEY in report:
+                self._movable_refused_since = None
+                self._movable_refused_alerted = False
+            return claimed
         except HTTPError as error:
             if error.code != 422 or not (
                 MOVABLE_KEY in report or any(key in report for key in INVENTORY_KEYS)
@@ -2002,6 +2011,7 @@ class BoxOperator:
             # Most likely a Core from before the movable list and the `critical` stage: try again in the words it
             # takes, keeping the inventory.
             self._movable_refused_until = self._clock() + INVENTORY_RETRY_S
+            self._note_movable_refused()
             logger.info(
                 "Core doesn't take the movable boxes or the critical stage; claiming without them for an hour."
             )
@@ -2016,6 +2026,21 @@ class BoxOperator:
         self._inventory_refused_until = self._clock() + INVENTORY_RETRY_S
         logger.info("Core doesn't take the box map report; claiming without it for an hour.")
         return self._core.claim({k: v for k, v in report.items() if k not in INVENTORY_KEYS})
+
+    def _note_movable_refused(self) -> None:
+        now = self._clock()
+        if self._movable_refused_since is None:
+            self._movable_refused_since = now
+        elif (
+            not self._movable_refused_alerted
+            and now - self._movable_refused_since >= MOVABLE_REFUSED_ALERT_S
+        ):
+            self._movable_refused_alerted = True
+            logger.error(
+                "Box operator ALERT: Core keeps refusing the movable boxes: %d hours; it stops every box behind,"
+                " with deadlines from publication, until it takes them",
+                int((now - self._movable_refused_since) // 3600),
+            )
 
     def run_once(self) -> bool:
         """Takes the held removal one step on, then claims and makes at most one box. False when Core had nothing
