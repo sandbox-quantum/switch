@@ -47,6 +47,7 @@ from .box_image_rollout import (
     RolloutKube,
     RolloutSettings,
     drain_backlog,
+    move_first,
     rollout_pass,
     rollout_summary,
     short_digest,
@@ -1989,6 +1990,10 @@ class BoxOperator:
         self._canaries_checked_for: str | None = None
         # The (target, generation) Core last echoed back.
         self._generation_told: tuple[str, int] | None = None
+        # When Core was last asked, and whether its answer named boxes to move first (then it's asked every few
+        # seconds).
+        self._asked_at: float | None = None
+        self._move_first_pending = False
         self._clock = clock
         self._sleep = sleep
         self._names_admitted = False
@@ -2494,6 +2499,11 @@ class BoxOperator:
             return
         every = CRITICAL_RECHECK_S if self._rollout.critical_left else ROLLOUT_RECHECK_S
         if self._rollout_checked is not None and now - self._rollout_checked < every:
+            if self._move_first_pending and (
+                self._asked_at is None or now - self._asked_at >= CRITICAL_RECHECK_S
+            ):
+                self._ask_core(now)
+                self._save_rollout(now)
             return
         self._rollout_checked = now
         rollout = self._config.rollout
@@ -2588,10 +2598,18 @@ class BoxOperator:
         tell = self._generation_told != generation
         if (
             short is None
-            or not (ask or wake or canaries or tell)
+            or not (
+                ask
+                or wake
+                or canaries
+                or tell
+                or self._move_first_pending
+                or self._rollout.critical_left
+            )
             or now < self._health_refused_until
         ):
             return
+        self._asked_at = now
         report: dict[str, Any] = {
             "image": short,
             "check": ask,
@@ -2625,6 +2643,24 @@ class BoxOperator:
         ):
             logger.warning("Box health from Core not understood; not used.")
             return
+        first = answer.get("move_first")
+        held = [ns for ns in first if isinstance(ns, str)] if isinstance(first, list) else []
+        self._move_first_pending = bool(held)
+        if held and self._rollout_kube is not None:
+            rollout = self._config.rollout
+            move_first(
+                self._rollout_kube,
+                self._rollout,
+                RolloutSettings(
+                    image=self._config.image,
+                    allowed=self._config.allowed_images,
+                    canary=rollout.canary,
+                    paused=rollout.paused,
+                    urgency=rollout.urgency,
+                ),
+                held[:MAX_HEALTH_ASKED],
+                now,
+            )
         if answer.get("generation") == self._rollout.generation:
             self._generation_told = generation
         if canaries:

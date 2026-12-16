@@ -1,0 +1,156 @@
+"""A box behind on a critical box image update never starts on the old image.
+
+When a message would wake an asleep box that hasn't received a critical update
+yet (by the stacked-urgency rule: a critical target Core has seen comes after
+the image the box runs, or it runs none Core kept), Core holds the wake
+(`cloud_machines.wake_held_at`) and asks the operator to move the box first
+(`move_first` in its health answer). The hosted sweep wakes the box once it
+reports a newer image, or after `CRITICAL_WAKE_HOLD` anyway, on the old image,
+with an alert: nobody is left without their agents.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from switch_core.db.models import CloudMachine
+from switch_core.db.stores.box_update_store import SeenTarget, seen_targets
+from switch_core.db.stores.hosted_machine_store import (
+    CloudMachineConflict,
+    CloudMachineStore,
+    idle_sleeping,
+)
+from switch_core.observability.hosted import record_machine_event
+from switch_core.tenant_context import no_tenant
+from switch_core.visibility.box_facts import BOX_KEY
+from switch_core.visibility.box_identity import box_keyed_id_at
+from switch_core.visibility.box_provision import box_namespace_for
+from switch_core.visibility.keyed_id import KeyedIdKey
+
+logger = logging.getLogger(__name__)
+
+#: The longest a wake is held for the operator to move the box first.
+CRITICAL_WAKE_HOLD = timedelta(minutes=2)
+
+
+def behind_on_critical(seen: list[SeenTarget], running: str | None) -> bool:
+    """Whether a box running `running` hasn't received a critical update Core
+    has seen (`seen`, oldest first): one after the latest it runs, or any if
+    it runs none of them (or isn't known)."""
+    on = -1
+    if isinstance(running, str):
+        on = max(
+            (i for i, t in enumerate(seen) if running.startswith(t.digest)), default=-1
+        )
+    return any(t.severity == "critical" for t in seen[on + 1 :])
+
+
+async def hold_for_critical(
+    session: AsyncSession, machine: CloudMachine, now: datetime
+) -> bool:
+    """Called with the machine locked, just before a wake: whether to hold
+    it, asleep, for the operator to move it first. Holds an asleep box
+    behind on a critical update for up to `CRITICAL_WAKE_HOLD`; past that,
+    the wake goes ahead on the old image, with an alert. The caller
+    commits."""
+    if not idle_sleeping(machine):
+        return False
+    running = ((machine.heartbeat or {}).get(BOX_KEY) or {}).get("image")
+    if not behind_on_critical(await seen_targets(session), running):
+        machine.wake_held_at = None
+        return False
+    if machine.wake_held_at is None:
+        machine.wake_held_at = now
+        logger.info(
+            "Box %s is behind on a critical update: its wake is held for the move.",
+            machine.id,
+        )
+        return True
+    if now - machine.wake_held_at < CRITICAL_WAKE_HOLD:
+        return True
+    _expired(machine)
+    return False
+
+
+def _expired(machine: CloudMachine) -> None:
+    machine.wake_held_at = None
+    logger.error(
+        "Box update ALERT: a box behind on a critical update wasn't moved within"
+        " the hold; woken on its old image: machine=%s",
+        machine.id,
+    )
+
+
+async def release_held_wakes(
+    session_factory: async_sessionmaker[AsyncSession], now: datetime
+) -> list[str]:
+    """Each held wake, read again under its machine's lock: woken once the box
+    runs a newer image, or once the hold has run out (on the old image, with
+    an alert); let go if something else woke or held the box. The boxes
+    woken."""
+    with no_tenant():
+        async with session_factory() as session:
+            held = list(
+                await session.scalars(
+                    select(CloudMachine.id).where(
+                        CloudMachine.wake_held_at.is_not(None)
+                    )
+                )
+            )
+            await session.commit()
+    woken = []
+    store = CloudMachineStore()
+    for machine_id in held:
+        try:
+            with no_tenant():
+                async with session_factory() as session:
+                    machine = await store.locked(session, machine_id)
+                    if machine is None or machine.wake_held_at is None:
+                        await session.commit()
+                        continue
+                    if not idle_sleeping(machine) or machine.state == "deleted":
+                        machine.wake_held_at = None
+                        await session.commit()
+                        continue
+                    running = ((machine.heartbeat or {}).get(BOX_KEY) or {}).get(
+                        "image"
+                    )
+                    if behind_on_critical(await seen_targets(session), running):
+                        if now - machine.wake_held_at < CRITICAL_WAKE_HOLD:
+                            await session.commit()
+                            continue
+                        _expired(machine)
+                    machine.wake_held_at = None
+                    try:
+                        store.start(machine, now)
+                    except CloudMachineConflict:
+                        await session.commit()
+                        continue
+                    record_machine_event(session, "woken", "message", machine.backend)
+                    await session.commit()
+                    woken.append(machine_id)
+        except Exception as exc:
+            logger.error(
+                "Held box wake failed for machine %s (%s)",
+                machine_id,
+                type(exc).__name__,
+            )
+    return woken
+
+
+async def held_namespaces(session: AsyncSession, key: KeyedIdKey) -> list[str]:
+    """The namespaces of the boxes whose wake is held for a critical update's
+    move: the operator moves these first."""
+    rows = await session.execute(
+        select(CloudMachine.id, CloudMachine.box_generation).where(
+            CloudMachine.wake_held_at.is_not(None), CloudMachine.backend == "box"
+        )
+    )
+    return sorted(
+        box_namespace_for(box_keyed_id_at(key, machine_id, generation or 0))
+        for machine_id, generation in rows.all()
+    )

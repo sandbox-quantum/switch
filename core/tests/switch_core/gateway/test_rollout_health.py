@@ -119,6 +119,7 @@ async def test_the_operator_hears_which_boxes_are_healthy_on_its_target(
         "owners": {mine: KEY.keyed_id(KeyedIdKind.USER, app.owner.id)},
         "customer_canaries": [],
         "generation": None,
+        "move_first": [],
     }
 
     await _set(
@@ -205,6 +206,7 @@ async def test_an_operator_from_before_asks_nothing_to_be_woken(
         "owners": {},
         "customer_canaries": [],
         "generation": None,
+        "move_first": [],
     }
 
 
@@ -326,3 +328,13 @@ async def test_the_operator_s_urgency_is_kept_with_its_target(provisioner_app) -
     async with app.factory() as session:
         seen = await seen_targets(session)
     assert [(t.digest, t.severity) for t in seen] == [(f"sha256:{SHORT}", "critical")]
+
+
+async def test_core_asks_the_operator_to_move_a_held_box_first(provisioner_app) -> None:  # noqa: F811
+    app = provisioner_app
+    mine = _namespace(app.machine_id)
+    await _set(
+        app, wake_held_at=datetime.now(UTC), desired_state="stopped", stop_reason="idle"
+    )
+    answer = await _ask(app, [])
+    assert answer.json()["move_first"] == [mine]

@@ -71,6 +71,7 @@ from switch_core.visibility.box_updates import (
     customer_canaries,
     wake_canaries,
 )
+from switch_core.visibility.critical_wake import held_namespaces
 from switch_core.visibility.dependencies import process_keyed_id_key
 from switch_core.visibility.guards import get_operator_list
 from switch_core.visibility.operators import OperatorList
@@ -275,6 +276,9 @@ class RolloutHealthAnswer(BaseModel):
     owners: dict[str, str] | None = None
     # The canaries asked about that are a customer's box, not the team's.
     customer_canaries: list[str] = []
+    # Boxes whose wake Core holds because they're behind on a critical
+    # update: the operator moves these first, then Core wakes them.
+    move_first: list[str] = []
 
 
 class StepReport(BaseModel):
@@ -390,6 +394,7 @@ async def rollout_health(
         if body.canaries
         else []
     )
+    first = await held_namespaces(session, key)
     await session.commit()
     return RolloutHealthAnswer(
         image=body.image,
@@ -401,6 +406,7 @@ async def rollout_health(
         owners=health.owners,
         customer_canaries=customers,
         generation=body.generation,
+        move_first=first,
     )
 
 

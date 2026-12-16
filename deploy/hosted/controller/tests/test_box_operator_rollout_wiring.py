@@ -1098,3 +1098,51 @@ def test_while_boxes_are_behind_on_a_critical_update_passes_come_every_few_secon
     op.run_once()
     assert rollout_kube.reads == reads
     assert CRITICAL_RECHECK_S <= 10
+
+
+def test_a_box_core_holds_for_a_critical_move_is_moved_at_once_gate_or_not() -> None:
+    """Core holds a woken box's start because it's behind on a critical update (the operator may not know: its
+    history lost, say). The operator moves it as soon as Core says, past the canary gate."""
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
+    rollout_kube = RolloutKube([BOX_A, BOX_B])
+    clock = Clock()
+    op = operator(kube, rollout_kube, clock, rollout={"canary": [BOX_A]})
+    held: list[str] = []
+    op._core.health = lambda report: {
+        "image": report["image"],
+        "healthy": [],
+        "not_healthy": [],
+        "move_first": list(held),
+        "generation": report.get("generation"),
+    }
+    op.run_once()
+    assert rollout_kube.written == [(BOX_A, TARGET)]  # B waits for the canary
+    held.append(BOX_B)
+    clock.now += ROLLOUT_RECHECK_S
+    op.run_once()
+    assert (BOX_B, TARGET) in rollout_kube.written
+    assert op._rollout.moved[BOX_B].stage == "critical"
+
+
+def test_while_core_holds_wakes_the_operator_asks_again_within_seconds() -> None:
+    from switch_hosted_controller.box_operator import CRITICAL_RECHECK_S
+
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A}
+    rollout_kube = RolloutKube([BOX_A])
+    rollout_kube.sts[BOX_A]["spec"]["replicas"] = 1
+    clock = Clock()
+    op = operator(kube, rollout_kube, clock, rollout={})
+    op._core.health = lambda report: {
+        "image": report["image"],
+        "healthy": [],
+        "not_healthy": [],
+        "move_first": ["agents-box-k1-00000000000000ee"],
+        "generation": report.get("generation"),
+    }
+    op.run_once()
+    asked = len(op._core.health_asked)
+    clock.now += CRITICAL_RECHECK_S
+    op.run_once()
+    assert len(op._core.health_asked) == asked + 1

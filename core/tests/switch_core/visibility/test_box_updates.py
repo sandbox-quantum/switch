@@ -1621,3 +1621,98 @@ async def test_a_critical_stop_limit_can_be_set_as_a_safety_valve(
         StopLimits(quiet=1, deadline=1, critical=4),
     )
     assert len(result.stopped) == 4
+
+
+# ── a box behind on a critical update never starts on the old image ──
+
+
+async def _critical_published(session_factory) -> None:  # type: ignore[no-untyped-def]
+    from switch_core.db.stores.box_update_store import record_target
+
+    async with session_factory() as session:
+        await record_target(
+            session,
+            image=U1_IMAGE,
+            severity="critical",
+            published_at=T0,
+            source="config",
+            now=T0,
+        )
+        await session.commit()
+
+
+async def _asleep_on(session_factory, image: str) -> str:  # type: ignore[no-untyped-def]
+    machine_id = await _box(session_factory, stop_reason="idle", desired="stopped")
+    await _report(session_factory, machine_id, image)
+    return machine_id
+
+
+async def _hold(session_factory, machine_id: str, now: datetime) -> bool:  # type: ignore[no-untyped-def]
+    from switch_core.db.stores.hosted_machine_store import CloudMachineStore
+    from switch_core.visibility.critical_wake import hold_for_critical
+
+    async with session_factory() as session:
+        machine = await CloudMachineStore().locked(session, machine_id)
+        held = await hold_for_critical(session, machine, now)
+        await session.commit()
+    return held
+
+
+async def test_a_message_to_a_box_behind_on_critical_holds_its_wake_until_it_is_moved(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    await _critical_published(session_factory)
+    machine_id = await _asleep_on(session_factory, A_DIGEST)
+    at = T0 + timedelta(minutes=1)
+    assert await _hold(
+        session_factory, machine_id, at
+    )  # held, not woken on the old image
+    assert await _state(session_factory, machine_id) == ("stopped", "idle")
+    # The operator moves it: the scaler reports the new image, and the sweep wakes it.
+    await _report(session_factory, machine_id, digest_of(U1_IMAGE))
+    result = await sweep_box_updates(
+        session_factory,
+        _Pending(None, []),
+        _Turns(),
+        _Notices(),
+        at + timedelta(seconds=15),
+    )
+    assert result.woken == [machine_id]
+    assert await _state(session_factory, machine_id) == ("running", None)
+
+
+async def test_a_held_wake_goes_ahead_on_the_old_image_after_the_hold_with_an_alert(
+    session_factory: async_sessionmaker[AsyncSession], caplog: pytest.LogCaptureFixture
+) -> None:
+    from switch_core.visibility.critical_wake import CRITICAL_WAKE_HOLD
+
+    await _critical_published(session_factory)
+    machine_id = await _asleep_on(session_factory, A_DIGEST)
+    at = T0 + timedelta(minutes=1)
+    assert await _hold(session_factory, machine_id, at)
+    caplog.set_level("ERROR")
+    early = await sweep_box_updates(
+        session_factory,
+        _Pending(None, []),
+        _Turns(),
+        _Notices(),
+        at + timedelta(seconds=30),
+    )
+    assert early.woken == []
+    late = await sweep_box_updates(
+        session_factory,
+        _Pending(None, []),
+        _Turns(),
+        _Notices(),
+        at + CRITICAL_WAKE_HOLD,
+    )
+    assert late.woken == [machine_id]
+    assert "ALERT" in caplog.text and "old image" in caplog.text
+
+
+async def test_a_box_not_behind_on_critical_wakes_as_usual(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    await _critical_published(session_factory)
+    on_it = await _asleep_on(session_factory, digest_of(U1_IMAGE))
+    assert not await _hold(session_factory, on_it, T0 + timedelta(minutes=1))

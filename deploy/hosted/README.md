@@ -374,6 +374,13 @@ with no setting) within 2 days.
   stopped. A box with no reply running stops straight away; a running reply
   is cut 15 minutes after the email.
 
+A box behind on a critical update never starts on its old image. A message
+to one that's asleep and not yet moved holds its wake: Core asks the operator
+to move it first (the operator asks Core every few seconds while any wake is
+held), and wakes it as soon as it runs the new image. If it isn't moved within
+2 minutes (the operator down, say), Core wakes it on the old image anyway and
+raises an alert, so nobody is left without their agents.
+
 When an update is published on top of another, every box goes to the newest
 image, at the highest urgency among the updates it hasn't received yet: a box
 still behind a critical update is handled exactly as for a critical update

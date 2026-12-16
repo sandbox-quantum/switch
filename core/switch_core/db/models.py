@@ -933,6 +933,10 @@ class CloudMachine(Base):
     #: When the machine first became ready, at any revision. Telemetry tells a
     #: new machine from one starting again by it.
     first_ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When Core held a wake of this box, asleep and behind on a critical box
+    #: image update, so it's moved first and never starts on the old image
+    #: (`visibility.box_updates.hold_for_critical`). Null: no wake held.
+    wake_held_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # When its owner last claimed it, new or brought back (`claim`): the
     # onboarding grace runs from here while it has no agents yet.
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

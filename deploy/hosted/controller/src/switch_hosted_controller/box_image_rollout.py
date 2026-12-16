@@ -766,6 +766,30 @@ def _move_pass(
     return at
 
 
+def move_first(
+    kube: RolloutKube, state: Rollout, settings: RolloutSettings, namespaces: list[str], now: float
+) -> int:
+    """Move the boxes Core holds a wake for (behind on a critical update) right away, gate or not: each read again
+    just before its write and moved only if asleep and not on the target yet. How many moved."""
+    if state.stopped is not None or settings.paused or state.image != settings.image:
+        return 0
+    current: dict[str, dict] = {}
+    for ns in namespaces:
+        try:
+            sts = kube.statefulset(ns)
+        except Exception as error:  # Core asks again
+            logger.warning("Box not read for its move (%s): namespace=%s", type(error).__name__, ns)
+            continue
+        if sts is not None and _asleep(sts) and not _on(sts, settings.image):
+            current[ns] = sts
+    moved = _move_asleep(
+        kube, list(current), current, "critical", settings, state, now, len(current)
+    )
+    if moved:
+        logger.info("Box image update moved %d box(es) Core holds a wake for.", moved)
+    return moved
+
+
 def drain_backlog(kube: RolloutKube, state: Rollout, settings: RolloutSettings, now: float) -> int:
     """The next chunk (`CRITICAL_CHUNK`) of the critical boxes a pass left (`Rollout.backlog`), each read again just
     before its write and moved only if still asleep. How many moved."""

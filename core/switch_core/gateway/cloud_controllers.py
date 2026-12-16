@@ -69,6 +69,7 @@ from switch_core.visibility.box_provision import (
     record_controllers_revoked,
     revived_at,
 )
+from switch_core.visibility.critical_wake import hold_for_critical
 
 # How recent the machine's last status report must be for its silence to count
 # as idle rather than as a machine that stopped reporting.
@@ -1320,6 +1321,10 @@ async def wake_controller_machine(
     # A box stopped as `turned_off` for another workspace (its only one then,
     # since joined by this one) wakes for this one: that workspace's controller
     # stays revoked and refused, so only this workspace's agents come back.
+    if idle_sleeping(machine) and await hold_for_critical(session, machine, now):
+        # Behind on a critical update: moved first, never started on the old
+        # image; the hosted sweep wakes it (`critical_wake`).
+        return machine
     if idle_sleeping(machine) or machine.stop_reason == "turned_off":
         store.start(machine, now)
         note_start_click(machine, now)

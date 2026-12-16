@@ -78,6 +78,7 @@ from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.visibility.box_facts import BOX_KEY
 from switch_core.visibility.box_identity import box_keyed_id_at
 from switch_core.visibility.box_provision import box_namespace_for
+from switch_core.visibility.critical_wake import release_held_wakes
 from switch_core.visibility.keyed_id import KeyedIdKind
 
 if TYPE_CHECKING:
@@ -1015,6 +1016,8 @@ async def sweep_box_updates(
     fails is logged, never retried, and never holds the stop. Each box in
     transactions of its own, so one failing leaves the rest."""
     result = SweepResult()
+    # Wakes held for a critical update's move first go before anything else.
+    result.woken.extend(await release_held_wakes(session_factory, now))
     found = await pending.read(now)
     target = found.target
     if target is None:
