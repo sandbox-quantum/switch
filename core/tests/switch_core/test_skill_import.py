@@ -351,7 +351,9 @@ async def test_import_slot_limit_holds_when_caller_cancels(
         release.set()
         # Until every worker has handed its slot back, so none leaks into the
         # next test.
-        await asyncio.to_thread(slots_back.wait, 5.0)
+        assert await asyncio.to_thread(slots_back.wait, 5.0), (
+            "a worker never handed its slot back"
+        )
 
 
 @pytest.mark.asyncio

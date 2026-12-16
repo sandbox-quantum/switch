@@ -1759,6 +1759,11 @@ class TestSkillsPhase2RealApp:
             assert "anchors or aliases" in listed["delivery_warning"]
             assert _bomb_reached() == {"parse"}
 
+        # read_skill skips an attached skill it cannot render, so it answers
+        # "not attached". The list above left its verdict in the render cache,
+        # which read_skill shares, so that goes first or nothing is judged here.
+        with skill_validation._RENDER_CACHE_LOCK:
+            skill_validation._RENDER_CACHE.clear()
         init_operations_protocol(
             SimpleNamespace(
                 session_factory=session_factory,
@@ -1770,7 +1775,7 @@ class TestSkillsPhase2RealApp:
         ):
             with pytest.raises(ValueError, match="not attached"):
                 await read_skill("legacy-alias-bomb")
-        assert "compose" not in _bomb_reached()
+        assert _bomb_reached() == {"parse"}
 
     async def test_round2_over_limit_patch_crafted_imports_and_unicode_guards(
         self, session_factory: async_sessionmaker[AsyncSession]

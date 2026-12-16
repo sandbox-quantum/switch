@@ -14,6 +14,9 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+# Far longer than a statement takes to reach a lock; only a stuck test gets here.
+_GIVE_UP_AFTER_SECONDS = 30.0
+
 
 async def until_blocked_by(session: AsyncSession, other: asyncio.Task[Any]) -> bool:
     """Return once a statement on another connection waits for a lock that
@@ -24,8 +27,13 @@ async def until_blocked_by(session: AsyncSession, other: asyncio.Task[Any]) -> b
     and asked of `pg_locks`: `pg_stat_activity` is a snapshot kept until the
     transaction ends, so the one that is open here would never see a newcomer.
     Each turn is a round trip to the database, so the loop yields without
-    sleeping, and it ends when `other` does.
+    sleeping, and it ends when `other` does. A task stuck on something other
+    than this lock would keep it turning, so it gives up after
+    `_GIVE_UP_AFTER_SECONDS` and says so; the limit is looked at between round
+    trips, never by cancelling one.
     """
+    loop = asyncio.get_running_loop()
+    give_up_at = loop.time() + _GIVE_UP_AFTER_SECONDS
     while not other.done():
         waiting = await session.scalar(
             text(
@@ -35,4 +43,10 @@ async def until_blocked_by(session: AsyncSession, other: asyncio.Task[Any]) -> b
         )
         if waiting:
             return True
+        if loop.time() > give_up_at:
+            raise AssertionError(
+                f"after {_GIVE_UP_AFTER_SECONDS:.0f} s the other task had neither "
+                "ended nor waited on this transaction's lock: it is stuck on "
+                "something else"
+            )
     return False
