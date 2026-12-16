@@ -111,7 +111,9 @@ def _owner_label(
     if user_id is not None and user_id in staying:
         name = names.get(user_id)
         if name:
-            return name
+            collapsed = " ".join(name.split())
+            if collapsed:
+                return collapsed
     return _FORMER_MEMBER_LABEL
 
 

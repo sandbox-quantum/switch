@@ -82,9 +82,14 @@ class SharedSkillFilesChangedError(ValueError):
     since the approval notice was posted."""
 
 
-def skill_extra_files_digest(files: Mapping[str, str]) -> str:
-    """Deterministic SHA-256 digest of a skill's extra files (paths and contents)."""
+def skill_attach_digest(*, title: str, content: str, files: Mapping[str, str]) -> str:
+    """Deterministic SHA-256 digest of a skill's title, SKILL.md content, and
+    extra files (paths and contents)."""
     digest = hashlib.sha256()
+    digest.update(title.encode("utf-8"))
+    digest.update(b"\x00")
+    digest.update(content.encode("utf-8"))
+    digest.update(b"\x00")
     for path in sorted(files):
         digest.update(path.encode("utf-8"))
         digest.update(b"\x00")
@@ -260,11 +265,16 @@ async def attach_skill_for_user(
         if any(s.id == locked_skill.id for s in existing):
             return locked_skill, False
         bundle = await store.load_bundle(session, locked_skill)
-        if skill_extra_files_digest(bundle.files) != expected_files_digest:
+        current_digest = skill_attach_digest(
+            title=locked_skill.title,
+            content=bundle.content,
+            files=bundle.files,
+        )
+        if current_digest != expected_files_digest:
             raise SharedSkillFilesChangedError(
-                "The files in this shared skill changed after the request was "
-                "made, so nothing was attached. Review the updated skill and "
-                "ask the agent again if you still want it."
+                "This shared skill changed after the request was made, so "
+                "nothing was attached. Review the updated skill and ask the "
+                "agent again if you still want it."
             )
     elif require_confirm_for_shared_extra_files and locked_skill.owner_id != user_id:
         existing = await store.list_agent_skills(session, agent_id, sharing_on=True)
@@ -277,7 +287,11 @@ async def attach_skill_for_user(
             raise SharedSkillNeedsConfirmationError(
                 skill=locked_skill,
                 files=extra_files,
-                files_digest=skill_extra_files_digest(bundle.files),
+                files_digest=skill_attach_digest(
+                    title=locked_skill.title,
+                    content=bundle.content,
+                    files=bundle.files,
+                ),
                 has_scripts=has_scripts,
             )
     added = await attach_skill_to_agent_checked(

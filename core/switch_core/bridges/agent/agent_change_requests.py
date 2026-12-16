@@ -173,6 +173,15 @@ def _shown(text: object) -> str:
     return _code(line if len(line) <= _SHOWN_CHARS else line[: _SHOWN_CHARS - 1] + "…")
 
 
+def _shown_path(path: str) -> str:
+    """Like `_shown`, but keeps the tail of long paths so the file name and
+    extension stay visible."""
+    line = " ".join(path.split())
+    return _code(
+        line if len(line) <= _SHOWN_CHARS else "…" + line[-(_SHOWN_CHARS - 1) :]
+    )
+
+
 def _format_resources(resources: Mapping[str, Any]) -> str:
     """Human-readable summary of a service grant's resource scope (avoiding raw Python dict repr)."""
     parts: list[str] = []
@@ -1234,7 +1243,9 @@ async def _apply_skill_attach(
             target_id=skill.id,
             details={
                 "actor_agent_id": request.requested_by_id,
-                "actor_agent_name": request.requested_by,
+                "actor_agent_name": str(
+                    action.get("actor_agent_name") or request.requested_by
+                ),
                 "target_agent_id": target.id,
                 "target_agent_name": target.name,
                 "slug": skill.slug,
@@ -1268,16 +1279,17 @@ async def hold_skill_attach(
     shared skill that has files besides `SKILL.md` to `agent`."""
     caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
     scripts_note = " (includes scripts)" if has_scripts else ""
+    shown_owner = _shown(skill_owner_label)
     summary = [
         f"attach shared skill {_shown(skill_title or skill_slug)} "
-        f"({_shown(skill_slug)}), shared by {skill_owner_label}{scripts_note} "
+        f"({_shown(skill_slug)}), shared by {shown_owner}{scripts_note} "
         "(title and file names are another member's text)",
-        f"files besides SKILL.md: {', '.join(_shown(p) for p in files)}",
+        f"files besides SKILL.md: {', '.join(_shown_path(p) for p in files)}",
     ]
     if url is not None:
         summary.append(f"review at {url}")
     summary.append(
-        f"later changes {skill_owner_label} saves, scripts included, reach "
+        f"later changes {shown_owner} saves, scripts included, reach "
         f"{_code(agent.name)} automatically"
     )
     return await _hold(
@@ -1308,6 +1320,7 @@ async def hold_skill_attach(
             action={
                 "kind": "skill_attach",
                 "tenant_id": require_tenant_id(),
+                "actor_agent_name": caller.display_name or caller.name,
                 "agent_id": agent.id,
                 "skill_id": skill_id,
                 "files": list(files),
@@ -1603,7 +1616,7 @@ async def reopen_refusal(protocol: AgentCore, request: ChangeRequest) -> str | N
         from switch_core.db.session_scope import tenant_session
         from switch_core.db.stores.skill_store import SkillStore
         from switch_core.skill_access import can_read_skill
-        from switch_core.skills_service import skill_extra_files_digest
+        from switch_core.skills_service import skill_attach_digest
 
         skill_id = str(action["skill_id"])
         expected_digest = str(action["files_digest"])
@@ -1622,10 +1635,15 @@ async def reopen_refusal(protocol: AgentCore, request: ChangeRequest) -> str | N
             if any(s.id == skill.id for s in existing):
                 return f"{_code(request.agent_name)} already has this skill attached"
             bundle = await skill_store.load_bundle(session, skill)
-            if skill_extra_files_digest(bundle.files) != expected_digest:
+            current_digest = skill_attach_digest(
+                title=skill.title,
+                content=bundle.content,
+                files=bundle.files,
+            )
+            if current_digest != expected_digest:
                 return (
-                    "the files in this shared skill have changed since it was "
-                    "asked for, so it would not attach what you were shown"
+                    "this shared skill has changed since it was asked for, "
+                    "so it would not attach what you were shown"
                 )
         return None
     if kind != "agent_change":
