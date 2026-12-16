@@ -2352,6 +2352,8 @@ LOG_LINES: list[dict[str, Any]] = [
      "source": "box_operator.py", "pages": True},
     {"service": "switch-hosted-workers", "words": "Cluster report ALERT: too large for Core or a proxy in front of it",
      "source": "cluster_watch.py", "pages": True},
+    {"service": "switch-hosted-workers", "words": "Cluster report ALERT: Core refused it",
+     "source": "cluster_watch.py", "pages": True},
     {"service": "switch-egress-lists", "words": "box-owners ALERT", "source": "egress_lists.py", "pages": True},
     {"service": "switch-hosted-reaper", "words": "Reaper ALERT", "source": "reaper.py", "pages": True},
     # The add-only lists' shards (`list_shards.py`), read by every service that reads a list: a conflict between

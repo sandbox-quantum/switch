@@ -301,6 +301,14 @@ class ClusterWatch:
                     " trying again next round.",
                     len(report.get("nodes") or []),
                 )
+            elif isinstance(exc, HTTPError) and exc.code == 422:
+                # Core refuses the report whole (more nodes than an older Core takes, or a field it
+                # doesn't know): it would be refused every round, so the Machines tab goes stale.
+                logger.error(
+                    "Cluster report ALERT: Core refused it (422): nodes=%d;"
+                    " trying again next round.",
+                    len(report.get("nodes") or []),
+                )
             else:
                 logger.warning(
                     "Cluster report failed (%s); trying again next round.", type(exc).__name__
