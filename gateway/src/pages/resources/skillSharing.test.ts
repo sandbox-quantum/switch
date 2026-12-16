@@ -71,9 +71,9 @@ describe("skill sharing words", () => {
       "Ada Lovelace stopped sharing it on 2026-12-11. This agent keeps the version from 2026-12-09.",
     );
     expect(keptPageText(kept({ reason: "owner_left", owner_in_workspace: false }))).toBe(
-      "Its owner left the workspace on 2026-12-11. Your agents keep this version, and nobody can change it. Duplicate it to make your own.",
+      "Its owner left the workspace on 2026-12-11. Your agents keep this version, and nobody can change it. Duplicate it to make your own. If its owner comes back and shares it again, your agents go back to the live skill.",
     );
-    expect(keptPageText(kept({ reason: "deleted" }))).toMatch(/^Its owner deleted this skill on /);
+    expect(keptPageText(kept({ reason: "deleted" }))).toMatch(/^Its owner deleted this skill on .* Duplicate it to make your own\.$/);
     // Shared again, it comes back on its own, and the page says so.
     expect(keptPageText(kept())).toMatch(
       / Duplicate it to make your own\. If Ada Lovelace shares it again, your agents go back to the live skill\.$/,
@@ -88,10 +88,10 @@ describe("skill sharing words", () => {
   it("says what a copy gives up, unless it was a kept copy already", () => {
     const copy = { title: "Triage" };
     expect(duplicatedText(copy, { owner_name: "Ada Lovelace" })).toBe(
-      'Duplicated to your Library. "Triage" is now yours and private. It won\'t get Ada Lovelace\'s updates.',
+      "Duplicated to your Library. \"Triage\" is now yours and private. It won't get Ada Lovelace's updates. Tool permissions and hooks from its header aren't copied: edit it to add them.",
     );
     expect(duplicatedText(copy, { owner_name: "Ada Lovelace", kept: kept() })).toBe(
-      'Duplicated to your Library. "Triage" is now yours and private.',
+      "Duplicated to your Library. \"Triage\" is now yours and private. Tool permissions and hooks from its header aren't copied: edit it to add them.",
     );
   });
 

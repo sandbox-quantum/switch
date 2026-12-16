@@ -55,7 +55,11 @@ export const readerDeliveryWarning = (skill: { kept?: LibrarySkillKept | null })
  * What a search of the list reads for whose a skill is: "you" for your own, as
  * its card says, and otherwise only the name the card shows.
  */
-export function skillOwnerSearchText(skill: Owned & { canEdit: boolean }): string {
+export function skillOwnerSearchText(
+  skill: Owned & { canEdit: boolean; kept?: LibrarySkillKept | null }
+): string {
+  // A kept copy is found by whose skill it was, as its card says "From …".
+  if (skill.kept) return skillOwnerName(skill.kept).toLowerCase();
   return (skill.canEdit ? 'you' : skillOwnerName(skill)).toLowerCase();
 }
 
@@ -122,8 +126,11 @@ export function keptRowText(kept: LibrarySkillKept, updatedAt: string, now: Date
 export function keptPageText(kept: LibrarySkillKept, now: Date): string {
   const text = `${keptCause(kept, 'this skill', now)} Your agents keep this version, and nobody can change it. Duplicate it to make your own.`;
   // Shared again, it comes back to the agents that still have this copy.
-  if (kept.reason !== 'unshared' || !kept.ownerInWorkspace) return text;
-  return `${text} If ${skillOwnerName(kept)} shares it again, your agents go back to the live skill.`;
+  if (kept.reason === 'deleted') return text;
+  if (kept.ownerInWorkspace && kept.reason === 'unshared') {
+    return `${text} If ${skillOwnerName(kept)} shares it again, your agents go back to the live skill.`;
+  }
+  return `${text} If its owner comes back and shares it again, your agents go back to the live skill.`;
 }
 
 /**

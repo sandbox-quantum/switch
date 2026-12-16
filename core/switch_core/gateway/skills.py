@@ -36,6 +36,7 @@ from switch_core.db.stores.skill_store import (
     SkillBundle,
     SkillStore,
     SkillUsage,
+    built_in_skill_names,
     is_duplicate_slug_error,
 )
 from switch_core.db.stores.user_store import UserStore
@@ -55,6 +56,7 @@ from switch_core.skill_validation import (
     compute_skill_bundle_sha256,
     extract_frontmatter_description,
     extract_frontmatter_name,
+    frontmatter_for_others,
     get_skill_delivery_warning_cached,
     is_executable_skill_file,
     render_skill_markdown,
@@ -123,6 +125,7 @@ class SkillKept(BaseModel):
     copy pins is the skill's own ``updated_at``.
     """
 
+    owner_id: str | None = None
     owner_name: str | None = None
     owner_in_workspace: bool = False
     kept_at: str | None = None
@@ -351,6 +354,7 @@ async def _describe_skills(
             usage=usage.get(s.id) or SkillUsage(),
             kept=(
                 SkillKept(
+                    owner_id=s.kept_from_owner_id,
                     owner_name=(
                         names.get(s.kept_from_owner_id)
                         if s.kept_from_owner_id is not None
@@ -1726,7 +1730,17 @@ async def duplicate_skill(
             session, store, user.id, source.skill.slug
         )
         content: str | None = None
-        if slug != source.skill.slug:
+        if source.skill.is_kept_copy or source.skill.owner_id != user.id:
+            # Someone else's skill comes over as it reaches their agents: a
+            # header the server writes, with only its name and description,
+            # never the tool permissions or hooks it may carry. Its new owner
+            # can add those back by editing, having read them. Always, even
+            # where the size checks below would refuse it: the content they
+            # check is the source's, less a few header lines.
+            content = frontmatter_for_others(
+                source.content, name=slug, description=source.skill.description
+            )
+        elif slug != source.skill.slug:
             # SKILL.md has to name the duplicate. One whose header can't be
             # rewritten, or that the longer name would push over a size limit,
             # is copied as it is, for its new owner to fix.
@@ -1989,9 +2003,8 @@ async def update_skill(
                 def_row = await _definition_store.get_for_agent(
                     session, require_tenant_id(), attached_agent.id
                 )
-                if def_row is not None and any(
-                    isinstance(s, dict) and s.get("name") == next_slug
-                    for s in (def_row.definition.get("skills") or [])
+                if def_row is not None and next_slug in built_in_skill_names(
+                    def_row.definition
                 ):
                     raise HTTPException(
                         status_code=409,

@@ -96,7 +96,7 @@ describe('skill sharing words', () => {
       'Its owner deleted it on 11 Dec. This agent keeps the version from 9 Dec.'
     );
     expect(keptPageText(kept({ reason: 'owner_left', ownerInWorkspace: false }), NOW)).toBe(
-      'Its owner left the workspace on 11 Dec. Your agents keep this version, and nobody can change it. Duplicate it to make your own.'
+      'Its owner left the workspace on 11 Dec. Your agents keep this version, and nobody can change it. Duplicate it to make your own. If its owner comes back and shares it again, your agents go back to the live skill.'
     );
     // Shared again, it comes back on its own, and the page says so.
     expect(keptPageText(kept(), NOW)).toMatch(

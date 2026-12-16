@@ -73,10 +73,15 @@ const SELECT_FILTERS = [
 /** The viewer's own skills, the copies they keep, and every skill someone shares with the workspace. */
 const loadAll = () => loadSkills("all", { includeKept: true });
 
-/** Each owner the rows hold, by id, the viewer first. */
+/** Whose skill a row files under: a kept copy under its original owner, as
+ * its "From …" says, and everything else under its owner. */
+const ownerKey = (row: SkillSummary) =>
+  row.kept ? (row.kept.owner_id ?? "former-member") : row.owner_id;
+
+/** Each owner the rows hold, by `ownerKey`, the viewer first. */
 function ownerOptions(rows: readonly SkillSummary[]): FilterOption[] {
   const owners = new Map<string, { label: string; mine: boolean }>();
-  for (const row of rows) owners.set(row.owner_id, { label: ownerLabel(row), mine: canEdit(row) });
+  for (const row of rows) owners.set(ownerKey(row), { label: ownerLabel(row), mine: !row.kept && canEdit(row) });
   return [...owners.entries()]
     .sort(([, a], [, b]) => Number(b.mine) - Number(a.mine) || a.label.localeCompare(b.label))
     .map(([value, { label }]) => ({ value, label }));
@@ -125,7 +130,7 @@ function SkillRows({ rows, onImport }: { rows: SkillSummary[]; onImport?: () => 
   }, [owner, pickedOwner]);
   const needle = query.trim().toLocaleLowerCase();
   const shown = rows
-    .filter((row) => !owner || row.owner_id === owner)
+    .filter((row) => !owner || ownerKey(row) === owner)
     .filter((row) => !needle || SEARCH.text(row).toLocaleLowerCase().includes(needle))
     .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
 
@@ -340,7 +345,7 @@ export default function SkillsTab({ refreshKey, onImport }: Props) {
         headerName: "Owner",
         width: 160,
         valueGetter: (_value, row) => ownerLabel(row),
-        filter: { value: (row) => row.owner_id, options: ownerOptions(rows) },
+        filter: { value: ownerKey, options: ownerOptions(rows) },
         renderCell: ({ row }) => (
           <Box component="span" title={ownerLabel(row)} sx={{ overflow: "hidden", textOverflow: "ellipsis" }}>
             {ownerLabel(row)}

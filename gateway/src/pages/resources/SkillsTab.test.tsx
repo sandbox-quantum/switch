@@ -1,4 +1,5 @@
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session, SkillSummary } from "../../data/api";
@@ -77,6 +78,44 @@ describe("Resources → Skills tab", () => {
     expect(within(row).getByText("No longer updated")).toBeTruthy();
     expect(within(row).getByText("Grace Hopper")).toBeTruthy();
     expect(calls.find((call) => call.path === "/skills")?.query).toBe("scope=all&include_kept=true");
+  });
+
+  it("files a kept copy under its original owner in the owner filter", async () => {
+    answer({
+      "GET /skills": [
+        200,
+        [
+          skill("alpha", { title: "Alpha", can_edit: true, read_visibility: "private" }),
+          skill("triage", {
+            title: "Triage",
+            can_edit: false,
+            read_visibility: "private",
+            kept: {
+              owner_id: "u2",
+              owner_name: "Grace Hopper",
+              owner_in_workspace: true,
+              kept_at: "2026-12-11T09:00:00Z",
+              reason: "unshared",
+            },
+          }),
+          skill("zeta", { title: "Zeta", owner_id: "u2", owner_name: "Grace Hopper", can_edit: false, read_visibility: "public" }),
+        ],
+      ],
+    });
+    render(
+      <MemoryRouter initialEntries={["/resources?tab=skills"]}>
+        <ResourcesPage />
+      </MemoryRouter>,
+    );
+    await screen.findByText("Triage");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("combobox", { name: "Owner" }));
+    const options = within(await screen.findByRole("listbox")).getAllByRole("option");
+    expect(options.map((o) => o.textContent)).toEqual(["All owners", "You", "Grace Hopper"]);
+    await user.click(options[2]!);
+    await waitFor(() => expect(screen.queryByText("Alpha")).toBeNull());
+    expect(screen.getByText("Triage")).toBeTruthy();
+    expect(screen.getByText("Zeta")).toBeTruthy();
   });
 
   it("lists what other people share beside the user's own, saying whose each is", async () => {

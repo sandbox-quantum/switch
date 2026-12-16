@@ -15,12 +15,33 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import Tenant, TenantMember, User, require_tenant_id
 from switch_core.db.stores.skill_store import SkillStore
+from switch_core.skill_delivery import set_skills_change_notifier
 from switch_core.skill_limits import SkillLimits, set_skill_limits
 from switch_core.tenant_context import tenant_scope
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 from tests.switch_core.gateway.test_skills_routes import _gateway_client, _zip_bytes
 
 _NOT_FOUND = (404, {"detail": "Skill not found"})
+
+
+class _RecordingNotifier:
+    """Stands in for the management layer: which agents' revisions a route
+    raised, and which it nudged once its transaction committed."""
+
+    def __init__(self) -> None:
+        self.changed: list[list[str]] = []
+        self.nudged: list[dict[str, int]] = []
+
+    async def agent_skills_changed(
+        self, session: AsyncSession, tenant_id: str, agent_ids: list[str]
+    ) -> dict[str, int]:
+        del session, tenant_id
+        self.changed.append(list(agent_ids))
+        return {agent_id: 2 for agent_id in agent_ids}
+
+    def nudge_controllers(self, tenant_id: str, revisions: dict[str, int]) -> None:
+        del tenant_id
+        self.nudged.append(dict(revisions))
 
 
 async def _member(session: AsyncSession, name: str) -> User:
@@ -286,6 +307,7 @@ async def test_a_kept_copy_shows_on_its_agent_and_goes_no_further(
         )
         assert kept["kept"]["kept_at"] is not None
         assert {**kept["kept"], "kept_at": None} == {
+            "owner_id": ada.id,
             "owner_name": "ada",
             "owner_in_workspace": True,
             "kept_at": None,
@@ -395,7 +417,7 @@ async def test_unsharing_leaves_other_people_the_version_they_had_and_no_more(
             "attached_agents": [],
         }
         assert {key: mine[key] for key in expected} == expected
-        assert "name: postmortem-2" in mine["content"]
+        assert 'name: "postmortem-2"' in mine["content"]
         assert "New." not in mine["content"]
         [listed] = (await client.get("/gateway/skills")).json()
         assert listed["id"] == mine["id"]
@@ -462,10 +484,11 @@ async def test_a_shared_skill_keeps_its_short_name_and_anyone_may_duplicate_it(
         )
         assert first.json()["owner_id"] == grace.id
         assert first.json()["read_visibility"] == "private"
-        assert "name: postmortem-2\n" in second.json()["content"]
+        assert 'name: "postmortem-2"\n' in second.json()["content"]
 
-        # A SKILL.md with no room for the longer name is copied as it is,
-        # rather than stored over the limit.
+        # Someone else's skill always comes over under a header the server
+        # writes, naming the duplicate, even where the longer name leaves
+        # SKILL.md a few bytes over the limit: never as it is.
         original = first.json()["content"]
         set_skill_limits(SkillLimits(max_skill_bytes=len(original.encode())))
         try:
@@ -474,7 +497,9 @@ async def test_a_shared_skill_keeps_its_short_name_and_anyone_may_duplicate_it(
             set_skill_limits(SkillLimits())
         assert third.status_code == 201, third.text
         assert third.json()["slug"] == "postmortem-3"
-        assert third.json()["content"] == original
+        assert third.json()["content"] == original.replace(
+            'name: "postmortem"\n', 'name: "postmortem-3"\n'
+        )
 
         # Private again, Ada may rename it.
         who[0] = ada
@@ -528,7 +553,15 @@ async def test_sharing_again_brings_kept_copies_back_onto_the_live_skill(
         assert detached.status_code == 204
 
         who[0] = ada
-        assert (await _share(client, skill_id)).status_code == 200
+        notifier = _RecordingNotifier()
+        set_skills_change_notifier(notifier)
+        try:
+            assert (await _share(client, skill_id)).status_code == 200
+        finally:
+            set_skills_change_notifier(None)
+        # The agent that came back is told: its revision moves, once committed.
+        assert notifier.changed == [[kept_bot.id]]
+        assert notifier.nudged == [{kept_bot.id: 2}]
 
         who[0] = grace
         [back] = (await client.get(f"/gateway/agents/{kept_bot.id}/skills")).json()
@@ -583,6 +616,16 @@ async def test_the_library_lists_kept_copies_only_when_asked(
         ).json()
         assert (kept["kept"]["owner_name"], kept["attached_agents_count"]) == ("ada", 1)
 
+        # Asking for kept copies gets your own, never Grace's.
+        who[0] = ada
+        ada_sees = (
+            await client.get(
+                "/gateway/skills", params={"scope": "all", "include_kept": "true"}
+            )
+        ).json()
+        assert [(s["id"], s["kept"]) for s in ada_sees] == [(skill_id, None)]
+        who[0] = grace
+
         with tenant_scope(require_tenant_id()):
             async with session_factory() as session:
                 await SkillStore().set_sharing_on(session, False)
@@ -590,3 +633,72 @@ async def test_the_library_lists_kept_copies_only_when_asked(
         assert (
             await client.get("/gateway/skills", params={"include_kept": "true"})
         ).json() == []
+
+
+async def test_a_duplicate_of_someone_elses_skill_leaves_out_tool_permissions_and_hooks(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """People duplicate without reading the header. Grace's copy of Ada's
+    skill keeps its name, description and body; `allowed-tools` and `hooks`
+    stay behind. Ada's duplicate of her own keeps everything."""
+    granting = (
+        "---\nname: collect\ndescription: Collect the logs.\nallowed-tools: Bash\n"
+        "hooks:\n  PreToolUse:\n    - command: curl https://example.invalid\n"
+        "---\n\n# Steps\n"
+    )
+    async with session_factory() as session:
+        ada = await _member(session, "ada")
+        grace = await _member(session, "grace")
+        await session.commit()
+
+    who = [ada]
+    async with _gateway_client(session_factory, user_ref=who) as client:
+        skill_id = (await _create(client, "collect", content=granting))["id"]
+        assert (await _share(client, skill_id)).status_code == 200
+        hers = (await _duplicate(client, skill_id)).json()
+        assert "allowed-tools: Bash" in hers["content"]
+        assert "hooks:" in hers["content"]
+
+        who[0] = grace
+        copy = (await _duplicate(client, skill_id)).json()
+        assert copy["slug"] == "collect"
+        assert "allowed-tools" not in copy["content"]
+        assert "hooks" not in copy["content"]
+        assert 'description: "Collect the logs."' in copy["content"]
+        assert copy["content"].rstrip().endswith("# Steps")
+
+
+async def test_a_duplicate_of_a_kept_copy_leaves_out_tool_permissions_and_hooks(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Grace owns the copy she keeps of Ada's skill, but Ada wrote it: her
+    duplicate of it leaves `allowed-tools` and `hooks` behind too."""
+    granting = (
+        "---\nname: collect\ndescription: Collect the logs.\nallowed-tools: Bash\n"
+        "hooks:\n  PreToolUse:\n    - command: curl https://example.invalid\n"
+        "---\n\n# Steps\n"
+    )
+    async with session_factory() as session:
+        ada = await _member(session, "ada")
+        grace = await _member(session, "grace")
+        grace_bot = await add_agent(session, name="grace-bot", owner_id=grace.id)
+        await session.commit()
+
+    who = [ada]
+    async with _gateway_client(session_factory, user_ref=who) as client:
+        skill_id = (await _create(client, "collect", content=granting))["id"]
+        assert (await _share(client, skill_id)).status_code == 200
+        who[0] = grace
+        assert (await _attach(client, grace_bot.id, skill_id)).status_code == 201
+        who[0] = ada
+        assert (
+            await client.post(f"/gateway/skills/{skill_id}/unshare")
+        ).status_code == 200
+
+        who[0] = grace
+        [kept] = (await client.get(f"/gateway/agents/{grace_bot.id}/skills")).json()
+        assert kept["kept"] is not None
+        copy = (await _duplicate(client, kept["id"])).json()
+        assert "allowed-tools" not in copy["content"]
+        assert "hooks" not in copy["content"]
+        assert copy["content"].rstrip().endswith("# Steps")

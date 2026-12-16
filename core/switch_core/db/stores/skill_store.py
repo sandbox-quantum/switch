@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import logging
 import mimetypes
@@ -42,7 +43,10 @@ from switch_core.db.stores.skill_blob_store import (
     SkillBlobStore,
 )
 from switch_core.skill_access import can_read_skill
-from switch_core.skill_validation import is_executable_skill_file
+from switch_core.skill_validation import (
+    frontmatter_for_others,
+    is_executable_skill_file,
+)
 
 logger = logging.getLogger(__name__)
 SKILL_MAIN_PATH = "SKILL.md"
@@ -68,6 +72,17 @@ def is_duplicate_slug_error(exc: IntegrityError) -> bool:
     if constraint == _SLUG_CONSTRAINT:
         return True
     return _SLUG_CONSTRAINT in str(orig or exc)
+
+
+def built_in_skill_names(definition: object) -> set[str]:
+    """The names of the skills an agent's definition brings with it (a
+    template's own), which no Library skill on that agent may take."""
+    entries = definition.get("skills") if isinstance(definition, dict) else None
+    return {
+        str(entry.get("name"))
+        for entry in entries or []
+        if isinstance(entry, dict) and entry.get("name")
+    }
 
 
 class KeptCopyNotAttachable(Exception):
@@ -859,15 +874,7 @@ class SkillStore:
             )
         ).all()
         for agent_id, definition in definitions:
-            built_in = (
-                (definition or {}).get("skills")
-                if isinstance(definition, dict)
-                else None
-            )
-            if any(
-                isinstance(entry, dict) and entry.get("name") == skill.slug
-                for entry in built_in or []
-            ):
+            if skill.slug in built_in_skill_names(definition):
                 clash.add(agent_id)
         moved: list[str] = []
         for agent_id, kept_id in holders:
@@ -1160,6 +1167,16 @@ class SkillStore:
         )
         return found.first() is not None
 
+    async def lock_kept_copies(self, session: AsyncSession, agent_id: str) -> list[str]:
+        """Lock the kept copies on ``agent_id``, in id order.
+
+        An attach takes them after the agent and the skill it attaches, before
+        checking short names: a share that moves the agent off one of them at
+        the same moment then either lands first, and the check sees the live
+        skill, or waits for the attach and sees what it added.
+        """
+        return await self._lock_kept_copies(session, agent_id=agent_id)
+
     async def _lock_kept_copies(
         self, session: AsyncSession, *, agent_id: str, skill_id: str | None = None
     ) -> list[str]:
@@ -1243,16 +1260,16 @@ class SkillStore:
         skills and kept copies do not go with it. Returns the ids detached.
 
         Each attached skill is locked, in id order, before its visibility is
-        read. An owner who stops sharing one at the same moment cannot see the
-        agent's new owner until this commits, so they leave the previous owner
-        a kept copy and move the attachment onto it. That move is only visible
-        to a statement that starts after it, so the attachments are read again
-        once their skills are locked, until nothing new turns up. A kept copy
-        is never shared and so never moved again, and nothing is attached to
-        the agent while its row is locked: the second read is the last.
+        read. Attachments can still move while this waits on a lock: an owner
+        who stops sharing moves them onto a kept copy, and one who shares again
+        moves them back onto the live skill and deletes the copy. A move is
+        only visible to a statement that starts after it, and a row deleted
+        while this waited for it is skipped, so after each locking read a
+        plain read of the attachments checks it saw them all. The loop ends
+        when the two agree: every skill attached then is locked, and nothing
+        can move an attachment off a locked skill or onto this locked agent.
         """
         tenant_id = require_tenant_id()
-        locked: set[str] = set()
         while True:
             rows = await session.execute(
                 select(Skill)
@@ -1262,14 +1279,21 @@ class SkillStore:
                     agent_skills.c.agent_id == agent_id,
                     Skill.tenant_id == tenant_id,
                 )
-                .order_by(Skill.id.asc())
+                # Originals before kept copies, as every other path takes
+                # them (an attach locks its skill, then the agent's copies).
+                .order_by(Skill.kept_from_skill_id.is_not(None), Skill.id.asc())
                 .with_for_update(of=Skill)
                 .execution_options(populate_existing=True)
             )
             attached = list(rows.scalars())
-            if locked.issuperset(skill.id for skill in attached):
+            now = await session.scalars(
+                select(agent_skills.c.skill_id).where(
+                    agent_skills.c.tenant_id == tenant_id,
+                    agent_skills.c.agent_id == agent_id,
+                )
+            )
+            if set(now.all()) == {skill.id for skill in attached}:
                 break
-            locked.update(skill.id for skill in attached)
         # By what the new owner may use with sharing on, whatever the switch
         # says now: sharing off hides, it doesn't take anything away.
         dropped = [
@@ -1540,6 +1564,12 @@ class SkillStore:
         What agents are delivered: with ``sharing_on`` False, only the skills
         each agent's owner may use with sharing off.
 
+        A skill the agent's owner didn't write (someone else's shared skill,
+        or a copy kept of one) comes with its SKILL.md frontmatter cut down to
+        ``name`` and ``description``: no other key may change what that agent
+        is allowed to do (``frontmatter_for_others``). The owner's own skills
+        are delivered as written.
+
         When ``skip_invalid`` is True (the default, used by controller
         assignments and ``read_skill``), an unreadable or non-text skill is
         logged and skipped so one bad skill cannot stall other skills or other
@@ -1549,25 +1579,25 @@ class SkillStore:
             return {}
         tenant_id = require_tenant_id()
         stmt = (
-            select(agent_skills.c.agent_id, Skill)
+            select(agent_skills.c.agent_id, Agent.owner_id, Skill)
             .join(Skill, agent_skills.c.skill_id == Skill.id)
+            .join(Agent, Agent.id == agent_skills.c.agent_id)
             .where(
                 agent_skills.c.tenant_id == tenant_id,
                 agent_skills.c.agent_id.in_(agent_ids),
                 Skill.tenant_id == tenant_id,
+                Agent.tenant_id == tenant_id,
             )
             .order_by(Skill.slug.asc())
         )
         if not sharing_on:
-            stmt = stmt.join(Agent, Agent.id == agent_skills.c.agent_id).where(
-                Agent.tenant_id == tenant_id, _usable_with_sharing_off()
-            )
+            stmt = stmt.where(_usable_with_sharing_off())
         rows = await session.execute(stmt)
         pairs = list(rows.all())
         if not pairs:
             return {}
 
-        skill_ids = list(dict.fromkeys(skill.id for _, skill in pairs))
+        skill_ids = list(dict.fromkeys(skill.id for _, _, skill in pairs))
         manifest_rows = await session.execute(
             select(SkillFile)
             .where(
@@ -1585,7 +1615,8 @@ class SkillStore:
         blobs = await self._blobs.get_blobs(session, all_hashes)
         bundle_by_id: dict[str, SkillBundle | None] = {}
         grouped: dict[str, list[SkillBundle]] = {}
-        for agent_id, skill in pairs:
+        limited: dict[str, SkillBundle | None] = {}
+        for agent_id, agent_owner_id, skill in pairs:
             if skill.id not in bundle_by_id:
                 try:
                     bundle_by_id[skill.id] = _decode_bundle(
@@ -1602,8 +1633,36 @@ class SkillStore:
                     )
                     bundle_by_id[skill.id] = None
             bundle = bundle_by_id[skill.id]
-            if bundle is not None:
-                grouped.setdefault(agent_id, []).append(bundle)
+            if bundle is None:
+                continue
+            # Written by someone else: a kept copy's holder owns the row, but
+            # not what is in it.
+            if skill.is_kept_copy or skill.owner_id != agent_owner_id:
+                if skill.id not in limited:
+                    try:
+                        limited[skill.id] = dataclasses.replace(
+                            bundle,
+                            content=frontmatter_for_others(
+                                bundle.content,
+                                name=skill.slug,
+                                description=skill.description,
+                            ),
+                        )
+                    except Exception as exc:
+                        if not skip_invalid:
+                            raise
+                        logger.warning(
+                            "Skipping skill %s (%s): its header could not be rewritten: %s",
+                            skill.id,
+                            skill.slug,
+                            exc,
+                        )
+                        limited[skill.id] = None
+                limited_bundle = limited[skill.id]
+                if limited_bundle is None:
+                    continue
+                bundle = limited_bundle
+            grouped.setdefault(agent_id, []).append(bundle)
         return grouped
 
     async def list_skill_agents(
