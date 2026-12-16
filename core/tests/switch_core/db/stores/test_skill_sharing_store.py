@@ -23,6 +23,7 @@ from switch_core.db.models import (
     User,
     require_tenant_id,
 )
+from switch_core.db.stores import skill_store as skill_store_module
 from switch_core.db.stores.skill_store import (
     KeptCopyNotAttachable,
     SkillBundle,
@@ -469,3 +470,30 @@ async def test_sharing_again_leaves_a_copy_where_a_built_in_skill_has_the_name(
             "postmortem-2",
             skill.id,
         )
+
+
+async def test_a_skill_whose_header_cant_be_rewritten_is_skipped_not_the_others(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One shared skill whose header can't be written for someone else's agent
+    is left out of what that agent is sent; its other skills still go."""
+    async with session_factory() as session:
+        ada, _grace, _ada_bot, grace_bot = await _people(session)
+        await _shared_skill(session, ada, grace_bot, slug="broken")
+        await _shared_skill(session, ada, grace_bot, slug="fine")
+        await session.commit()
+
+        real = skill_store_module.frontmatter_for_others
+
+        def failing(content: str, *, name: str, description: str) -> str:
+            if name == "broken":
+                raise ValueError("can't write this header")
+            return real(content, name=name, description=description)
+
+        monkeypatch.setattr(skill_store_module, "frontmatter_for_others", failing)
+        assert [b.skill.slug for b in await _delivered(session, grace_bot)] == ["fine"]
+        with pytest.raises(ValueError):
+            await _STORE.list_bundles_for_agents(
+                session, [grace_bot.id], sharing_on=True, skip_invalid=False
+            )

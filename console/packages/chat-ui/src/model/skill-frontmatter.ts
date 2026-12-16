@@ -47,6 +47,43 @@ export function validateSkillDescriptionInput(value: string): string | null {
   return null;
 }
 
+/** YAML's double-quoted escapes, each as the character it stands for. */
+const DOUBLE_QUOTED_ESCAPES: Record<string, string> = {
+  '0': '\0',
+  a: '\x07',
+  b: '\b',
+  t: '\t',
+  '\t': '\t',
+  n: '\n',
+  v: '\v',
+  f: '\f',
+  r: '\r',
+  e: '\x1b',
+  ' ': ' ',
+  '"': '"',
+  '/': '/',
+  '\\': '\\',
+  N: '\x85',
+  _: '\xa0',
+  L: '\u2028',
+  P: '\u2029',
+};
+
+/**
+ * The text of a double-quoted YAML scalar, with every escape YAML defines read
+ * back: the server writes a duplicated skill's name and description this way
+ * (`\xNN`, `\uNNNN`, `\_`, …), and an edit of the SKILL.md text must keep them.
+ */
+function unescapeDoubleQuoted(inner: string): string {
+  return inner.replace(
+    /\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[\s\S])/g,
+    (match, esc: string) => {
+      if (esc.length > 1) return String.fromCodePoint(parseInt(esc.slice(1), 16));
+      return DOUBLE_QUOTED_ESCAPES[esc] ?? match;
+    }
+  );
+}
+
 function unquoteYamlScalar(raw: string): string {
   const s = raw.trim();
   if (
@@ -54,24 +91,7 @@ function unquoteYamlScalar(raw: string): string {
     (s.startsWith("'") && s.endsWith("'") && s.length >= 2)
   ) {
     const inner = s.slice(1, -1);
-    return s.startsWith('"')
-      ? inner.replace(/\\([\\"nrt])/g, (_m, ch: string) => {
-          switch (ch) {
-            case 'n':
-              return '\n';
-            case 'r':
-              return '\r';
-            case 't':
-              return '\t';
-            case '"':
-              return '"';
-            case '\\':
-              return '\\';
-            default:
-              return ch;
-          }
-        })
-      : inner.replace(/''/g, "'");
+    return s.startsWith('"') ? unescapeDoubleQuoted(inner) : inner.replace(/''/g, "'");
   }
   return s;
 }

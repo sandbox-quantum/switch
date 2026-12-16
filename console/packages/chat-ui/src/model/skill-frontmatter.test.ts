@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   hasSkillHeader,
   isFallbackSkillName,
+  parseSkillFrontmatter,
   SKILL_NAME_NEEDS_ALNUM_MESSAGE,
   setFrontmatterKeyInPlace,
   skillHeaderProblem,
@@ -123,5 +124,39 @@ describe('slugifySkillTitle', () => {
     const started = performance.now();
     expect(slugifySkillTitle('a' + '-'.repeat(32_000) + 'b')).toBe('a' + '-'.repeat(63));
     expect(performance.now() - started).toBeLessThan(50);
+  });
+});
+
+describe("reading a header the server wrote for someone else's skill", () => {
+  // Exactly what core's `frontmatter_for_others` writes (copied from its output):
+  // every escape it uses has to come back, or an edit would change the text.
+  const written: [string, string][] = [
+    ['---\nname: "collect"\ndescription: "Collect logs."\n---\n\n# Steps\n', 'Collect logs.'],
+    ['---\nname: "collect"\ndescription: "0x_"\n---\n\n# Steps\n', '0x_'],
+    ['---\nname: "collect"\ndescription: "2024-02-30"\n---\n\n# Steps\n', '2024-02-30'],
+    ['---\nname: "collect"\ndescription: "a\\eb"\n---\n\n# Steps\n', 'a\u001bb'],
+    ['---\nname: "collect"\ndescription: "line\\Lbreak"\n---\n\n# Steps\n', 'line\u2028break'],
+    ['---\nname: "collect"\ndescription: "para\\Pbreak"\n---\n\n# Steps\n', 'para\u2029break'],
+    ['---\nname: "collect"\ndescription: "next\\Nline"\n---\n\n# Steps\n', 'next\u0085line'],
+    ['---\nname: "collect"\ndescription: "nbsp\\_here"\n---\n\n# Steps\n', 'nbsp\u00a0here'],
+    ['---\nname: "collect"\ndescription: "\\uFEFFmark"\n---\n\n# Steps\n', '\ufeffmark'],
+    ['---\nname: "collect"\ndescription: "nul\\0here"\n---\n\n# Steps\n', 'nul\u0000here'],
+    ['---\nname: "collect"\ndescription: "del\\x7F"\n---\n\n# Steps\n', 'del\u007f'],
+    [
+      '---\nname: "collect"\ndescription: "quote \\" and \\\\ slash"\n---\n\n# Steps\n',
+      'quote " and \\ slash',
+    ],
+    ['---\nname: "collect"\ndescription: "tab\\there"\n---\n\n# Steps\n', 'tab\there'],
+    ['---\nname: "collect"\ndescription: "new\\nline"\n---\n\n# Steps\n', 'new\nline'],
+    [
+      '---\nname: "collect"\ndescription: "\u00e9\u6f22\ud83d\ude42"\n---\n\n# Steps\n',
+      '\u00e9\u6f22\ud83d\ude42',
+    ],
+    ['---\nname: "collect"\ndescription: "--\\x2D"\n---\n\n# Steps\n', '---'],
+    ['---\nname: "collect"\ndescription: "a--\\x2Db"\n---\n\n# Steps\n', 'a---b'],
+    ['---\nname: "collect"\ndescription: "--\\x2D-"\n---\n\n# Steps\n', '----'],
+  ];
+  it.each(written)('reads the description back from %j', (content, description) => {
+    expect(parseSkillFrontmatter(content)).toMatchObject({ name: 'collect', description });
   });
 });

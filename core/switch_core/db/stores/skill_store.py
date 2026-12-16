@@ -1144,6 +1144,19 @@ class SkillStore:
         await session.flush()
         return (result.rowcount or 0) > 0
 
+    async def is_attached(
+        self, session: AsyncSession, agent_id: str, skill_id: str
+    ) -> bool:
+        """Whether ``skill_id`` is attached to ``agent_id``, read without locks."""
+        found = await session.execute(
+            select(agent_skills.c.skill_id).where(
+                agent_skills.c.tenant_id == require_tenant_id(),
+                agent_skills.c.agent_id == agent_id,
+                agent_skills.c.skill_id == skill_id,
+            )
+        )
+        return found.first() is not None
+
     async def _is_unattached_kept_copy(
         self, session: AsyncSession, agent_id: str, skill_id: str
     ) -> bool:

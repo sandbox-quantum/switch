@@ -2143,6 +2143,17 @@ async def attach_skill_to_agent(
             raise HTTPException(
                 status_code=403, detail="Only the agent's owner can manage its skills"
             )
+        # A kept copy is decided before any skill lock, so this never takes a
+        # copy ahead of the originals: it is never attached anew.
+        unlocked = await store.get(session, skill_id)
+        if unlocked is not None and unlocked.is_kept_copy:
+            if not can_read_skill(unlocked, user.id, sharing_on=sharing_on):
+                raise _skill_not_found()
+            if not await store.is_attached(session, agent_id, unlocked.id):
+                raise KeptCopyNotAttachable
+            await session.commit()
+            [summary] = await _summaries_for(session, store, [unlocked], user)
+            return summary
         # Whether the caller may use the skill is read once its row is locked:
         # an owner who stops sharing it takes the same lock, so this attach
         # either lands first and is given a kept copy, or finds it private.

@@ -133,6 +133,12 @@ async def attach_skill_to_agent_checked(
     ).scalar_one_or_none()
     if locked_agent is None:
         raise ValueError(f"Agent not found: {agent_id}")
+    if skill.is_kept_copy:
+        # Decided before any skill lock: a kept copy is never attached anew,
+        # and locking it here would take a copy before the originals.
+        if await store.is_attached(session, agent_id, skill.id):
+            return False
+        raise KeptCopyNotAttachable
     locked_skill = (
         await session.execute(
             select(Skill)
