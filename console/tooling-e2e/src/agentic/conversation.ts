@@ -111,7 +111,10 @@ export async function waitForAgentReplies(params: {
   let changedAfterInterrupt = false;
 
   for (;;) {
-    for (const post of await platform.postsFrom({ channelId, authorIds: botIds, sinceMs })) {
+    const fetched = await platform.postsFrom({ channelId, authorIds: botIds, sinceMs });
+    const fetchedIds = new Set<string>();
+    for (const post of fetched) {
+      fetchedIds.add(post.id);
       if (post.isNoSessionNotice) {
         throw new NoReplyError(`Switch says no session is attending the room: «${post.text}»`);
       }
@@ -119,9 +122,19 @@ export async function waitForAgentReplies(params: {
       if (
         before === undefined ||
         before.text !== post.text ||
-        before.turnState !== post.turnState
+        before.turnState !== post.turnState ||
+        before.isStatusCard !== post.isStatusCard
       ) {
         latest.set(post.id, post);
+        lastChangeMs = Date.now();
+        if (interruptFired) changedAfterInterrupt = true;
+      }
+    }
+    // Prune posts deleted on the platform (e.g. Slack deleting a temporary
+    // status-only message after moving status onto the agent's reply post).
+    for (const id of [...latest.keys()]) {
+      if (!fetchedIds.has(id)) {
+        latest.delete(id);
         lastChangeMs = Date.now();
         if (interruptFired) changedAfterInterrupt = true;
       }

@@ -1163,4 +1163,87 @@ rubric:
       isStatusCard: false,
     });
   });
+
+  it('prunes deleted temporary Slack status cards and preserves reply text when status is drawn on the post', async () => {
+    const runningWithStep = parseSlackStatusCard({
+      type: 'message',
+      ts: '1.000001',
+      channel: 'C1',
+      user: 'U_BOT',
+      text: 'Working… 4s · post_message',
+      blocks: [
+        { type: 'plan', title: 'Working… 4s · post_message', tasks: [{ status: 'in_progress' }] },
+      ],
+      created_at_ms: 100,
+      updated_at_ms: 100,
+    });
+    expect(runningWithStep).toEqual({ isStatusCard: true, turnState: 'running' });
+
+    const replyWithPlan = parseSlackStatusCard({
+      type: 'message',
+      ts: '1.000002',
+      channel: 'C1',
+      user: 'U_BOT',
+      text: '5432',
+      blocks: [
+        { type: 'section', text: { type: 'mrkdwn', text: '5432' } },
+        { type: 'plan', title: 'Worked for 3s. 1 tool call.', tasks: [{ status: 'complete' }] },
+      ],
+      created_at_ms: 110,
+      updated_at_ms: 110,
+    });
+    expect(replyWithPlan).toEqual({ isStatusCard: false, turnState: 'completed' });
+
+    let poll = 0;
+    const platform: ChatPlatform = {
+      kind: 'slack',
+      async post() {
+        return 'p0';
+      },
+      async postsFrom() {
+        poll += 1;
+        if (poll === 1) {
+          return [
+            {
+              id: 'tmp-status',
+              authorId: 'bot-1',
+              text: 'Working…',
+              createdAtMs: 100,
+              threadId: null,
+              isStatusCard: true,
+              turnState: 'running',
+              isNoSessionNotice: false,
+            },
+          ];
+        }
+        // Poll 2+: temporary status card was deleted (`chat.delete`) and the
+        // completed status plan now sits on the agent's reply post.
+        return [
+          {
+            id: 'reply-1',
+            authorId: 'bot-1',
+            text: '5432',
+            createdAtMs: 120,
+            threadId: 'root-1',
+            isStatusCard: false,
+            turnState: 'completed',
+            isNoSessionNotice: false,
+          },
+        ];
+      },
+    };
+
+    const settled = await waitForAgentReplies({
+      platform,
+      channelId: 'C1',
+      agentsByBotId: new Map([['bot-1', 'agent']]),
+      sinceMs: 0,
+      replyDeadlineMs: 2_000,
+      promptText: 'Port?',
+      pollMs: 10,
+      settleQuietMs: 20,
+    });
+    expect(settled).toHaveLength(1);
+    expect(settled[0]?.text).toBe('5432');
+  });
 });

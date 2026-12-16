@@ -18,7 +18,7 @@ const AI_AGENT_SUFFIX = /\s*\(AI agent\)\s*$/i;
 function stateFromStatusLine(raw: string): TurnState | null {
   const line = raw.trim().replace(/^_+|_+$/g, '').trim();
   if (/^queued\b/i.test(line)) return 'queued';
-  if (/^(working|thinking)[.…]*$/i.test(line)) return 'running';
+  if (/^(working|thinking)(?:[.…]|\b)/i.test(line)) return 'running';
   if (/^turn interrupted\b/i.test(line)) return 'interrupted';
   if (/^turn ended with an error\b/i.test(line)) return 'error';
   if (/^(worked for\b|turn complete\b)/i.test(line)) return 'completed';
@@ -35,6 +35,7 @@ export function parseSlackStatusCard(msg: SlackSimMessage): {
 } {
   const blocks = Array.isArray(msg.blocks) ? msg.blocks : [];
   let hasPlanBlock = false;
+  let hasSectionBlock = false;
   let titleOrContextState: TurnState | null = null;
   const taskStatuses = new Set<string>();
 
@@ -45,6 +46,9 @@ export function parseSlackStatusCard(msg: SlackSimMessage): {
       return;
     }
     const obj = node as Record<string, unknown>;
+    if (obj.type === 'section') {
+      hasSectionBlock = true;
+    }
     if (obj.type === 'plan' || obj.type === 'task_card') {
       hasPlanBlock = true;
       if (typeof obj.title === 'string') {
@@ -76,8 +80,20 @@ export function parseSlackStatusCard(msg: SlackSimMessage): {
   else if (taskStatuses.has('complete')) taskState = 'completed';
 
   if (hasPlanBlock || titleOrContextState !== null) {
+    // When SlackAdapter draws a turn's status plan onto an existing agent reply
+    // (`show_status_on_post`), the message carries both a `section` block and a
+    // `plan` block while `msg.text` remains the agent's spoken reply (not a
+    // status line). Keep it as a spoken reply while still reporting turnState.
+    const trimmedText = msg.text.trim();
+    const lastLine = trimmedText.split('\n').at(-1) ?? '';
+    const isReplyWithStatus =
+      hasPlanBlock &&
+      hasSectionBlock &&
+      trimmedText.length > 0 &&
+      stateFromStatusLine(trimmedText) === null &&
+      stateFromStatusLine(lastLine) === null;
     return {
-      isStatusCard: true,
+      isStatusCard: !isReplyWithStatus,
       turnState: titleOrContextState ?? taskState ?? 'completed',
     };
   }

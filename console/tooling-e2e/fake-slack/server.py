@@ -261,6 +261,11 @@ def create_app(state: FakeSlackState | None = None) -> FastAPI:
                 }
             )
 
+        if method == "usergroups.list":
+            # Free Slack workspaces return paid_teams_only, which tells
+            # SlackAdapter to cleanly disable agent usergroups without error.
+            return _err("paid_teams_only")
+
         if method == "users.info":
             user = st.users.get(str(p.get("user", "")))
             return _ok({"user": user}) if user else _err("user_not_found")
