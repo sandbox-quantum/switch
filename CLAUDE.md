@@ -182,10 +182,15 @@ function's:
 3. **A unit test**: for pure logic (parsing, mapping, formatting, error
    classification), or as a quick regression pin beside one of the above.
 
-This is a preference, not a rule. A one-line fix with an obvious unit test
-does not need a state machine. But a fix for a race, a lost or duplicated
-message, a cross-tenant read or a stale cache should come with a check that
-would have found it.
+**Default-on rule for stateful and distributed paths:** When a change touches
+`delivery/`, `transport/`, `signals`, `ownership`/leases,
+`bridges/collaboration/`, `session_activity/`, `retention`, `authz`/tenancy, or
+`deploy/hosted/`, check `properties/catalog/` first and add or extend a
+property, state machine, or fast-lane scenario — or state explicitly in the PR
+why a unit test suffices. A fix for a race, a lost or duplicated message, a
+cross-tenant read, or a stale cache must come with a check that would have found
+it. Pure single-function logic (parsing, formatting, error mapping) can still
+use a unit test.
 
 A new checker counts only once it has been seen to fail: plant the bug it is
 meant to catch, see it fail, and revert. Say what you planted in the PR.
