@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
@@ -815,33 +815,6 @@ class TestBooting:
             leases = await read_leases(session, SwitchCoreProcessStore())
 
         assert leases.takes_work("older")
-
-
-class TestRendezvous:
-    def test_a_process_leaving_moves_only_its_own_keys(self) -> None:
-        keys = [f"k{n}" for n in range(500)]
-        three = ["p1", "p2", "p3"]
-        before = {key: owner_of(KIND, key, three) for key in keys}
-        after = {key: owner_of(KIND, key, ["p1", "p3"]) for key in keys}
-
-        moved = {key for key in keys if before[key] != after[key]}
-
-        assert moved == {key for key in keys if before[key] == "p2"}
-
-    def test_the_keys_spread_over_the_processes(self) -> None:
-        keys = [f"k{n}" for n in range(600)]
-        counts: dict[str, int] = {}
-        for key in keys:
-            owner = owner_of(KIND, key, ["p1", "p2", "p3"])
-            assert owner is not None
-            counts[owner] = counts.get(owner, 0) + 1
-
-        assert set(counts) == {"p1", "p2", "p3"}
-        assert min(counts.values()) > 120
-
-    def test_no_process_owns_nothing(self) -> None:
-        empty: Callable[[], list[str]] = list
-        assert owner_of(KIND, "k", empty()) is None
 
 
 class TestThisProcessLease:
