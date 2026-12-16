@@ -25,6 +25,7 @@ from switch_core.skill_limits import (
 )
 from switch_core.skill_validation import (
     compute_skill_bundle_sha256,
+    extract_frontmatter_name,
     render_skill_markdown,
     validate_skill_content,
     validate_skill_files,
@@ -338,6 +339,49 @@ async def test_zip_import_aborts_on_decompressed_bomb() -> None:
     with pytest.raises(SkillImportError) as exc:
         await import_from_zip(raw)
     assert exc.value.error_code == "archive_too_large"
+
+
+def test_single_skill_file_upload_takes_its_name_from_the_header() -> None:
+    # Console and the web dashboard send a lone .md as one root SKILL.md with
+    # the original file name as folder_name; the header names the skill.
+    bundle = extract_folder_upload(
+        [("SKILL.md", SKILL_MD.encode())], fallback_name="Notes.MD"
+    )
+    assert bundle.slug == "release-checklist"
+    assert bundle.files == {}
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "name: broken\ndescription: has: a stray colon",
+        "name: broken\nname: twice\ndescription: Twice",
+    ],
+    ids=["invalid-yaml", "duplicate-key"],
+)
+def test_bad_skill_header_refusal_names_the_frontmatter(header: str) -> None:
+    # Console and the web dashboard turn this refusal of a lone .md into their
+    # "no skill header" message by its code and the word "frontmatter".
+    content = f"---\n{header}\n---\n\n# Broken\n"
+    with pytest.raises(SkillImportError) as exc:
+        extract_folder_upload([("SKILL.md", content.encode())], fallback_name="x.md")
+    assert exc.value.error_code == "invalid_skill_md"
+    assert "frontmatter" in str(exc.value).lower()
+
+
+@pytest.mark.parametrize(
+    "name", ["2048", "1.0", "true", "on", "null", "2026-01-01", "[a, b]"]
+)
+def test_single_skill_file_with_a_non_text_name_is_not_named_after_the_file(
+    name: str,
+) -> None:
+    # YAML reads these as numbers, booleans, dates or lists, so the header has
+    # no name. The clients send a lone .md with no folder name, so the server
+    # falls back to "imported-skill" (which they spot), never the file name.
+    content = f"---\nname: {name}\ndescription: Takes notes\n---\n\n# Notes\n"
+    assert extract_frontmatter_name(content) == ""
+    bundle = extract_folder_upload([("SKILL.md", content.encode())])
+    assert bundle.slug == "imported-skill"
 
 
 def test_folder_upload_and_bundle_hash() -> None:

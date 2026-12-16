@@ -225,7 +225,7 @@ export function opencodeAcpHooks(skills: OpencodeSkill[]): AcpProviderHooks {
     thoughtTokensSeparate: true,
     // OpenCode 1 saved a model's reasoning level as its `variant`.
     modelOptionAliases: { variant: 'effort' },
-    launch: async ({ binaryPath, env, runtimeMode, mcpServers }) => {
+    launch: async ({ binaryPath, cwd, env, runtimeMode, mcpServers }) => {
       const mcp = Object.fromEntries(
         Object.entries(mcpConfigFor(mcpServers ?? {})).map(([name, entry]) => [
           name,
@@ -240,7 +240,7 @@ export function opencodeAcpHooks(skills: OpencodeSkill[]): AcpProviderHooks {
         permission: permissionConfigFor(runtimeMode ?? 'approval-required', []),
         mcp,
       };
-      const configHome = await prepareOpencodeHome(config, skills, env);
+      const configHome = await prepareOpencodeHome(config, skills, env, cwd);
       return {
         command: binaryPath,
         args: ['acp'],

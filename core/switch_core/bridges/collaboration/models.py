@@ -294,6 +294,11 @@ class InboundCommand(BaseModel):
     # pending Discord interaction). None when the platform gives the command
     # no private reply; `PlatformAdapter.answer_command` is what reads it.
     reply_ref: str | None = None
+    # The command reached this app alone: a slash command, which the platform
+    # hands to the one app it belongs to (Slack, Discord). False for a command
+    # typed in the channel, which every app there reads, so another Switch
+    # app in the same channel may run it as well.
+    only_this_app: bool = False
 
 
 @dataclass(frozen=True)

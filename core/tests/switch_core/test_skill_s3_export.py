@@ -20,7 +20,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.accounts.organization_export import OrganizationExport
 from switch_core.config import SwitchConfig
 from switch_core.db.audit import ServerAuditAction
-from switch_core.db.models import Organization, ServerAuditEvent, SkillBlob, Tenant
+from switch_core.db.models import (
+    DeploymentIdentity,
+    Organization,
+    ServerAuditEvent,
+    SkillBlob,
+    Tenant,
+)
 from switch_core.db.stores.skill_blob_store import DefaultSkillBlobStore
 from switch_core.purge_organization import _print_receipt
 from switch_core.purge_organization import _run as run_purge_cli
@@ -276,6 +282,9 @@ async def test_purge_organization_cli_configures_s3_for_export_and_purge(
     )
 
     org_id, ws_id = await _seed_org_with_workspace(session_factory)
+    async with session_factory() as session:
+        await session.merge(DeploymentIdentity(id=1, client_id=str(uuid.uuid4())))
+        await session.commit()
     payload = b"# CLI S3 Skill\nExported and purged via operator CLI.\n"
     digest = hashlib.sha256(payload).hexdigest()
     obj_key = build_skill_object_key("cli-prefix", ws_id, digest)

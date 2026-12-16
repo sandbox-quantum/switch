@@ -26,6 +26,7 @@ const ACTION_LABELS: Record<string, string> = {
   "organization.member_left": "User left",
   "organization.guardrails_connected": "Guardrails connected",
   "organization.guardrails_disconnected": "Guardrails disconnected",
+  "organization.guardrails_instructions_sharing_changed": "Agent instruction sharing changed",
   "organization.connector_app_saved": "Connector app saved",
   "organization.connector_app_removed": "Connector app removed",
   "organization.service_set": "Service switched",
@@ -77,6 +78,9 @@ export function auditDetail(event: OrganizationAuditEvent, membersFromDirectory:
     parts.push(roleLabel(details.role, labels));
   }
   if (typeof details.domain === "string") parts.push(`via ${details.domain}`);
+  if (typeof details.share_agent_instructions === "boolean") {
+    parts.push(details.share_agent_instructions ? "On" : "Off");
+  }
   return parts.join(" · ");
 }
 

@@ -596,7 +596,9 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
                 return await export(
                     session_factory, session_factory.kw["bind"], arguments
                 )
-            trust_client, trust_http = build_trust_client(session_factory, config)
+            trust_client, _trust_inventory, trust_http = await build_trust_client(
+                session_factory, config
+            )
             announcer = Announcer(session_factory)
             signals = SignalBus(
                 session_factory,

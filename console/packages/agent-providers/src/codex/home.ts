@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { chmod, copyFile, lstat, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { lstat, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { parse, stringify } from 'smol-toml';
@@ -7,12 +7,13 @@ import type { RuntimeMode } from '../adapter';
 import { dirMode } from '../host/host-permissions';
 import {
   type ManagedSkill,
+  realDirectoryUnder,
   RESERVED_SKILL_NAMES,
   SKILL_NAME_RE,
   writeSkillBundle,
 } from '../host/managed-skills';
 import { linkHomeAsset, linkSkills, optionalText } from '../host/provider-home';
-import { replaceFile } from '../host/replace-file';
+import { removeTree, sweepRemovals, writeFileReplacing } from '../host/replace-file';
 import type { CodexSandboxMode } from './protocol';
 
 /**
@@ -58,9 +59,10 @@ export async function prepareCodexSessionHome(input: {
   skills?: readonly ManagedSkill[];
 }): Promise<{ home: string; keyringLogin: boolean }> {
   const key = createHash('sha256').update(input.sessionId).digest('hex');
-  const home = join(input.root, key);
-  await mkdir(home, { recursive: true, mode: dirMode(0o700) });
-  await chmod(home, dirMode(0o700));
+  // `root` is trusted (the session's checked `provider-home`); a link at the
+  // home itself is replaced, never written through.
+  await mkdir(input.root, { recursive: true, mode: dirMode(0o700) });
+  const home = await realDirectoryUnder(input.root, [key]);
   const keyringLogin = !(await hasCodexAuthFile(input.sourceHome));
   if (!keyringLogin) await copyCodexAuthenticationOnce(home, input.sourceHome);
   const sourceConfig = await optionalText(join(input.sourceHome, 'config.toml'));
@@ -82,13 +84,16 @@ export async function prepareCodexSessionHome(input: {
   for (const [name, plugin] of Object.entries(plugins ?? {})) {
     if (name.includes('switch-connector')) plugin.enabled = false;
   }
-  await writeFile(join(home, 'config.toml'), stringify(config), { mode: 0o600 });
+  await writeFileReplacing(join(home, 'config.toml'), stringify(config));
   for (const name of ['AGENTS.md', 'rules', 'plugins', 'hooks.json'])
     await linkHomeAsset(join(input.sourceHome, name), join(home, name));
   // Earlier builds wrote the Switch skill here; it now arrives as developer
   // instructions, and a leftover copy would only be read again by shell.
-  await rm(join(home, 'skills', 'switch'), { recursive: true, force: true });
-  await syncCodexManagedSkills(home, input.sourceHome, input.skills ?? []);
+  // Its skills folder is checked too: a link planted there is replaced, so
+  // nothing below acts outside the home.
+  const skillsDir = await realDirectoryUnder(home, ['skills']);
+  await removeTree(join(skillsDir, 'switch'));
+  await syncCodexManagedSkills(home, skillsDir, input.sourceHome, input.skills ?? []);
   return { home, keyringLogin };
 }
 
@@ -98,14 +103,15 @@ const MANAGED_SKILLS_MARKER = '.switch-managed-skills.json';
  * Link the host's Codex skills into `home/skills` and install Switch-managed
  * skills beside them without touching the user's `~/.codex/skills`. Previously
  * Switch-managed skills are pruned before re-linking user skills so removals
- * take effect and a user's own local skill always wins on a name clash.
+ * take effect. A Switch skill comes before the person's own of the same name
+ * (`applySkillPrecedence`), so theirs is not linked in.
  */
 async function syncCodexManagedSkills(
   home: string,
+  skillsDir: string,
   sourceHome: string,
   skills: readonly ManagedSkill[]
 ): Promise<void> {
-  const skillsDir = join(home, 'skills');
   const markerPath = join(home, MANAGED_SKILLS_MARKER);
   const previousRaw = await optionalText(markerPath);
   if (previousRaw) {
@@ -114,7 +120,7 @@ async function syncCodexManagedSkills(
       if (Array.isArray(prev)) {
         for (const name of prev) {
           if (typeof name === 'string' && SKILL_NAME_RE.test(name)) {
-            await rm(join(skillsDir, name), { recursive: true, force: true });
+            await removeTree(join(skillsDir, name));
           }
         }
       }
@@ -122,7 +128,13 @@ async function syncCodexManagedSkills(
       // Ignore corrupt marker; re-written below.
     }
   }
-  await linkSkills(join(sourceHome, 'skills'), skillsDir);
+  const writing = new Set(
+    skills
+      .filter((skill) => SKILL_NAME_RE.test(skill.name) && !RESERVED_SKILL_NAMES.has(skill.name))
+      .map((skill) => skill.name)
+  );
+  await sweepRemovals(skillsDir);
+  await linkSkills(join(sourceHome, 'skills'), skillsDir, writing);
   if (skills.length === 0) {
     await rm(markerPath, { force: true });
     return;
@@ -132,18 +144,13 @@ async function syncCodexManagedSkills(
   for (const skill of skills) {
     if (!SKILL_NAME_RE.test(skill.name) || RESERVED_SKILL_NAMES.has(skill.name)) continue;
     const target = join(skillsDir, skill.name);
-    // Local user skill wins on name clash: follow symlinks so a dangling link
-    // from a deleted local skill is cleaned up rather than shadowing forever.
-    const exists = await stat(target).then(
-      () => true,
-      () => false
-    );
-    if (exists) continue;
-    await rm(target, { recursive: true, force: true }).catch(() => undefined);
+    // A link to the person's own skill an earlier session left here is
+    // removed, never followed.
+    await removeTree(target);
     await writeSkillBundle(target, skill);
     installed.push(skill.name);
   }
-  await replacePrivateFile(markerPath, JSON.stringify(installed));
+  await writeFileReplacing(markerPath, JSON.stringify(installed));
 }
 
 export const codexHomeNotAbsolute = (home: string) =>
@@ -180,22 +187,14 @@ async function copyCodexAuthenticationOnce(home: string, sourceHome: string): Pr
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     try {
-      await copyFile(join(sourceHome, 'auth.json'), join(home, 'auth.json'));
-      await chmod(join(home, 'auth.json'), 0o600);
+      await writeFileReplacing(
+        join(home, 'auth.json'),
+        await readFile(join(sourceHome, 'auth.json'))
+      );
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code !== 'ENOENT')
         throw new Error('Could not load the execution-host Codex login.', { cause });
     }
-  }
-}
-
-async function replacePrivateFile(path: string, value: string): Promise<void> {
-  const temporary = `${path}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(temporary, value, { mode: 0o600, flag: 'wx' });
-    await replaceFile(temporary, path);
-  } finally {
-    await rm(temporary, { force: true });
   }
 }
 
@@ -216,6 +215,6 @@ export async function refreshCodexAuthentication(home: string, sourceHome: strin
   });
   if (auth && !auth.isFile()) throw new Error('Codex auth.json must be a regular file.');
   if (!auth || (previous !== null && previous !== fingerprint))
-    await replacePrivateFile(authPath, sourceAuth);
-  await replacePrivateFile(marker, fingerprint);
+    await writeFileReplacing(authPath, sourceAuth);
+  await writeFileReplacing(marker, fingerprint);
 }

@@ -182,6 +182,7 @@ class _Config:
     upload_max_bytes = UPLOAD_CAP
     skill_limits = DEFAULT_SKILL_LIMITS
     skill_storage_settings = SkillStorageSettings()
+    feature_flags: dict[str, bool] = {}
     keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
     oauth_issuer_url = None
     oauth_audience = None

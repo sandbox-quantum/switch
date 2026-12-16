@@ -49,7 +49,6 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.auth import get_current_user, require_tenant_admin
 from switch_core.gateway.dependencies import get_agent_store, get_session
 from switch_core.skill_access import can_edit_skill, can_read_skill, can_view_skill
-from switch_core.skill_delivery import notify_agent_skills_changed, nudge_controllers
 from switch_core.skill_import import (
     ImportedSkillBundle,
     SkillImportError,
@@ -72,6 +71,23 @@ from switch_core.skill_validation import (
     validate_skill_name,
     validate_skill_title,
     validate_skill_total_bytes,
+)
+from switch_core.skills_service import (
+    SkillAttachConflictError,
+    SkillAttachLimitError,
+    attach_skill_to_agent_checked,
+)
+from switch_core.skills_service import (
+    SkillsChangeNotifier as SkillsChangeNotifier,
+)
+from switch_core.skills_service import (
+    notify_agent_skills_changed as _notify_agent_skills_changed,
+)
+from switch_core.skills_service import (
+    nudge_after_commit as _nudge_after_commit,
+)
+from switch_core.skills_service import (
+    set_skills_change_notifier as set_skills_change_notifier,
 )
 
 router = APIRouter()
@@ -105,17 +121,6 @@ async def _raise_files_missing(session: AsyncSession, exc: Exception) -> NoRetur
             ),
         },
     ) from exc
-
-
-async def _notify_agent_skills_changed(
-    session: AsyncSession, agent_ids: list[str]
-) -> dict[str, int]:
-    """Bump managed agent definitions + controller revisions before commit."""
-    return await notify_agent_skills_changed(session, require_tenant_id(), agent_ids)
-
-
-def _nudge_after_commit(revisions: dict[str, int]) -> None:
-    nudge_controllers(require_tenant_id(), revisions)
 
 
 _ISOLATED_SKILLS_FEATURE = "skills.isolated"
@@ -2194,48 +2199,20 @@ async def attach_skill_to_agent(
         ):
             raise _skill_not_found()
         skill = locked_skill
-        # Everything attached, hidden by sharing off or not: the limit and the
-        # short names have to hold when sharing is turned back on.
-        existing = await store.list_agent_skills(session, agent_id, sharing_on=True)
-        already = any(s.id == skill.id for s in existing)
-        if not already:
-            if skill.is_kept_copy:
-                raise KeptCopyNotAttachable
-            # Two people's skills can share a short name; one agent can't
-            # have both, and neither may silently replace the other.
-            if any(s.slug == skill.slug for s in existing):
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"This agent already has a skill called '{skill.slug}'.",
-                )
-            def_row = await _definition_store.get_for_agent(
-                session, tenant_id, agent_id
+        try:
+            # The limit, the short-name clash and the kept-copy rule are
+            # checked there, against everything attached, hidden or not.
+            added = await attach_skill_to_agent_checked(
+                session,
+                agent_id,
+                skill,
+                store=store,
+                definition_store=_definition_store,
             )
-            system_names = (
-                {
-                    str(s.get("name") or "")
-                    for s in (def_row.definition.get("skills") or [])
-                    if isinstance(s, dict) and s.get("name")
-                }
-                if def_row is not None
-                else set()
-            )
-            if skill.slug in system_names:
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"This agent already has a built-in skill named '{skill.slug}'",
-                )
-            max_skills = get_skill_limits().max_skills_per_agent
-            combined_names = system_names | {s.slug for s in existing} | {skill.slug}
-            if len(combined_names) > max_skills:
-                raise HTTPException(
-                    status_code=422,
-                    detail=(
-                        f"An agent can have at most {max_skills} skills total "
-                        "(including built-in template skills)"
-                    ),
-                )
-        added = await store.attach_to_agent(session, agent_id, skill.id)
+        except SkillAttachConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except SkillAttachLimitError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         revisions = (
             await _notify_agent_skills_changed(session, [agent_id]) if added else {}
         )

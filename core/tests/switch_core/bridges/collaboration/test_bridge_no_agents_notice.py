@@ -78,6 +78,11 @@ def _fake_bridge(  # noqa: ANN202
             self.configs.append(config)
             return SimpleNamespace(room=room)
 
+        async def room_for_channel_elsewhere(
+            self, bridge_id: str, external_channel_id: str
+        ) -> None:
+            return None
+
     async def _resolve_agents_for_channel(
         channel_id: str, channel_type: str
     ) -> list[str]:

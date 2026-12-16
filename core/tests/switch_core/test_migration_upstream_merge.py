@@ -148,17 +148,23 @@ _AFTER_SEVENTEENTH = (
     "c2e4a8b1d903",  # skills phase 2 PR 1 provenance columns
     "d5f1c3a8e204",  # user_skills.imported_at
     "d9e4f1a2b3c4",  # service_grants.destructive_mode and allowed_destructive_tools
+    "8c41e7a2d5f3",  # trust agent inventory
 )
 # Skills sharing, a branch of its own off `d5f1c3a8e204` beside main's
-# `d9e4f1a2b3c4`; `_SKILLS_SHARING_MERGE` joins the two and is the head.
+# `d9e4f1a2b3c4`; `_SKILLS_SHARING_MERGE` joins the two. Main's next,
+# `8c41e7a2d5f3`, also follows `d9e4f1a2b3c4`; `_SECOND_SKILLS_SHARING_MERGE`
+# joins it with the first merge and is the head.
 _SKILLS_SHARING = (
     "eae2e4bde917",  # skills sharing: read_visibility and kept copies
     "b7c3e9d14a62",  # skills sharing: admin switch and removal notices
 )
 _SKILLS_SHARING_MERGE = "f2a7c4e9b815"
 _SKILLS_SHARING_PARENT = "d5f1c3a8e204"
+_SKILLS_SHARING_MAIN_PARENT = "d9e4f1a2b3c4"
+_SECOND_SKILLS_SHARING_MERGE = "a3d8f1c6e924"
 _SKILLS_S3_STORAGE = "a4d8e2f19c3b"
-_HEAD = _SKILLS_S3_STORAGE
+_SKILLS_S3_MERGE = "c7e9b2d4a108"
+_HEAD = _SKILLS_S3_MERGE
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
 _SEVENTH_MAIN_MERGE = "0c3b39b59766"
@@ -403,22 +409,29 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     """An upgrade from before the thirteenth merge ends with that merge, and
     runs main's `e223eae63078` once, somewhere after its parent `c18f5ebeef66`
     (when that runs too). Check that, and return the run without the two."""
-    # The skills sharing merge last. Before it, ours after the seventeenth
-    # merge in order, with skills sharing's branch in order somewhere after
-    # its parent; then that merge, and the support requests revision once,
-    # somewhere after its parent.
-    # Optional S3 skill blob storage sits directly on top of the skills sharing merge.
-    assert ran[-1] == _SKILLS_S3_STORAGE
+    # The S3 skill storage merge last, joining `_SECOND_SKILLS_SHARING_MERGE`
+    # with `_SKILLS_S3_STORAGE` (which sits off `_SKILLS_SHARING_MERGE`).
+    assert ran[-1] == _SKILLS_S3_MERGE
     ran = ran[:-1]
-    assert ran[-1] == _SKILLS_SHARING_MERGE
+    assert ran.count(_SKILLS_S3_STORAGE) == 1
+    assert ran.index(_SKILLS_S3_STORAGE) > ran.index(_SKILLS_SHARING_MERGE)
+    ran = [r for r in ran if r != _SKILLS_S3_STORAGE]
+    # The second skills sharing merge last. Before it, ours after the
+    # seventeenth merge in order, with skills sharing's branch in order
+    # somewhere after its parent and the first skills sharing merge after both
+    # of its parents; then the seventeenth merge, and the support requests
+    # revision once, somewhere after its parent.
+    assert ran[-1] == _SECOND_SKILLS_SHARING_MERGE
     ran = ran[:-1]
-    ours_last = ran[-(len(_AFTER_SEVENTEENTH) + len(_SKILLS_SHARING)) :]
+    ours_last = ran[-(len(_AFTER_SEVENTEENTH) + len(_SKILLS_SHARING) + 1) :]
     sharing = [r for r in ours_last if r in _SKILLS_SHARING]
     assert sharing == list(_SKILLS_SHARING)
     assert ours_last.index(_SKILLS_SHARING[0]) > ours_last.index(_SKILLS_SHARING_PARENT)
-    assert [r for r in ours_last if r not in _SKILLS_SHARING] == list(
-        _AFTER_SEVENTEENTH
-    )
+    first_merge = ours_last.index(_SKILLS_SHARING_MERGE)
+    assert first_merge > ours_last.index(_SKILLS_SHARING[-1])
+    assert first_merge > ours_last.index(_SKILLS_SHARING_MAIN_PARENT)
+    branch = {*_SKILLS_SHARING, _SKILLS_SHARING_MERGE}
+    assert [r for r in ours_last if r not in branch] == list(_AFTER_SEVENTEENTH)
     ran = ran[: -len(ours_last)]
     assert ran[-1] == _SEVENTEENTH_MERGE
     ran = ran[:-1]
@@ -517,6 +530,12 @@ def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
     next."""
     script = _script()
     assert script.get_heads() == [_HEAD]
+    s3_merge = script.get_revision(_SKILLS_S3_MERGE)
+    assert s3_merge is not None
+    assert set(s3_merge._all_down_revisions) == {
+        _SECOND_SKILLS_SHARING_MERGE,
+        _SKILLS_S3_STORAGE,
+    }
     skills_s3 = script.get_revision(_SKILLS_S3_STORAGE)
     assert skills_s3 is not None and skills_s3.down_revision == _SKILLS_SHARING_MERGE
     # Ours after the seventeenth merge, a straight line down to it; it joins
@@ -528,8 +547,9 @@ def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
             after_seventeenth is not None and after_seventeenth.down_revision == below
         )
         below = revision
-    # Skills sharing, a straight line off `d5f1c3a8e204`, joined with the
-    # last of the line above by the head.
+    # Skills sharing, a straight line off `d5f1c3a8e204`, joined with main's
+    # `d9e4f1a2b3c4` by the first merge; the head joins that with the last of
+    # the line above.
     below = _SKILLS_SHARING_PARENT
     for revision in _SKILLS_SHARING:
         sharing = script.get_revision(revision)
@@ -538,8 +558,14 @@ def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
     sharing_merge = script.get_revision(_SKILLS_SHARING_MERGE)
     assert sharing_merge is not None
     assert set(sharing_merge._all_down_revisions) == {
-        _AFTER_SEVENTEENTH[-1],
+        _SKILLS_SHARING_MAIN_PARENT,
         _SKILLS_SHARING[-1],
+    }
+    second_merge = script.get_revision(_SECOND_SKILLS_SHARING_MERGE)
+    assert second_merge is not None
+    assert set(second_merge._all_down_revisions) == {
+        _SKILLS_SHARING_MERGE,
+        _AFTER_SEVENTEENTH[-1],
     }
     seventeenth = script.get_revision(_SEVENTEENTH_MERGE)
     assert seventeenth is not None

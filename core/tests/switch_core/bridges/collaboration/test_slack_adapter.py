@@ -26,6 +26,7 @@ from switch_core.bridges.collaboration.models import (
 )
 from switch_core.bridges.collaboration.slack.adapter import (
     _SLACK_FILE_HOST_RE,
+    COULD_NOT_PROCESS,
     SlackAdapter,
     SlackConnectionConfig,
     SlackUser,
@@ -1485,6 +1486,8 @@ def test_typed_command_translates_slack_mention() -> None:
     assert len(commands) == 1
     assert commands[0].command == "invite-agent"
     assert commands[0].args == "@worker"
+    # Every app in the channel read it, so another Switch app may run it too.
+    assert commands[0].only_this_app is False
 
 
 def test_slash_command_maps_to_in_room_command() -> None:
@@ -1518,6 +1521,28 @@ def test_slash_command_maps_to_in_room_command() -> None:
     assert "username" not in fake.posts[0]
     assert "/reset @worker" in fake.posts[0]["text"]
     assert cmd.message_ref == "C123:111.1"
+
+
+def test_slash_command_reached_this_app_alone() -> None:
+    """Unlike a typed `!` command, which every app in the channel reads."""
+    adapter = _adapter()
+    adapter._web_client = _FakeSlashWebClient()  # type: ignore[assignment]
+    commands = _capture_commands(adapter)
+
+    _run(
+        adapter._handle_slash_command(
+            {
+                "command": "/reset",
+                "text": "@worker",
+                "channel_id": "C123",
+                "user_id": "U123",
+                "response_url": "https://hooks.slack.com/commands/T123/1/abc",
+            }
+        )
+    )
+
+    [cmd] = commands
+    assert cmd.only_this_app is True
 
 
 def test_slash_command_where_the_app_is_not_in_the_channel_asks_to_add_it(
@@ -1559,10 +1584,66 @@ def test_slash_command_where_the_app_is_not_in_the_channel_asks_to_add_it(
     assert str(request.url) == response_url
     body = json.loads(request.read())
     assert body["response_type"] == "ephemeral"
-    assert body["text"] == "Add <@UBOT> to this channel to use /reset here."
+    assert body["text"] == (
+        "Add <@UBOT> to this channel to use /reset here. If another Switch "
+        "app is in it, type `!reset @worker` instead: Slack sends /reset to "
+        "the Switch app installed most recently, which may not be the one in "
+        "this channel."
+    )
     assert [r.levelname for r in caplog.records if "is not in" in r.getMessage()] == [
         "INFO"
     ]
+
+
+def test_slash_command_that_fails_is_still_answered(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Slack never sends a slash command again, so a room command that fails
+    after its Running post is answered rather than left waiting."""
+    posted: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        posted.append(request)
+        return httpx.Response(200, text="ok")
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    adapter = _adapter()
+    fake = _FakeSlashWebClient()
+    adapter._web_client = fake  # type: ignore[assignment]
+
+    async def broken(_command: InboundCommand) -> None:
+        raise RuntimeError("the room store went away")
+
+    adapter._on_command = broken
+    response_url = "https://hooks.slack.com/commands/T123/1/abc"
+
+    with caplog.at_level("ERROR"):
+        _run(
+            adapter._handle_slash_command(
+                {
+                    "command": "/invite-agent",
+                    "text": "@worker",
+                    "channel_id": "C123",
+                    "user_id": "U123",
+                    "response_url": response_url,
+                }
+            )
+        )
+
+    [running] = fake.posts
+    assert "/invite-agent @worker" in running["text"]
+    [request] = posted
+    assert str(request.url) == response_url
+    body = json.loads(request.read())
+    assert body["response_type"] == "ephemeral"
+    assert body["text"] == COULD_NOT_PROCESS
+    assert "Could not act on /invite-agent" in caplog.text
+    assert "went away" not in caplog.text
 
 
 def test_slash_command_private_channel_type_resolved() -> None:

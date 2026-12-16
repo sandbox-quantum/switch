@@ -189,6 +189,7 @@ def _agent_bridge_app(gateway_ui: GatewayUi | None) -> FastAPI:
         upload_max_bytes = 64 * 1024 * 1024
         skill_limits = DEFAULT_SKILL_LIMITS
         skill_storage_settings = SkillStorageSettings()
+        feature_flags: dict[str, bool] = {}
         keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
         oauth_issuer_url = None
         oauth_audience = None

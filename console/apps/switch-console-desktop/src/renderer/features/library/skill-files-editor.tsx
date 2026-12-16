@@ -17,6 +17,7 @@ import {
 } from '@switch-console/chat-ui/primitives/dropdown-menu';
 import { ChevronDown, ChevronRight, MoreHorizontal, Plus, Upload, X } from 'lucide-react';
 import { type ReactNode, useRef, useState } from 'react';
+import { hasDraggedFiles } from '@renderer/lib/drag-files';
 
 export type EditableCompanionFile = {
   id: string;
@@ -121,6 +122,7 @@ export function SkillFilesEditor({
   const [addBanner, setAddBanner] = useState<{ added: number; refused: RefusedAdd[] } | null>(null);
   const [pendingReplaces, setPendingReplaces] = useState<PendingReplace[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [fileDragOver, setFileDragOver] = useState(false);
 
   const activeRows = rows.filter((r) => !r.removed);
   const activeCount = activeRows.length;
@@ -132,6 +134,7 @@ export function SkillFilesEditor({
     (limits.maxExtraFiles > 0 && activeCount >= Math.floor(limits.maxExtraFiles * 0.8)) ||
     totalBytes >= Math.floor(limits.maxTotalBytes * 0.8);
   const isFull = activeCount >= limits.maxExtraFiles || totalBytes >= limits.maxTotalBytes;
+  const dropBlocked = Boolean(disabled) || isFull;
   const fullTooltip = `${activeCount} of ${limits.maxExtraFiles} · ${formatSkillBytes(totalBytes)} of ${totalCapLabel} in total. Remove a file to add another.`;
 
   const toggleOpen = (id: string) => {
@@ -218,7 +221,14 @@ export function SkillFilesEditor({
         });
         continue;
       }
-      const buf = await file.arrayBuffer();
+      let buf: ArrayBuffer;
+      try {
+        buf = await file.arrayBuffer();
+      } catch {
+        // A dropped folder, or a file that went away.
+        refused.push({ name, reason: "it couldn't be read." });
+        continue;
+      }
       let text: string;
       try {
         text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
@@ -288,66 +298,37 @@ export function SkillFilesEditor({
 
   return (
     <div className="flex flex-col gap-2 sm:col-span-2">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-col gap-0.5">
         <span className="text-xs font-medium text-foreground">More files</span>
-        <div className={readOnly ? 'hidden' : 'flex items-center gap-1.5'}>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={disabled || isFull}
-            title={isFull ? fullTooltip : undefined}
-            onClick={handleNewFile}
-          >
-            <Plus className="size-3.5" />
-            New file
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={disabled || isFull}
-            title={isFull ? fullTooltip : undefined}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <Upload className="size-3.5" />
-            Add files…
-          </Button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            className="hidden"
-            onChange={(e) => void handleAddFiles(e.target.files)}
-          />
-        </div>
+        {readOnly ? (
+          <p className="text-muted-foreground text-xs">
+            Other files the agent can read when it needs them.
+          </p>
+        ) : (
+          <>
+            <p className="text-muted-foreground text-xs">
+              Notes, templates or examples the agent opens when it needs them.
+            </p>
+            <p
+              className={
+                isFull
+                  ? 'text-xs text-destructive'
+                  : isNearLimit
+                    ? 'text-xs text-amber-700 emdark:text-amber-300'
+                    : 'text-muted-foreground text-xs'
+              }
+            >
+              {rows.length === 0
+                ? `Up to ${limits.maxExtraFiles} files, ${totalCapLabel} in total.`
+                : isFull
+                  ? fullTooltip
+                  : `${activeCount} of ${limits.maxExtraFiles} · ${formatSkillBytes(totalBytes)} of ${totalCapLabel} in total`}
+            </p>
+          </>
+        )}
       </div>
 
       {note}
-      {readOnly ? (
-        <p className="text-muted-foreground text-xs">
-          Other files the agent can read when it needs them.
-        </p>
-      ) : rows.length === 0 ? (
-        <p className="text-muted-foreground text-xs">
-          None yet. Add reference notes, templates or examples the agent can read when it needs
-          them.
-        </p>
-      ) : (
-        <p
-          className={
-            isFull
-              ? 'text-xs text-destructive'
-              : isNearLimit
-                ? 'text-xs text-amber-700 emdark:text-amber-300'
-                : 'text-muted-foreground text-xs'
-          }
-        >
-          {isFull
-            ? fullTooltip
-            : `Other files the agent can read when it needs them. ${activeCount} of ${limits.maxExtraFiles} · ${formatSkillBytes(totalBytes)} of ${totalCapLabel} in total`}
-        </p>
-      )}
 
       {pendingReplaces.length > 0 && (
         <div className="bg-muted/40 flex items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-xs">
@@ -656,6 +637,73 @@ export function SkillFilesEditor({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {!readOnly && (
+        <div
+          role="group"
+          aria-label="Drop files to add them"
+          aria-disabled={dropBlocked}
+          title={isFull ? fullTooltip : undefined}
+          onDragOver={(e) => {
+            if (!hasDraggedFiles(e.dataTransfer)) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = dropBlocked ? 'none' : 'copy';
+            if (!dropBlocked) setFileDragOver(true);
+          }}
+          onDragLeave={() => setFileDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setFileDragOver(false);
+            if (dropBlocked) return;
+            void handleAddFiles(e.dataTransfer.files);
+          }}
+          className={`flex items-center justify-center gap-2 rounded-lg border border-dashed text-center transition-colors ${
+            rows.length === 0 ? 'flex-col px-4 py-6' : 'flex-wrap px-3 py-2'
+          } ${fileDragOver ? 'border-[var(--jade-8)] bg-[var(--jade-3)]' : 'bg-muted/20 border-border'} ${
+            dropBlocked ? 'opacity-60' : ''
+          }`}
+        >
+          {rows.length === 0 && <Upload className="size-5 text-foreground-muted" />}
+          <span
+            className={
+              rows.length === 0
+                ? 'text-sm font-medium text-foreground'
+                : 'text-xs text-foreground-muted'
+            }
+          >
+            {rows.length === 0 ? 'Drop files here' : 'Drop more files here, or'}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={dropBlocked}
+              onClick={handleNewFile}
+            >
+              <Plus className="size-3.5" />
+              New file
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={dropBlocked}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Upload className="size-3.5" />
+              Add files…
+            </Button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(e) => void handleAddFiles(e.target.files)}
+            />
+          </div>
         </div>
       )}
     </div>
