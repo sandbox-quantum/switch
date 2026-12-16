@@ -1589,11 +1589,8 @@ class OperatorKube(Protocol):
     def get_box(
         self, namespace: str
     ) -> dict | None: ...  # the box's StatefulSet, None when there's none
-    def volumes_left(
-        self, namespace: str
-    ) -> list[
-        str
-    ]: ...  # persistent volumes whose claim was in `namespace`, as `name (phase, reclaim policy)`
+    # The persistent volumes whose claim was in `namespace`, each as `name (phase, reclaim policy)`.
+    def volumes_left(self, namespace: str) -> list[str]: ...
     def rollout_state(
         self,
     ) -> tuple[
