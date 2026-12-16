@@ -1955,3 +1955,31 @@ async def test_a_now_press_from_a_stale_tab_leaves_ready_on_wake_alone(app) -> N
     again = await _press(app, "now", True)
     assert again.status_code == 202
     assert (await _request(app)).state == "ready_on_wake"
+
+
+async def test_back_on_the_old_version_needs_it_seen_ready(app) -> None:  # type: ignore[no-untyped-def]
+    """Moved back, a box that never comes ready there but is put to sleep is
+    not "back on 0.2.9": it ends rollback_failed once the start check runs
+    out."""
+    await _press(app)
+    await _sweep(app)
+    await _to_action(app)
+    await _moved(app)
+    await _sweep(app)
+    await _sweep(app, datetime.now(UTC) + START_WITHIN + timedelta(minutes=1))
+    await _to_action(app)
+    await _moved(app)
+    await _sweep(app)
+    assert (await _request(app)).phase == "back"
+    await _box(
+        app,
+        image=OLD,
+        state="stopped",
+        desired_state="stopped",
+        stop_reason="idle",
+        reported_at=datetime.now(UTC) + timedelta(seconds=1),
+    )
+    await _sweep(app)
+    assert (await _request(app)).error != "start_failed"
+    await _sweep(app, datetime.now(UTC) + START_WITHIN + timedelta(minutes=2))
+    assert (await _request(app)).error == "rollback_failed"

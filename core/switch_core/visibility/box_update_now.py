@@ -1246,7 +1246,12 @@ async def _step(
     if (
         (_runs(machine, started_on) or (newer is not None and _runs(machine, newer)))
         and reported_since
-        and (machine.state == "ready" or machine.desired_state == "stopped")
+        and (
+            machine.state == "ready"
+            # Asleep again on the new version counts for a move forward; back
+            # on the old one must be seen ready, or nothing claims it.
+            or (request.phase == "forward" and machine.desired_state == "stopped")
+        )
     ):
         if request.phase == "forward":
             _finish(session, request, "done", now)
