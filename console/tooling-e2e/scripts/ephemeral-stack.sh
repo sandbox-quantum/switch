@@ -77,6 +77,7 @@ for tool in docker uv openssl curl jq lsof; do
   command -v "$tool" >/dev/null || { echo "$tool is required but not on PATH." >&2; exit 1; }
 done
 PORTS=(4173 5432 8000 8065 8081)
+[ "$LANE" = agentic ] && PORTS+=(8066)
 [ "$REPLICAS" = 2 ] && PORTS+=(8001 8002 8091 8092 9999)
 for port in "${PORTS[@]}"; do
   if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
@@ -108,6 +109,7 @@ PROXY="switch-e2e-ephemeral-haproxy"
 REPLICAS_DIR=""
 CONTROLLER_PID=""
 UI_PID=""
+FAKE_SLACK_PID=""
 # The replicas' current pids. They are not this shell's children once the
 # harness has started one again, so they are waited for by polling.
 replica_pids() {
@@ -139,6 +141,7 @@ cleanup() {
   if [ "$KEEP" = 0 ]; then
     [ -n "$UI_PID" ] && kill "$UI_PID" 2>/dev/null && wait "$UI_PID" 2>/dev/null
     [ -n "$CONTROLLER_PID" ] && kill "$CONTROLLER_PID" 2>/dev/null && wait "$CONTROLLER_PID" 2>/dev/null
+    [ -n "$FAKE_SLACK_PID" ] && kill "$FAKE_SLACK_PID" 2>/dev/null && wait "$FAKE_SLACK_PID" 2>/dev/null
     for pid in ${SERVER_PIDS[@]+"${SERVER_PIDS[@]}"}; do
       kill "$pid" 2>/dev/null && wait "$pid" 2>/dev/null
     done
@@ -263,6 +266,27 @@ start_server() {
     || { echo "switch-core on :$port did not come up; see $log" >&2; exit 1; }
 }
 
+if [ "$LANE" = agentic ]; then
+  SLACK_SIM_SIGNING_SECRET="e2e-slack-signing-secret"
+  echo "Starting Fake Slack server on 127.0.0.1:8066…"
+  uv run --project core python "$HARNESS/fake-slack/server.py" \
+    --host 127.0.0.1 --port 8066 \
+    --events-url http://127.0.0.1:8000/messaging/slack/events \
+    --signing-secret "$SLACK_SIM_SIGNING_SECRET" \
+    --team-id T_FAKE \
+    >"$OUT/fake-slack.log" 2>&1 &
+  FAKE_SLACK_PID=$!
+  for _ in $(seq 30); do curl -sf http://127.0.0.1:8066/_control/health >/dev/null && break; sleep 1; done
+  curl -sf http://127.0.0.1:8066/_control/health >/dev/null \
+    || { echo "Fake Slack server did not come up; see $OUT/fake-slack.log" >&2; exit 1; }
+  export SLACK_API_BASE_URL="http://127.0.0.1:8066/api"
+  export SLACK_APP_CLIENT_ID="fake-slack-client-id"
+  export SLACK_APP_CLIENT_SECRET="fake-slack-client-secret"
+  export SLACK_APP_SIGNING_SECRET="$SLACK_SIM_SIGNING_SECRET"
+  export MESSAGING_PUBLIC_URL="http://127.0.0.1:8000"
+  export SLACK_SIM_URL="http://127.0.0.1:8066"
+fi
+
 if [ "$REPLICAS" = 1 ]; then
   echo "Starting switch-core from this checkout…"
   start_server 8000 8081 "$OUT/switch-core.log"
@@ -308,6 +332,18 @@ MATTERMOST_TOKEN="$(curl -sf -D - -o /dev/null -H 'Content-Type: application/jso
   -d "$(jq -n --arg u "$MATTERMOST_USER" --arg p "$MATTERMOST_USER_PASSWORD" '{login_id: $u, password: $p}')" \
   http://localhost:8065/api/v4/users/login | tr -d '\r' | awk -F': ' 'tolower($1)=="token" {print $2}')"
 [ -n "$MATTERMOST_TOKEN" ] || { echo "could not log in to Mattermost as $MATTERMOST_USER" >&2; exit 1; }
+
+if [ "$LANE" = agentic ]; then
+  echo "Registering simulated Slack bridge (webhook mode)…"
+  SLACK_COOKIES="$WORK/slack-admin.cookies"
+  curl -sf -c "$SLACK_COOKIES" -H 'Content-Type: application/json' \
+    -d "$(jq -n --arg e "$GATEWAY_ADMIN_EMAIL" --arg p "$GATEWAY_ADMIN_PASSWORD" '{email: $e, password: $p}')" \
+    http://127.0.0.1:8000/gateway/auth/login >/dev/null
+  curl -sf -b "$SLACK_COOKIES" -H 'Content-Type: application/json' \
+    -d '{"type":"slack","display_name":"Fake Slack","is_default":false,"connection_config":{"bot_token":"xoxb-fake-slack","workspace_id":"T_FAKE","event_delivery":"webhook","agent_usergroups":false}}' \
+    http://127.0.0.1:8000/gateway/collaborations >/dev/null \
+    || { echo "Failed to register simulated Slack bridge; see $OUT/switch-core.log" >&2; exit 1; }
+fi
 remember_secrets "$MATTERMOST_TOKEN"
 
 PROVIDER_ENV=()

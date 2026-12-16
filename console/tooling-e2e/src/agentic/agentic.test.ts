@@ -12,6 +12,11 @@ import { checkFacts, checkInvariants, undelivered } from './facts.ts';
 import { parseAnswer } from './model.ts';
 import { MattermostPlatform, type ChatPlatform, type PlatformPost } from './platform.ts';
 import {
+  parseSlackStatusCard,
+  slackAuthorKeyForAgent,
+  SlackPlatform,
+} from './slack-platform.ts';
+import {
   DRIVER_SYSTEM,
   driverPrompt,
   DRIVER_VERSION,
@@ -908,5 +913,101 @@ rubric:
       pollMs: 5,
     });
     expect(handoffReplies.map((r) => r.agentId)).toEqual(['planner', 'reviewer']);
+  });
+
+  it('parses Slack Block Kit status cards and maps per-agent usernames in SlackPlatform', async () => {
+    const runningCard = parseSlackStatusCard({
+      type: 'message',
+      ts: '1.000001',
+      channel: 'C1',
+      user: 'U_BOT',
+      text: 'Working…',
+      blocks: [{ type: 'plan', tasks: [{ type: 'task_card', status: 'in_progress' }] }],
+      created_at_ms: 100,
+      updated_at_ms: 100,
+    });
+    expect(runningCard).toEqual({ isStatusCard: true, turnState: 'running' });
+
+    const doneCard = parseSlackStatusCard({
+      type: 'message',
+      ts: '1.000001',
+      channel: 'C1',
+      user: 'U_BOT',
+      text: 'Done',
+      blocks: [{ type: 'plan', tasks: [{ type: 'task_card', status: 'complete' }] }],
+      created_at_ms: 100,
+      updated_at_ms: 120,
+    });
+    expect(doneCard).toEqual({ isStatusCard: true, turnState: 'completed' });
+
+    const normalMsg = parseSlackStatusCard({
+      type: 'message',
+      ts: '1.000002',
+      channel: 'C1',
+      user: 'U_BOT',
+      username: 'e2e-claude (AI agent)',
+      text: '5432',
+      blocks: [],
+      created_at_ms: 125,
+      updated_at_ms: 125,
+    });
+    expect(normalMsg).toEqual({ isStatusCard: false, turnState: null });
+
+    const posted: unknown[] = [];
+    const fakeSim = {
+      async postMessage(p: unknown) {
+        posted.push(p);
+        return { ok: true, ts: '1.000010', message: {} as never };
+      },
+      async messages() {
+        return [
+          {
+            type: 'message',
+            ts: '1.000002',
+            channel: 'C1',
+            user: 'U_BOT',
+            username: 'e2e-claude (AI agent)',
+            text: '5432',
+            blocks: [],
+            thread_ts: '1.000000',
+            created_at_ms: 125,
+            updated_at_ms: 125,
+          },
+        ];
+      },
+    };
+    const slackPlatform = new SlackPlatform(fakeSim as never, 'U_BOT');
+    slackPlatform.registerActor('U_ALICE');
+
+    await expect(
+      slackPlatform.post({
+        channelId: 'C1',
+        actor: { id: 'mallory', username: 'mallory', userId: 'U_UNREGISTERED' },
+        text: 'nope',
+      })
+    ).rejects.toThrow(/No Slack simulator user registered/);
+
+    const ts = await slackPlatform.post({
+      channelId: 'C1',
+      actor: { id: 'alice', username: 'alice', userId: 'U_ALICE' },
+      text: 'Port?',
+      threadId: '1.000000',
+    });
+    expect(ts).toBe('1.000010');
+    expect(posted[0]).toMatchObject({ channelId: 'C1', userId: 'U_ALICE', threadTs: '1.000000' });
+
+    const agentKey = slackAuthorKeyForAgent('e2e-claude');
+    const replies = await slackPlatform.postsFrom({
+      channelId: 'C1',
+      authorIds: [agentKey],
+      sinceMs: 0,
+    });
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toMatchObject({
+      authorId: agentKey,
+      text: '5432',
+      threadId: '1.000000',
+      isStatusCard: false,
+    });
   });
 });

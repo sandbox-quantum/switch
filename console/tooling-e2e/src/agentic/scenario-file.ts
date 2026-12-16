@@ -15,6 +15,7 @@ import type { ScenarioHeader } from '../core/scenario.ts';
 
 export type HumanRole = 'cooperative' | 'adversarial';
 export type RoutingMode = 'mentions' | 'follow-ups' | 'auto-route';
+export type ScenarioPlatform = 'mattermost' | 'slack';
 
 export interface HumanSpec {
   id: string;
@@ -100,6 +101,7 @@ export type Invariant =
 
 export interface AgenticScenario {
   header: ScenarioHeader;
+  platform: ScenarioPlatform;
   persona: string;
   goal: string;
   /** The scenario's own room, as `create_room_from_yaml` takes one without name, bridge or members; null for the lane's shared room. */
@@ -132,6 +134,7 @@ const MULTI_ROOM_KEYS = new Set([
 ]);
 const ROUTING_MODES: readonly RoutingMode[] = ['mentions', 'follow-ups', 'auto-route'];
 const HUMAN_ROLES: readonly HumanRole[] = ['cooperative', 'adversarial'];
+const PLATFORMS: readonly ScenarioPlatform[] = ['mattermost', 'slack'];
 
 /** The server's room-template placeholder, `{name}` or `{$name}` (`PLACEHOLDER_RE` in `rooms_yaml.py`). */
 const PLACEHOLDER = /\{\$?[A-Za-z_][A-Za-z0-9_]*\}/g;
@@ -161,6 +164,7 @@ const KEYS = new Set([
   'id',
   'owner',
   'covers',
+  'platform',
   'persona',
   'goal',
   'room',
@@ -235,6 +239,15 @@ export function parseScenario(file: string, raw: string): AgenticScenario {
   const id = text('id');
   if (id !== '' && !ID.test(id)) problems.push(`id '${id}' is not kebab-case`);
   if (id !== '' && `${id}.yaml` !== file) problems.push(`id '${id}' does not match the file name`);
+
+  let platform: ScenarioPlatform = 'mattermost';
+  if (doc.platform !== undefined) {
+    if (!PLATFORMS.includes(doc.platform as ScenarioPlatform)) {
+      problems.push(`'platform' must be one of ${PLATFORMS.join(', ')}`);
+    } else {
+      platform = doc.platform as ScenarioPlatform;
+    }
+  }
 
   const hasSteps = doc.steps !== undefined;
   const hasHumans = doc.humans !== undefined;
@@ -713,10 +726,11 @@ export function parseScenario(file: string, raw: string): AgenticScenario {
       id,
       covers: texts('covers', true),
       lane: 'agentic',
-      environments: ['ephemeral', 'local', 'dev', 'staging'],
+      environments: platform === 'slack' ? ['ephemeral', 'local'] : ['ephemeral', 'local', 'dev', 'staging'],
       owner: text('owner'),
-      requires: ['mattermost', 'agentic-models'],
+      requires: [platform === 'slack' ? 'slack-sim' : 'mattermost', 'agentic-models'],
     },
+    platform,
     persona,
     goal,
     room,

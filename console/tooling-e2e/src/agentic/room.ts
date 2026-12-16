@@ -1,9 +1,9 @@
 import { stringify } from 'yaml';
 import {
   MattermostClient,
-  type MattermostChannel,
   type MattermostUser,
 } from '../clients/mattermost-client.ts';
+import { SlackSimClient } from '../clients/slack-sim-client.ts';
 import type { AgentRef, RoomDetail } from '../clients/switch-client.ts';
 import type { NameScope } from '../core/run.ts';
 import { message } from '../core/suite.ts';
@@ -15,6 +15,7 @@ import {
   type Harness,
 } from '../provider/harness.ts';
 import { MattermostPlatform, type ChatPlatform, type PlatformActor } from './platform.ts';
+import { slackAuthorKeyForAgent, SlackPlatform } from './slack-platform.ts';
 import type { AgenticScenario, RoomSpec, RoutingMode } from './scenario-file.ts';
 
 /**
@@ -35,14 +36,14 @@ export interface ScenarioRoom {
 export interface ProvisionedAgent {
   id: string;
   agent: AgentRef;
-  bot: MattermostUser;
+  bot: MattermostUser | null;
 }
 
 export interface ProvisionedRoom {
   id: string;
   room: RoomDetail;
-  channel: MattermostChannel;
-  /** Bot user id -> logical agent id for agents assigned to this room. */
+  channel: { id: string; name?: string };
+  /** Platform author id (Mattermost bot user id or `slack-agent:<name>`) -> logical agent id. */
   agentsByBotId: Map<string, string>;
   /** Logical human ids who are members of this room's channel. */
   humanIds: string[];
@@ -129,12 +130,156 @@ export async function provisionScenarioRoom(
   }
 }
 
+async function provisionSlackScenarioEnvironment(
+  base: Harness,
+  scenario: AgenticScenario,
+  names: NameScope,
+  sessionDeadlineMs: number
+): Promise<ScenarioEnvironment> {
+  const { switch: switchClient, env } = base;
+  if (!env.slackSimUrl) {
+    throw new Error(`Scenario '${scenario.header.id}' requires SLACK_SIM_URL.`);
+  }
+  const sim = new SlackSimClient(env.slackSimUrl);
+  const health = await sim.health();
+  const platform = new SlackPlatform(sim, health.bot_user_id);
+  const cleanupSteps: { label: string; fn: () => Promise<void> }[] = [];
+
+  const remove = async (log: (message: string) => void): Promise<void> => {
+    for (const step of [...cleanupSteps].reverse()) {
+      try {
+        await step.fn();
+      } catch (error) {
+        log(`cleanup failed for ${step.label}: ${message(error)}`);
+      }
+    }
+  };
+
+  try {
+    const humans = new Map<string, PlatformActor>();
+    const humanSpecs =
+      scenario.humans.length > 0
+        ? scenario.humans
+        : [{ id: 'human', persona: scenario.persona, goal: scenario.goal, role: 'cooperative' as const }];
+
+    for (let i = 0; i < humanSpecs.length; i++) {
+      const spec = humanSpecs[i]!;
+      const created = await sim.createUser(names.name(`sh${i + 1}`), spec.id);
+      platform.registerActor(created.id);
+      humans.set(spec.id, { id: spec.id, username: created.name, userId: created.id });
+    }
+
+    const agents = new Map<string, ProvisionedAgent>();
+    const agentSpecs = scenario.agents.length > 0 ? scenario.agents : [{ id: 'agent' }];
+    for (let i = 0; i < agentSpecs.length; i++) {
+      const spec = agentSpecs[i]!;
+      if (i === 0 && spec.instructions === undefined) {
+        agents.set(spec.id, { id: spec.id, agent: base.agent, bot: null });
+        continue;
+      }
+      const controllerId = env.provider.controllerId;
+      if (controllerId === null) {
+        throw new Error(
+          `Scenario '${scenario.header.id}' requires agent-controller for '${spec.id}'.`
+        );
+      }
+      const created = await createOnController(
+        switchClient,
+        env,
+        names.name(`sa${i + 1}`),
+        base.runId,
+        controllerId,
+        spec.instructions ?? AGENT_INSTRUCTIONS
+      );
+      cleanupSteps.push({
+        label: `agent ${created.name} (${created.id})`,
+        fn: () => switchClient.deleteAgentByName(created.name),
+      });
+      await switchClient.openAddressing(created.id);
+      agents.set(spec.id, { id: spec.id, agent: created, bot: null });
+    }
+
+    const bridge = await switchClient.defaultBridge('slack');
+    const roomSpecs: RoomSpec[] =
+      scenario.rooms.length > 0
+        ? scenario.rooms
+        : [{ id: 'default', config: scenario.room ?? {}, setupMessages: scenario.setupMessages }];
+
+    const rooms = new Map<string, ProvisionedRoom>();
+    for (let idx = 0; idx < roomSpecs.length; idx++) {
+      const spec = roomSpecs[idx]!;
+      const roomAgentIds = spec.agents ?? [...agents.keys()];
+      const roomHumanIds = spec.humans ?? [...humans.keys()];
+      const roomAgents = roomAgentIds.map((id) => agents.get(id)!);
+      const roomHumans = roomHumanIds.map((id) => humans.get(id)!);
+
+      const document = {
+        room: {
+          description: `${scenario.header.id} (${spec.id}): Switch E2E Slack scenario (run ${base.runId}).`,
+          ...spec.config,
+          name: names.name(roomSpecs.length === 1 ? 'sroom' : `sr${idx + 1}`),
+          bridge: bridge.displayName,
+          agents: [...roomAgents.map((a) => a.agent.name), base.witness.name],
+          users: roomHumans.map((h) => h.username),
+        },
+      };
+      const createdRoom = await switchClient.createRoomFromYaml(stringify(document));
+      const channelId = createdRoom.externalChannelId;
+      cleanupSteps.push({
+        label: `room ${createdRoom.name} (${createdRoom.id})`,
+        fn: () => switchClient.deleteRoom(createdRoom.id),
+      });
+      if (channelId === null) {
+        throw new Error(`Slack room ${createdRoom.id} was provisioned without an external channel.`);
+      }
+      if (spec.routingMode !== undefined) {
+        await switchClient.setRoomRouting(createdRoom.id, API_ROUTING_MODE[spec.routingMode]);
+      }
+      for (const agentEntry of roomAgents) {
+        await waitForSession(
+          { ...base, agent: agentEntry.agent, room: createdRoom },
+          sessionDeadlineMs
+        );
+      }
+      rooms.set(spec.id, {
+        id: spec.id,
+        room: createdRoom,
+        channel: { id: channelId },
+        agentsByBotId: new Map(
+          roomAgents.map((a) => [slackAuthorKeyForAgent(a.agent.name), a.id])
+        ),
+        humanIds: roomHumanIds,
+        setupMessages: spec.setupMessages,
+      });
+    }
+
+    return {
+      platform,
+      humans,
+      agents,
+      rooms,
+      defaultRoomId: [...rooms.keys()][0]!,
+      defaultHumanId: humanSpecs[0]!.id,
+      defaultAgentId: agentSpecs[0]!.id,
+      usesSharedRoom: false,
+      agentNames: new Set([...agents.values()].map((a) => a.agent.name)),
+      remove,
+    };
+  } catch (error) {
+    await remove(console.warn);
+    throw error;
+  }
+}
+
 export async function provisionScenarioEnvironment(
   base: Harness,
   scenario: AgenticScenario,
   names: NameScope,
   sessionDeadlineMs: number
 ): Promise<ScenarioEnvironment> {
+  if (scenario.platform === 'slack') {
+    return provisionSlackScenarioEnvironment(base, scenario, names, sessionDeadlineMs);
+  }
   const { switch: switchClient, mattermost, env } = base;
   const platform = new MattermostPlatform(mattermost, base.human.id);
   const cleanupSteps: { label: string; fn: () => Promise<void> }[] = [];
@@ -242,7 +387,7 @@ export async function provisionScenarioEnvironment(
         id: 'default',
         room: base.room,
         channel: base.channel,
-        agentsByBotId: new Map([[defaultAgent.bot.id, defaultAgent.id]]),
+        agentsByBotId: new Map([[defaultAgent.bot!.id, defaultAgent.id]]),
         humanIds: [primaryHumanSpec.id],
         setupMessages: scenario.setupMessages,
       });
@@ -313,7 +458,7 @@ export async function provisionScenarioEnvironment(
         });
         for (const agentEntry of roomAgents) {
           await waitForSession(
-            { ...base, agent: agentEntry.agent, bot: agentEntry.bot, room: createdRoom, channel },
+            { ...base, agent: agentEntry.agent, bot: agentEntry.bot!, room: createdRoom, channel },
             sessionDeadlineMs
           );
         }
@@ -321,7 +466,7 @@ export async function provisionScenarioEnvironment(
           id: spec.id,
           room: createdRoom,
           channel,
-          agentsByBotId: new Map(roomAgents.map((a) => [a.bot.id, a.id])),
+          agentsByBotId: new Map(roomAgents.map((a) => [a.bot!.id, a.id])),
           humanIds: roomHumanIds,
           setupMessages: spec.setupMessages,
         });

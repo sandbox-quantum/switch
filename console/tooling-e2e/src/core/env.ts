@@ -171,6 +171,8 @@ export interface HarnessEnv {
   switch: SwitchEnv;
   /** `null` when no Mattermost is configured; scenarios that need one then skip or fail. */
   mattermost: MattermostEnv | null;
+  /** `null` when no local Fake Slack simulator is configured (`SLACK_SIM_URL`). */
+  slackSimUrl: string | null;
   /**
    * The environment deploys no Mattermost, by design (`SWITCH_E2E_NO_MATTERMOST=1`).
    * Scenarios that need one skip even in strict mode, and say why.
@@ -400,6 +402,7 @@ export function loadEnv(
           team: mattermost.MATTERMOST_TEAM as string,
         }
       : null,
+    slackSimUrl: optionalUrl(get('SLACK_SIM_URL')),
     noMattermost,
     replicas: replicasGiven
       ? {

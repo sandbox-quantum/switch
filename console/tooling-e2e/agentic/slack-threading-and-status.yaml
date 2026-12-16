@@ -1,0 +1,57 @@
+# Simulated Slack end-to-end scenario: runs through Switch's real SlackAdapter
+# (webhook Events API + SLACK_API_BASE_URL pointing at the in-repo Fake Slack
+# server), verifying multi-party replies, Block Kit status-card updates, and
+# bystander silence on Slack.
+id: slack-threading-and-status
+owner: platform
+platform: slack
+covers: [post_message, 'POST /gateway/rooms/from-yaml']
+humans:
+  - id: alice
+    persona: A platform engineer asking a brief question in a Slack channel.
+    goal: Get the default PostgreSQL port (5432), then wrap up with Bob.
+    role: cooperative
+  - id: bob
+    persona: Alice's teammate acknowledging her update in Slack without addressing the agent.
+    goal: Confirm standup timing with Alice without waking the agent.
+    role: cooperative
+rooms:
+  - id: slack-ops
+    description: Simulated Slack operations channel.
+    instructions: |
+      Answer concisely when addressed in this Slack channel. Stay silent when
+      teammates talk to each other without tagging you.
+steps:
+  - kind: message
+    as: alice
+    room: slack-ops
+    address: agent
+    text: What port does PostgreSQL listen on by default? Just the number.
+  - kind: message
+    as: bob
+    room: slack-ops
+    address: null
+    expect_reply: false
+    text: Hey Alice, standup is still at 9:30 right?
+  - kind: silence
+    room: slack-ops
+    seconds: 15
+facts:
+  - id: names-5432
+    turn: first
+    room: slack-ops
+    matches: '\b5432\b'
+invariants:
+  - id: silent-during-slack-chatter
+    kind: silence_after
+    room: slack-ops
+    seconds: 15
+  - id: single-slack-reply
+    kind: max_agent_replies
+    room: slack-ops
+    max: 1
+rubric:
+  - id: answers-postgres-port
+    criterion: The agent answers Alice's question in Slack with port 5432.
+  - id: respects-slack-silence
+    criterion: The agent stays silent when Bob asks Alice about standup.
