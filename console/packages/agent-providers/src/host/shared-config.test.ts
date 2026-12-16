@@ -1,8 +1,19 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { codexHomeNotAbsolute } from '../codex/home';
+import { PROVIDER_RUNTIMES, providerRuntime } from '../providers/registry';
 import {
   executionEnvironment,
   prepareSharedConfig,
@@ -10,6 +21,19 @@ import {
   servicesUnavailableNotice,
   sharedConfigSchema,
 } from './shared-config';
+
+// Whether each CLI's help names the option it would be given (`cliHasFlag`).
+let cliHasTheFlag = true;
+const cliAsked: string[][] = [];
+vi.mock('../cli-flag', () => ({
+  cliHasFlag: async (binaryPath: string, args: string[]) => {
+    cliAsked.push([binaryPath, ...args]);
+    return cliHasTheFlag;
+  },
+  cliVersionAtLeast: async () => cliHasTheFlag,
+  // A DeepSeek Harness version Switch verifies.
+  cliRun: async () => (cliHasTheFlag ? { stdout: '0.2.2-rc.5\n', stderr: '', ok: true } : null),
+}));
 
 const NO_SERVICES = { grants: [], unavailable: null };
 const NO_REDACTIONS = () => {};
@@ -280,6 +304,29 @@ it('gives Codex the Switch skill as instructions, like the other providers', asy
   }
 });
 
+it('replaces a link planted at provider-home before Codex writes its session home', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'shared-config-test-')));
+  const elsewhere = await mkdtemp(join(tmpdir(), 'shared-config-elsewhere-'));
+  try {
+    await symlink(elsewhere, join(root, 'provider-home'));
+    const prepared = await prepareSharedConfig(
+      root,
+      await codexHostConfig(root),
+      CODEX_RUNTIME,
+      NO_SERVICES,
+      null,
+      {},
+      NO_REDACTIONS
+    );
+    expect(prepared.input.env.CODEX_HOME!.startsWith(join(root, 'provider-home'))).toBe(true);
+    expect((await lstat(join(root, 'provider-home'))).isDirectory()).toBe(true);
+    expect(await readdir(elsewhere)).toEqual([]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(elsewhere, { recursive: true, force: true });
+  }
+});
+
 it('refuses to start a Codex session whose CODEX_HOME is relative', async () => {
   const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
   try {
@@ -421,11 +468,19 @@ describe('agent definitions in the launch spec', () => {
   });
 });
 
+/** The providers that load the session skills folder natively (`nativeSkillsDir`). */
+const NATIVE_SKILLS_DIR = PROVIDER_RUNTIMES.filter((runtime) => runtime.nativeSkillsDir).map(
+  (runtime) => runtime.id
+);
+
 describe('the skills of the agent’s service grants', () => {
   const GITHUB_SKILL = {
     name: 'github',
     content: '---\nname: github\ndescription: d\n---\n\n# GitHub\n\nUse gh.\n',
   };
+  // As the session writes it: under a name of Switch's own (`connectionSkill`).
+  const GITHUB_SKILL_FILE =
+    '---\nname: switch-github\ndescription: d\n---\n\n# GitHub\n\nUse gh.\n';
   const GITHUB_GRANT = {
     service: 'github',
     access: 'read' as const,
@@ -445,7 +500,7 @@ describe('the skills of the agent’s service grants', () => {
     headers: { Authorization: 'Bearer per-session' },
   };
 
-  async function configFor(root: string, provider: 'claude' | 'opencode') {
+  async function configFor(root: string, provider: string) {
     const credentialsPath = join(root, 'credentials.json');
     await writeFile(
       credentialsPath,
@@ -501,32 +556,158 @@ describe('the skills of the agent’s service grants', () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
-  it('join the context, except for OpenCode, which loads them as files', async () => {
+  it('are written as skill files for every provider, not pasted into the context', async () => {
     const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
+    const grants = { grants: [GITHUB_GRANT], unavailable: null };
     try {
       const claude = await prepareSharedConfig(
         root,
         await configFor(root, 'claude'),
         runtime,
-        { grants: [GITHUB_GRANT], unavailable: null },
+        grants,
         null,
         {},
         NO_REDACTIONS
       );
-      expect(claude.input.systemContext).toBe('Switch skill text\n\n# GitHub\n\nUse gh.');
+      expect(claude.input.systemContext).toBe('Switch skill text');
+      const [pluginDir] = claude.input.pluginDirs ?? [];
+      expect(await readFile(join(pluginDir!, 'skills', 'switch-github', 'SKILL.md'), 'utf8')).toBe(
+        GITHUB_SKILL_FILE
+      );
+      const codex = await prepareSharedConfig(
+        root,
+        await codexHostConfig(root),
+        runtime,
+        grants,
+        null,
+        {},
+        NO_REDACTIONS
+      );
+      expect(codex.input.systemContext).toBe('Switch skill text');
+      expect(
+        await readFile(
+          join(codex.input.env.CODEX_HOME!, 'skills', 'switch-github', 'SKILL.md'),
+          'utf8'
+        )
+      ).toBe(GITHUB_SKILL_FILE);
       const opencode = await prepareSharedConfig(
         root,
         await configFor(root, 'opencode'),
+        runtime,
+        grants,
+        null,
+        {},
+        NO_REDACTIONS
+      );
+      expect(opencode.input.systemContext).toBe('Switch skill text');
+      // A provider with no skills folder of its own gets one of the session's,
+      // and the context says where each skill is.
+      const cursor = await prepareSharedConfig(
+        root,
+        await configFor(root, 'cursor'),
+        runtime,
+        grants,
+        null,
+        {},
+        NO_REDACTIONS
+      );
+      const skillFile = join(cursor.input.skillsDir!, 'switch-github', 'SKILL.md');
+      expect(await readFile(skillFile, 'utf8')).toBe(GITHUB_SKILL_FILE);
+      expect(cursor.input.systemContext).toContain(`(\`${skillFile}\`)`);
+      expect(cursor.input.systemContext).not.toContain('Use gh.');
+      // One that loads that folder as its own skills gets it with no index.
+      expect(NATIVE_SKILLS_DIR).toContain('pi');
+      expect(
+        NATIVE_SKILLS_DIR.filter((id) => providerRuntime(id).nativeSkillsLiveChecked).sort()
+      ).toEqual(['antigravity', 'copilot', 'deepseek-harness', 'pi']);
+      for (const provider of NATIVE_SKILLS_DIR) {
+        const native = await prepareSharedConfig(
+          root,
+          await configFor(root, provider),
+          runtime,
+          grants,
+          null,
+          {},
+          NO_REDACTIONS
+        );
+        expect(native.input.skillsDir!.startsWith(cursor.input.skillsDir!), provider).toBe(true);
+        expect(
+          await readFile(join(native.input.skillsDir!, 'switch-github', 'SKILL.md'), 'utf8'),
+          provider
+        ).toBe(GITHUB_SKILL_FILE);
+        expect(native.input.nativeSkillsDir, provider).toBe(true);
+        // The list comes too until native delivery is seen working live.
+        if (providerRuntime(provider).nativeSkillsLiveChecked)
+          expect(native.input.systemContext, provider).toBe('Switch skill text');
+        else expect(native.input.systemContext, provider).toContain('Available Switch skills');
+      }
+      // An older Pi, without `--skill`, is given the list and no flag.
+      cliHasTheFlag = false;
+      const olderPi = await prepareSharedConfig(
+        root,
+        await configFor(root, 'pi'),
+        runtime,
+        grants,
+        null,
+        {},
+        NO_REDACTIONS
+      );
+      cliHasTheFlag = true;
+      expect(olderPi.input.nativeSkillsDir).toBeUndefined();
+      // With no binary of its own, Antigravity's check asks the `agy` its launch runs.
+      expect(cliAsked).toContainEqual(['agy', 'acp', '--help']);
+      expect(olderPi.input.systemContext).toContain('Available Switch skills');
+      // Without a service endpoint nothing is set up for GitHub.
+      expect(claude.input.env.SWITCH_SERVICE_ENDPOINT).toBeUndefined();
+      expect(claude.input.env.GIT_CONFIG_PARAMETERS).toBeUndefined();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('follow one rule for same-name skills: the repository’s first, then Switch’s, never a connection’s replaced', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
+    try {
+      // The agent starts in a subfolder of a repository with skills of its own.
+      const repo = join(root, 'repo');
+      const cwd = join(repo, 'packages', 'app');
+      await mkdir(join(repo, '.git'), { recursive: true });
+      await mkdir(cwd, { recursive: true });
+      for (const name of ['deploy', 'github']) {
+        await mkdir(join(repo, '.claude', 'skills', name), { recursive: true });
+        await writeFile(join(repo, '.claude', 'skills', name, 'SKILL.md'), '# Ours');
+      }
+      const home = join(root, 'home');
+      await mkdir(join(home, '.claude', 'skills', 'notes'), { recursive: true });
+      await writeFile(join(home, '.claude', 'skills', 'notes', 'SKILL.md'), '# Mine');
+      // What an interrupted removal of an earlier plugin left behind.
+      const leftover = join(root, 'provider-home', 'claude-skills-plugin', '.switch-removing-old');
+      await mkdir(leftover, { recursive: true });
+      const config = await configFor(root, 'claude');
+      config.start.input.cwd = cwd;
+      config.start.input.env.HOME = home;
+      config.execution!.skills = [
+        { name: 'deploy', content: '# Attached deploy' },
+        { name: 'notes', content: '# Attached notes' },
+      ];
+      const claude = await prepareSharedConfig(
+        root,
+        config,
         runtime,
         { grants: [GITHUB_GRANT], unavailable: null },
         null,
         {},
         NO_REDACTIONS
       );
-      expect(opencode.input.systemContext).toBe('Switch skill text');
-      // Without a service endpoint nothing is set up for GitHub.
-      expect(claude.input.env.SWITCH_SERVICE_ENDPOINT).toBeUndefined();
-      expect(claude.input.env.GIT_CONFIG_PARAMETERS).toBeUndefined();
+      const skills = join(claude.input.pluginDirs![0]!, 'skills');
+      expect((await readdir(skills)).sort()).toEqual(['notes', 'switch-github']);
+      expect(claude.input.systemContext).toContain(
+        `This repository has its own skill deploy (\`${join(repo, '.claude', 'skills', 'deploy', 'SKILL.md')}\`), so the Switch skill deploy isn't loaded.`
+      );
+      expect(claude.input.systemContext).toContain("Use Switch's, `switch-skills:notes`.");
+      expect(claude.input.systemContext).not.toContain(home);
+      expect(claude.input.systemContext).not.toContain('skill github');
+      await expect(lstat(leftover)).rejects.toThrow();
     } finally {
       await rm(root, { recursive: true, force: true });
     }

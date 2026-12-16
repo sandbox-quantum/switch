@@ -61,7 +61,7 @@ export async function startOpencodeServer(input: StartServerInput): Promise<Open
   const password = randomBytes(24).toString('base64url');
   const port = await findFreePort();
   const databaseEnv = opencodeV1DatabaseEnv(input.env);
-  const configHome = await prepareOpencodeHome(input.config, input.skills, input.env);
+  const configHome = await prepareOpencodeHome(input.config, input.skills, input.env, input.cwd);
 
   const child = spawnProvider(
     input.binaryPath,

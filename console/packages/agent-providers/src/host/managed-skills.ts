@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, posix } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { chmod, lstat, mkdir, readdir, realpath, rm } from 'node:fs/promises';
+import { dirname, isAbsolute, join, parse, posix, relative, sep } from 'node:path';
+import { Document, isMap, parseDocument } from 'yaml';
 import { z } from 'zod';
 import { dirMode, fileMode } from './host-permissions';
+import { removeTree, writeFileReplacing } from './replace-file';
 
 export const SKILL_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const RESERVED_SKILL_NAMES = new Set(['switch']);
@@ -32,6 +35,99 @@ export interface ManagedSkill {
   content: string;
   /** Optional extra files relative to the skill folder (e.g. `templates/checklist.md`). */
   files?: Record<string, string> | undefined;
+  /** A connection's skill (`connectionSkill`), which the same-name rule leaves alone. */
+  fromConnection?: true;
+}
+
+/**
+ * A connection's skill as the session gets it: named `switch-<service>`, in
+ * its folder and its frontmatter, so no skill of the person's or the
+ * repository's, nor one attached to the agent under the service's name, can
+ * take its place (`applySkillPrecedence` writes it whatever else has the
+ * name). A service name too long for the prefix is shortened, with a hash of
+ * the whole name so two such services still get different names.
+ */
+export function connectionSkill(skill: ManagedSkill): ManagedSkill {
+  let name = `switch-${skill.name}`;
+  if (name.length > 64) {
+    const hash = createHash('sha256').update(skill.name).digest('hex').slice(0, 8);
+    name = `switch-${skill.name.slice(0, 64 - 'switch-'.length - hash.length - 1)}-${hash}`;
+  }
+  // A service name is a slug, which the prefix (shortened above) keeps one.
+  if (!SKILL_NAME_RE.test(name)) throw new Error(`Not a skill name: ${name}`);
+  return {
+    ...skill,
+    name,
+    content: withSkillName(skill.content, name, skill.name),
+    fromConnection: true,
+  };
+}
+
+/** A SKILL.md's frontmatter block (after any byte-order mark), empty or not, and its text. */
+const FRONTMATTER = /^\uFEFF?---\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/;
+
+/**
+ * `content` with its frontmatter `name` set to `name`, the rest of it kept as
+ * it was (no line is wrapped). Frontmatter that is missing, empty or not
+ * YAML a skill can have is replaced with one naming the skill, so its name
+ * always matches its folder, and describing it: with its own description
+ * where that line can still be read, else one made from `service`, so the
+ * skill is still listed by what it is for.
+ */
+function withSkillName(content: string, name: string, service: string): string {
+  // Written with the line endings the file has (a checkout on Windows may
+  // have turned them into CRLF).
+  const eol = content.includes('\r\n') ? '\r\n' : '\n';
+  const match = content.match(FRONTMATTER);
+  const body = match ? content.slice(match[0].length) : `${eol}${content.replace(/^\uFEFF/, '')}`;
+  const frontmatter = match ? parseDocument(match[1] ?? '') : null;
+  const usable = frontmatter && !frontmatter.errors.length && isMap(frontmatter.contents);
+  const document = usable
+    ? frontmatter
+    : new Document({
+        name,
+        description:
+          (match && descriptionLine(match[1] ?? '')) ||
+          `How to use the ${service} connection granted to this agent. Read before acting on ${service}.`,
+      });
+  document.set('name', name);
+  const yaml = document.toString({ lineWidth: 0 }).trimEnd().replace(/\r?\n/g, eol);
+  return `---${eol}${yaml}${eol}---${eol}${body}`;
+}
+
+/** The `description:` line of frontmatter that isn't YAML as a whole, read on its own; '' when there is none. */
+function descriptionLine(frontmatter: string): string {
+  const line = frontmatter.split(/\r?\n/).find((text) => text.startsWith('description:'));
+  if (!line) return '';
+  const document = parseDocument(line);
+  const description: unknown = document.errors.length ? undefined : document.get('description');
+  return typeof description === 'string' ? description.trim() : '';
+}
+
+/**
+ * The skills one session gets: the agent's own (its template's and the ones
+ * attached to it), then the skills of its service grants (GitHub's, say),
+ * each under a name of Switch's own (`connectionSkill`), so attaching a skill
+ * named after a service never takes the connection's away. An attached skill
+ * that has that very name gives way to the connection's, and `onClash` is
+ * told the name (never the content).
+ */
+export function sessionSkills(
+  agentSkills: readonly ManagedSkill[],
+  serviceSkills: readonly ManagedSkill[],
+  onClash: (name: string) => void = (name) =>
+    console.warn(
+      `The agent has its own skill named ${JSON.stringify(name)}, which a connection's skill is named, so the agent's is left out.`
+    )
+): ManagedSkill[] {
+  const granted = serviceSkills.map(connectionSkill);
+  const names = new Set(granted.map((skill) => skill.name));
+  const own = agentSkills.filter((skill) => {
+    if (!names.has(skill.name)) return true;
+    onClash(skill.name);
+    return false;
+  });
+  return [...own, ...granted];
 }
 
 /** Reject empty, absolute, backslash, parent-traversing, trailing-slash, colon, or `SKILL.md`-colliding paths. */
@@ -62,62 +158,125 @@ export function isSafeSkillFilePath(relPath: string): boolean {
   return true;
 }
 
+/**
+ * Makes `parts` folders below `dir`, one level at a time, taking one that
+ * exists only when it is a real folder: a link in the way is refused.
+ */
+async function realFoldersUnder(dir: string, parts: readonly string[]): Promise<void> {
+  let path = dir;
+  for (const part of parts) {
+    path = join(path, part);
+    try {
+      await mkdir(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      const found = await lstat(path);
+      if (!found.isDirectory() || found.isSymbolicLink())
+        throw new Error(
+          `A skill folder ${path} is not a real folder, so nothing was written to it.`
+        );
+    }
+  }
+}
+
 /** Write one skill (`SKILL.md` plus any validated companion files) into `dir`. */
 export async function writeSkillBundle(dir: string, skill: ManagedSkill): Promise<void> {
-  await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, 'SKILL.md'), skill.content, 'utf8');
+  // Made fresh, one level at a time (its parent exists): a link put back at
+  // the path since it was removed is refused, never written through.
+  await mkdir(dir);
+  // Read-only, so an agent whose workspace includes the folder (Antigravity's
+  // `--add-dir`) can't edit Switch's skill files in place without asking. The
+  // folders stay writable, for Switch's own rewrite and cleanup.
+  await writeFileReplacing(join(dir, 'SKILL.md'), skill.content, fileMode(0o444));
   if (!skill.files) return;
   for (const [relPath, content] of Object.entries(skill.files)) {
     if (!isSafeSkillFilePath(relPath)) continue;
     const normalized = posix.normalize(relPath);
     const target = join(dir, ...normalized.split('/'));
-    await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, content, 'utf8');
+    await realFoldersUnder(dir, normalized.split('/').slice(0, -1));
+    await writeFileReplacing(target, content, fileMode(0o444));
     if (process.platform !== 'win32' && isExecutableSkillFile(normalized)) {
-      await chmod(target, fileMode(0o700));
+      await chmod(target, fileMode(0o500));
     }
   }
 }
 
 /**
- * Sync a set of skills into `skillsRoot/<name>/...`, pruning any stale entries
- * from previous runs. Returns the list of materialized skill directories.
+ * `root` joined with `parts`, every part below `root` made a real directory:
+ * whatever else is in the way (a symbolic link, which is removed and never
+ * followed, or a file) is replaced with one. Only the session root itself is
+ * trusted, so a link planted anywhere below it cannot have Switch prune, write
+ * or let the agent read somewhere else. Returns the folder's real path, after
+ * checking it is the one under the root's real path.
+ */
+export async function realDirectoryUnder(root: string, parts: readonly string[]): Promise<string> {
+  let path = root;
+  for (const part of parts) {
+    path = join(path, part);
+    const found = await lstat(path).catch(() => null);
+    if (found?.isDirectory()) continue;
+    if (found) await rm(path, { force: true });
+    await mkdir(path, { mode: dirMode(0o700) });
+  }
+  await chmod(path, dirMode(0o700));
+  const expected = join(await realpath(root), ...parts);
+  if ((await realpath(path)) !== expected)
+    throw new Error(
+      `Switch's skills folder ${path} is not where it should be, so nothing was written to it.`
+    );
+  return expected;
+}
+
+/**
+ * Remove `root` joined with `parts`, unless a part above it is not a real
+ * directory: then nothing of the session's is there, and a link is never
+ * followed to remove what it points at.
+ */
+async function removeUnder(root: string, parts: readonly string[]): Promise<void> {
+  let path = root;
+  for (const part of parts.slice(0, -1)) {
+    path = join(path, part);
+    if (!(await lstat(path).catch(() => null))?.isDirectory()) return;
+  }
+  await removeTree(join(path, parts.at(-1)!));
+}
+
+/**
+ * Sync a set of skills into `skillsRoot/<name>/...` (a real directory, from
+ * `realDirectoryUnder`), pruning any stale entries from previous runs.
+ * Returns the list of materialized skill directories.
  */
 async function syncSkillsDir(
   skillsRoot: string,
   skills: readonly ManagedSkill[]
 ): Promise<Array<{ skill: ManagedSkill; dir: string }>> {
-  const existing = await readdir(skillsRoot, { withFileTypes: true }).catch(() => null);
+  const existing = await readdir(skillsRoot, { withFileTypes: true });
   const wanted = new Set<string>();
   const written: Array<{ skill: ManagedSkill; dir: string }> = [];
-  await mkdir(skillsRoot, { recursive: true, mode: dirMode(0o700) });
-  await chmod(skillsRoot, dirMode(0o700));
   for (const skill of skills) {
     if (!SKILL_NAME_RE.test(skill.name) || RESERVED_SKILL_NAMES.has(skill.name)) continue;
     wanted.add(skill.name);
     const dir = join(skillsRoot, skill.name);
-    await rm(dir, { recursive: true, force: true });
+    await removeTree(dir);
     await writeSkillBundle(dir, skill);
     written.push({ skill, dir });
   }
-  if (existing) {
-    for (const entry of existing) {
-      if (!wanted.has(entry.name)) {
-        await rm(join(skillsRoot, entry.name), { recursive: true, force: true });
-      }
+  for (const entry of existing) {
+    if (!wanted.has(entry.name)) {
+      await removeTree(join(skillsRoot, entry.name));
     }
   }
   return written;
 }
 
-function claudeSkillsPluginDir(root: string, sessionId: string): string {
+function claudeSkillsPluginParts(sessionId: string): string[] {
   const key = createHash('sha256').update(sessionId).digest('hex');
-  return join(root, 'provider-home', 'claude-skills-plugin', key);
+  return ['provider-home', 'claude-skills-plugin', key];
 }
 
 /** Remove the session-only local Claude Code plugin directory when the session ends. */
 export async function removeClaudeSkillsPlugin(root: string, sessionId: string): Promise<void> {
-  await rm(claudeSkillsPluginDir(root, sessionId), { recursive: true, force: true });
+  await removeUnder(root, claudeSkillsPluginParts(sessionId));
 }
 
 /**
@@ -131,19 +290,17 @@ export async function prepareClaudeSkillsPlugin(
   sessionId: string,
   skills: readonly ManagedSkill[]
 ): Promise<string | null> {
-  const pluginDir = claudeSkillsPluginDir(root, sessionId);
+  const parts = claudeSkillsPluginParts(sessionId);
   const filtered = skills.filter(
     (s) => SKILL_NAME_RE.test(s.name) && !RESERVED_SKILL_NAMES.has(s.name)
   );
   if (filtered.length === 0) {
-    await rm(pluginDir, { recursive: true, force: true });
+    await removeUnder(root, parts);
     return null;
   }
-  const manifestDir = join(pluginDir, '.claude-plugin');
-  await mkdir(pluginDir, { recursive: true, mode: dirMode(0o700) });
-  await chmod(pluginDir, dirMode(0o700));
-  await mkdir(manifestDir, { recursive: true, mode: dirMode(0o700) });
-  await writeFile(
+  const pluginDir = await realDirectoryUnder(root, parts);
+  const manifestDir = await realDirectoryUnder(root, [...parts, '.claude-plugin']);
+  await writeFileReplacing(
     join(manifestDir, 'plugin.json'),
     JSON.stringify(
       {
@@ -153,65 +310,116 @@ export async function prepareClaudeSkillsPlugin(
       null,
       2
     ),
-    'utf8'
+    fileMode(0o644)
   );
-  await syncSkillsDir(join(pluginDir, 'skills'), filtered);
+  await syncSkillsDir(await realDirectoryUnder(root, [...parts, 'skills']), filtered);
   return pluginDir;
 }
 
+const SESSION_SKILLS_PARTS = ['provider-home', 'switch-skills'];
+const SESSION_FILES_PARTS = ['provider-home', 'switch-files'];
+
 /**
- * Extract the `description` field from a `SKILL.md` YAML frontmatter block,
- * supporting single-line, quoted, and folded/literal multiline scalars.
+ * The folder for files a provider's launch writes to point its CLI at the
+ * session skills folder (Qwen Code's copy of the machine's defaults, DeepSeek
+ * Harness's overlay): beside that folder, not in it, since the agent may read
+ * the skills folder without asking and it holds skills only. Removed with it
+ * (`removeSessionSkillsDir`). `skillsDir` is the one Switch gave, with no
+ * `skillsDirLayout`.
  */
-export function parseSkillDescription(content: string): string {
-  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
-  if (!match) return '';
-  const lines = match[1]!.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    const keyMatch = line.match(/^description:\s*(.*)$/);
-    if (!keyMatch) continue;
-    const rest = keyMatch[1]!.trim();
-    if (rest && rest !== '>' && rest !== '>-' && rest !== '|' && rest !== '|-') {
-      return rest.replace(/^['"]|['"]$/g, '').trim();
-    }
-    const collected: string[] = [];
-    for (let j = i + 1; j < lines.length; j++) {
-      const sub = lines[j]!;
-      if (/^\s+/.test(sub)) {
-        collected.push(sub.trim());
-      } else if (sub.trim() === '') {
-        continue;
-      } else {
-        break;
-      }
-    }
-    return collected.join(' ').trim();
-  }
-  return '';
+export async function sessionFilesDir(skillsDir: string): Promise<string> {
+  return realDirectoryUnder(dirname(dirname(skillsDir)), SESSION_FILES_PARTS);
 }
 
 /**
- * For providers without native session-scoped skill discovery (ACP providers,
- * pi), build a compact progressive-disclosure index for `systemContext` that
- * directs the agent to fetch the full `SKILL.md` (and any companion files) via
- * the `read_skill` tool on the `switch` MCP server. No host files are written.
+ * For providers with no session-only skills folder of their own (ACP
+ * providers, Pi): write the session's skills to `<root>/provider-home/switch-skills`,
+ * outside the agent's working directory and the person's own skill folders,
+ * so the agent can read them with its file tools and run their scripts.
+ * Returns the folder's real path and each skill's directory, or null when
+ * there are none.
  */
-export function buildFallbackSkillsContext(skills: readonly ManagedSkill[]): string | null {
-  const filtered = skills.filter(
-    (s) => SKILL_NAME_RE.test(s.name) && !RESERVED_SKILL_NAMES.has(s.name)
-  );
-  if (filtered.length === 0) return null;
-  const bullets = filtered.map((skill) => {
+export async function prepareSessionSkillsDir(
+  root: string,
+  skills: readonly ManagedSkill[],
+  layout: readonly string[] = []
+): Promise<{ dir: string; written: Array<{ skill: ManagedSkill; dir: string }> } | null> {
+  // A layout another session used is replaced: only this one's folders stay.
+  await removeUnder(root, SESSION_SKILLS_PARTS);
+  const dir = await realDirectoryUnder(root, [...SESSION_SKILLS_PARTS, ...layout]);
+  const written = await syncSkillsDir(dir, skills);
+  if (written.length > 0) return { dir, written };
+  await removeUnder(root, SESSION_SKILLS_PARTS);
+  return null;
+}
+
+/** Remove the session's skills folder, and the files beside it that point at it, when the session ends. */
+export async function removeSessionSkillsDir(root: string): Promise<void> {
+  await removeUnder(root, SESSION_SKILLS_PARTS);
+  await removeUnder(root, SESSION_FILES_PARTS);
+}
+
+/**
+ * The skills folder an adapter lets the agent read without asking: the one
+ * `prepareSessionSkillsDir` gave, only while nothing along it is a link, as
+ * its real path (`realpathSync.native`, as `pathScope` checks the agent's paths), or
+ * null. On Windows a path can also differ from its real one by spelling
+ * alone (`RUNNER~1` for `runneradmin`), so there each part is looked at.
+ */
+export async function noAskSkillsDir(dir: string | undefined): Promise<string | null> {
+  if (!dir || !isAbsolute(dir)) return null;
+  // Resolved as `pathScope` resolves the agent's paths, so both are in one form.
+  let real: string;
+  try {
+    real = realpathSync.native(dir);
+  } catch {
+    return null;
+  }
+  if (real === dir) return dir;
+  if (process.platform !== 'win32') return null;
+  const { root } = parse(dir);
+  let current = root;
+  for (const part of relative(root, dir).split(sep).filter(Boolean)) {
+    current = join(current, part);
+    const found = await lstat(current).catch(() => null);
+    if (!found?.isDirectory() || found.isSymbolicLink()) return null;
+  }
+  return real;
+}
+
+/**
+ * The `description` in a SKILL.md's YAML frontmatter, whitespace folded to
+ * single spaces, or '' when it has none.
+ */
+export function parseSkillDescription(content: string): string {
+  const match = content.match(FRONTMATTER);
+  if (!match) return '';
+  const frontmatter = parseDocument(match[1] ?? '');
+  if (frontmatter.errors.length || !isMap(frontmatter.contents)) return '';
+  const description: unknown = frontmatter.get('description');
+  return typeof description === 'string' ? description.replace(/\s+/g, ' ').trim() : '';
+}
+
+/**
+ * The index of a session's skills for providers that have no skills of their
+ * own (ACP providers, Pi), put in `systemContext`: each skill's name,
+ * description and where its SKILL.md is on disk (`prepareSessionSkillsDir`).
+ * The agent reads a skill with its file tools only when the task calls for it,
+ * or, for the skills attached to the agent, with `read_skill` on the `switch`
+ * MCP server.
+ */
+export function buildFallbackSkillsContext(
+  written: readonly { skill: ManagedSkill; dir: string }[]
+): string | null {
+  if (written.length === 0) return null;
+  const bullets = written.map(({ skill, dir }) => {
     const desc = parseSkillDescription(skill.content);
-    return desc
-      ? `- **${skill.name}** — ${desc} (call \`read_skill\` with \`name: "${skill.name}"\` when relevant)`
-      : `- **${skill.name}** (call \`read_skill\` with \`name: "${skill.name}"\` when relevant)`;
+    return `- **${skill.name}**${desc ? ` — ${desc}` : ''} (\`${join(dir, 'SKILL.md')}\`)`;
   });
   return [
     '## Available Switch skills (read on demand)',
     '',
-    'These skills are delivered by Switch for this session. Call the `read_skill` tool on the `switch` MCP server to load a skill (and any companion files) only when the task calls for it:',
+    'These skills are delivered by Switch for this session. When a task calls for one, open its SKILL.md with your file-read tool, not a shell command; paths in it are relative to its folder, and the scripts beside it are runnable. The `read_skill` tool on the `switch` MCP server also reads the skills attached to this agent.',
     ...bullets,
   ].join('\n');
 }
