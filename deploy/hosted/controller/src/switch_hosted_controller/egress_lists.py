@@ -82,6 +82,11 @@ LAYOUTS = (LAYOUT_PER_BOX, LAYOUT_SHARED, LAYOUT_SHARDED, LAYOUT_UNSHARDING)
 # the API's limit at 50,000 boxes, the box ceiling's limit (16 would fill at about 47,000).
 PASSWD_SHARDS = 32
 SQUID_PASSWD_DIR = "/etc/squid/passwd"
+# What proves squid reads the login shards (`sharded_proven`): a ConfigMap in egress-proxy that squid's own wrapper
+# writes once squid has loaded every shard (their hash lines with `squid-passwd`'s, their rules after the boxes'),
+# saying how many it read. Until it says `PASSWD_SHARDS`, the sharded layout writes nothing to the shards.
+SQUID_READS_CONFIGMAP = "squid-reads"
+SQUID_READS_KEY = "login-shards"
 # What the API takes in one ConfigMap or Secret. A pass that would write more is refused before it writes anything.
 OBJECT_LIMIT = 1024 * 1024
 OBJECT_WARN = OBJECT_LIMIT * 3 // 4
@@ -1031,6 +1036,11 @@ class EgressKube(Protocol):
     def passwd_shard_or_none(
         self, n: int
     ) -> dict[str, str] | None: ...  # None when it isn't there, or this account may not read it
+    def squid_reads(
+        self,
+    ) -> (
+        dict[str, str] | None
+    ): ...  # `squid-reads`' data; None when it isn't there or can't be read
 
 
 # How long a box's login, once read and checked, is trusted without reading its Secret again (`LoginCache`). A login
@@ -1624,6 +1634,20 @@ class EgressKubeApi:
                 return None
             raise
 
+    def squid_reads(self) -> dict[str, str] | None:
+        """`squid-reads` (`SQUID_READS_CONFIGMAP`), which squid's wrapper writes once it has loaded the login shards;
+        None when it isn't there (404) or this account may not read it (403). Any other error is raised."""
+        try:
+            cm = self._call(
+                "GET", f"/api/v1/namespaces/{self._ns}/configmaps/{SQUID_READS_CONFIGMAP}"
+            )
+        except HTTPError as error:
+            if error.code in (403, 404):
+                return None
+            raise
+        data = cm.get("data") if isinstance(cm, dict) else None
+        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
     def patch_passwd_shard(self, n: int, changes: dict[str, str | None]) -> None:
         data = {
             k: (None if v is None else base64.b64encode(v.encode()).decode())
@@ -1779,6 +1803,13 @@ def shards_beyond(kube: EgressKube) -> bool:
     return kube.passwd_shard_or_none(PASSWD_SHARDS) is not None
 
 
+def sharded_proven(kube: EgressKube) -> bool:
+    """Whether squid has said it reads every login shard: `squid-reads` names exactly `PASSWD_SHARDS`. The sharded
+    layout puts a new box's hash lines only in the shards, so until squid reads them a new box would reach nothing."""
+    data = kube.squid_reads()
+    return data is not None and data.get(SQUID_READS_KEY, "").strip() == str(PASSWD_SHARDS)
+
+
 def run(
     kube: EgressKube,
     load: Callable[[], list[BoxEgress]],
@@ -1802,6 +1833,7 @@ def run(
     backoff = check
     refused_logged: float | None = None
     beyond_logged: float | None = None
+    unproven_logged: float | None = None
     # Leaving `sharded` any way but `unsharding` would leave the shards' rules and hash lines in place, so a box
     # removed since would keep its login, and a box made while sharded would get a new one: refused until they're
     # empty. Checked once a process; only `sharded` and `unsharding` write the shards.
@@ -1855,7 +1887,29 @@ def run(
                         sleep(check)
                         continue
                     beyond_logged = None
-                    reconcile_once(kube, boxes, proxy, rules=rules, layout=layout, cache=cache)
+                    this_pass = layout
+                    if layout == LAYOUT_SHARDED and not sharded_proven(kube):
+                        # Never a pass that could leave a box reaching nothing: `shared` instead, which keeps every
+                        # hash line in `squid-passwd`, and only while the shards hold nothing (else nothing at all).
+                        left = shards_left(kube)
+                        if unproven_logged is None or now - unproven_logged >= interval:
+                            logger.error(
+                                "Egress ALERT: the sharded layout, but squid hasn't said it reads the %d login shards"
+                                " (%s); %s",
+                                PASSWD_SHARDS,
+                                SQUID_READS_CONFIGMAP,
+                                "nothing written while they hold logins."
+                                if left
+                                else "writing the shared layout instead.",
+                            )
+                            unproven_logged = now
+                        if left:
+                            sleep(check)
+                            continue
+                        this_pass = LAYOUT_SHARED
+                    else:
+                        unproven_logged = None
+                    reconcile_once(kube, boxes, proxy, rules=rules, layout=this_pass, cache=cache)
                 except Exception as error:
                     logger.error("Egress: pass failed (%s); retrying", type(error).__name__)
                     retry_at = now + backoff
@@ -1876,7 +1930,8 @@ ENV_OPEN = "SWITCH_EGRESS_OPEN"
 ENV_PROXY = "SWITCH_EGRESS_PROXY"  # host:port of squid, as boxes reach it
 # `per-box` (or unset), `shared`, `sharded` or `unsharding` (`reconcile_once`). `sharded` only once the cluster makes and
 # mounts every login shard Secret and squid reads them: their hash lines with `squid-passwd`'s, their rules after the
-# boxes' files. Leave it by `unsharding`, for a pass, before the cluster stops reading them: `per-box` or `shared` writes
+# boxes' files; squid's wrapper then says so in `squid-reads` (`sharded_proven`), and until it does the generator writes
+# the shared layout instead, with an alert. Leave it by `unsharding`, for a pass, before the cluster stops reading them: `per-box` or `shared` writes
 # nothing (an alert) while any login shard still holds something (`run`).
 ENV_LAYOUT = "SWITCH_EGRESS_LAYOUT"
 # switch-core's own list of the flags it turns on (comma-separated): only `FLAGGED_PROVIDERS_FLAG` is read here.

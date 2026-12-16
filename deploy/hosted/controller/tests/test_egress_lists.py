@@ -283,6 +283,8 @@ class FakeKube:
         self.writes = []
         # The login shards, as the cluster makes them before sharding is switched on: empty. None is one not made.
         self.shards: list[dict[str, str] | None] = [{} for _ in range(PASSWD_SHARDS)]
+        # `squid-reads`, as squid's wrapper writes it once it has loaded every login shard. None: not there.
+        self.squid_reads_data: dict[str, str] | None = {"login-shards": str(PASSWD_SHARDS)}
 
     def login(self, namespace):
         return dict(self.logins[namespace]) if namespace in self.logins else None
@@ -313,6 +315,9 @@ class FakeKube:
         if self.shards[n] is None:
             raise HTTPError("u", 404, "not found", {}, None)
         return dict(self.shards[n])
+
+    def squid_reads(self):
+        return None if self.squid_reads_data is None else dict(self.squid_reads_data)
 
     def passwd_shard_or_none(self, n):
         if n >= len(self.shards):

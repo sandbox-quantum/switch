@@ -759,6 +759,7 @@ def run_services() -> Cluster:
         egress.passwd()
         for n in range(egress_lists.PASSWD_SHARDS):  # the sharded layout's login shards
             egress.passwd_shard(n)
+        egress.squid_reads()  # what proves squid reads the login shards (`sharded_proven`)
     with cluster.acting(ACCOUNT["egress_lists"], "egress lists: squid's box files written"):
         egress.patch_boxes_files({"contract.conf": "# placeholder\n"})
     with cluster.acting(ACCOUNT["egress_lists"], "egress lists: squid's logins written"):
@@ -2331,7 +2332,8 @@ LOG_LINES: list[dict[str, Any]] = [
     {"service": "switch-hosted-workers", "words": "Box StatefulSets ALERT", "source": "box_listing.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box StatefulSets ALERT", "source": "box_listing.py",
      "pages": True},
-    # The egress layouts: leaving `sharded` any way but `unsharding`, with the login shards still holding logins.
+    # The egress layouts: leaving `sharded` any way but `unsharding` with the login shards still holding logins, or
+    # `sharded` before squid has said it reads them (`squid-reads`); and the rest of the generator's alerts.
     {"service": "switch-egress-lists", "words": "Egress ALERT", "source": "egress_lists.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: a pool box being bound already has another owner",
      "source": "box_operator.py", "pages": True},
