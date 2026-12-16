@@ -757,8 +757,8 @@ def _change(
     now or to keep waiting, or asked again (a second tab, a double click, a
     press while it restarts: the request as it is). Whether it was
     downgraded."""
-    if request.state in IN_FLIGHT:
-        return False
+    if request.state in IN_FLIGHT or request.state == "ready_on_wake":
+        return False  # under way, or moved already: the request as it is
     if mode == "now":
         if busy and not seen_busy:
             # Not warned that agents are busy: it keeps waiting.

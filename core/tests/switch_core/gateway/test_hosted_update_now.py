@@ -1863,7 +1863,6 @@ async def test_ready_on_wake_closes_quietly_after_30_days(app) -> None:  # type:
     assert await _open_alerts(app) == set()
 
 
-
 async def test_a_box_starting_on_a_newer_rollout_target_is_done(app) -> None:  # type: ignore[no-untyped-def]
     await _press(app)
     await _sweep(app)
@@ -1944,3 +1943,15 @@ async def test_a_reply_that_starts_while_the_box_goes_to_sleep_is_explained(
     assert statuses == ["interrupted"]
     (post,) = app.posts.calls
     assert post["body"] == UPDATE_NOTICE_TEXT
+
+
+async def test_a_now_press_from_a_stale_tab_leaves_ready_on_wake_alone(app) -> None:  # type: ignore[no-untyped-def]
+    await _box(app, desired_state="stopped", stop_reason="idle", state="stopped")
+    await _press(app)
+    await _sweep(app)
+    await _sweep(app)
+    await _moved(app)
+    await _sweep(app)
+    again = await _press(app, "now", True)
+    assert again.status_code == 202
+    assert (await _request(app)).state == "ready_on_wake"
