@@ -105,7 +105,12 @@ def test_slack_expanded_status_draws_the_running_child_once(render):
         _child(1, "completed"),
         _child(2, "failed"),
         _child(3, "declined"),
-        _item(itemId="tool-1", title="Read file", status="completed"),
+        _item(
+            itemId="tool-1",
+            title="Read file",
+            description="Read the config",
+            status="completed",
+        ),
     ]
     result = render(items, _turn("running"))
     assert not any(
@@ -119,7 +124,7 @@ def test_slack_expanded_status_draws_the_running_child_once(render):
         "Subagent: Review changes — done",
         "Subagent: Review changes — failed",
         "Subagent: Review changes — stopped",
-        "Read file",
+        "Read the config",
     ]
 
 

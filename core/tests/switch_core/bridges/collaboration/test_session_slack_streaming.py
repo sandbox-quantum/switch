@@ -186,7 +186,7 @@ async def test_an_update_rewrites_the_one_plan_block_in_one_chunk() -> None:
     assert later[0]["blocks"][0]["title"] == "Working… · 5s"
     # The call that finished leaves the running cards for the one done card.
     assert [(t["title"], t["status"]) for t in later[0]["blocks"][0]["tasks"][1:]] == [
-        ("Grep", "in_progress"),
+        ("Working…", "in_progress"),
         ("Done: 1 tool call", "complete"),
     ]
 
@@ -266,17 +266,19 @@ async def test_a_detail_is_rich_text_because_that_is_what_a_card_takes() -> None
     """
     client = FakeWebClient()
     adapter = _adapter(client)
-    step = _tool("t1", "Read config.yaml").model_copy(
+    step = _tool("t1", "Read config.yaml", status="completed").model_copy(
         update={"description": "Check the retry setting"}
     )
 
     await adapter.post_rich(CHANNEL, "Agent", TurnActivity([step], _turn()), THREAD)
 
-    assert _steps(client)[0]["title"] == "Check the retry setting"
-    assert _steps(client)[0]["details"]["type"] == "rich_text"
-    assert _steps(client)[0]["details"]["elements"][0]["elements"][0] == {
+    [done] = _steps(client)
+    assert done["details"]["type"] == "rich_text"
+    [listing] = done["details"]["elements"]
+    assert listing["type"] == "rich_text_list"
+    assert listing["elements"][0]["elements"][0] == {
         "type": "text",
-        "text": "Read config.yaml",
+        "text": "Check the retry setting",
     }
 
 
@@ -290,8 +292,22 @@ async def test_the_session_card_says_what_it_is_and_links_nowhere() -> None:
 
     card = _cards(client)[0]
     assert "hide_title" not in card
-    assert "details" not in card
     assert card["title"] == "Switch session"
+    assert card["details"] == {
+        "type": "rich_text",
+        "elements": [
+            {
+                "type": "rich_text_list",
+                "style": "bullet",
+                "elements": [
+                    {
+                        "type": "rich_text_section",
+                        "elements": [{"type": "text", "text": "Got 1 message"}],
+                    }
+                ],
+            }
+        ],
+    }
 
 
 async def test_the_live_session_card_counts_what_the_turn_has_done() -> None:
@@ -375,7 +391,9 @@ async def test_a_running_call_keeps_its_card_across_redraws() -> None:
     place of the one the reader had open."""
     client = FakeWebClient()
     adapter = _adapter(client)
-    first, second = _tool("t1", "Read"), _tool("t2", "Grep")
+    first = _tool("t1", "Read").model_copy(update={"description": "Read the config"})
+    second = _tool("t2", "Grep").model_copy(update={"description": "Find callers"})
+    third = _tool("t3", "Bash").model_copy(update={"description": "Run the tests"})
 
     ref = await adapter.post_rich(
         CHANNEL, "Agent", TurnActivity([first, second], _turn(), 1.0), THREAD
@@ -386,14 +404,14 @@ async def test_a_running_call_keeps_its_card_across_redraws() -> None:
         CHANNEL,
         "Agent",
         ref,
-        TurnActivity([done, second, _tool("t3", "Bash")], _turn(), 9.0),
+        TurnActivity([done, second, third], _turn(), 9.0),
         THREAD,
     )
     after = {task["title"]: task["task_id"] for task in _steps(client)}
 
-    assert list(after) == ["Grep", "Bash", "Done: 1 tool call"]
-    assert after["Grep"] == before["Grep"]
-    assert after["Bash"] != before["Grep"]
+    assert list(after) == ["Find callers", "Run the tests", "Done: 1 tool call"]
+    assert after["Find callers"] == before["Find callers"]
+    assert after["Run the tests"] != before["Find callers"]
 
 
 # ── What the heading says ────────────────────────────────────────────────────
@@ -432,7 +450,6 @@ async def test_a_step_title_is_not_escaped_because_nothing_in_it_is_parsed() -> 
     )
 
     assert _steps(client)[0]["title"] == said
-    assert _steps(client)[0]["details"]["elements"][0]["elements"][0]["text"] == shell
     assert _pages(client)[0]["title"] == f"{said} · 0s"
 
 
@@ -445,12 +462,12 @@ async def test_a_call_left_open_when_the_turn_stops_leaves_nothing_spinning() ->
     rather than drawn as running."""
     client = FakeWebClient()
     adapter = _adapter(client)
-    tool = _tool("t1", "Read")
+    tool = _tool("t1", "Read").model_copy(update={"description": "Read the config"})
 
     ref = await adapter.post_rich(
         CHANNEL, "Agent", TurnActivity([tool], _turn()), THREAD
     )
-    assert [task["title"] for task in _steps(client)] == ["Read"]
+    assert [task["title"] for task in _steps(client)] == ["Read the config"]
     await adapter.update_rich(
         CHANNEL, "Agent", ref, TurnActivity([tool], _turn("interrupted"), 4.0), THREAD
     )
@@ -459,7 +476,9 @@ async def test_a_call_left_open_when_the_turn_stops_leaves_nothing_spinning() ->
     assert (done["task_id"], done["status"]) == ("switch-done", "complete")
     [listing] = done["details"]["elements"]
     [line] = listing["elements"]
-    assert [piece["text"] for piece in line["elements"]] == ["Unfinished: ", "Read"]
+    assert [piece["text"] for piece in line["elements"]] == [
+        "Unfinished: Read the config"
+    ]
     assert [card["status"] for card in _cards(client)] == ["complete"]
 
 
@@ -955,7 +974,7 @@ async def test_a_stream_opened_but_throttled_before_its_first_append_is_kept() -
 
     assert len(client.started) == 1
     assert [call["ts"] for call in client.appended] == ["1.0"]
-    assert _steps(client)[0]["title"] == "Read"
+    assert _steps(client)[0]["title"] == "Working…"
 
 
 async def test_a_stream_whose_first_append_fails_is_kept_rather_than_posted_again() -> (

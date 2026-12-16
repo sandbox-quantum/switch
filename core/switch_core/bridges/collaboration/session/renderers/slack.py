@@ -280,7 +280,12 @@ _TOOL_ICON = "code"
 _BACKGROUND_CARD = "switch-background"
 _DONE_CARD = "switch-done"
 # How many finished steps the done card lists, and how long each line runs.
-_MAX_DONE_LINES = 30
+_MAX_LISTED = 5
+_BACKGROUND_KINDS = {
+    "subagent": "Subagent",
+    "shell": "Shell command",
+    "other": "Other task",
+}
 _MAX_LIST_LINE = 160
 # A call that started another agent, so a subagent stands apart from a tool.
 _SUBAGENT_ICON = "bot"
@@ -1355,7 +1360,11 @@ def render_activity_plan(
         _MAX_PLAN_TITLE,
     )
     blocks: list[dict[str, Any]] = [
-        {"type": "plan", "title": title, "tasks": _now_cards(items, turn)}
+        {
+            "type": "plan",
+            "title": title,
+            "tasks": _now_cards(items, turn, elapsed_seconds=elapsed_seconds),
+        }
     ]
     _fit_details(blocks, _MAX_POST_BYTES)
     # After the fit, and never part of it: the control is a fixed few hundred
@@ -1429,7 +1438,7 @@ def render_activity_stream(
             "type": "plan",
             "block_id": STREAM_SLOTS[0],
             "title": title,
-            "tasks": _now_cards(items, turn),
+            "tasks": _now_cards(items, turn, elapsed_seconds=elapsed_seconds),
         }
     ]
     _fit_details(blocks, _MAX_STREAM_BYTES)
@@ -1474,7 +1483,9 @@ def _live(items: list[Item], turn: TurnUpsert) -> bool:
     return turn.status not in TURN_ENDED or bool(background_work(items, turn))
 
 
-def _session_card(*, live: bool, details: str | None) -> dict[str, Any]:
+def _session_card(
+    *, live: bool, details: str | None, breakdown: list[str]
+) -> dict[str, Any]:
     """The first card of a section, which holds the section's glyph.
 
     `live` rather than the turn's status, because only the section holding the
@@ -1487,15 +1498,44 @@ def _session_card(*, live: bool, details: str | None) -> dict[str, Any]:
     it holds.
 
     Its title carries the live counts (`status_details`), which are for whoever
-    opens the section rather than for the line everyone reads.
+    opens the section rather than for the line everyone reads, and it opens to
+    the `breakdown`, one figure a line.
     """
-    return {
+    card: dict[str, Any] = {
         "task_id": _SESSION_CARD,
         "title": _truncate(details, _MAX_PLAN_TASK_TITLE)
         if details
         else "Switch session",
         "status": "in_progress" if live else "complete",
     }
+    if breakdown:
+        card["details"] = _listed(breakdown, notes=[])
+    return card
+
+
+def _breakdown(
+    items: list[Item], turn: TurnUpsert, *, elapsed_seconds: float | None
+) -> list[str]:
+    """Every figure the turn reports, one a line, for the counts card to open
+    to: how long it has run, the messages it is answering, the tokens written,
+    the tool calls and the subagents. A figure nobody reported is left out."""
+    calls = sum(1 for item in items if is_tool_call(item))
+    subagents = sum(
+        1 for item in items if item.kind == "tool-activity" and is_subagent(item)
+    )
+    received = 1 + sum(1 for item in items if is_steered(item))
+    lines = [
+        f"Running for {format_clock(clock_reading(elapsed_seconds, WATCHED_CLOCK))}"
+        if elapsed_seconds is not None
+        else None,
+        f"Got {received} message" + ("" if received == 1 else "s"),
+        f"Wrote {_tokens(turn.output_tokens)}" if turn.output_tokens else None,
+        f"{calls} tool call" + ("" if calls == 1 else "s") if calls else None,
+        f"{subagents} subagent" + ("" if subagents == 1 else "s")
+        if subagents
+        else None,
+    ]
+    return [line for line in lines if line]
 
 
 def _interrupt_block(
@@ -1575,16 +1615,23 @@ def _activity_title(
     return turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds)
 
 
-def _now_cards(items: list[Item], turn: TurnUpsert) -> list[dict[str, Any]]:
+def _now_cards(
+    items: list[Item], turn: TurnUpsert, *, elapsed_seconds: float | None
+) -> list[dict[str, Any]]:
     """What the expanded status shows: where the turn stands now.
 
     The counts first (`_session_card`), then what is running this moment, in
     the agent's words, then the work left in the background, then one card
-    holding what is done, which opens to the list. No command is shown, and
-    none of the agent's narration, which is in its own posts.
+    holding what is done, which opens to the list. Every card opens to
+    something. No command is shown, and none of the agent's narration, which
+    is in its own posts.
     """
     cards = [
-        _session_card(live=_live(items, turn), details=status_details(items, turn))
+        _session_card(
+            live=_live(items, turn),
+            details=status_details(items, turn),
+            breakdown=_breakdown(items, turn, elapsed_seconds=elapsed_seconds),
+        )
     ]
     cards += _running_cards(items, turn)
     background = _background_card(items, turn)
@@ -1632,12 +1679,11 @@ def _background_card(items: list[Item], turn: TurnUpsert) -> dict[str, Any] | No
     when there is one job, listed inside it when there are more."""
     if turn.background is not None:
         jobs = [
-            (task.kind == "subagent", " ".join(task.description.split()))
-            for task in turn.background
+            (task.kind, " ".join(task.description.split())) for task in turn.background
         ]
     elif turn.status in TURN_ENDED:
         jobs = [
-            (True, " ".join((item.description or item.title).split()))
+            ("subagent", " ".join((item.description or item.title).split()))
             for item in background_subagents(items, turn)
         ]
     else:
@@ -1645,15 +1691,18 @@ def _background_card(items: list[Item], turn: TurnUpsert) -> dict[str, Any] | No
     if not jobs:
         return None
     named = [
-        f"Subagent: {what or 'untitled'}" if subagent else what or "Untitled task"
-        for subagent, what in jobs
+        f"Subagent: {what or 'untitled'}"
+        if kind == "subagent"
+        else what or "Untitled task"
+        for kind, what in jobs
     ]
     card: dict[str, Any] = {"task_id": _BACKGROUND_CARD, "status": "in_progress"}
     if len(named) == 1:
         card["title"] = _truncate(f"In background: {named[0]}", _MAX_PLAN_TASK_TITLE)
+        card["details"] = _listed([_BACKGROUND_KINDS[jobs[0][0]]], notes=[])
     else:
         card["title"] = f"In background: {len(named)} tasks"
-        card["details"] = _bullets(named)
+        card["details"] = _listed(named, notes=[])
     return card
 
 
@@ -1664,7 +1713,7 @@ def _done_card(items: list[Item], turn: TurnUpsert) -> dict[str, Any] | None:
     a turn that has stopped is listed as unfinished, since it never will be."""
     ended = turn.status in TURN_ENDED
     lines: list[str] = []
-    calls = subagents = 0
+    calls = subagents = undescribed = 0
     for item in items:
         if item.kind != "tool-activity":
             continue
@@ -1678,6 +1727,7 @@ def _done_card(items: list[Item], turn: TurnUpsert) -> dict[str, Any] | None:
             continue
         calls += 1
         if not described:
+            undescribed += 1
             continue
         if item.status == "in-progress":
             described = f"Unfinished: {described}"
@@ -1697,19 +1747,29 @@ def _done_card(items: list[Item], turn: TurnUpsert) -> dict[str, Any] | None:
         "title": "Done: " + " · ".join(part for part in counted if part),
         "status": "complete",
     }
-    if lines:
-        shown = lines[-_MAX_DONE_LINES:]
-        if len(lines) > len(shown):
-            shown = [f"…{len(lines) - len(shown)} earlier not shown", *shown]
-        card["details"] = _bullets(shown)
+    notes = (
+        [
+            f"{undescribed} step"
+            + (" was" if undescribed == 1 else "s were")
+            + " not described"
+        ]
+        if undescribed
+        else []
+    )
+    card["details"] = _listed(lines, notes=notes)
     return card
 
 
-def _bullets(lines: list[str]) -> dict[str, Any]:
-    """Lines as a bulleted list, in the one block shape a card's detail takes."""
-    return {
-        "type": "rich_text",
-        "elements": [
+def _listed(lines: list[str], *, notes: list[str]) -> dict[str, Any]:
+    """A card's detail: the newest `_MAX_LISTED` lines as a bulleted list, then
+    in italics, outside the list, how many older ones it left out and any
+    `notes`."""
+    shown = lines[-_MAX_LISTED:]
+    hidden = len(lines) - len(shown)
+    remarks = ([f"{hidden} more not shown"] if hidden else []) + notes
+    elements: list[dict[str, Any]] = []
+    if shown:
+        elements.append(
             {
                 "type": "rich_text_list",
                 "style": "bullet",
@@ -1720,11 +1780,18 @@ def _bullets(lines: list[str]) -> dict[str, Any]:
                             {"type": "text", "text": _truncate(line, _MAX_LIST_LINE)}
                         ],
                     }
-                    for line in lines
+                    for line in shown
                 ],
             }
-        ],
-    }
+        )
+    elements += [
+        {
+            "type": "rich_text_section",
+            "elements": [{"type": "text", "text": remark, "style": {"italic": True}}],
+        }
+        for remark in remarks
+    ]
+    return {"type": "rich_text", "elements": elements}
 
 
 def status_line(

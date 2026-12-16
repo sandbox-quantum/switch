@@ -33,7 +33,7 @@ from .test_session_questions_cards import FORM, _requests
 @pytest.mark.parametrize(
     ("status", "title", "counted"),
     [
-        ("running", "Working… · 1m 30s", "60 tool calls"),
+        ("running", "Step 59 · 1m 30s", "60 tool calls"),
         ("completed", "Worked for 1m 30s", "Switch session"),
     ],
 )
@@ -44,7 +44,10 @@ def test_a_long_turn_draws_where_it_stands_and_counts_every_call(
     and lists only the newest, saying inside it how many it left out. The
     header says nothing of lines left out: a running turn's first card counts
     every call it made."""
-    items = [_item(itemId=f"step-{i}", title=f"Step {i}") for i in range(60)]
+    items = [
+        _item(itemId=f"step-{i}", title=f"cmd {i}", description=f"Step {i}")
+        for i in range(60)
+    ]
 
     plan = render_activity_plan(items, _turn(status), elapsed_seconds=90).blocks[0]
 
@@ -57,10 +60,11 @@ def test_a_long_turn_draws_where_it_stands_and_counts_every_call(
     assert plan["tasks"][0]["title"] == counted
     done = plan["tasks"][1]
     assert done["title"] == "Done: 60 tool calls"
-    [listing] = done["details"]["elements"]
-    lines = [line["elements"][0]["text"] for line in listing["elements"]]
-    assert lines[0] == "…30 earlier not shown"
-    assert lines[1:] == [f"Step {i}" for i in range(30, 60)]
+    listing, remark = done["details"]["elements"]
+    assert [line["elements"][0]["text"] for line in listing["elements"]] == [
+        f"Step {i}" for i in range(55, 60)
+    ]
+    assert remark["elements"][0]["text"] == "55 more not shown"
 
 
 @pytest.mark.parametrize("render", [render_activity_plan, render_activity_stream])
@@ -80,7 +84,10 @@ def test_the_open_calls_are_cut_to_the_cards_slack_takes(render):
 
 
 def test_a_finished_plan_counts_the_steps_it_ran_not_the_ones_it_shows():
-    items = [_item(itemId=f"step-{i}", title=f"Step {i}") for i in range(60)]
+    items = [
+        _item(itemId=f"step-{i}", title=f"cmd {i}", description=f"Step {i}")
+        for i in range(60)
+    ]
 
     plan = render_activity_plan(items, _turn("completed"), elapsed_seconds=90).blocks[0]
 

@@ -7,6 +7,7 @@ from switch_core.bridges.collaboration.session.renderers import RequestReference
 
 from .session_fixtures import _items, _turn, open_request
 from .test_session_slack_requests import _adapter
+from .test_slack_status_line import _listed
 
 
 def test_the_compact_status_is_one_card_and_links_nowhere():
@@ -17,16 +18,18 @@ def test_the_compact_status_is_one_card_and_links_nowhere():
     assert "Console" not in json.dumps(message.blocks)
 
 
-async def test_plan_keeps_tool_details_but_fallback_is_compact():
+async def test_plan_keeps_the_details_but_fallback_is_compact():
     adapter, _ = _adapter()
     message = adapter._render_rich(TurnActivity(await _items(), _turn("running")))
     assert message.blocks[0]["type"] == "plan"
     assert len(message.blocks[0]["tasks"]) > 1
-    assert message.blocks[0]["tasks"][0] == {
-        "task_id": "switch-session",
-        "title": "9 tool calls",
-        "status": "in_progress",
-    }
+    session = message.blocks[0]["tasks"][0]
+    assert (session["task_id"], session["title"], session["status"]) == (
+        "switch-session",
+        "9 tool calls",
+        "in_progress",
+    )
+    assert _listed(session) == ["Got 1 message", "9 tool calls"]
     assert len(message.text.splitlines()) == 1
 
 

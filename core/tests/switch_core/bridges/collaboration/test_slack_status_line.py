@@ -339,12 +339,30 @@ def _cards(items: list[Item], turn: TurnUpsert) -> list[tuple[str, str]]:
 
 def _listed(task: dict[str, object]) -> list[str]:
     """A card's bulleted details, a line each."""
-    [listing] = task["details"]["elements"]  # type: ignore[index]
-    assert listing["type"] == "rich_text_list"
+    lists = [
+        element
+        for element in task["details"]["elements"]  # type: ignore[index]
+        if element["type"] == "rich_text_list"
+    ]
+    if not lists:
+        return []
+    [listing] = lists
     return [
         "".join(piece["text"] for piece in line["elements"])
         for line in listing["elements"]
     ]
+
+
+def _remarks(task: dict[str, object]) -> list[str]:
+    """The italic lines under a card's list, outside it."""
+    remarks = []
+    for element in task["details"]["elements"]:  # type: ignore[index]
+        if element["type"] != "rich_text_section":
+            continue
+        [piece] = element["elements"]
+        assert piece["style"] == {"italic": True}
+        remarks.append(piece["text"])
+    return remarks
 
 
 def test_the_expanded_status_reads_counts_running_background_then_done() -> None:
@@ -396,13 +414,15 @@ def test_the_done_card_counts_every_call_and_lists_only_the_described_ones() -> 
 
     assert done["title"] == "Done: 3 tool calls"
     assert _listed(done) == ["Check the tree", "✗ Remove the cache"]
+    assert _remarks(done) == ["1 step was not described"]
 
 
-def test_a_done_card_with_nothing_described_is_only_its_count() -> None:
-    done = _tasks([_call("d1", title="ls -la")], _turn())[-1]
+def test_a_done_card_with_nothing_described_still_opens_to_say_so() -> None:
+    done = _tasks([_call("d1", title="ls -la"), _call("d2", title="pwd")], _turn())[-1]
 
-    assert done["title"] == "Done: 1 tool call"
-    assert "details" not in done
+    assert done["title"] == "Done: 2 tool calls"
+    assert _listed(done) == []
+    assert _remarks(done) == ["2 steps were not described"]
 
 
 def test_a_long_turn_lists_its_newest_finished_steps_and_says_how_many_are_left_out() -> (
@@ -412,11 +432,10 @@ def test_a_long_turn_lists_its_newest_finished_steps_and_says_how_many_are_left_
         _call(f"d{n}", title=f"cmd {n}", description=f"Step {n}") for n in range(40)
     ]
 
-    listed = _listed(_tasks(items, _turn())[-1])
+    done = _tasks(items, _turn())[-1]
 
-    assert listed[0] == "…10 earlier not shown"
-    assert listed[-1] == "Step 39"
-    assert len(listed) == 31
+    assert _listed(done) == [f"Step {n}" for n in range(35, 40)]
+    assert _remarks(done) == ["35 more not shown"]
 
 
 def test_a_call_left_open_when_the_turn_stopped_is_listed_unfinished() -> None:
@@ -437,6 +456,7 @@ def test_finished_subagents_are_counted_apart_on_the_done_card() -> None:
 
     assert done["title"] == "Done: 1 tool call · 1 subagent"
     assert _listed(done) == ["Subagent: Review — done"]
+    assert _remarks(done) == ["1 step was not described"]
 
 
 def test_several_background_jobs_are_listed_inside_one_card() -> None:
@@ -452,6 +472,45 @@ def test_several_background_jobs_are_listed_inside_one_card() -> None:
 
     assert card["title"] == "In background: 2 tasks"
     assert _listed(card) == ["Watch the build", "Subagent: Review the diff"]
+    assert _remarks(card) == []
+
+
+def test_a_long_background_list_shows_its_newest_five() -> None:
+    turn = _reported(
+        "completed",
+        background=[
+            {"taskId": f"t{n}", "description": f"Job {n}", "kind": "shell"}
+            for n in range(8)
+        ],
+    )
+
+    card = _tasks([], turn)[1]
+
+    assert card["title"] == "In background: 8 tasks"
+    assert _listed(card) == [f"Job {n}" for n in range(3, 8)]
+    assert _remarks(card) == ["3 more not shown"]
+
+
+def test_a_single_background_job_opens_to_its_kind() -> None:
+    card = _tasks([], _reported("completed", background=_SHELL))[1]
+
+    assert _listed(card) == ["Shell command"]
+
+
+def test_the_counts_card_opens_to_every_figure() -> None:
+    items = [
+        _call("d1", title="ls"),
+        _subagent("a1", "Review", status="completed"),
+    ]
+    card = _tasks(items, _reported(outputTokens=1200))[0]
+
+    assert _listed(card) == [
+        "Running for 10s",
+        "Got 1 message",
+        "Wrote 1.2k tokens",
+        "1 tool call",
+        "1 subagent",
+    ]
 
 
 def test_a_shell_left_in_the_background_keeps_the_status_up() -> None:

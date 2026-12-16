@@ -22,7 +22,6 @@ from switch_core.bridges.collaboration.session.renderers import (
     turn_state,
 )
 from switch_core.bridges.collaboration.session.renderers.slack import (
-    _MAX_PLAN_TASK_DETAILS,
     StreamedActivity,
     render_activity,
     render_activity_plan,
@@ -694,7 +693,7 @@ async def test_the_one_message_leads_with_the_step_it_is_on_and_its_clock() -> N
     assert plan["title"] == "Check the retry settings · 2m 15s"
     running = [card for card in _turn_cards(plan) if card["status"] == "in_progress"]
     assert running[-1]["title"] == "Check the retry settings"
-    assert _detail(running[-1]) == "Read"
+    assert "details" not in running[-1]
 
 
 async def test_a_turn_with_nothing_to_plan_yet_still_shows_it_is_working() -> None:
@@ -768,14 +767,13 @@ async def test_the_worst_ordinary_post_is_one_slack_would_accept() -> None:
     assert len(json.dumps(drawn.blocks).encode()) < POST_ACCEPTED_BYTES
 
 
-async def test_a_command_cut_to_its_card_says_so_where_it_was_cut() -> None:
-    """A detail has nothing below it, so a command cut there loses words for
-    good, and the cut is said in words no command would have."""
+async def test_a_running_step_shows_its_description_and_never_its_command() -> None:
     drawn = render_activity_plan(_worst_turn()[:1], _turn("running"))
 
-    detail = _detail(_turn_cards(drawn.blocks[0])[0])
-    assert len(detail) == _MAX_PLAN_TASK_DETAILS
-    assert detail.endswith("[…truncated]")
+    [card] = _turn_cards(drawn.blocks[0])
+    assert card["title"].startswith("字")
+    assert "details" not in card
+    assert "漢" not in json.dumps(drawn.blocks, ensure_ascii=False)
 
 
 async def test_the_header_still_counts_calls_rather_than_everything_drawn() -> None:

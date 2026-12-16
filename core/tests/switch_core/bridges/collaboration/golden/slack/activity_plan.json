@@ -6,16 +6,6 @@
           "block_id": "switch-request:tok-plan",
           "tasks": [
             {
-              "status": "in_progress",
-              "task_id": "switch-session",
-              "title": "2 tool calls"
-            },
-            {
-              "status": "in_progress",
-              "task_id": "i2",
-              "title": "Run pytest"
-            },
-            {
               "details": {
                 "elements": [
                   {
@@ -23,10 +13,25 @@
                       {
                         "elements": [
                           {
-                            "style": {
-                              "code": true
-                            },
-                            "text": "Read README.md",
+                            "text": "Running for 5s",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "rich_text_section"
+                      },
+                      {
+                        "elements": [
+                          {
+                            "text": "Got 1 message",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "rich_text_section"
+                      },
+                      {
+                        "elements": [
+                          {
+                            "text": "2 tool calls",
                             "type": "text"
                           }
                         ],
@@ -35,6 +40,33 @@
                     ],
                     "style": "bullet",
                     "type": "rich_text_list"
+                  }
+                ],
+                "type": "rich_text"
+              },
+              "status": "in_progress",
+              "task_id": "switch-session",
+              "title": "2 tool calls"
+            },
+            {
+              "status": "in_progress",
+              "task_id": "i2",
+              "title": "Working…"
+            },
+            {
+              "details": {
+                "elements": [
+                  {
+                    "elements": [
+                      {
+                        "style": {
+                          "italic": true
+                        },
+                        "text": "1 step was not described",
+                        "type": "text"
+                      }
+                    ],
+                    "type": "rich_text_section"
                   }
                 ],
                 "type": "rich_text"
@@ -87,6 +119,44 @@
           "block_id": "switch-request:tok-plan",
           "tasks": [
             {
+              "details": {
+                "elements": [
+                  {
+                    "elements": [
+                      {
+                        "elements": [
+                          {
+                            "text": "Running for 30s",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "rich_text_section"
+                      },
+                      {
+                        "elements": [
+                          {
+                            "text": "Got 1 message",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "rich_text_section"
+                      },
+                      {
+                        "elements": [
+                          {
+                            "text": "2 tool calls",
+                            "type": "text"
+                          }
+                        ],
+                        "type": "rich_text_section"
+                      }
+                    ],
+                    "style": "bullet",
+                    "type": "rich_text_list"
+                  }
+                ],
+                "type": "rich_text"
+              },
               "status": "complete",
               "task_id": "switch-session",
               "title": "Switch session"
@@ -97,32 +167,14 @@
                   {
                     "elements": [
                       {
-                        "elements": [
-                          {
-                            "style": {
-                              "code": true
-                            },
-                            "text": "Read README.md",
-                            "type": "text"
-                          }
-                        ],
-                        "type": "rich_text_section"
-                      },
-                      {
-                        "elements": [
-                          {
-                            "style": {
-                              "code": true
-                            },
-                            "text": "Run pytest",
-                            "type": "text"
-                          }
-                        ],
-                        "type": "rich_text_section"
+                        "style": {
+                          "italic": true
+                        },
+                        "text": "2 steps were not described",
+                        "type": "text"
                       }
                     ],
-                    "style": "bullet",
-                    "type": "rich_text_list"
+                    "type": "rich_text_section"
                   }
                 ],
                 "type": "rich_text"
