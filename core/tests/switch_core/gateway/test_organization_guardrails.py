@@ -20,6 +20,7 @@ from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.config import PUBLIC_TRUST_API_URL, PUBLIC_TRUST_APP_URL
 from switch_core.db.audit import OrganizationAuditAction
 from switch_core.db.models import (
     TENANT_ZERO_ID,
@@ -79,6 +80,8 @@ class _World:
         self.session_factory = session_factory
         self.switch_trust = _SwitchTrust()
         self.changed: list[str] = []
+        self.trust_api_url = PUBLIC_TRUST_API_URL
+        self.trust_app_url = PUBLIC_TRUST_APP_URL
 
     def app(self) -> FastAPI:
         session_factory = self.session_factory
@@ -100,7 +103,10 @@ class _World:
             self.switch_trust
         )
         app.dependency_overrides[gw_deps.get_config] = lambda: SimpleNamespace(
-            keyring=TEST_KEYRING, gateway_tenant_choice_enabled=False
+            keyring=TEST_KEYRING,
+            gateway_tenant_choice_enabled=False,
+            trust_api_url=self.trust_api_url,
+            trust_app_url=self.trust_app_url,
         )
         return app
 
@@ -403,3 +409,26 @@ async def test_the_old_server_wide_routes_say_where_the_setting_went(
     assert [answer.status_code for answer in answers] == [410, 410, 410]
     assert {answer.json()["detail"] for answer in answers} == {SET_PER_ORGANIZATION}
     assert refused.status_code == 403
+
+
+async def test_connecting_uses_the_configured_trust_api_and_app_urls(
+    world: _World,
+) -> None:
+    world.trust_api_url = "https://api.dev.switchagents.ai"
+    world.trust_app_url = "https://dev.switchagents.ai"
+    admin = await world.org_admin()
+    async with world.client(admin) as client:
+        answer = await client.put(GUARDRAILS, json=_BODY)
+
+    assert answer.status_code == 200
+    assert world.switch_trust.asked == [
+        {
+            "endpoint": "https://api.dev.switchagents.ai",
+            "policy_id": _BODY["policy_id"],
+            "api_key": _BODY["api_key"],
+        }
+    ]
+    assert (
+        answer.json()["policy_url"]
+        == f"https://dev.switchagents.ai/settings/guardrail-policies/{_BODY['policy_id']}"
+    )

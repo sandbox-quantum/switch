@@ -51,7 +51,7 @@ from switch_core.gateway.schemas import (
 from switch_core.keys import UndecryptableError
 from switch_core.trust.client import GuardrailsCheckError, GuardrailsRefusedError
 from switch_core.trust.connection_check import TrustConnectionCheck
-from switch_core.trust.workspace_policy import DEFAULT_TRUST_ENDPOINT, policy_url
+from switch_core.trust.workspace_policy import policy_url
 
 router = APIRouter()
 
@@ -100,7 +100,12 @@ async def _response(
         connected=True,
         policy_id=settings.policy_id,
         policy_name=settings.policy_name,
-        policy_url=policy_url(settings.endpoint, settings.policy_id),
+        policy_url=policy_url(
+            settings.endpoint,
+            settings.policy_id,
+            trust_api_url=config.trust_api_url,
+            trust_app_url=config.trust_app_url,
+        ),
         api_key_last4=api_key_last4,
         connected_by_name=(
             names.get(settings.updated_by) if settings.updated_by else None
@@ -175,7 +180,7 @@ async def connect_organization_guardrails(
     )
     store = OrganizationTrustSettingsStore()
     current = await store.get(session, access.organization_id)
-    endpoint = current.endpoint if current is not None else DEFAULT_TRUST_ENDPOINT
+    endpoint = current.endpoint if current is not None else config.trust_api_url
     # Read now: saving loads the new row into this same object.
     previous_policy_id = current.policy_id if current is not None else None
     # Let go of the request's connection while Switch Trust is asked.
