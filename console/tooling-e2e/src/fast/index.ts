@@ -2,6 +2,7 @@ import { accountLifecycle } from "./account-lifecycle.ts";
 import { agentIdentity } from "./agent-identity.ts";
 import { agentRooms } from "./agent-rooms.ts";
 import { attachmentNames } from "./attachments.ts";
+import { chatMembershipReadAuthority } from "./chat-membership.ts";
 import { clientMistakes } from "./client-mistakes.ts";
 import {
   endSessions,
@@ -25,6 +26,8 @@ import { roomGroupPaths } from "./room-groups.ts";
 import { roomSchedules } from "./room-schedules.ts";
 import { roomScheduleTools } from "./room-schedule-tools.ts";
 import type { FastScenario } from "./scenario.ts";
+import { serviceTokenAccess } from "./service-tokens.ts";
+import { sessionSteeringAndApprovals } from "./session-steering.ts";
 import { workspaceInvites } from "./workspace-invites.ts";
 import { zulipSetupChecks } from "./zulip-setup.ts";
 
@@ -54,6 +57,9 @@ export const FAST_SCENARIOS: readonly FastScenario[] = [
   privateChannelRooms,
   workspaceInvites,
   zulipSetupChecks,
+  serviceTokenAccess,
+  chatMembershipReadAuthority,
+  sessionSteeringAndApprovals,
   // Last: each stops a replica and waits out a hand-over.
   ...REPLICA_FAULT_SCENARIOS,
   ...REPLICA_CONNECTION_SCENARIOS,

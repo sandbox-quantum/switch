@@ -130,4 +130,31 @@ describe('ChatActivityStream', () => {
     stream.stop();
     expect(timers.every((each) => each.cancelled)).toBe(true);
   });
+
+  /**
+   * Once signed out, the activity stream goes offline and schedules no retry.
+   *
+   * @property chats.streams-close-on-sign-out
+   */
+  it('goes offline and stops retrying once signed out', async () => {
+    const timers: { ms: number; cancelled: boolean }[] = [];
+    const stream = new ChatActivityStream({
+      open: async () => new Response('Unauthorized', { status: 401 }),
+      isUnauthorized: () => true,
+      warn: () => {},
+      backoffMs: () => 1000,
+      setTimer: (_fn, ms) => {
+        const timer = { ms, cancelled: false };
+        timers.push(timer);
+        return () => {
+          timer.cancelled = true;
+        };
+      },
+      sink: { activity: () => {}, approval: () => {}, resync: () => {}, state: () => {} },
+    });
+    stream.start();
+    await vi.waitFor(() => expect(stream.state.state).toBe('offline'));
+    expect(timers.filter((each) => !each.cancelled && each.ms < 60_000)).toEqual([]);
+    stream.stop();
+  });
 });

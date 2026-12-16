@@ -10,7 +10,7 @@ properties:
     formality: semi-formal
     levels: [model, code, system]
     owner: platform
-    status: proposed
+    status: checked
     notes: >
       One property with one checker parameterised by what is revoked, since the
       mechanism is the same: a held row (`bridges/agent/held_rows.py`) kept

@@ -1,0 +1,311 @@
+{
+  "contract_version": 1,
+  "mention_vectors": [
+    {
+      "body": "Hey @alpha please check",
+      "expected_mentions": [
+        "alpha"
+      ],
+      "known_names": [
+        "alpha",
+        "alpha-bot",
+        "beta_2",
+        "ops.helper",
+        "reviewer"
+      ],
+      "name": "direct_single"
+    },
+    {
+      "body": "PING @ALPHA and @Beta_2!",
+      "expected_mentions": [
+        "alpha",
+        "beta_2"
+      ],
+      "known_names": [
+        "alpha",
+        "alpha-bot",
+        "beta_2",
+        "ops.helper",
+        "reviewer"
+      ],
+      "name": "case_insensitive"
+    },
+    {
+      "body": "Ask @alpha-bot",
+      "expected_mentions": [
+        "alpha-bot"
+      ],
+      "known_names": [
+        "alpha",
+        "alpha-bot",
+        "beta_2",
+        "ops.helper",
+        "reviewer"
+      ],
+      "name": "prefix_disambiguation"
+    },
+    {
+      "body": "Do not ping `@alpha` in inline code, only @beta_2",
+      "expected_mentions": [
+        "beta_2"
+      ],
+      "known_names": [
+        "alpha",
+        "alpha-bot",
+        "beta_2",
+        "ops.helper",
+        "reviewer"
+      ],
+      "name": "code_span_ignored"
+    },
+    {
+      "body": "```\n@alpha\n```\nHi @ops.helper",
+      "expected_mentions": [
+        "alpha",
+        "ops.helper"
+      ],
+      "known_names": [
+        "alpha",
+        "alpha-bot",
+        "beta_2",
+        "ops.helper",
+        "reviewer"
+      ],
+      "name": "fenced_code_not_stripped"
+    },
+    {
+      "body": "Mail user@alpha.example.com about @reviewer",
+      "expected_mentions": [
+        "reviewer"
+      ],
+      "known_names": [
+        "alpha",
+        "alpha-bot",
+        "beta_2",
+        "ops.helper",
+        "reviewer"
+      ],
+      "name": "email_not_a_mention"
+    },
+    {
+      "body": "(@alpha), [@beta_2]: check @ops.helper!",
+      "expected_mentions": [
+        "alpha",
+        "beta_2",
+        "ops.helper"
+      ],
+      "known_names": [
+        "alpha",
+        "alpha-bot",
+        "beta_2",
+        "ops.helper",
+        "reviewer"
+      ],
+      "name": "punctuation_boundaries"
+    },
+    {
+      "body": "Just people talking about alpha without tagging",
+      "expected_mentions": [],
+      "known_names": [
+        "alpha",
+        "alpha-bot",
+        "beta_2",
+        "ops.helper",
+        "reviewer"
+      ],
+      "name": "no_mentions"
+    }
+  ],
+  "policy_vectors": [
+    {
+      "expected_allowed": true,
+      "input": {
+        "group_id": null,
+        "owner_user_id": "owner-1",
+        "room_id": "r1",
+        "sender_id": "stranger",
+        "sender_kind": "user",
+        "sender_owner_user_id": null,
+        "sender_user_ids": [
+          "stranger"
+        ]
+      },
+      "name": "open_policy_allows_stranger",
+      "policy": {
+        "rules": []
+      }
+    },
+    {
+      "expected_allowed": true,
+      "input": {
+        "group_id": null,
+        "owner_user_id": "owner-1",
+        "room_id": "r1",
+        "sender_id": "owner-1",
+        "sender_kind": "user",
+        "sender_owner_user_id": null,
+        "sender_user_ids": [
+          "owner-1"
+        ]
+      },
+      "name": "owner_only_allows_owner",
+      "policy": {
+        "rules": [
+          {
+            "agents": [],
+            "owner": true,
+            "owner_agents": false,
+            "platform": false,
+            "room_groups": "*",
+            "rooms": "*",
+            "users": []
+          }
+        ]
+      }
+    },
+    {
+      "expected_allowed": false,
+      "input": {
+        "group_id": null,
+        "owner_user_id": "owner-1",
+        "room_id": "r1",
+        "sender_id": "stranger",
+        "sender_kind": "user",
+        "sender_owner_user_id": null,
+        "sender_user_ids": [
+          "stranger"
+        ]
+      },
+      "name": "owner_only_refuses_stranger",
+      "policy": {
+        "rules": [
+          {
+            "agents": [],
+            "owner": true,
+            "owner_agents": false,
+            "platform": false,
+            "room_groups": "*",
+            "rooms": "*",
+            "users": []
+          }
+        ]
+      }
+    },
+    {
+      "expected_allowed": true,
+      "input": {
+        "group_id": null,
+        "owner_user_id": "owner-1",
+        "room_id": "r1",
+        "sender_id": "a-own",
+        "sender_kind": "agent",
+        "sender_owner_user_id": "owner-1",
+        "sender_user_ids": []
+      },
+      "name": "owner_and_agents_allows_owners_agent",
+      "policy": {
+        "rules": [
+          {
+            "agents": [],
+            "owner": true,
+            "owner_agents": true,
+            "platform": false,
+            "room_groups": "*",
+            "rooms": "*",
+            "users": []
+          }
+        ]
+      }
+    },
+    {
+      "expected_allowed": false,
+      "input": {
+        "group_id": null,
+        "owner_user_id": "owner-1",
+        "room_id": "r1",
+        "sender_id": "a-other",
+        "sender_kind": "agent",
+        "sender_owner_user_id": "owner-2",
+        "sender_user_ids": []
+      },
+      "name": "owner_and_agents_refuses_other_agent",
+      "policy": {
+        "rules": [
+          {
+            "agents": [],
+            "owner": true,
+            "owner_agents": true,
+            "platform": false,
+            "room_groups": "*",
+            "rooms": "*",
+            "users": []
+          }
+        ]
+      }
+    },
+    {
+      "expected_allowed": true,
+      "input": {
+        "group_id": null,
+        "owner_user_id": "owner-1",
+        "room_id": "r-allowed",
+        "sender_id": "bob",
+        "sender_kind": "user",
+        "sender_owner_user_id": null,
+        "sender_user_ids": [
+          "bob"
+        ]
+      },
+      "name": "scoped_room_rule_allows_in_room",
+      "policy": {
+        "rules": [
+          {
+            "agents": [],
+            "owner": true,
+            "owner_agents": false,
+            "platform": false,
+            "room_groups": "*",
+            "rooms": [
+              "r-allowed"
+            ],
+            "users": [
+              "bob"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "expected_allowed": false,
+      "input": {
+        "group_id": null,
+        "owner_user_id": "owner-1",
+        "room_id": "r-other",
+        "sender_id": "bob",
+        "sender_kind": "user",
+        "sender_owner_user_id": null,
+        "sender_user_ids": [
+          "bob"
+        ]
+      },
+      "name": "scoped_room_rule_refuses_other_room",
+      "policy": {
+        "rules": [
+          {
+            "agents": [],
+            "owner": true,
+            "owner_agents": false,
+            "platform": false,
+            "room_groups": "*",
+            "rooms": [
+              "r-allowed"
+            ],
+            "users": [
+              "bob"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
