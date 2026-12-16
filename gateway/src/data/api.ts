@@ -3817,6 +3817,8 @@ export interface SkillReimportResult extends SkillDetail {
 
 export type WebSkillImportSource =
   | { kind: "zip"; file: File }
+  /** A lone skill `.md` file, uploaded as a one-file folder holding SKILL.md. */
+  | { kind: "md"; file: File }
   | {
       kind: "folder";
       folderName: string;
@@ -3876,6 +3878,13 @@ function buildWebImportFormData(
   }
   if (source.kind === "zip") {
     form.append("file", source.file, source.file.name);
+    return form;
+  }
+  if (source.kind === "md") {
+    // No folder_name: a SKILL.md with no name of its own must not be named
+    // after the file. The server falls back to "imported-skill" instead.
+    form.append("paths", "SKILL.md");
+    form.append("files", source.file, "SKILL.md");
     return form;
   }
   form.append("folder_name", source.folderName);
