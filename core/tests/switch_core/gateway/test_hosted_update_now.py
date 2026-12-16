@@ -50,7 +50,6 @@ from switch_core.gateway.dependencies import (
 )
 from switch_core.gateway.hosted_machines import router as machines_router
 from switch_core.gateway.hosted_provisioner import router as provisioner_router
-from switch_core.gateway.origin_check import OriginCheckMiddleware
 from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.tenant_context import tenant_scope
@@ -66,6 +65,7 @@ from switch_core.visibility.box_update_now import (
 )
 from switch_core.visibility.dependencies import set_process_keyed_id_key
 from switch_core.visibility.keyed_id import KeyedIdKey
+from tests.switch_core.gateway.test_app_route_mounting import _app as _gateway_app
 from tests.switch_core.gateway.test_hosted_controller import (
     TEST_KEYRING,
     TOKEN,
@@ -1633,29 +1633,32 @@ async def test_the_daily_limit_is_a_rolling_24_hours(app) -> None:  # type: igno
     assert sixth.status_code == 202  # ...but it's the same request, under way
 
 
-async def test_a_cross_site_press_is_refused_by_the_origin_check(app) -> None:  # type: ignore[no-untyped-def]
-    """Criterion 26: the update route sits behind the gateway's Origin check,
-    as the lifecycle route does (the middleware is app-wide)."""
-    app.api.add_middleware(
-        OriginCheckMiddleware, allowed=["https://switch.example.com"]
-    )
-    body = {"mode": "now", "seen_busy": False}
-    path = f"/hosted-machines/{app.machine_id}/update"
-    cookie = {"Cookie": "switch_auth=a-session"}
-    foreign = await app.client.post(
-        path, json=body, headers={**cookie, "Origin": "https://evil.example"}
-    )
-    assert foreign.status_code == 403
-    by_referer = await app.client.post(
-        path, json=body, headers={**cookie, "Referer": "https://evil.example/page"}
-    )
-    assert by_referer.status_code == 403
-    assert await _requests(app) == []
-    # Neither header: today's documented pass (Switch Console's main process
-    # sends neither). When the rule moves to requiring `X-Switch-Client`
-    # (`origin_check.refusal_rule`), this flips to a 403.
-    neither = await app.client.post(path, json=body, headers=cookie)
-    assert neither.status_code == 202
+async def test_a_cross_site_press_is_refused_by_the_origin_check() -> None:
+    """Criterion 26, against the app production builds (`create_gateway_app`),
+    so it fails if the gateway ever stops applying the Origin check: a
+    cookie press from another site is refused by Origin and by Referer."""
+    gateway = _gateway_app()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=gateway),
+        base_url="https://switch.example.com",
+    ) as client:
+        path = "/hosted-machines/m1/update"
+        body = {"mode": "now", "seen_busy": False}
+        cookie = {"Cookie": "switch_auth=a-session"}
+        foreign = await client.post(
+            path, json=body, headers={**cookie, "Origin": "https://evil.example"}
+        )
+        assert foreign.status_code == 403
+        by_referer = await client.post(
+            path, json=body, headers={**cookie, "Referer": "https://evil.example/page"}
+        )
+        assert by_referer.status_code == 403
+        # Neither header: today's documented pass (Switch Console's main
+        # process sends neither), so it gets past the check to the route's own
+        # answer. When the rule moves to requiring `X-Switch-Client`
+        # (`origin_check.refusal_rule`), this flips to a 403.
+        neither = await client.post(path, json=body, headers=cookie)
+        assert neither.status_code != 403
 
 
 async def test_one_report_of_the_rollout_closed_never_ends_a_waiting_update(
