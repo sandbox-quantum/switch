@@ -24,6 +24,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.addressing import owner_and_owner_agents_policy, owner_only_policy
+from switch_core.bridges.agent.operations import skills as skills_module
 from switch_core.bridges.agent.operations.agent_management import (
     disable_agent_management,
     enable_agent_management,
@@ -82,7 +83,8 @@ _WORN_BY = {
     "peer-kept": "peer",
     "peer-worn": "peer",
 }
-# Every table a skill tool writes to.
+# Every table a skill tool writes to. An agent's revision is not among them:
+# the tools raise it only through the notifier, which `_held` keeps as well.
 _WRITTEN_TO = (
     Skill.__table__,
     SkillFile.__table__,
@@ -257,7 +259,7 @@ def test_every_skill_tool_is_in_the_table() -> None:
     """A new skill tool has to be given a column, and with it a decision on
     whether the owner's turn gates it. The tools are those of the skills
     group, which exist only while the skills feature is on, and any other
-    tool declared with `skill` in its name."""
+    tool declared in the skills module or with `skill` in its name."""
     without = set(all_operations())
     enable_operation_group(SKILL_LIBRARY_OPERATIONS)
     try:
@@ -265,7 +267,11 @@ def test_every_skill_tool_is_in_the_table() -> None:
     finally:
         disable_operation_group(SKILL_LIBRARY_OPERATIONS)
     assert in_the_group >= {"list_skills", "save_skill", "attach_skill", "detach_skill"}
-    tools = in_the_group | {name for name in declared_operations() if "skill" in name}
+    tools = in_the_group | {
+        name
+        for name, tool in declared_operations().items()
+        if "skill" in name or tool.fn.__module__ == skills_module.__name__
+    }
     assert tools == {call.operation for call in _CALLS}
     assert {call.operation for call in _CALLS if call.verb is None} == {"read_skill"}
 
