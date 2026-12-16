@@ -1106,6 +1106,10 @@ class BoxUpdateRequest(Base):
     # with replies running: only turns running then are stopped; one that
     # starts later was never warned of, and is waited for.
     forced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Since when the rollout has been reported closed to presses for no
+    # explicit reason (canaries not yet proven again, say): it ends the
+    # request only once that has lasted, never on one report.
+    closed_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # When its owner was emailed that it didn't finish: at most once.
     notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # A wake held while the box was being moved, owed once it's moved.

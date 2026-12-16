@@ -1650,3 +1650,38 @@ async def test_a_cross_site_press_is_refused_by_the_origin_check(app) -> None:  
     # (`origin_check.refusal_rule`), this flips to a 403.
     neither = await app.client.post(path, json=body, headers=cookie)
     assert neither.status_code == 202
+
+
+async def test_one_report_of_the_rollout_closed_never_ends_a_waiting_update(
+    app,
+) -> None:  # type: ignore[no-untyped-def]
+    """A report saying canaries unproven (a flaky pass) doesn't end a waiting
+    request; only closed for 10 minutes does, or an explicit pause or stop."""
+    await _turn(app)
+    await _press(app, "when_idle", True)
+    await _operator(app, canaries_passed=False)
+    await _sweep(app)
+    assert (await _request(app)).state == "waiting"
+    await _operator(app)  # the next pass completes: open again
+    await _sweep(app, datetime.now(UTC) + timedelta(minutes=1))
+    request = await _request(app)
+    assert (request.state, request.closed_since) == ("waiting", None)
+    await _operator(app, canaries_passed=False)
+    await _sweep(app)
+    assert (await _request(app)).closed_since is not None
+    async with app.factory() as session:
+        row = await session.get(BoxUpdateRequest, (await _request(app)).id)
+        assert row is not None
+        row.closed_since = datetime.now(UTC) - timedelta(minutes=11)
+        await session.commit()
+    await _sweep(app)
+    request = await _request(app)
+    assert (request.state, request.error) == ("failed", "not_available")
+
+
+async def test_an_explicit_pause_ends_a_waiting_update_at_once(app) -> None:  # type: ignore[no-untyped-def]
+    await _turn(app)
+    await _press(app, "when_idle", True)
+    await _operator(app, blocked=("paused",))
+    await _sweep(app)
+    assert (await _request(app)).error == "not_available"

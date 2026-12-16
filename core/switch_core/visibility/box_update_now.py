@@ -127,6 +127,10 @@ WAIT_FOR_IDLE = timedelta(minutes=30)
 #: How long after the press a request that hasn't started restarting ends,
 #: whatever holds it up (turns still running, or the operator not heard from).
 WAIT_AT_MOST = timedelta(hours=2)
+#: How long the rollout may be reported closed to presses, for no explicit
+#: reason, before a waiting request ends: one report (a pass cut short) never
+#: ends it. A pause or stop ends it at once.
+CLOSED_FOR = timedelta(minutes=10)
 #: How recent the operator's report must be for Core to put a box to sleep
 #: for it: one that has gone quiet would leave the box asleep, unmoved.
 OPERATOR_HEARD_WITHIN = timedelta(seconds=60)
@@ -1043,8 +1047,18 @@ async def _step(
                 )
                 return False
         if rollout.target is not None and not rollout.open:
-            _finish(session, request, "failed", now, "not_available")
+            if rollout.on_hold:
+                _finish(session, request, "failed", now, "not_available")
+                return False
+            if request.closed_since is None:
+                request.closed_since = now
+                request.updated_at = now
+            if now - request.closed_since >= CLOSED_FOR:
+                _finish(session, request, "failed", now, "not_available")
             return False
+        if request.closed_since is not None:
+            request.closed_since = None
+            request.updated_at = now
         asleep = _asleep(machine)
         # Stopped: only turns the person was warned of, and only when nothing
         # else runs. A turn nobody was warned of (one that started after the
