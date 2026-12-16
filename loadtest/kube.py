@@ -29,6 +29,7 @@ CORE_SELECTOR = "app.kubernetes.io/component=switch-core"
 CORE_CONTAINER = "switch-core"
 SAMPLER = Path(__file__).with_name("pod_sampler.py")
 BULK_ROOMS = Path(__file__).with_name("bulk_rooms.py")
+LEFTOVERS = Path(__file__).with_name("leftovers.py")
 
 # The pilot's namespace and its public hostnames. A load test never goes there.
 PILOT_NAMESPACE = "switch"

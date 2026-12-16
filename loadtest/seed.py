@@ -584,35 +584,60 @@ async def _controllers(admin: Admin, pre: str) -> list[dict]:
     ]
 
 
+async def _listed(
+    admin: Admin, path: str, what: str, params: dict[str, str] | None = None
+) -> list[dict]:
+    """Every row of one of the gateway's paged lists (agents, rooms, API
+    keys), read a page after another. One request returns at most the
+    gateway's page (10,000 rows) and names the next in `X-Next-Cursor`: a
+    cleanup that read only the first page deleted only what was on it, and
+    counted as left behind only what was on it."""
+    rows: list[dict] = []
+    cursor: str | None = None
+    while True:
+        asked = dict(params or {})
+        if cursor:
+            asked["cursor"] = cursor
+        r = await admin.call("GET", path, params=asked or None)
+        if r.status_code != 200:
+            raise _fail(f"listing {what}", r)
+        rows.extend(r.json())
+        cursor = r.headers.get("X-Next-Cursor")
+        if not cursor:
+            return rows
+
+
 async def _agents(admin: Admin, pre: str) -> list[dict]:
-    r = await admin.call("GET", "/agents")
-    if r.status_code != 200:
-        raise _fail("listing agents", r)
-    return [a for a in r.json() if str(a.get("name", "")).startswith(pre)]
+    agents = await _listed(admin, "/agents", "agents")
+    return [a for a in agents if str(a.get("name", "")).startswith(pre)]
 
 
 async def _rooms(admin: Admin, pre: str) -> list[dict]:
     # Active rooms only: archived is the end state, so it is not a leftover.
-    r = await admin.call("GET", "/rooms", params={"search": pre})
-    if r.status_code != 200:
-        raise _fail("listing rooms", r)
+    rooms = await _listed(admin, "/rooms", "rooms", {"search": pre})
     return [
         x
-        for x in r.json()
+        for x in rooms
         if str(x.get("name", "")).startswith(pre) and not x.get("archived")
     ]
 
 
+def rows_left_behind(rows: dict[str, int]) -> list[str]:
+    """What `leftovers.py` counted that a cleaned-up run must not leave, as
+    "N name" each; empty when the database is clean. Archived rooms are where
+    a run's rooms end, so they are not among them."""
+    never = ("agents", "agent_clients_without_an_agent", "api_keys", "rooms_active")
+    return [f"{rows[name]} {name}" for name in never if rows.get(name)]
+
+
 async def _keys(admin: Admin, pre: str, label: str | None) -> list[dict]:
-    r = await admin.call("GET", "/api-keys")
-    if r.status_code != 200:
-        raise _fail("listing API keys", r)
+    keys = await _listed(admin, "/api-keys", "API keys")
     # The registration key is labelled `load-<run_id>`. Each agent's own key is
     # labelled with the agent's name, and deleting the agent does not delete
     # that key's row (agents point at their key, not the other way round), so
     # those are matched by the run's name prefix and removed too.
     found = []
-    for k in r.json():
+    for k in keys:
         lab = str(k.get("label") or "")
         if lab.startswith(pre) or (label is not None and lab == label):
             found.append(k)
