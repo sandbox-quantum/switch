@@ -151,7 +151,7 @@ async def _alerts(
     late: list[tuple[str, int]],
     now: datetime,
 ) -> None:
-    """A17 for each box just woken on its old image, and cleared for each box
+    """A20 for each box just woken on its old image, and cleared for each box
     it's open for that is no longer behind on a critical update (moved at its
     next sleep). By box keyed id; without the keyed-id key, the log line is
     all there is."""

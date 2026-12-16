@@ -118,7 +118,7 @@ class Condition(StrEnum):
     # its wake was held for the box operator to move it first, and it wasn't
     # moved in time. Raised and cleared by the box update sweep only
     # (`critical_wake`); its target is the box's keyed id.
-    BOX_WOKEN_ON_OLD_IMAGE = "box_woken_on_old_image"  # A17
+    BOX_WOKEN_ON_OLD_IMAGE = "box_woken_on_old_image"  # A20
 
 
 class TargetType(StrEnum):
