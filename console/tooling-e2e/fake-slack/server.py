@@ -235,6 +235,24 @@ def create_app(state: FakeSlackState | None = None) -> FastAPI:
                 }
             )
 
+        if method == "oauth.v2.access":
+            return _ok(
+                {
+                    "access_token": "xoxb-fake-slack",
+                    "token_type": "bot",
+                    "scope": (
+                        "channels:history,channels:manage,channels:read,chat:write,"
+                        "chat:write.customize,files:read,files:write,groups:history,"
+                        "groups:read,groups:write,im:history,im:read,im:write,"
+                        "reactions:read,reactions:write,users:read,users:read.email"
+                    ),
+                    "bot_user_id": st.bot_user_id,
+                    "app_id": "A_FAKE",
+                    "team": {"id": st.team_id, "name": st.team_name},
+                    "is_enterprise_install": False,
+                }
+            )
+
         if method == "users.list":
             return _ok(
                 {

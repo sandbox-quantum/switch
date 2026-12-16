@@ -335,18 +335,26 @@ MATTERMOST_TOKEN="$(curl -sf -D - -o /dev/null -H 'Content-Type: application/jso
 [ -n "$MATTERMOST_TOKEN" ] || { echo "could not log in to Mattermost as $MATTERMOST_USER" >&2; exit 1; }
 
 if [ "$LANE" = agentic ]; then
-  echo "Registering simulated Slack bridge (webhook mode)…"
+  echo "Installing simulated Slack workspace (OAuth + webhook mode)…"
   SLACK_COOKIES="$WORK/slack-admin.cookies"
   curl -sf -c "$SLACK_COOKIES" -H 'Content-Type: application/json' -H 'Origin: http://localhost:5173' \
     -d "$(jq -n --arg e "$GATEWAY_ADMIN_EMAIL" --arg p "$GATEWAY_ADMIN_PASSWORD" '{email: $e, password: $p}')" \
     http://127.0.0.1:8000/gateway/auth/login >/dev/null
-  SLACK_REG_RESP="$(curl -sS -w '\n%{http_code}' -b "$SLACK_COOKIES" \
-    -H 'Content-Type: application/json' -H 'Origin: http://localhost:5173' \
-    -d '{"bridge_type":"slack","display_name":"Fake Slack","is_default":false,"connection_config":{"bot_token":"xoxb-fake-slack","workspace_id":"T_FAKE","event_delivery":"webhook","agent_usergroups":false}}' \
-    http://127.0.0.1:8000/gateway/collaborations)"
-  SLACK_REG_CODE="${SLACK_REG_RESP##*$'\n'}"
-  if [ "$SLACK_REG_CODE" -lt 200 ] || [ "$SLACK_REG_CODE" -ge 300 ]; then
-    echo "Failed to register simulated Slack bridge (HTTP $SLACK_REG_CODE): ${SLACK_REG_RESP%$'\n'*}" >&2
+  SLACK_INSTALL_RESP="$(curl -sS -w '\n%{http_code}' -b "$SLACK_COOKIES" \
+    -X POST -H 'Origin: http://localhost:5173' \
+    http://127.0.0.1:8000/gateway/messaging-apps/slack/install)"
+  SLACK_INSTALL_CODE="${SLACK_INSTALL_RESP##*$'\n'}"
+  SLACK_INSTALL_BODY="${SLACK_INSTALL_RESP%$'\n'*}"
+  if [ "$SLACK_INSTALL_CODE" -lt 200 ] || [ "$SLACK_INSTALL_CODE" -ge 300 ]; then
+    echo "Failed to start simulated Slack install (HTTP $SLACK_INSTALL_CODE): $SLACK_INSTALL_BODY" >&2
+    exit 1
+  fi
+  SLACK_OAUTH_STATE="$(python3 -c 'import json, sys, urllib.parse; u = json.loads(sys.stdin.read())["authorize_url"]; print(urllib.parse.parse_qs(urllib.parse.urlsplit(u).query)["state"][0])' <<<"$SLACK_INSTALL_BODY")"
+  SLACK_CB_RESP="$(curl -sS -w '\n%{http_code}' \
+    "http://127.0.0.1:8000/messaging/slack/oauth/callback?code=fake-e2e-code&state=${SLACK_OAUTH_STATE}")"
+  SLACK_CB_CODE="${SLACK_CB_RESP##*$'\n'}"
+  if [ "$SLACK_CB_CODE" -lt 200 ] || [ "$SLACK_CB_CODE" -ge 300 ]; then
+    echo "Failed to complete simulated Slack OAuth callback (HTTP $SLACK_CB_CODE): ${SLACK_CB_RESP%$'\n'*}" >&2
     exit 1
   fi
 fi
