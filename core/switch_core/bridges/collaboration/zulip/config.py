@@ -185,6 +185,9 @@ class ZulipSetupCheck:
     bot_email: str
     #: The bot's owner, as Zulip names them; None where Zulip names nobody.
     owner_name: str | None
+    #: The account that makes the agents' bots, as Zulip names it; None
+    #: where the connection names none, and every agent posts through the bot.
+    agent_bots_owner_name: str | None
     #: "live" where the organization lets anyone edit their messages at any
     #: time, so a turn's status message is edited as it moves; "reactions"
     #: everywhere else.

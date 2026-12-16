@@ -238,6 +238,9 @@ _VOTES_REMEMBERED = 200
 _RELAY_TRIES = 3
 # How long reactions wait after a rate limit that didn't say how long.
 _REACTIONS_RETRY_SECONDS = 30.0
+# What Zulip answers an account that may not do what it asked, such as an
+# owner the organization doesn't let make bots.
+_INSUFFICIENT_PERMISSION = "Insufficient permission"
 # How many numbered names a new topic tries before a random one.
 _TOPIC_SUFFIXES = 5
 _DM_PREFIX = "dm:"
@@ -245,6 +248,11 @@ _DM_PREFIX = "dm:"
 KEY_NEEDED = (
     "Changing the bot's email needs the bot's API key too. Paste the bot's "
     "zuliprc again."
+)
+
+OWNER_KEY_NEEDED = (
+    "Changing the agent bots owner needs that account's API key too. Paste "
+    "its zuliprc again."
 )
 
 MOVE_REFUSED = (
@@ -410,6 +418,12 @@ def _remember_vote(poll: dict[str, Any], submessage_id: int) -> None:
     let_go, poll["seen"] = seen[:-_VOTES_REMEMBERED], seen[-_VOTES_REMEMBERED:]
     if let_go:
         poll["seen_through"] = max(poll.get("seen_through", 0), *let_go)
+
+
+def _owner_cannot(exc: ZulipError) -> bool:
+    """Whether Zulip refused the agent bots owner itself, for any agent:
+    its key, or a bot it may not make or change."""
+    return dead_bot(exc) or exc.msg == _INSUFFICIENT_PERMISSION
 
 
 def _poster(speaker: AgentBot | None) -> dict[str, int]:
@@ -628,10 +642,12 @@ class ZulipAdapter(PlatformAdapter):
         *,
         outbound_policy: OutboundPolicy,
     ) -> None:
-        """A supported Zulip at the organization's own address, and a Generic
-        bot there, refused in the words the guided setup uses."""
+        """A supported Zulip at the organization's own address, a Generic bot
+        there, and the agent bots owner where one is named, refused in the
+        words the guided setup uses."""
         config = ZulipConnectionConfig.model_validate(connection_config)
         await setup.checked_bot(config, outbound_policy)
+        await setup.checked_owner(config, outbound_policy)
 
     @classmethod
     def outbound_urls(cls, connection_config: dict[str, object]) -> list[str]:
@@ -657,7 +673,8 @@ class ZulipAdapter(PlatformAdapter):
         an organization is exported and imported, so the bridge's account
         links and channel bindings would name other people and channels
         there. Another bot of the same organization needs the API key too,
-        since the stored key is never sent for another bot."""
+        since the stored key is never sent for another bot, and another agent
+        bots owner its own key, for the same reason."""
         if "server_url" in changes and _another_server(
             current.get("server_url"), changes["server_url"]
         ):
@@ -666,9 +683,17 @@ class ZulipAdapter(PlatformAdapter):
             current.get("bot_email")
         )
         key = changes.get("api_key")
-        if not another_bot or (isinstance(key, str) and key.strip()):
-            return None
-        return KEY_NEEDED
+        if another_bot and not (isinstance(key, str) and key.strip()):
+            return KEY_NEEDED
+        another_owner = (
+            "owner_email" in changes
+            and changes["owner_email"] is not None
+            and _same(changes["owner_email"]) != _same(current.get("owner_email"))
+        )
+        owner_key = changes.get("owner_api_key")
+        if another_owner and not (isinstance(owner_key, str) and owner_key.strip()):
+            return OWNER_KEY_NEEDED
+        return None
 
     @classmethod
     def classify_failure(cls, exc: BaseException) -> FailureReason | None:
@@ -4466,6 +4491,8 @@ class ZulipAdapter(PlatformAdapter):
             try:
                 await self._keep_agent_bot(agent, roster)
             except Exception as exc:
+                if isinstance(exc, ZulipError) and _owner_cannot(exc):
+                    self._owner_refused(exc)
                 failures.append((agent.name, exc))
         await self._save_pictures()
         return failures

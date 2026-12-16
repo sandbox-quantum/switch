@@ -15,10 +15,12 @@ key are made up.
 from __future__ import annotations
 
 import asyncio
+import base64
 import itertools
 import json
 import re
 import time
+import unicodedata
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -52,12 +54,22 @@ API_KEY = "placeholder-api-key"
 BOT_ID = 10
 BOT_NAME = "Switch"
 OWNER_ID = 8
+OWNER_EMAIL = "owner@zulip.example.com"
+OWNER_KEY = "placeholder-owner-key"
 NOTIFICATION_BOT_ID = 2
 CONFIG: dict[str, object] = {
     "server_url": SERVER,
     "bot_email": BOT_EMAIL,
     "api_key": API_KEY,
 }
+#: `CONFIG` with the bot's owner as the agent bots owner, who makes a bot for
+#: each agent.
+OWNER_CONFIG: dict[str, object] = {
+    **CONFIG,
+    "owner_email": OWNER_EMAIL,
+    "owner_api_key": OWNER_KEY,
+}
+_GUEST = 600
 
 #: The bot the stored state of a bridge on `CONFIG` is kept under.
 CLAIM = f"Zulip bot {BOT_EMAIL} on {SERVER}"
@@ -161,6 +173,15 @@ class FakeZulip:
         self.withheld_uploads: set[str] = set()
         self.attached: set[int] = set()
         self.typing: list[dict[str, str]] = []
+        # Each account's API key, by user id: a call signed with another is
+        # refused, as is one from an account deactivated since.
+        self.keys: dict[int, str] = {BOT_ID: API_KEY, OWNER_ID: OWNER_KEY}
+        # How many pictures each bot was given, and who uploaded each file.
+        self.avatars: dict[int, int] = {}
+        self.upload_owners: dict[str, int] = {}
+        # Whether a member may add others to a channel they are in, as
+        # Zulip's default lets them.
+        self.members_add_subscribers = True
         # An organization admin sees every channel, private ones it is not in
         # too; any other bot sees a private channel only while it is in it.
         self.bot_is_admin = False
@@ -174,10 +195,11 @@ class FakeZulip:
         self._stream_ids = itertools.count(1)
         self._submessage_ids = itertools.count(1)
         self._queue_ids = itertools.count(1)
+        self._bot_ids = itertools.count(500)
         self.add_user(
             BOT_ID, BOT_NAME, email=BOT_EMAIL, is_bot=True, bot_type=1, owner=OWNER_ID
         )
-        self.add_user(OWNER_ID, "Bot Owner")
+        self.add_user(OWNER_ID, "Bot Owner", email=OWNER_EMAIL)
         self.users[NOTIFICATION_BOT_ID] = {
             "user_id": NOTIFICATION_BOT_ID,
             "full_name": "Notification Bot",
@@ -229,10 +251,20 @@ class FakeZulip:
                 transport=httpx.MockTransport(self.handle), follow_redirects=True
             )
 
+        def account(
+            server_url: str, email: str, api_key: str, policy: OutboundPolicy
+        ) -> httpx.AsyncClient:
+            return httpx.AsyncClient(
+                base_url=server_url,
+                auth=(email, api_key),
+                transport=httpx.MockTransport(self.handle),
+            )
+
         return {
             "api_client": api,
             "anonymous_client": anonymous,
             "download_client": download,
+            "account_client": account,
         }
 
     def add_user(
@@ -302,6 +334,34 @@ class FakeZulip:
     def sent(self, method: str, path: str) -> list[httpx.Request]:
         return [r for r in self.requests if r.method == method and r.url.path == path]
 
+    def agent_bots(self) -> dict[str, dict[str, Any]]:
+        """The bots the agent bots owner made, active or not, by email."""
+        return {
+            u["email"]: u
+            for u in self.users.values()
+            if u.get("bot_owner_id") == OWNER_ID and u["user_id"] != BOT_ID
+        }
+
+    def agent_bot(self, name: str) -> dict[str, Any]:
+        """The owner's bot named `name`."""
+        return next(u for u in self.agent_bots().values() if u["full_name"] == name)
+
+    def caller_of(self, request: httpx.Request) -> int | None:
+        """The account a request is signed by, or None for one signed by no
+        account this fake keeps a key for."""
+        header = request.headers.get("authorization", "")
+        if not header.startswith("Basic "):
+            return None
+        email = base64.b64decode(header[6:]).decode().split(":", 1)[0]
+        return next(
+            (
+                uid
+                for uid, user in self.users.items()
+                if user["email"].lower() == email.lower() and uid in self.keys
+            ),
+            None,
+        )
+
     def posted(self) -> list[dict[str, str]]:
         """The forms of every message the bot posted, in order."""
         return [form(r) for r in self.sent("POST", "/api/v1/messages")]
@@ -317,6 +377,8 @@ class FakeZulip:
         *,
         age_seconds: float = 0.0,
     ) -> int:
+        """A message in a channel; the bot hears it where it is in the channel
+        or is mentioned, as one unread unless it sent it."""
         stream = self.streams[stream_id]
         message = self._message(
             sender,
@@ -336,7 +398,10 @@ class FakeZulip:
         return int(message["id"])
 
     def dm(self, sender: int, content: str, *, others: tuple[int, ...] = ()) -> int:
-        people = sorted({sender, BOT_ID, *others})
+        """A direct message to the bot from `sender`, with `others` too."""
+        return self._direct(sender, sorted({sender, BOT_ID, *others}), content)
+
+    def _direct(self, sender: int, people: list[int], content: str) -> int:
         message = self._message(
             sender,
             content,
@@ -352,6 +417,8 @@ class FakeZulip:
             ],
             subject="",
         )
+        if BOT_ID not in people:
+            return int(message["id"])
         if sender != BOT_ID:
             self.unread.add(message["id"])
         self._deliver_message(message, False)
@@ -597,7 +664,9 @@ class FakeZulip:
         }
         self.messages[message_id] = message
         if any(
-            path in self.uploads and path not in self.withheld_uploads
+            path in self.uploads
+            and path not in self.withheld_uploads
+            and self.upload_owners.get(path, sender) == sender
             for path in _UPLOAD_LINK.findall(content)
         ):
             self.attached.add(message_id)
@@ -716,9 +785,21 @@ class FakeZulip:
         if override is not None:
             answer = override(request)
             return await answer if not isinstance(answer, httpx.Response) else answer
+        caller = self.caller_of(request)
+        if caller is not None:
+            header = request.headers["authorization"]
+            key = base64.b64decode(header[6:]).decode().split(":", 1)[1]
+            if key != self.keys[caller]:
+                return error("INVALID_API_KEY", "Invalid API key", status=401)
+            if not self.users[caller]["is_active"]:
+                return error("USER_DEACTIVATED", "Account is deactivated", status=401)
         return await self._route(request)
 
     async def _route(self, request: httpx.Request) -> httpx.Response:
+        """Zulip's answer, as the account that signed `request` (the bot where
+        none this fake keeps a key for did)."""
+        signed = self.caller_of(request)
+        caller = BOT_ID if signed is None else signed
         method = request.method
         parts = request.url.path.strip("/").split("/")
         if parts[:1] == ["user_uploads"]:
@@ -742,7 +823,7 @@ class FakeZulip:
                     realm_name="Example Org",
                 )
             case ("GET", ["users", "me"]):
-                return ok(**self.users[BOT_ID])
+                return ok(**self.users[caller])
             case ("GET", ["users", "me", "subscriptions"]):
                 # Unlike a register, this leaves archived channels out.
                 return ok(
@@ -753,7 +834,7 @@ class FakeZulip:
                     ]
                 )
             case ("POST", ["users", "me", "subscriptions"]):
-                return self._subscribe(data)
+                return self._subscribe(data, caller)
             case ("DELETE", ["users", "me", "subscriptions"]):
                 for name in json.loads(params["subscriptions"]):
                     for sid, stream in self.streams.items():
@@ -766,6 +847,35 @@ class FakeZulip:
                         u for u in self.users.values() if not u.get("is_system_bot")
                     ]
                 )
+            case ("POST", ["users", user_id, "reactivate"]):
+                return self._reactivate(int(user_id), caller)
+            case ("GET", ["bots"]):
+                return ok(
+                    bots=[
+                        {
+                            "username": u["email"],
+                            "full_name": u["full_name"],
+                            "api_key": self.keys[u["user_id"]],
+                        }
+                        for u in self.users.values()
+                        if u.get("bot_owner_id") == caller and u["is_active"]
+                    ]
+                )
+            case ("POST", ["bots"]):
+                return self._make_bot(request, data, caller)
+            case ("PATCH", ["bots", bot_id]):
+                return self._change_bot(request, int(bot_id), data, caller)
+            case ("DELETE", ["bots", bot_id]):
+                refused = self._not_owner(int(bot_id), caller)
+                if refused is not None:
+                    return refused
+                self.users[int(bot_id)]["is_active"] = False
+                return ok()
+            case ("GET", ["bots", bot_id, "api_key"]):
+                refused = self._not_owner(int(bot_id), caller)
+                if refused is not None:
+                    return refused
+                return ok(api_key=self.keys[int(bot_id)])
             case ("GET", ["users", user_id]):
                 # Zulip's own bots live in a realm of their own, which this
                 # endpoint doesn't look in.
@@ -788,7 +898,7 @@ class FakeZulip:
             case ("GET", ["messages"]):
                 return self._messages(params)
             case ("POST", ["messages"]):
-                return self._send(data)
+                return self._send(data, caller)
             case ("POST", ["messages", "flags"]):
                 ids = json.loads(data["messages"])
                 if data.get("op") == "add" and data.get("flag") == "read":
@@ -815,18 +925,27 @@ class FakeZulip:
                     }
                 )
             case ("PATCH", ["messages", message_id]):
-                return self._edit(int(message_id), data)
+                return self._edit(int(message_id), data, caller)
             case ("DELETE", ["messages", message_id]):
                 if int(message_id) not in self.messages:
                     return error("BAD_REQUEST", "Invalid message(s)")
+                if self.messages[int(message_id)]["sender_id"] != caller:
+                    return error(
+                        "BAD_REQUEST",
+                        "You don't have permission to delete this message",
+                    )
                 self.delete(int(message_id))
                 return ok()
             case ("POST", ["messages", message_id, "reactions"]):
-                return self._react(int(message_id), data["emoji_name"], add=True)
+                return self._react(
+                    int(message_id), data["emoji_name"], add=True, by=caller
+                )
             case ("DELETE", ["messages", message_id, "reactions"]):
-                return self._react(int(message_id), params["emoji_name"], add=False)
+                return self._react(
+                    int(message_id), params["emoji_name"], add=False, by=caller
+                )
             case ("POST", ["submessage"]):
-                return self._post_submessage(data)
+                return self._post_submessage(data, caller)
             case ("POST", ["typing"]):
                 self.typing.append(data)
                 return ok()
@@ -865,8 +984,9 @@ class FakeZulip:
                 body = request.content
                 if b'filename="' in body:
                     name = body.split(b'filename="', 1)[1].split(b'"', 1)[0].decode()
-                path = f"1/ab/{name}"
+                path = f"{1 if caller == BOT_ID else caller}/ab/{name}"
                 self.uploads[path] = (b"uploaded", "application/octet-stream")
+                self.upload_owners[path] = caller
                 return ok(url=f"/user_uploads/{path}", uri=f"/user_uploads/{path}")
             case ("GET", ["user_uploads", *upload]):
                 path = "/".join(upload)
@@ -1037,7 +1157,7 @@ class FakeZulip:
             found_anchor=True,
         )
 
-    def _send(self, data: dict[str, str]) -> httpx.Response:
+    def _send(self, data: dict[str, str], sender: int) -> httpx.Response:
         content = data["content"]
         if len(content) > self.realm["max_message_length"]:
             return error("BAD_REQUEST", "Message too long")
@@ -1047,11 +1167,11 @@ class FakeZulip:
                 user = self.users.get(int(uid))
                 if user is None or not user["is_active"]:
                     return error("BAD_REQUEST", f"'{uid}' is no longer using Zulip.")
-            message_id = self.dm(BOT_ID, content, others=tuple(int(u) for u in to))
+            message_id = self._direct(sender, sorted({sender, *map(int, to)}), content)
         else:
             stream = self.streams.get(int(data["to"]))
             if stream is None or (
-                stream["invite_only"] and BOT_ID not in stream["subscribers"]
+                stream["invite_only"] and sender not in stream["subscribers"]
             ):
                 return error(
                     "STREAM_DOES_NOT_EXIST",
@@ -1076,15 +1196,21 @@ class FakeZulip:
                     "BAD_REQUEST",
                     "Only the general chat topic is allowed in this channel.",
                 )
-            message_id = self.post(BOT_ID, int(data["to"]), topic, content)
-        if data.get("read_by_sender") != "true":
+            message_id = self.post(sender, int(data["to"]), topic, content)
+        if sender == BOT_ID and data.get("read_by_sender") != "true":
             self.unread.add(message_id)
         return ok(id=message_id)
 
-    def _edit(self, message_id: int, data: dict[str, str]) -> httpx.Response:
+    def _edit(
+        self, message_id: int, data: dict[str, str], editor: int
+    ) -> httpx.Response:
         message = self.messages.get(message_id)
         if message is None:
             return error("BAD_REQUEST", "Invalid message(s)")
+        if message["sender_id"] != editor:
+            return error(
+                "BAD_REQUEST", "You don't have permission to edit this message"
+            )
         if message["content"].startswith("/poll"):
             return error("BAD_REQUEST", "Widgets cannot be edited.")
         if not self.realm["allow_message_editing"]:
@@ -1098,37 +1224,114 @@ class FakeZulip:
             )
         if len(data["content"]) > self.realm["max_message_length"]:
             return error("BAD_REQUEST", "Message too long")
-        self.edit(BOT_ID, message_id, data["content"])
+        self.edit(editor, message_id, data["content"])
         return ok()
 
-    def _react(self, message_id: int, emoji: str, *, add: bool) -> httpx.Response:
+    def _react(
+        self, message_id: int, emoji: str, *, add: bool, by: int
+    ) -> httpx.Response:
         if message_id not in self.messages:
             return error("BAD_REQUEST", "Invalid message(s)")
         marks = self.reactions.setdefault(message_id, set())
-        if add and (BOT_ID, emoji) in marks:
+        if add and (by, emoji) in marks:
             return error("REACTION_ALREADY_EXISTS", "Reaction already exists.")
-        if not add and (BOT_ID, emoji) not in marks:
+        if not add and (by, emoji) not in marks:
             return error("REACTION_DOES_NOT_EXIST", "Reaction doesn't exist.")
         if add:
-            marks.add((BOT_ID, emoji))
+            marks.add((by, emoji))
         else:
-            marks.discard((BOT_ID, emoji))
-        self.react(BOT_ID, message_id, emoji, add=add)
+            marks.discard((by, emoji))
+        self.react(by, message_id, emoji, add=add)
         return ok()
 
-    def _post_submessage(self, data: dict[str, str]) -> httpx.Response:
+    def _post_submessage(self, data: dict[str, str], sender: int) -> httpx.Response:
         message_id = int(data["message_id"])
         message = self.messages.get(message_id)
         if message is None:
             return error("BAD_REQUEST", "Invalid message(s)")
         content = json.loads(data["content"])
-        if content.get("type") == "question" and message["sender_id"] != BOT_ID:
+        if content.get("type") == "question" and message["sender_id"] != sender:
             return error("BAD_REQUEST", "You can't edit this poll's question.")
-        self._submessage(BOT_ID, message_id, content)
+        self._submessage(sender, message_id, content)
         return ok()
 
-    def _subscribe(self, data: dict[str, str]) -> httpx.Response:
-        principals = [int(p) for p in json.loads(data.get("principals", f"[{BOT_ID}]"))]
+    # ── Bots made by a person ───────────────────────────────────────────────
+
+    def _name_taken(self, name: str, *, but: int | None) -> bool:
+        folded = unicodedata.normalize("NFKC", name.strip()).casefold()
+        return any(
+            unicodedata.normalize("NFKC", u["full_name"].strip()).casefold() == folded
+            and u["is_active"]
+            and uid != but
+            for uid, u in self.users.items()
+        )
+
+    def _make_bot(
+        self, request: httpx.Request, data: dict[str, str], caller: int
+    ) -> httpx.Response:
+        maker = self.users[caller]
+        if maker["is_bot"]:
+            return error("BAD_REQUEST", "This endpoint does not accept bot requests.")
+        if maker.get("role") == _GUEST:
+            return error("BAD_REQUEST", "Insufficient permission")
+        if request.headers.get("content-type", "").startswith("multipart/"):
+            data = _multipart_fields(request)
+        name = data["full_name"]
+        if self._name_taken(name, but=None):
+            return error("BAD_REQUEST", "Name is already in use.")
+        email = f"{data['short_name']}-bot@zulip.example.com"
+        if any(u["email"] == email for u in self.users.values()):
+            return error("BAD_REQUEST", "Email is already in use.")
+        user_id = next(self._bot_ids)
+        self.add_user(
+            user_id,
+            name,
+            email=email,
+            is_bot=True,
+            bot_type=int(data["bot_type"]),
+            owner=caller,
+        )
+        self.keys[user_id] = f"placeholder-key-{user_id}"
+        self._emit("realm_user", {"op": "add", "person": self.users[user_id]})
+        return ok(user_id=user_id, api_key=self.keys[user_id], avatar_url="")
+
+    def _not_owner(self, bot_id: int, caller: int) -> httpx.Response | None:
+        bot = self.users.get(bot_id)
+        if bot is None or not bot["is_bot"]:
+            return error("BAD_REQUEST", "No such bot")
+        if bot.get("bot_owner_id") != caller:
+            return error("BAD_REQUEST", "Insufficient permission")
+        return None
+
+    def _change_bot(
+        self, request: httpx.Request, bot_id: int, data: dict[str, str], caller: int
+    ) -> httpx.Response:
+        refused = self._not_owner(bot_id, caller)
+        if refused is not None:
+            return refused
+        if request.headers.get("content-type", "").startswith("multipart/"):
+            self.avatars[bot_id] = self.avatars.get(bot_id, 0) + 1
+            return ok()
+        if "full_name" in data:
+            if self._name_taken(data["full_name"], but=bot_id):
+                return error("BAD_REQUEST", "Name is already in use.")
+            self.rename_user(bot_id, data["full_name"])
+        return ok()
+
+    def _reactivate(self, user_id: int, caller: int) -> httpx.Response:
+        refused = self._not_owner(user_id, caller)
+        if refused is not None:
+            return refused
+        user = self.users[user_id]
+        if self._name_taken(user["full_name"], but=user_id):
+            return error("BAD_REQUEST", "Name is already in use.")
+        user["is_active"] = True
+        return ok()
+
+    def _subscribe(self, data: dict[str, str], caller: int) -> httpx.Response:
+        principals = [int(p) for p in json.loads(data.get("principals", f"[{caller}]"))]
+        if principals != [caller] and not self.members_add_subscribers:
+            return error("BAD_REQUEST", "Insufficient permission")
         for sub in json.loads(data["subscriptions"]):
             if len(sub["name"]) > 60:
                 return error(
@@ -1156,6 +1359,17 @@ class FakeZulip:
                 if principal not in self.streams[stream_id]["subscribers"]:
                     self.subscribe(principal, stream_id)
         return ok(subscribed={}, already_subscribed={})
+
+
+def _multipart_fields(request: httpx.Request) -> dict[str, str]:
+    """The plain fields of a multipart form, files left out."""
+    fields: dict[str, str] = {}
+    for part in request.content.split(b"--")[1:]:
+        head, _, body = part.partition(b"\r\n\r\n")
+        named = re.search(rb'name="([^"]+)"', head)
+        if named and b"filename=" not in head:
+            fields[named.group(1).decode()] = body.rstrip(b"\r\n").decode()
+    return fields
 
 
 # ── Driving an adapter against the fake ─────────────────────────────────────
@@ -1191,12 +1405,15 @@ class Heard:
 
 
 def make_adapter(
-    state: dict[str, object] | None, *, listening: bool
+    state: dict[str, object] | None,
+    *,
+    listening: bool,
+    config: dict[str, object] = CONFIG,
 ) -> tuple[ZulipAdapter, Heard]:
     """A Zulip adapter wired as the lifecycle wires one, with its handlers
     recording into `Heard` and its timings shortened for tests."""
     heard = Heard()
-    adapter = ZulipAdapter(config=ZulipConnectionConfig.model_validate(CONFIG))
+    adapter = ZulipAdapter(config=ZulipConnectionConfig.model_validate(config))
     every_sender_an_agent(adapter)
     adapter.set_outbound_policy(OutboundPolicy.parse(""))
     adapter.set_listening(listening)

@@ -455,8 +455,8 @@ async def check_zulip_bot(
 ) -> ZulipBotChecked:
     """Whether a Zulip bot's email and key work and it is one Switch can run
     as (a Generic bot, on a version of Zulip it supports), with who owns it
-    and how turns will show there. Stores nothing, and never returns the
-    key."""
+    and how turns will show there, and likewise the agent bots owner where
+    one is given. Stores nothing, and never returns a key."""
     _require_zulip(collab_lifecycle)
     try:
         checked = await ZulipAdapter.check_setup(
@@ -464,6 +464,12 @@ async def check_zulip_bot(
                 "server_url": req.server_url.strip(),
                 "bot_email": req.bot_email.strip(),
                 "api_key": req.api_key.get_secret_value().strip(),
+                "owner_email": req.owner_email,
+                "owner_api_key": (
+                    req.owner_api_key.get_secret_value()
+                    if req.owner_api_key is not None
+                    else None
+                ),
             },
             outbound_policy=config.outbound_policy,
         )
@@ -475,6 +481,7 @@ async def check_zulip_bot(
             "bot_full_name": checked.bot_full_name,
             "bot_email": checked.bot_email,
             "owner_name": checked.owner_name,
+            "agent_bots_owner_name": checked.agent_bots_owner_name,
             "turn_mode": checked.turn_mode,
         }
     )

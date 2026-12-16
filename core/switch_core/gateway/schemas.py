@@ -3186,12 +3186,18 @@ class ZulipBotCheck(BaseModel):
     server_url: str
     bot_email: str
     api_key: SecretStr
+    # The account that makes one bot per agent, where the person gives one;
+    # both or neither.
+    owner_email: str | None = None
+    owner_api_key: SecretStr | None = None
 
 
 class ZulipBotChecked(ZulipServerChecked):
     bot_full_name: str
     bot_email: str
     owner_name: str | None
+    # The agent bots owner, as Zulip names them; None where none was given.
+    agent_bots_owner_name: str | None
     # How a turn shows: by editing Switch's message ("live"), where the
     # organization lets messages be edited any time, else by reactions.
     turn_mode: Literal["live", "reactions"]

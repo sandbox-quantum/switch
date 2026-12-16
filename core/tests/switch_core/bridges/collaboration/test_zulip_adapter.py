@@ -296,6 +296,7 @@ async def test_check_setup_names_the_bot_its_owner_and_the_turn_mode(
         bot_full_name="Switch",
         bot_email=BOT_EMAIL,
         owner_name="Bot Owner",
+        agent_bots_owner_name=None,
         turn_mode="live",
     )
     assert zulip.queues == {}

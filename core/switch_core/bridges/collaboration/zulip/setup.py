@@ -161,6 +161,49 @@ async def checked_bot(
     return info, me
 
 
+async def checked_owner(
+    config: ZulipConnectionConfig, outbound_policy: OutboundPolicy
+) -> dict[str, Any] | None:
+    """The agent bots owner `config` names, once it passes: an active member
+    of the organization, a person and not a guest, as Zulip lets only those
+    make bots. None where `config` names no owner. Run after `checked_bot`,
+    which has checked the server."""
+    if config.owner_email is None or config.owner_api_key is None:
+        return None
+    async with zulip_client.account_client(
+        config.server_url, config.owner_email, config.owner_api_key, outbound_policy
+    ) as http:
+        try:
+            me = await _asked(
+                config.server_url, call(http, "GET", "/api/v1/users/me"), bot=True
+            )
+        except BridgeCredentialError as exc:
+            if not isinstance(exc.__cause__, ZulipError):
+                raise
+            raise BridgeCredentialError(owner_refused(exc.__cause__)) from exc.__cause__
+    if me.get("is_bot"):
+        raise BridgeCredentialError(OWNER_IS_A_BOT)
+    if me.get("role") == _GUEST_ROLE:
+        raise BridgeCredentialError(OWNER_IS_A_GUEST)
+    return me
+
+
+def owner_refused(exc: ZulipError) -> str:
+    """Why Zulip refused the agent bots owner's email and key, for the person."""
+    code = zulip_client.refusal_code(exc)
+    if code == "INVALID_API_KEY":
+        return OWNER_WRONG_KEY
+    if code == "USER_DEACTIVATED":
+        return (
+            "The agent bots owner's account is deactivated in Zulip. Use the "
+            "account of someone active in the organization."
+        )
+    return (
+        f"Zulip refused the agent bots owner's email and API key: {exc.msg}. "
+        f"{_OWNER_KEY_WHERE}"
+    )
+
+
 async def check_setup(
     connection_config: dict[str, object], *, outbound_policy: OutboundPolicy
 ) -> ZulipSetupCheck:
@@ -171,6 +214,7 @@ async def check_setup(
     except ValueError as exc:
         raise BridgeCredentialError(_first_error(exc)) from exc
     info, me = await checked_bot(config, outbound_policy)
+    agent_bots_owner = await checked_owner(config, outbound_policy)
     async with zulip_client.api_client(config, outbound_policy) as http:
         owner_name: str | None = None
         owner_id = me.get("bot_owner_id")
@@ -207,6 +251,11 @@ async def check_setup(
         bot_full_name=str(me.get("full_name") or ""),
         bot_email=str(me.get("email") or config.bot_email),
         owner_name=owner_name,
+        agent_bots_owner_name=(
+            str(agent_bots_owner.get("full_name") or "")
+            if agent_bots_owner is not None
+            else None
+        ),
         turn_mode=turn_mode(
             editing_allowed=bool(registered.get("realm_allow_message_editing", True)),
             edit_limit_seconds=_seconds_or_none(
@@ -233,6 +282,23 @@ def _first_error(exc: ValueError) -> str:
 WRONG_KEY = (
     "Zulip doesn't accept that bot email and API key together. Copy both "
     "again from the bot's zuliprc, under Personal settings, Bots."
+)
+
+_GUEST_ROLE = 600
+_OWNER_KEY_WHERE = (
+    "Copy both again from the account's zuliprc, under Personal settings, "
+    "Account & privacy, API key."
+)
+OWNER_WRONG_KEY = (
+    "Zulip doesn't accept that owner email and API key together. " + _OWNER_KEY_WHERE
+)
+OWNER_IS_A_BOT = (
+    "The agent bots owner must be a person's account, not a bot's: Zulip "
+    "lets only people make bots."
+)
+OWNER_IS_A_GUEST = (
+    "The agent bots owner is a guest in Zulip, and guests can't make bots. "
+    "Use a member's account."
 )
 
 BOT_DEACTIVATED = (

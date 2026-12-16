@@ -83,6 +83,7 @@ async def test_the_bot_check_never_returns_the_key(
             bot_full_name="Switch",
             bot_email="switch-bot@zulip.example.com",
             owner_name="Ada",
+            agent_bots_owner_name=None,
             turn_mode="reactions",
         )
 
@@ -104,11 +105,54 @@ async def test_the_bot_check_never_returns_the_key(
             "server_url": "https://zulip.example.com",
             "bot_email": "switch-bot@zulip.example.com",
             "api_key": _KEY,
+            "owner_email": None,
+            "owner_api_key": None,
         }
     ]
     assert answer.turn_mode == "reactions"
     assert answer.owner_name == "Ada"
+    assert answer.agent_bots_owner_name is None
     assert _KEY not in answer.model_dump_json()
+
+
+async def test_the_bot_check_takes_an_agent_bots_owner_and_returns_no_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    given: list[dict[str, object]] = []
+    owner_key = "placeholder-owner-key"
+
+    async def check_setup(
+        connection_config: dict[str, object], *, outbound_policy: Any
+    ) -> ZulipSetupCheck:
+        given.append(connection_config)
+        return ZulipSetupCheck(
+            server=_INFO,
+            bot_full_name="Switch",
+            bot_email="switch-bot@zulip.example.com",
+            owner_name="Ada",
+            agent_bots_owner_name="Grace",
+            turn_mode="live",
+        )
+
+    monkeypatch.setattr(ZulipAdapter, "check_setup", check_setup)
+
+    answer = await check_zulip_bot(
+        ZulipBotCheck(
+            server_url="https://zulip.example.com",
+            bot_email="switch-bot@zulip.example.com",
+            api_key=_KEY,  # type: ignore[arg-type]
+            owner_email="grace@example.com",
+            owner_api_key=owner_key,  # type: ignore[arg-type]
+        ),
+        _admin(),
+        _Config(),  # type: ignore[arg-type]
+        _Lifecycle(offered=True),  # type: ignore[arg-type]
+    )
+
+    assert given[0]["owner_email"] == "grace@example.com"
+    assert given[0]["owner_api_key"] == owner_key
+    assert answer.agent_bots_owner_name == "Grace"
+    assert owner_key not in answer.model_dump_json()
 
 
 async def test_a_refusal_is_its_sentence(monkeypatch: pytest.MonkeyPatch) -> None:
