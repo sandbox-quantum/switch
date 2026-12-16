@@ -311,3 +311,18 @@ async def test_core_keeps_the_operator_s_rollout_generation(provisioner_app) -> 
         row.rollout_generation,
         row.rollout_generation_image,
     ) == (3, SHORT)
+
+
+async def test_the_operator_s_urgency_is_kept_with_its_target(provisioner_app) -> None:  # noqa: F811
+    from switch_core.db.stores.box_update_store import seen_targets
+
+    app = provisioner_app
+    answer = await app.client.post(
+        "/hosted-provisioner/rollout/health",
+        json={"image": SHORT, "check": [], "urgency": "critical"},
+        headers=_bearer(PROVISIONER),
+    )
+    assert answer.status_code == 200, answer.text
+    async with app.factory() as session:
+        seen = await seen_targets(session)
+    assert [(t.digest, t.severity) for t in seen] == [(f"sha256:{SHORT}", "critical")]

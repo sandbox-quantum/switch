@@ -32,6 +32,7 @@ from switch_core.visibility.box_updates import (
     TurnActivity,
     UpdateTarget,
     box_update_pass,
+    digest_of,
     due,
     may_stop,
     quiet,
@@ -1370,3 +1371,188 @@ async def test_a_critical_update_after_a_resume_tells_the_owner_again(
         session_factory, pending, _Turns(BUSY), notices, later + CUT_IN
     )
     assert cut.stopped == [box.machine_id]
+
+
+# ── stacked updates: the newest image, the highest urgency the box hasn't had ──
+
+A_DIGEST = "sha256:" + "a" * 64  # the image before any update (OLD_DIGEST)
+U1_IMAGE = f"registry.example/box@sha256:{'1' * 64}"
+U2_IMAGE = f"registry.example/box@sha256:{'2' * 64}"
+
+
+def _seen_list(*entries):  # type: ignore[no-untyped-def]
+    from switch_core.db.stores.box_update_store import SeenTarget
+
+    return [SeenTarget(digest_of(img)[:19], img, sev, at) for img, sev, at in entries]
+
+
+def test_a_box_behind_on_a_critical_update_takes_the_next_one_as_critical() -> None:
+    from switch_core.visibility.box_updates import pending_updates, stacked
+
+    t1 = T0 + timedelta(hours=1)
+    seen = _seen_list((U1_IMAGE, "critical", T0), (U2_IMAGE, "low", t1))
+    target = UpdateTarget(U2_IMAGE, "low", t1)
+    behind_both = stacked(target, pending_updates(seen, target, A_DIGEST), None)
+    assert behind_both.severity == "critical" and behind_both.deadline() <= T0
+    on_first = stacked(target, pending_updates(seen, target, digest_of(U1_IMAGE)), None)
+    assert on_first == target  # low, as published
+    unknown = stacked(target, pending_updates(seen, target, None), None)
+    assert unknown.severity == "critical"
+
+
+def test_low_then_low_is_low_and_high_then_low_keeps_the_high_deadline() -> None:
+    from switch_core.visibility.box_updates import pending_updates, stacked
+
+    t1 = T0 + timedelta(hours=1)
+    target = UpdateTarget(U2_IMAGE, "low", t1)
+    lows = _seen_list((U1_IMAGE, "low", T0), (U2_IMAGE, "low", t1))
+    low = stacked(target, pending_updates(lows, target, A_DIGEST), None)
+    assert low.severity == "low" and low.deadline() == T0 + timedelta(days=2)
+    highs = _seen_list((U1_IMAGE, "high", T0), (U2_IMAGE, "low", t1))
+    high = stacked(
+        target, pending_updates(highs, target, A_DIGEST), t1 + timedelta(hours=2)
+    )
+    assert high.severity == "high" and high.deadline() == T0 + timedelta(hours=4)
+
+
+def test_with_one_update_and_no_history_nothing_changes() -> None:
+    from switch_core.visibility.box_updates import pending_updates, stacked
+
+    target = _target("high")
+    assert stacked(target, pending_updates([], target, A_DIGEST), None) == target
+    one = _seen_list((TARGET_IMAGE, "high", T0))
+    assert stacked(target, pending_updates(one, target, A_DIGEST), None) == target
+
+
+async def test_a_box_behind_on_a_critical_update_gets_critical_handling_for_the_next(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Update 1 critical, then update 2 low: a box still on the image before
+    1 is told at once and cut 15 minutes later; a box on update 1 takes 2 as
+    low, with nothing due yet."""
+    from switch_core.db.stores.box_update_store import record_target
+
+    async with session_factory() as session:
+        await record_target(
+            session,
+            image=U1_IMAGE,
+            severity="critical",
+            published_at=T0,
+            source="config",
+            now=T0,
+        )
+        await session.commit()
+    behind, on_first = (
+        await _pending_box(session_factory),
+        await _pending_box(session_factory),
+    )
+    t1 = T0 + timedelta(hours=1)
+    target = UpdateTarget(U2_IMAGE, "low", t1)
+    at = t1 + timedelta(minutes=5)
+    await _reports(session_factory, behind.machine_id, at, image=A_DIGEST)
+    await _reports(session_factory, on_first.machine_id, at, image=digest_of(U1_IMAGE))
+    behind = PendingBox(
+        behind.machine_id, behind.owner_id, TENANT_ZERO_ID, False, A_DIGEST
+    )
+    on_first = PendingBox(
+        on_first.machine_id,
+        on_first.owner_id,
+        TENANT_ZERO_ID,
+        False,
+        digest_of(U1_IMAGE),
+    )
+    pending, notices = _Pending(target, [behind, on_first]), _Notices()
+    first = await sweep_box_updates(session_factory, pending, _Turns(BUSY), notices, at)
+    assert first.notified == [behind.machine_id] and first.stopped == []
+    assert (
+        notices.sent[0]["severity"] == "critical"
+        and notices.sent[0]["stop_at"] == at + CUT_IN
+    )
+    cut = await sweep_box_updates(
+        session_factory, pending, _Turns(BUSY), notices, at + CUT_IN
+    )
+    assert cut.stopped == [behind.machine_id]
+
+
+async def test_the_update_history_is_kept_in_order_and_capped(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from switch_core.db.stores.box_update_store import (
+        MAX_TARGETS,
+        record_target,
+        seen_targets,
+    )
+
+    for i in range(MAX_TARGETS + 3):
+        async with session_factory() as session:
+            await record_target(
+                session,
+                image=f"registry.example/box@sha256:{i:012x}{'0' * 52}",
+                severity="low",
+                published_at=T0,
+                source="seen",
+                now=T0 + timedelta(minutes=i),
+            )
+            await session.commit()
+    # A fresh read, as after a Core restart: it's all in the database.
+    async with session_factory() as session:
+        seen = await seen_targets(session)
+    assert len(seen) == MAX_TARGETS
+    assert (
+        seen[0].digest == f"sha256:{3:012x}"
+        and seen[-1].digest == f"sha256:{MAX_TARGETS + 2:012x}"
+    )
+    # The operator reporting a target the configuration named never lowers its urgency.
+    async with session_factory() as session:
+        await record_target(
+            session,
+            image=U1_IMAGE,
+            severity="critical",
+            published_at=T0,
+            source="config",
+            now=T0 + timedelta(days=1),
+        )
+        await record_target(
+            session,
+            image=f"sha256:{'1' * 12}",
+            severity="low",
+            published_at=T0,
+            source="operator",
+            now=T0 + timedelta(days=1),
+        )
+        await session.commit()
+        seen = await seen_targets(session)
+    assert [t.severity for t in seen if t.digest == f"sha256:{'1' * 12}"] == [
+        "critical"
+    ]
+
+
+async def test_the_operator_s_urgency_names_its_own_target(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """With no `HOSTED_BOX_UPDATE` for it, the operator's target takes the
+    urgency the operator gives it (seen first as low)."""
+    from switch_core.db.stores.box_update_store import record_target, seen_targets
+    from switch_core.visibility.box_updates import _with_seen_urgency
+
+    short = f"sha256:{'2' * 12}"
+    async with session_factory() as session:
+        await record_target(
+            session, image=short, severity="low", published_at=T0, source="seen", now=T0
+        )
+        await record_target(
+            session,
+            image=short,
+            severity="critical",
+            published_at=T0,
+            source="operator",
+            now=T0,
+        )
+        await record_target(
+            session, image=short, severity="low", published_at=T0, source="seen", now=T0
+        )
+        await session.commit()
+        seen = await seen_targets(session)
+    assert (
+        _with_seen_urgency(UpdateTarget(short, "low", T0), seen).severity == "critical"
+    )

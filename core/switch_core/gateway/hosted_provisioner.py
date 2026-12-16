@@ -39,6 +39,7 @@ from switch_core.box_cluster import box_cluster_on
 from switch_core.config import SwitchConfig
 from switch_core.db.models import CloudMachine
 from switch_core.db.stores import hosted_pool_store
+from switch_core.db.stores.box_update_store import record_target
 from switch_core.gateway.dependencies import get_config, get_session_factory
 from switch_core.gateway.hosted_controller import _refuse, revoke_owned_box_controllers
 from switch_core.gateway.hosted_machines import controller_settings
@@ -241,6 +242,9 @@ class RolloutHealthRequest(BaseModel):
     # How many times its rollout to this target has been held and resumed:
     # Core keeps it, and a new one starts every box's turn and notice again.
     generation: int | None = Field(default=None, ge=0, le=1_000_000)
+    # Its target's urgency (`rollout.urgency`): Core keeps it with the target,
+    # unless `HOSTED_BOX_UPDATE` names that target's urgency itself.
+    urgency: Literal["critical", "high", "low"] | None = None
     # Its configured canaries, asked once per target: Core names any that
     # belong to a customer rather than the team (`customer_canaries`).
     canaries: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
@@ -363,6 +367,15 @@ async def rollout_health(
     if body.generation is not None:
         await hosted_pool_store.record_rollout_generation(
             session, body.image, body.generation
+        )
+    if body.urgency is not None:
+        await record_target(
+            session,
+            image=f"sha256:{body.image}",
+            severity=body.urgency,
+            published_at=now,
+            source="operator",
+            now=now,
         )
     health = await box_health(session, key, body.image, frozenset(body.check), now)
     woken = (

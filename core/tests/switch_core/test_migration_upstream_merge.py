@@ -154,6 +154,7 @@ _AFTER_SEVENTEENTH = (
     "0aeb97186e99",  # hosted_operator_reports.rollout_movable_seen_at
     "100f586ab197",  # box_update_records.movable_at
     "5c1e7a9d2b40",  # box update rollout generation
+    "8d3f6b2a1c57",  # box_update_targets
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

@@ -374,6 +374,16 @@ with no setting) within 2 days.
   stopped. A box with no reply running stops straight away; a running reply
   is cut 15 minutes after the email.
 
+When an update is published on top of another, every box goes to the newest
+image, at the highest urgency among the updates it hasn't received yet: a box
+still behind a critical update is handled exactly as for a critical update
+(no canary wait, the 15-minute email, the same limits), while a box already
+past it takes the newest update at its own urgency. A box's deadline is never
+later than any of those updates' own. Core keeps the last 20 targets it has
+seen, with their urgency (`HOSTED_BOX_UPDATE`'s, else the operator's
+`rollout.urgency`), and a box on an image it doesn't know counts as behind on
+all of them.
+
 Each time the rollout is stopped or paused and then goes on, every box's
 clock starts again (its turn and its email), whether or not Core saw the
 hold, and an email over about two hours old no longer counts: a fresh one

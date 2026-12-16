@@ -51,14 +51,17 @@ from switch_core.db.models import AgentSessionActivityItem, CloudMachine, User
 from switch_core.db.models import BoxUpdateRecord as BoxUpdateRow
 from switch_core.db.stores.box_update_store import (
     BoxUpdateRecord,
+    SeenTarget,
     owed_images,
     owed_wakes,
     owed_wakes_elsewhere,
     record_movable,
     record_notified,
     record_stopped,
+    record_target,
     record_woken_everywhere,
     restart_deadlines,
+    seen_targets,
     update_record,
 )
 from switch_core.db.stores.hosted_machine_store import (
@@ -529,6 +532,9 @@ class PendingBox:
     # The operator named it among the boxes it would move now (False from an
     # operator that doesn't say): its deadline counts from its turn.
     named_movable: bool = False
+    # The image digest it runs, as the scaler reported it: which earlier
+    # updates it hasn't received (`pending_updates`).
+    running: str | None = None
 
 
 @dataclass(frozen=True)
@@ -638,6 +644,40 @@ async def rollout_generation(
     return report.rollout_generation
 
 
+async def _seen(
+    session_factory: async_sessionmaker[AsyncSession],
+    target: UpdateTarget,
+    now: datetime,
+) -> list[SeenTarget]:
+    """The targets Core has seen, oldest first, `target` kept among them the
+    first time it's seen (with its urgency when the configuration names it)."""
+    with no_tenant():
+        async with session_factory() as session:
+            await record_target(
+                session,
+                image=target.image,
+                severity=target.severity,
+                published_at=target.published_at,
+                source="config" if "@" in target.image else "seen",
+                now=now,
+            )
+            seen = await seen_targets(session)
+            await session.commit()
+    return seen
+
+
+def _with_seen_urgency(target: UpdateTarget, seen: list[SeenTarget]) -> UpdateTarget:
+    """The operator's own target (by short digest, not named by the
+    configuration) at the urgency the operator gave it, as kept."""
+    if "@" in target.image:
+        return target
+    ours = digest_of(target.image)
+    entry = next((t for t in seen if ours.startswith(t.digest)), None)
+    if entry is None or entry.severity == target.severity:
+        return target
+    return replace(target, severity=entry.severity)  # type: ignore[arg-type]
+
+
 @dataclass(frozen=True)
 class StoredPendingUpdates:
     """The awake boxes behind the configured target, or the operator's, from
@@ -738,6 +778,7 @@ class StoredPendingUpdates:
                         owner_id,
                         served[0].tenant_id,
                         movable is not None and self.key is not None,
+                        running,
                     )
                 )
         return Pending(target, behind, held)
@@ -807,33 +848,83 @@ def stop_at(
     return stop if action == "stop" and stop is not None else now
 
 
+#: The urgencies, least to most urgent.
+RANK: dict[str, int] = {"low": 0, "high": 1, "critical": 2}
+
+
+def pending_updates(
+    seen: list[SeenTarget], target: UpdateTarget, running: str | None
+) -> list[UpdateTarget]:
+    """The updates before `target` that a box running `running` hasn't
+    received: those Core saw after the one it runs, or every one before the
+    target if it runs none Core kept (or isn't known)."""
+    ours = digest_of(target.image)
+    at = next((i for i, t in enumerate(seen) if ours.startswith(t.digest)), None)
+    if at is None:
+        return []
+    before = seen[:at]
+    on = None
+    if isinstance(running, str):
+        on = next(
+            (
+                i
+                for i in range(len(before) - 1, -1, -1)
+                if running.startswith(before[i].digest)
+            ),
+            None,
+        )
+    behind = before if on is None else before[on + 1 :]
+    return [UpdateTarget(t.image, t.severity, t.published_at) for t in behind]  # type: ignore[arg-type]
+
+
+def stacked(
+    target: UpdateTarget, older: list[UpdateTarget], movable_at: datetime | None
+) -> UpdateTarget:
+    """The target as one box takes it: the highest urgency among the target
+    and the `older` updates the box hasn't received, its deadline counted
+    as for that urgency (from the box's turn, `for_box`), and never later
+    than any of those older updates' own deadlines."""
+    severity = max(
+        [target.severity, *(u.severity for u in older)], key=RANK.__getitem__
+    )
+    mine = replace(target, severity=severity).for_box(movable_at)
+    if older:
+        soonest = min(u.deadline() for u in older)
+        if soonest < mine.deadline():
+            mine = replace(mine, published_at=soonest - DEADLINES[mine.severity])
+    return mine
+
+
 async def box_target(
     session_factory: async_sessionmaker[AsyncSession],
     box: PendingBox,
     target: UpdateTarget,
+    older: list[UpdateTarget],
     record: BoxUpdateRecord | None,
     generation: int,
     now: datetime,
 ) -> UpdateTarget:
-    """The target as `box`'s deadline counts it (`UpdateTarget.for_box`): its
-    turn recorded the first time the operator names it movable in this
+    """The target as `box`'s deadline counts it (`stacked`): the highest
+    urgency among the updates it hasn't received, and for `low` and `high`
+    its turn recorded the first time the operator names it movable in this
     `generation` of the rollout, then read back from its record."""
-    if not box.named_movable or target.severity == "critical":
-        return target
+    raised = stacked(target, older, None)
+    if not box.named_movable or raised.severity == "critical":
+        return raised
     if record is not None and record.movable_at is not None:
-        return target.for_box(record.movable_at)
+        return stacked(target, older, record.movable_at)
     with no_tenant():
         async with session_factory() as session:
             movable_at = await record_movable(
                 session,
                 box.machine_id,
                 target.image,
-                target.severity,
+                raised.severity,
                 now,
                 generation=generation,
             )
             await session.commit()
-    return target.for_box(movable_at)
+    return stacked(target, older, movable_at)
 
 
 async def _notify_if_due(
@@ -933,6 +1024,8 @@ async def sweep_box_updates(
                 await restart_deadlines(session, target.image)
                 await session.commit()
     generation = await rollout_generation(session_factory, target)
+    seen = await _seen(session_factory, target, now)
+    target = _with_seen_urgency(target, seen)
     for box in [] if found.held else found.boxes:
         try:
             with no_tenant():
@@ -946,7 +1039,13 @@ async def sweep_box_updates(
                     )
                     await session.commit()
             mine = await box_target(
-                session_factory, box, target, record, generation, now
+                session_factory,
+                box,
+                target,
+                pending_updates(seen, target, box.running),
+                record,
+                generation,
+                now,
             )
             action = await _notify_if_due(
                 session_factory, box, mine, record, generation, notify, now, result
@@ -973,8 +1072,17 @@ async def sweep_box_updates(
                             stale_before=now - NOTICE_STALE,
                         )
                         await fresh.commit()
+                running = ((machine.heartbeat or {}).get(BOX_KEY) or {}).get("image")
+                fresh_seen = await _seen(session_factory, target, now)
+                target_now = _with_seen_urgency(target, fresh_seen)
                 mine = await box_target(
-                    session_factory, box, target, record, fresh_generation, now
+                    session_factory,
+                    box,
+                    target_now,
+                    pending_updates(fresh_seen, target_now, running),
+                    record,
+                    fresh_generation,
+                    now,
                 )
                 told = None if record is None else record.notified_at
                 turns = await turns_of(box.machine_id, now)
@@ -1025,11 +1133,11 @@ async def sweep_box_updates(
             owed = [(m, target.image) for m in await owed_wakes(session, target.image)]
             owed += await owed_wakes_elsewhere(session, target.image)
             await session.commit()
-    seen: set[str] = set()
+    tried: set[str] = set()
     for machine_id, _ in owed:
-        if machine_id in seen:
+        if machine_id in tried:
             continue
-        seen.add(machine_id)
+        tried.add(machine_id)
         try:
             with no_tenant():
                 async with session_factory() as session:

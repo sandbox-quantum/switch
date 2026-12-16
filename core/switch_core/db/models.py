@@ -1044,6 +1044,37 @@ class BoxUpdateRecord(Base):
     generation: Mapped[int | None] = mapped_column(Integer)
 
 
+class BoxUpdateTarget(Base):
+    """One box image update target Core has seen, from `HOSTED_BOX_UPDATE`
+    or the operator's reported target: its short digest (`digest`, `sha256:`
+    and 12 hex characters), the image as first named, its urgency, when it
+    was published, and when Core first saw it (the order updates came in).
+    A box behind on several is handled with the highest urgency among those
+    it hasn't received (`visibility.box_updates`). Global, as the boxes it
+    is about are. Only the latest `MAX_TARGETS` are kept."""
+
+    __tablename__ = "box_update_targets"
+    __table_args__ = (
+        CheckConstraint(
+            "severity IN ('critical', 'high', 'low')",
+            name="ck_box_update_target_severity",
+        ),
+    )
+
+    digest: Mapped[str] = mapped_column(Text, primary_key=True)
+    image: Mapped[str] = mapped_column(Text, nullable=False)
+    severity: Mapped[str] = mapped_column(Text, nullable=False)
+    published_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    # Who named its urgency: `config` (`HOSTED_BOX_UPDATE`, which wins),
+    # `operator` (its `rollout.urgency`), or `seen` (low, by default).
+    named_by: Mapped[str] = mapped_column(Text, nullable=False)
+
+
 class MachineWorkspace(TenantScoped, Base):
     """A workspace on its owner's cloud machine: the agent controller the
     machine runs for this workspace, enrolled with a one-time code minted here.

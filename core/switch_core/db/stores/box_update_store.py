@@ -11,12 +11,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.models import BoxUpdateRecord as BoxUpdateRow
+from switch_core.db.models import BoxUpdateTarget
 
 SEVERITIES = frozenset({"critical", "high", "low"})
 
@@ -267,3 +269,94 @@ async def record_woken(
         .values(woken_at=now)
         .execution_options(synchronize_session=False)
     )
+
+
+#: The most update targets kept: older ones are dropped as new ones come.
+MAX_TARGETS = 20
+
+
+@dataclass(frozen=True)
+class SeenTarget:
+    digest: str  # `sha256:` and the first 12 hex characters
+    image: str
+    severity: str
+    published_at: datetime
+
+
+TargetSource = Literal["config", "operator", "seen"]
+
+
+async def record_target(
+    session: AsyncSession,
+    *,
+    image: str,
+    severity: str,
+    published_at: datetime,
+    source: TargetSource,
+    now: datetime,
+) -> None:
+    """Keep a target Core has seen, the first time it does (its order is
+    when), with its urgency: the configuration's (`HOSTED_BOX_UPDATE`) wins,
+    then the operator's own (`rollout.urgency`, with its health question),
+    then low for one only seen. Only the latest `MAX_TARGETS` stay."""
+    if severity not in SEVERITIES:
+        raise ValueError("not an update severity")
+    digest = image.rsplit("@", 1)[-1][: len("sha256:") + 12]
+    statement = insert(BoxUpdateTarget).values(
+        digest=digest,
+        image=image,
+        severity=severity,
+        published_at=published_at,
+        first_seen_at=now,
+        named_by=source,
+    )
+    if source == "config":
+        statement = statement.on_conflict_do_update(
+            index_elements=["digest"],
+            set_={
+                "image": statement.excluded.image,
+                "severity": statement.excluded.severity,
+                "published_at": statement.excluded.published_at,
+                "named_by": source,
+            },
+            where=(BoxUpdateTarget.severity != statement.excluded.severity)
+            | (BoxUpdateTarget.published_at != statement.excluded.published_at)
+            | (BoxUpdateTarget.named_by != source),
+        )
+    elif source == "operator":
+        statement = statement.on_conflict_do_update(
+            index_elements=["digest"],
+            set_={"severity": statement.excluded.severity, "named_by": source},
+            where=(BoxUpdateTarget.named_by != "config")
+            & (
+                (BoxUpdateTarget.severity != statement.excluded.severity)
+                | (BoxUpdateTarget.named_by != source)
+            ),
+        )
+    else:
+        statement = statement.on_conflict_do_nothing(index_elements=["digest"])
+    inserted = await session.execute(statement)
+    if inserted.rowcount:  # type: ignore[attr-defined]
+        kept = (
+            select(BoxUpdateTarget.digest)
+            .order_by(
+                BoxUpdateTarget.first_seen_at.desc(), BoxUpdateTarget.digest.desc()
+            )
+            .limit(MAX_TARGETS)
+        )
+        await session.execute(
+            delete(BoxUpdateTarget).where(BoxUpdateTarget.digest.not_in(kept))
+        )
+
+
+async def seen_targets(session: AsyncSession) -> list[SeenTarget]:
+    """The targets Core has seen, oldest first."""
+    rows = await session.scalars(
+        select(BoxUpdateTarget).order_by(
+            BoxUpdateTarget.first_seen_at, BoxUpdateTarget.digest
+        )
+    )
+    return [
+        SeenTarget(row.digest, row.image, row.severity, row.published_at)
+        for row in rows
+    ]
