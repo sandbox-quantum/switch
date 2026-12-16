@@ -269,6 +269,8 @@ def decide(desired: str, replicas: int, ready: int) -> tuple[str | None, str]:
 
 
 START_LIMIT_S = 180.0
+# How long a box being stopped is looked at by every fast pass, until its pod is gone: past it, by full rounds only.
+STOP_LIMIT_S = 180.0
 BOX_MISSING = "box_missing"
 BOX_MISSING_ERROR = "This machine's box is missing from the cluster."
 START_TIMEOUT_ERROR = "The box did not become ready within 3 minutes of starting."
@@ -517,8 +519,14 @@ def reconcile_once(
     start_steps: StartStepWatch | None = None,
     steps_signal: RoomSignal | None = None,
     nudge: StarterNudge | None = None,
+    stopping: dict[str, float] | None = None,
 ) -> list[Step]:
     """One pass over the machines Core lists that map to a box namespace.
+
+    A box changing state (being scaled, starting, or stopping with its pod still there) is always decided on a read
+    of it by name, never on the round's LIST, which can be a minute old; and it is `stopped` only once its pod is
+    gone (`pods_left`), not as soon as it stops being ready. `stopping`, given by the workers, remembers since when
+    each box has been stopping, so the fast passes look at it until it has stopped.
 
     The fast passes (`workers_main`) give two more: `listed`, Core's machine
     list they already read, so it isn't read twice; and `only`, the machine ids
@@ -624,14 +632,12 @@ def reconcile_once(
                 continue
             if reported_missing is not None:
                 reported_missing.pop(machine_id, None)  # there again: a later loss is reported anew
-            action, observed = decide(desired, replicas, ready)
-            if (action or (desired == RUNNING and observed != RUNNING)) and _listed(
-                kube, namespace
-            ):
-                # From the LIST, which can be a minute old: a box to be written, or one waiting to come up (whose wait
-                # may end in an error report), is read again by name and decided on that.
+            action, observed = _decide(kube, namespace, desired, replicas, ready)
+            if (action or observed in ("provisioning", "stopping")) and _listed(kube, namespace):
+                # From the LIST, which can be a minute old: a box to be written, or one changing state (coming up or
+                # going down, whose report Core waits on), is read again by name and decided on that.
                 replicas, ready = kube.scale_now(namespace)  # type: ignore[attr-defined]
-                action, observed = decide(desired, replicas, ready)
+                action, observed = _decide(kube, namespace, desired, replicas, ready)
             if action == "scale_up":
                 if codes is not None:
                     codes.before_start(machine_id, namespace)
@@ -649,6 +655,11 @@ def reconcile_once(
                     start_steps.scaled(machine_id)
             elif action == "scale_down":
                 kube.set_replicas(namespace, 0)
+            if stopping is not None:
+                if observed == "stopping":
+                    stopping.setdefault(machine_id, now())
+                else:
+                    stopping.pop(machine_id, None)
             if action:
                 logger.info(
                     "Machine %s: %s %s/%s (Core wants %s).",
@@ -865,6 +876,18 @@ def run(
         sleep(interval)
 
 
+def _decide(
+    kube: Any, namespace: str, desired: str, replicas: int, ready: int
+) -> tuple[str | None, str]:
+    """`decide`, and a box asked to stop that is no longer ready but whose pod is still there (shutting down) is
+    `stopping`, not `stopped`, where the client can tell (`pods_left`, from the same read)."""
+    action, observed = decide(desired, replicas, ready)
+    pods_left = getattr(kube, "pods_left", None)
+    if observed == "stopped" and pods_left is not None and pods_left(namespace) > 0:
+        observed = "stopping"
+    return action, observed
+
+
 def _listed(kube: Any, namespace: str) -> bool:
     """Whether the client answered this box from a full round's LIST (`KubeApi.from_listing`)."""
     from_listing = getattr(kube, "from_listing", None)
@@ -987,7 +1010,20 @@ class KubeApi:
         spec = int((sts.get("spec") or {}).get("replicas") or 0)
         ready = int((sts.get("status") or {}).get("readyReplicas") or 0)
         self._template_images[namespace] = template_image(sts)
+        self._pods_left(namespace, sts)
         return spec, ready
+
+    def _pods_left(self, namespace: str, sts: Mapping[str, Any]) -> None:
+        pods: dict[str, int] | None = getattr(self, "_pods", None)
+        if pods is None:
+            pods = {}
+            self._pods = pods
+        pods[namespace] = int((sts.get("status") or {}).get("replicas") or 0)
+
+    def pods_left(self, namespace: str) -> int:
+        """The box's pods still there, a terminating one included, from the StatefulSet `scale` last read (its
+        `status.replicas`): a box is stopped only once this is 0."""
+        return getattr(self, "_pods", {}).get(namespace, 0)
 
     def scale_now(self, namespace: str) -> tuple[int, int]:
         """The box's replicas and ready replicas, read by name now: before any write, and for a box not listed."""
@@ -996,6 +1032,7 @@ class KubeApi:
         sts = self._call("GET", f"/apis/apps/v1/namespaces/{namespace}/statefulsets/{BOX}")
         ready = int(sts.get("status", {}).get("readyReplicas") or 0)
         self._template_images[namespace] = template_image(sts)
+        self._pods_left(namespace, sts)
         listed = getattr(self, "_listed", None)
         fresh = slim(sts) if listed is not None and namespace in listed else None
         if fresh is not None and listed is not None:

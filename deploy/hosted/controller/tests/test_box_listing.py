@@ -30,7 +30,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from switch_hosted_controller import box_listing
+from switch_hosted_controller import box_listing, workers_main
 from switch_hosted_controller.box_image_rollout import Rollout, RolloutSettings, rollout_pass
 from switch_hosted_controller.box_image_update import BoxImageKubeApi
 from switch_hosted_controller.box_listing import (
@@ -90,7 +90,7 @@ def sts(
                 }
             },
         },
-        "status": {"readyReplicas": ready},
+        "status": {"readyReplicas": ready, "replicas": replicas},
     }
 
 
@@ -313,7 +313,7 @@ def test_a_server_that_ignores_the_page_size_sends_every_box_in_one_reply():
     assert server.count("list") == 1
 
 
-def test_each_box_keeps_only_its_replicas_ready_and_images_frozen_and_shared():
+def test_each_box_keeps_only_its_replicas_ready_pods_and_images_frozen_and_shared():
     boxes = {ns(i): sts(ns(i), 1, 1, NEW) for i in range(4)}
     boxes[ns(9)] = sts(ns(9), 0, 0, OLD)
     for box in boxes.values():
@@ -336,7 +336,7 @@ def test_each_box_keeps_only_its_replicas_ready_and_images_frozen_and_shared():
                 }
             },
         },
-        "status": {"readyReplicas": 1},
+        "status": {"readyReplicas": 1, "replicas": 1},
     }
     assert all(listed[ns(i)] is one for i in range(4))  # one object for boxes in the same state
     assert listed[ns(9)] is not one
@@ -932,3 +932,103 @@ def test_a_list_failing_for_ten_minutes_alerts_once(caplog):
     server.list_fails = []
     clock.now += BACKOFF_MAX_S
     assert reader.read() is not None and alerts() == 1
+
+
+# ---- boxes changing state: read by name every fast pass, stopped only once the pod is gone ----
+
+
+def _wants(core: Core, i: int, state: str) -> None:
+    core.listed[i] = {
+        **core.listed[i],
+        "desired_state": state,
+        "revision": core.listed[i]["revision"] + 1,
+    }
+
+
+def _reports(core: Core, i: int) -> list[str]:
+    return [state for m, state in core.observed if m == machine(i)]
+
+
+class _Ticks:
+    """The workers' fast-pass clock: each tick just past the check interval, as the loop would call it."""
+
+    def __init__(self) -> None:
+        self.now = time.monotonic()
+
+    def __call__(self) -> float:
+        self.now += workers_main.CHECK_S + 0.1
+        return self.now
+
+
+def test_a_box_put_to_sleep_is_stopped_within_one_fast_pass_of_its_pod_going_and_never_before():
+    """On main every round read each box by name, so Core heard a box had stopped within a round. With the round's
+    LIST reused for a minute, a box going down could be reported a minute late, or `stopped` while its pod was still
+    shutting down. A box stopping is read by name every fast pass, and is `stopped` only once its pod is gone."""
+    boxes, box_map, core = fleet(50)
+    clock = Clock()
+    server = ApiServer(boxes)
+    workers = Workers(core, ScalerKube(server, clock), lambda: box_map, SCALER)
+    tick = _Ticks()
+    workers.run_round()  # the list taken: box 3 running
+    workers.fast_tick(tick())  # the first look only remembers Core's list
+    _wants(core, 3, "stopped")
+    workers.fast_tick(tick())
+    box = server.box(ns(3))
+    assert box["spec"]["replicas"] == 0 and _reports(core, 3)[-1] == "stopping"
+    box["status"] = {"readyReplicas": 0, "replicas": 1}  # not ready, its pod still shutting down
+    for _ in range(3):  # fast passes, and a full round on the (now stale) list in between
+        clock.now += 2
+        workers.fast_tick(tick())
+        workers.run_round()
+        assert "stopped" not in _reports(core, 3)
+    assert workers.starting(tick.now) == {machine(3)}  # still looked at by every fast pass
+    box["status"] = {"readyReplicas": 0, "replicas": 0}  # the pod is gone
+    server.calls.clear()
+    clock.now += 2
+    workers.fast_tick(tick())
+    assert _reports(core, 3)[-1] == "stopped"
+    assert {n for _, n in server.by_name()} == {ns(3)}  # read by name, and no other box
+    assert workers.starting(tick.now) == set()  # stopped: back to full rounds only
+
+
+def test_a_full_round_on_a_list_from_before_the_scale_down_never_reports_stopped_early():
+    boxes, box_map, core = fleet(5)
+    clock = Clock()
+    server = ApiServer(boxes)
+    workers = Workers(core, ScalerKube(server, clock), lambda: box_map, SCALER)
+    workers.run_round()  # the list: box 2 running
+    _wants(core, 2, "stopped")
+    clock.now += 10
+    workers.run_round()  # scaled down from the cached list, read by name first
+    server.box(ns(2))["status"] = {"readyReplicas": 0, "replicas": 1}
+    clock.now += 10
+    workers.run_round()  # the list still says running; read by name: not ready, pod still there
+    assert _reports(core, 2) == ["running", "stopping"]
+    server.box(ns(2))["status"] = {"readyReplicas": 0, "replicas": 0}
+    clock.now += 10
+    workers.run_round()  # a box stopping is read by name, not taken from the list
+    assert _reports(core, 2) == ["running", "stopping", "stopped"]
+
+
+def test_a_woken_box_is_running_within_one_fast_pass_of_coming_ready():
+    boxes, box_map, core = fleet(50, asleep=frozenset({4}))
+    for i, raw in enumerate(core.listed):
+        if i == 4:
+            raw["desired_state"] = "stopped"
+    clock = Clock()
+    server = ApiServer(boxes)
+    workers = Workers(core, ScalerKube(server, clock), lambda: box_map, SCALER)
+    tick = _Ticks()
+    workers.run_round()
+    workers.fast_tick(tick())
+    _wants(core, 4, "running")
+    workers.fast_tick(tick())
+    box = server.box(ns(4))
+    assert box["spec"]["replicas"] == 1 and _reports(core, 4)[-1] == "provisioning"
+    clock.now += 2
+    workers.run_round()  # the cached list says asleep: read by name, still not ready
+    assert "running" not in _reports(core, 4)
+    box["status"] = {"readyReplicas": 1, "replicas": 1}
+    clock.now += 2
+    workers.fast_tick(tick())
+    assert _reports(core, 4)[-1] == "running"
