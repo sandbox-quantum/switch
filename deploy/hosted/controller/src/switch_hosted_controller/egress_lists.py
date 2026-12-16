@@ -76,9 +76,11 @@ SQUID_BOXES_DIR = "/etc/squid/boxes"
 LAYOUT_PER_BOX, LAYOUT_SHARED, LAYOUT_SHARDED = "per-box", "shared", "sharded"
 LAYOUT_UNSHARDING = "unsharding"  # the way out of `sharded`
 LAYOUTS = (LAYOUT_PER_BOX, LAYOUT_SHARED, LAYOUT_SHARDED, LAYOUT_UNSHARDING)
-# The sharded layout: every box's hash lines, and the group rules its logins join, spread over this many Secrets (`squid-passwd-0` to `squid-passwd-15` in egress-proxy) by a hash of the box's id, so
-# neither `squid-boxes` nor any one Secret grows with every box. squid reads them all from `SQUID_PASSWD_DIR`.
-PASSWD_SHARDS = 16
+# The sharded layout: every box's hash lines, and the group rules its logins join, spread over this many Secrets
+# (`squid-passwd-0` to `squid-passwd-31` in egress-proxy) by a hash of the box's id, so neither `squid-boxes` nor any
+# one Secret grows with every box. squid reads them all from `SQUID_PASSWD_DIR`. 32 keeps the fullest at about half
+# the API's limit at 50,000 boxes, the box ceiling's limit (16 would fill at about 47,000).
+PASSWD_SHARDS = 32
 SQUID_PASSWD_DIR = "/etc/squid/passwd"
 # What the API takes in one ConfigMap or Secret. A pass that would write more is refused before it writes anything.
 OBJECT_LIMIT = 1024 * 1024
@@ -1112,6 +1114,37 @@ class LoginCache:
         return len(self._logins)
 
 
+def _take_out_gone_logins(
+    kube: EgressKube,
+    boxes: Sequence[BoxEgress],
+    current_passwd: str,
+    current_shards: Sequence[Mapping[str, str]],
+) -> None:
+    """A pass too large to write: take out only the hash lines of boxes no longer in the map, from `squid-passwd`
+    and every login shard, so a removed box's login stops working however full things are. That only ever shrinks
+    them. Nothing else is written: new boxes wait, with the alert, until there's room."""
+    present = {user for box in boxes for user in (box.user, box.ctl_user)}
+
+    def kept(text: str) -> str:
+        lines = [line for line in text.splitlines() if line.split(":", 1)[0] in present]
+        return "".join(f"{line}\n" for line in lines)
+
+    gone = 0
+    for n, shard in enumerate(current_shards):
+        key = f"passwd-{n}"
+        if key in shard and kept(shard[key]) != shard[key]:
+            gone += len(shard[key].splitlines()) - len(kept(shard[key]).splitlines())
+            kube.patch_passwd_shard(n, {key: kept(shard[key])})
+    if kept(current_passwd) != current_passwd:
+        gone += len(current_passwd.splitlines()) - len(kept(current_passwd).splitlines())
+        kube.set_passwd(kept(current_passwd))
+    logger.error(
+        "Egress ALERT: what squid reads would be over the API's size limit; nothing new written, %d removed"
+        " login(s) taken out.",
+        gone,
+    )
+
+
 @dataclass
 class EgressResult:
     boxes: int = 0
@@ -1298,10 +1331,15 @@ def reconcile_once(
         "\n" if passwd_lines else ""
     )
     if layout != LAYOUT_PER_BOX:
-        _check_size(BOXES_CONFIGMAP, files)
-        _check_size(PASSWD_SECRET, {PASSWD_KEY: passwd})
-        for n, data in enumerate(shards):
-            _check_size(passwd_shard_secret(n), data)
+        try:
+            _check_size(BOXES_CONFIGMAP, files)
+            _check_size(PASSWD_SECRET, {PASSWD_KEY: passwd})
+            for n, data in enumerate(shards):
+                _check_size(passwd_shard_secret(n), data)
+        except EgressConfigError:
+            # Full: nothing new is written, but a removed box never keeps its login (fail closed).
+            _take_out_gone_logins(kube, boxes, current_passwd, current_shards)
+            raise
     # Sharded: new hashes and the rules that name them first, then the box files that may drop a box's own rules,
     # then the hashes that go, so a box moving between the two is let in by one or the other while squid catches up.
     for n, data in enumerate(shards):
