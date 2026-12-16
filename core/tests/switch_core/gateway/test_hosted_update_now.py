@@ -51,6 +51,7 @@ from switch_core.gateway.dependencies import (
 from switch_core.gateway.hosted_machines import router as machines_router
 from switch_core.gateway.hosted_provisioner import router as provisioner_router
 from switch_core.gateway.origin_check import OriginCheckMiddleware
+from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.tenant_context import tenant_scope
 from switch_core.visibility import box_update_now
@@ -2046,3 +2047,41 @@ async def test_a_box_serves_only_its_own_workspace(app) -> None:  # type: ignore
             )
         )
     assert status == "running"
+
+
+async def test_a_move_that_didnt_happen_raises_a_warning_alert(app) -> None:  # type: ignore[no-untyped-def]
+    """update_failed and move_unconfirmed reach the team too (A19, a
+    warning: the device is fine, the move just didn't happen)."""
+    await _press(app)
+    await _sweep(app)
+    await _to_action(app)
+    await _moved(app, "failed", "update_box_awake")
+    await _sweep(app)
+    await _box(
+        app,
+        image=OLD,
+        state="ready",
+        reported_at=datetime.now(UTC) + timedelta(seconds=1),
+    )
+    await _sweep(app)
+    assert (await _request(app)).error == "update_failed"
+    assert await _open_alerts(app) == {"box_update_not_moved"}
+
+
+async def test_a_failed_update_is_counted_by_its_reason(app) -> None:  # type: ignore[no-untyped-def]
+    registry = MetricsRegistry()
+    install(registry)
+    try:
+        await _turn(app, at=datetime.now(UTC) + timedelta(hours=2, minutes=2))
+        await _press(app, "when_idle", True)
+        await _sweep(app, datetime.now(UTC) + timedelta(hours=2, minutes=1))
+        points = [
+            dict(point.attributes)
+            for payload in registry.collect()
+            if payload.name == "switch.hosted.update_now"
+            for point in payload.numbers
+        ]
+    finally:
+        uninstall()
+    assert {"result": "failed", "reason": "stayed_busy"} in points
+    assert {"result": "accepted", "reason": "none"} in points

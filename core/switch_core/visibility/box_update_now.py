@@ -1453,6 +1453,8 @@ async def _audit_replies_stopped(
 FAILURE_ALERTS: Mapping[str, Condition] = {
     "start_failed": Condition.BOX_UPDATE_MOVED_BACK,
     "rollback_failed": Condition.BOX_UPDATE_STUCK,
+    "update_failed": Condition.BOX_UPDATE_NOT_MOVED,
+    "move_unconfirmed": Condition.BOX_UPDATE_NOT_MOVED,
 }
 
 
