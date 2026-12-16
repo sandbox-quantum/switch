@@ -14,6 +14,7 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import Tenant, TenantMember, User, require_tenant_id
+from switch_core.db.stores.skill_store import SkillStore
 from switch_core.skill_limits import SkillLimits, set_skill_limits
 from switch_core.tenant_context import tenant_scope
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
@@ -481,3 +482,111 @@ async def test_a_shared_skill_keeps_its_short_name_and_anyone_may_duplicate_it(
         renamed = await client.patch(path, json={"slug": "retro"})
         assert renamed.status_code == 200, renamed.text
         assert renamed.json()["slug"] == "retro"
+
+
+async def test_sharing_again_brings_kept_copies_back_onto_the_live_skill(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Ada shares, Grace's agents take it, Ada makes it private and edits it,
+    then shares it again. An agent still holding the kept copy is back on
+    the live skill, edit included; one Grace detached stays detached, and a
+    duplicate she made is hers and untouched."""
+    async with session_factory() as session:
+        ada = await _member(session, "ada")
+        grace = await _member(session, "grace")
+        kept_bot = await add_agent(session, name="grace-kept", owner_id=grace.id)
+        detached_bot = await add_agent(
+            session, name="grace-detached", owner_id=grace.id
+        )
+        await session.commit()
+
+    who = [ada]
+    async with _gateway_client(session_factory, user_ref=who) as client:
+        skill_id = (await _create(client))["id"]
+        assert (await _share(client, skill_id)).status_code == 200
+        who[0] = grace
+        for bot in (kept_bot, detached_bot):
+            assert (await _attach(client, bot.id, skill_id)).status_code == 201
+        duplicate_id = (await _duplicate(client, skill_id)).json()["id"]
+
+        who[0] = ada
+        assert (
+            await client.post(f"/gateway/skills/{skill_id}/unshare")
+        ).status_code == 200
+        edited = await client.patch(
+            f"/gateway/skills/{skill_id}",
+            json={"content": "# Steps\n\nBlame nobody.\n"},
+        )
+        assert edited.status_code == 200, edited.text
+
+        who[0] = grace
+        [kept] = (await client.get(f"/gateway/agents/{kept_bot.id}/skills")).json()
+        assert kept["kept"] is not None
+        detached = await client.delete(
+            f"/gateway/agents/{detached_bot.id}/skills/{kept['id']}"
+        )
+        assert detached.status_code == 204
+
+        who[0] = ada
+        assert (await _share(client, skill_id)).status_code == 200
+
+        who[0] = grace
+        [back] = (await client.get(f"/gateway/agents/{kept_bot.id}/skills")).json()
+        assert (back["id"], back["kept"]) == (skill_id, None)
+        assert (
+            await client.get(f"/gateway/agents/{detached_bot.id}/skills")
+        ).json() == []
+        # The copy is gone, with nobody left holding it.
+        assert _answer(await client.get(f"/gateway/skills/{kept['id']}")) == _NOT_FOUND
+        mine = (await client.get("/gateway/skills")).json()
+        assert [(s["id"], s["read_visibility"]) for s in mine] == [
+            (duplicate_id, "private")
+        ]
+
+    async with session_factory() as session:
+        bundles = await SkillStore().list_bundles_for_agents(
+            session, [kept_bot.id], sharing_on=True
+        )
+        assert "Blame nobody." in bundles[kept_bot.id][0].content
+
+
+async def test_the_library_lists_kept_copies_only_when_asked(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The Library list asks for the copies its owner keeps; nothing that
+    attaches does, and they are hidden while sharing is off."""
+    async with session_factory() as session:
+        ada = await _member(session, "ada")
+        grace = await _member(session, "grace")
+        grace_bot = await add_agent(session, name="grace-bot", owner_id=grace.id)
+        await session.commit()
+
+    who = [ada]
+    async with _gateway_client(session_factory, user_ref=who) as client:
+        skill_id = (await _create(client))["id"]
+        assert (await _share(client, skill_id)).status_code == 200
+        who[0] = grace
+        assert (await _attach(client, grace_bot.id, skill_id)).status_code == 201
+        who[0] = ada
+        assert (
+            await client.post(f"/gateway/skills/{skill_id}/unshare")
+        ).status_code == 200
+
+        who[0] = grace
+        assert (
+            await client.get("/gateway/skills", params={"scope": "all"})
+        ).json() == []
+        [kept] = (
+            await client.get(
+                "/gateway/skills", params={"scope": "all", "include_kept": "true"}
+            )
+        ).json()
+        assert (kept["kept"]["owner_name"], kept["attached_agents_count"]) == ("ada", 1)
+
+        with tenant_scope(require_tenant_id()):
+            async with session_factory() as session:
+                await SkillStore().set_sharing_on(session, False)
+                await session.commit()
+        assert (
+            await client.get("/gateway/skills", params={"include_kept": "true"})
+        ).json() == []

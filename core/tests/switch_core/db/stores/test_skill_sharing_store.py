@@ -251,8 +251,9 @@ async def test_unsharing_again_reuses_an_identical_kept_copy(
         await session.commit()
         [first] = await _delivered(session, grace_bot)
 
-        # Shared again: the kept copy stays kept, and Grace attaches the live
-        # skill to another agent.
+        # Made public at the store alone, without the rejoin the share route
+        # does: the kept copy stays kept, and Grace attaches the live skill to
+        # another agent.
         await _STORE.set_read_visibility(session, skill, "public")
         await _STORE.attach_to_agent(session, second_bot.id, skill.id)
         await session.commit()
@@ -300,8 +301,8 @@ async def test_a_kept_copy_is_not_reused_where_its_short_name_is_taken(
         [first] = await _delivered(session, grace_bot)
         assert first.skill.slug == "postmortem-2"
 
-        # Shared again. Grace's second agent takes it, next to a skill of
-        # Carol's that is called `postmortem-2` too.
+        # Made public at the store alone (no rejoin). Grace's second agent
+        # takes it, next to a skill of Carol's that is called `postmortem-2`.
         from_carol = await _shared_skill(
             session, carol, second_bot, slug="postmortem-2"
         )

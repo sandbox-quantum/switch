@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.models import (
     Agent,
+    AgentDefinition,
     Skill,
     SkillFile,
     SkillRemovalNotice,
@@ -425,25 +426,35 @@ class SkillStore:
         return list(result.scalars().all())
 
     async def list_readable(
-        self, session: AsyncSession, user_id: str, *, include_shared: bool = True
+        self,
+        session: AsyncSession,
+        user_id: str,
+        *,
+        include_shared: bool = True,
+        include_kept: bool = False,
     ) -> list[Skill]:
         """The Library as ``user_id`` sees it, ordered by short name.
 
         Their own skills, plus (with ``include_shared``) the skills other
-        people in the workspace have shared. Kept copies are never listed: they
-        are reached from the agent that uses them.
+        people in the workspace have shared, plus (with ``include_kept``) the
+        copies they keep of skills other people stopped sharing. Kept copies
+        are left out unless asked for: nothing that attaches may offer one.
         """
         tenant_id = require_tenant_id()
         mine = Skill.owner_id == user_id
+        own = and_(mine, Skill.kept_from_skill_id.is_(None))
+        kept = and_(mine, Skill.kept_from_skill_id.is_not(None))
+        shared = and_(
+            Skill.kept_from_skill_id.is_(None), Skill.read_visibility == "public"
+        )
+        wanted = [own]
+        if include_shared:
+            wanted.append(shared)
+        if include_kept:
+            wanted.append(kept)
         result = await session.execute(
             select(Skill)
-            .where(
-                Skill.tenant_id == tenant_id,
-                Skill.kept_from_skill_id.is_(None),
-                or_(mine, Skill.read_visibility == "public")
-                if include_shared
-                else mine,
-            )
+            .where(Skill.tenant_id == tenant_id, or_(*wanted))
             .order_by(Skill.slug.asc(), Skill.id.asc())
         )
         return list(result.scalars().all())
@@ -779,6 +790,105 @@ class SkillStore:
         )
         result.copies = [copy for copy in result.copies if copy.id not in gone]
         return result
+
+    async def rejoin_kept_copies(
+        self, session: AsyncSession, skill: Skill
+    ) -> list[str]:
+        """Move every agent still holding a kept copy of ``skill`` back onto
+        ``skill``, which its owner is sharing again. Returns those agents.
+
+        Only an agent that still holds the copy comes back: one that detached
+        it, and a duplicate someone made, are theirs. An agent that has
+        another skill of ``skill``'s short name keeps its copy, since one
+        agent can't have two. Copies no agent holds any more are deleted.
+
+        The caller holds ``skill``'s row lock; the copies are locked after it,
+        in id order, as when they were made. No agent row is locked: an
+        attachment moves by updating its ``skill_id``, as it did then.
+        """
+        tenant_id = require_tenant_id()
+        kept_ids = list(
+            (
+                await session.scalars(
+                    select(Skill.id)
+                    .where(
+                        Skill.tenant_id == tenant_id,
+                        Skill.kept_from_skill_id == skill.id,
+                    )
+                    .order_by(Skill.id.asc())
+                    .with_for_update()
+                )
+            ).all()
+        )
+        if not kept_ids:
+            return []
+        holders = (
+            await session.execute(
+                select(agent_skills.c.agent_id, agent_skills.c.skill_id).where(
+                    agent_skills.c.tenant_id == tenant_id,
+                    agent_skills.c.skill_id.in_(kept_ids),
+                )
+            )
+        ).all()
+        agent_ids = sorted({agent_id for agent_id, _ in holders})
+        # What else each agent has under the live skill's short name.
+        taken = (
+            await session.execute(
+                select(agent_skills.c.agent_id, Skill.id)
+                .join(Skill, Skill.id == agent_skills.c.skill_id)
+                .where(
+                    agent_skills.c.tenant_id == tenant_id,
+                    agent_skills.c.agent_id.in_(agent_ids),
+                    Skill.tenant_id == tenant_id,
+                    Skill.slug == skill.slug,
+                )
+            )
+        ).all()
+        has_live = {agent_id for agent_id, sid in taken if sid == skill.id}
+        clash = {
+            agent_id
+            for agent_id, sid in taken
+            if sid != skill.id and sid not in kept_ids
+        }
+        definitions = (
+            await session.execute(
+                select(AgentDefinition.agent_id, AgentDefinition.definition).where(
+                    AgentDefinition.tenant_id == tenant_id,
+                    AgentDefinition.agent_id.in_(agent_ids),
+                )
+            )
+        ).all()
+        for agent_id, definition in definitions:
+            built_in = (
+                (definition or {}).get("skills")
+                if isinstance(definition, dict)
+                else None
+            )
+            if any(
+                isinstance(entry, dict) and entry.get("name") == skill.slug
+                for entry in built_in or []
+            ):
+                clash.add(agent_id)
+        moved: list[str] = []
+        for agent_id, kept_id in holders:
+            if agent_id in clash:
+                continue
+            where = (
+                agent_skills.c.tenant_id == tenant_id,
+                agent_skills.c.agent_id == agent_id,
+                agent_skills.c.skill_id == kept_id,
+            )
+            if agent_id in has_live:
+                await session.execute(delete(agent_skills).where(*where))
+            else:
+                await session.execute(
+                    update(agent_skills).where(*where).values(skill_id=skill.id)
+                )
+                has_live.add(agent_id)
+            moved.append(agent_id)
+        await session.flush()
+        await self.delete_unused_kept_copies(session, kept_ids)
+        return sorted(set(moved))
 
     async def stop_sharing_for_owner(
         self, session: AsyncSession, owner_id: str, reason: KeptReason

@@ -1497,9 +1497,12 @@ async def list_skills(
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
     scope: Annotated[Literal["mine", "all", "hidden"], Query()] = "mine",
+    include_kept: Annotated[bool, Query()] = False,
 ) -> list[SkillSummary]:
     """The caller's skills, and with ``scope=all`` the ones other people in the
-    workspace share. Kept copies are not listed: they show on the agent.
+    workspace share. ``include_kept`` adds the copies the caller keeps of
+    skills other people stopped sharing, for the Library list; nothing that
+    attaches asks for them.
 
     With sharing off, ``all`` is the caller's own. ``scope=hidden`` is for a
     workspace admin while sharing is off: the skills other people share that
@@ -1515,7 +1518,11 @@ async def list_skills(
         return await _summaries_for(session, store, hidden, user, hidden=True)
     sharing_on = await store.sharing_on(session)
     skills = await store.list_readable(
-        session, user.id, include_shared=scope == "all" and sharing_on
+        session,
+        user.id,
+        include_shared=scope == "all" and sharing_on,
+        # A kept copy is someone else's content: hidden while sharing is off.
+        include_kept=include_kept and sharing_on,
     )
     return await _summaries_for(session, store, skills, user)
 
@@ -1621,9 +1628,13 @@ async def share_skill(
                     "and share the duplicate."
                 ),
             )
+        revisions: dict[str, int] = {}
         if bundle.skill.read_visibility != "public":
-            # No agent's content changes, so nothing restarts.
             await store.set_read_visibility(session, bundle.skill, "public")
+            # Agents still holding a copy kept when it stopped being shared
+            # are back on it, with whatever changed while it was private.
+            rejoined = await store.rejoin_kept_copies(session, bundle.skill)
+            revisions = await _notify_agent_skills_changed(session, rejoined)
         await session.commit()
     except HTTPException:
         raise
@@ -1635,6 +1646,7 @@ async def share_skill(
                 detail="This skill is being updated by another request. Try again.",
             ) from exc
         raise
+    _nudge_after_commit(revisions)
     return await _detail_for(session, store, bundle, user)
 
 
