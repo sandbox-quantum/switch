@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import os
 import re
 import time
 import traceback
@@ -368,6 +369,22 @@ class SlackReactionsRateLimited(RuntimeError):
 class SlackUser(BaseModel):
     name: str
     display_name: str
+
+
+def _slack_api_base_url() -> str | None:
+    """Optional operator override (`SLACK_API_BASE_URL`) for pointing the Slack
+    Web API client at a local simulator in E2E runs. Unset in production."""
+    raw = os.environ.get("SLACK_API_BASE_URL", "").strip()
+    if not raw:
+        return None
+    return raw if raw.endswith("/") else f"{raw}/"
+
+
+def _slack_web_client(token: str) -> AsyncWebClient:
+    base_url = _slack_api_base_url()
+    if base_url is not None:
+        return AsyncWebClient(token=token, base_url=base_url)
+    return AsyncWebClient(token=token)
 
 
 class SlackConnectionConfig(BridgeConnectionConfig):
@@ -984,7 +1001,7 @@ class SlackAdapter(PlatformAdapter):
         """
         config = SlackConnectionConfig.model_validate(connection_config)
         try:
-            auth = await AsyncWebClient(token=config.bot_token).auth_test()
+            auth = await _slack_web_client(config.bot_token).auth_test()
         except SlackApiError as exc:
             raise BridgeCredentialError(
                 f"Slack refused the bot token: {exc.response.get('error', exc)}"
@@ -1129,7 +1146,7 @@ class SlackAdapter(PlatformAdapter):
         self._on_user_joined = on_user_joined
         self._on_app_joined = on_app_joined
 
-        self._web_client = AsyncWebClient(token=self._config.bot_token)
+        self._web_client = _slack_web_client(self._config.bot_token)
 
         auth = await self._web_client.auth_test()
         if not auth.get("ok"):
