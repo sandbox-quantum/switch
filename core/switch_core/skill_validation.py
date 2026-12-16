@@ -593,8 +593,25 @@ def _top_level_entries(lines: list[str]) -> list[tuple[str | None, int, int]]:
         start = key_node.start_mark.line
         end_mark = value_node.end_mark
         end = end_mark.line + (1 if end_mark.column > 0 else 0)
-        while end > start + 1 and (
-            not lines[end - 1].strip() or lines[end - 1].startswith("#")
+        is_text = isinstance(value_node, yaml.ScalarNode)
+        if is_text:
+            is_block = value_node.style in ("|", ">")
+        else:
+            is_block = not value_node.flow_style
+        # A plain, quoted or flow value ends exactly where YAML says, even
+        # when its last line starts with `#`. A block value runs on past the
+        # blank lines and comments after it, up to the next key, and those
+        # are not its own. A block scalar takes an indented `#` line as text,
+        # so only a comment at the margin is left out of one.
+        while (
+            is_block
+            and end > start + 1
+            and (
+                not lines[end - 1].strip()
+                or (lines[end - 1] if is_text else lines[end - 1].lstrip()).startswith(
+                    "#"
+                )
+            )
         ):
             end -= 1
         key = key_node.value if isinstance(key_node, yaml.ScalarNode) else None

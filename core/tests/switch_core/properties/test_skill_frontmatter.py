@@ -29,7 +29,7 @@ from dataclasses import dataclass
 import hypothesis.strategies as st
 import pytest
 import yaml
-from hypothesis import example, given, note, settings
+from hypothesis import assume, example, given, note, settings
 
 from switch_core.skill_limits import get_skill_limits
 from switch_core.skill_validation import (
@@ -327,6 +327,9 @@ def _owned(key: str, wanted: str) -> st.SearchStrategy[tuple[str, ...]]:
         (f'{key}: "quoted and', '  carried over"'),
         (f'{key}: "quoted and', 'carried over at the margin"'),
         (f"{key}: 'single quoted and", "carried '' over'"),
+        # Carried over to a line that starts like a comment, and is not one.
+        (f'{key}: "quoted and', '#carried over"'),
+        (f"{key}: 'single quoted and", "#carried over'"),
         (f"{key}:", "  nested: 1", "  # with a comment", f"  {key}: inner"),
         (f"{key}:", *_LIST_AT_THE_MARGIN),
         (f"{key}: [a list,", "  carried over]"),
@@ -479,7 +482,21 @@ def _headers(draw: st.DrawFn, save: tuple[str, str, bool]) -> list[Entry]:
         # Mostly once; sometimes not at all, rarely twice.
         times = draw(st.sampled_from([0, 1, 1, 1, 1, 1, 1, 2]))
         entries += [(what, draw(_owned(what, wanted))) for _ in range(times)]
-    return list(draw(st.permutations(entries)))
+    ordered = list(draw(st.permutations(entries)))
+    # A line starting `- ` right after a key with nothing after it on its
+    # line, or after that key's list, is part of the list, not a line of its
+    # own, so where the key is the name or the description the save replaces
+    # it. Which entry such a line belongs to is what the checks below are
+    # told, so that order is not drawn.
+    assume(
+        not any(
+            what != "other"
+            and lines[0].split("#")[0].rstrip().endswith(":")
+            and following[1][0].startswith("-")
+            for (what, lines), following in zip(ordered, ordered[1:])
+        )
+    )
+    return ordered
 
 
 @st.composite
@@ -619,6 +636,7 @@ _EDITED = [
         ("description: |", "  a block", "", "  of text"),
         ("description: plain words", "  carried over"),
         ('description: "quoted and', 'carried over at the margin"'),
+        ('description: "quoted and', '#carried over, not a comment"'),
     )
 ]
 
@@ -724,3 +742,14 @@ def test_a_line_inside_another_keys_value_is_not_taken_for_the_description(
     assert saved is not None
     lines, _ = _split(saved)
     assert lines == ["name: notes", "description: new", *other]
+
+
+def test_comments_after_a_list_value_stay_when_the_value_is_replaced() -> None:
+    header = ("name: notes", "description:", "  - a", "# after", "  # after too")
+    content = "---\n" + "\n".join((*header, "license: MIT")) + "\n---\n# Hi\n"
+    saved = _saved(_Save("notes", "new", False, content))
+    assert saved is not None
+    lines, _ = _split(saved)
+    assert lines == ["name: notes", "description: new", "# after", "  # after too"] + [
+        "license: MIT"
+    ]
