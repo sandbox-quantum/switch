@@ -135,6 +135,21 @@ version of their own to them without also giving them a release of their own.
   images on each merge to `main` that touches the box or its workers, tagged
   `dev-<sha>` plus a moving `dev`, signed from its own workflow file. Tagged
   `switch-box-v` releases for pilot and production are unchanged.
+- **Connect WhatsApp with Switch's official app.** A server that sets
+  `WHATSAPP_APP_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_APP_CONFIGURATION_ID` and
+  `WHATSAPP_APP_VERIFY_TOKEN` (all four, with `MESSAGING_PUBLIC_URL`) offers
+  **Connect WhatsApp** in the Dashboard and Switch Console. It opens a Switch
+  page on the server's public address where the customer runs Meta's Embedded
+  Signup and picks their business account and number; Switch checks that Meta
+  granted that account, subscribes the app to it and registers the number, and
+  the connection appears in the workspace with nothing to paste. Every
+  connected account's messages arrive at one address,
+  `/messaging/whatsapp/events`, checked against the app secret and routed by
+  business account. Disconnecting unsubscribes the app from the account. A
+  customer who removes Switch in Meta Business Suite disconnects it too, and
+  the workspace's admins are emailed where rooms were linked. One number per
+  business account for now. A connection to your own Meta app works as before.
+  Built from Meta's documentation; not yet run against Meta.
 
 #### Changed
 - **Beta connectors are gated behind `beta_connectors`.** Stripe, Marketo,

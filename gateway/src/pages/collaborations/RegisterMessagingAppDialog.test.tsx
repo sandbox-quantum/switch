@@ -136,6 +136,43 @@ describe("RegisterMessagingAppDialog", () => {
     );
   });
 
+  it("connects WhatsApp through Switch's signup page, where the server offers its official app", async () => {
+    const tab = { location: { href: "" }, close: vi.fn() };
+    vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
+    api.fetchBridgeTypes.mockResolvedValue([
+      ...TYPES,
+      {
+        key: "whatsapp",
+        config_schema: { type: "object", properties: { access_token: { ...TOKEN, title: "Access Token" } } },
+        channel_creation_supported: false,
+        docs_slug: null,
+        directory_search_supported: false,
+        receives_webhooks: true,
+        public_address: true,
+      },
+    ]);
+    api.fetchInstallablePlatforms.mockResolvedValue(offered(["whatsapp"]));
+    api.fetchBridges
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([{ bridge_id: "wa", bridge_type: "whatsapp", display_name: "Acme Support (+1 555 0100)" }]);
+    api.beginAppInstall.mockResolvedValue("https://switch.example/messaging/whatsapp/signup?state=signed-state");
+    const { onSuccess } = renderDialog("whatsapp");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect WhatsApp" }));
+    expect(await screen.findByText("Waiting for WhatsApp…")).toBeTruthy();
+    expect(api.beginAppInstall).toHaveBeenCalledWith("whatsapp");
+    expect(tab.location.href).toBe("https://switch.example/messaging/whatsapp/signup?state=signed-state");
+    await waitFor(
+      () =>
+        expect(onSuccess).toHaveBeenCalledWith({
+          bridgeId: "wa",
+          displayName: "Acme Support (+1 555 0100)",
+          directorySearchSupported: false,
+        }),
+      { timeout: INSTALL_POLL_INTERVAL_MS + 2000 },
+    );
+  });
+
   it("starts again with a new install link, since the first one is spent once Slack has answered it", async () => {
     const tabs = [
       { location: { href: "" }, close: vi.fn() },

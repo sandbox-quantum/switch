@@ -42,6 +42,12 @@ def test_setting_none_is_the_ordinary_case() -> None:
     assert _config().whatsapp_app_id is None
 
 
+def test_all_four_blank_is_none_set() -> None:
+    """The standalone compose file passes each one through, empty when unset."""
+    config = _config(**{key: "" for key in _APP})
+    assert not config.whatsapp_app_id
+
+
 def test_setting_all_with_a_public_origin_is_accepted() -> None:
     config = _config(**_APP, messaging_public_url=_ORIGIN)
     assert config.whatsapp_app_configuration_id == _APP["whatsapp_app_configuration_id"]
