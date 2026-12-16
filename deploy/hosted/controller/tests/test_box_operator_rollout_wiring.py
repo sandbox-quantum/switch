@@ -1071,3 +1071,30 @@ def test_a_critical_backlog_drains_chunk_by_chunk_with_a_claim_between_each() ->
     assert rounds == 7  # 150 a chunk
     # A claim after every chunk, without the long wait while there's more to move.
     assert events[0] == "claim wait=False moved=150" and events[5] == "claim wait=False moved=900"
+
+
+def test_while_boxes_are_behind_on_a_critical_update_passes_come_every_few_seconds() -> None:
+    from switch_hosted_controller.box_operator import CRITICAL_RECHECK_S
+
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A}
+    rollout_kube = RolloutKube([BOX_A])
+    rollout_kube.sts[BOX_A]["spec"]["replicas"] = 1  # awake: Core is to stop it
+    clock = Clock()
+    op = operator(kube, rollout_kube, clock, rollout={"urgency": "critical"})
+    op.run_once()
+    reads = rollout_kube.reads
+    clock.now += CRITICAL_RECHECK_S
+    op.run_once()
+    assert rollout_kube.reads > reads  # passed again within seconds, not a minute
+    # Nothing left behind on critical: back to a pass a minute.
+    rollout_kube.sts[BOX_A]["spec"]["replicas"] = 0
+    clock.now += CRITICAL_RECHECK_S
+    op.run_once()  # moves it
+    clock.now += CRITICAL_RECHECK_S
+    op.run_once()
+    reads = rollout_kube.reads
+    clock.now += CRITICAL_RECHECK_S
+    op.run_once()
+    assert rollout_kube.reads == reads
+    assert CRITICAL_RECHECK_S <= 10

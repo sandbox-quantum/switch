@@ -205,6 +205,9 @@ class Rollout:
     # Critical boxes asleep that the last pass left for the chunks right after it (not saved: the next pass finds
     # them again).
     backlog: list[str] = field(default_factory=list)
+    # How many boxes the last pass found behind on a critical update, still to move (not saved): while any are, the
+    # operator passes every few seconds.
+    critical_left: int = 0
     # Canaries on the target that are asleep while the gate holds, for Core to wake (not saved).
     wake: frozenset[str] = frozenset()
     # Since when the canary gate has held everyone else back, and whether that has been alerted.
@@ -495,6 +498,7 @@ def rollout_pass(
         state.generation += 1
         logger.info("Box image rollout goes on after a hold: generation=%d", state.generation)
     state.held = held_now
+    state.critical_left = 0
     if settings.paused:
         state.movable = frozenset()
         logger.info("Box image rollout paused.")
@@ -701,6 +705,7 @@ def _move_pass(
     the canary gate holds (`gated`), only the canaries can stall it: boxes on a dropped image move whenever they
     sleep, and hold no one up."""
     state.movable = frozenset(ns for boxes in groups.values() for ns in boxes)
+    state.critical_left = len(groups.get("critical", []))
     # Under the speed limit: canaries first, then boxes Core put to sleep for this update (awake and movable at
     # the last pass, asleep now), so they wake on the new image soon, then boxes on a dropped image, then the rest.
     put_to_sleep = state.awake_movable

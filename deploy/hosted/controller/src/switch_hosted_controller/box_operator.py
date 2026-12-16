@@ -618,6 +618,8 @@ AGENT_EGRESS = "agent-egress"
 EGRESS_RECHECK_S = 300.0
 # How often the update pass runs: it reads every live box's StatefulSet, so not on every claim round.
 ROLLOUT_RECHECK_S = 60.0
+# While boxes are behind on a critical update, a pass every few seconds instead: a critical update puts speed first.
+CRITICAL_RECHECK_S = 5.0
 # Core's word on the health of the boxes whose wake is being checked (`Health`): asked after each pass. A Core from
 # before has no such route (404): asked again only after INVENTORY_RETRY_S, and meanwhile the pass goes on readiness
 # and the soak alone.
@@ -2490,7 +2492,8 @@ class BoxOperator:
         if self._rollout.backlog:
             self._drain(now)
             return
-        if self._rollout_checked is not None and now - self._rollout_checked < ROLLOUT_RECHECK_S:
+        every = CRITICAL_RECHECK_S if self._rollout.critical_left else ROLLOUT_RECHECK_S
+        if self._rollout_checked is not None and now - self._rollout_checked < every:
             return
         self._rollout_checked = now
         rollout = self._config.rollout
