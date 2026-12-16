@@ -337,6 +337,38 @@
       },
       {
         "group": "",
+        "name": "squid-passwd-16",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-17",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-18",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-19",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
         "name": "squid-passwd-2",
         "namespace": "egress-proxy",
         "resource": "secrets",
@@ -345,7 +377,103 @@
       },
       {
         "group": "",
+        "name": "squid-passwd-20",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-21",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-22",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-23",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-24",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-25",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-26",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-27",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-28",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-29",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
         "name": "squid-passwd-3",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-30",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-31",
         "namespace": "egress-proxy",
         "resource": "secrets",
         "subresource": "",
@@ -537,6 +665,38 @@
       },
       {
         "group": "",
+        "name": "squid-passwd-16",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-17",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-18",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-19",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
+        "group": "",
         "name": "squid-passwd-2",
         "namespace": "egress-proxy",
         "resource": "secrets",
@@ -545,7 +705,103 @@
       },
       {
         "group": "",
+        "name": "squid-passwd-20",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-21",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-22",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-23",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-24",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-25",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-26",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-27",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-28",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-29",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
+        "group": "",
         "name": "squid-passwd-3",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-30",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "patch"
+      },
+      {
+        "group": "",
+        "name": "squid-passwd-31",
         "namespace": "egress-proxy",
         "resource": "secrets",
         "subresource": "",

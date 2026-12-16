@@ -732,7 +732,7 @@ def test_the_api_reads_and_patches_each_shard_by_name():
         {"data": {"passwd-3": base64.b64encode(b"box-b:h\n").decode(), "old.3.agents": None}},
     )
     assert passwd_shard_secret(0) == "squid-passwd-0"
-    assert passwd_shard_secret(PASSWD_SHARDS - 1) == "squid-passwd-15"
+    assert passwd_shard_secret(PASSWD_SHARDS - 1) == "squid-passwd-31"
 
 
 def test_a_missing_shard_is_named_in_the_log(caplog):
@@ -976,3 +976,43 @@ def test_a_boxs_login_shard_and_login_stay_when_its_parts_change():
         == held
         == [before.shard]
     )
+
+
+# ---- C3: 50,000 boxes fit, and a full layout still takes removed logins out ----
+
+
+def test_c3_fifty_thousand_boxes_fit_in_32_login_shards():
+    """The box ceiling's limit: every object at most three quarters of the API's limit (about half, measured),
+    where 16 shards would fill at about 47,000."""
+    assert PASSWD_SHARDS == 32
+    boxes = _many(50_000)
+    kube = FakeKube(_logins(boxes))
+    kube.files = {}
+    _run(kube, boxes, "sharded")
+    sizes = _sizes(kube)
+    assert max(sizes.values()) < egress_lists.OBJECT_WARN, sorted(sizes.values())[-3:]
+    assert sizes[BOXES_CONFIGMAP] < OBJECT_LIMIT // 3
+
+
+@pytest.mark.parametrize("layout", ["shared", "sharded"])
+def test_c3_a_full_layout_writes_nothing_new_but_takes_removed_logins_out(
+    monkeypatch, layout, caplog
+):
+    """Too full to write: a new box waits (fail closed), and a box removed since loses its login all the same:
+    its hash lines go from `squid-passwd` and every shard. Never a removed login kept."""
+    boxes = every_kind_of_box(False, False)
+    kube = FakeKube(_logins(boxes))
+    _run(kube, boxes, layout)
+    gone, new = boxes[0], BoxEgress("agents-user-k1-new", ())
+    kube.logins[new.namespace] = {}
+    files_before = dict(kube.files)
+    monkeypatch.setattr(egress_lists, "OBJECT_LIMIT", 200)
+    with caplog.at_level("ERROR"), pytest.raises(EgressConfigError):
+        _run(kube, [*boxes[1:], new], layout)
+    users = set(passwd_hashes(kube.passwd_text))
+    for n, shard in enumerate(kube.shards):
+        users |= set(passwd_hashes((shard or {}).get(f"passwd-{n}", "")))
+    assert gone.user not in users and new.user not in users
+    assert {b.user for b in boxes[1:] if b.fixed_hosts is None} <= users
+    assert kube.files == files_before  # nothing else written
+    assert "Egress ALERT" in caplog.text and "removed login(s) taken out" in caplog.text
