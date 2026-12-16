@@ -132,10 +132,13 @@ export function SkillCallout({
 export function SkillAgentChips({
   agents,
   onDetach,
+  trailing,
 }: {
   agents: readonly SkillAttachedAgent[];
   /** Offer Detach on each agent: a kept copy's page, where that is all there is to do. */
   onDetach?: (agent: SkillAttachedAgent) => void;
+  /** Optional trailing chip (e.g. "+ Attach") rendered at the end of the chip row. */
+  trailing?: ReactNode;
 }) {
   if (onDetach) {
     return (
@@ -163,7 +166,7 @@ export function SkillAgentChips({
     );
   }
   return (
-    <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
+    <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap", alignItems: "center" }}>
       {agents.map((agent) => (
         <Chip
           key={agent.id}
@@ -179,6 +182,7 @@ export function SkillAgentChips({
           variant="outlined"
         />
       ))}
+      {trailing}
     </Stack>
   );
 }

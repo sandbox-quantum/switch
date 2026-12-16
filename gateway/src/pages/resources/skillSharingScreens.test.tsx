@@ -466,3 +466,87 @@ describe("when the sharing state can't be read", () => {
     expect(screen.getByText(/^Couldn't load the notices of removed skills/)).toBeTruthy();
   });
 });
+
+describe("attaching from the skill page (picker and + Attach chip)", () => {
+  it("offers Attach to agent on your own skill and attaches an old-controller agent with a warning", async () => {
+    const calls = answer({
+      "GET /skills/s1": [200, skill()],
+      "GET /management/agents": [
+        200,
+        [
+          {
+            agent_id: "a-old",
+            name: "ops-helper",
+            display_name: "Ops helper",
+            can_edit: true,
+            controller_supports_skills: false,
+            controller_kind: "console",
+            controller_name: "Studio Mac",
+          },
+        ],
+      ],
+      "GET /agents/a-old/skills": [200, []],
+      "POST /agents/a-old/skills/s1": [201, skill()],
+    });
+    openSkill();
+    const attachBtn = await screen.findByRole("button", { name: /Attach to agent/ });
+    expect(screen.getByText("None of your agents yet.")).toBeTruthy();
+    fireEvent.click(attachBtn);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Yours. Changes you save reach these agents automatically.")).toBeTruthy();
+    expect(
+      within(dialog).getByText(
+        "Switch Console on Studio Mac is too old to deliver skills. It'll be attached now and starts working once Switch Console there is updated.",
+      ),
+    ).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /Ops helper/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Attach to 1 agent" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/agents/a-old/skills/s1")).toBe(true));
+  });
+
+  it("uses the + Attach chip on a shared skill to omit attached agents, show blocks/scripts, and attach in one tap", async () => {
+    const shared = theirs({
+      id: "s1",
+      slug: "triage",
+      title: "Triage",
+      has_scripts: true,
+      attached_agents: [{ id: "a1", name: "scout", display_name: "Scout", controller_supports_skills: true }],
+    });
+    const calls = answer({
+      "GET /skills/s1": [200, shared],
+      "GET /management/agents": [
+        200,
+        [
+          { agent_id: "a1", name: "scout", display_name: "Scout", can_edit: true, controller_supports_skills: true },
+          { agent_id: "a2", name: "clash", display_name: "Clash", can_edit: true, controller_supports_skills: true },
+          {
+            agent_id: "a3",
+            name: "helper",
+            display_name: "Helper",
+            can_edit: true,
+            controller_supports_skills: false,
+            controller_kind: "ec2",
+          },
+        ],
+      ],
+      "GET /agents/a1/skills": [200, [shared]],
+      "GET /agents/a2/skills": [200, [{ id: "s-other", slug: "triage" }]],
+      "GET /agents/a3/skills": [200, []],
+      "POST /agents/a3/skills/s1": [201, shared],
+    });
+    openSkill();
+    const chip = await screen.findByRole("button", { name: "Attach to an agent" });
+    fireEvent.click(chip);
+
+    const list = await screen.findByRole("list", { name: "Attach to an agent" });
+    expect(screen.getByText(/includes scripts/)).toBeTruthy();
+    expect(within(list).queryByText("Scout")).toBeNull();
+    expect(within(list).getByText("already has a skill called triage")).toBeTruthy();
+    expect(within(list).getByText("needs an update")).toBeTruthy();
+
+    fireEvent.click(within(list).getByRole("button", { name: /Helper/ }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/agents/a3/skills/s1")).toBe(true));
+  });
+});

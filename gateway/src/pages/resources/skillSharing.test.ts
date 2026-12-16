@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type SkillKept } from "../../data/api";
 import {
   attachBlock,
+  attachSuccessNotice,
   duplicatedText,
   isSkillGone,
   keptPageText,
   keptRowText,
+  outdatedControllerAttachWarning,
   removalNoticeText,
   removeQuestionText,
   removedText,
@@ -93,12 +95,11 @@ describe("skill sharing words", () => {
     );
   });
 
-  it("says why an agent cannot take a skill, the id match first", () => {
+  it("says why an agent cannot take a skill, allowing old controllers with a warning", () => {
     const skill = { id: "s1", slug: "release-notes" };
-    const base = { skill, controllerSupportsSkills: true, attached: [], maxSkillsPerAgent: 2 };
+    const base = { skill, attached: [], maxSkillsPerAgent: 2 };
     expect(attachBlock(base)).toBeNull();
-    expect(attachBlock({ ...base, controllerSupportsSkills: false, attached: [skill] })?.kind).toBe("attached");
-    expect(attachBlock({ ...base, controllerSupportsSkills: false })?.text).toBe("its device needs an update");
+    expect(attachBlock({ ...base, attached: [skill] })?.kind).toBe("attached");
     expect(attachBlock({ ...base, attached: [{ id: "s2", slug: "release-notes" }] })?.text).toBe(
       "already has a skill called release-notes",
     );
@@ -111,6 +112,27 @@ describe("skill sharing words", () => {
         ],
       })?.text,
     ).toBe("has 2 skills, the most it can have");
+
+    expect(outdatedControllerAttachWarning({ controller_kind: "console", controller_name: "Studio Mac" })).toBe(
+      "Switch Console on Studio Mac is too old to deliver skills. It'll be attached now and starts working once Switch Console there is updated.",
+    );
+    expect(outdatedControllerAttachWarning({ controller_kind: "ec2", controller_name: "Cloud" })).toBe(
+      "Your Switch Cloud device is still on an older version. It updates by itself, and the skill starts working once it has. Nothing to do.",
+    );
+    expect(outdatedControllerAttachWarning({ controller_kind: "agent_controller", controller_name: "Build Box" })).toBe(
+      "The agent controller on Build Box is too old to deliver skills. It'll be attached now and starts working once it's updated.",
+    );
+    expect(outdatedControllerAttachWarning({})).toContain("on its device");
+    expect(
+      attachSuccessNotice([
+        {
+          label: "Ops helper",
+          controller_supports_skills: false,
+          controller_kind: "console",
+          controller_name: "Studio Mac",
+        },
+      ]),
+    ).toBe("Attached to Ops helper. Ops helper gets it once Switch Console on Studio Mac is updated.");
   });
 
   it("doesn't take a missing agent for a skill that stopped being shared", () => {

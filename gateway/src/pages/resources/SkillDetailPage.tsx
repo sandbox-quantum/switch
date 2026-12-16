@@ -1,4 +1,4 @@
-import { ArrowLeft, Lock, RefreshCw, Trash2, Users } from "lucide-react";
+import { ArrowLeft, Lock, Plus, RefreshCw, Trash2, Users } from "lucide-react";
 import {
   Alert,
   Box,
@@ -37,7 +37,9 @@ import {
   validateSkillDescriptionInput,
   validateSkillNameInput,
 } from "@switch-console/chat-ui/model/skill-frontmatter";
+import AttachSkillDialog from "./AttachSkillDialog";
 import ImportSkillDialog from "./ImportSkillDialog";
+import SkillAttachChip from "./SkillAttachChip";
 import SkillFilesEditor, {
   type EditableCompanionFile,
   hasWebCompanionFileErrors,
@@ -131,6 +133,7 @@ export default function SkillDetailPage() {
   const [deleting, setDeleting] = useState(false);
   const [reimportOpen, setReimportOpen] = useState(false);
   const [reimportUnsavedOpen, setReimportUnsavedOpen] = useState(false);
+  const [attachOpen, setAttachOpen] = useState(false);
 
   // The page stays mounted when a duplicate opens its copy, so an answer about
   // the skill it showed before can arrive late. Only the latest load is taken.
@@ -460,6 +463,13 @@ export default function SkillDetailPage() {
           actions={
             <Stack direction="row" spacing={1}>
               <Button
+                variant="contained"
+                startIcon={<Plus size="1em" />}
+                onClick={() => setAttachOpen(true)}
+              >
+                Attach to agent…
+              </Button>
+              <Button
                 variant="outlined"
                 startIcon={<RefreshCw size="1em" />}
                 onClick={() => {
@@ -616,11 +626,41 @@ export default function SkillDetailPage() {
         <Typography variant="h6">Attached agents</Typography>
         <Typography variant="subtitle2">Yours</Typography>
         {skill.attached_agents.length === 0 ? (
-          <Typography variant="body2" sx={{ color: "text.secondary" }}>
-            None of your agents yet. Open an agent&apos;s Skills section to attach it.
-          </Typography>
+          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap", alignItems: "center" }}>
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
+              None of your agents yet.
+            </Typography>
+            <SkillAttachChip
+              skill={skill}
+              onAttached={(message) => {
+                setNotice(message);
+                void refreshAgents();
+              }}
+              onGone={() => {
+                setDirty(false);
+                navigate(SKILLS_PATH, { replace: true, state: { notice: "This skill was deleted." } satisfies SkillPageState });
+              }}
+              onOpenPicker={() => setAttachOpen(true)}
+            />
+          </Stack>
         ) : (
-          <SkillAgentChips agents={skill.attached_agents} />
+          <SkillAgentChips
+            agents={skill.attached_agents}
+            trailing={
+              <SkillAttachChip
+                skill={skill}
+                onAttached={(message) => {
+                  setNotice(message);
+                  void refreshAgents();
+                }}
+                onGone={() => {
+                  setDirty(false);
+                  navigate(SKILLS_PATH, { replace: true, state: { notice: "This skill was deleted." } satisfies SkillPageState });
+                }}
+                onOpenPicker={() => setAttachOpen(true)}
+              />
+            }
+          />
         )}
         {/* Counts only: other people's agents are not the owner's to see. */}
         {shared && (
@@ -698,6 +738,25 @@ export default function SkillDetailPage() {
         </DialogActions>
       </Dialog>
 
+      {attachOpen && (
+        <AttachSkillDialog
+          skill={skill}
+          onClose={() => setAttachOpen(false)}
+          onDone={(result, message) => {
+            setAttachOpen(false);
+            if (result === "gone") {
+              setDirty(false);
+              navigate(SKILLS_PATH, {
+                replace: true,
+                state: { notice: message ?? "This skill was deleted." } satisfies SkillPageState,
+              });
+              return;
+            }
+            if (message) setNotice(message);
+            void refreshAgents();
+          }}
+        />
+      )}
       <SuccessSnackbar message={notice} onClose={() => setNotice(null)} />
 
       {reimportOpen && (
