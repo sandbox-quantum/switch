@@ -12,11 +12,17 @@ import functools
 import ipaddress
 import logging
 import os
+from typing import TypedDict
 from urllib.parse import urlsplit
 
 from slack_sdk.web.async_client import AsyncWebClient
 
 logger = logging.getLogger(__name__)
+
+
+class SlackClientKwargs(TypedDict, total=False):
+    token: str
+    base_url: str
 
 
 def is_loopback_host(host: str) -> bool:
@@ -52,9 +58,9 @@ def slack_api_base_url() -> str | None:
     return normalized
 
 
-def slack_client_kwargs(token: str | None = None) -> dict[str, str]:
+def slack_client_kwargs(token: str | None = None) -> SlackClientKwargs:
     """Keyword arguments for `AsyncWebClient(...)` honoring `SLACK_API_BASE_URL`."""
-    kwargs: dict[str, str] = {}
+    kwargs: SlackClientKwargs = {}
     if token is not None:
         kwargs["token"] = token
     base_url = slack_api_base_url()

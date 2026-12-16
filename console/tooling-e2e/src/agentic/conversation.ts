@@ -128,7 +128,7 @@ export async function waitForAgentReplies(params: {
     }
 
     const posts = [...latest.values()].sort((a, b) => a.createdAtMs - b.createdAtMs);
-    const said = posts.filter((post) => !post.isStatusCard);
+    const said = posts.filter((post) => !post.isStatusCard && post.text.trim().length > 0);
     const states = posts.map((post) => post.turnState).filter((state) => state !== null);
 
     if (!interruptFired && onRunning !== undefined && states.includes('running')) {
@@ -192,6 +192,11 @@ export async function waitForAgentReplies(params: {
         : said.length > 0 && allRequiredSpoke && (ended || (states.length === 0 && quietLongEnough));
 
       if (settled) {
+        if (onRunning !== undefined && !interruptFired) {
+          throw new NoReplyError(
+            `Mid-turn interrupt never fired: the turn settled before status reached 'running' for «${promptText}».`
+          );
+        }
         return groupRepliesByAgent(said, agentsByBotId);
       }
     }
@@ -261,7 +266,7 @@ export function reconcileAgentPosts(
     }
   }
   const missing = channelPosts
-    .filter((post) => !post.isStatusCard && !seenIds.has(post.id))
+    .filter((post) => !post.isStatusCard && post.text.trim().length > 0 && !seenIds.has(post.id))
     .sort((a, b) => a.createdAtMs - b.createdAtMs);
   if (missing.length === 0) return [...turns];
 
@@ -310,7 +315,7 @@ export async function observeSilence(params: {
 
   for (;;) {
     for (const post of await platform.postsFrom({ channelId, authorIds: agentBotIds, sinceMs })) {
-      if (!post.isStatusCard || post.turnState !== null) {
+      if ((!post.isStatusCard && post.text.trim().length > 0) || post.turnState !== null) {
         seen.set(post.id, post);
       }
     }

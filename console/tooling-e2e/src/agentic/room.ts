@@ -228,6 +228,7 @@ async function provisionSlackScenarioEnvironment(
       const document = {
         room: {
           description: `${scenario.header.id} (${spec.id}): Switch E2E Slack scenario (run ${base.runId}).`,
+          channel_type: 'channel_public',
           ...spec.config,
           name: names.name(roomSpecs.length === 1 ? 'sroom' : `sr${idx + 1}`),
           bridge: bridge.displayName,
