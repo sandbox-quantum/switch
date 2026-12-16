@@ -6,7 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.db.models import RoomGroup, User
+from switch_core.db.models import RoomGroup, User, require_tenant_id
 from switch_core.db.stores.room_group_store import (
     RoomGroupNameTaken,
     RoomGroupStore,
@@ -167,7 +167,8 @@ async def assign_rooms_to_group(
     # Before the lookup: whether a group exists is not for someone who may
     # not file into it.
     require_group_filing_or_403(is_admin)
-    if await room_group_store.get(session, group_id) is None:
+    group = await room_group_store.get(session, group_id)
+    if group is None or getattr(group, "tenant_id", None) != require_tenant_id():
         raise HTTPException(status_code=404, detail="Room group not found")
 
     principal = caller_principal(user, is_admin)
