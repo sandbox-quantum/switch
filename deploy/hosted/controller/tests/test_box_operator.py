@@ -2584,6 +2584,42 @@ def test_a_claimed_removal_is_listed_then_confirmed_once_the_namespace_and_volum
     assert core.gone == [(GONE_MACHINE, RTOKEN)]
 
 
+def test_a_removal_waiting_on_volumes_is_let_go_with_an_alert_and_the_next_one_is_claimed(caplog):
+    now = [1000.0]
+    kube, core = FakeKube(), FakeCore()
+    other = "88888888-8888-4888-8888-888888888888"
+    other_ns = "agents-box-k1-00000000000000dd"
+    kube.pvs = {GONE_NS: 2}
+    core.removals = [_claim(), _claim(machine=other, ns=other_ns, token="next-token-0123456789abcdefghij")]
+    op = BoxOperator(core, kube, cfg(), clock=lambda: now[0])
+    with caplog.at_level(logging.WARNING):
+        op.removal_once()  # claimed, listed; the namespace is gone but 2 volumes still name it
+    assert "still name it" in caplog.text
+    now[0] += 9 * 60
+    op.removal_once()
+    assert op._removal is not None and core.__dict__.get("gone", []) == []  # still within the wait
+    now[0] += 60
+    with caplog.at_level(logging.ERROR):
+        op.removal_once()  # past the wait: let go, never confirmed
+    assert "ALERT" in caplog.text and op._removal is None
+    assert core.__dict__.get("gone", []) == []
+    op.removal_once()  # the next removal is claimed and, with no volumes, confirmed
+    assert core.gone == [(other, "next-token-0123456789abcdefghij")]
+
+
+def test_volumes_that_go_within_the_wait_are_confirmed_as_before():
+    now = [1000.0]
+    kube, core = FakeKube(), FakeCore()
+    kube.pvs = {GONE_NS: 1}
+    core.removals = [_claim()]
+    op = BoxOperator(core, kube, cfg(), clock=lambda: now[0])
+    op.removal_once()
+    now[0] += 5 * 60
+    kube.pvs = {}
+    op.removal_once()
+    assert core.gone == [(GONE_MACHINE, RTOKEN)]
+
+
 def test_a_slow_removal_is_confirmed_with_its_first_token_however_many_passes_it_takes():
     kube, core = FakeKube(), FakeCore()
     _made(kube)

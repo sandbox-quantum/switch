@@ -59,6 +59,10 @@ from .registration_codes import REGISTERED_KEY
 
 logger = logging.getLogger(__name__)
 
+# How long a removal whose namespace is gone waits on persistent volumes that still name it before it's let go with
+# an alert. Under Core's 15-minute claim lease, so the next claim skips it (still leased) and takes the next removal.
+REMOVAL_VOLUME_WAIT = 10 * 60
+
 USER_RE = re.compile(r"k1-[0-9a-f]{16}")
 NAMESPACE_RE = BOX_NAMESPACE_RE  # exact, both shapes, as the admission policy (P1) (`box_names`)
 MACHINE_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -2254,7 +2258,9 @@ class BoxOperator:
                 logger.info("Box %s retired: listed for removal.", held["namespace"])
             if self._kube.get_namespace(held["namespace"]) is not None:
                 return  # the remover deletes it; looked at again next pass
-            if self._kube.volumes_left(held["namespace"]):
+            left = self._kube.volumes_left(held["namespace"])
+            if left:
+                self._wait_on_volumes(held, left)
                 return
             if self._core.removal_gone(held["machine_id"], held["claim_token"]):
                 logger.info("Box %s removed: told Core.", held["namespace"])
@@ -2265,6 +2271,29 @@ class BoxOperator:
             self._removal = None
         except Exception as error:  # one removal's trouble never stops making boxes
             logger.warning("Removal not taken further this pass (%s).", type(error).__name__)
+
+    def _wait_on_volumes(self, held: dict[str, Any], left: int) -> None:
+        """The namespace is gone but persistent volumes still name it. Never confirmed gone while they exist (a disk
+        with someone's files would be forgotten), but never held for ever either: past `REMOVAL_VOLUME_WAIT`, inside
+        Core's lease, the removal is let go with an alert, so the next claim takes the next removal rather than this
+        one. Core offers this one again once its lease lapses."""
+        now = self._clock()
+        since = held.setdefault("volumes_since", now)
+        if now == since:
+            logger.warning(
+                "Box %s: namespace gone, %d persistent volume(s) still name it; waiting before telling Core.",
+                held["namespace"],
+                left,
+            )
+        if now - since >= REMOVAL_VOLUME_WAIT:
+            logger.error(
+                "Box operator ALERT: box %s's namespace is gone but %d persistent volume(s) still name it after %d "
+                "minutes; letting the removal go (not confirmed) so others aren't held behind it.",
+                held["namespace"],
+                left,
+                int(REMOVAL_VOLUME_WAIT // 60),
+            )
+            self._removal = None
 
     def _checked_removal(self, claim: dict) -> dict[str, Any] | None:
         machine_id, namespace, token = (
