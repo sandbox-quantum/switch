@@ -1,28 +1,260 @@
-"""`read_skill`: read a Switch skill (SKILL.md or a companion file) attached to this agent."""
+"""Agent MCP skill tools: `read_skill`, `list_skills`, `save_skill`, `attach_skill`, `detach_skill`."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.bridges.agent.operations.context import get_agent_id, get_protocol
-from switch_core.bridges.agent.operations.registry import operation
-from switch_core.db.models import AgentDefinition, require_tenant_id
+from switch_core.agent_exposure import others_can_address
+from switch_core.bridges.agent.operations.agent_management import (
+    acting_owner_id,
+    management_permission,
+    management_port,
+)
+from switch_core.bridges.agent.operations.context import (
+    get_agent_id,
+    get_protocol,
+)
+from switch_core.bridges.agent.operations.registry import gated_operation, operation
+from switch_core.bridges.agent.operations.turn_asker import (
+    open_agent_it_answers,
+    turn_asker,
+)
+from switch_core.db.audit import AuditAction, record_audit_event
+from switch_core.db.models import (
+    Agent,
+    AgentController,
+    AgentDefinition,
+    Skill,
+    User,
+    require_tenant_id,
+)
 from switch_core.db.session_scope import tenant_session
-from switch_core.db.stores.skill_store import SKILL_MAIN_PATH, SkillStore
+from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
+from switch_core.db.stores.agent_store import AgentStore
+from switch_core.db.stores.skill_store import (
+    SKILL_MAIN_PATH,
+    KeptCopyNotAttachable,
+    SkillStore,
+)
 from switch_core.feature_flags import skills_enabled
 from switch_core.skill_validation import (
+    extract_frontmatter_description,
     log_unrenderable_skill_once,
     merge_assignment_skills,
     normalize_skill_file_path,
+    render_skill_markdown,
     render_skill_markdown_cached,
+    validate_skill_content,
+    validate_skill_description,
+    validate_skill_files,
     validate_skill_name,
+    validate_skill_title,
+    validate_skill_total_bytes,
+)
+from switch_core.skills_service import (
+    attach_skill_to_agent_checked,
+    notify_agent_skills_changed,
+    nudge_after_commit,
 )
 
+#: Registry group for the Library skill tools (`list_skills`, `save_skill`,
+#: `attach_skill`, `detach_skill`). Enabled only when the `skills` feature flag
+#: is on; `read_skill` stays always registered for built-in template skills.
+SKILL_LIBRARY_OPERATIONS = "skills"
+_ISOLATED_SKILLS_FEATURE = "skills.isolated"
+
 _SKILL_STORE = SkillStore()
+_AGENT_STORE = AgentStore()
+_DEFINITION_STORE = AgentDefinitionStore()
 _logger = logging.getLogger(__name__)
+
+
+def _require_skills_enabled(protocol: Any) -> None:
+    if not skills_enabled(protocol.config.feature_flags):
+        raise ValueError("Skills are not enabled on this Switch server.")
+
+
+def _is_unique_violation(exc: IntegrityError) -> bool:
+    orig = exc.orig
+    if orig is None:
+        return False
+    sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    return sqlstate == "23505"
+
+
+async def _load_caller_agent(session: AsyncSession, agent_id: str) -> Agent:
+    agent = await _AGENT_STORE.get(session, agent_id)
+    if agent is None:
+        raise ValueError(f"Unknown agent: {agent_id}")
+    return agent
+
+
+async def _require_owner_turn(
+    protocol: Any, session: AsyncSession, agent: Agent, action: str
+) -> tuple[str, User]:
+    """Ensure `agent` has an acting owner and that this turn was asked by that owner.
+
+    Uses the shared `turn_asker` check together with its `"unknown"` fallback:
+    when Switch cannot tell who asked, the call is allowed only for an agent
+    that nobody other than its owner and their agents can address, where none
+    of those agents takes requests from anyone else either.
+    """
+    owner_id = await acting_owner_id(session, agent)
+    owner = await session.get(User, owner_id) if owner_id is not None else None
+    if owner is None:
+        raise PermissionError(
+            f"Agent {agent.name} has no owner, so it cannot {action} skills."
+        )
+    asker = await turn_asker(session, agent, owner.id)
+    if asker == "someone else":
+        raise PermissionError(
+            f"Only {owner.name}, who owns {agent.name}, can have it {action} "
+            "skills, and this request isn't only theirs: someone else's message "
+            "is part of it. The agent's owner has to ask."
+        )
+    if asker in ("unknown", "stale") and await others_can_address(session, agent):
+        if asker == "stale":
+            raise PermissionError(
+                f"Agent {agent.name} takes requests from people other than its "
+                "owner, and a turn in progress has been running for over 30 "
+                "minutes so Switch couldn't confirm this request is its "
+                f"owner's; it cannot {action} skills. The agent's owner can "
+                "try again when the current turn ends, or make the agent "
+                "answer only them."
+            )
+        raise PermissionError(
+            f"Agent {agent.name} takes requests from people other than its "
+            "owner, and Switch couldn't confirm this request is its owner's, "
+            f"so it cannot {action} skills. The agent's owner has to ask in a "
+            "new message, or make the agent answer only them."
+        )
+    relay = (
+        await open_agent_it_answers(
+            protocol.agent_store, session, agent, owner_id=owner.id
+        )
+        if asker in ("unknown", "stale")
+        else None
+    )
+    if relay is not None:
+        if asker == "stale":
+            raise PermissionError(
+                f"Agent {agent.name} takes requests from its owner's other "
+                f"agents, and one of them, {relay}, takes requests from other "
+                "people, and a turn in progress has been running for over 30 "
+                "minutes so Switch couldn't confirm the requester; it cannot "
+                f"{action} skills. The agent's owner can try again when the "
+                f"current turn ends, or make {relay} answer only its owner "
+                "(or its owner and their agents)."
+            )
+        raise PermissionError(
+            f"Agent {agent.name} takes requests from its owner's other agents, "
+            f"and one of them, {relay}, takes requests from other people, so "
+            f"it cannot {action} skills when the requester can't be confirmed. "
+            f"The agent's owner has to ask directly, or make {relay} answer "
+            "only its owner (or its owner and their agents)."
+        )
+    return owner.id, owner
+
+
+async def _require_management_permission() -> None:
+    """Require `can_manage_agents`, workspace permission, and server-level agent management."""
+    permission = await management_permission()
+    if isinstance(permission, str):
+        raise PermissionError(permission)
+    if management_port() is None:
+        raise PermissionError(
+            "Agent management is not turned on on this Switch server, so this "
+            "agent cannot manage skills on another agent."
+        )
+
+
+async def _resolve_target_agent(
+    session: AsyncSession,
+    caller: Agent,
+    owner_id: str,
+    target_agent_name: str | None,
+) -> Agent:
+    """Resolve the target agent for attach/detach.
+
+    Targeting another agent requires both `can_manage_agents` and
+    `management_permission()`, and the target must belong to the same owner.
+    """
+    if (
+        target_agent_name is None
+        or not target_agent_name.strip()
+        or target_agent_name.strip() in {caller.name, caller.id}
+    ):
+        return caller
+    wanted = target_agent_name.strip()
+    await _require_management_permission()
+    tenant_id = require_tenant_id()
+    matches = list(
+        (
+            await session.execute(
+                select(Agent).where(
+                    Agent.tenant_id == tenant_id,
+                    (Agent.name == wanted) | (Agent.id == wanted),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    owned_matches = [m for m in matches if m.owner_id == owner_id]
+    if len(owned_matches) > 1:
+        raise ValueError(
+            f"Ambiguous agent reference {wanted!r}: matches both an agent name and an agent ID."
+        )
+    if not owned_matches:
+        raise ValueError(f"Managed agent {wanted!r} not found for your owner.")
+    return owned_matches[0]
+
+
+async def _controller_needs_update_warning(
+    session: AsyncSession, target_agent_id: str
+) -> str | None:
+    """Return a warning when `target_agent_id` runs on a controller that lacks
+    `skills.isolated` (so Library skills will not be delivered until updated)."""
+    tenant_id = require_tenant_id()
+    row = (
+        await session.execute(
+            select(AgentDefinition.controller_id, AgentController)
+            .outerjoin(
+                AgentController,
+                (AgentController.id == AgentDefinition.controller_id)
+                & (AgentController.tenant_id == AgentDefinition.tenant_id),
+            )
+            .where(
+                AgentDefinition.tenant_id == tenant_id,
+                AgentDefinition.agent_id == target_agent_id,
+            )
+        )
+    ).one_or_none()
+    if row is None or row[0] is None:
+        return None
+    controller = row[1]
+    if controller is not None and _ISOLATED_SKILLS_FEATURE in (
+        controller.features or []
+    ):
+        return None
+    return (
+        "Attached, but this agent's machine needs a Switch Console update "
+        "before it can use it."
+    )
+
+
+async def _bump_and_nudge(
+    session: AsyncSession, agent_ids: list[str]
+) -> dict[str, int]:
+    if not agent_ids:
+        return {}
+    return await notify_agent_skills_changed(session, agent_ids)
 
 
 @operation
@@ -53,6 +285,7 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
     )
     agent_id = get_agent_id()
     protocol = get_protocol()
+    flag_on = skills_enabled(protocol.config.feature_flags)
 
     async with tenant_session(protocol.session_factory, require_tenant_id()) as session:
         def_row = (
@@ -78,7 +311,7 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
                     sharing_on=await _SKILL_STORE.sharing_on(session),
                 )
             ).get(agent_id, [])
-            if skills_enabled(protocol.config.feature_flags)
+            if flag_on
             else []
         )
         wire_attached: list[dict[str, Any]] = []
@@ -132,4 +365,471 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
                 "content": extra_files[target_path],
             }
 
+        if not flag_on:
+            # Only to say why: every attachment, whatever sharing hides.
+            attached_lib = await _SKILL_STORE.list_agent_skills(
+                session, agent_id, sharing_on=True
+            )
+            if any(s.slug == slug for s in attached_lib):
+                raise ValueError(
+                    f"Skill {slug!r} cannot be read because Skills are turned off on this Switch server."
+                )
+
     raise ValueError(f"Skill {slug!r} is not attached to this agent")
+
+
+@gated_operation(SKILL_LIBRARY_OPERATIONS)
+async def list_skills() -> dict[str, Any]:
+    """List skills attached to this agent and every skill in your owner's Library.
+
+    Owner-only: only your owner may ask you to list skills. Returns `attached`
+    (both built-in skills and Library skills currently attached to this agent)
+    and `library` (every skill in your owner's Switch Library so you can see
+    what already exists before calling `save_skill` or `attach_skill`).
+
+    Returns:
+        `{attached: [...], library: [...], library_visible: true}`.
+
+    """
+    agent_id = get_agent_id()
+    protocol = get_protocol()
+    _require_skills_enabled(protocol)
+    tenant_id = require_tenant_id()
+
+    async with tenant_session(protocol.session_factory, tenant_id) as session:
+        agent = await _load_caller_agent(session, agent_id)
+        owner_id, _owner = await _require_owner_turn(protocol, session, agent, "list")
+        def_row = (
+            await session.execute(
+                select(AgentDefinition).where(
+                    AgentDefinition.tenant_id == tenant_id,
+                    AgentDefinition.agent_id == agent_id,
+                )
+            )
+        ).scalar_one_or_none()
+        base_skills = (
+            [s for s in (def_row.definition.get("skills") or []) if isinstance(s, dict)]
+            if def_row is not None and isinstance(def_row.definition, dict)
+            else []
+        )
+        bundles = (
+            await _SKILL_STORE.list_bundles_for_agents(
+                session,
+                [agent_id],
+                sharing_on=await _SKILL_STORE.sharing_on(session),
+            )
+        ).get(agent_id, [])
+
+        attached: list[dict[str, Any]] = []
+        seen_names: set[str] = set()
+        for entry in base_skills:
+            sname = str(entry.get("name") or "")
+            if not sname or sname in seen_names:
+                continue
+            seen_names.add(sname)
+            raw_files = entry.get("files")
+            fpaths = (
+                sorted(str(k) for k in raw_files.keys())
+                if isinstance(raw_files, dict)
+                else []
+            )
+            attached.append(
+                {
+                    "name": sname,
+                    "title": sname,
+                    "description": extract_frontmatter_description(
+                        str(entry.get("content") or "")
+                    ),
+                    "source": "built_in",
+                    "files": fpaths,
+                }
+            )
+
+        attached_library_ids: set[str] = set()
+        for b in bundles:
+            attached_library_ids.add(b.skill.id)
+            if b.skill.slug in seen_names:
+                continue
+            seen_names.add(b.skill.slug)
+            attached.append(
+                {
+                    "id": b.skill.id,
+                    "name": b.skill.slug,
+                    "title": b.skill.title,
+                    "description": b.skill.description,
+                    "source": "library",
+                    "files": sorted(b.files.keys()),
+                }
+            )
+
+        # The owner's own skills, without the copies they keep of skills other
+        # people stopped sharing: those can't be changed or attached again.
+        owner_skills = await _SKILL_STORE.list_readable(
+            session, owner_id, include_shared=False
+        )
+        file_counts = await _SKILL_STORE.file_counts(
+            session, [s.id for s in owner_skills]
+        )
+        library = [
+            {
+                "id": s.id,
+                "name": s.slug,
+                "title": s.title,
+                "description": s.description,
+                "attached": s.id in attached_library_ids,
+                "file_count": file_counts.get(s.id, 1),
+            }
+            for s in owner_skills
+        ]
+
+        return {
+            "attached": attached,
+            "library": library,
+            "library_visible": True,
+        }
+
+
+@gated_operation(SKILL_LIBRARY_OPERATIONS)
+async def save_skill(
+    name: str,
+    content: str,
+    title: str | None = None,
+    description: str | None = None,
+    files: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Create or update a skill in your owner's Switch Library.
+
+    Owner-only: only your owner may ask you to save or edit a skill. Never
+    deletes skills. Every save runs through allowlist, path, frontmatter, and
+    size validation using the server's configured skill limits.
+
+    Use `name` as a lowercase slug (`a-z`, `0-9`, `-`, `_`, max 64 chars, e.g.
+    `release-checklist`). `content` is the `SKILL.md` markdown body; Switch
+    syncs `name` and `description` in YAML frontmatter automatically. Optionally
+    pass `files` as `{relative_path: text_content}` for text and runnable script
+    companion files (`.md`, `.txt`, `.json`, `.yaml`, `.sh`, `.py`, `.js`,
+    `.ps1`, etc.; binary files and images are not allowed).
+
+    Saving a skill does not attach it automatically — call `attach_skill`
+    afterwards if you or another managed agent should use it. Updating a skill
+    that is already attached takes effect immediately on the agent's next
+    message.
+
+    Args:
+        name: Lowercase skill short name (slug), e.g. `release-checklist`.
+        content: Markdown body of `SKILL.md` (with or without YAML frontmatter).
+        title: Optional human-readable display title. Defaults to `name`.
+        description: Optional short description of when an agent should use
+            this skill (max 1,024 chars). Falls back to frontmatter if omitted.
+        files: Optional mapping of relative companion file paths to UTF-8 text.
+
+    Returns:
+        `{id, name, title, description, file_count, created}`.
+
+    """
+    slug = validate_skill_name(name)
+    validated_title = validate_skill_title(title)
+    agent_id = get_agent_id()
+    protocol = get_protocol()
+    _require_skills_enabled(protocol)
+    tenant_id = require_tenant_id()
+
+    async with tenant_session(protocol.session_factory, tenant_id) as session:
+        agent = await _load_caller_agent(session, agent_id)
+        owner_id, _owner = await _require_owner_turn(protocol, session, agent, "save")
+        agent_name = agent.display_name or agent.name
+
+        existing = await _SKILL_STORE.get_by_owner_slug(session, owner_id, slug)
+        if existing is not None and existing.is_kept_copy:
+            raise ValueError(
+                f"{slug!r} is a copy your owner keeps of a skill someone else "
+                "stopped sharing, and it can't be changed. Save under another name."
+            )
+        existing_attached_ids: list[str] = []
+        if existing is not None:
+            existing = await _SKILL_STORE.get(session, existing.id, for_update=True)
+            if existing is None:
+                raise ValueError(f"Skill {slug!r} changed concurrently; try again.")
+            attached_now = await _SKILL_STORE.list_skill_agents(session, existing.id)
+            existing_attached_ids = [a.id for a in attached_now]
+            other_agents = [a for a in attached_now if a.id != agent_id]
+            if other_agents:
+                await _require_management_permission()
+        existing_bundle = (
+            await _SKILL_STORE.get_bundle(session, existing.id)
+            if existing is not None
+            else None
+        )
+        existing_id = existing.id if existing is not None else None
+        existing_title = existing.title if existing is not None else None
+        existing_desc = existing.description if existing is not None else ""
+        existing_files = (
+            dict(existing_bundle.files) if existing_bundle is not None else {}
+        )
+
+        raw_desc = (
+            description
+            if description is not None
+            else (extract_frontmatter_description(content) or existing_desc)
+        )
+        effective_desc = validate_skill_description(raw_desc)
+        canonical_content = await asyncio.to_thread(
+            render_skill_markdown,
+            slug,
+            effective_desc,
+            content,
+            fallback_to_frontmatter=description is None,
+        )
+        validate_skill_content(canonical_content)
+
+        if files is not None:
+            effective_files = (
+                validate_skill_files(
+                    files,
+                    enforce_allowlist=True,
+                    allowed_existing_paths=set(existing_files.keys())
+                    if existing_id is not None
+                    else None,
+                    unchanged_existing_files=existing_files
+                    if existing_id is not None
+                    else None,
+                )
+                or {}
+            )
+        else:
+            effective_files = existing_files
+        validate_skill_total_bytes(canonical_content, effective_files)
+
+        effective_title = (
+            validated_title
+            if validated_title is not None
+            else (slug if title is not None else (existing_title or slug))
+        )
+
+        affected_agent_ids: list[str] = list(existing_attached_ids)
+        revisions: dict[str, int] = {}
+        if existing_id is not None:
+            saved = await _SKILL_STORE.update_fields(
+                session,
+                existing_id,
+                title=effective_title,
+                description=effective_desc,
+                content=canonical_content,
+                files=effective_files if files is not None else None,
+            )
+            attached_agents = await _SKILL_STORE.list_skill_agents(
+                session, saved.skill.id
+            )
+            affected_agent_ids = [a.id for a in attached_agents]
+            revisions = await _bump_and_nudge(session, affected_agent_ids)
+            created_new = False
+        else:
+            skill_row = Skill(
+                tenant_id=tenant_id,
+                slug=slug,
+                title=effective_title,
+                description=effective_desc,
+                owner_id=owner_id,
+                source_kind="agent",
+            )
+            try:
+                saved = await _SKILL_STORE.create_with_files(
+                    session,
+                    skill_row,
+                    content=canonical_content,
+                    files=effective_files,
+                )
+            except IntegrityError as exc:
+                if _is_unique_violation(exc):
+                    raise ValueError(
+                        f"Skill {slug!r} was created concurrently; try again."
+                    ) from exc
+                raise
+            created_new = True
+
+        await record_audit_event(
+            session,
+            tenant_id=tenant_id,
+            actor_user_id=None,
+            action=AuditAction.SKILL_SAVED_BY_AGENT,
+            target_type="skill",
+            target_id=saved.skill.id,
+            details={
+                "agent_id": agent_id,
+                "agent_name": agent_name,
+                "slug": slug,
+                "created": created_new,
+                "file_count": saved.file_count,
+                "affected_agent_ids": affected_agent_ids,
+            },
+        )
+        await session.commit()
+        if revisions:
+            nudge_after_commit(revisions)
+
+        return {
+            "id": saved.skill.id,
+            "name": saved.skill.slug,
+            "title": saved.skill.title,
+            "description": saved.skill.description,
+            "file_count": saved.file_count,
+            "created": created_new,
+        }
+
+
+@gated_operation(SKILL_LIBRARY_OPERATIONS)
+async def attach_skill(name: str, agent_name: str | None = None) -> dict[str, Any]:
+    """Attach a skill from your owner's Library to yourself or another managed agent.
+
+    Owner-only: only your owner may ask you to attach a skill. Attaching to
+    yourself is allowed for any of your owner's agents. Attaching to another
+    of your owner's agents requires 'Can manage agents' and workspace agent
+    management permission. Changes reach the agent from its next message.
+
+    Args:
+        name: Short name (slug) of a skill in your owner's Library.
+        agent_name: Optional name or ID of another agent owned by your owner.
+            Omit to attach the skill to yourself.
+
+    Returns:
+        `{skill_id, name, agent_id, agent_name, attached: true}` (plus
+        `already_attached: true` if it was already attached).
+
+    """
+    slug = validate_skill_name(name)
+    caller_id = get_agent_id()
+    protocol = get_protocol()
+    _require_skills_enabled(protocol)
+    tenant_id = require_tenant_id()
+
+    async with tenant_session(protocol.session_factory, tenant_id) as session:
+        caller = await _load_caller_agent(session, caller_id)
+        owner_id, _owner = await _require_owner_turn(
+            protocol, session, caller, "attach"
+        )
+        target = await _resolve_target_agent(session, caller, owner_id, agent_name)
+
+        skill = await _SKILL_STORE.get_by_owner_slug(session, owner_id, slug)
+        if skill is None:
+            raise ValueError(f"Skill {slug!r} not found in your owner's Library.")
+
+        warning = await _controller_needs_update_warning(session, target.id)
+        try:
+            added = await attach_skill_to_agent_checked(
+                session,
+                target.id,
+                skill,
+                store=_SKILL_STORE,
+                definition_store=_DEFINITION_STORE,
+            )
+        except KeptCopyNotAttachable as exc:
+            raise ValueError(str(exc)) from exc
+        if not added:
+            result: dict[str, Any] = {
+                "skill_id": skill.id,
+                "name": skill.slug,
+                "agent_id": target.id,
+                "agent_name": target.name,
+                "attached": True,
+                "already_attached": True,
+            }
+            if warning is not None:
+                result["warning"] = warning
+            return result
+
+        revisions = await _bump_and_nudge(session, [target.id])
+        await record_audit_event(
+            session,
+            tenant_id=tenant_id,
+            actor_user_id=None,
+            action=AuditAction.SKILL_ATTACHED_BY_AGENT,
+            target_type="skill",
+            target_id=skill.id,
+            details={
+                "actor_agent_id": caller.id,
+                "actor_agent_name": caller.display_name or caller.name,
+                "target_agent_id": target.id,
+                "target_agent_name": target.name,
+                "slug": slug,
+            },
+        )
+        await session.commit()
+        if revisions:
+            nudge_after_commit(revisions)
+
+        result = {
+            "skill_id": skill.id,
+            "name": skill.slug,
+            "agent_id": target.id,
+            "agent_name": target.name,
+            "attached": True,
+        }
+        if warning is not None:
+            result["warning"] = warning
+        return result
+
+
+@gated_operation(SKILL_LIBRARY_OPERATIONS)
+async def detach_skill(name: str, agent_name: str | None = None) -> dict[str, Any]:
+    """Detach a Library skill from yourself or another managed agent.
+
+    Owner-only: only your owner may ask you to detach a skill. The skill stays
+    in your owner's Library. Detaching from another agent requires 'Can manage
+    agents' and workspace agent management permission. Changes reach the agent
+    from its next message.
+
+    Args:
+        name: Short name (slug) of the skill to detach.
+        agent_name: Optional name or ID of another agent owned by your owner.
+            Omit to detach from yourself.
+
+    Returns:
+        `{skill_id, name, agent_id, agent_name, attached: false}`.
+
+    """
+    slug = validate_skill_name(name)
+    caller_id = get_agent_id()
+    protocol = get_protocol()
+    _require_skills_enabled(protocol)
+    tenant_id = require_tenant_id()
+
+    async with tenant_session(protocol.session_factory, tenant_id) as session:
+        caller = await _load_caller_agent(session, caller_id)
+        owner_id, _owner = await _require_owner_turn(
+            protocol, session, caller, "detach"
+        )
+        target = await _resolve_target_agent(session, caller, owner_id, agent_name)
+
+        skill = await _SKILL_STORE.get_by_owner_slug(session, owner_id, slug)
+        if skill is None:
+            raise ValueError(f"Skill {slug!r} not found in your owner's Library.")
+
+        removed = await _SKILL_STORE.detach_from_agent(session, target.id, skill.id)
+        if removed:
+            revisions = await _bump_and_nudge(session, [target.id])
+            await record_audit_event(
+                session,
+                tenant_id=tenant_id,
+                actor_user_id=None,
+                action=AuditAction.SKILL_DETACHED_BY_AGENT,
+                target_type="skill",
+                target_id=skill.id,
+                details={
+                    "actor_agent_id": caller.id,
+                    "actor_agent_name": caller.display_name or caller.name,
+                    "target_agent_id": target.id,
+                    "target_agent_name": target.name,
+                    "slug": slug,
+                },
+            )
+            await session.commit()
+            if revisions:
+                nudge_after_commit(revisions)
+
+        return {
+            "skill_id": skill.id,
+            "name": skill.slug,
+            "agent_id": target.id,
+            "agent_name": target.name,
+            "attached": False,
+        }

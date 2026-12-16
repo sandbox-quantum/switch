@@ -3,6 +3,7 @@ import { answerFormElicitations, FORM_ELICITATION_CAPABILITIES } from '../acp/el
 import type { AcpAdapterOptions, AcpProviderHooks } from '../acp/hooks';
 import type { AcpSessionModes } from '../acp/protocol';
 import type { RuntimeMode } from '../adapter';
+import { cliHasFlag } from '../cli-flag';
 import { execProvider } from '../provider-process';
 import {
   lastLine,
@@ -169,6 +170,14 @@ export const antigravityAcp: AcpProviderHooks = {
     !isLegacyAntigravityRuntime(binaryPath) && signsInWithAdc(env),
   explainFailure: (message) => (NO_MODELS.test(message) ? ANTIGRAVITY_VERTEX_NO_MODELS : undefined),
   launch: antigravityLaunch,
+  nativeSkillsDir: true,
+  nativeSkillsLiveChecked: true,
+  skillsDirLayout: ['.agents', 'skills'],
+  // Only an `agy acp` whose help names `--add-dir` (an older one would not
+  // start); the retired `antigravity-acp` gets the index.
+  nativeSkillsDirUsable: async (env, binaryPath) =>
+    !isLegacyAntigravityRuntime(binaryPath) &&
+    (await cliHasFlag(binaryPath, ['acp', '--help'], '--add-dir', env)),
   loginCommand: AGY_LOGIN,
   loginCommandFor: antigravityLoginCommand,
   // agy 1.5 connects to HTTP MCP servers, headers included, without declaring

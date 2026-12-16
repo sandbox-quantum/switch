@@ -238,7 +238,7 @@ async def test_one_agent_takes_one_skill_per_short_name_and_shared_ones_count(
         finally:
             set_skill_limits(SkillLimits())
         assert full.status_code == 422, full.text
-        assert "at most 1 skills" in full.json()["detail"]
+        assert "at most 1 skill total" in full.json()["detail"]
 
         # Renaming her own skill to the name of Ada's, on the agent that has
         # both, would leave it two skills called `postmortem`. Grace has no

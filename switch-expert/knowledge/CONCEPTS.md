@@ -209,11 +209,28 @@ unavailable is worse than silence. If someone asks directly, one line, then move
 
 A **skill** is a reusable `SKILL.md` playbook you write once under **Resources → Skills** (in
 Switch Console or the web dashboard) and attach to any of your managed agents on the agent's
-**Skills** tab. Skills never touch your working directory or global `~/.claude` / `~/.codex`
-folders, and load natively per Switch session (Claude Code via a session-only plugin, Codex
-and OpenCode via isolated provider homes, and other providers via Switch's `read_skill`
-tool). Changes reach the agent from its next message; a conversation already under way
-carries on.
+**Skills** tab. Skills never touch your working directory or your own skill folders
+(`~/.claude`, `~/.codex`, `~/.agents` and the like). Changes reach the agent from its next
+message; a conversation already under way carries on.
+
+**How an agent gets them.** Each agent loads Switch skills the way its own CLI loads skills:
+listed by description, with the full text read only when the task needs it, and any scripts
+beside it runnable. Switch writes them to a folder that belongs to that session only (Claude
+Code gets them as a session-only plugin, named `switch-skills:<name>`). A CLI with no skills
+feature of its own gets the same files plus a short list of each skill's name, description and
+path. Switch's `read_skill` tool reads attached skills too.
+
+**Connections bring a skill.** A connection the owner gives an agent (GitHub, Linear, …) comes
+with a skill named `switch-<service>`, for example `switch-github`, loaded like any other.
+
+**Same names.** When a Switch skill has the same name as another skill the agent can see:
+1. A skill in the repository the agent works in wins: its folder up to the repository's root.
+   Switch leaves its own copy out and tells the agent.
+2. Otherwise Switch's skill is used over one in the person's own home folders, which are left
+   as they are. Where the CLI would still show the person's copy, the agent is told to use
+   Switch's.
+
+A connection's `switch-<service>` skill is never replaced this way.
 
 A skill is private until its owner **shares** it with the workspace, on the skill's page.
 Everyone in the workspace can then see it and attach it to their own managed agents. Only
@@ -228,5 +245,5 @@ updates, even if the skill is shared again, and once detached it can't be attach
 
 A workspace admin can turn off **Members can share skills** (workspace settings › General):
 skills shared by other people, kept copies included, come off everyone's agents until it is
-turned back on, and nothing is deleted. An admin can also **Remove from workspace** any shared
+turned back on, and nothing is deleted. An admin can also use **Delete for everyone** on any shared
 skill, which deletes it and every copy kept of it, off every agent.

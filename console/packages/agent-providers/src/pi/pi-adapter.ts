@@ -26,6 +26,7 @@ import type {
   TurnOutcome,
 } from '../events';
 import { withinDirectory } from '../host/device-policy';
+import { noAskSkillsDir } from '../host/managed-skills';
 import { mcpApprovalContent, toolInputDetail } from '../mcp-approval';
 import { noopLogger, type ProviderLogger } from '../transport/stdio-json-rpc';
 import { mergeUsage } from '../usage';
@@ -172,6 +173,8 @@ interface State {
   cwd: string;
   /** Where an attachment may be read from, symbolic links resolved: the working directory and the host's staging directory. */
   attachmentRoots: string[];
+  /** The session's skills folder, which Pi reads without asking (`noAskSkillsDir`), or null for none. */
+  skillsDir: string | null;
   /** The variables naming the home and application data folders, which `pathScope` reads. */
   pathEnv: Record<string, string>;
   runtimeMode: RuntimeMode;
@@ -313,6 +316,7 @@ export class PiAdapter implements ProviderAdapter {
     const attachmentRoots = [cwd];
     if (input.attachmentRoot)
       attachmentRoots.push(await realpathOfNearest(resolve(input.attachmentRoot)));
+    const skillsDir = await noAskSkillsDir(input.skillsDir);
     let mcpServers: ReturnType<typeof piMcpServers>;
     try {
       mcpServers = piMcpServers(input.mcpServers);
@@ -338,6 +342,9 @@ export class PiAdapter implements ProviderAdapter {
           '-e',
           extension,
           ...(input.systemContext ? ['--append-system-prompt', context] : []),
+          // Pi loads the session's Switch skills as its own, ahead of any
+          // other skill with the same name (`nativeSkillsDir`).
+          ...(skillsDir && input.nativeSkillsDir ? ['--skill', skillsDir] : []),
         ],
         cwd,
         env: { ...input.env, [PI_SESSION_ENV]: session },
@@ -359,6 +366,7 @@ export class PiAdapter implements ProviderAdapter {
       extension,
       cwd,
       attachmentRoots,
+      skillsDir,
       pathEnv: Object.fromEntries(
         PATH_ENV.flatMap((name) => (input.env[name] ? [[name, input.env[name]]] : []))
       ),
@@ -1002,6 +1010,7 @@ export class PiAdapter implements ProviderAdapter {
    * Pi enforces no workspace of its own, so that is decided here, on the
    * path's real location (`pathScope`, which counts a file with more than
    * one hard link as outside): reading outside the working directory asks,
+   * except in the session's skills folder,
    * and so does changing a file outside it or in a part of it where a change
    * runs code or widens the agent's own permissions (git's directory, the
    * home directory's dot entries, Switch's state), in every mode but full
@@ -1016,7 +1025,13 @@ export class PiAdapter implements ProviderAdapter {
       const path = text(input.path);
       if (!PATH_READ_TOOLS.has(toolName) || !path) return null;
       const { scope, real } = this.scopeOf(state, path);
-      if (scope !== 'outside' || state.allowed.has(`read:${real}`)) return null;
+      if (
+        scope !== 'outside' ||
+        state.allowed.has(`read:${real}`) ||
+        (state.skillsDir !== null &&
+          pathScope(real, { cwd: state.skillsDir, env: state.pathEnv }).scope === 'workspace')
+      )
+        return null;
       return {
         requestType: 'directory_access_approval',
         title: `Read outside ${state.cwd}`,

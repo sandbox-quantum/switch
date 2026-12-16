@@ -272,7 +272,7 @@ async def test_hidden_skills_still_count_for_the_limit_and_the_short_name(
         finally:
             set_skill_limits(SkillLimits())
         assert full.status_code == 422, full.text
-        assert "at most 1 skills" in full.json()["detail"]
+        assert "at most 1 skill total" in full.json()["detail"]
 
 
 async def test_with_sharing_off_a_transfer_keeps_a_shared_skill_and_on_shows_it(
