@@ -113,6 +113,7 @@ async def test_the_operator_hears_which_boxes_are_healthy_on_its_target(
         "not_healthy": [],
         "woken": [],
         "ran_before": [],
+        "customer_canaries": [],
     }
 
     await _set(
@@ -195,6 +196,7 @@ async def test_an_operator_from_before_asks_nothing_to_be_woken(
         "not_healthy": [],
         "woken": [],
         "ran_before": [],
+        "customer_canaries": [],
     }
 
 
@@ -228,3 +230,28 @@ async def test_core_names_the_boxes_that_ran_well_before(provisioner_app) -> Non
     assert (await _ask(app, [mine])).json()["ran_before"] == [mine]
     await _set(app, first_ready_at=None)
     assert (await _ask(app, [mine])).json()["ran_before"] == []
+
+
+async def test_core_names_a_canary_that_is_a_customer_s_box(provisioner_app) -> None:  # noqa: F811
+    """The app's machine belongs to an ordinary member: a customer. The
+    deployment's administrator's box would be the team's."""
+    from switch_core.db.models import User
+
+    app = provisioner_app
+    mine = _namespace(app.machine_id)
+
+    async def ask() -> list[str]:
+        answer = await app.client.post(
+            "/hosted-provisioner/rollout/health",
+            json={"image": SHORT, "check": [], "canaries": [mine]},
+            headers=_bearer(PROVISIONER),
+        )
+        assert answer.status_code == 200, answer.text
+        return answer.json()["customer_canaries"]
+
+    assert await ask() == [mine]
+    async with app.factory() as session:
+        owner = await session.get(User, app.owner.id)
+        owner.role = "admin"
+        await session.commit()
+    assert await ask() == []

@@ -470,7 +470,9 @@ def test_a_core_from_before_isn_t_asked_again_for_an_hour_and_readiness_decides(
     caplog.set_level("INFO")
     op = operator(kube, rollout_kube, clock, rollout={"canary": [BOX_A], "soak_s": 60})
     op.run_once()  # asked to wake the canary, moved asleep
-    assert op._core.health_asked == [{"image": "a" * 12, "check": [], "wake": [BOX_A]}]
+    assert op._core.health_asked == [
+        {"image": "a" * 12, "check": [], "wake": [BOX_A], "canaries": [BOX_A]}
+    ]
     assert "Core doesn't say how boxes are doing" in caplog.text
     _awake_ready(rollout_kube, BOX_A)
     clock.now += ROLLOUT_RECHECK_S
@@ -908,3 +910,25 @@ def test_core_refusing_the_movable_boxes_for_two_hours_pages_once(caplog) -> Non
     clock.now += 3601
     op.run_once()
     assert op._movable_refused_since is None
+
+
+def test_a_canary_that_is_a_customer_s_box_is_warned_about_once_per_target(caplog) -> None:  # type: ignore[no-untyped-def]
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
+    rollout_kube = RolloutKube([BOX_A, BOX_B])
+    clock = Clock()
+    op = operator(kube, rollout_kube, clock, rollout={"canary": [BOX_A], "soak_s": 60})
+    op._core.health = lambda report: {
+        "image": report["image"],
+        "healthy": [],
+        "not_healthy": [],
+        "customer_canaries": list(report.get("canaries", [])),
+    }
+    caplog.set_level("WARNING")
+    for _ in range(3):
+        op.run_once()
+        clock.now += ROLLOUT_RECHECK_S
+    asked = [r for r in op._core.health_asked if "canaries" in r]
+    assert [r["canaries"] for r in asked] == [[BOX_A]]  # asked once for this target
+    lines = [r.message for r in caplog.records if "belong to a customer" in r.message]
+    assert len(lines) == 1 and BOX_A in lines[0]

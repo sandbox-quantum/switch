@@ -44,7 +44,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
-from switch_core.db.models import AgentSessionActivityItem, CloudMachine
+from switch_core.db.models import AgentSessionActivityItem, CloudMachine, User
 from switch_core.db.stores.box_update_store import (
     BoxUpdateRecord,
     owed_images,
@@ -416,6 +416,32 @@ async def box_health(
         healthy,
         sorted(set(machines) - set(healthy)),
         sorted(ns for ns, machine in machines.items() if ran_well_before(machine)),
+    )
+
+
+async def customer_canaries(
+    session: AsyncSession,
+    key: KeyedIdKey,
+    namespaces: frozenset[str],
+    is_team: Callable[[str], bool],
+) -> list[str]:
+    """Of the operator's canary namespaces, those whose box belongs to a
+    customer rather than to the team running Switch (`is_team`: a Switch
+    operator or the deployment's administrator). A canary takes every new
+    image first, so it must be the team's own box."""
+    machines = await box_namespaces(session, key, namespaces)
+    owner_ids = {machine.owner_id for machine in machines.values()}
+    if not owner_ids:
+        return []
+    admins = set(
+        await session.scalars(
+            select(User.id).where(User.id.in_(owner_ids), User.role == "admin")
+        )
+    )
+    return sorted(
+        ns
+        for ns, machine in machines.items()
+        if machine.owner_id not in admins and not is_team(machine.owner_id)
     )
 
 

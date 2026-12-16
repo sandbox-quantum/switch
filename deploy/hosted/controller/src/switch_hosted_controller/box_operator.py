@@ -1916,6 +1916,9 @@ class BoxOperator:
         self._health: Health | None = None
         self._health_for: str | None = None  # the target image Core's word on health is about
         self._health_refused_until = 0.0
+        self._canaries_checked_for: str | None = (
+            None  # the target Core last said whose the canaries are for
+        )
         self._clock = clock
         self._sleep = sleep
         self._names_admitted = False
@@ -2473,11 +2476,18 @@ class BoxOperator:
         short = short_digest(self._config.image)
         ask = sorted(self._rollout.ask)[:MAX_HEALTH_ASKED]
         wake = sorted(self._rollout.wake)[:MAX_CANARY_BOXES]
-        if short is None or not (ask or wake) or now < self._health_refused_until:
+        canaries = (
+            sorted(self._config.rollout.canary)
+            if self._canaries_checked_for != self._config.image
+            else []
+        )
+        if short is None or not (ask or wake or canaries) or now < self._health_refused_until:
             return
         report: dict[str, Any] = {"image": short, "check": ask}
         if wake:
             report["wake"] = wake
+        if canaries:
+            report["canaries"] = canaries
         try:
             answer = self._core.rollout_health(report)
         except HTTPError as error:
@@ -2501,6 +2511,15 @@ class BoxOperator:
         ):
             logger.warning("Box health from Core not understood; not used.")
             return
+        if canaries:
+            self._canaries_checked_for = self._config.image
+            customers = answer.get("customer_canaries")
+            if isinstance(customers, list) and customers:
+                logger.warning(
+                    "Box image update: configured canary box(es) belong to a customer, not the team: %s. A canary"
+                    " takes every new image first, so it must be one of the team's own boxes.",
+                    " ".join(sorted(ns for ns in customers if isinstance(ns, str))),
+                )
         woken = answer.get("woken")
         if wake and isinstance(woken, list) and woken:
             logger.info(

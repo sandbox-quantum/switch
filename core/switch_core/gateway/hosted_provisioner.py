@@ -65,8 +65,14 @@ from switch_core.visibility.box_removal import (
     removal_verdict,
     unjustified_entries,
 )
-from switch_core.visibility.box_updates import box_health, wake_canaries
+from switch_core.visibility.box_updates import (
+    box_health,
+    customer_canaries,
+    wake_canaries,
+)
 from switch_core.visibility.dependencies import process_keyed_id_key
+from switch_core.visibility.guards import get_operator_list
+from switch_core.visibility.operators import OperatorList
 
 logger = logging.getLogger(__name__)
 
@@ -232,6 +238,11 @@ class RolloutHealthRequest(BaseModel):
     wake: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
         default_factory=list, max_length=50
     )
+    # Its configured canaries, asked once per target: Core names any that
+    # belong to a customer rather than the team (`customer_canaries`).
+    canaries: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
+        default_factory=list, max_length=50
+    )
 
 
 class RolloutHealthAnswer(BaseModel):
@@ -247,6 +258,8 @@ class RolloutHealthAnswer(BaseModel):
     # count towards stopping the rollout. None when Core can't say (no
     # keyed-id key): then every failure counts, as with a Core from before.
     ran_before: list[str] | None = None
+    # The canaries asked about that are a customer's box, not the team's.
+    customer_canaries: list[str] = []
 
 
 class StepReport(BaseModel):
@@ -325,6 +338,7 @@ async def claim(
 async def rollout_health(
     session: Annotated[AsyncSession, Depends(provisioner_session)],
     body: RolloutHealthRequest,
+    operators: Annotated[OperatorList, Depends(get_operator_list)],
 ) -> RolloutHealthAnswer:
     """How the boxes the operator's update pass is checking are doing on its
     target (`box_updates.box_health`), and the canaries it asks for woken
@@ -341,6 +355,13 @@ async def rollout_health(
         if body.wake
         else []
     )
+    customers = (
+        await customer_canaries(
+            session, key, frozenset(body.canaries), operators.is_operator
+        )
+        if body.canaries
+        else []
+    )
     await session.commit()
     return RolloutHealthAnswer(
         image=body.image,
@@ -348,6 +369,7 @@ async def rollout_health(
         not_healthy=health.not_healthy,
         woken=woken,
         ran_before=health.ran_before,
+        customer_canaries=customers,
     )
 
 

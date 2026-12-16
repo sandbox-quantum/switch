@@ -381,7 +381,11 @@ within `rollout.ready_within_s` (15 minutes) and stay ready for
 controllers connected and no container restart. A canary's failed wake stops
 the rollout; anyone else's count towards `rollout.stop_after_failures` (3) or
 `rollout.stop_failure_share` (2%) of the wakes checked, whichever is more.
-To carry on after a stop, set `rollout.resume` to a new word. Core wakes a
+To carry on after a stop, set `rollout.resume` to a new word. Canaries
+(`rollout.canary`) must be the team's own boxes, never a customer's: a canary
+takes every new image first. Core checks whose they are (a Switch operator's
+or the deployment administrator's count as the team's), and the operator
+warns once per target about any that belong to a customer. Core wakes a
 canary left asleep on the new image so it can prove it, and a canary proves
 it only when Core says it's healthy: with a Core from before this, the gate
 stays shut until Core is upgraded (or `rollout.canary_needs_core: false`).
