@@ -95,9 +95,9 @@ function buildGrillMePrompt(workflow: WorkflowDetailView): string {
   return [
     `Grill me on workflow "${workflow.title}" (workflow_id: ${workflow.id}) until our requirements, rules, triggers, and guardrails are completely sharp:`,
     `1. First call workflow_get to inspect the current rooms, agents, triggers, connector access, and instructions. Skip anything that is already clearly decided.`,
-    `2. Interview me relentlessly—one focused topic at a time (at most 2–3 concise questions per turn)—walking down the real decision branches: trigger & noise control, agent roles & handoffs, connector Read/Write/Destructive limits, human approval gates, failure/escalation paths, and what agents must never do.`,
-    `3. For every question, give your concrete recommended default option so I can confirm quickly.`,
-    `4. As soon as I confirm decisions, apply them straight to the live board using workflow_update_spec, then continue to the next unresolved branch until the workflow is ready to rehearse in Sandbox.`,
+    `2. Ask STRICTLY ONE question per turn (never bundle multiple questions or sub-questions in one message), walking down the real decision branches: trigger & noise control, agent roles & handoffs, connector Read/Write/Destructive limits, human approval gates, failure/escalation paths, and what agents must never do.`,
+    `3. Present each question using Switch's send_message rich card (ui with Card -> Text + Actions -> Button items, style "primary" on the recommended default option first, button labels <= 75 chars, plus concise lettered options in body so I can either click a button or reply with a custom tweak).`,
+    `4. Wait for my answer. As soon as I click an option or reply, apply it straight to the live board using workflow_update_spec, briefly confirm what changed, and ask the next single unresolved question until the workflow is ready to rehearse in Sandbox.`,
   ].join("\n");
 }
 
