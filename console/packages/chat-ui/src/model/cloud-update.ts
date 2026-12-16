@@ -39,6 +39,12 @@ export type CloudUpdate = {
    * shown none busy. Absent from a server that predates it.
    */
   downgraded?: boolean;
+  /**
+   * Waiting on a reply that started after the person chose to stop replies:
+   * never cut, since nobody was warned of it. Absent from a server that
+   * predates it.
+   */
+  late_reply?: boolean;
   /** It was moved while asleep, so it starts on the new version next time. */
   was_asleep?: boolean;
 };
@@ -271,7 +277,7 @@ export type UpdateView =
   | { kind: 'asleep'; canUpdate: boolean }
   | { kind: 'asleep-moving' }
   | { kind: 'asleep-queued' }
-  | { kind: 'waiting'; downgraded: boolean }
+  | { kind: 'waiting'; downgraded: boolean; lateReply: boolean }
   | { kind: 'still-busy' }
   | { kind: 'steps'; step: 'restarting' | 'starting' }
   | { kind: 'done' }
@@ -295,7 +301,11 @@ export function updateView(
         // Asleep, it's moved without waking; "ready" only once it has been.
         return sleeping
           ? { kind: 'asleep-moving' }
-          : { kind: 'waiting', downgraded: update.downgraded === true };
+          : {
+              kind: 'waiting',
+              downgraded: update.downgraded === true,
+              lateReply: update.late_reply === true,
+            };
       case 'still_busy':
         return { kind: 'still-busy' };
       case 'restarting':

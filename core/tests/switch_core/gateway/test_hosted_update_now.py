@@ -829,6 +829,7 @@ async def test_a_waiting_update_fails_plainly_once_the_rollout_pauses(app) -> No
         "wait_until": None,
         "error": "not_available",
         "downgraded": False,
+        "late_reply": False,
         "was_asleep": False,
     }
 
@@ -1786,3 +1787,23 @@ async def test_an_asleep_box_moved_is_checked_when_it_next_wakes(app) -> None:  
     await _sweep(app)
     request = await _request(app)
     assert (request.state, request.phase) == ("restarting", "back")
+
+
+async def test_pressing_again_from_the_busy_dialog_covers_replies_that_started_since(
+    app,
+) -> None:  # type: ignore[no-untyped-def]
+    """In a busy room new replies keep starting: a second press from a dialog
+    that showed agents busy moves `forced_at` to now, so those may be
+    stopped too, and the card says plainly what it's waiting for meanwhile."""
+    await _turn(app, at=datetime.now(UTC) - timedelta(seconds=30))
+    await _press(app, "now", True)
+    await asyncio.sleep(0.01)
+    await _turn(app)  # started after the press
+    await _sweep(app)
+    assert (await _request(app)).state == "waiting"
+    assert (await _version(app))["update"]["late_reply"] is True
+    await asyncio.sleep(0.01)
+    again = await _press(app, "now", True)
+    assert again.status_code == 202
+    await _sweep(app)
+    assert (await _request(app)).state == "restarting"

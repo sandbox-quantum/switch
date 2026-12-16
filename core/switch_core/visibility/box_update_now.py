@@ -461,6 +461,10 @@ def request_view(request: BoxUpdateRequest, names: Mapping[str, str]) -> dict[st
         else None,
         "error": request.error,
         "downgraded": request.downgraded and waits,
+        # Waiting on a reply that started after the person chose to stop
+        # replies: never cut, as nobody was warned of it; pressing Update now
+        # again from the busy dialog covers it.
+        "late_reply": request.downgraded and request.may_interrupt and waits,
         "was_asleep": request.was_asleep,
     }
 
@@ -759,8 +763,9 @@ def _change(
             return downgraded
         request.downgraded = False
         request.mode = "now"
-        if seen_busy and busy and not request.may_interrupt:
-            # Warned, with replies running now: those may be stopped.
+        if seen_busy and busy:
+            # Warned, with replies running now: those may be stopped, the
+            # ones that started since an earlier press included.
             request.may_interrupt = True
             request.forced_at = now
         request.state = "waiting"

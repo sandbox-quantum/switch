@@ -33,6 +33,7 @@ export const cloudVersionSchema = z.object({
       wait_until: z.string().nullable(),
       error: z.string().nullable(),
       downgraded: z.boolean().optional(),
+      late_reply: z.boolean().optional(),
       was_asleep: z.boolean().optional(),
     })
     .nullable()

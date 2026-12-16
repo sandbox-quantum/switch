@@ -232,6 +232,14 @@ describe('waiting and progress', () => {
     );
   });
 
+  it('says plainly when it waits on a reply that started after the press', () => {
+    show(updating('waiting', { busy_agents: 1 }, { downgraded: true, late_reply: true }));
+    expect(section()).toHaveTextContent(
+      'A reply started after you pressed Update now, so it will update when that reply is done.'
+    );
+    expect(button('Update now instead')).toBeEnabled();
+  });
+
   it('says the race after a reload too, from the server', () => {
     show(updating('waiting', {}, { downgraded: true }));
     expect(

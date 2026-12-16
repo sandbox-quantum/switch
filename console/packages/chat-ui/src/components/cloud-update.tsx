@@ -199,10 +199,17 @@ export function CloudUpdateSection({
     case 'waiting':
       body = (
         <>
-          {(view.downgraded || downgraded) && (
+          {view.lateReply ? (
             <p role="status" className="text-[13px] text-foreground">
-              An agent started replying, so it will update when it's done.
+              A reply started after you pressed Update now, so it will update when that reply is
+              done. Press Update now instead to stop it too.
             </p>
+          ) : (
+            (view.downgraded || downgraded) && (
+              <p role="status" className="text-[13px] text-foreground">
+                An agent started replying, so it will update when it's done.
+              </p>
+            )
           )}
           {steps('waiting')}
           {mayAct && (

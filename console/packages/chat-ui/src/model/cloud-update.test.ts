@@ -106,6 +106,7 @@ describe('updateView', () => {
     expect(updateView(updating('waiting'), false, false)).toEqual({
       kind: 'waiting',
       downgraded: false,
+      lateReply: false,
     });
     expect(updateView(updating('still_busy'), false, false)).toEqual({ kind: 'still-busy' });
     expect(updateView(updating('restarting'), false, false)).toEqual({
