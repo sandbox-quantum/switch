@@ -91,6 +91,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
@@ -158,9 +159,10 @@ class Selection:
     coverage: CoverageMap = field(default_factory=CoverageMap)
     _contains: dict[str, bool] = field(default_factory=dict, repr=False)
     _module_users: dict[str, list[str]] = field(default_factory=dict, repr=False)
-    _file_defs: dict[Path, tuple[set[str], dict[str, bool]] | None] = field(
-        default_factory=dict, repr=False
+    _file_defs: dict[Path, tuple[set[str], dict[str, tuple[set[str], bool]]] | None] = (
+        field(default_factory=dict, repr=False)
     )
+    _skipped_stale: set[str] = field(default_factory=set, repr=False)
 
     def config_args(self) -> list[str]:
         args = ["--rootdir", str(self.project_dir), "-p", "no:cacheprovider"]
@@ -168,9 +170,9 @@ class Selection:
             args += ["-c", str(self.project_dir / "pyproject.toml")]
         return args
 
-    def whole_args(self) -> list[str]:
-        """Arguments that run every test in the selection."""
-        args = list(self.paths)
+    def drop_args(self) -> list[str]:
+        """`--deselect` / `--ignore` flags for dropped tests, so they never run."""
+        args: list[str] = []
         for drop in self.dropped:
             if "::" in drop:
                 path, _, name = drop.partition("::")
@@ -180,6 +182,10 @@ class Selection:
             else:
                 args.append(f"--ignore={drop}")
         return args
+
+    def whole_args(self) -> list[str]:
+        """Arguments that run every test in the selection."""
+        return [*self.paths, *self.drop_args()]
 
     def _nodeid_exists(self, path: str, rest: str) -> bool:
         """Whether a coverage node id still exists on disk (skips tests deleted since baseline)."""
@@ -193,31 +199,34 @@ class Selection:
                 except SyntaxError:
                     self._file_defs[file_path] = None
                 else:
-                    fn_names = {
-                        node.name
-                        for node in ast.walk(tree)
-                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                    }
-                    classes = {
-                        node.name: bool(node.bases)
-                        for node in ast.walk(tree)
-                        if isinstance(node, ast.ClassDef)
-                    }
-                    self._file_defs[file_path] = (fn_names, classes)
+                    module_names = _bound_names(tree.body)
+                    classes: dict[str, tuple[set[str], bool]] = {}
+                    for node in tree.body:
+                        if isinstance(node, ast.ClassDef):
+                            classes[node.name] = (
+                                _bound_names(node.body),
+                                bool(node.bases),
+                            )
+                    self._file_defs[file_path] = (module_names, classes)
         defs = self._file_defs[file_path]
         if defs is None:
             return False
         if not rest:
             return True
-        fn_names, classes = defs
-        parts = rest.split("::")
-        func_name = parts[-1].split("[", 1)[0]
+        module_names, classes = defs
+        # Strip parametrized `[...]` before splitting on `::` so ids like
+        # `test_x[a::b]` do not split into a bogus class name.
+        base = rest.split("[", 1)[0]
+        parts = base.split("::")
         if len(parts) == 1:
-            return func_name in fn_names
-        class_name = parts[0]
-        if class_name not in classes:
-            return False
-        return func_name in fn_names or classes[class_name]
+            return parts[0] in module_names
+        if len(parts) == 2:
+            class_name, method_name = parts
+            if class_name not in classes:
+                return False
+            own_names, has_bases = classes[class_name]
+            return method_name in own_names or has_bases
+        return parts[0] in classes
 
     def contains(self, nodeid: str) -> bool:
         """Whether a test (node id relative to the project) is in the selection."""
@@ -225,11 +234,14 @@ class Selection:
         if known is None:
             path, sep, name = nodeid.partition("::")
             absolute = str(self.project_dir / path) + (sep + name if sep else "")
-            known = (
-                _under_any(absolute, self.paths)
-                and not _under_any(absolute, self.dropped)
-                and self._nodeid_exists(path, name)
+            in_scope = _under_any(absolute, self.paths) and not _under_any(
+                absolute, self.dropped
             )
+            if in_scope and not self._nodeid_exists(path, name):
+                self._skipped_stale.add(nodeid)
+                known = False
+            else:
+                known = in_scope
             self._contains[nodeid] = known
         return known
 
@@ -272,6 +284,24 @@ class Outcome:
     killers: list[str] | None = None
 
 
+def _bound_names(body: list[ast.stmt]) -> set[str]:
+    """Names bound directly in a module or class body (defs, assignments, imports)."""
+    names: set[str] = set()
+    for node in body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    names.add(target.id)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                names.add(alias.asname or alias.name.split(".", 1)[0])
+    return names
+
+
 def _under_any(target: str, prefixes: list[str]) -> bool:
     for prefix in prefixes:
         if target == prefix or target.startswith(prefix.rstrip("/") + "/"):
@@ -309,46 +339,55 @@ def _project_relative(name: str, project_dir: Path, raw: str) -> str:
     return str(relative) + (sep + rest if sep else "")
 
 
-def _testcontainer_ids() -> set[str]:
-    """IDs of exited testcontainers-managed Docker containers, if Docker answers."""
+def _cleanup_leaked_containers(run_id: str) -> int:
+    """Remove any running or exited testcontainers labelled for this parity run."""
     try:
-        result = subprocess.run(
+        listed = subprocess.run(
             [
                 "docker",
                 "ps",
                 "-aq",
                 "--filter",
-                "label=org.testcontainers=true",
-                "--filter",
-                "status=exited",
+                f"label=switch.parity_run={run_id}",
             ],
             capture_output=True,
             text=True,
             timeout=10,
         )
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
-        return set()
-    if result.returncode != 0:
-        return set()
-    return {line.strip() for line in result.stdout.splitlines() if line.strip()}
-
-
-def _cleanup_leaked_containers(before: set[str]) -> int:
-    """Remove testcontainers created during this run that survived teardown."""
-    leaked = sorted(_testcontainer_ids() - before)
+    except FileNotFoundError:
+        return 0
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        print(f"[cleanup] docker ps failed: {exc}", file=sys.stderr)
+        return 0
+    if listed.returncode != 0:
+        detail = (listed.stderr or listed.stdout).strip()
+        print(
+            f"[cleanup] docker ps exited {listed.returncode}: {detail}",
+            file=sys.stderr,
+        )
+        return 0
+    leaked = sorted(line.strip() for line in listed.stdout.splitlines() if line.strip())
     if not leaked:
         return 0
     try:
-        subprocess.run(
+        removed = subprocess.run(
             ["docker", "rm", "-f", *leaked],
             capture_output=True,
             text=True,
             timeout=30,
         )
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as exc:
+        print(f"[cleanup] docker rm failed: {exc}", file=sys.stderr)
+        return 0
+    if removed.returncode != 0:
+        detail = (removed.stderr or removed.stdout).strip()
+        print(
+            f"[cleanup] docker rm exited {removed.returncode}: {detail}",
+            file=sys.stderr,
+        )
         return 0
     print(
-        f"[cleanup] removed {len(leaked)} leaked testcontainer(s)",
+        f"[cleanup] removed {len(leaked)} leaked testcontainer(s) for run {run_id}",
         file=sys.stderr,
     )
     return len(leaked)
@@ -507,6 +546,7 @@ def _run_mutant(
         cmd = [
             *sel.pytest_cmd,
             *sel.config_args(),
+            *sel.drop_args(),
             "-p",
             "mutation_plugin",
             "-q",
@@ -534,6 +574,10 @@ def _run_mutant(
             return "killed", seconds, failed_tests(stdout) if matrix else set()
         if returncode == 0:
             return ("survived" if marker.exists() else "not-loaded"), seconds, set()
+        if returncode == 4 and "not found:" in stdout:
+            # A stale or invalid test node id failed collection after imports;
+            # never score a missing test id as a kill.
+            return f"error (exit {returncode})", seconds, set()
         if returncode in (2, 4) and marker.exists():
             # The mutant loaded and then stopped pytest before any test ran
             # (a conftest or test module failing to import, a collection
@@ -985,6 +1029,9 @@ def main() -> int:
         if len(selections) != 2:
             raise SystemExit("--always-include requires --new or --drop")
         new_sel = selections[1]
+        for raw in args.always_include:
+            if _under_any(_absolute("--always-include", raw), new_sel.dropped):
+                raise SystemExit(f"--always-include: {raw} is in --drop")
         new_sel.always_include = [
             _project_relative("--always-include", new_sel.project_dir, raw)
             for raw in args.always_include
@@ -1099,12 +1146,19 @@ def main() -> int:
             )
         return row
 
-    before_containers = _testcontainer_ids()
+    run_id = uuid.uuid4().hex[:12]
+    os.environ["SWITCH_TESTCONTAINER_RUN_ID"] = run_id
     try:
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             results = list(pool.map(judge, jobs))
     finally:
-        _cleanup_leaked_containers(before_containers)
+        _cleanup_leaked_containers(run_id)
+        for sel in selections:
+            if sel._skipped_stale:
+                print(
+                    f"[{sel.name}] skipped {len(sel._skipped_stale)} stale test id(s) absent from disk",
+                    file=sys.stderr,
+                )
 
     scores: dict[str, dict] = {}
     for sel in selections:

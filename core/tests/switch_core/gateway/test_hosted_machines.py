@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
@@ -16,6 +17,7 @@ from switch_core.db.stores.hosted_machine_store import (
     MACHINE_STOPPED_BY_ADMIN,
 )
 from switch_core.db.tenant_lookup import tenants_of_cloud_machine
+from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.hosted_machines import WORKSPACE_CONNECT_TIMEOUT
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.tenant_context import tenant_scope
@@ -236,6 +238,24 @@ async def test_your_cloud_figures_come_from_this_workspace_s_controller(
     assert summary["room"] == {"used_bytes": 6 * 1024**3, "total_bytes": 8 * 1024**3}
     assert summary["awake"] == {"running": 3, "max": 15}
     assert "ai_calls_today" not in summary
+
+
+async def test_other_owners_machines_read_as_missing(controller_app):  # noqa: F811
+    app = controller_app
+    fastapi_app = app.client._transport.app
+    fastapi_app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        id="someone-else"
+    )
+    assert (await app.client.get("/hosted-machines")).json() == {
+        "available": True,
+        "machines": [],
+        "box_elsewhere": False,
+    }
+    assert (
+        await app.client.get(f"/hosted-machines/{app.machine_id}")
+    ).status_code == 404
+    assert (await _lifecycle(app, "stop", 1)).status_code == 404
+    assert (await machine_of(app.factory, app.machine_id)).desired_state == "running"
 
 
 async def _ensure(app: ControllerApp):

@@ -477,6 +477,25 @@ def test_always_include_catches_mutants_missed_by_per_test_coverage(
     assert code == 0, report
     assert report["parity_failures"] == []
 
+    # `--always-include` pointing at the whole tests directory must NOT re-run
+    # the dropped boundary test (its `--ignore`/`--deselect` still applies).
+    fallback.unlink()
+    code, report = _run_tool(
+        project,
+        tmp_path / "always-dir-excludes-drop",
+        "--coverage",
+        str(cov_file),
+        "--old",
+        str(project / "tests"),
+        "--drop",
+        str(project / "tests" / "test_boundary.py"),
+        "--always-include",
+        str(project / "tests"),
+        "--skip-unaffected",
+    )
+    assert code == 1, report
+    assert [f["description"] for f in report["parity_failures"]] == ["18 -> 19"]
+
 
 def test_render_groups_flaky_kills_for_fixed_scenario_triage() -> None:
     report = {
@@ -530,35 +549,55 @@ def test_render_groups_flaky_kills_for_fixed_scenario_triage() -> None:
     assert "`0=killed, 1=survived`" in rendered
 
 
-def test_cleanup_leaked_containers_only_removes_new_containers(
-    monkeypatch: pytest.MonkeyPatch,
+def test_cleanup_leaked_containers_filters_by_run_label_and_checks_errors(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     calls: list[list[str]] = []
-    monkeypatch.setattr(
-        mutation_parity,
-        "_testcontainer_ids",
-        lambda: {"preexisting", "leaked-1", "leaked-2"},
-    )
 
     def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
         calls.append(cmd)
+        if cmd[:2] == ["docker", "ps"]:
+            return subprocess.CompletedProcess(cmd, 0, "c-run-1\nc-run-2\n", "")
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     monkeypatch.setattr(mutation_parity.subprocess, "run", fake_run)
-    removed = mutation_parity._cleanup_leaked_containers({"preexisting"})
+    removed = mutation_parity._cleanup_leaked_containers("run123")
     assert removed == 2
-    assert calls == [["docker", "rm", "-f", "leaked-1", "leaked-2"]]
+    assert calls == [
+        ["docker", "ps", "-aq", "--filter", "label=switch.parity_run=run123"],
+        ["docker", "rm", "-f", "c-run-1", "c-run-2"],
+    ]
+
+    def fake_fail(
+        cmd: list[str], **_kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        if cmd[:2] == ["docker", "ps"]:
+            return subprocess.CompletedProcess(cmd, 0, "c-run-3\n", "")
+        return subprocess.CompletedProcess(cmd, 1, "", "permission denied")
+
+    monkeypatch.setattr(mutation_parity.subprocess, "run", fake_fail)
+    assert mutation_parity._cleanup_leaked_containers("run456") == 0
+    assert "docker rm exited 1" in capsys.readouterr().err
 
 
 def test_contains_skips_stale_deleted_files_and_functions(tmp_path: Path) -> None:
     tests = tmp_path / "tests"
     tests.mkdir()
     (tests / "test_live.py").write_text(
-        "def test_kept():\n    pass\n\nclass TestGroup:\n    def test_member(self):\n        pass\n"
+        "from other import test_imported\n"
+        "test_bound = lambda: None\n"
+        "def test_kept():\n    pass\n"
+        "def test_other_fn():\n    pass\n\n"
+        "class TestGroup:\n    def test_member(self):\n        pass\n"
     )
     sel = mutation_parity.Selection("new", tmp_path, [str(tests.resolve())], [], [], [])
     assert sel.contains("tests/test_live.py::test_kept")
     assert sel.contains("tests/test_live.py::test_kept[param-1]")
+    assert sel.contains("tests/test_live.py::test_kept[a::b]")
+    assert sel.contains("tests/test_live.py::test_bound")
+    assert sel.contains("tests/test_live.py::test_imported")
     assert sel.contains("tests/test_live.py::TestGroup::test_member")
+    # Method name defined at module scope does NOT match inside TestGroup.
+    assert not sel.contains("tests/test_live.py::TestGroup::test_other_fn")
     assert not sel.contains("tests/test_live.py::test_deleted")
     assert not sel.contains("tests/test_deleted_file.py::test_anything")
