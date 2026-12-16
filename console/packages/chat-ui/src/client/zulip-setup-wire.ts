@@ -5,7 +5,7 @@ import type { ZulipBot, ZulipBotChecked, ZulipServerInfo } from '../contracts/sw
  * The wire shapes of checking a Zulip bot of your own before connecting it
  * (`/gateway/collaborations/setup/zulip/server` and `…/zulip/check`), read the
  * same way by Console and the dashboard. Neither route stores anything, and
- * neither answers with the key.
+ * neither answers with a key.
  */
 
 const serverJson = z.object({
@@ -20,6 +20,7 @@ const checkedJson = serverJson.extend({
   bot_full_name: z.string(),
   bot_email: z.string(),
   owner_name: z.string().nullable(),
+  agent_bots_owner_name: z.string().nullable(),
   turn_mode: z.enum(['live', 'reactions']),
 });
 
@@ -28,9 +29,19 @@ export function zulipServerBody(serverUrl: string): Record<string, string> {
   return { server_url: serverUrl };
 }
 
-/** The body that checks a bot. It carries the key: do not log it. */
+/** The body that checks a bot, and the agent bots owner where one is given. It carries
+ * the keys: do not log it. */
 export function zulipBotBody(bot: ZulipBot): Record<string, string> {
-  return { server_url: bot.serverUrl, bot_email: bot.botEmail, api_key: bot.apiKey };
+  const body: Record<string, string> = {
+    server_url: bot.serverUrl,
+    bot_email: bot.botEmail,
+    api_key: bot.apiKey,
+  };
+  if (bot.owner !== null) {
+    body.owner_email = bot.owner.email;
+    body.owner_api_key = bot.owner.apiKey;
+  }
+  return body;
 }
 
 function serverInfo(body: z.infer<typeof serverJson>): ZulipServerInfo {
@@ -56,6 +67,7 @@ export function zulipBotCheckedFromJson(json: unknown): ZulipBotChecked {
     botFullName: body.bot_full_name,
     botEmail: body.bot_email,
     ownerName: body.owner_name,
+    agentBotsOwnerName: body.agent_bots_owner_name,
     turnMode: body.turn_mode,
   };
 }

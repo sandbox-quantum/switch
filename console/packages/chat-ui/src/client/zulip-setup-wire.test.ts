@@ -21,17 +21,35 @@ describe('the Zulip setup wire', () => {
     });
   });
 
-  it('checks a bot by its address, email and key', () => {
+  it('checks a bot by its address, email and key, and nothing else without an owner', () => {
     expect(
       zulipBotBody({
         serverUrl: 'https://zulip.example.com',
         botEmail: 'switch-bot@zulip.example.com',
         apiKey: 'not-a-real-key',
+        owner: null,
       })
     ).toEqual({
       server_url: 'https://zulip.example.com',
       bot_email: 'switch-bot@zulip.example.com',
       api_key: 'not-a-real-key',
+    });
+  });
+
+  it('checks the agent bots owner with the bot, where one is given', () => {
+    expect(
+      zulipBotBody({
+        serverUrl: 'https://zulip.example.com',
+        botEmail: 'switch-bot@zulip.example.com',
+        apiKey: 'not-a-real-key',
+        owner: { email: 'ada@zulip.example.com', apiKey: 'not-a-real-owner-key' },
+      })
+    ).toEqual({
+      server_url: 'https://zulip.example.com',
+      bot_email: 'switch-bot@zulip.example.com',
+      api_key: 'not-a-real-key',
+      owner_email: 'ada@zulip.example.com',
+      owner_api_key: 'not-a-real-owner-key',
     });
   });
 
@@ -52,6 +70,7 @@ describe('the Zulip setup wire', () => {
         bot_full_name: 'Switch',
         bot_email: 'switch-bot@zulip.example.com',
         owner_name: 'Ada Lovelace',
+        agent_bots_owner_name: 'Grace Hopper',
         turn_mode: 'reactions',
       })
     ).toEqual({
@@ -63,6 +82,7 @@ describe('the Zulip setup wire', () => {
       botFullName: 'Switch',
       botEmail: 'switch-bot@zulip.example.com',
       ownerName: 'Ada Lovelace',
+      agentBotsOwnerName: 'Grace Hopper',
       turnMode: 'reactions',
     });
   });
@@ -74,6 +94,7 @@ describe('the Zulip setup wire', () => {
         bot_full_name: 'Switch',
         bot_email: 'switch-bot@zulip.example.com',
         owner_name: null,
+        agent_bots_owner_name: null,
         turn_mode: 'polls',
       })
     ).toThrow();

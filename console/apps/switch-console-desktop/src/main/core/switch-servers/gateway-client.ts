@@ -2965,9 +2965,10 @@ export async function checkZulipServer(
 
 /**
  * Whether a Zulip bot's email and key work, who owns the bot, and how Switch
- * will show progress in its organization. A refusal is raised with the
- * server's own sentence, which says what is wrong with the bot. The key is
- * not logged nor quoted in errors.
+ * will show progress in its organization; with `bot.owner`, also whether that
+ * account can make the agents' bots, and its name. A refusal is raised with
+ * the server's own sentence, which says what is wrong with the bot or the
+ * account. The keys are not logged nor quoted in errors.
  */
 export async function checkZulipBot(server: SwitchServer, bot: ZulipBot): Promise<ZulipBotChecked> {
   // Asked only once the server check passed, so the route is there: a 404

@@ -4,11 +4,21 @@ import type {
   RemoteBridge,
 } from '@shared/core/switch-servers/switch-servers';
 
+/** Secret fields that are not a connection's token: Zulip's agent bots owner
+ * is optional, and its key means nothing without the owner's email. */
+const NOT_TOKENS: Readonly<Record<string, readonly string[]>> = {
+  zulip: ['owner_api_key'],
+};
+
 /** The credentials a connection on someone's own app holds, all asked for
  * again: the platform's secret fields, as its schema marks them. */
-export function tokenFields(fields: readonly BridgeConfigField[]): BridgeConfigField[] {
+export function tokenFields(
+  platform: string,
+  fields: readonly BridgeConfigField[]
+): BridgeConfigField[] {
+  const notTokens = NOT_TOKENS[platform] ?? [];
   return fields
-    .filter((field) => field.secret && field.kind === 'string')
+    .filter((field) => field.secret && field.kind === 'string' && !notTokens.includes(field.key))
     .map((field) => ({ ...field, required: true }));
 }
 

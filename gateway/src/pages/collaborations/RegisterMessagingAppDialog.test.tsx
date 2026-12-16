@@ -75,6 +75,18 @@ const TYPES = [
         server_url: { type: "string", title: "Server URL" },
         bot_email: { type: "string", title: "Bot email" },
         api_key: { type: "string", title: "Bot API key" },
+        owner_email: {
+          anyOf: [{ type: "string" }, { type: "null" }],
+          default: null,
+          title: "Agent bots owner email",
+          description: "Optional. The email of a Zulip account allowed to create bots.",
+        },
+        owner_api_key: {
+          anyOf: [{ type: "string" }, { type: "null" }],
+          default: null,
+          title: "Agent bots owner API key",
+          description: "That account's API key, from its zuliprc.",
+        },
       },
       required: ["server_url", "bot_email", "api_key"],
     },
@@ -91,6 +103,19 @@ const ZULIP_ORG = {
   featureLevel: 400,
   supported: true,
 };
+
+const ZULIP_BOT_CHECKED = {
+  ...ZULIP_ORG,
+  botFullName: "Switch",
+  botEmail: "switch-bot@zulip.example.com",
+  ownerName: "Ada Lovelace",
+  agentBotsOwnerName: null,
+  turnMode: "live",
+};
+
+const BOT_ZULIPRC = "[api]\nemail=switch-bot@zulip.example.com\nkey=not-a-real-key\nsite=https://zulip.example.com\n";
+const OWNER_ZULIPRC =
+  "[api]\nemail=grace@zulip.example.com\nkey=not-a-real-owner-key\nsite=https://zulip.example.com\n";
 
 const SETUP = {
   create_url: "https://api.slack.com/apps?new_app=1&manifest_json=example",
@@ -229,13 +254,7 @@ describe("RegisterMessagingAppDialog", () => {
   it("walks Zulip's own-bot setup: the address checked, the zuliprc read here, the bot checked before Connect", async () => {
     api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
     api.checkZulipServer.mockResolvedValue(ZULIP_ORG);
-    api.checkZulipBot.mockResolvedValue({
-      ...ZULIP_ORG,
-      botFullName: "Switch",
-      botEmail: "switch-bot@zulip.example.com",
-      ownerName: "Ada Lovelace",
-      turnMode: "live",
-    });
+    api.checkZulipBot.mockResolvedValue(ZULIP_BOT_CHECKED);
     api.createBridge.mockResolvedValue({
       bridge_id: "b-3",
       display_name: "Zulip",
@@ -246,18 +265,23 @@ describe("RegisterMessagingAppDialog", () => {
 
     expect(await screen.findByLabelText("Name")).toHaveProperty("value", "Zulip");
     expect(screen.queryByLabelText("Server URL")).toBeNull();
+    expect(screen.queryByLabelText(/Agent bots owner/)).toBeNull();
     type("Organization address", "zulip.example.com");
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Continue" })));
     expect(api.checkZulipServer).toHaveBeenCalledWith("https://zulip.example.com");
 
     await screen.findByLabelText("The bot's zuliprc");
-    type("The bot's zuliprc", "[api]\nemail=switch-bot@zulip.example.com\nkey=not-a-real-key\nsite=https://zulip.example.com\n");
+    type("The bot's zuliprc", BOT_ZULIPRC);
     expect(await screen.findByText(/works, owned by Ada Lovelace/, {}, { timeout: 3000 })).toBeTruthy();
     expect(api.checkZulipBot).toHaveBeenCalledWith({
       serverUrl: "https://zulip.example.com",
       botEmail: "switch-bot@zulip.example.com",
       apiKey: "not-a-real-key",
+      owner: null,
     });
+    // One bot per agent is offered, and left alone it changes nothing.
+    expect(screen.getByText("Give each agent its own bot (optional)")).toBeTruthy();
+    expect(screen.queryByLabelText(/Agent bots owner/)).toBeNull();
 
     const connect = screen.getByRole("button", { name: "Connect" });
     await waitFor(() => expect(connect).toHaveProperty("disabled", false));
@@ -274,6 +298,101 @@ describe("RegisterMessagingAppDialog", () => {
       false,
     );
     expect(onSuccess).toHaveBeenCalledWith({ bridgeId: "b-3", displayName: "Zulip", directorySearchSupported: true });
+  });
+
+  it("saves the agent bots owner with the connection once Zulip accepts the account", async () => {
+    api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
+    api.checkZulipServer.mockResolvedValue(ZULIP_ORG);
+    api.checkZulipBot.mockImplementation((bot: { owner: unknown }) =>
+      Promise.resolve(bot.owner === null ? ZULIP_BOT_CHECKED : { ...ZULIP_BOT_CHECKED, agentBotsOwnerName: "Grace Hopper" }),
+    );
+    api.createBridge.mockResolvedValue({
+      bridge_id: "b-4",
+      display_name: "Zulip",
+      receives_webhooks: false,
+      webhook_url: null,
+    });
+    renderDialog("zulip");
+
+    await screen.findByLabelText("Organization address");
+    type("Organization address", "zulip.example.com");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Continue" })));
+    await screen.findByLabelText("The bot's zuliprc");
+    type("The bot's zuliprc", BOT_ZULIPRC);
+    expect(await screen.findByText(/works, owned by/, {}, { timeout: 3000 })).toBeTruthy();
+
+    type("The account's zuliprc", OWNER_ZULIPRC);
+    expect((await screen.findByText(/Agent bots will be made by/)).textContent).toBe(
+      "Agent bots will be made by Grace Hopper.",
+    );
+    expect(api.checkZulipBot).toHaveBeenLastCalledWith({
+      serverUrl: "https://zulip.example.com",
+      botEmail: "switch-bot@zulip.example.com",
+      apiKey: "not-a-real-key",
+      owner: { email: "grace@zulip.example.com", apiKey: "not-a-real-owner-key" },
+    });
+
+    const connect = screen.getByRole("button", { name: "Connect" });
+    await waitFor(() => expect(connect).toHaveProperty("disabled", false));
+    await act(async () => fireEvent.click(connect));
+    expect(api.createBridge).toHaveBeenCalledWith(
+      "zulip",
+      "Zulip",
+      {
+        server_url: "https://zulip.example.com",
+        bot_email: "switch-bot@zulip.example.com",
+        api_key: "not-a-real-key",
+        owner_email: "grace@zulip.example.com",
+        owner_api_key: "not-a-real-owner-key",
+      },
+      true,
+      false,
+    );
+  });
+
+  it("shows why Zulip refused the agent bots owner, and saves nothing of it", async () => {
+    const refusal = "The agent bots owner is a bot. Use the zuliprc of a person's account.";
+    api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
+    api.checkZulipServer.mockResolvedValue(ZULIP_ORG);
+    api.checkZulipBot.mockImplementation((bot: { owner: unknown }) =>
+      bot.owner === null ? Promise.resolve(ZULIP_BOT_CHECKED) : Promise.reject(new api.ApiError(422, refusal, refusal)),
+    );
+    api.createBridge.mockResolvedValue({
+      bridge_id: "b-5",
+      display_name: "Zulip",
+      receives_webhooks: false,
+      webhook_url: null,
+    });
+    renderDialog("zulip");
+
+    await screen.findByLabelText("Organization address");
+    type("Organization address", "zulip.example.com");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Continue" })));
+    await screen.findByLabelText("The bot's zuliprc");
+    type("The bot's zuliprc", BOT_ZULIPRC);
+    expect(await screen.findByText(/works, owned by/, {}, { timeout: 3000 })).toBeTruthy();
+
+    type("The account's zuliprc", OWNER_ZULIPRC);
+    expect(await screen.findByText(refusal)).toBeTruthy();
+    const connect = screen.getByRole("button", { name: "Connect" });
+    expect(connect).toHaveProperty("disabled", true);
+    expect(api.createBridge).not.toHaveBeenCalled();
+
+    // Removed, the account is gone and Connect saves the bot alone.
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(connect).toHaveProperty("disabled", false));
+    await act(async () => fireEvent.click(connect));
+    expect(api.createBridge).toHaveBeenCalledWith(
+      "zulip",
+      "Zulip",
+      {
+        server_url: "https://zulip.example.com",
+        bot_email: "switch-bot@zulip.example.com",
+        api_key: "not-a-real-key",
+      },
+      true,
+      false,
+    );
   });
 
   it("keeps Zulip's Connect off until the bot checks out, and shows why it did not", async () => {

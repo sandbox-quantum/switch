@@ -3,12 +3,19 @@ import { ExternalLink, FileUp } from 'lucide-react';
 import { type DragEvent, useEffect, useRef, useState } from 'react';
 import type {
   BridgeConfigField,
+  ZulipAccount,
   ZulipBot,
   ZulipBotChecked,
   ZulipServerInfo,
   ZulipTurnMode,
 } from '../contracts/switch-servers';
-import { readZuliprc, sameZulipOrg, ZULIPRC_MAX_LENGTH, zulipOrgAddress } from '../model/zuliprc';
+import {
+  readZuliprc,
+  sameZulipOrg,
+  ZULIPRC_MAX_LENGTH,
+  type ZuliprcOf,
+  zulipOrgAddress,
+} from '../model/zuliprc';
 import { Button } from '../primitives/button';
 import { Field, FieldLabel } from '../primitives/field';
 import { Input } from '../primitives/input';
@@ -22,7 +29,8 @@ export type ZulipGuideHost = {
   scope: string;
   /** `POST /collaborations/setup/zulip/server`. A refusal throws with the server's sentence. */
   checkServer: (serverUrl: string) => Promise<ZulipServerInfo>;
-  /** `POST /collaborations/setup/zulip/check`. A refusal throws with the server's sentence. */
+  /** `POST /collaborations/setup/zulip/check`, with the agent bots owner where one is given.
+   * A refusal throws with the server's sentence. */
   checkBot: (bot: ZulipBot) => Promise<ZulipBotChecked>;
   docsUrl: string;
   openExternal: (url: string, failureTitle: string) => Promise<boolean>;
@@ -42,11 +50,95 @@ export type ZulipOwnAppGuideProps = {
 /** What became of the last zuliprc given: the bot it named, or why it was refused. Never the key. */
 type ZuliprcOutcome = { kind: 'read'; email: string } | { kind: 'refused'; reason: string };
 
+/** A zuliprc read for the organization of step 1: the account it names, or why it was refused. */
+type AccountRead = { kind: 'read'; account: ZulipAccount } | { kind: 'refused'; reason: string };
+
 const TURN_MODE_TEXT: Record<ZulipTurnMode, string> = {
   live: 'Switch shows live progress by editing its message.',
   reactions:
     'Your organization limits message editing, so Switch shows progress with a 👀 reaction and posts the answer as a new message. An admin can allow editing at any time under Organization settings, and Switch switches over by itself.',
 };
+
+/** A zuliprc's account, refused where the text is not one or names another organization. */
+function zuliprcAccount(text: string, whose: ZuliprcOf, realm: ZulipServerInfo): AccountRead {
+  const read = readZuliprc(text, whose);
+  if (read.kind === 'refused') return read;
+  const { email, key, site } = read.zuliprc;
+  if (site !== null && !sameZulipOrg(site, realm.realmUrl)) {
+    return {
+      kind: 'refused',
+      reason: `This zuliprc is for ${site}, not ${realm.realmUrl} from step 1. Use the zuliprc of ${whose === 'bot' ? 'a bot' : 'an account'} in ${realm.realmName}, or change the address in step 1.`,
+    };
+  }
+  return { kind: 'read', account: { email, apiKey: key } };
+}
+
+/** Where a zuliprc is given: pasted, dropped, or chosen as a file. */
+function ZuliprcBox({
+  id,
+  label,
+  takeText,
+  takeFile,
+}: {
+  id: string;
+  label: string;
+  takeText: (text: string) => void;
+  takeFile: (file: File) => void;
+}) {
+  const [dragging, setDragging] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  const drop = (e: DragEvent<HTMLTextAreaElement>) => {
+    // Left alone, a file dropped on the page opens in place of the app.
+    e.preventDefault();
+    setDragging(false);
+    const file = e.dataTransfer.files[0];
+    if (file) takeFile(file);
+    else takeText(e.dataTransfer.getData('text/plain'));
+  };
+
+  return (
+    <>
+      <Field>
+        <FieldLabel htmlFor={id} className="sr-only">
+          {label}
+        </FieldLabel>
+        <Textarea
+          id={id}
+          className={dragging ? 'border-border-primary' : undefined}
+          placeholder="Paste the zuliprc, or drop the file here"
+          spellCheck={false}
+          autoComplete="off"
+          // Always empty: what is pasted is read at once and never kept or shown.
+          value=""
+          onChange={(e) => takeText(e.target.value)}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={drop}
+        />
+      </Field>
+      <input
+        ref={fileInput}
+        type="file"
+        className="hidden"
+        aria-label={`${label} file`}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          // Cleared, so choosing the same file again reads it again.
+          e.target.value = '';
+          if (file) takeFile(file);
+        }}
+      />
+      <Button size="sm" variant="outline" onClick={() => fileInput.current?.click()}>
+        <FileUp className="size-3.5" />
+        Choose the file
+      </Button>
+    </>
+  );
+}
 
 /** One of the bot's credentials, typed by hand where there is no zuliprc to give. */
 function CredentialField({
@@ -88,8 +180,15 @@ function CredentialField({
  * work in this organization. The organization's own address is filled in for
  * the form once the bot checks out, so Connect waits for the check.
  *
+ * Then, if the person wants it, a person's account that makes one bot per
+ * agent, from that account's zuliprc and checked the same way. Its email and
+ * key go into the form only once Zulip accepts the account, and Connect waits
+ * for an account given until then or until it is removed. Skipped, the form
+ * is as it was.
+ *
  * The zuliprc's text goes no further than {@link readZuliprc}: it is never
- * kept, and the key it holds lives only in the form, masked.
+ * kept. The bot's key lives only in the form, masked; the account's is held
+ * here, never shown, until it goes into the form.
  */
 export function ZulipOwnAppGuide({
   host,
@@ -103,8 +202,7 @@ export function ZulipOwnAppGuide({
   const [submitted, setSubmitted] = useState<string | null>(null);
   const [addressProblem, setAddressProblem] = useState<string | null>(null);
   const [zuliprc, setZuliprc] = useState<ZuliprcOutcome | null>(null);
-  const [dragging, setDragging] = useState(false);
-  const fileInput = useRef<HTMLInputElement>(null);
+  const [agentBotsOwner, setAgentBotsOwner] = useState<AccountRead | null>(null);
   // Counts changes of address: a zuliprc file whose reading outlasts one is
   // for the organization the address named before, and is dropped.
   const addressEdits = useRef(0);
@@ -133,18 +231,61 @@ export function ZulipOwnAppGuide({
   const check = useQuery({
     queryKey: ['zulip-own-app-check', host.scope, realm?.realmUrl, email, key],
     queryFn: () =>
-      host.checkBot({ serverUrl: realm?.realmUrl ?? '', botEmail: email, apiKey: key }),
+      host.checkBot({
+        serverUrl: realm?.realmUrl ?? '',
+        botEmail: email,
+        apiKey: key,
+        owner: null,
+      }),
     enabled: ready,
     retry: false,
     gcTime: 0,
     staleTime: Infinity,
   });
   const works = ready && !!check.data;
-  const connectTo = works && realm !== null ? realm.realmUrl : null;
+
+  const owner = agentBotsOwner?.kind === 'read' ? agentBotsOwner.account : null;
+  const ownerCheck = useQuery({
+    queryKey: [
+      'zulip-own-app-owner',
+      host.scope,
+      realm?.realmUrl,
+      email,
+      key,
+      owner?.email,
+      owner?.apiKey,
+    ],
+    queryFn: () =>
+      host.checkBot({ serverUrl: realm?.realmUrl ?? '', botEmail: email, apiKey: key, owner }),
+    enabled: works && owner !== null,
+    retry: false,
+    gcTime: 0,
+    staleTime: Infinity,
+  });
+  const ownerName = works && owner !== null ? (ownerCheck.data?.agentBotsOwnerName ?? null) : null;
+  const ownerRefusal =
+    owner === null || ownerCheck.isFetching
+      ? null
+      : ownerCheck.isError
+        ? describeError(ownerCheck.error, 'Could not check that account.')
+        : ownerCheck.data && ownerName === null
+          ? "This Switch server didn't check the account, so it can't make agent bots. Remove the account to connect without them."
+          : null;
+  // An account given is waited for: connecting without it would leave every
+  // agent posting through the bot.
+  const connectTo =
+    works && realm !== null && (owner === null || ownerName !== null) ? realm.realmUrl : null;
+  const ownerEmail = ownerName !== null && owner !== null ? owner.email : null;
+  const ownerKey = ownerName !== null && owner !== null ? owner.apiKey : null;
 
   useEffect(() => {
     setField('server_url', connectTo);
   }, [connectTo, setField]);
+
+  useEffect(() => {
+    setField('owner_email', ownerEmail);
+    setField('owner_api_key', ownerKey);
+  }, [ownerEmail, ownerKey, setField]);
 
   const submitAddress = () => {
     if (address.trim() === '') return;
@@ -164,35 +305,39 @@ export function ZulipOwnAppGuide({
     setAddress(next);
     setSubmitted(null);
     setAddressProblem(null);
-    // A bot belongs to one organization: its key is never sent to another.
+    // An account belongs to one organization: its key is never sent to another.
     setZuliprc(null);
     setInput('bot_email', null);
     setInput('api_key', null);
+    setAgentBotsOwner(null);
   };
 
   const takeZuliprc = (text: string) => {
     if (realm === null || text.trim() === '') return;
-    const read = readZuliprc(text);
+    const read = zuliprcAccount(text, 'bot', realm);
     if (read.kind === 'refused') {
       setZuliprc(read);
       return;
     }
-    const { site } = read.zuliprc;
-    if (site !== null && !sameZulipOrg(site, realm.realmUrl)) {
-      setZuliprc({
-        kind: 'refused',
-        reason: `This zuliprc is for ${site}, not ${realm.realmUrl} from step 1. Use the zuliprc of a bot in ${realm.realmName}, or change the address in step 1.`,
-      });
-      return;
-    }
-    setInput('bot_email', read.zuliprc.email);
-    setInput('api_key', read.zuliprc.key);
-    setZuliprc({ kind: 'read', email: read.zuliprc.email });
+    setInput('bot_email', read.account.email);
+    setInput('api_key', read.account.apiKey);
+    setZuliprc({ kind: 'read', email: read.account.email });
   };
 
-  const takeFile = async (file: File) => {
+  const takeOwnerZuliprc = (text: string) => {
+    if (realm === null || text.trim() === '') return;
+    setAgentBotsOwner(zuliprcAccount(text, 'account', realm));
+  };
+
+  /** A zuliprc file's text, for `take`, or why it was refused. A file still being read when
+   * the address changes is dropped. */
+  const readFile = async (
+    file: File,
+    take: (text: string) => void,
+    refuse: (reason: string) => void
+  ) => {
     if (file.size > ZULIPRC_MAX_LENGTH) {
-      setZuliprc({ kind: 'refused', reason: 'That file is too big to be a zuliprc.' });
+      refuse('That file is too big to be a zuliprc.');
       return;
     }
     const startedAt = addressEdits.current;
@@ -201,20 +346,11 @@ export function ZulipOwnAppGuide({
       text = await file.text();
     } catch {
       if (addressEdits.current !== startedAt) return;
-      setZuliprc({ kind: 'refused', reason: 'Could not read that file. Paste its text instead.' });
+      refuse('Could not read that file. Paste its text instead.');
       return;
     }
     if (addressEdits.current !== startedAt) return;
-    takeZuliprc(text);
-  };
-
-  const drop = (e: DragEvent<HTMLTextAreaElement>) => {
-    // Left alone, a file dropped on the page opens in place of the app.
-    e.preventDefault();
-    setDragging(false);
-    const file = e.dataTransfer.files[0];
-    if (file) void takeFile(file);
-    else takeZuliprc(e.dataTransfer.getData('text/plain'));
+    take(text);
   };
 
   // A credential typed by hand is no longer the one the zuliprc gave.
@@ -333,43 +469,16 @@ export function ZulipOwnAppGuide({
                 On the bot&apos;s card, copy its zuliprc and paste it here, or download it and drop
                 the file here. It&apos;s read on this page and goes no further.
               </p>
-              <Field>
-                <FieldLabel htmlFor="own-app-zuliprc" className="sr-only">
-                  The bot&apos;s zuliprc
-                </FieldLabel>
-                <Textarea
-                  id="own-app-zuliprc"
-                  className={dragging ? 'border-border-primary' : undefined}
-                  placeholder="Paste the zuliprc, or drop the file here"
-                  spellCheck={false}
-                  autoComplete="off"
-                  // Always empty: what is pasted is read at once and never kept or shown.
-                  value=""
-                  onChange={(e) => takeZuliprc(e.target.value)}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setDragging(true);
-                  }}
-                  onDragLeave={() => setDragging(false)}
-                  onDrop={drop}
-                />
-              </Field>
-              <input
-                ref={fileInput}
-                type="file"
-                className="hidden"
-                aria-label="The bot's zuliprc file"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  // Cleared, so choosing the same file again reads it again.
-                  e.target.value = '';
-                  if (file) void takeFile(file);
-                }}
+              <ZuliprcBox
+                id="own-app-zuliprc"
+                label="The bot's zuliprc"
+                takeText={takeZuliprc}
+                takeFile={(file) =>
+                  void readFile(file, takeZuliprc, (reason) =>
+                    setZuliprc({ kind: 'refused', reason })
+                  )
+                }
               />
-              <Button size="sm" variant="outline" onClick={() => fileInput.current?.click()}>
-                <FileUp className="size-3.5" />
-                Choose the file
-              </Button>
               {zuliprc?.kind === 'read' && (
                 <GuideStatus ok>
                   Read the email and key of <b>{zuliprc.email}</b>.
@@ -424,6 +533,86 @@ export function ZulipOwnAppGuide({
             </>
           ) : null}
         </GuideStep>
+        {works && realm !== null && (
+          <GuideStep n={5} title="Give each agent its own bot (optional)" done={ownerName !== null}>
+            <p>
+              With this, Switch makes a Zulip bot for each agent, so each agent posts under its own
+              name and picture and comes up when people type @. Skip it, and agents post through the
+              bot above, named in bold at the start of each message.
+            </p>
+            {ownerName !== null ? (
+              <>
+                <GuideStatus ok>
+                  Agent bots will be made by <b>{ownerName}</b>.
+                </GuideStatus>
+                <Button size="sm" variant="outline" onClick={() => setAgentBotsOwner(null)}>
+                  Remove
+                </Button>
+              </>
+            ) : owner !== null && ownerCheck.isFetching ? (
+              <p className="flex items-center gap-1.5 text-xs text-foreground-muted">
+                <Spinner className="size-3" /> Checking the account with Zulip…
+              </p>
+            ) : (
+              <>
+                <p>
+                  For this, Switch needs the zuliprc of a person&apos;s account that can create
+                  bots, such as yours. In Zulip, open <b>Personal settings</b>, then{' '}
+                  <b>Account &amp; privacy</b>. Under <b>API key</b>, Zulip asks for the
+                  account&apos;s password, then offers <b>Download zuliprc</b>.
+                </p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    void openExternal(
+                      `${realm.realmUrl}/#settings/account-and-privacy`,
+                      'Could not open Zulip'
+                    )
+                  }
+                >
+                  Open Account &amp; privacy in Zulip
+                  <ExternalLink className="size-3.5" />
+                </Button>
+                <ZuliprcBox
+                  id="own-app-owner-zuliprc"
+                  label="The account's zuliprc"
+                  takeText={takeOwnerZuliprc}
+                  takeFile={(file) =>
+                    void readFile(file, takeOwnerZuliprc, (reason) =>
+                      setAgentBotsOwner({ kind: 'refused', reason })
+                    )
+                  }
+                />
+                {agentBotsOwner?.kind === 'refused' && (
+                  <GuideStatus ok={false}>{agentBotsOwner.reason}</GuideStatus>
+                )}
+                {ownerRefusal !== null && (
+                  <>
+                    <GuideStatus ok={false}>{ownerRefusal}</GuideStatus>
+                    <p className="text-xs text-foreground-muted">
+                      Connect waits until the account checks out. Remove it to connect without agent
+                      bots.
+                    </p>
+                    <div className="flex gap-2">
+                      <Button size="sm" variant="outline" onClick={() => void ownerCheck.refetch()}>
+                        Check again
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => setAgentBotsOwner(null)}>
+                        Remove
+                      </Button>
+                    </div>
+                  </>
+                )}
+              </>
+            )}
+            <p className="text-xs text-foreground-muted">
+              The bots Switch makes show up in Zulip&apos;s user list, owned by that person. Pick
+              someone who&apos;ll stay: Zulip turns a bot off when its owner&apos;s account is
+              deactivated.
+            </p>
+          </GuideStep>
+        )}
       </ol>
     </section>
   );

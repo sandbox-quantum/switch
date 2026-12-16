@@ -230,5 +230,5 @@ export const GUIDE_FILLED_FIELDS: Record<GuidedPlatform, readonly string[]> = {
  * find it, so the form does not ask for them again below. */
 export const GUIDE_ASKED_FIELDS: Record<GuidedPlatform, readonly string[]> = {
   slack: ['bot_token', 'app_token'],
-  zulip: ['bot_email', 'api_key'],
+  zulip: ['bot_email', 'api_key', 'owner_email', 'owner_api_key'],
 };

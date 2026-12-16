@@ -232,8 +232,17 @@ export type ZulipServerInfo = {
   supported: boolean;
 };
 
+/** A person's Zulip account, as its zuliprc gives it. */
+export type ZulipAccount = { email: string; apiKey: string };
+
 /** A Zulip bot of your own, to check before connecting it. */
-export type ZulipBot = { serverUrl: string; botEmail: string; apiKey: string };
+export type ZulipBot = {
+  serverUrl: string;
+  botEmail: string;
+  apiKey: string;
+  /** The account that makes one bot per agent, checked too; null to check the bot alone. */
+  owner: ZulipAccount | null;
+};
 
 /**
  * How Switch shows an agent at work on Zulip: by editing its own message as
@@ -248,5 +257,7 @@ export type ZulipBotChecked = ZulipServerInfo & {
   botEmail: string;
   /** As Zulip names them; null where Zulip names no owner. */
   ownerName: string | null;
+  /** The account that makes the agents' bots, as Zulip names it; null where none was given. */
+  agentBotsOwnerName: string | null;
   turnMode: ZulipTurnMode;
 };

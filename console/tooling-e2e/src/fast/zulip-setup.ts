@@ -230,6 +230,7 @@ export const zulipSetupChecks: FastScenario = {
       bot_full_name: 'Switch',
       bot_email: GENERIC_BOT,
       owner_name: 'Ada Lovelace',
+      agent_bots_owner_name: null,
       turn_mode: 'live',
     });
     expect(JSON.stringify(checked), 'the answer to a bot check').not.toContain(key);

@@ -1278,7 +1278,8 @@ export async function checkZulipServer(serverUrl: string): Promise<ZulipServerIn
   );
 }
 
-/** Whether a Zulip bot's email and key work, its owner and the turn mode. A refusal says what is wrong with the bot. */
+/** Whether a Zulip bot's email and key work, its owner and the turn mode, and likewise the agent bots owner where
+ * one is given. A refusal says what is wrong with the bot or the account. */
 export async function checkZulipBot(bot: ZulipBot): Promise<ZulipBotChecked> {
   return zulipBotCheckedFromJson(
     await ownAppCheck<unknown>("/collaborations/setup/zulip/check", zulipBotBody(bot)),

@@ -4,6 +4,7 @@ import { useCallback, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   BridgeConfigField,
+  ZulipBot,
   ZulipBotChecked,
   ZulipServerInfo,
 } from '../contracts/switch-servers';
@@ -15,6 +16,16 @@ const KEY = 'NotARealKey0123456789abcdefABCDE';
 const ZULIPRC = `[api]
 email=switch-bot@zulip.example.com
 key=${KEY}
+site=https://zulip.example.com
+`;
+
+/** Not a real key either. */
+const OWNER_KEY = 'NotARealOwnerKey0123456789abcdef';
+
+/** What a person downloads under Account & privacy. */
+const OWNER_ZULIPRC = `[api]
+email=grace@zulip.example.com
+key=${OWNER_KEY}
 site=https://zulip.example.com
 `;
 
@@ -31,6 +42,7 @@ const CHECKED: ZulipBotChecked = {
   botFullName: 'Switch',
   botEmail: 'switch-bot@zulip.example.com',
   ownerName: 'Ada Lovelace',
+  agentBotsOwnerName: null,
   turnMode: 'live',
 };
 
@@ -97,6 +109,25 @@ async function enterAddress(address: string) {
 
 function paste(text: string) {
   fireEvent.change(screen.getByLabelText("The bot's zuliprc"), { target: { value: text } });
+}
+
+function pasteOwner(text: string) {
+  fireEvent.change(screen.getByLabelText("The account's zuliprc"), { target: { value: text } });
+}
+
+/** The guide with its bot checked, as step 5 offers itself. */
+async function withBotChecked(host: ZulipGuideHost) {
+  const config = renderGuide(host);
+  await enterAddress('zulip.example.com');
+  await screen.findByLabelText("The bot's zuliprc");
+  paste(ZULIPRC);
+  expect(await screen.findByText(/works, owned by/, {}, SETTLED)).toBeTruthy();
+  return config;
+}
+
+/** A check that answers for the agent bots owner as `owner` says, and for the bot alone as usual. */
+function checkingOwner(owner: (bot: ZulipBot) => Promise<ZulipBotChecked>) {
+  return vi.fn((bot: ZulipBot) => (bot.owner === null ? Promise.resolve(CHECKED) : owner(bot)));
 }
 
 describe('ZulipOwnAppGuide', () => {
@@ -264,6 +295,7 @@ describe('ZulipOwnAppGuide', () => {
       serverUrl: 'https://chat.example.com',
       botEmail: 'switch-bot@chat.example.com',
       apiKey: KEY,
+      owner: null,
     });
     expect(config.current.server_url).toBe('https://chat.example.com');
     expect(screen.getByText('Switch shows live progress by editing its message.')).toBeTruthy();
@@ -286,7 +318,7 @@ describe('ZulipOwnAppGuide', () => {
         SETTLED
       )
     ).toBeTruthy();
-    expect(screen.queryByText(/owned by/)).toBeNull();
+    expect(screen.queryByText(/works, owned by/)).toBeNull();
   });
 
   it("shows the server's sentence when it refuses the bot, and checks again on request", async () => {
@@ -369,5 +401,173 @@ describe('ZulipOwnAppGuide', () => {
     expect(config.current.api_key).toBeUndefined();
     expect(screen.queryByText(/Read the email and key of/)).toBeNull();
     expect(host.checkBot).not.toHaveBeenCalled();
+  });
+
+  describe('one bot per agent', () => {
+    it('is offered once the bot works, and skipping it leaves the form as it was', async () => {
+      const host = hostWith();
+      const config = renderGuide(host);
+      await enterAddress('zulip.example.com');
+      await screen.findByLabelText("The bot's zuliprc");
+      expect(screen.queryByText('Give each agent its own bot (optional)')).toBeNull();
+
+      paste(ZULIPRC);
+      expect(await screen.findByText(/works, owned by/, {}, SETTLED)).toBeTruthy();
+
+      expect(screen.getByText('Give each agent its own bot (optional)')).toBeTruthy();
+      expect(screen.getByLabelText("The account's zuliprc")).toBeTruthy();
+      expect(config.current).toEqual({
+        server_url: 'https://zulip.example.com',
+        bot_email: 'switch-bot@zulip.example.com',
+        api_key: KEY,
+      });
+      expect(host.checkBot).toHaveBeenCalledTimes(1);
+      expect(host.checkBot).toHaveBeenCalledWith(expect.objectContaining({ owner: null }));
+    });
+
+    it("links to the account's API key in Zulip", async () => {
+      const host = hostWith();
+      await withBotChecked(host);
+
+      fireEvent.click(screen.getByRole('button', { name: /Open Account & privacy in Zulip/ }));
+
+      expect(host.openExternal).toHaveBeenCalledWith(
+        'https://zulip.example.com/#settings/account-and-privacy',
+        expect.any(String)
+      );
+    });
+
+    it('checks the account, and puts its email and key in the form only once Zulip accepts it', async () => {
+      let accept: (checked: ZulipBotChecked) => void = () => {};
+      const host = hostWith({
+        checkBot: checkingOwner(
+          () =>
+            new Promise<ZulipBotChecked>((resolve) => {
+              accept = resolve;
+            })
+        ),
+      });
+      const config = await withBotChecked(host);
+
+      pasteOwner(OWNER_ZULIPRC);
+
+      expect(await screen.findByText('Checking the account with Zulip…')).toBeTruthy();
+      expect(host.checkBot).toHaveBeenLastCalledWith({
+        serverUrl: 'https://zulip.example.com',
+        botEmail: 'switch-bot@zulip.example.com',
+        apiKey: KEY,
+        owner: { email: 'grace@zulip.example.com', apiKey: OWNER_KEY },
+      });
+      // Connect waits for the account while it is checked.
+      expect(config.current.server_url).toBeUndefined();
+      expect(config.current.owner_email).toBeUndefined();
+      expect(config.current.owner_api_key).toBeUndefined();
+
+      await act(async () => accept({ ...CHECKED, agentBotsOwnerName: 'Grace Hopper' }));
+
+      expect((await screen.findByText(/Agent bots will be made by/)).textContent).toBe(
+        'Agent bots will be made by Grace Hopper.'
+      );
+      expect(config.current).toEqual({
+        server_url: 'https://zulip.example.com',
+        bot_email: 'switch-bot@zulip.example.com',
+        api_key: KEY,
+        owner_email: 'grace@zulip.example.com',
+        owner_api_key: OWNER_KEY,
+      });
+      expect(document.body.textContent).not.toContain(OWNER_KEY);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+
+      expect(config.current).toEqual({
+        server_url: 'https://zulip.example.com',
+        bot_email: 'switch-bot@zulip.example.com',
+        api_key: KEY,
+      });
+      expect(screen.getByLabelText("The account's zuliprc")).toBeTruthy();
+    });
+
+    it("shows Zulip's refusal, keeps the account out of the form, and waits until it is removed", async () => {
+      const refusal =
+        'The agent bots owner is a guest in Zulip, and guests cannot create bots. Use the account of a member.';
+      const host = hostWith({
+        checkBot: checkingOwner(() => Promise.reject(new Error(refusal))),
+      });
+      const config = await withBotChecked(host);
+
+      pasteOwner(OWNER_ZULIPRC);
+
+      expect(await screen.findByText(refusal)).toBeTruthy();
+      expect(screen.queryByText(/Agent bots will be made by/)).toBeNull();
+      expect(config.current.owner_email).toBeUndefined();
+      expect(config.current.owner_api_key).toBeUndefined();
+      expect(config.current.server_url).toBeUndefined();
+      expect(screen.getByText(/Connect waits until the account checks out/)).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+
+      expect(screen.queryByText(refusal)).toBeNull();
+      expect(config.current).toEqual({
+        server_url: 'https://zulip.example.com',
+        bot_email: 'switch-bot@zulip.example.com',
+        api_key: KEY,
+      });
+    });
+
+    it('refuses the zuliprc of an account in another organization without asking Zulip', async () => {
+      const host = hostWith();
+      const config = await withBotChecked(host);
+
+      pasteOwner(
+        OWNER_ZULIPRC.replace('site=https://zulip.example.com', 'site=https://other.example.com')
+      );
+
+      expect(
+        screen.getByText(
+          'This zuliprc is for https://other.example.com, not https://zulip.example.com from step 1. Use the zuliprc of an account in Example, or change the address in step 1.'
+        )
+      ).toBeTruthy();
+      expect(host.checkBot).toHaveBeenCalledTimes(1);
+      expect(config.current.owner_email).toBeUndefined();
+      expect(config.current.server_url).toBe('https://zulip.example.com');
+    });
+
+    it("says what is wrong with a person's zuliprc in a person's words", async () => {
+      const host = hostWith();
+      await withBotChecked(host);
+
+      pasteOwner('[api]\nemail=grace@zulip.example.com\n');
+
+      expect(screen.getByText('This zuliprc has no key for the account.')).toBeTruthy();
+      expect(host.checkBot).toHaveBeenCalledTimes(1);
+    });
+
+    it('drops the account when the address changes, so its key never goes to another host', async () => {
+      const host = hostWith({
+        checkServer: vi.fn((serverUrl: string) =>
+          Promise.resolve({ ...SERVER, realmUrl: serverUrl })
+        ),
+        checkBot: checkingOwner(() =>
+          Promise.resolve({ ...CHECKED, agentBotsOwnerName: 'Grace Hopper' })
+        ),
+      });
+      const config = await withBotChecked(host);
+      pasteOwner(OWNER_ZULIPRC);
+      expect(await screen.findByText(/Agent bots will be made by/)).toBeTruthy();
+
+      fireEvent.change(screen.getByLabelText('Organization address'), {
+        target: { value: 'other.example.com' },
+      });
+
+      expect(config.current.owner_email).toBeUndefined();
+      expect(config.current.owner_api_key).toBeUndefined();
+      expect(screen.queryByText('Give each agent its own bot (optional)')).toBeNull();
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Continue' })));
+      expect(await screen.findByText(/at https:\/\/other\.example\.com, on Zulip/)).toBeTruthy();
+      await act(() => new Promise((resolve) => setTimeout(resolve, 1000)));
+      expect(host.checkBot).not.toHaveBeenCalledWith(
+        expect.objectContaining({ serverUrl: 'https://other.example.com' })
+      );
+    });
   });
 });

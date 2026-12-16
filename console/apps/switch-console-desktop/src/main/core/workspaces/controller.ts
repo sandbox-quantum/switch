@@ -1,4 +1,5 @@
 import type {
+  ZulipAccount,
   ZulipBotChecked,
   ZulipServerInfo,
 } from '@switch-console/chat-ui/contracts/switch-servers';
@@ -714,18 +715,23 @@ export const workspacesController = createRPCController({
       checkZulipServer(server, params.serverUrl)
     ),
 
-  /** Whether a Zulip bot's email and key work, its owner and the turn mode. Do not log the key. */
+  /**
+   * Whether a Zulip bot's email and key work, its owner and the turn mode, and
+   * likewise the agent bots owner where one is given. Do not log the keys.
+   */
   checkZulipBot: (params: {
     workspaceId: string;
     serverUrl: string;
     botEmail: string;
     apiKey: string;
+    owner: ZulipAccount | null;
   }): Promise<ZulipBotChecked> =>
     withReachableWorkspaceSession(params.workspaceId, (server) =>
       checkZulipBot(server, {
         serverUrl: params.serverUrl,
         botEmail: params.botEmail,
         apiKey: params.apiKey,
+        owner: params.owner,
       })
     ),
 

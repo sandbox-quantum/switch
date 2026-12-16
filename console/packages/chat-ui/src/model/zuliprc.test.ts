@@ -18,14 +18,14 @@ site=https://zulip.example.com
 `;
 
 function reason(text: string): string {
-  const read = readZuliprc(text);
+  const read = readZuliprc(text, 'bot');
   if (read.kind !== 'refused') throw new Error('expected a refusal');
   return read.reason;
 }
 
 describe('readZuliprc', () => {
   it("reads the bot's email, key and site from the zuliprc Zulip gives", () => {
-    expect(readZuliprc(DOWNLOADED)).toEqual({
+    expect(readZuliprc(DOWNLOADED, 'bot')).toEqual({
       kind: 'read',
       zuliprc: {
         email: 'switch-bot@zulip.example.com',
@@ -40,7 +40,7 @@ describe('readZuliprc', () => {
     // in capitals and the indentation a paste from a web page brings along.
     const text = `\uFEFF# made for Switch\r\n  [api]\r\n; the bot\r\n  EMAIL : switch-bot@zulip.example.com\r\n  key=${KEY}\r\n`;
 
-    expect(readZuliprc(text)).toEqual({
+    expect(readZuliprc(text, 'bot')).toEqual({
       kind: 'read',
       zuliprc: { email: 'switch-bot@zulip.example.com', key: KEY, site: null },
     });
@@ -57,7 +57,7 @@ site=zulip.example.com
 color=blue
 `;
 
-    expect(readZuliprc(text)).toEqual({
+    expect(readZuliprc(text, 'bot')).toEqual({
       kind: 'read',
       zuliprc: {
         email: 'switch-bot@zulip.example.com',
@@ -113,6 +113,29 @@ color=blue
     ];
 
     for (const text of refusals) expect(reason(text)).not.toContain(KEY);
+  });
+
+  it("names a person's account, and where its zuliprc comes from, in a person's zuliprc", () => {
+    const read = (text: string) => readZuliprc(text, 'account');
+
+    expect(read(`[api]\nkey=${KEY}\n`)).toEqual({
+      kind: 'refused',
+      reason: 'This zuliprc has no email for the account.',
+    });
+    expect(read('[api]\nemail=ada@zulip.example.com\n')).toEqual({
+      kind: 'refused',
+      reason: 'This zuliprc has no key for the account.',
+    });
+    expect(read(`[other]\nemail=a@b\nkey=${KEY}\n`)).toEqual({
+      kind: 'refused',
+      reason: "This isn't a zuliprc: it has no [api] section. Use the one from Account & privacy.",
+    });
+    expect(read(`${DOWNLOADED}insecure=true\n`)).toMatchObject({
+      reason: expect.stringMatching(/Use the zuliprc from Account & privacy as Zulip gives it\.$/),
+    });
+    expect(read(`${DOWNLOADED}#${'x'.repeat(ZULIPRC_MAX_LENGTH)}`)).toMatchObject({
+      reason: expect.stringMatching(/Use the account's own\.$/),
+    });
   });
 
   it("refuses a site with a path, with the site's own sentence", () => {

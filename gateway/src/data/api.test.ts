@@ -401,6 +401,7 @@ describe("a check the server makes with a platform", () => {
           serverUrl: "https://zulip.example.com",
           botEmail: "switch-bot@zulip.example.com",
           apiKey: "not-a-real-key",
+          owner: null,
         }),
     ],
     ["checkSlackTokens", () => checkSlackTokens("not-a-real-bot-token", "not-a-real-app-token")],

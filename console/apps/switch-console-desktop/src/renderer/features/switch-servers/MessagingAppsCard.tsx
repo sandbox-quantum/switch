@@ -171,7 +171,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
     enabled: workspaceId !== null && isAdmin,
   });
   const tokenFieldsOf = (bridge: RemoteBridge) =>
-    tokenFields(typesQuery.data?.find((t) => t.key === bridge.type)?.fields ?? []);
+    tokenFields(bridge.type, typesQuery.data?.find((t) => t.key === bridge.type)?.fields ?? []);
   const tokenCandidates = isAdmin
     ? bridges.filter((bridge) => mayReplaceToken(bridge, tokenFieldsOf(bridge)))
     : [];

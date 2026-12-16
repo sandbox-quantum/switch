@@ -1,8 +1,9 @@
 /**
- * Reading a Zulip bot's `zuliprc` in the browser, so the connect form can fill
- * in the bot's email and key without the file itself going anywhere.
+ * Reading a Zulip `zuliprc` in the browser, so the connect form can fill in an
+ * email and key without the file itself going anywhere.
  *
- * A zuliprc is the INI file Zulip offers on a bot's card:
+ * A zuliprc is the INI file Zulip offers on a bot's card, and for a person's
+ * own account under Personal settings, Account & privacy:
  *
  * ```ini
  * [api]
@@ -18,7 +19,7 @@
  * names what is wrong, never the value.
  */
 
-/** The bot's credentials, as its zuliprc gives them. */
+/** An account's credentials, as its zuliprc gives them. */
 export type Zuliprc = {
   email: string;
   key: string;
@@ -27,6 +28,15 @@ export type Zuliprc = {
 };
 
 export type ZuliprcRead = { kind: 'read'; zuliprc: Zuliprc } | { kind: 'refused'; reason: string };
+
+/** Whose zuliprc is read, so a refusal names the right one: a bot's or a person's. */
+export type ZuliprcOf = 'bot' | 'account';
+
+/** What a refusal calls the account, and where its zuliprc comes from. */
+const WHOSE: Record<ZuliprcOf, { who: string; from: string }> = {
+  bot: { who: 'the bot', from: "the bot's card" },
+  account: { who: 'the account', from: 'Account & privacy' },
+};
 
 export type ZulipAddress = { kind: 'address'; url: string } | { kind: 'refused'; reason: string };
 
@@ -105,13 +115,14 @@ function listed(names: readonly string[]): string {
 }
 
 /**
- * The bot's email, key and site from a zuliprc's text, read the way Zulip's
- * own client reads the file (Python's `configparser`): `key=value` or
+ * The email, key and site from a zuliprc's text, read the way Zulip's own
+ * client reads the file (Python's `configparser`): `key=value` or
  * `key: value`, setting names in any case, `#` and `;` comment lines.
  */
-export function readZuliprc(text: string): ZuliprcRead {
+export function readZuliprc(text: string, whose: ZuliprcOf): ZuliprcRead {
+  const { who, from } = WHOSE[whose];
   if (text.length > ZULIPRC_MAX_LENGTH) {
-    return refused("This is too long to be a zuliprc, which is a few lines. Use the bot's own.");
+    return refused(`This is too long to be a zuliprc, which is a few lines. Use ${who}'s own.`);
   }
   const settings = new Map<string, string>();
   let section: string | null = null;
@@ -141,21 +152,21 @@ export function readZuliprc(text: string): ZuliprcRead {
   }
 
   if (!sawApi) {
-    return refused("This isn't a zuliprc: it has no [api] section. Use the one on the bot's card.");
+    return refused(`This isn't a zuliprc: it has no [api] section. Use the one from ${from}.`);
   }
   const tls = TLS_SETTINGS.filter((name) => settings.has(name));
   if (tls.length > 0) {
     return refused(
-      `This zuliprc sets ${listed(tls)}, which Switch does not support: it always checks the server's certificate and sends none of its own. Use the zuliprc from the bot's card as Zulip gives it.`
+      `This zuliprc sets ${listed(tls)}, which Switch does not support: it always checks the server's certificate and sends none of its own. Use the zuliprc from ${from} as Zulip gives it.`
     );
   }
   const email = settings.get('email') ?? '';
   const key = settings.get('key') ?? '';
-  if (email === '') return refused('This zuliprc has no email for the bot.');
+  if (email === '') return refused(`This zuliprc has no email for ${who}.`);
   if (!/^[^\s@]+@[^\s@]+$/.test(email)) {
     return refused("The email in this zuliprc isn't an email address.");
   }
-  if (key === '') return refused('This zuliprc has no key for the bot.');
+  if (key === '') return refused(`This zuliprc has no key for ${who}.`);
   if (/\s/.test(key)) return refused('The key in this zuliprc has a space in it.');
 
   const rawSite = settings.get('site');

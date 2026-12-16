@@ -7434,6 +7434,10 @@ version of their own to them without also giving them a release of their own.
   or dropped (read in the browser, never stored) or its email and key typed,
   then Check, which shows the bot, its owner and how progress will show.
   Also in the dashboard. Zulip channels open at their https address.
+- **Zulip setup can give each agent a bot of its own:** an optional step after
+  the bot's check takes the zuliprc of a person who can create bots, checks
+  it and names them. Connect waits for an account given until it checks out
+  or is removed.
 - **The Switch skill tells agents how to work in Zulip:** answer with the
   message's `thread_id`, or its `message_id` when it came without one, since
   a post with neither starts a new topic; name a person by their full name,
