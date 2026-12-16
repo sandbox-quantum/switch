@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import copy
 import json
+import logging
 import zlib
 from email.message import Message
 from urllib.error import HTTPError
@@ -15,7 +16,7 @@ from test_box_image_rollout import NEW, OLD, Kube, settings
 from test_box_operator import FakeCore, FakeKube, cfg
 from test_cluster_watch import node
 
-from switch_hosted_controller import box_operator, cluster_watch, network_report
+from switch_hosted_controller import box_operator, cluster_watch, contract, network_report
 from switch_hosted_controller.box_image_rollout import Moved, Rollout, kept_moves, rollout_pass
 from switch_hosted_controller.box_operator import (
     MAX_CEILING,
@@ -304,6 +305,36 @@ def test_a_cluster_report_too_large_for_core_is_an_alert(caplog) -> None:  # typ
     watch.build = lambda: {"nodes": [{}] * 3, "services": []}  # type: ignore[method-assign]
     assert watch.tick() is False
     assert "Cluster report ALERT: too large" in caplog.text and "nodes=3" in caplog.text
+
+
+def test_a_cluster_report_core_refuses_is_an_alert(caplog) -> None:  # type: ignore[no-untyped-def]
+    """A 422 is refused every round as surely as a 413 (more nodes than an older Core takes, or a field it
+    doesn't know), so it pages too, rather than a warning nobody sees while the Machines tab goes stale."""
+
+    class Refusing:
+        def report_cluster(self, report):  # type: ignore[no-untyped-def]
+            raise HTTPError("https://core/x", 422, "unprocessable", Message(), None)
+
+    watch = ClusterWatch.__new__(ClusterWatch)
+    watch._core = Refusing()
+    watch._last = None
+    watch._interval = 60.0
+    watch._monotonic = lambda: 0.0
+    watch.build = lambda: {"nodes": [{}] * 7, "services": []}  # type: ignore[method-assign]
+    with caplog.at_level(logging.WARNING):
+        assert watch.tick() is False
+    alerts = [
+        r for r in caplog.records if "Cluster report ALERT: Core refused it (422)" in r.getMessage()
+    ]
+    assert (
+        len(alerts) == 1
+        and alerts[0].levelno == logging.ERROR
+        and "nodes=7" in alerts[0].getMessage()
+    )
+    assert any(
+        "Cluster report ALERT: Core refused it" == line["words"] and line["pages"]
+        for line in contract.LOG_LINES
+    )
 
 
 # ---- the claim's box lists ----

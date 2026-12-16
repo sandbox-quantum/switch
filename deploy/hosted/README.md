@@ -519,6 +519,18 @@ before they're applied. They're for the hosted controller's account
 Nothing is written, there's no cluster-wide pod read, and there's no `list`
 on Deployments.
 
+**Alerts** (`Cluster report ALERT`, the workers; both page, and the report is
+tried again every round):
+
+- *too large for Core or a proxy in front of it (413)*: a proxy's body limit
+  below Core's own (4 MiB). Raise the proxy's limit on
+  `/hosted-controller/cluster`.
+- *Core refused it (422)*: Core read the report and refused it whole. Usually
+  more nodes than that Core takes (5,000; 200 before the raised limits), or a
+  field it doesn't know: the workers are newer than Core. Deploy the current
+  Core, or roll the workers back to Core's release. The Machines tab shows the
+  last report Core accepted until then.
+
 ## Accounts, organizations and connector apps
 
 The dashboard has no pages for the platform operator. What spans the whole

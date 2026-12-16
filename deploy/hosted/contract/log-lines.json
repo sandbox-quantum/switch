@@ -101,6 +101,12 @@
   },
   {
     "pages": true,
+    "service": "switch-hosted-workers",
+    "source": "cluster_watch.py",
+    "words": "Cluster report ALERT: Core refused it"
+  },
+  {
+    "pages": true,
     "service": "switch-egress-lists",
     "source": "egress_lists.py",
     "words": "box-owners ALERT"
