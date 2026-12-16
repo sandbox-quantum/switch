@@ -1837,6 +1837,31 @@ async def test_a_newer_rollout_target_after_an_asleep_move_is_left_to_the_rollou
     assert (request.state, request.phase) == ("done", "forward")
     assert app.notices.calls == []
     assert await _open_alerts(app) == set()
+    # And its owner can press again when there's something newer.
+    async with app.factory() as session:
+        report = await box_update_now.operator(session)
+        assert report is not None
+        report.rollout = {**(report.rollout or {}), "image": "d" * 12}
+        report.seen_at = datetime.now(UTC)
+        await session.commit()
+    assert (await _version(app))["can_update"] is True
+    assert (await _press(app)).status_code == 202
+
+
+async def test_ready_on_wake_closes_quietly_after_30_days(app) -> None:  # type: ignore[no-untyped-def]
+    await _box(app, desired_state="stopped", stop_reason="idle", state="stopped")
+    await _press(app)
+    await _sweep(app)
+    await _sweep(app)
+    await _moved(app)
+    await _sweep(app)
+    assert (await _request(app)).state == "ready_on_wake"
+    await _sweep(app, datetime.now(UTC) + timedelta(days=30, minutes=1))
+    request = await _request(app)
+    assert request.state == "done"
+    assert app.notices.calls == []
+    assert await _open_alerts(app) == set()
+
 
 
 async def test_a_box_starting_on_a_newer_rollout_target_is_done(app) -> None:  # type: ignore[no-untyped-def]

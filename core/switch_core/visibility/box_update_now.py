@@ -137,6 +137,10 @@ WAIT_FOR_IDLE = timedelta(minutes=30)
 #: How long after the press a request that hasn't started restarting ends,
 #: whatever holds it up (turns still running, or the operator not heard from).
 WAIT_AT_MOST = timedelta(hours=2)
+#: How long a box moved while asleep is held open to be checked on its next
+#: wake (`ready_on_wake`): past it, closed quietly as done (no alert, no
+#: email), leaving that wake to the automatic rollout's own watch.
+READY_ON_WAKE_FOR = timedelta(days=30)
 #: How long the rollout may be reported closed to presses, for no explicit
 #: reason, before a waiting request ends: one report (a pass cut short) never
 #: ends it. A pause or stop ends it at once.
@@ -1141,6 +1145,11 @@ async def _step(
         return interrupt
     if request.state == "ready_on_wake":
         rollout = await read_rollout(session, now)
+        if now - request.updated_at >= READY_ON_WAKE_FOR:
+            # Not woken for a month: closed quietly; its next wake is the
+            # automatic rollout's to watch, as any box's.
+            _finish(session, request, "done", now)
+            return False
         if rollout.target is not None and rollout.target != request.target_image:
             # The rollout has moved on past the version pressed for: the box is
             # its now, checked by its own wake watch; nothing more to check here.
