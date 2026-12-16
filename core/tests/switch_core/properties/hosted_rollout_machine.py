@@ -229,7 +229,12 @@ class HostedRollout(RuleBasedStateMachine):
         return cfg(
             image=target,
             allowed_images=[OLD, *(t for t in TARGETS if t != target)],
-            rollout={"canary": [BOXES[0]], "ready_within_s": READY_WITHIN_S},
+            # No Core health answers here: the canary goes on readiness and the soak.
+            rollout={
+                "canary": [BOXES[0]],
+                "ready_within_s": READY_WITHIN_S,
+                "canary_needs_core": False,
+            },
         )
 
     # ── Core and the scaler ───────────────────────────────────────────────

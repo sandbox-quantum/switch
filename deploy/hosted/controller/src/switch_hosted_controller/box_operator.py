@@ -173,6 +173,8 @@ class RolloutConfig:
     resume: str | None = None
     # The most boxes moved in one pass (a speed limit, not batches).
     max_moves_per_pass: int = DEFAULT_MAX_MOVES_PER_PASS
+    # A canary proves the image only on Core's word (false: readiness and the soak, for a Core from before).
+    canary_needs_core: bool = True
 
 
 def rollout_config_from(raw: Any) -> RolloutConfig:
@@ -191,6 +193,7 @@ def rollout_config_from(raw: Any) -> RolloutConfig:
         "stop_failure_share",
         "resume",
         "max_moves_per_pass",
+        "canary_needs_core",
     }
     if unknown:
         raise ConfigError(f"unknown rollout keys: {sorted(unknown)}")
@@ -238,6 +241,9 @@ def rollout_config_from(raw: Any) -> RolloutConfig:
     moves = raw.get("max_moves_per_pass", DEFAULT_MAX_MOVES_PER_PASS)
     if not isinstance(moves, int) or isinstance(moves, bool) or not 1 <= moves <= 10_000:
         raise ConfigError("rollout.max_moves_per_pass must be a whole number from 1 to 10000")
+    needs_core = raw.get("canary_needs_core", True)
+    if not isinstance(needs_core, bool):
+        raise ConfigError("rollout.canary_needs_core must be true or false")
     return RolloutConfig(
         paused=paused,
         canary=frozenset(canary),
@@ -248,6 +254,7 @@ def rollout_config_from(raw: Any) -> RolloutConfig:
         stop_failure_share=float(share),
         resume=resume,
         max_moves_per_pass=moves,
+        canary_needs_core=needs_core,
     )
 
 
@@ -2401,6 +2408,7 @@ class BoxOperator:
                 stop_failure_share=rollout.stop_failure_share,
                 resume=rollout.resume,
                 max_moves_per_pass=rollout.max_moves_per_pass,
+                canary_needs_core=rollout.canary_needs_core,
             )
             health = self._health if self._health_for == self._config.image else None
             self._rollout = rollout_pass(

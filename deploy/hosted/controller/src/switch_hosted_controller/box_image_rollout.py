@@ -94,6 +94,9 @@ class RolloutSettings:
     # The most boxes moved in one pass: a speed limit, so a pass (and the claims waiting on it) stays short when
     # the gate opens on a large fleet. Canaries go first, then boxes on a dropped image.
     max_moves_per_pass: int = DEFAULT_MAX_MOVES_PER_PASS
+    # A canary proves the image only on Core's word that it's healthy: readiness alone (Core silent, or a Core from
+    # before) leaves it unproven and the gate shut. False only to roll out with a Core from before.
+    canary_needs_core: bool = True
 
 
 @dataclass(frozen=True)
@@ -301,14 +304,18 @@ def _check_wakes(
         ):
             check.ran_before = bool(check.ran_before) or ns in health.ran_before
         says = _core_says(ns, health, now)
+        needs_core = ns in settings.canary and settings.canary_needs_core
         soaking = False
         if _ready(sts):
             check.was_ready = True
             if check.ready_since is None:
                 check.ready_since = now
-            if now - check.ready_since >= settings.soak_s and says in ("healthy", "unknown"):
+            soaked = now - check.ready_since >= settings.soak_s
+            if soaked and (says == "healthy" or (says == "unknown" and not needs_core)):
                 _prove(ns, settings, state)
                 continue
+            if soaked and needs_core and says in ("unknown", "pending"):
+                continue  # ready and soaked, waiting for Core's word: no verdict either way
             soaking = says != "not_healthy"
         else:
             check.ready_since = None  # a break: the soak starts again

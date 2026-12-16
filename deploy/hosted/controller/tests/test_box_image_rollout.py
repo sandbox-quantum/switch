@@ -60,6 +60,8 @@ def settings(**over):  # type: ignore[no-untyped-def]
             "allowed": frozenset({OLD}),
             "canary": frozenset({ns(1)}),
             "soak_s": 0,
+            # These tests go on readiness: the canary's need for Core's word has tests of its own.
+            "canary_needs_core": False,
             **over,
         }
     )
@@ -1039,7 +1041,57 @@ def test_at_most_the_cap_moves_in_one_pass_canaries_first():
     assert len(state.movable) == 1001 - 152  # every box still behind stays movable
 
 
-def test_the_cap_defaults_to_150():
+def test_the_cap_defaults_to_150_and_a_canary_needs_core_by_default():
     from switch_hosted_controller.box_image_rollout import RolloutSettings
 
-    assert RolloutSettings(image=NEW, allowed=frozenset()).max_moves_per_pass == 150
+    defaults = RolloutSettings(image=NEW, allowed=frozenset())
+    assert defaults.max_moves_per_pass == 150 and defaults.canary_needs_core
+
+
+# --- A canary proves the image only on Core's word that it's healthy. ---
+
+
+def test_a_canary_with_no_word_from_core_stays_unproven_and_the_gate_alert_fires(caplog):  # type: ignore[no-untyped-def]
+    kube = Kube({ns(1): OLD, ns(2): OLD})
+    s = settings(soak_s=60, ready_within_s=300, canary_needs_core=True)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    kube.wake(ns(1))
+    caplog.set_level("ERROR")
+    for now in range(60, 2400, 60):
+        state = rollout_pass(kube, kube.sts, s, state, now)  # no Core answer at all
+    assert not state.canary_passed and state.stopped is None
+    assert kube.updated == [ns(1)]
+    assert any("the canary gate has held" in r.message for r in caplog.records)
+    # Core answers: healthy. The gate opens.
+    state = rollout_pass(kube, kube.sts, s, state, 2400, _health([ns(1)], healthy=[ns(1)], at=2390))
+    assert state.canary_passed and ns(2) in kube.updated
+
+
+def test_a_canary_core_can_t_say_for_stays_unproven_too():
+    kube = Kube({ns(1): OLD, ns(2): OLD})
+    s = settings(soak_s=60, canary_needs_core=True)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    kube.wake(ns(1))
+    state = rollout_pass(kube, kube.sts, s, state, 10)
+    state = rollout_pass(kube, kube.sts, s, state, 80, _health([ns(1)], at=75))
+    assert not state.canary_passed
+
+
+def test_other_boxes_still_go_on_readiness_when_core_can_t_say():
+    kube = Kube({ns(1): NEW, ns(2): NEW})
+    s = settings(soak_s=60, canary=frozenset())
+    state = rollout_pass(kube, kube.sts, s, Rollout(image=NEW), 0)
+    kube.wake(ns(2))
+    state = rollout_pass(kube, kube.sts, s, state, 10)
+    state = rollout_pass(kube, kube.sts, s, state, 80)
+    assert ns(2) in state.proven
+
+
+def test_with_canary_needs_core_off_a_canary_goes_on_readiness_and_the_soak():
+    kube = Kube({ns(1): OLD, ns(2): OLD})
+    s = settings(soak_s=60, canary_needs_core=False)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    kube.wake(ns(1))
+    state = rollout_pass(kube, kube.sts, s, state, 10)
+    state = rollout_pass(kube, kube.sts, s, state, 80)
+    assert state.canary_passed
