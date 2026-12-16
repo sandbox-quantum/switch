@@ -2097,3 +2097,40 @@ async def test_a_failed_update_is_counted_by_its_reason(app) -> None:  # type: i
         uninstall()
     assert {"result": "failed", "reason": "stayed_busy"} in points
     assert {"result": "accepted", "reason": "none"} in points
+
+
+async def test_moving_back_marks_the_replies_it_cuts(app) -> None:  # type: ignore[no-untyped-def]
+    """A box that came up on the new version but isn't seen ready in time is
+    put to sleep to move it back: any reply it had started since its wake is
+    marked interrupted and its room told."""
+    async with app.factory() as session:
+        room = Room(
+            transport_room_id=f"!r-{uuid.uuid4().hex[:8]}:test",
+            name="r",
+            description="",
+        )
+        session.add(room)
+        await session.commit()
+        room_id = room.id
+    await _press(app)
+    await _sweep(app)
+    await _to_action(app)
+    await _moved(app)
+    await _sweep(app)
+    assert (await _request(app)).state == "starting"
+    await asyncio.sleep(0.01)
+    await _turn(app, room_id=room_id)  # started on the new version
+    await _box(app, state="error")
+    await _sweep(app)
+    request = await _request(app)
+    assert (request.state, request.phase) == ("restarting", "back")
+    async with app.factory() as session:
+        statuses = list(
+            await session.scalars(
+                select(AgentSessionActivityItem.status).where(
+                    AgentSessionActivityItem.agent_id == app.agent_id
+                )
+            )
+        )
+    assert statuses == ["interrupted"]
+    assert len(app.posts.calls) == 1

@@ -1376,6 +1376,8 @@ async def advance(
                 else await _turns_now(session, machine, request, now)
             )
             asleep_before = request.state == "restarting" and request.action_id is None
+            starting_before = request.state == "starting"
+            woken_at = request.woken_at
             interrupt = await _step(session, store, request, machine, turns, now)
             stopped = (
                 await _mark_interrupted(session, machine, request, now)
@@ -1398,6 +1400,20 @@ async def advance(
                 )
                 stopped += late
                 interrupt = interrupt or bool(late)
+            if (
+                starting_before
+                and request.state == "restarting"
+                and request.phase == "back"
+                and machine is not None
+                and woken_at is not None
+            ):
+                # Put to sleep to move it back: what it began on the new
+                # version since its wake is cut, so marked and told.
+                cut = await _mark_interrupted(
+                    session, machine, request, now, started_after=woken_at
+                )
+                stopped += cut
+                interrupt = interrupt or bool(cut)
             state = request.state
             if state in ("done", "failed"):
                 await _audit_outcome(session, key, machine, request)
