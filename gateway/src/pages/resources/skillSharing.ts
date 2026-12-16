@@ -86,8 +86,16 @@ export function yourAgentsText(skill: Counted): string {
 }
 
 /** The second line of a skill's row on a narrow screen. */
-export function skillRowText(skill: Counted & Owned & { updated_at: string }): string {
+export function skillRowText(
+  skill: Counted & Owned & { updated_at: string; kept?: SkillKept | null },
+): string {
   const mine = skill.attached_agents_count;
+  if (skill.kept) {
+    const version = skillDate(skill.updated_at);
+    return [skillOwnerName(skill.kept), version && `version from ${version}`, `in ${mine} of your agents`]
+      .filter(Boolean)
+      .join(" · ");
+  }
   if (!canEdit(skill)) {
     const when = skillWhen(skill.updated_at);
     return [skillOwnerName(skill), when && `updated ${when}`, `in ${mine} of your agents`]
@@ -116,7 +124,13 @@ export function keptRowText(kept: SkillKept, updatedAt: string): string {
 
 /** On a kept copy's page, after "No longer updated." */
 export function keptPageText(kept: SkillKept): string {
-  return `${keptCause(kept, "this skill")} Your agents keep this version, and nobody can change it. Duplicate it to make your own.`;
+  const text = `${keptCause(kept, "this skill")} Your agents keep this version, and nobody can change it. Duplicate it to make your own.`;
+  // Shared again, it comes back to the agents that still have this copy.
+  if (kept.reason === "deleted") return text;
+  if (kept.owner_in_workspace && kept.reason === "unshared") {
+    return `${text} If ${skillOwnerName(kept)} shares it again, your agents go back to the live skill.`;
+  }
+  return `${text} If its owner comes back and shares it again, your agents go back to the live skill.`;
 }
 
 /** Under a kept copy's title: whose it was, and which version this is. */
@@ -141,7 +155,8 @@ export function duplicatedText(
 ): string {
   // A kept copy gets no updates anyway, so there is nothing more to give up.
   const updates = from.kept ? "" : ` It won't get ${skillOwnerName(from)}'s updates.`;
-  return `Duplicated to your Library. "${copy.title}" is now yours and private.${updates}`;
+  // Someone else's skill comes over without those header keys (the server leaves them out).
+  return `Duplicated to your Library. "${copy.title}" is now yours and private.${updates} Tool permissions and hooks from its header aren't copied: edit it to add them.`;
 }
 
 /**

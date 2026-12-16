@@ -148,10 +148,34 @@ describe("a skill's page, for everyone else", () => {
     fireEvent.click(screen.getByRole("button", { name: "Duplicate to my Library" }));
     // The copy is the viewer's own: it opens editable, and says what it gave up.
     await screen.findByText(
-      'Duplicated to your Library. "Release notes" is now yours and private. It won\'t get Ada Lovelace\'s updates.',
+      "Duplicated to your Library. \"Release notes\" is now yours and private. It won't get Ada Lovelace's updates. Tool permissions and hooks from its header aren't copied: edit it to add them.",
     );
     expect(shortName().value).toBe("release-notes-copy");
     save();
+  });
+
+  it("opens a kept copy from the Library with Detach on each agent, and no Attach", async () => {
+    const calls = answer({
+      "GET /skills/s1": [
+        200,
+        theirs({
+          read_visibility: "private",
+          attached_agents: [{ id: "a1", name: "scout" }],
+          kept: { owner_name: "Ada Lovelace", owner_in_workspace: true, kept_at: "2026-12-11T09:00:00Z", reason: "unshared" },
+        }),
+      ],
+      "DELETE /agents/a1/skills/s1": [204, null],
+    });
+    const router = openSkill();
+
+    await screen.findByText(/If Ada Lovelace shares it again, your agents go back to the live skill\./);
+    expect(screen.queryByRole("button", { name: "Attach to agent…" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Detach from scout" }));
+    const dialog = await screen.findByRole("dialog", { name: 'Detach "Release notes"?' });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Detach" }));
+    // Off its last agent the copy is gone: back to the list.
+    await waitFor(() => expect(router.state.location.pathname).toBe("/resources"));
+    expect(calls.some((call) => call.method === "DELETE" && call.path === "/agents/a1/skills/s1")).toBe(true);
   });
 
   it("keeps showing the skill it moved on to when the one before answers late", async () => {
@@ -256,6 +280,29 @@ describe("an agent's Skills section", () => {
     expect(calls.some((call) => call.method === "DELETE")).toBe(false);
     fireEvent.click(within(dialog).getByRole("button", { name: "Detach" }));
     await waitFor(() => expect(calls.some((call) => call.method === "DELETE" && call.path === "/agents/a1/skills/k1")).toBe(true));
+  });
+
+  it("doesn't tell an agent holding a kept copy that there are no skills", async () => {
+    answer({
+      "GET /agents/a1/skills": [
+        200,
+        [
+          theirs({
+            id: "k1",
+            read_visibility: "private",
+            kept: { owner_name: "Ada Lovelace", owner_in_workspace: true, kept_at: "2026-12-11T09:00:00Z", reason: "unshared" },
+          }),
+        ],
+      ],
+      "GET /skills": [200, []],
+    });
+    render(
+      <MemoryRouter>
+        <AgentSkillsSection agentId="a1" agentName="Scout" />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(/No other skills to attach right now\./)).toBeTruthy();
+    expect(screen.queryByText(/No skills to attach yet/)).toBeNull();
   });
 
   it("says nothing about the agent's skills until they have loaded", async () => {

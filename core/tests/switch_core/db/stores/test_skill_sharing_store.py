@@ -8,13 +8,22 @@ stored content, so their agent goes on running exactly what it ran before.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import Agent, Skill, SkillBlob, User
+from switch_core.db.models import (
+    Agent,
+    AgentDefinition,
+    Skill,
+    SkillBlob,
+    User,
+    require_tenant_id,
+)
+from switch_core.db.stores import skill_store as skill_store_module
 from switch_core.db.stores.skill_blob_store import DefaultSkillBlobStore
 from switch_core.db.stores.skill_store import (
     KeptCopyNotAttachable,
@@ -90,9 +99,21 @@ async def _unshare(session: AsyncSession, skill_id: str) -> list[str]:
 
 
 async def _delivered(session: AsyncSession, agent: Agent) -> list[SkillBundle]:
-    return (
-        await _STORE.list_bundles_for_agents(session, [agent.id], sharing_on=True)
-    ).get(agent.id, [])
+    """What the agent is sent, with the header delivery writes for a skill
+    someone else wrote (`frontmatter_for_others`) taken off: these compare
+    the pinned text itself."""
+    return [
+        dataclasses.replace(bundle, content=_body(bundle.content))
+        for bundle in (
+            await _STORE.list_bundles_for_agents(session, [agent.id], sharing_on=True)
+        ).get(agent.id, [])
+    ]
+
+
+def _body(content: str) -> str:
+    if not content.startswith("---\n"):
+        return content
+    return content.split("\n---\n", 1)[1].lstrip("\n")
 
 
 async def _stored_blobs(session: AsyncSession) -> set[str]:
@@ -274,8 +295,9 @@ async def test_unsharing_again_reuses_an_identical_kept_copy(
         await session.commit()
         [first] = await _delivered(session, grace_bot)
 
-        # Shared again: the kept copy stays kept, and Grace attaches the live
-        # skill to another agent.
+        # Made public at the store alone, without the rejoin the share route
+        # does: the kept copy stays kept, and Grace attaches the live skill to
+        # another agent.
         await _STORE.set_read_visibility(session, skill, "public")
         await _STORE.attach_to_agent(session, second_bot.id, skill.id)
         await session.commit()
@@ -323,8 +345,8 @@ async def test_a_kept_copy_is_not_reused_where_its_short_name_is_taken(
         [first] = await _delivered(session, grace_bot)
         assert first.skill.slug == "postmortem-2"
 
-        # Shared again. Grace's second agent takes it, next to a skill of
-        # Carol's that is called `postmortem-2` too.
+        # Made public at the store alone (no rejoin). Grace's second agent
+        # takes it, next to a skill of Carol's that is called `postmortem-2`.
         from_carol = await _shared_skill(
             session, carol, second_bot, slug="postmortem-2"
         )
@@ -428,3 +450,73 @@ async def test_two_copies_kept_at_once_for_one_person_take_different_short_names
         )
         assert second.content == _TEXT_V1
         assert second.files == {"scripts/collect.sh": _SCRIPT_V1}
+
+
+async def test_sharing_again_leaves_a_copy_where_a_built_in_skill_has_the_name(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Grace's copy is `postmortem-2`, since she has a `postmortem` of her own.
+    Her agent's template has since brought a built-in `postmortem`: the agent
+    can't take Ada's back under that name, so it keeps its copy."""
+    async with session_factory() as session:
+        ada, grace, _ada_bot, grace_bot = await _people(session)
+        await _STORE.create_with_files(
+            session,
+            Skill(owner_id=grace.id, slug="postmortem", title="Grace's own"),
+            content="# Mine\n",
+        )
+        skill = await _shared_skill(session, ada, grace_bot)
+        await session.commit()
+        await _unshare(session, skill.id)
+        session.add(
+            AgentDefinition(
+                tenant_id=require_tenant_id(),
+                agent_id=grace_bot.id,
+                owner_id=grace.id,
+                controller_id=None,
+                revision=1,
+                desired_state="running",
+                definition={
+                    "skills": [{"name": "postmortem", "content": "# Built in\n"}]
+                },
+            )
+        )
+        await session.commit()
+
+        locked = await _STORE.get(session, skill.id, for_update=True)
+        assert locked is not None
+        await _STORE.set_read_visibility(session, locked, "public")
+        assert await _STORE.rejoin_kept_copies(session, locked) == []
+        await session.commit()
+        [kept] = await _delivered(session, grace_bot)
+        assert (kept.skill.slug, kept.skill.kept_from_skill_id) == (
+            "postmortem-2",
+            skill.id,
+        )
+
+
+async def test_a_skill_whose_header_cant_be_rewritten_is_skipped_not_the_others(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One shared skill whose header can't be written for someone else's agent
+    is left out of what that agent is sent; its other skills still go."""
+    async with session_factory() as session:
+        ada, _grace, _ada_bot, grace_bot = await _people(session)
+        await _shared_skill(session, ada, grace_bot, slug="broken")
+        await _shared_skill(session, ada, grace_bot, slug="fine")
+        await session.commit()
+
+        real = skill_store_module.frontmatter_for_others
+
+        def failing(content: str, *, name: str, description: str) -> str:
+            if name == "broken":
+                raise ValueError("can't write this header")
+            return real(content, name=name, description=description)
+
+        monkeypatch.setattr(skill_store_module, "frontmatter_for_others", failing)
+        assert [b.skill.slug for b in await _delivered(session, grace_bot)] == ["fine"]
+        with pytest.raises(ValueError):
+            await _STORE.list_bundles_for_agents(
+                session, [grace_bot.id], sharing_on=True, skip_invalid=False
+            )

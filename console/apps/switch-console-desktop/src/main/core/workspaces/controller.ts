@@ -1395,8 +1395,12 @@ export const workspacesController = createRPCController({
     workspaceId: string;
     /** Only for a server that can share skills; without it, the caller's own. */
     scope?: SkillListScope;
+    /** With the copies the caller keeps of skills no longer shared: the Library list only. */
+    includeKept?: boolean;
   }): Promise<LibrarySkillSummary[]> =>
-    withWorkspaceSession(params.workspaceId, (server) => fetchSkills(server, params.scope)),
+    withWorkspaceSession(params.workspaceId, (server) =>
+      fetchSkills(server, params.scope, params.includeKept === true)
+    ),
 
   getSkill: (params: { workspaceId: string; skillId: string }): Promise<LibrarySkillDetail> =>
     withWorkspaceSession(params.workspaceId, (server) => fetchSkill(server, params.skillId)),

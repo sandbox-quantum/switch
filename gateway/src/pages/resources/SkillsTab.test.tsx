@@ -1,4 +1,5 @@
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session, SkillSummary } from "../../data/api";
@@ -53,6 +54,70 @@ describe("Resources → Skills tab", () => {
     expect(screen.getByRole("button", { name: /New skill/i })).toBeTruthy();
   });
 
+  it("lists the copies the user keeps, marked and with whose skill each was", async () => {
+    const calls = answer({
+      "GET /skills": [
+        200,
+        [
+          skill("triage", {
+            title: "Triage",
+            can_edit: false,
+            read_visibility: "private",
+            attached_agents_count: 1,
+            kept: { owner_name: "Grace Hopper", owner_in_workspace: true, kept_at: "2026-12-11T09:00:00Z", reason: "unshared" },
+          }),
+        ],
+      ],
+    });
+    render(
+      <MemoryRouter initialEntries={["/resources?tab=skills"]}>
+        <ResourcesPage />
+      </MemoryRouter>,
+    );
+    const row = (await screen.findByText("Triage")).closest<HTMLElement>('[role="row"]')!;
+    expect(within(row).getByText("No longer updated")).toBeTruthy();
+    expect(within(row).getByText("Grace Hopper")).toBeTruthy();
+    expect(calls.find((call) => call.path === "/skills")?.query).toBe("scope=all&include_kept=true");
+  });
+
+  it("files a kept copy under its original owner in the owner filter", async () => {
+    answer({
+      "GET /skills": [
+        200,
+        [
+          skill("alpha", { title: "Alpha", can_edit: true, read_visibility: "private" }),
+          skill("triage", {
+            title: "Triage",
+            can_edit: false,
+            read_visibility: "private",
+            kept: {
+              owner_id: "u2",
+              owner_name: "Grace Hopper",
+              owner_in_workspace: true,
+              kept_at: "2026-12-11T09:00:00Z",
+              reason: "unshared",
+            },
+          }),
+          skill("zeta", { title: "Zeta", owner_id: "u2", owner_name: "Grace Hopper", can_edit: false, read_visibility: "public" }),
+        ],
+      ],
+    });
+    render(
+      <MemoryRouter initialEntries={["/resources?tab=skills"]}>
+        <ResourcesPage />
+      </MemoryRouter>,
+    );
+    await screen.findByText("Triage");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("combobox", { name: "Owner" }));
+    const options = within(await screen.findByRole("listbox")).getAllByRole("option");
+    expect(options.map((o) => o.textContent)).toEqual(["All owners", "You", "Grace Hopper"]);
+    await user.click(options[2]!);
+    await waitFor(() => expect(screen.queryByText("Alpha")).toBeNull());
+    expect(screen.getByText("Triage")).toBeTruthy();
+    expect(screen.getByText("Zeta")).toBeTruthy();
+  });
+
   it("lists what other people share beside the user's own, saying whose each is", async () => {
     answer({
       "GET /skills": [
@@ -81,7 +146,7 @@ describe("Resources → Skills tab", () => {
     expect(within(mine).getByText("Private")).toBeTruthy();
     expect(within(mine).getByText("You")).toBeTruthy();
     // The list asks for everyone's shared skills, not only the user's own.
-    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toContain("/gateway/skills?scope=all");
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toContain("/gateway/skills?scope=all&include_kept=true");
   });
 
   it("renders the empty state when the user has no skills yet", async () => {
@@ -127,7 +192,7 @@ describe("Resources → Skills tab", () => {
       } as unknown as ReturnType<typeof useAuth>);
       answer({
         "GET /skills/sharing-setting": [200, { members_can_share_skills: false }],
-        "GET /skills?scope=all": [200, [skill("release-checklist", { can_edit: true })]],
+        "GET /skills?scope=all&include_kept=true": [200, [skill("release-checklist", { can_edit: true })]],
         "GET /skills?scope=hidden": [200, [hidden]],
       });
       render(

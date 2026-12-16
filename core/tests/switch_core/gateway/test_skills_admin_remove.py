@@ -76,14 +76,21 @@ async def test_remove_takes_the_skill_and_every_copy_out_and_tells_who_had_it(
         for shared in (skill_id, other):
             assert (await _share(client, shared)).status_code == 200
         who[0] = grace
+        # Grace has a `postmortem` of her own, not on that agent.
+        own = (await _create(client, content="# Mine\n"))["id"]
         for shared in (skill_id, other):
             assert (await _attach(client, grace_bot.id, shared)).status_code == 201
-        # Ada stops sharing both and shares one again: Grace keeps a copy of
-        # each, and Bob attaches the live one.
+        # Ada stops sharing both: Grace keeps a copy of each, hers of Ada's
+        # `postmortem` as `postmortem-2`. Grace then puts her own on the
+        # agent, so when Ada shares it again that agent keeps its copy, and
+        # Bob attaches the live one.
         who[0] = ada
         for shared in (skill_id, other):
             unshared = await client.post(f"/gateway/skills/{shared}/unshare")
             assert unshared.status_code == 200
+        who[0] = grace
+        assert (await _attach(client, grace_bot.id, own)).status_code == 201
+        who[0] = ada
         assert (await _share(client, skill_id)).status_code == 200
         who[0] = bob
         assert (await _attach(client, bob_bot.id, skill_id)).status_code == 201
@@ -117,11 +124,11 @@ async def test_remove_takes_the_skill_and_every_copy_out_and_tells_who_had_it(
         }
 
     # The skill and Grace's copy of it are gone, off every agent; her copy of
-    # the other skill stays.
+    # the other skill, and her own skill, stay.
     remaining = await _skill_ids(session_factory)
     assert skill_id not in remaining
     assert grace_copy.id not in remaining
-    assert {other, other_copy.id} <= remaining
+    assert {other, other_copy.id, own} <= remaining
     async with session_factory() as session:
         still = await session.scalars(
             select(agent_user_skills.c.skill_id).where(

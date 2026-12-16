@@ -3715,6 +3715,8 @@ export interface SkillAttachedAgent {
 /** Why the viewer's agents hold this copy of a skill that is no longer shared,
  * and whose skill it was. The owner's name is null once that account is gone. */
 export interface SkillKept {
+  /** The original owner, whose skill this was. */
+  owner_id?: string | null;
   owner_name: string | null;
   owner_in_workspace: boolean;
   kept_at: string | null;
@@ -3855,9 +3857,14 @@ export async function loadSkillLimits(): Promise<SkillLimitsResponse> {
 }
 
 /** The viewer's skills, and with `all` the ones other people in the workspace
- * share. Kept copies are never listed: they show on the agent that has one. */
-export async function loadSkills(scope: "mine" | "all" | "hidden" = "mine"): Promise<SkillSummary[]> {
-  return jsonRequest<SkillSummary[]>(`/skills?scope=${scope}`, "GET");
+ * share. Kept copies are listed only with `includeKept`, which only the
+ * Library list asks for: nothing that attaches may offer one. */
+export async function loadSkills(
+  scope: "mine" | "all" | "hidden" = "mine",
+  /** Add the copies the viewer keeps of skills other people stopped sharing: the Library list only. */
+  { includeKept = false }: { includeKept?: boolean } = {},
+): Promise<SkillSummary[]> {
+  return jsonRequest<SkillSummary[]>(`/skills?scope=${scope}${includeKept ? "&include_kept=true" : ""}`, "GET");
 }
 
 export interface SkillSharingSetting {

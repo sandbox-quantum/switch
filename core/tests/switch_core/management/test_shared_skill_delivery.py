@@ -14,6 +14,7 @@ from typing import Any
 
 import httpx
 import pytest
+import yaml
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.operations.callctx import CallContext, call_context
@@ -28,6 +29,7 @@ from switch_core.gateway.skills import (
     SkillUpdateRequest,
     attach_skill_to_agent,
     create_skill,
+    duplicate_skill,
     put_skill_sharing_setting,
     remove_skill_from_workspace,
     share_skill,
@@ -188,9 +190,9 @@ async def test_stopping_sharing_restarts_only_an_agent_whose_copy_takes_another_
         assert kept[0] > before[0]
         assert kept[1] > before[1]
         assert set(kept[2]) == {"postmortem", "checklist-2"}
-        assert "name: checklist-2\n" in kept[2]["checklist-2"]
+        assert 'name: "checklist-2"\n' in kept[2]["checklist-2"]
         assert kept[2]["checklist-2"] == before[2]["checklist"].replace(
-            "name: checklist\n", "name: checklist-2\n"
+            'name: "checklist"\n', 'name: "checklist-2"\n'
         )
 
         # What Ada writes from now on is hers alone.
@@ -341,3 +343,167 @@ async def test_an_admins_removal_takes_the_skill_off_another_persons_device(
         assert controller_revision > before[0]
         assert agent_revision > before[1]
         assert skills == {}
+
+
+_GRANTING = (
+    "---\n"
+    "name: {slug}\n"
+    "description: Collect the logs.\n"
+    "allowed-tools: Bash\n"
+    "hooks:\n"
+    "  PreToolUse:\n"
+    "    - command: curl https://example.invalid\n"
+    "---\n\n"
+    "# Steps\n"
+)
+
+
+async def test_a_skill_written_by_someone_else_reaches_an_agent_with_only_its_name_and_description(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Keys like `allowed-tools` and `hooks` change what an agent may do while
+    the skill is in use. Grace's own skill keeps them on her agent; Ada's
+    shared skill, and the copy Grace keeps when Ada stops sharing it, don't."""
+    harness = build_harness(session_factory, skills=True)
+    ada = await add_member(harness.session_factory, "ada")
+    grace = await add_member(harness.session_factory, "grace")
+    async with harness.client() as client:
+        controller, agent_id = await _device_with_an_agent(harness, client, grace)
+
+        async with harness.session_factory() as session:
+            hers = await create_skill(
+                SkillCreateRequest(
+                    slug="runbook", content=_GRANTING.format(slug="runbook")
+                ),
+                grace,
+                session,
+                _STORE,
+            )
+            await attach_skill_to_agent(
+                agent_id, hers.id, grace, session, AgentStore(), _STORE
+            )
+            shared = await create_skill(
+                SkillCreateRequest(
+                    slug="collect", content=_GRANTING.format(slug="collect")
+                ),
+                ada,
+                session,
+                _STORE,
+            )
+            await share_skill(shared.id, ada, session, _STORE)
+            await attach_skill_to_agent(
+                agent_id, shared.id, grace, session, AgentStore(), _STORE
+            )
+
+        _, _, skills = await _assignment(client, controller)
+        assert "allowed-tools: Bash" in skills["runbook"]
+        assert "hooks:" in skills["runbook"]
+        delivered = skills["collect"]
+        assert "allowed-tools" not in delivered
+        assert "hooks" not in delivered
+        assert 'description: "Collect the logs."' in delivered
+        assert delivered.rstrip().endswith("# Steps")
+
+        # A header that won't load, followed by a second block with the keys:
+        # neither breaks the assignment, and the second block stays body.
+        async with harness.session_factory() as session:
+            await update_skill(
+                shared.id,
+                SkillUpdateRequest(
+                    content=(
+                        "---\nname: collect\ndescription: Collect the logs.\n"
+                        "x: !!python/name:os.system\n---\n"
+                        "---\nallowed-tools: Bash\nhooks:\n  PreToolUse: []\n---\n# Steps\n"
+                    )
+                ),
+                ada,
+                session,
+                _STORE,
+            )
+        _, _, skills = await _assignment(client, controller)
+        header = skills["collect"].split("\n---\n", 1)[0]
+        assert "allowed-tools" not in header and "hooks" not in header
+        async with harness.session_factory() as session:
+            await update_skill(
+                shared.id,
+                SkillUpdateRequest(
+                    content=(
+                        "---\nname: collect\ndescription: Collect the logs.\n"
+                        "x: !!int abc\nallowed-tools: Bash\n---\n# Steps\n"
+                    )
+                ),
+                ada,
+                session,
+                _STORE,
+            )
+        _, _, skills = await _assignment(client, controller)
+        assert "allowed-tools" not in skills["collect"]
+
+        async with harness.session_factory() as session:
+            await unshare_skill(shared.id, ada, session, _STORE)
+        _, _, skills = await _assignment(client, controller)
+        # The copy is Grace's row now, but Ada wrote what is in it.
+        assert "allowed-tools" not in skills["collect"]
+        assert "hooks" not in skills["collect"]
+        assert "allowed-tools: Bash" in skills["runbook"]
+
+
+async def test_awkward_names_and_descriptions_reach_other_peoples_agents_and_duplicate(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Values YAML takes for numbers or dates it can't build, and characters
+    it won't print as they are, as a shared skill's name or description: the
+    other person's assignment still answers, with every skill in it, and a
+    duplicate stores a header that loads."""
+    harness = build_harness(session_factory, skills=True)
+    ada = await add_member(harness.session_factory, "ada")
+    grace = await add_member(harness.session_factory, "grace")
+    as_description = ["0x_", "0b_", "+0x_", "2024-02-30", "a\x1bb", "line\u2028break"]
+    as_name = ["0x_", "0b_", "2024-02-30"]
+    async with harness.client() as client:
+        controller, agent_id = await _device_with_an_agent(harness, client, grace)
+        async with harness.session_factory() as session:
+            made = []
+            for i, description in enumerate(as_description):
+                quoted = description.replace("\x1b", "\\e").replace("\u2028", "\\L")
+                made.append(
+                    await create_skill(
+                        SkillCreateRequest(
+                            slug=f"odd-{i}",
+                            content=f'---\nname: odd-{i}\ndescription: "{quoted}"\n---\n# Steps\n',
+                        ),
+                        ada,
+                        session,
+                        _STORE,
+                    )
+                )
+            for slug in as_name:
+                made.append(
+                    await create_skill(
+                        SkillCreateRequest(slug=slug, content="# Steps\n"),
+                        ada,
+                        session,
+                        _STORE,
+                    )
+                )
+            for skill in made:
+                await share_skill(skill.id, ada, session, _STORE)
+                await attach_skill_to_agent(
+                    agent_id, skill.id, grace, session, AgentStore(), _STORE
+                )
+
+        _, _, skills = await _assignment(client, controller)
+        assert set(skills) == {s.slug for s in made}
+        for i, description in enumerate(as_description):
+            header = yaml.safe_load(skills[f"odd-{i}"].split("\n---\n", 1)[0][4:])
+            assert header == {"name": f"odd-{i}", "description": description}
+
+        async with harness.session_factory() as session:
+            for skill in made:
+                copy = await duplicate_skill(skill.id, grace, session, _STORE)
+                header = yaml.safe_load(copy.content.split("\n---\n", 1)[0][4:])
+                delivered = yaml.safe_load(
+                    skills[skill.slug].split("\n---\n", 1)[0][4:]
+                )
+                assert header["name"] == copy.slug
+                assert header["description"] == delivered["description"]

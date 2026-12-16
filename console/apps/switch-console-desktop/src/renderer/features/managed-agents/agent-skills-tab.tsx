@@ -286,7 +286,10 @@ export function AgentSkillsTab({
               <span>
                 {(library.data ?? []).length === 0
                   ? sharing
-                    ? 'No skills to attach yet.'
+                    ? // A copy kept on the agent isn't in the picker: don't say there's nothing.
+                      attachedList.length > 0
+                      ? 'No other skills to attach right now.'
+                      : 'No skills to attach yet.'
                     : 'You have no skills in your Library yet.'
                   : sharing
                     ? 'Every skill you can use is already attached to this agent.'

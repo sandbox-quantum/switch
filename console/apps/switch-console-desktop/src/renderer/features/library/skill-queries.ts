@@ -12,6 +12,10 @@ export const skillsListKey = (workspaceId: string) => ['library-skills', workspa
 export const skillsScopeKey = (workspaceId: string, scope: SkillListScope) =>
   [...skillsListKey(workspaceId), scope] as const;
 
+/** The Library list's own: it also holds the copies the person keeps, which nothing that attaches may offer. */
+export const librarySkillsKey = (workspaceId: string, scope: SkillListScope) =>
+  [...skillsScopeKey(workspaceId, scope), 'with-kept'] as const;
+
 export const skillDetailKey = (workspaceId: string, skillId: string) =>
   ['library-skill', workspaceId, skillId] as const;
 

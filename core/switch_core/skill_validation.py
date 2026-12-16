@@ -535,6 +535,90 @@ def extract_frontmatter_description(content: str) -> str:
     return val.strip() if isinstance(val, str) else ""
 
 
+# A skill reaches an agent whose owner didn't write it with only `name` and
+# `description` in its header. Other keys can change what the agent may do
+# while the skill is in use (Claude Code's `allowed-tools` pre-approves tools,
+# `hooks` runs commands), so someone sharing a skill must not be able to set
+# them on other people's agents.
+_DOUBLE_QUOTED_ESCAPES = {
+    "\\": "\\\\",
+    '"': '\\"',
+    "\0": "\\0",
+    "\a": "\\a",
+    "\b": "\\b",
+    "\t": "\\t",
+    "\n": "\\n",
+    "\v": "\\v",
+    "\f": "\\f",
+    "\r": "\\r",
+    "\x1b": "\\e",
+    "\x85": "\\N",
+    "\xa0": "\\_",
+    "\u2028": "\\L",
+    "\u2029": "\\P",
+}
+
+
+def _yaml_double_quoted(value: str) -> str:
+    """``value`` as a YAML double-quoted scalar, written without asking a YAML
+    library anything. Every character YAML wouldn't print as it is (control
+    characters, line and paragraph separators, a byte-order mark, a lone
+    surrogate) is escaped, so the result is always one valid line that loads
+    back as exactly ``value`` (a lone surrogate as U+FFFD), and no run of
+    three dashes appears in it."""
+    out = ['"']
+    dashes = 0
+    for ch in value:
+        code = ord(ch)
+        # Claude Code ends a header at the first `---` anywhere, even inside
+        # a quoted value: the third `-` of a run is written escaped.
+        dashes = dashes + 1 if ch == "-" else 0
+        if dashes == 3:
+            out.append("\\x2D")
+            dashes = 0
+        elif ch in _DOUBLE_QUOTED_ESCAPES:
+            out.append(_DOUBLE_QUOTED_ESCAPES[ch])
+        elif 0x20 <= code <= 0x7E:
+            out.append(ch)
+        elif 0xD800 <= code <= 0xDFFF:
+            out.append("\\uFFFD")
+        elif code < 0xA0 or code == 0xFEFF or 0xFFFE <= code <= 0xFFFF:
+            out.append(f"\\u{code:04X}" if code > 0xFF else f"\\x{code:02X}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def frontmatter_for_others(content: str, *, name: str, description: str) -> str:
+    """``content`` as a skill written by someone else reaches an agent: its
+    own YAML header replaced by one the server writes, holding only ``name``
+    and ``description`` (from the skill's row), then the body.
+
+    An allowlist, not a denylist, so a key no client knows about yet can't get
+    through either. The header that was there is never loaded: a tag or key
+    that won't construct can neither break delivery nor make this fall back to
+    the body alone, where a second ``---`` block could pass for the header.
+    Whatever follows the server's header is body text.
+    """
+    text = content.lstrip("\ufeff")
+    match = _FRONTMATTER_RE.match(text)
+    body = (text[match.end() :] if match else text).lstrip("\r\n")
+    # A row with no description of its own falls back to the header's, read
+    # as save reads it (composed and checked, nothing constructed): only the
+    # one string is taken, never the header itself.
+    if not description.strip():
+        try:
+            description = extract_frontmatter_description(text)
+        except Exception:  # noqa: BLE001 - a header that can't be read just has none
+            description = ""
+    header = (
+        f"---\nname: {_yaml_double_quoted(name)}\n"
+        f"description: {_yaml_double_quoted(description)}\n---\n"
+    )
+    return f"{header}\n{body}" if body else header
+
+
 def _needs_yaml_quoting(value: str) -> bool:
     if (
         not value
@@ -549,7 +633,7 @@ def _needs_yaml_quoting(value: str) -> bool:
         return True
     try:
         parsed = yaml.safe_load(value)
-    except yaml.YAMLError:
+    except Exception:  # noqa: BLE001 - `0x_`, `2024-02-30`: YAML takes them for a number or date it can't build
         return True
     return not isinstance(parsed, str) or parsed != value
 
@@ -557,6 +641,10 @@ def _needs_yaml_quoting(value: str) -> bool:
 def _yaml_scalar(value: str) -> str:
     """Format a single-line YAML scalar cleanly, quoting whenever YAML would
     misparse the scalar (special chars, booleans, numbers, dates, etc.)."""
+    if "---" in value:
+        # Claude Code ends a header at the first `---`, even mid-line: write
+        # it as the server's own header does, with the third dash escaped.
+        return _yaml_double_quoted(value)
     if _needs_yaml_quoting(value):
         escaped = (
             value.replace("\\", "\\\\")

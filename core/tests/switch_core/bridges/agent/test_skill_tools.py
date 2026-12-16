@@ -1030,6 +1030,9 @@ async def test_tools_follow_skill_sharing(
         assert listed["library"] == []
         with pytest.raises(ValueError, match="can't be changed"):
             await save_skill(name=kept["name"], content="# Mine now\n")
+        # On the agent that has it already, attaching it again changes nothing.
+        again = await attach_skill(name=kept["name"])
+        assert (again["agent_id"], again["already_attached"]) == (mgr.id, True)
         enable_agent_management(object())  # type: ignore[arg-type]
         try:
             with pytest.raises(ValueError, match="Duplicate it"):

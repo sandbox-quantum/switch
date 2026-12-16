@@ -129,7 +129,39 @@ export function SkillCallout({
 }
 
 /** The viewer's agents that have a skill, as chips that open each agent. */
-export function SkillAgentChips({ agents }: { agents: readonly SkillAttachedAgent[] }) {
+export function SkillAgentChips({
+  agents,
+  onDetach,
+}: {
+  agents: readonly SkillAttachedAgent[];
+  /** Offer Detach on each agent: a kept copy's page, where that is all there is to do. */
+  onDetach?: (agent: SkillAttachedAgent) => void;
+}) {
+  if (onDetach) {
+    return (
+      <Stack spacing={1}>
+        {agents.map((agent) => (
+          <Stack key={agent.id} direction="row" spacing={1} sx={{ alignItems: "center" }}>
+            <Chip
+              component={RouterLink}
+              to={agentPath(agent.id)}
+              clickable
+              label={agent.display_name || agent.name}
+              variant="outlined"
+            />
+            <Button
+              size="small"
+              color="error"
+              aria-label={`Detach from ${agent.display_name || agent.name}`}
+              onClick={() => onDetach(agent)}
+            >
+              Detach
+            </Button>
+          </Stack>
+        ))}
+      </Stack>
+    );
+  }
   return (
     <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
       {agents.map((agent) => (

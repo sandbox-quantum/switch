@@ -43,6 +43,7 @@ from switch_core.db.stores.skill_store import (
     SkillFilesMissingError,
     SkillStore,
     SkillUsage,
+    built_in_skill_names,
     is_duplicate_slug_error,
 )
 from switch_core.db.stores.user_store import UserStore
@@ -62,6 +63,7 @@ from switch_core.skill_validation import (
     compute_skill_bundle_sha256,
     extract_frontmatter_description,
     extract_frontmatter_name,
+    frontmatter_for_others,
     get_skill_delivery_warning_cached,
     is_executable_skill_file,
     render_skill_markdown,
@@ -150,6 +152,7 @@ class SkillKept(BaseModel):
     copy pins is the skill's own ``updated_at``.
     """
 
+    owner_id: str | None = None
     owner_name: str | None = None
     owner_in_workspace: bool = False
     kept_at: str | None = None
@@ -378,6 +381,7 @@ async def _describe_skills(
             usage=usage.get(s.id) or SkillUsage(),
             kept=(
                 SkillKept(
+                    owner_id=s.kept_from_owner_id,
                     owner_name=(
                         names.get(s.kept_from_owner_id)
                         if s.kept_from_owner_id is not None
@@ -1553,9 +1557,12 @@ async def list_skills(
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
     scope: Annotated[Literal["mine", "all", "hidden"], Query()] = "mine",
+    include_kept: Annotated[bool, Query()] = False,
 ) -> list[SkillSummary]:
     """The caller's skills, and with ``scope=all`` the ones other people in the
-    workspace share. Kept copies are not listed: they show on the agent.
+    workspace share. ``include_kept`` adds the copies the caller keeps of
+    skills other people stopped sharing, for the Library list; nothing that
+    attaches asks for them.
 
     With sharing off, ``all`` is the caller's own. ``scope=hidden`` is for a
     workspace admin while sharing is off: the skills other people share that
@@ -1571,7 +1578,11 @@ async def list_skills(
         return await _summaries_for(session, store, hidden, user, hidden=True)
     sharing_on = await store.sharing_on(session)
     skills = await store.list_readable(
-        session, user.id, include_shared=scope == "all" and sharing_on
+        session,
+        user.id,
+        include_shared=scope == "all" and sharing_on,
+        # A kept copy is someone else's content: hidden while sharing is off.
+        include_kept=include_kept and sharing_on,
     )
     return await _summaries_for(session, store, skills, user)
 
@@ -1685,9 +1696,13 @@ async def share_skill(
                     "and share the duplicate."
                 ),
             )
+        revisions: dict[str, int] = {}
         if bundle.skill.read_visibility != "public":
-            # No agent's content changes, so nothing restarts.
             await store.set_read_visibility(session, bundle.skill, "public")
+            # Agents still holding a copy kept when it stopped being shared
+            # are back on it, with whatever changed while it was private.
+            rejoined = await store.rejoin_kept_copies(session, bundle.skill)
+            revisions = await _notify_agent_skills_changed(session, rejoined)
         await session.commit()
     except HTTPException:
         raise
@@ -1699,6 +1714,7 @@ async def share_skill(
                 detail="This skill is being updated by another request. Try again.",
             ) from exc
         raise
+    _nudge_after_commit(revisions)
     return await _detail_for(session, store, bundle, user)
 
 
@@ -1775,7 +1791,17 @@ async def duplicate_skill(
             session, store, user.id, source.skill.slug
         )
         content: str | None = None
-        if slug != source.skill.slug:
+        if source.skill.is_kept_copy or source.skill.owner_id != user.id:
+            # Someone else's skill comes over as it reaches their agents: a
+            # header the server writes, with only its name and description,
+            # never the tool permissions or hooks it may carry. Its new owner
+            # can add those back by editing, having read them. Always, even
+            # where the size checks below would refuse it: the content they
+            # check is the source's, less a few header lines.
+            content = frontmatter_for_others(
+                source.content, name=slug, description=source.skill.description
+            )
+        elif slug != source.skill.slug:
             # SKILL.md has to name the duplicate. One whose header can't be
             # rewritten, or that the longer name would push over a size limit,
             # is copied as it is, for its new owner to fix.
@@ -2042,9 +2068,8 @@ async def update_skill(
                 def_row = await _definition_store.get_for_agent(
                     session, require_tenant_id(), attached_agent.id
                 )
-                if def_row is not None and any(
-                    isinstance(s, dict) and s.get("name") == next_slug
-                    for s in (def_row.definition.get("skills") or [])
+                if def_row is not None and next_slug in built_in_skill_names(
+                    def_row.definition
                 ):
                     raise HTTPException(
                         status_code=409,
@@ -2190,6 +2215,17 @@ async def attach_skill_to_agent(
             raise HTTPException(
                 status_code=403, detail="Only the agent's owner can manage its skills"
             )
+        # A kept copy is decided before any skill lock, so this never takes a
+        # copy ahead of the originals: it is never attached anew.
+        unlocked = await store.get(session, skill_id)
+        if unlocked is not None and unlocked.is_kept_copy:
+            if not can_read_skill(unlocked, user.id, sharing_on=sharing_on):
+                raise _skill_not_found()
+            if not await store.is_attached(session, agent_id, unlocked.id):
+                raise KeptCopyNotAttachable
+            await session.commit()
+            [summary] = await _summaries_for(session, store, [unlocked], user)
+            return summary
         # Whether the caller may use the skill is read once its row is locked:
         # an owner who stops sharing it takes the same lock, so this attach
         # either lands first and is given a kept copy, or finds it private.

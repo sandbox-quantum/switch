@@ -2,7 +2,7 @@
 
 import pytest
 
-from switch_core.config import PUBLIC_TRUST_APP_URL, SwitchConfig
+from switch_core.config import PUBLIC_TRUST_API_URL, PUBLIC_TRUST_APP_URL, SwitchConfig
 
 _BASE_KWARGS = dict(
     db_host="db",
@@ -38,3 +38,21 @@ def test_another_trust_is_kept_without_a_trailing_slash() -> None:
 def test_anything_but_an_https_address_is_refused(url: str) -> None:
     with pytest.raises(ValueError, match="TRUST_APP_URL must be an https:// address"):
         _config(trust_app_url=url)
+
+
+@pytest.mark.parametrize("unset", [{}, {"trust_api_url": ""}, {"trust_api_url": " "}])
+def test_unset_or_blank_api_url_is_the_public_api(unset: dict[str, str]) -> None:
+    assert _config(**unset).trust_api_url == PUBLIC_TRUST_API_URL
+
+
+def test_another_trust_api_is_kept_without_a_trailing_slash() -> None:
+    config = _config(trust_api_url="https://api.dev.switchagents.ai/")
+    assert config.trust_api_url == "https://api.dev.switchagents.ai"
+
+
+@pytest.mark.parametrize(
+    "url", ["http://api.dev.switchagents.ai", "api.dev.switchagents.ai", "https://"]
+)
+def test_anything_but_an_https_api_address_is_refused(url: str) -> None:
+    with pytest.raises(ValueError, match="TRUST_API_URL must be an https:// address"):
+        _config(trust_api_url=url)

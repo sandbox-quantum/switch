@@ -16,7 +16,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from switch_core import skill_delivery
 from switch_core.db.models import Agent, Skill, require_tenant_id
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
-from switch_core.db.stores.skill_store import KeptCopyNotAttachable, SkillStore
+from switch_core.db.stores.skill_store import (
+    KeptCopyNotAttachable,
+    SkillStore,
+    built_in_skill_names,
+)
 from switch_core.skill_delivery import (
     SkillsChangeNotifier as SkillsChangeNotifier,
 )
@@ -86,14 +90,8 @@ async def check_attach_skill_to_agent(
     def_row = await definition_store.get_for_agent(
         session, require_tenant_id(), agent_id
     )
-    system_names = (
-        {
-            str(s.get("name") or "")
-            for s in (def_row.definition.get("skills") or [])
-            if isinstance(s, dict) and s.get("name")
-        }
-        if def_row is not None and isinstance(def_row.definition, dict)
-        else set()
+    system_names = built_in_skill_names(
+        def_row.definition if def_row is not None else None
     )
     if skill.slug in system_names:
         raise SkillAttachConflictError(
@@ -135,6 +133,12 @@ async def attach_skill_to_agent_checked(
     ).scalar_one_or_none()
     if locked_agent is None:
         raise ValueError(f"Agent not found: {agent_id}")
+    if skill.is_kept_copy:
+        # Decided before any skill lock: a kept copy is never attached anew,
+        # and locking it here would take a copy before the originals.
+        if await store.is_attached(session, agent_id, skill.id):
+            return False
+        raise KeptCopyNotAttachable
     locked_skill = (
         await session.execute(
             select(Skill)
@@ -144,6 +148,10 @@ async def attach_skill_to_agent_checked(
     ).scalar_one_or_none()
     if locked_skill is None:
         raise ValueError(f"Skill not found: {skill.id}")
+    # The agent's kept copies after it and the skill: a share moving the
+    # agent off one of them at this moment then lands before the name check
+    # below, or waits for this attach and sees what it added.
+    await store.lock_kept_copies(session, agent_id)
 
     would_add = await check_attach_skill_to_agent(
         session,

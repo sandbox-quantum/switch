@@ -108,7 +108,14 @@ export function SkillCallout({
 }
 
 /** The caller's agents that have a skill, as chips. */
-export function SkillAgentChips({ agents }: { agents: readonly LibrarySkillAttachedAgent[] }) {
+export function SkillAgentChips({
+  agents,
+  onDetach,
+}: {
+  agents: readonly LibrarySkillAttachedAgent[];
+  /** Offer Detach on each agent: a kept copy's page, where that is all there is to do. */
+  onDetach?: (agent: LibrarySkillAttachedAgent) => void;
+}) {
   return (
     <ul className="flex flex-wrap gap-2">
       {agents.map((agent) => (
@@ -122,6 +129,16 @@ export function SkillAgentChips({ agents }: { agents: readonly LibrarySkillAttac
             <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-900 emdark:text-amber-200">
               not active yet
             </span>
+          )}
+          {onDetach && (
+            <button
+              type="button"
+              className="ml-1 text-foreground-muted hover:text-destructive"
+              aria-label={`Detach from ${agent.displayName || agent.name}`}
+              onClick={() => onDetach(agent)}
+            >
+              Detach
+            </button>
           )}
         </li>
       ))}
@@ -252,6 +269,10 @@ export function detachKeptQuestion(
  * Copy a skill the caller can read into their own Library, and say so. The
  * copy is theirs and private; it is returned so the caller can open it.
  */
+/** After duplicating someone else's skill: the header keys that change what an agent may do stay behind. */
+export const HEADER_NOT_COPIED =
+  "Tool permissions and hooks from its header aren't copied: edit it to add them.";
+
 export async function duplicateToLibrary(
   queryClient: QueryClient,
   workspaceId: string,
@@ -263,7 +284,8 @@ export async function duplicateToLibrary(
   const updates = skill.kept ? '' : ` It won't get ${skillOwnerName(skill)}'s updates.`;
   toast({
     title: 'Duplicated to your Library.',
-    description: `"${copy.title}" is now yours and private.${updates}`,
+    // Someone else's skill comes over without those header keys (the server leaves them out).
+    description: `"${copy.title}" is now yours and private.${updates} ${HEADER_NOT_COPIED}`,
   });
   return copy;
 }
