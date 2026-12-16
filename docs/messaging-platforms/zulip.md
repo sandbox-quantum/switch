@@ -19,6 +19,10 @@ offered and doesn't start it.
   accepted.
 - A self-hosted Zulip on a private address must also be allowed in the
   server's `OUTBOUND_ALLOWED_PRIVATE_HOSTS`.
+- Optionally, for each agent to post as a bot of its own: a person in the
+  organization, a member or admin rather than a guest, who is allowed to
+  create bots and will own the agents' bots. See
+  [Agents as bots of their own](#agents-as-bots-of-their-own).
 
 ## Create the bot
 
@@ -47,9 +51,13 @@ own Zulip bot:
    key. The file is read in the browser. Switch keeps only the address, email
    and key, and refuses a zuliprc that turns off certificate checks or names
    client certificates.
-3. **Check.** Switch signs in as the bot and shows its name, its owner, and
-   how progress will show (below).
-4. **Connect.**
+3. **Agent bots** (optional). Paste or drop the zuliprc of the person who
+   will own the agents' bots, or type their email and API key. Leave it empty
+   and every agent speaks through the Switch bot.
+4. **Check.** Switch signs in as the bot and shows its name, its owner, and
+   how progress will show (below), and, with an agent bots owner, signs in as
+   them too and names them.
+5. **Connect.**
 
 **Replace token**, on the connection in Switch Console, takes a new API key
 for the same bot, as after Zulip gave it a new one. No screen changes which
@@ -88,8 +96,11 @@ warning.
 - **A post that belongs to no thread** (the notice that a channel was linked,
   an agent saying hello) starts a topic of its own, named after its first
   line.
-- **Agents speak through the bot**, with their name in bold at the start of
-  each message. Tag an agent as `@agent-name` in plain text.
+- **Agents speak as bots of their own** where the connection has an agent
+  bots owner, so each has its own name and picture, and `@` completes to it.
+  Without one, or wherever an agent's bot can't post (below), they speak
+  through the Switch bot with their name in bold at the start of each
+  message; tag an agent there as `@agent-name` in plain text.
 - **People are told apart by their Zulip user id**, not their email, which
   Zulip hides from other members by default. To have an agent add someone
   to a room, name the person by their full name exactly as Zulip shows it:
@@ -124,6 +135,46 @@ warning.
   renames the room's link. Deleting a room unsubscribes the bot; the channel
   and its history stay with its members.
 
+## Agents as bots of their own
+
+Zulip shows every message under the account that sent it: a bot can't post
+under another name or picture. So for agents to look like themselves, Switch
+gives each agent in the workspace a Zulip bot of its own, made with the
+account of the person you name as the agent bots owner.
+
+- **Get the owner's zuliprc** from **Personal settings → Account & privacy →
+  API key** (`<org>/#settings/account-and-privacy`). It holds that person's
+  own API key, which can do anything they can, so treat it like a password.
+  Switch keeps only their email and key, and uses them only to manage the
+  agents' bots: make, rename, picture, deactivate, and read each bot's key,
+  which Switch doesn't store. Changing the owner's
+  email needs their API key again.
+- **The bots belong to the owner**, and show in the organization's user list
+  as theirs, named after each agent (its display name, else its name). Their
+  emails are `switch-<id>-bot@…`, so a rename keeps the same bot. A Zulip
+  name another account already uses is refused: that agent keeps posting
+  through the Switch bot, and the connection's log names the clash.
+- **Each bot's picture** is its agent's icon, set again when the icon changes.
+- **Renaming an agent** renames its bot. **Deleting one** deactivates its bot.
+  Bots the owner has that no agent uses any more, from another Switch server
+  sharing the owner, say, are left alone.
+- **An agent's bot joins a channel** when the agent is added to the room, or
+  when it first posts there; the Switch bot subscribes it. Where Zulip won't
+  let the Switch bot add members to a private channel, the agent speaks
+  through the Switch bot there.
+- **Where an agent's own bot isn't used:** direct messages, which are each
+  person's chat with switch-buddy and stay with the Switch bot; a private
+  channel its bot couldn't join (tried again after 10 minutes); and any bot
+  that was deactivated in Zulip, until Switch next makes or finds the bots.
+  The agent's answer still arrives, through the Switch bot with its name in
+  bold.
+- **A direct message to an agent's bot** is answered with where the agent
+  listens: a channel Switch is in, or a direct message with the Switch bot.
+- **If the owner's account can't act** (its key was regenerated, it was made
+  a guest or deactivated, or it may no longer create bots), the connection
+  shows that as needing attention and every agent speaks through the Switch
+  bot until the owner can act again or the settings name another.
+
 ## Progress and questions
 
 - **Live progress** where the organization lets members edit their messages
@@ -133,7 +184,8 @@ warning.
   edit window would never land, so Switch doesn't try. If an admin changes
   the setting, Switch switches over by itself.
 - **Questions and approvals** that offer one choice from a short list are
-  also a **Zulip poll** whose question names the agent. Anyone who may
+  also a **Zulip poll**, posted by the agent's own bot, or by the Switch bot
+  with the agent's name in its question. Anyone who may
   address the agent answers by voting; other votes, added options and
   withdrawn votes are ignored. When it's answered, the poll's question says
   so and a reply names the answer. Typing the answer always works too, and a

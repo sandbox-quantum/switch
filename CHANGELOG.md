@@ -72,6 +72,17 @@ version of their own to them without also giving them a release of their own.
   button. A room-wide message pages the channel with `@all`, and says so
   where Zulip won't let the bot page a channel that size. Offered by the new
   `zulip_messaging` flag as well as `additional_messaging_platforms`.
+- **On Zulip each agent can post as a bot of its own**, with its own name and
+  picture, and `@` completes to it, since Zulip can't show one bot's message
+  under another name. A connection given an agent bots owner (a person's
+  email and API key, checked at setup: not a bot or a guest) makes a bot for
+  each agent with that account, renames it with the agent and deactivates it
+  when the agent is deleted; it never stores the bots' keys. The agent's
+  bot posts, edits, uploads, votes and reacts. Direct messages stay with the
+  Switch bot, and where an agent's bot can't post (a private channel it
+  couldn't join, a bot deactivated in Zulip) the agent speaks through the
+  Switch bot with its name in bold, as everywhere without an owner. A direct
+  message to an agent's bot is answered with where the agent listens.
 - **A connection on a platform the server no longer offers is listed with
   that as its attention**, so it can be seen and deleted, instead of the
   messaging apps list failing. Its start is refused once, naming the feature

@@ -1733,9 +1733,12 @@ Your messages render on whatever platform the room is bridged to
 - **Mattermost** renders full Markdown, tables included — **use a table** there
   for a multi-item attribute list.
 - **Zulip** renders full Markdown, tables included — **use a table** there
-  for a multi-item attribute list. Every agent posts through one bot with its
-  name in bold at the head of the message, so do not repeat your own name in
-  the body.
+  for a multi-item attribute list. Where the connection gives agents bots of
+  their own you post as yours, under your own name; otherwise, and in direct
+  messages, through the Switch bot with your name in bold at the head of the
+  message. Either way your name is shown, so do not repeat it in the body.
+  People there mention you by your bot's name, which reaches you as your
+  `@name`.
 - **Telegram** renders bold, italic, strikethrough, `inline code`, code blocks
   and `[label](url)` links, but **no tables** — treat it like Slack. A message
   over 4096 characters is split across several posts, so keep updates tight.
