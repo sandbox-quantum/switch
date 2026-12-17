@@ -3211,10 +3211,12 @@ class MessagingDaemonAccount(Base):
     from the link's flow and its workspace, so the sweep can still delete it
     once the workspace is gone.
 
-    A row goes once the daemon no longer lists the account. One with
-    `linked_at` goes only once the account has been missing from every
-    listing since `missing_since` for a while: a daemon leaves out an account
-    that failed its check as it started, and lists it again once restarted.
+    A row goes only once the account has been missing from every listing
+    since `missing_since` for a while (`KEPT_MISSING` in
+    `bridges/collaboration/signal/upkeep.py`): a daemon leaves out an account
+    that failed its check as it started, and lists it again once restarted:
+    back, it has not just shown up, and is still known to be Switch's if a
+    link of Switch's made it.
     Deployment-wide (`db/rls_ddl.py`, GLOBAL_TABLES): the daemon's accounts
     are every workspace's, and the sweep must see them all.
     """

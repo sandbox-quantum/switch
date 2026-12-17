@@ -223,7 +223,9 @@ ORGANIZATION_POLICY_NAME = "organization_isolation"
 # with when it showed up and when a link of Switch's made it. The accounts
 # are every workspace's, and the record that Switch made one has to outlive
 # the workspace whose link made it, so the sweep can still delete it. A row
-# goes once the daemon no longer lists its account.
+# goes once the daemon has left its account out for a while (`KEPT_MISSING`
+# in bridges/collaboration/signal/upkeep.py, three days), since a daemon
+# leaves out an account that failed its check as it started.
 #
 # `hosted_pool_boxes` is the warm pool: boxes made before
 # anyone asked, which belong to no person and no workspace until a claim
