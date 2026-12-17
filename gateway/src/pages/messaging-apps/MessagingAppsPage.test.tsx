@@ -1,3 +1,4 @@
+import { STARTING_REREAD_GAP_MS, STARTING_REREADS } from "@switch-console/chat-ui/model/device-link";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../data/api";
@@ -33,11 +34,13 @@ vi.mock("../collaborations/RegisterMessagingAppDialog", () => ({
     initialType,
     onSuccess,
     onClose,
+    onLeftStarting,
   }: {
     open: boolean;
     initialType: string;
     onSuccess: (app: unknown) => void;
     onClose: () => void;
+    onLeftStarting: () => void;
   }) =>
     open ? (
       <div>
@@ -59,6 +62,14 @@ vi.mock("../collaborations/RegisterMessagingAppDialog", () => ({
           Report Telegram added
         </button>
         <button onClick={onClose}>Close the connect dialog</button>
+        <button
+          onClick={() => {
+            onClose();
+            onLeftStarting();
+          }}
+        >
+          Close while the connection starts
+        </button>
       </div>
     ) : null,
 }));
@@ -83,6 +94,9 @@ vi.mock("../../data/api", async (importOriginal) => ({
   fetchMyPendingIdentities: vi.fn(),
   fetchBridges: vi.fn(),
   fetchTeamPlacements: vi.fn(),
+  beginMessagingAppLink: vi.fn(),
+  fetchMessagingAppLink: vi.fn(),
+  cancelMessagingAppLink: vi.fn(),
 }));
 
 function signIn(isAdmin: boolean, standsHere = true) {
@@ -600,6 +614,96 @@ describe("MessagingAppsPage", () => {
     await act(async () => fireEvent.click(screen.getAllByRole("button", { name: "Close" }).at(-1)!));
 
     expect(refetch).toHaveBeenCalled();
+  });
+
+  describe("closed while a linked phone's connection is still starting", () => {
+    // The dialog says the connection shows here once it starts, so the page
+    // keeps reading for about a minute rather than once.
+    const minute = STARTING_REREAD_GAP_MS * STARTING_REREADS;
+    const signalAttention = (attention_action: BridgeDetail["attention_action"]) =>
+      bridgeDetail({
+        bridge_type: "signal",
+        display_name: "+15550100",
+        attention: "Link this Signal account again.",
+        attention_action,
+      });
+
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("keeps reading the apps for about a minute after the connect dialog", async () => {
+      setup();
+      render(<MessagingAppsPage />);
+      const { refetch } = vi.mocked(hooks.useBridges).mock.results.at(-1)!.value as UseQueryResult<BridgeDetail[]>;
+
+      fireEvent.click(screen.getByRole("button", { name: "Add messaging app" }));
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Close while the connection starts" })));
+      expect(refetch).toHaveBeenCalledTimes(1);
+
+      await act(async () => vi.advanceTimersByTime(minute));
+      expect(refetch).toHaveBeenCalledTimes(1 + STARTING_REREADS);
+      await act(async () => vi.advanceTimersByTime(minute));
+      expect(refetch).toHaveBeenCalledTimes(1 + STARTING_REREADS);
+    });
+
+    it("keeps reading the apps for about a minute after Link again's connect dialog", async () => {
+      setup({ bridges: [signalAttention("link_again")] });
+      render(<MessagingAppsPage />);
+      const { refetch } = vi.mocked(hooks.useBridges).mock.results.at(-1)!.value as UseQueryResult<BridgeDetail[]>;
+
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Link again" })));
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Close while the connection starts" })));
+      await act(async () => vi.advanceTimersByTime(minute));
+
+      expect(refetch).toHaveBeenCalledTimes(1 + STARTING_REREADS);
+    });
+
+    it("keeps reading the apps for about a minute after an own-daemon link again", async () => {
+      vi.mocked(api.beginMessagingAppLink).mockResolvedValue({
+        kind: "started",
+        link: { id: "l-1", qrSvg: '<svg xmlns="http://www.w3.org/2000/svg"/>', secondsLeft: 90 },
+      });
+      vi.mocked(api.fetchMessagingAppLink).mockResolvedValue({
+        id: "l-1",
+        status: "linked",
+        expiresAt: new Date(Date.now() + 90_000).toISOString(),
+        error: null,
+        account: { number: "+15550100", aci: "aci-1" },
+        bridgeId: null,
+        confirmation: null,
+      });
+      setup({ bridges: [signalAttention("link_again_own_daemon")] });
+      render(<MessagingAppsPage />);
+      const { refetch } = vi.mocked(hooks.useBridges).mock.results.at(-1)!.value as UseQueryResult<BridgeDetail[]>;
+
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Link again" })));
+      await act(async () => fireEvent.click(await screen.findByRole("button", { name: "Show a code" })));
+      await screen.findByText(/Linked\. Restarting the connection/);
+      await act(async () => fireEvent.click(screen.getAllByRole("button", { name: "Close" }).at(-1)!));
+      expect(refetch).toHaveBeenCalledTimes(1);
+
+      await act(async () => vi.advanceTimersByTime(minute));
+      expect(refetch).toHaveBeenCalledTimes(1 + STARTING_REREADS);
+    });
+
+    it("stops reading when the page goes away", async () => {
+      setup();
+      const { unmount } = render(<MessagingAppsPage />);
+      const { refetch } = vi.mocked(hooks.useBridges).mock.results.at(-1)!.value as UseQueryResult<BridgeDetail[]>;
+      fireEvent.click(screen.getByRole("button", { name: "Add messaging app" }));
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Close while the connection starts" })));
+      await act(async () => vi.advanceTimersByTime(STARTING_REREAD_GAP_MS));
+      expect(refetch).toHaveBeenCalledTimes(2);
+
+      unmount();
+      vi.advanceTimersByTime(minute);
+
+      expect(refetch).toHaveBeenCalledTimes(2);
+    });
   });
 
   it("does not offer Link again for an attention a new link would not resolve", () => {

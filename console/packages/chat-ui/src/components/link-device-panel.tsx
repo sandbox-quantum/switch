@@ -119,7 +119,7 @@ function stallText(target: DeviceLinkTarget): string {
   // A new code from the same phone is refused once it has linked: the daemon
   // already holds the account.
   return target.kind === 'official'
-    ? 'This is taking longer than it should. The phone is already linked, so don’t scan a new code. You can close this: once the connection starts, it shows under Messaging apps with its code. If it shows there but doesn’t start, restart it from there.'
+    ? 'This is taking longer than it should. The phone is already linked, so don’t scan a new code. You can close this: once the connection starts, it shows under Messaging apps with its code. If it isn’t there a minute after you close this, reload the page; if it shows but doesn’t start, restart it from there.'
     : 'This is taking longer than it should. The phone is already linked, so don’t scan a new code. If nothing changes in a few minutes, close this and restart the connection under Messaging apps.';
 }
 
@@ -169,8 +169,10 @@ function useNow(active: boolean): number {
  *
  * A code still waiting for its scan is cancelled when the panel goes away, so
  * closing the dialog leaves none waiting on the server, even one still being
- * made. A new code is offered only once the last one stopped working: making
- * one would cancel a code the phone may be about to scan, and the daemon keeps
+ * made. Going away while a linked phone's connection is still starting is
+ * reported instead, so the app can watch for the connection itself. A new
+ * code is offered only once the last one stopped working: making one would
+ * cancel a code the phone may be about to scan, and the daemon keeps
  * waiting on that one for a while regardless, so a phone mid-scan can still
  * finish linking a code that was cancelled.
  */
@@ -182,6 +184,7 @@ export function LinkDevicePanel({
   onShown,
   onBridge,
   onLinked,
+  onLeftStarting,
   onDone,
   onCancel,
 }: {
@@ -202,6 +205,12 @@ export function LinkDevicePanel({
    * linked again has restarted, or once the phone has confirmed.
    */
   onLinked: (link: DeviceLink) => void;
+  /**
+   * Called when the panel goes away while the phone has linked and its
+   * connection is still starting, so it shows up only later, with nothing
+   * here left to wait for it. Null where that cannot happen.
+   */
+  onLeftStarting: (() => void) | null;
   /** Ends the flow once it is done, from a Done button; null to draw none. */
   onDone: ((link: DeviceLink) => void) | null;
   /** Cancels back to the start, from a Cancel button; null to draw none. */
@@ -234,14 +243,16 @@ export function LinkDevicePanel({
   const secondsLeft =
     phase.kind === 'showing' ? Math.max(0, Math.ceil((phase.deadline - now) / 1000)) : 0;
   const lapsed = waiting && secondsLeft === 0;
-  const stalled = useStalled(settingUp(link, target), LINK_SETUP_STALL_MS);
+  const starting = settingUp(link, target);
+  const stalled = useStalled(starting, LINK_SETUP_STALL_MS);
 
-  // The link still waiting for its scan, which leaving cancels. The host and
-  // platform are read at unmount, so a re-render never counts as leaving.
+  // The link still waiting for its scan, which leaving cancels, and whether
+  // its connection is still starting, which leaving reports. What they need
+  // is read at unmount, so a re-render never counts as leaving.
   const pending = useRef<string | null>(null);
-  const latest = useRef({ host, platform });
+  const latest = useRef({ host, platform, onLeftStarting, starting });
   useEffect(() => {
-    latest.current = { host, platform };
+    latest.current = { host, platform, onLeftStarting, starting };
   });
   useEffect(() => {
     pending.current = waiting && !lapsed ? linkId : null;
@@ -251,11 +262,12 @@ export function LinkDevicePanel({
     mounted.current = true;
     return () => {
       mounted.current = false;
+      const left = latest.current;
+      if (left.starting) left.onLeftStarting?.();
       const id = pending.current;
       if (id === null) return;
       pending.current = null;
-      const { host: leftHost, platform: leftPlatform } = latest.current;
-      cancelLeftBehind(leftHost, leftPlatform, id);
+      cancelLeftBehind(left.host, left.platform, id);
     };
   }, []);
 

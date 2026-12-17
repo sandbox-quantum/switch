@@ -90,6 +90,10 @@ vi.mock('@renderer/features/switch-servers/workspace-admin', () => ({
   mayConnectMessagingApp: () => true,
 }));
 
+import {
+  STARTING_REREAD_GAP_MS,
+  STARTING_REREADS,
+} from '@switch-console/chat-ui/model/device-link';
 import { Dialog } from '@switch-console/chat-ui/primitives/dialog';
 import { ConnectMessagingAppModal } from '@renderer/features/switch-servers/ConnectMessagingAppModal';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
@@ -507,6 +511,54 @@ describe('linking Signal from the dialog', () => {
 
     expect(onSuccess).not.toHaveBeenCalled();
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['remote-bridges', 'ws-1'] });
+  });
+
+  it('keeps reading the connection list for about a minute when closed while it is starting', async () => {
+    // The stall note says the connection shows under Messaging apps once it
+    // starts; nothing on screen watches for it after the dialog closes.
+    readMessagingAppLink.mockResolvedValue(
+      link({ status: 'linked', account: { number: '+15550100', aci: 'aci-1' } })
+    );
+    const el = await render();
+    await act(async () => button(el, 'Connect Signal').click());
+    await until(() => expect(el.textContent).toContain('Linked. Starting the connection'));
+    const invalidate = vi.spyOn(queryClient!, 'invalidateQueries');
+    const reads = () =>
+      invalidate.mock.calls.filter(
+        ([filters]) =>
+          JSON.stringify(filters?.queryKey) === JSON.stringify(['remote-bridges', 'ws-1'])
+      ).length;
+    vi.useFakeTimers();
+    try {
+      await act(async () => root!.unmount());
+      root = null;
+      expect(reads()).toBe(1);
+
+      vi.advanceTimersByTime(STARTING_REREAD_GAP_MS * STARTING_REREADS);
+      expect(reads()).toBe(1 + STARTING_REREADS);
+      vi.advanceTimersByTime(STARTING_REREAD_GAP_MS * STARTING_REREADS);
+      expect(reads()).toBe(1 + STARTING_REREADS);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads the connection list once when closed with the code on screen', async () => {
+    readMessagingAppLink.mockResolvedValue(linked(false));
+    const el = await render();
+    await act(async () => button(el, 'Connect Signal').click());
+    await until(() => expect(el.textContent).toContain('482913'));
+    const invalidate = vi.spyOn(queryClient!, 'invalidateQueries');
+    vi.useFakeTimers();
+    try {
+      await act(async () => root!.unmount());
+      root = null;
+
+      vi.advanceTimersByTime(STARTING_REREAD_GAP_MS * STARTING_REREADS);
+      expect(invalidate).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('counts nothing before the scan', async () => {

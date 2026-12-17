@@ -53,12 +53,14 @@ function show(
     target = { kind: 'official' },
     onBridge = vi.fn(),
     onLinked = vi.fn(),
+    onLeftStarting = vi.fn(),
     onDone = vi.fn(),
     onCancel = null,
   }: {
     target?: DeviceLinkTarget;
     onBridge?: ((bridgeId: string) => void) | null;
     onLinked?: (link: DeviceLink) => void;
+    onLeftStarting?: (() => void) | null;
     onDone?: ((link: DeviceLink) => void) | null;
     onCancel?: (() => void) | null;
   } = {}
@@ -74,6 +76,7 @@ function show(
         onShown={onShown}
         onBridge={onBridge}
         onLinked={onLinked}
+        onLeftStarting={onLeftStarting}
         onDone={onDone}
         onCancel={onCancel}
         renderStart={({ begin, starting, problem }) => (
@@ -87,7 +90,7 @@ function show(
       />
     </QueryClientProvider>
   );
-  return { ...view, onShown, onBridge, onLinked, onDone };
+  return { ...view, onShown, onBridge, onLinked, onLeftStarting, onDone };
 }
 
 async function start() {
@@ -179,6 +182,74 @@ describe('LinkDevicePanel', () => {
     unmount();
 
     expect(host.cancelLink).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'official, before its connection exists',
+      { kind: 'official' } as const,
+      link({ status: 'linked' }),
+    ],
+    [
+      'official, before its code is made',
+      { kind: 'official' } as const,
+      link({ status: 'linked', bridgeId: 'b-1' }),
+    ],
+    [
+      'own connection, before it restarts',
+      { kind: 'own-connection', bridgeId: 'b-own' } as const,
+      link({ status: 'linked', account: { number: '+15550199', aci: 'aci-1' } }),
+    ],
+  ])(
+    'says it went away while the connection was still starting (%s)',
+    async (_case, target, starting) => {
+      const host = fakeHost({ readLink: vi.fn(async () => starting) });
+      const { unmount, onLeftStarting } = show(host, { target });
+      await start();
+      await screen.findByText(/Linked. (Starting|Restarting) the connection/);
+      expect(onLeftStarting).not.toHaveBeenCalled();
+
+      unmount();
+
+      expect(onLeftStarting).toHaveBeenCalledTimes(1);
+      expect(host.cancelLink).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    [
+      'the code waits for its scan',
+      { kind: 'official' } as const,
+      link({}),
+      /Waiting for the phone/,
+    ],
+    [
+      'the phone has the code to send',
+      { kind: 'official' } as const,
+      link({ status: 'linked', bridgeId: 'b-1', confirmation: { code: '1', confirmed: false } }),
+      /One more step/,
+    ],
+    [
+      'the connection is back on its account',
+      { kind: 'own-connection', bridgeId: 'b-own' } as const,
+      link({ status: 'linked', account: { number: '+15550199', aci: 'aci-1' }, bridgeId: 'b-own' }),
+      /again\./,
+    ],
+    [
+      'the link failed',
+      { kind: 'official' } as const,
+      link({ status: 'failed', error: 'Signal refused the link.' }),
+      /Signal refused the link/,
+    ],
+  ])('says nothing of going away once %s', async (_case, target, read, shown) => {
+    const host = fakeHost({ readLink: vi.fn(async () => read) });
+    const { unmount, onLeftStarting } = show(host, { target });
+    await start();
+    await screen.findAllByText(shown);
+
+    unmount();
+
+    expect(onLeftStarting).not.toHaveBeenCalled();
   });
 
   it('says the code expired, and offers a new one', async () => {
@@ -385,7 +456,11 @@ describe('LinkDevicePanel', () => {
   });
 
   it.each([
-    [{ kind: 'official' } as const, /Linked. Starting the connection/, /restart it from there/],
+    [
+      { kind: 'official' } as const,
+      /Linked. Starting the connection/,
+      /a minute after you close this, reload the page; if it shows but doesn’t start, restart it from there/,
+    ],
     [
       { kind: 'own-connection', bridgeId: 'b-own' } as const,
       /Linked. Restarting the connection/,

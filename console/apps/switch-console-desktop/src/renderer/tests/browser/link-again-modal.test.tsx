@@ -28,6 +28,10 @@ vi.mock('@renderer/lib/ipc', () => ({
   events: { on: () => () => {}, emit: () => {} },
 }));
 
+import {
+  STARTING_REREAD_GAP_MS,
+  STARTING_REREADS,
+} from '@switch-console/chat-ui/model/device-link';
 import { Dialog } from '@switch-console/chat-ui/primitives/dialog';
 import { LinkAgainModal } from '@renderer/features/switch-servers/LinkAgainModal';
 
@@ -127,5 +131,35 @@ describe('LinkAgainModal', () => {
 
     expect(onSuccess).not.toHaveBeenCalled();
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['remote-bridges', 'ws-1'] });
+  });
+
+  it('keeps reading the connection list for about a minute when closed while it restarts', async () => {
+    readMessagingAppLink.mockResolvedValue({
+      id: 'l-1',
+      status: 'linked',
+      expiresAt: new Date(Date.now() + 90_000).toISOString(),
+      error: null,
+      account: { number: '+15550199', aci: 'aci-1' },
+      bridgeId: null,
+      confirmation: null,
+    });
+    const el = await render();
+    await act(async () => button(el, 'Show a code').click());
+    await vi.waitFor(() => expect(el.textContent).toContain('Linked. Restarting the connection'));
+    const invalidate = vi.spyOn(queryClient!, 'invalidateQueries');
+    vi.useFakeTimers();
+    try {
+      await act(async () => root!.unmount());
+      root = null;
+      expect(invalidate).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(STARTING_REREAD_GAP_MS * STARTING_REREADS);
+      expect(invalidate).toHaveBeenCalledTimes(1 + STARTING_REREADS);
+      for (const [filters] of invalidate.mock.calls) {
+        expect(filters).toEqual({ queryKey: ['remote-bridges', 'ws-1'] });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

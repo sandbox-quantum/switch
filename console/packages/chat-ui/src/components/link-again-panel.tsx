@@ -16,12 +16,15 @@ export function LinkAgainPanel({
   platform,
   bridgeId,
   connectionName,
+  onLeftStarting,
   onDone,
 }: {
   host: DeviceLinkHost;
   platform: string;
   bridgeId: string;
   connectionName: string;
+  /** Called when the panel goes away once the phone linked but before the connection is back on its account. */
+  onLeftStarting: () => void;
   /** From the Done button, once the connection is back on its account. */
   onDone: (link: DeviceLink) => void;
 }) {
@@ -34,6 +37,7 @@ export function LinkAgainPanel({
       onShown={() => {}}
       onBridge={null}
       onLinked={() => {}}
+      onLeftStarting={onLeftStarting}
       onDone={onDone}
       onCancel={null}
       renderStart={({ begin, starting, problem }) => (

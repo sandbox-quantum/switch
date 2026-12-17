@@ -1,5 +1,6 @@
 import { LinkAgainPanel } from '@switch-console/chat-ui/components/link-again-panel';
 import type { DeviceLinkHost } from '@switch-console/chat-ui/components/link-device-panel';
+import { rereadWhileStarting } from '@switch-console/chat-ui/model/device-link';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
   DialogContentArea,
@@ -29,7 +30,8 @@ type Props = BaseModalProps<void> & LinkAgainModalArgs;
  * daemon lost it. The server reads the daemon from the connection and puts
  * the same connection back on the account, so its rooms stay as they are;
  * connecting it afresh would make a second connection to the same daemon.
- * The bridge list is read again however the dialog goes away, so a phone
+ * The bridge list is read again however the dialog goes away, and for about
+ * a minute after where the connection was still restarting, so a phone
  * linked before Close is not left behind its old attention.
  */
 export function LinkAgainModal({
@@ -41,9 +43,9 @@ export function LinkAgainModal({
   onClose,
 }: Props) {
   const queryClient = useQueryClient();
-  useOnUnmount(
-    () => void queryClient.invalidateQueries({ queryKey: ['remote-bridges', workspaceId] })
-  );
+  const rereadBridges = () =>
+    void queryClient.invalidateQueries({ queryKey: ['remote-bridges', workspaceId] });
+  useOnUnmount(rereadBridges);
   const host: DeviceLinkHost = {
     scope: workspaceId,
     platformLabel: bridgePlatformLabel,
@@ -64,6 +66,7 @@ export function LinkAgainModal({
           platform={bridgeType}
           bridgeId={bridgeId}
           connectionName={bridgeDisplayName}
+          onLeftStarting={() => void rereadWhileStarting(rereadBridges)}
           onDone={() => onSuccess()}
         />
       </DialogContentArea>

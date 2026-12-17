@@ -172,6 +172,12 @@ export type ConnectMessagingAppHost = {
   readLink: (platform: string, id: string) => Promise<DeviceLink>;
   /** `DELETE /messaging-apps/{platform}/links/{id}`. */
   cancelLink: (platform: string, id: string) => Promise<void>;
+  /**
+   * The dialog went away while a linked phone's connection was still
+   * starting: read the connections again for a while
+   * (`rereadWhileStarting`), so it shows up with its code without a reload.
+   */
+  leftWhileStarting: () => void;
   createBridge: (app: NewMessagingApp) => Promise<MessagingAppCreated>;
   /** Keeps the dialog open while a connect is under way. */
   setCloseGuard: (active: boolean) => void;
@@ -1114,6 +1120,7 @@ function LinkAppPanel({
       onShown={shown}
       onBridge={bridged}
       onLinked={() => {}}
+      onLeftStarting={host.leftWhileStarting}
       onDone={done}
       onCancel={null}
       renderStart={({ begin, starting, problem }) => (
