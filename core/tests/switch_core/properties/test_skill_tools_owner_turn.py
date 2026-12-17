@@ -7,6 +7,10 @@ then what it did is checked, or refused, and then the sentence the agent is
 given is checked in full and so is that nothing was written. What a row
 refuses is written in the row, not worked out from the code under test.
 
+Some columns reach for someone else's skills. Where a row lets those calls
+through, the cell shows what sharing lets a call reach, which is more than
+the statement says; the catalog's notes say why they are here.
+
 The tools are taken from the operation registry by name and called as the
 front doors call them, with the caller in the call context. A refusal is an
 exception, and both doors send its text to the agent as it is.
@@ -74,7 +78,7 @@ from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 # ── What is there before a call ──────────────────────────────────────────────
 # `helper` is the agent that calls. alice owns it, and `peer` too, which only
 # she can address, and `elsewhere`, which is in another workspace. bob owns
-# `bobs-bot`. Every skill is alice's.
+# `bobs-bot`. alice's skills, and which of her agents wears each:
 _WORN_BY = {
     "kept": "helper",
     "mine": "helper",
@@ -83,6 +87,19 @@ _WORN_BY = {
     "peer-kept": "peer",
     "peer-worn": "peer",
 }
+# bob's skills, each under the id a call names it by: its name, whether it is
+# shared, and whether it is in the calling agent's workspace. The two he
+# shares differ only in the workspace they are in. No agent wears any of them.
+_SHARED_HERE = "skill-bob-shares-here"
+_KEPT_TO_HIMSELF = "skill-bob-keeps"
+_SHARED_ELSEWHERE = "skill-bob-shares-elsewhere"
+_NOBODY_HAS = "skill-nobody-has"
+_BOBS = {
+    _SHARED_HERE: ("bobs-shared", True, True),
+    _KEPT_TO_HIMSELF: ("bobs-own", False, True),
+    _SHARED_ELSEWHERE: ("far-shared", True, False),
+}
+_BOBS_NAMES = {name for name, _shared, _here in _BOBS.values()}
 # Every table a skill tool writes to. An agent's revision is not among them:
 # the tools raise it only through the notifier, which `_held` keeps as well.
 _WRITTEN_TO = (
@@ -142,7 +159,26 @@ Shown = Callable[[dict[str, Any], _Held, _Held], bool]
 
 
 def _lists_the_library(answer: dict[str, Any], was: _Held, now: _Held) -> bool:
-    return {skill["name"] for skill in answer["library"]} == set(was.texts)
+    """The owner's skills and nobody else's."""
+    listed = [skill["name"] for skill in answer["library"]]
+    return sorted(listed) == sorted(set(was.texts) - _BOBS_NAMES) and now == was
+
+
+def _lists_what_is_shared(answer: dict[str, Any], was: _Held, now: _Held) -> bool:
+    """The one skill someone else shares in this workspace: not the one they
+    keep to themselves, and not the one shared in the other workspace."""
+    listed = [(skill["id"], skill["name"]) for skill in answer["shared"]]
+    return listed == [(_SHARED_HERE, "bobs-shared")] and now == was
+
+
+def _lists_only_what_is_shared(answer: dict[str, Any], was: _Held, now: _Held) -> bool:
+    return "library" not in answer and _lists_what_is_shared(answer, was, now)
+
+
+def _lists_both(answer: dict[str, Any], was: _Held, now: _Held) -> bool:
+    return _lists_the_library(answer, was, now) and _lists_what_is_shared(
+        answer, was, now
+    )
 
 
 def _reads(skill: str) -> Shown:
@@ -172,6 +208,7 @@ def _takes_off(agent: str, skill: str) -> Shown:
 # What a call is told when what it names is not there for it to act on.
 _NOT_WORN = "Skill {!r} is not attached to this agent"
 _NOT_THE_OWNERS_AGENT = "Managed agent {!r} not found for your owner."
+_NO_SUCH_ID = "Skill {!r} not found."
 
 
 @dataclass(frozen=True)
@@ -251,6 +288,27 @@ _CALLS = (
     _on_another("detach_skill", "loose", "bobs-bot", None),
     _on_another("attach_skill", "loose", "elsewhere", None),
     _on_another("detach_skill", "loose", "elsewhere", None),
+    # What other people share is listed only for the owner as well, and so is
+    # attaching a skill by its id, which is how a shared one is attached.
+    _Call("list_skills", {"scope": "shared"}, "list", _lists_only_what_is_shared),
+    _Call("list_skills", {"scope": "all"}, "list", _lists_both),
+    _Call(
+        "attach_skill",
+        {"skill_id": _SHARED_HERE},
+        "attach",
+        _puts_on("helper", "bobs-shared"),
+    ),
+    # An id the owner may not use is answered as an id nobody has: a skill
+    # someone keeps to themselves, and one shared in another workspace.
+    *(
+        _Call(
+            "attach_skill",
+            {"skill_id": skill_id},
+            "attach",
+            finds_nothing=_NO_SUCH_ID.format(skill_id),
+        )
+        for skill_id in (_KEPT_TO_HIMSELF, _SHARED_ELSEWHERE, _NOBODY_HAS)
+    ),
 )
 
 
@@ -553,24 +611,51 @@ async def _seed(
     """Put the people, agents, skills and turns in place, and return the
     context `helper` calls from."""
     async with session_factory() as session:
-        context, alice_id, other_workspace = await _seed_here(session, situation)
+        context, alice_id, bob_id, other_workspace = await _seed_here(
+            session, situation
+        )
         await session.commit()
-    # A session works in the workspace it was opened in, so the agent in the
+    # A session works in the workspace it was opened in, so what is in the
     # other one is added from a session of its own.
     with tenant_scope(other_workspace):
         async with session_factory() as session:
             elsewhere = await add_agent(session, name="elsewhere", owner_id=alice_id)
             if not situation.open_elsewhere:
                 elsewhere.addressing_policy = owner_only_policy([]).model_dump()
+            await _add_bobs_skills(session, bob_id, here=False)
             await session.commit()
     return context
 
 
+async def _add_skill(session: AsyncSession, skill: Skill) -> None:
+    content = f"---\nname: {skill.slug}\ndescription: A skill.\n---\n# {skill.slug}\n"
+    await SkillStore().create_with_files(session, skill, content=content, files={})
+
+
+async def _add_bobs_skills(session: AsyncSession, bob_id: str, *, here: bool) -> None:
+    """bob's skills in the workspace `session` works in: the calling agent's
+    (`here`) or the other one."""
+    for skill_id, (name, shared, is_here) in _BOBS.items():
+        if is_here == here:
+            await _add_skill(
+                session,
+                Skill(
+                    id=skill_id,
+                    tenant_id=require_tenant_id(),
+                    slug=name,
+                    title=name,
+                    description="A skill.",
+                    owner_id=bob_id,
+                    read_visibility="public" if shared else "private",
+                ),
+            )
+
+
 async def _seed_here(
     session: AsyncSession, situation: _Situation
-) -> tuple[CallContext, str, str]:
+) -> tuple[CallContext, str, str, str]:
     """Everything in the calling agent's workspace. Returns the context it
-    calls from, its owner's id and the id of the other workspace."""
+    calls from, its owner's id, bob's, and the id of the other workspace."""
     if situation.owned:
         alice = await add_user(session, name="alice")
     else:
@@ -590,7 +675,6 @@ async def _seed_here(
     session.add(other_workspace)
     await session.flush()
 
-    store = SkillStore()
     wearers = {"helper": helper.id, "peer": peer.id}
     for slug, wearer in _WORN_BY.items():
         skill = Skill(
@@ -600,14 +684,14 @@ async def _seed_here(
             description="A skill.",
             owner_id=alice.id,
         )
-        content = f"---\nname: {slug}\ndescription: A skill.\n---\n# {slug}\n"
-        await store.create_with_files(session, skill, content=content, files={})
+        await _add_skill(session, skill)
         if wearer is not None:
-            await store.attach_to_agent(session, wearers[wearer], skill.id)
+            await SkillStore().attach_to_agent(session, wearers[wearer], skill.id)
+    await _add_bobs_skills(session, bob.id, here=True)
 
     caller = await _seed_turns(session, situation.turn, helper, peer, alice, bob)
     context = CallContext(agent_id=helper.id, session_key=None, session=caller)
-    return context, alice.id, other_workspace.id
+    return context, alice.id, bob.id, other_workspace.id
 
 
 def _under_a_controller(room_id: str | None) -> CallerSession:
@@ -768,6 +852,8 @@ async def test_a_skill_tool_acts_only_when_the_owner_asked(
     # Every cell of the row is tried, so that a failure shows the whole row.
     wrong: list[str] = []
     now = await _held(session_factory, notifier)
+    # The skills a call is to be kept from are there to be found.
+    assert _BOBS_NAMES <= set(now.texts)
     with call_context(context):
         for call in _CALLS:
             expected = _refusal(situation, call)

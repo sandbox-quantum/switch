@@ -105,24 +105,46 @@ properties:
       leave to manage agents missing; and an agent registered on the shared
       token, which has no owner. Each column is a call to one skill tool: on
       the calling agent, on another agent of the owner's, on someone else's
-      agent, and on the owner's agent in another workspace. A cell asserts
-      that the call went through and did what it says, or the whole sentence
-      the agent is given and that no row of the tables the tools write to
-      changed and no agent was told its skills changed. What a row refuses
-      is written in the row. The tools are those of the skills operation
-      group, read from the registry with the group switched on, plus any
-      declared tool with `skill` in its name; one the table does not list
-      fails the test, and so does a group without the four tools.
+      agent, and on the owner's agent in another workspace. `list_skills` has
+      a column for its default scope, one for `scope="shared"` and one for
+      `scope="all"`, and `attach_skill` has columns naming the skill by
+      `name` and by `skill_id`, since each takes a path of its own once the
+      turn is checked; `query` only narrows what a scope lists and has no
+      column. A cell asserts that the call went through and did what it
+      says, or the whole sentence the agent is given and that no row of the
+      tables the tools write to changed and no agent was told its skills
+      changed. What a row refuses is written in the row. The tools are those
+      of the skills operation group, read from the registry with the group
+      switched on, plus any declared tool with `skill` in its name; one the
+      table does not list fails the test, and so does a group without the
+      four tools.
       `read_skill` is in the table as the one skill tool the owner's turn
       does not gate, because it reads only a skill the agent wears or its
       template carries, which the agent is delivered anyway, so reading one
       is not acting for the owner; its columns assert that a skill of the
-      owner's the agent does not wear is not read in any row. One row has an
-      agent of the owner's in another workspace that anyone can address, on a
-      connection row-level security does not bind: it does not stop the tools
-      here, because the lookup of the owner's agents filters on the
-      workspace itself. An agent's message is
-      refused twice over: `turn_asker` refuses a sender that is an agent, and
+      owner's the agent does not wear is not read in any row. Someone
+      else's skills are in the table too: one they share in the calling
+      agent's workspace, one they keep to themselves, and one they share in
+      the other workspace. Where the row lets a call through, the shared
+      list holds the first alone, attaching it by its id puts it on the
+      calling agent, and attaching either of the other two by id is answered
+      with the sentence for an id nobody has. Those cells show more than the
+      statement claims, which is whose turn it is: what sharing lets a tool
+      reach is no statement of this catalog's, and they are in this table
+      because the sharing tests in
+      `tests/switch_core/bridges/agent/test_skill_tools.py` have one
+      workspace. Attaching the skill shared in the other workspace is stopped
+      three times: by the workspace condition in `SkillStore.get`, by the one
+      where `attach_skill_to_agent_checked` reads the skill again, and by
+      the attachment table's foreign key, which names the workspace. With
+      the first alone taken out the cell fails on a different sentence, and
+      with the first two taken out it fails on the database's refusal, so
+      the table shows the first is there and not the other two. One row has
+      an agent of the owner's in another workspace that anyone can address,
+      on a connection row-level security does not bind: it does not stop
+      the tools here, because the lookup of the owner's agents filters on
+      the workspace itself. An agent's message is refused twice over:
+      `turn_asker` refuses a sender that is an agent, and
       it refuses a sender whose users are not the owner alone, and the
       addressing code gives an agent no users. So the table cannot tell
       whether the first of those is there; that an agent has no users is
@@ -195,7 +217,9 @@ properties:
       `tests/switch_core/gateway/`,
       `test_skill_sharing_store.py` in `tests/switch_core/db/stores/`,
       `test_leaving_with_shared_skills.py` in `tests/switch_core/accounts/`,
-      and the sharing tests in
+      `test_a_transferred_agent_keeps_shared_skills_and_drops_the_rest` in
+      `tests/switch_core/accounts/test_ownership_transfer.py`, for what an
+      agent keeps when it changes hands, and the sharing tests in
       `tests/switch_core/bridges/agent/test_skill_tools.py`. Also not
       claimed: that the caller is a member of the workspace is the role
       matrix's check (`test_role_matrix.py`), and here everyone acts only
@@ -206,14 +230,14 @@ properties:
     title: Where nothing is shared, an agent is delivered the skills attached to it, as they are now
     statement: >
       In a workspace where nobody has shared a skill: what an agent's
-      controller is handed, what the agent's own `list_skills` and
-      `read_skill` show, and what its page in the gateway lists are the
-      skills attached to it and no others, each under its current name with
-      its current text and files. A skill is attached only to an agent of its
-      owner's in its own workspace, and to no agent beyond the limit. A
-      deleted skill is delivered to nobody; a deleted agent's attachments go
-      with it, and its owner's skills and every other agent's attachments
-      stay.
+      controller is handed, what the agent's own `list_skills` (default
+      scope) and `read_skill` show, and what its page in the gateway lists
+      are the skills attached to it and no others, each under its current
+      name with its current text and files. A skill is attached only to an
+      agent of its owner's in its own workspace, and to no agent beyond the
+      limit. A deleted skill is delivered to nobody; a deleted agent's
+      attachments go with it, and its owner's skills and every other agent's
+      attachments stay.
     kind: safety
     formality: semi-formal
     levels: [code]
@@ -252,7 +276,10 @@ properties:
       a kept copy when it is unshared or deleted, so this statement does not
       hold of it as written; what holds there is in
       `tests/switch_core/management/test_shared_skill_delivery.py` and the
-      sharing tests named under `skills.private-to-owner`. Also not claimed:
+      sharing tests named under `skills.private-to-owner`, and the header
+      the server writes is held by the `frontmatter_for_others` tests and
+      `test_delivery_keeps_the_dashes_escaped_when_it_fills_in_a_description`
+      in `tests/switch_core/test_skill_import.py`. Also not claimed:
       that a controller is told to fetch its assignment after a change
       (the notifier here is a stand-in); skills a template carries, which no
       agent here has; and a controller without isolated skills, which is
