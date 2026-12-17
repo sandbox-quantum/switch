@@ -260,12 +260,18 @@ def test_every_skill_tool_is_in_the_table() -> None:
     whether the owner's turn gates it. The tools are those of the skills
     group, which exist only while the skills feature is on, and any other
     tool declared in the skills module or with `skill` in its name."""
+    # The registry is the whole process's, and a test before this one may have
+    # left the group on (building the agent app with the feature on does), so
+    # the group is switched off to see what it adds, and left as it was found.
+    found = set(all_operations())
+    disable_operation_group(SKILL_LIBRARY_OPERATIONS)
     without = set(all_operations())
     enable_operation_group(SKILL_LIBRARY_OPERATIONS)
     try:
         in_the_group = set(all_operations()) - without
     finally:
-        disable_operation_group(SKILL_LIBRARY_OPERATIONS)
+        if found == without:
+            disable_operation_group(SKILL_LIBRARY_OPERATIONS)
     assert in_the_group >= {"list_skills", "save_skill", "attach_skill", "detach_skill"}
     tools = in_the_group | {
         name
