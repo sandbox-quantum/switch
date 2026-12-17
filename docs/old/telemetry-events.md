@@ -1253,6 +1253,29 @@ its time or its room.
 | `room_schedule_fired` | `outcome` (`posted` \| `paused` \| `skipped`); `reason` (`none` \| `author_lost_room` \| `setter_left` \| `no_agents` \| `room_read_only` \| `room_allowance`); `schedule_kind`; `by_buddy`; `late` (boolean): sent after it was due, once, after Switch was down. One per run falling due: `posted` went to the room, `paused` stopped the schedule instead and told the room why, `skipped` held a run for a frozen or archived room, or one whose room's allowance for scheduled posts was spent |
 | `room_schedule_removed` | `change` (`deleted` \| `paused`); `removed_by` (`user` \| `agent`); `schedule_kind`; `by_buddy`; `age_days` (number). A person or agent deleting or pausing one; a pause the scheduler makes itself is a `room_schedule_fired` |
 
+### Skills
+
+Server-side lifecycle events for Library skills. Sent once the change is
+committed, never for one that was refused or rolled back, and only when
+something changed. None carries a skill's name, files, content or id. Changes
+that follow from an owner leaving or an agent being deleted or transferred are
+not reported. An agent's own save, attach or detach is the deployment's, with
+`source` = `agent` and no person, and so is an attach the agent asked for and
+its owner approved.
+
+| Event | Properties |
+|---|---|
+| `skill_created` | `origin` (`manual` \| `zip` \| `folder` \| `agent` \| `other`); `file_count` (number, `SKILL.md` included); `has_scripts` (boolean) |
+| `skill_updated` | `change` (`edit` \| `reimport`); `updated_by_kind` (`user` \| `agent`); `shared` (boolean) |
+| `skill_deleted` | `was_shared` (boolean); `kept_copy` (boolean: the deleted skill was a kept copy); `agent_count` (number of agents whose skills changed); `age_days` (number) |
+| `skill_shared` | `rejoined_agent_count` (number) |
+| `skill_unshared` | `kept_copy_count` (number) |
+| `skill_duplicated` | `copied_from` (`own` \| `shared` \| `kept_copy`); `file_count` (number) |
+| `skill_attached` | `agent_ref`; `known_agent_type`; `attached_by_kind` (`user` \| `agent`); `skill_owner` (`self` \| `other`) |
+| `skill_detached` | `agent_ref`; `known_agent_type`; `detached_by_kind` (`user` \| `agent`) |
+| `skill_removed_by_admin` | `agent_count` (number); `people_count` (number); `kept_copy_count` (number); `source_deleted` (boolean) |
+| `skill_sharing_setting_changed` | `enabled` (boolean); `agent_count` (number of agents re-synced) |
+
 ### Closed value sets
 
 `bridge_platform`: a platform this build registers — today `slack` |
@@ -1305,6 +1328,16 @@ recognise is `other`, and none at all `none`.
 `reference_type`: `google_drive` | `confluence` | `github` | `jira` | `other`. The
 four built-in types; a user-defined type's slug is free text, so it reports as
 `other`.
+
+`origin` (`skill_created`): `manual` | `zip` | `folder` | `agent` | `other`.
+Normalised from `source_kind` by an explicit map; any other value, or none,
+reports as `other`.
+
+`change` (`skill_updated`): `edit` | `reimport`.
+
+`copied_from` (`skill_duplicated`): `own` | `shared` | `kept_copy`.
+
+`skill_owner` (`skill_attached`): `self` | `other`.
 
 `sender_kind`: `user` | `member` | `bot` | `agent` | `platform` | `unknown`.
 `user` is a person on a messaging platform, `member` a person in Switch
@@ -1669,6 +1702,19 @@ gateway routes under `/gateway`
   `paused` with `no_agents`.
 - `room_schedule_removed` — delete one, or pause it (`PUT …/paused` or the
   agent's `pause_room_schedule`). Resuming reports nothing.
+
+**Skills** — `telemetry/skills.py`, called from `skills_service.py` and `gateway/skills.py`
+
+- `skill_created` — create a skill (`POST /gateway/skills`), import one (`POST /gateway/skills/import`, saving rather than preview), or have an agent save a new skill (`save_skill`).
+- `skill_updated` — edit a skill (`PATCH /gateway/skills/{id}` with a real change), reimport it (`POST /gateway/skills/{id}/reimport`, saving rather than preview), or have an agent overwrite an existing skill (`save_skill`).
+- `skill_deleted` — delete a skill (`DELETE /gateway/skills/{id}`).
+- `skill_shared` — share a private skill with the workspace (`POST /gateway/skills/{id}/share`).
+- `skill_unshared` — return a shared skill to private (`POST /gateway/skills/{id}/unshare`).
+- `skill_duplicated` — duplicate a skill into your Library (`POST /gateway/skills/{id}/duplicate`).
+- `skill_attached` — attach a skill to an agent (`POST /gateway/agents/{agent_id}/skills/{skill_id}`, an agent's `attach_skill`, or an owner approving a held attach).
+- `skill_detached` — detach a skill from an agent (`DELETE /gateway/agents/{agent_id}/skills/{skill_id}` or an agent's `detach_skill`).
+- `skill_removed_by_admin` — a workspace admin removing a shared skill from the workspace (`POST /gateway/skills/{id}/remove-from-workspace`).
+- `skill_sharing_setting_changed` — a workspace admin turning workspace skill sharing on or off (`PUT /gateway/skills/sharing-setting`).
 
 **Creating is intent; attaching is use.** Both are reported, and the distance
 between them is the signal: a library of references nobody ever attached says

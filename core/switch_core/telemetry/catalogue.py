@@ -1289,6 +1289,57 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         "by_buddy": BOOLEAN,
         "age_days": optional(NUMBER),
     },
+    # ── Skills ───────────────────────────────────────────────────────────────
+    # Server-side lifecycle events for Library skills (`telemetry/skills.py`).
+    # Sent once the change commits, only when something changed. No skill name,
+    # slug, file path, content or raw id leaves the deployment.
+    "skill_created": {
+        "origin": one_of("manual", "zip", "folder", "agent", "other"),
+        "file_count": NUMBER,
+        "has_scripts": BOOLEAN,
+    },
+    "skill_updated": {
+        "change": one_of("edit", "reimport"),
+        "updated_by_kind": ACTOR_KIND,
+        "shared": BOOLEAN,
+    },
+    "skill_deleted": {
+        "was_shared": BOOLEAN,
+        "kept_copy": BOOLEAN,
+        "agent_count": NUMBER,
+        "age_days": optional(NUMBER),
+    },
+    "skill_shared": {
+        "rejoined_agent_count": NUMBER,
+    },
+    "skill_unshared": {
+        "kept_copy_count": NUMBER,
+    },
+    "skill_duplicated": {
+        "copied_from": one_of("own", "shared", "kept_copy"),
+        "file_count": NUMBER,
+    },
+    "skill_attached": {
+        "agent_ref": AGENT_REF,
+        "known_agent_type": KNOWN_AGENT_TYPE,
+        "attached_by_kind": ACTOR_KIND,
+        "skill_owner": one_of("self", "other"),
+    },
+    "skill_detached": {
+        "agent_ref": AGENT_REF,
+        "known_agent_type": KNOWN_AGENT_TYPE,
+        "detached_by_kind": ACTOR_KIND,
+    },
+    "skill_removed_by_admin": {
+        "agent_count": NUMBER,
+        "people_count": NUMBER,
+        "kept_copy_count": NUMBER,
+        "source_deleted": BOOLEAN,
+    },
+    "skill_sharing_setting_changed": {
+        "enabled": BOOLEAN,
+        "agent_count": NUMBER,
+    },
     "bridge_disconnected": {
         # Which side of the bridge: always "collaboration" today; "agent" is
         # declared so the agent bridge can report the same events.
