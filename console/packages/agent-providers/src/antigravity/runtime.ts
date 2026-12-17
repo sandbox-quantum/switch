@@ -134,13 +134,19 @@ export async function launchAntigravity(
     );
   if (!isLegacyAntigravityRuntime(input.binaryPath)) {
     const env = { ...input.env, BROWSER: 'false' };
+    // agy lists the skills in `<dir>/.agents/skills` of a folder added to
+    // its workspace (`skillsDirLayout`; checked live with agy 1.5.29).
+    const args = [
+      'acp',
+      ...(input.skillsDir ? ['--add-dir', dirname(dirname(input.skillsDir))] : []),
+    ];
     if (!signsInWithAdc(input.env) || BAIC_URL_VARIABLES.some((name) => input.env[name]))
-      return { command: input.binaryPath, args: ['acp'], env };
+      return { command: input.binaryPath, args, env };
     if (reachesGoogleThroughProxy(input.env) && !nodeFollowsProxySettings()) {
       reports.skipped(
         `agy reaches Google through a proxy (HTTPS_PROXY), and Node ${process.versions.node} cannot send the relay's calls through one; Node 22.21, 24.5 or later can`
       );
-      return { command: input.binaryPath, args: ['acp'], env };
+      return { command: input.binaryPath, args, env };
     }
     const relay = await startModelCatalogRelay({
       upstream: BAIC_MANAGEMENT_URL,
@@ -150,7 +156,7 @@ export async function launchAntigravity(
     });
     return {
       command: input.binaryPath,
-      args: ['acp'],
+      args,
       env: { ...env, [BAIC_MANAGEMENT_URL_VARIABLE]: relay.url },
       cleanup: relay.close,
     };

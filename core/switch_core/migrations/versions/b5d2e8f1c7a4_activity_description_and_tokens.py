@@ -11,7 +11,7 @@ what a platform's status shows while a turn runs.
 Expand only: a release from before this revision never reads the columns.
 
 Revision ID: b5d2e8f1c7a4
-Revises: 8c41e7a2d5f3
+Revises: a4d8e2f19c3b
 Create Date: 2026-12-16 00:00:00.000000
 
 """
@@ -23,7 +23,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
 revision: str = "b5d2e8f1c7a4"
-down_revision: str | None = "8c41e7a2d5f3"
+down_revision: str | None = "a4d8e2f19c3b"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True

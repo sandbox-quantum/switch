@@ -32,11 +32,75 @@ PYTHON="$REPO/core/.venv/bin/python"
 port=$((8000 + n))
 log="$SWITCH_E2E_REPLICA_LOGS/switch-core-$n.log"
 pidfile="$SWITCH_E2E_REPLICAS_DIR/$n.pid"
+matchfile="$SWITCH_E2E_REPLICAS_DIR/$n.match"
+
+# Server-under-test parameterization:
+#   SWITCH_SERVER_CMD      command for replica 1 (and replica 2 unless overridden)
+#   SWITCH_SERVER_CMD_B    optional command for replica 2 (mixed-replica runs)
+#   SWITCH_SERVER_MATCH    optional ps substring for replica 1 (and replica 2 when sharing CMD)
+#   SWITCH_SERVER_MATCH_B  optional ps substring for replica 2
+default_match_for_cmd() {
+  # Strip leading `env` / `KEY=VAL` / `uv run [flags]` wrappers so the match
+  # targets the actual server executable rather than `env` or `uv`.
+  local -a tokens
+  read -r -a tokens <<<"$1"
+  local i=0
+  while [ "$i" -lt "${#tokens[@]}" ]; do
+    local tok="${tokens[$i]}"
+    case "$tok" in
+      env) i=$((i + 1)) ;;
+      *=*) i=$((i + 1)) ;;
+      uv)
+        i=$((i + 1))
+        if [ "$i" -lt "${#tokens[@]}" ] && [ "${tokens[$i]}" = "run" ]; then
+          i=$((i + 1))
+        fi
+        while [ "$i" -lt "${#tokens[@]}" ] && [[ "${tokens[$i]}" == -* ]]; do
+          if [[ "${tokens[$i]}" == --project || "${tokens[$i]}" == --with || "${tokens[$i]}" == -p ]]; then
+            i=$((i + 2))
+          else
+            i=$((i + 1))
+          fi
+        done
+        ;;
+      *) break ;;
+    esac
+  done
+  if [ "$i" -lt "${#tokens[@]}" ]; then
+    basename "${tokens[$i]}"
+  else
+    basename "${tokens[0]}"
+  fi
+}
+
+server_cmd=""
+explicit_match=""
+if [ "$n" = 2 ] && [ -n "${SWITCH_SERVER_CMD_B:-}" ]; then
+  server_cmd="$SWITCH_SERVER_CMD_B"
+  explicit_match="${SWITCH_SERVER_MATCH_B:-}"
+elif [ -n "${SWITCH_SERVER_CMD:-}" ]; then
+  server_cmd="$SWITCH_SERVER_CMD"
+  if [ "$n" = 2 ] && [ -n "${SWITCH_SERVER_MATCH_B:-}" ]; then
+    explicit_match="$SWITCH_SERVER_MATCH_B"
+  else
+    explicit_match="${SWITCH_SERVER_MATCH:-}"
+  fi
+fi
+
+if [ -n "$server_cmd" ]; then
+  match_pattern="${explicit_match:-$(default_match_for_cmd "$server_cmd")}"
+else
+  match_pattern="switch_core.main"
+fi
 
 # Whether pid $1 is a replica, not just a live process: after a SIGKILL the
 # system may give the dead replica's pid to something else.
 is_replica() {
-  ps -p "$1" -o command= 2>/dev/null | grep -q 'switch_core\.main'
+  local pat="$match_pattern"
+  if [ -f "$matchfile" ]; then
+    pat="$(cat "$matchfile")"
+  fi
+  ps -p "$1" -o command= 2>/dev/null | grep -Fq "$pat"
 }
 
 if [ -f "$pidfile" ] && is_replica "$(cat "$pidfile")"; then
@@ -45,11 +109,20 @@ if [ -f "$pidfile" ] && is_replica "$(cat "$pidfile")"; then
 fi
 
 cd "$REPO"
-ANTITHESIS_SDK_LOCAL_OUTPUT="$SWITCH_E2E_REPLICA_LOGS/assertions.jsonl" \
-POD_NAME="replica-$n" \
-SERVER_PORT="$port" COLLABORATION_CALLBACK_PORT=$((8090 + n)) \
-GATEWAY_COOKIE_SECURE=false LOG_FORMAT=json \
-  nohup "$PYTHON" -m switch_core.main >>"$log" 2>&1 </dev/null &
+printf '%s\n' "$match_pattern" >"$matchfile"
+if [ -n "$server_cmd" ]; then
+  ANTITHESIS_SDK_LOCAL_OUTPUT="$SWITCH_E2E_REPLICA_LOGS/assertions.jsonl" \
+  POD_NAME="replica-$n" \
+  SERVER_PORT="$port" COLLABORATION_CALLBACK_PORT=$((8090 + n)) \
+  GATEWAY_COOKIE_SECURE=false LOG_FORMAT=json \
+    nohup sh -c "exec $server_cmd" >>"$log" 2>&1 </dev/null &
+else
+  ANTITHESIS_SDK_LOCAL_OUTPUT="$SWITCH_E2E_REPLICA_LOGS/assertions.jsonl" \
+  POD_NAME="replica-$n" \
+  SERVER_PORT="$port" COLLABORATION_CALLBACK_PORT=$((8090 + n)) \
+  GATEWAY_COOKIE_SECURE=false LOG_FORMAT=json \
+    nohup "$PYTHON" -m switch_core.main >>"$log" 2>&1 </dev/null &
+fi
 echo $! >"$pidfile"
 
 for _ in $(seq 120); do

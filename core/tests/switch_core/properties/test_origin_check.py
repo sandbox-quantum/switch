@@ -81,6 +81,7 @@ def _scope(
 
 async def _run_middleware(
     scope: dict[str, Any],
+    allowed: frozenset[str] = ALLOWED,
 ) -> tuple[bool, list[MutableMapping[str, Any]]]:
     called = False
     sent: list[MutableMapping[str, Any]] = []
@@ -98,7 +99,7 @@ async def _run_middleware(
     async def send(message: MutableMapping[str, Any]) -> None:
         sent.append(message)
 
-    middleware = OriginCheckMiddleware(app, ALLOWED)
+    middleware = OriginCheckMiddleware(app, allowed)
     await middleware(scope, receive, send)
     return called, sent
 
@@ -186,25 +187,153 @@ def test_browser_without_origin_or_referer_is_refused(
     trailing_slash=st.booleans(),
     mounted=st.booleans(),
     foreign=FOREIGN_ORIGINS,
+    header_kind=st.sampled_from(["origin", "referer", "sec_fetch_site"]),
 )
 def test_sign_in_routes_are_checked_even_without_cookie(
     sign_in_path: str,
     trailing_slash: bool,
     mounted: bool,
     foreign: str,
+    header_kind: str,
 ) -> None:
-    """Sign-in routes refuse a foreign `Origin` even when no cookie is present."""
+    """Sign-in routes refuse a foreign `Origin`, foreign `Referer`, or
+    `Sec-Fetch-Site: cross-site` even when no cookie is present."""
     root = "/gateway" if mounted else ""
     path = f"{root}{sign_in_path}{'/' if trailing_slash else ''}"
+    if header_kind == "origin":
+        headers = [(b"origin", foreign.encode())]
+    elif header_kind == "referer":
+        headers = [(b"referer", f"{foreign}/page".encode())]
+    else:
+        headers = [(b"sec-fetch-site", b"cross-site")]
     scope = _scope(
         scope_type="http",
         method="POST",
         path=path,
         root_path=root,
-        headers=[(b"origin", foreign.encode())],
+        headers=headers,
     )
     assert refusal_rule(scope, ALLOWED) is not None
     called, sent = asyncio.run(_run_middleware(scope))
+    assert not called
+    assert sent[0]["status"] == 403
+
+
+@pytest.mark.property("api.csrf-enforced")
+@given(
+    method=SAFE_METHODS,
+    foreign=FOREIGN_ORIGINS,
+    with_cookie=st.booleans(),
+)
+def test_safe_methods_always_pass_with_frame_header(
+    method: str, foreign: str, with_cookie: bool
+) -> None:
+    """Safe HTTP methods (`GET`, `HEAD`, `OPTIONS`) are never refused by the
+    Origin check, even with a cookie and foreign `Origin`."""
+    headers: list[tuple[bytes, bytes]] = [(b"origin", foreign.encode())]
+    if with_cookie:
+        headers.append((b"cookie", f"{COOKIE}=ok".encode()))
+    scope = _scope(scope_type="http", method=method, headers=headers)
+    assert refusal_rule(scope, ALLOWED) is None
+    called, sent = asyncio.run(_run_middleware(scope))
+    assert called
+    resp_headers = {k.lower(): v for k, v in sent[0]["headers"]}
+    assert resp_headers[b"x-frame-options"] == b"DENY"
+
+
+@pytest.mark.property("api.csrf-enforced")
+@given(
+    method=MUTATING_METHODS,
+    foreign=FOREIGN_ORIGINS,
+    with_bearer=st.booleans(),
+)
+def test_cookieless_non_sign_in_and_bearer_requests_pass(
+    method: str, foreign: str, with_bearer: bool
+) -> None:
+    """Mutating requests without `switch_auth` to non-sign-in routes (including
+    Bearer-authenticated controller calls) pass unchecked."""
+    headers: list[tuple[bytes, bytes]] = [(b"origin", foreign.encode())]
+    if with_bearer:
+        headers.append((b"authorization", b"Bearer controller-token"))
+    scope = _scope(scope_type="http", method=method, headers=headers)
+    assert refusal_rule(scope, ALLOWED) is None
+    called, _ = asyncio.run(_run_middleware(scope))
+    assert called
+
+
+@pytest.mark.property("api.csrf-enforced")
+@given(
+    sign_in_path=st.sampled_from(sorted(SIGN_IN_PATHS)),
+    origin=ALLOWED_ORIGIN_SPELLINGS,
+    mode=st.sampled_from(["origin", "referer", "console"]),
+)
+def test_sign_in_from_switch_or_console_passes(
+    sign_in_path: str, origin: str, mode: str
+) -> None:
+    """Sign-in routes allow Switch's own `Origin`/`Referer` and Console's
+    cookie-less requests (no `Origin`, `Referer`, or `Sec-Fetch-Site`)."""
+    headers: list[tuple[bytes, bytes]] = []
+    if mode == "origin":
+        headers.append((b"origin", origin.encode()))
+    elif mode == "referer":
+        headers.append((b"referer", f"{origin.rstrip('/')}/login".encode()))
+    scope = _scope(
+        scope_type="http",
+        method="POST",
+        path=f"/gateway{sign_in_path}",
+        root_path="/gateway",
+        headers=headers,
+    )
+    assert refusal_rule(scope, ALLOWED) is None
+    called, _ = asyncio.run(_run_middleware(scope))
+    assert called
+
+
+@pytest.mark.property("api.csrf-enforced")
+@given(
+    scope_type=st.sampled_from(["http", "websocket"]),
+    method=MUTATING_METHODS,
+    with_client_header=st.booleans(),
+)
+def test_console_request_without_browser_headers_passes(
+    scope_type: str, method: str, with_client_header: bool
+) -> None:
+    """Console's main process sends `switch_auth` with no `Origin`, `Referer`,
+    or `Sec-Fetch-Site` (rule 3) and passes on both HTTP and WebSocket."""
+    headers: list[tuple[bytes, bytes]] = [
+        (b"cookie", f"{COOKIE}=ok".encode()),
+        (b"user-agent", b"node"),
+    ]
+    if with_client_header:
+        headers.append((b"x-switch-client", b"console"))
+    scope = _scope(scope_type=scope_type, method=method, headers=headers)
+    assert refusal_rule(scope, ALLOWED) is None
+    called, _ = asyncio.run(_run_middleware(scope))
+    assert called
+
+
+@pytest.mark.property("api.csrf-enforced")
+@given(
+    method=MUTATING_METHODS,
+    origin=st.one_of(ALLOWED_ORIGIN_SPELLINGS, FOREIGN_ORIGINS),
+    host=st.sampled_from(["attacker.example.com", "app.switch.example"]),
+)
+def test_empty_allowed_refuses_every_origin_and_forged_host(
+    method: str, origin: str, host: str
+) -> None:
+    """With no origins configured, every browser `Origin` is refused even when
+    the request's `Host` header matches (DNS rebinding)."""
+    scope = _scope(
+        scope_type="http",
+        method=method,
+        headers=[
+            (b"cookie", f"{COOKIE}=ok".encode()),
+            (b"host", host.encode()),
+            (b"origin", origin.encode()),
+        ],
+    )
+    assert refusal_rule(scope, frozenset()) is not None
+    called, sent = asyncio.run(_run_middleware(scope, allowed=frozenset()))
     assert not called
     assert sent[0]["status"] == 403
 
@@ -248,3 +377,23 @@ def test_extra_origin_refuses_non_loopback_http(host: str, port: int | None) -> 
     url = f"http://{host}" if port is None else f"http://{host}:{port}"
     with pytest.raises(ValueError, match="loopback"):
         check_extra_origin(url)
+
+
+@pytest.mark.property("api.csrf-enforced")
+@given(
+    entry=st.sampled_from(
+        [
+            "https://dev.example.com/app",
+            "https://dev.example.com/?x=1",
+            "https://dev.example.com#frag",
+            "ftp://dev.example.com",
+            "dev.example.com",
+            "",
+        ]
+    )
+)
+def test_extra_origin_refuses_malformed_values(entry: str) -> None:
+    """`GATEWAY_EXTRA_ORIGINS` rejects paths, queries, fragments, non-HTTP
+    schemes, bare hosts, and empty values."""
+    with pytest.raises(ValueError, match="GATEWAY_EXTRA_ORIGINS"):
+        check_extra_origin(entry)

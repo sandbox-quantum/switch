@@ -1,0 +1,216 @@
+[
+  {
+    "name": "queued",
+    "expectedTurnState": "queued",
+    "text": "Queued. Waiting for the agent to start\u2026",
+    "blocks": [
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "_Queued. Waiting for the agent to start\u2026_"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "running-no-tools",
+    "expectedTurnState": "running",
+    "text": "Working\u2026",
+    "blocks": [
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "_Working\u2026_"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "running-with-tools",
+    "expectedTurnState": "running",
+    "text": "\u2713 Read file\n\u25b8 Run tests\nWorking\u2026",
+    "blocks": [
+      {
+        "type": "plan",
+        "title": "Working\u2026",
+        "tasks": [
+          {
+            "task_id": "tool-1",
+            "title": "Read file",
+            "icon": {
+              "type": "icon",
+              "name": "code"
+            },
+            "status": "complete"
+          },
+          {
+            "task_id": "tool-2",
+            "title": "Run tests",
+            "icon": {
+              "type": "icon",
+              "name": "code"
+            },
+            "status": "in_progress"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "completed-spoken-only",
+    "expectedTurnState": "completed",
+    "text": "5432\nWorked for 3s.",
+    "blocks": [
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "5432"
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "_Worked for 3s._"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "completed-no-elapsed",
+    "expectedTurnState": "completed",
+    "text": "5432\nTurn complete.",
+    "blocks": [
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "5432"
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "_Turn complete._"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "completed-with-tools",
+    "expectedTurnState": "completed",
+    "text": "5432\n\u2713 Read file\nWorked for 4s. 1 tool call.",
+    "blocks": [
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "5432"
+        }
+      },
+      {
+        "type": "plan",
+        "title": "Worked for 4s. 1 tool call.",
+        "tasks": [
+          {
+            "task_id": "tool-1",
+            "title": "Read file",
+            "icon": {
+              "type": "icon",
+              "name": "code"
+            },
+            "status": "complete"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "interrupted-no-tools",
+    "expectedTurnState": "interrupted",
+    "text": "Turn interrupted. Worked for 1s.",
+    "blocks": [
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "_Turn interrupted. Worked for 1s._"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "interrupted-with-tools",
+    "expectedTurnState": "interrupted",
+    "text": "\u2713 Read file\nTurn interrupted. Worked for 2s. 1 tool call.",
+    "blocks": [
+      {
+        "type": "plan",
+        "title": "Turn interrupted. Worked for 2s. 1 tool call.",
+        "tasks": [
+          {
+            "task_id": "tool-1",
+            "title": "Read file",
+            "icon": {
+              "type": "icon",
+              "name": "code"
+            },
+            "status": "complete"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "error-no-tools",
+    "expectedTurnState": "error",
+    "text": "Turn ended with an error. Worked for 1s.",
+    "blocks": [
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "_Turn ended with an error. Worked for 1s._"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "error-with-tools",
+    "expectedTurnState": "error",
+    "text": "\u2717 Run tests\nTurn ended with an error. Worked for 2s. 1 tool call.",
+    "blocks": [
+      {
+        "type": "plan",
+        "title": "Turn ended with an error. Worked for 2s. 1 tool call.",
+        "tasks": [
+          {
+            "task_id": "tool-1",
+            "title": "\u2717 Run tests",
+            "icon": {
+              "type": "icon",
+              "name": "code"
+            },
+            "status": "error"
+          }
+        ]
+      }
+    ]
+  }
+]

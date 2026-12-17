@@ -26,6 +26,7 @@ from switch_core.config import (
 )
 from switch_core.keys import Keyring
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS
+from switch_core.skill_storage import SkillStorageSettings
 from switch_core.trust.client import NullTrustClient
 from tests.db_buffer import QuietRooms
 
@@ -180,6 +181,8 @@ class _Config:
     request_max_bytes = REQUEST_CAP
     upload_max_bytes = UPLOAD_CAP
     skill_limits = DEFAULT_SKILL_LIMITS
+    skill_storage_settings = SkillStorageSettings()
+    feature_flags: dict[str, bool] = {}
     keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
     oauth_issuer_url = None
     oauth_audience = None

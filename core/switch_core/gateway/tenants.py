@@ -239,6 +239,7 @@ from switch_core.organization_invite_link_notices import (
 )
 from switch_core.private_channel_rooms import PrivateChannelRooms, notice_poster
 from switch_core.room_service import RoomService
+from switch_core.skill_storage import best_effort_delete_workspace_skill_objects
 from switch_core.telemetry import emit_after_commit, emit_safely
 from switch_core.telemetry.ages import age_days, age_hours
 from switch_core.telemetry.people import (
@@ -922,6 +923,7 @@ async def delete_tenant(
         await session.rollback()
         raise HTTPException(status_code=409, detail=str(refused)) from None
     await session.commit()
+    await best_effort_delete_workspace_skill_objects(tenant_id)
     logger.info("Admin %s deleted workspace %s", user.id, tenant_id)
     emit_safely(
         current_telemetry(),

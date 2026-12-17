@@ -151,6 +151,7 @@ describe.skipIf(!dataDir)('agents as users of their own, under systemd', () => {
         version: '0.1.0',
         deviceId: null,
         updatedBy: 'self',
+        agentsInProcess: false,
         selfUpdate: null,
         supervised: false,
         box: false,

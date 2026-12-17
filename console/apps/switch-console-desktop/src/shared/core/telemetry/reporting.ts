@@ -25,6 +25,8 @@ export const UI_ENTRY_POINTS = [
   'server_page',
   'onboarding',
   'agent_page',
+  /** A skill's page (picker or + Attach chip empty state), when creating the first agent to attach to. */
+  'skill_page',
   /** A machine's page, which creates an agent on that machine. */
   'machine_page',
   /** Settings → AI providers, which sets up Switch Cloud by creating its first agent. */

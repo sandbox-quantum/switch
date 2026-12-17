@@ -16,11 +16,16 @@
   is deleted only where no account here signs in as it any more and no
   other product in the environment uses it. Without the key, nothing at
   WorkOS changes and the outcome lists what is left there.
+- **Skill storage (S3)** (`skill_storage.py`), when optional S3 skill blob
+  storage is configured. Once the purged workspaces' rows have been deleted
+  and committed, lists and deletes `<prefix>/<tenant_id>/` for every
+  workspace the purge covers (including workspaces already deleted by earlier
+  runs, recovered from `ORGANIZATION_PURGE_STARTED`).
 
-Both run on every run of the purge, the resumed ones included, from what
+All three run on every run of the purge, the resumed ones included, from what
 the plan and the records of earlier runs name: a deletion already done
-answers 404, which counts as done. Each run records what it did in the
-server's audit log.
+answers 404 (or empty listing), which counts as done. Each run records what
+it did in the server's audit log.
 """
 
 from __future__ import annotations
@@ -34,6 +39,11 @@ from sqlalchemy import or_, select
 from switch_core.accounts.workos_offboarding import WorkOSOffboarding, WorkOSSteps
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
 from switch_core.db.models import OidcIdentity, ServerAuditEvent
+from switch_core.skill_object_client import ObjectStorageError
+from switch_core.skill_storage import (
+    delete_workspace_skill_objects,
+    skill_object_storage_configured,
+)
 from switch_core.trust.client import TrustDeletionError, TrustSessionEraser
 
 if TYPE_CHECKING:
@@ -84,6 +94,19 @@ class TrustErasure:
 
 
 @dataclass
+class SkillStorageErasure:
+    """Skill objects deleted from S3 after the purged workspaces' rows went."""
+
+    configured: bool
+    deleted_by_workspace: dict[str, int] = field(default_factory=dict)
+    failed: list[tuple[str, str]] = field(default_factory=list)
+
+    @property
+    def total_deleted(self) -> int:
+        return sum(self.deleted_by_workspace.values())
+
+
+@dataclass
 class ElsewhereOutcome:
     # What was done at WorkOS; None on a server with no WorkOS API key.
     workos: WorkOSSteps | None
@@ -93,12 +116,17 @@ class ElsewhereOutcome:
     # True when the server has WORKOS_API_KEY, but the operator did not opt in
     # to WorkOS offboarding (`--delete-workos`).
     workos_skipped_by_operator: bool = False
+    skill_storage: SkillStorageErasure = field(
+        default_factory=lambda: SkillStorageErasure(configured=False)
+    )
 
     @property
     def failed(self) -> bool:
         """Whether something outside failed, so running again is needed."""
-        return bool(self.trust.failed) or bool(
-            self.workos is not None and self.workos.failures
+        return (
+            bool(self.trust.failed)
+            or bool(self.workos is not None and self.workos.failures)
+            or bool(self.skill_storage.failed)
         )
 
     @property
@@ -251,14 +279,37 @@ class PurgeElsewhere:
                 plan.workos_organization_id, users, unused
             )
             leftover = None
+        skill_storage = await self._erase_skill_storage(plan)
         outcome = ElsewhereOutcome(
             workos=workos,
             workos_leftover=leftover,
             trust=trust,
             workos_skipped_by_operator=self.workos_skipped_by_operator,
+            skill_storage=skill_storage,
         )
         await self._record(plan, request, outcome)
         return outcome
+
+    async def _erase_skill_storage(self, plan: PurgePlan) -> SkillStorageErasure:
+        """List and delete every S3 skill object for each workspace the purge
+        names (including workspaces deleted by earlier runs)."""
+        if not skill_object_storage_configured():
+            return SkillStorageErasure(configured=False)
+        workspace_ids = plan.purged_workspace_ids or [w.id for w in plan.workspaces]
+        erasure = SkillStorageErasure(configured=True)
+        for workspace_id in workspace_ids:
+            try:
+                count = await delete_workspace_skill_objects(workspace_id)
+            except ObjectStorageError as exc:
+                logger.error(
+                    "Skill storage erasure failed for workspace %s: %s",
+                    workspace_id,
+                    exc,
+                )
+                erasure.failed.append((workspace_id, str(exc)))
+                continue
+            erasure.deleted_by_workspace[workspace_id] = count
+        return erasure
 
     async def sign_ins_of(self, account_id: str) -> list[str]:
         """The WorkOS user ids account `account_id` signs in as; none on a
@@ -320,6 +371,14 @@ class PurgeElsewhere:
                 "organization_kept": workos.organization_kept,
                 "failures": len(workos.failures),
             }
+        skill_storage_details = {
+            "configured": outcome.skill_storage.configured,
+            "deleted_by_workspace": outcome.skill_storage.deleted_by_workspace,
+            "failed": [
+                {"workspace_id": ws_id, "error": err}
+                for ws_id, err in outcome.skill_storage.failed
+            ],
+        }
         async with self.session_factory() as session:
             await record_server_audit_event(
                 session,
@@ -330,6 +389,7 @@ class PurgeElsewhere:
                 details={
                     "workos_organization_id": plan.workos_organization_id,
                     **workos_details,
+                    "skill_storage": skill_storage_details,
                     "request": request,
                 },
             )

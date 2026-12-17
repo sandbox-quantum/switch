@@ -11,7 +11,7 @@ properties:
     formality: semi-formal
     levels: [model, code, system]
     owner: platform
-    status: proposed
+    status: checked
     notes: >
       Security-relevant: a box another person can enroll on or reach runs
       their agents with someone else's logins. Core takes the tenant from the
@@ -51,7 +51,7 @@ properties:
     formality: semi-formal
     levels: [code, system]
     owner: platform
-    status: proposed
+    status: checked
     notes: >
       `users.hosted_deleting_at` is set under the claims lock
       (`accounts/deletion.py`), and every claim refuses an owner being deleted
@@ -88,7 +88,7 @@ properties:
     formality: semi-formal
     levels: [model, code, system]
     owner: platform
-    status: proposed
+    status: checked
     notes: >
       Held by the partial unique indexes on `cloud_machines`
       (`uq_cloud_machine_owner_box`, `uq_cloud_machine_owner_vm`), by the pool
@@ -133,7 +133,7 @@ properties:
     formality: semi-formal
     levels: [model, code, system]
     owner: platform
-    status: proposed
+    status: checked
     notes: >
       `reaper.reapable` reads the pool, box and owner lists and the
       namespace's annotation; the remover checks the annotation and Core's
@@ -213,12 +213,13 @@ properties:
     statement: >
       A box's image changes only while the box is scaled to zero, and Core
       stops a box for an update without cutting into a turn, unless the
-      update's deadline and cut-in grace have passed.
+      update's deadline and cut-in grace have passed, or the box's owner
+      pressed Update now after being shown that its agents were busy.
     kind: safety
     formality: semi-formal
     levels: [code, system]
     owner: platform
-    status: proposed
+    status: checked
     notes: >
       `hosted_update_machine.py` drives Core's half: messages starting turns
       the controller reports only later, the update sweep's stops, and the
@@ -238,7 +239,11 @@ properties:
       change only in a write that finds the box at zero replicas and leaves
       it there. Core's update stops are held against the turns the run
       recorded, allowed during one only for a critical update past its
-      deadline's 15-minute cut-in.
+      deadline's 15-minute cut-in. An owner's Update now is audited apart
+      (`hosted.box_update_now`), so the history check doesn't hold it to the
+      sweep's rule; `test_hosted_update_now.py` checks that it stops a turn
+      only when the person's dialog showed agents busy, and never a turn
+      that started after a press that didn't.
   - id: hosted.claim-settles
     title: A wanted box becomes ready or fails
     statement: >
@@ -249,7 +254,7 @@ properties:
     formality: semi-formal
     levels: [model, system]
     owner: platform
-    status: proposed
+    status: checked
     notes: >
       The lifecycle sweep (`gateway/hosted_sweep.py`) is owned work on one
       Core process at a time, so it rests on `replica.ownership-eventual`.
@@ -277,7 +282,7 @@ properties:
     formality: semi-formal
     levels: [code, system]
     owner: platform
-    status: proposed
+    status: checked
     notes: >
       `visibility/hosted_migration.py`: freeze, snapshot, flip, hold, copy,
       release, with a row lock and an advisory lock per person and two

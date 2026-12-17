@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -34,12 +35,14 @@ from switch_core.db.stores.join_domain_store import JoinDomainStore
 from switch_core.db.stores.organization_store import OrganizationStore
 from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.db.stores.skill_blob_store import SkillBlobStorageUnavailableError
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.feature_flags import CUSTOM_CONNECTORS, skills_enabled
 from switch_core.gateway.admission import GatewayAdmission, controller_bearers
 from switch_core.gateway.agent_key_rotation import router as agent_key_rotation_router
+from switch_core.gateway.agent_secrets import router as agent_secrets_router
 from switch_core.gateway.agent_sessions import router as agent_sessions_router
 from switch_core.gateway.agents import router as agents_router
 from switch_core.gateway.api_keys import router as api_keys_router
@@ -293,6 +296,7 @@ def create_gateway_app(
         apps_in_review(CATALOG, config.service_apps_in_review),
     )
     app.include_router(service_connections_router, tags=["service-connections"])
+    app.include_router(agent_secrets_router, tags=["agent-secrets"])
     app.include_router(service_flows_router, tags=["service-connections"])
     if config.feature_flags[CUSTOM_CONNECTORS]:
         app.include_router(custom_connectors_router, tags=["service-connections"])
@@ -347,6 +351,18 @@ def create_gateway_app(
     app.add_exception_handler(RequestValidationError, validation_error_response)
     app.add_exception_handler(SessionError, session_error_response)
     app.add_exception_handler(ChatError, chat_error_response)
+
+    async def _skill_storage_unavailable_response(
+        _request: Request, _exc: Exception
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Skill storage is temporarily unavailable. Try again."},
+        )
+
+    app.add_exception_handler(
+        SkillBlobStorageUnavailableError, _skill_storage_unavailable_response
+    )
     app.include_router(
         agent_sessions_router, prefix="/agent-sessions", tags=["session activity"]
     )

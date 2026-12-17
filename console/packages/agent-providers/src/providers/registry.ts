@@ -4,6 +4,7 @@ import type { ProviderAdapter } from '../adapter';
 import { antigravityAcp } from '../antigravity/antigravity-adapter';
 import { createClaudeAdapter } from '../claude/claude-adapter';
 import { checkClaudeSignIn, CLAUDE_LOGIN, verifyClaudeSignIn } from '../claude/sign-in';
+import { cliHasFlag } from '../cli-flag';
 import { clineAcp } from '../cline/cline-adapter';
 import { createCodexAdapter } from '../codex/codex-adapter';
 import { checkCodexSignIn, CODEX_LOGIN } from '../codex/sign-in';
@@ -13,7 +14,7 @@ import { deepseekHarnessAcp } from '../deepseek-harness/deepseek-harness-acp';
 import { droidAcp } from '../droid/droid-adapter';
 import { gooseAcp } from '../goose/goose-adapter';
 import { hermesAcp } from '../hermes/hermes-acp';
-import type { ManagedSkill } from '../host/managed-skills';
+import { type ManagedSkill, sessionSkills } from '../host/managed-skills';
 import { junieAcp } from '../junie/junie-adapter';
 import { kiroAcp } from '../kiro/kiro-acp';
 import { mistralVibeAcp } from '../mistral-vibe/mistral-vibe-acp';
@@ -60,8 +61,8 @@ export interface ProviderRuntimeOptions {
   skill: string;
   /**
    * The skills of the agent's service grants, which OpenCode loads the same
-   * way as `skill`; the other providers take them as system context
-   * (`prepareSharedConfig`).
+   * way as `skill`, beside `agentSkills` (`sessionSkills`). The other
+   * providers take them in `prepareSharedConfig`.
    */
   serviceSkills: readonly { name: string; content: string }[];
   /**
@@ -129,6 +130,28 @@ export interface ProviderRuntime extends ProviderSupport {
   agentEnvironment?(agentStateRoot: string): Record<string, string>;
   /** The platforms the CLI cannot run on, each with the reason a person is told. */
   unsupportedPlatforms: Partial<Record<NodeJS.Platform, string>>;
+  /**
+   * Whether the CLI loads the session's Switch skills folder as skills of its
+   * own (`ProviderSessionStartInput.skillsDir`), so the context needs no index
+   * of them. Absent for one that gets the index (`buildFallbackSkillsContext`).
+   * Claude, Codex and OpenCode have skills folders of their own instead.
+   */
+  nativeSkillsDir?: boolean;
+  /** See `AcpProviderHooks.nativeSkillsLiveChecked`. */
+  nativeSkillsLiveChecked?: boolean;
+  /** See `AcpProviderHooks.nativeSkillsDirUsable`. */
+  nativeSkillsDirUsable?(
+    env: Record<string, string>,
+    binaryPath: string,
+    skillsDir: string
+  ): Promise<boolean>;
+  /**
+   * The command a session runs when its agent names no binary: the ACP
+   * hooks' `defaultBinary`, Pi's `pi`. Read through `providerBinary`.
+   */
+  defaultBinary?: string;
+  /** See `AcpProviderHooks.skillsDirLayout`. */
+  skillsDirLayout?: readonly string[];
   /**
    * Whether a new agent on this provider starts in auto mode. False where
    * nothing reviews an action before it runs in auto mode: room text reaches
@@ -238,6 +261,11 @@ export function acpProviderRuntime(
     selfUpdateOffEnv: hooks.selfUpdateOffEnv ?? {},
     ...(hooks.agentEnvironment ? { agentEnvironment: hooks.agentEnvironment } : {}),
     unsupportedPlatforms: hooks.unsupportedPlatforms ?? {},
+    ...(hooks.nativeSkillsDir ? { nativeSkillsDir: true } : {}),
+    ...(hooks.nativeSkillsLiveChecked ? { nativeSkillsLiveChecked: true } : {}),
+    ...(hooks.nativeSkillsDirUsable ? { nativeSkillsDirUsable: hooks.nativeSkillsDirUsable } : {}),
+    ...(hooks.skillsDirLayout ? { skillsDirLayout: hooks.skillsDirLayout } : {}),
+    defaultBinary: hooks.defaultBinary,
     createAdapter: ({ binaryPath, logger }: ProviderRuntimeOptions) =>
       createAcpAdapter(hooks, { binaryPath, logger }),
     checkSignIn: (input: SignInCheckInput) => checkAcpSignIn(hooks, input),
@@ -303,8 +331,10 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
         logger,
         skills: [
           ...(skill ? [{ name: 'switch', content: skill }] : []),
-          ...serviceSkills,
-          ...(agentSkills ?? []).filter((s) => s.name !== 'switch'),
+          ...sessionSkills(
+            (agentSkills ?? []).filter((s) => s.name !== 'switch'),
+            serviceSkills
+          ),
         ],
       }),
     checkSignIn: checkOpencodeSignInAnyLine,
@@ -330,6 +360,12 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
   {
     ...PI_SUPPORT,
     id: 'pi',
+    defaultBinary: 'pi',
+    // `--skill <folder>` (pi/pi-adapter.ts), only for a Pi whose help names
+    // it (Pi has had it since 0.50): an older one would not start.
+    nativeSkillsDir: true,
+    nativeSkillsLiveChecked: true,
+    nativeSkillsDirUsable: (env, binaryPath) => cliHasFlag(binaryPath, ['--help'], '--skill', env),
     // No sign-in command is offered: Pi's `/login` offers a Claude Pro or Max
     // subscription. Pi signs in with a model provider's key or AWS credentials.
     loginCommand: null,
@@ -426,6 +462,15 @@ export function providerAgentEnvironment(
   agentStateRoot: string
 ): Record<string, string> {
   return providerRuntime(providerId).agentEnvironment?.(agentStateRoot) ?? {};
+}
+
+/**
+ * The binary a session of `provider` runs: the agent's own, else the
+ * provider's default (what its adapter falls back to: the ACP adapter to its
+ * hooks' `defaultBinary`, Pi's to `pi`). What a check of the CLI must probe.
+ */
+export function providerBinary(provider: string, binaryPath: string | undefined): string {
+  return binaryPath ?? providerRuntime(provider).defaultBinary ?? provider;
 }
 
 export function providerRuntime(id: string): ProviderRuntime {

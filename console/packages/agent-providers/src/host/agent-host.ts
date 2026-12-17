@@ -11,6 +11,13 @@ import {
 import type { SwitchIdentity } from '@sandboxaq/switch-agent-runtime/hosted';
 import { z } from 'zod';
 import { isProcessAlive } from '../process-alive';
+import { secretInstantNow } from '../sealed-secret';
+import {
+  deliverLiveSecrets,
+  readSecretGrants,
+  SecretLeases,
+  type SecretOpener,
+} from './agent-secrets';
 import type { AdmitKind, BoxValve, LetGoReason } from './box/box-valve';
 import type { HostValve, ValveChannel } from './box/box-valve-client';
 import type { ParkCandidate } from './box/memory-pressure';
@@ -28,6 +35,7 @@ import {
 } from './launch';
 import { releaseOwner, replaceOwner, withOwnershipLockOutlasting } from './ownership-lock';
 import { SessionPlacements } from './placements';
+import { tokenForms } from './redaction';
 import { RESET_FAILED_LINE, SESSION_READY_MS } from './room-control-followup';
 import { roomInputId } from './room-inbox';
 import { type GiveUpReason, RESET_WHILE_WAITING_MESSAGE, type RoomWaitList } from './room-wait';
@@ -45,6 +53,7 @@ import {
   STOPPED_WAITING_FOR_A_SESSION_MESSAGE,
   WAITING_FOR_A_SESSION_MESSAGE,
 } from './session-room';
+import { removeSessionSecrets } from './session-secret-files';
 import {
   currentServicesShape,
   GRANTS_CHECK_MS,
@@ -1029,6 +1038,12 @@ export type OpenAgentStream = ((deps: AgentStreamDeps) => AgentEventStream) & {
   valveChannel?: ValveChannel;
   /** A host in the controller's own process: the controller's box valve, directly. */
   boxValve?: BoxValve;
+  /**
+   * A host in the controller's own process: opens the agent's secrets with
+   * the controller's key, which never leaves that process. Absent elsewhere,
+   * where a session cannot be given its secrets.
+   */
+  openSecret?: SecretOpener;
 };
 
 /** The watcher's own connection to Switch, with the agent's credentials. */
@@ -1539,6 +1554,75 @@ export async function runAgentHost(
           attending: placements.roomOf(line.sessionId),
         });
       });
+    const secretLeases = new SecretLeases();
+    /** The controller whose folder this agent's sessions keep secret files in; null where none can be opened. */
+    const secretsController = openStream.openSecret?.controllerId ?? null;
+    /**
+     * Stops the host of a session holding a secret it may no longer use,
+     * after showing it why, and removes its secret files. Only the host: its
+     * conversation is not ended, and its next start (the room's next message,
+     * say) is delivered the agent's secrets as they are then.
+     */
+    const stopForSecrets = async (sessionId: string, notices: string[]) => {
+      const sessionRoot = sharedSessionRoot(sessionId);
+      if (notices.length === 0)
+        console.warn(
+          `Stopping session ${sessionId} again: it still holds a secret it may no longer use.`
+        );
+      for (const message of notices) {
+        console.warn(`Session ${sessionId}: ${message}`);
+        await links
+          .request(sessionRoot, { type: 'notice', message }, 5_000)
+          .catch((error: unknown) =>
+            console.warn(
+              `Could not show session ${sessionId} why it is stopped: ${error instanceof Error ? error.message : String(error)}`
+            )
+          );
+      }
+      await supervision.stop(sessionRoot);
+      if (secretsController !== null) await removeSessionSecrets(secretsController, sessionId);
+    };
+    const recheckSecretsNow = async () => {
+      const ended = await secretLeases.recheck({
+        live: (sessionId) => links.live().includes(sharedSessionRoot(sessionId)),
+        read: () => readSecretGrants(identity),
+        now: secretInstantNow,
+        deliver: async (offer) => {
+          if (!openStream.openSecret) return [];
+          return deliverLiveSecrets(offer, {
+            endpoint: identity,
+            openSecret: openStream.openSecret,
+            redact: (value) => {
+              links.redactions.add(value);
+              links.shareForms(agentId, tokenForms(value));
+            },
+            // Refused at the last moment if a new host took over: it is offered the grants itself.
+            send: (request) =>
+              links.dispatch(sharedSessionRoot(offer.sessionId), request, 10_000, () => {
+                if (!offer.current()) throw new Error('a new host of the session took over');
+              }),
+            fetch,
+          });
+        },
+      });
+      for (const [sessionId, notices] of ended) {
+        try {
+          await stopForSecrets(sessionId, notices);
+        } catch (error) {
+          console.error(
+            `Could not stop session ${sessionId}, which holds a secret it may no longer use: ${error instanceof Error ? error.message : String(error)}`
+          );
+        }
+      }
+    };
+    /** One check at a time; one asked for while another runs follows it, so it reads grants given since. */
+    let secretsChecks = Promise.resolve();
+    const recheckSecrets = (): Promise<void> =>
+      (secretsChecks = secretsChecks.then(recheckSecretsNow).catch((error: unknown) => {
+        console.error(
+          `Could not check agent ${agentId}'s secrets: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }));
     // Before any session is started below: a host asks for its tools as soon
     // as its provider comes up.
     unbind.push(
@@ -1567,6 +1651,9 @@ export async function runAgentHost(
           // the session on either, so the move counts as not taken.
           placementsNameCallRooms: () => stream?.placementsNameCallRooms ?? true,
           redactions: links.redactions,
+          openSecret: openStream.openSecret ?? null,
+          secretLeases,
+          recheckSecrets,
         })
       )
     );
@@ -1615,8 +1702,17 @@ export async function runAgentHost(
       })
     );
     unbind.push(
-      links.onExit((_root, exited) => {
+      links.onExit((exitedRoot, exited) => {
         if (!exited || exited.agentId !== agentId) return;
+        // A host killed before its own cleanup leaves its secret files behind.
+        void (async () => {
+          if (secretsController !== null && !links.live().includes(exitedRoot))
+            await removeSessionSecrets(secretsController, exited.sessionId);
+        })().catch((error: unknown) =>
+          console.warn(
+            `Could not remove the secret files of session ${exited.sessionId}: ${error instanceof Error ? error.message : String(error)}`
+          )
+        );
         pending = pending.then(async () => {
           if (placements.roomOf(exited.sessionId) === null) return;
           if (!(await stopped(exited.sessionId))) return;
@@ -3121,20 +3217,19 @@ export async function runAgentHost(
     grantsCheck = setInterval(() => {
       if (checkingGrants || !anyLive()) return;
       checkingGrants = true;
-      void (async () => {
+      const services = (async () => {
         const shape = await currentServicesShape(latestTemplate);
         if (shape === null) return;
         servicesNow = shape;
         redefine();
-      })()
-        .catch((error: unknown) => {
-          console.warn(
-            `Could not check agent ${agentId}'s granted services: ${error instanceof Error ? error.message : String(error)}`
-          );
-        })
-        .finally(() => {
-          checkingGrants = false;
-        });
+      })().catch((error: unknown) => {
+        console.warn(
+          `Could not check agent ${agentId}'s granted services: ${error instanceof Error ? error.message : String(error)}`
+        );
+      });
+      void Promise.all([services, recheckSecrets()]).finally(() => {
+        checkingGrants = false;
+      });
     }, GRANTS_CHECK_MS);
     grantsCheck.unref();
     while (!stop.signal.aborted) {

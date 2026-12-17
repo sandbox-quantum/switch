@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { parse } from 'yaml';
 import { FakeAppServer } from '../codex/fake-app-server';
 import type { ProviderRuntimeEvent } from '../events';
 import type * as ProviderProcess from '../provider-process';
@@ -62,7 +63,7 @@ vi.mock('node:child_process', () => ({
   },
 }));
 const { installed, versionChecks } = vi.hoisted(() => ({
-  installed: { version: '0.2.2-rc.5', node: 'v24.14.0' as string | null },
+  installed: { version: '0.2.2-rc.5', node: 'v24.14.0' as string | null, stderr: '', exitCode: 0 },
   versionChecks: [] as string[],
 }));
 vi.mock('../provider-process', async (original) => ({
@@ -75,7 +76,13 @@ vi.mock('../provider-process', async (original) => ({
       return { stdout: `${installed.node}\n`, stderr: '' };
     }
     versionChecks.push([command, ...args].join(' '));
-    return { stdout: `${installed.version}\n`, stderr: '' };
+    if (installed.exitCode !== 0)
+      throw Object.assign(new Error('exit'), {
+        code: installed.exitCode,
+        stdout: `${installed.version}\n`,
+        stderr: installed.stderr,
+      });
+    return { stdout: `${installed.version}\n`, stderr: installed.stderr };
   },
 }));
 const {
@@ -86,6 +93,7 @@ const {
   dshHome,
   DSH_ASK_GATE,
   DSH_SETTINGS_PATCH,
+  dshPrintedVersion,
   nodeOlderThanDshNeeds,
 } = await import('./deepseek-harness-acp');
 const { DSH_LOGIN_ROUTE, dshRoutePatch } = await import('./login-route');
@@ -153,6 +161,25 @@ const launch = (home: string, runtimeMode?: Mode, cwd = '/work') =>
   deepseekHarnessAcp.launch({ binaryPath: '/bin/dsh', cwd, env: homed(home), runtimeMode });
 const gatePlugin = async (patch: string) =>
   fileURLToPath(JSON.parse(/name: (".+")/.exec(await readFile(patch, 'utf8'))![1]!) as string);
+
+it('adds the session skills folder to the skill roots dsh scans, in an overlay in the session’s files', async () => {
+  const home = await dir();
+  const root = await dir();
+  const skills = join(root, 'provider-home', 'switch-skills');
+  await mkdir(skills, { recursive: true });
+  const launched = await deepseekHarnessAcp.launch({
+    binaryPath: '/bin/dsh',
+    cwd: '/work',
+    env: homed(home),
+    runtimeMode: 'full-access',
+    skillsDir: skills,
+  });
+  const overlay = launched.args[launched.args.indexOf('--patch') + 1]!;
+  expect(overlay).toBe(join(root, 'provider-home', 'switch-files', 'dsh-skills.patch.yml'));
+  expect(parse(await readFile(overlay, 'utf8'))).toEqual([
+    { id: 'skill-filesystem', config: { customSkillDirs: [skills] } },
+  ]);
+});
 
 it('launches the ACP profile in workspace-write, gated unless the session is in full access', async () => {
   const home = await dir();
@@ -811,4 +838,31 @@ it('shows MCP calls and subagents as such on the activity card', async () => {
     ['subagent', 'Read the readme'],
   ]);
   await adapter.stopAll();
+});
+
+it('reads the version dsh prints on its first line, and nothing else', () => {
+  expect(dshPrintedVersion('0.2.2-rc.5\n')).toBe('0.2.2-rc.5');
+  expect(dshPrintedVersion('dsh 0.2.2-rc.5\n')).toBe('0.2.2-rc.5');
+  // A newer or older dsh naming a verified version elsewhere is still itself.
+  expect(dshPrintedVersion('dsh 0.3.0\nUpdate available: 0.3.0 -> 0.2.2-rc.5\n')).toBe('0.3.0');
+  expect(dshPrintedVersion('dsh 0.1.0\nminimum supported is 0.2.1-rc.5\n')).toBe('0.1.0');
+  expect(dshPrintedVersion('Usage: dsh [options]\n')).toBeNull();
+});
+
+it('finds a verified dsh version past a warning on stderr, but not from a run that failed', async () => {
+  // Named with an extension, so Windows finds them as files it can run.
+  const binaries = await dir({ 'ok.exe': '', 'failed.exe': '' });
+  installed.stderr = '(node:4242) ExperimentalWarning: something is experimental\n';
+  try {
+    expect(
+      await deepseekHarnessAcp.nativeSkillsDirUsable!({}, join(binaries, 'ok.exe'), '/skills')
+    ).toBe(true);
+    installed.exitCode = 1;
+    expect(
+      await deepseekHarnessAcp.nativeSkillsDirUsable!({}, join(binaries, 'failed.exe'), '/skills')
+    ).toBe(false);
+  } finally {
+    installed.stderr = '';
+    installed.exitCode = 0;
+  }
 });

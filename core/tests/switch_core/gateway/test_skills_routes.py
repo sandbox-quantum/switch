@@ -34,6 +34,7 @@ from switch_core.db.models import (
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.organization_store import OrganizationStore
+from switch_core.db.stores.skill_blob_store import DefaultSkillBlobStore
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.app import create_gateway_app
@@ -63,6 +64,8 @@ from switch_core.management.schemas import (
 )
 from switch_core.organization_directory import LocalDirectory
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, SkillLimits, set_skill_limits
+from switch_core.skill_object_client import InMemoryObjectClient
+from switch_core.skill_storage import reset_skill_blob_store, set_skill_blob_store
 from switch_core.skill_validation import (
     MAX_SKILL_DESCRIPTION_CHARS,
     render_skill_markdown,
@@ -78,6 +81,25 @@ MAX_SKILLS = DEFAULT_SKILL_LIMITS.max_skills_per_agent
 _SKILL_STORE = SkillStore()
 _AGENT_STORE = AgentStore()
 _USER_STORE = UserStore()
+
+
+@pytest.fixture(autouse=True, params=["database", "s3"])
+def _skill_storage_mode(request: pytest.FixtureRequest) -> Any:
+    if request.param == "s3":
+        set_skill_blob_store(
+            DefaultSkillBlobStore(
+                write_mode="s3",
+                object_client=InMemoryObjectClient(),
+                key_prefix="test-skills",
+                cache_max_bytes=4 * 1024 * 1024,
+            )
+        )
+    else:
+        reset_skill_blob_store()
+    try:
+        yield request.param
+    finally:
+        reset_skill_blob_store()
 
 
 class TestSkillValidation:
@@ -175,7 +197,7 @@ class TestSkillsCRUDAndAttachments:
             assert alice_list[0].file_count == 2
 
             with pytest.raises(HTTPException) as exc:
-                await get_skill(created.id, bob, session, _SKILL_STORE, _USER_STORE)
+                await get_skill(created.id, bob, session, _SKILL_STORE)
             assert exc.value.status_code == 404
 
             with pytest.raises(HTTPException) as exc:
@@ -244,9 +266,7 @@ class TestSkillsCRUDAndAttachments:
             )
             assert [s.id for s in agent_skills] == [skill.id]
 
-            detail = await get_skill(
-                skill.id, alice, session, _SKILL_STORE, _USER_STORE
-            )
+            detail = await get_skill(skill.id, alice, session, _SKILL_STORE)
             assert [a.id for a in detail.attached_agents] == [agent.id]
 
             # Detach removes it from the agent but keeps the skill in Library.
@@ -268,9 +288,7 @@ class TestSkillsCRUDAndAttachments:
             )
             await _AGENT_STORE.delete(session, agent.id)
             await session.commit()
-            surviving = await get_skill(
-                skill.id, alice, session, _SKILL_STORE, _USER_STORE
-            )
+            surviving = await get_skill(skill.id, alice, session, _SKILL_STORE)
             assert surviving.attached_agents == []
 
     async def test_attached_skills_merge_into_assignment_and_respect_combined_cap(
@@ -353,7 +371,9 @@ class TestSkillsCRUDAndAttachments:
             assert exc.value.status_code == 422
 
             # Assignment entry merges system + rendered Library skill with frontmatter & files.
-            attached = await _SKILL_STORE.list_bundles_for_agents(session, [agent.id])
+            attached = await _SKILL_STORE.list_bundles_for_agents(
+                session, [agent.id], sharing_on=True
+            )
             wire_attached = [
                 {
                     "name": b.skill.slug,
@@ -472,7 +492,7 @@ class TestSkillsCRUDAndAttachments:
 
             async def delivered_skills() -> list[dict[str, object]]:
                 attached = await _SKILL_STORE.list_bundles_for_agents(
-                    session, [agent.id]
+                    session, [agent.id], sharing_on=True
                 )
                 wire = [
                     {
@@ -622,7 +642,7 @@ class TestSkillsCRUDAndAttachments:
                 CallContext(agent_id=agent.id, session_key=None, session=None)
             ):
                 assert "# Built-in" in (await read_skill("builtin-guide"))["content"]
-                with pytest.raises(ValueError, match="not attached"):
+                with pytest.raises(ValueError, match="Skills are turned off"):
                     await read_skill("release-checklist")
 
     async def test_binary_file_rejected_and_concurrent_blob_delete_preserved(
@@ -733,12 +753,12 @@ class TestSkillsCRUDAndAttachments:
             await session.execute(
                 update(SkillBlob)
                 .where(SkillBlob.content_sha256 == sha)
-                .values(data=b"\xff\xfe\x00invalid")
+                .values(storage="db", data=b"\xff\xfe\x00invalid")
             )
             await session.flush()
 
             loaded = await _SKILL_STORE.list_bundles_for_agents(
-                session, [agent_bad.id, agent_good.id]
+                session, [agent_bad.id, agent_good.id], sharing_on=True
             )
             assert agent_bad.id not in loaded
             assert [b.skill.slug for b in loaded[agent_good.id]] == ["good-skill"]

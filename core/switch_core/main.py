@@ -291,6 +291,7 @@ from switch_core.session_activity.maintenance import own_restart_sweep
 from switch_core.session_activity.outcomes import ApprovalOutcomes
 from switch_core.session_activity.service import AgentSessionActivityService
 from switch_core.signals import SignalBus
+from switch_core.skill_storage import drain_skill_storage, probe_skill_storage
 from switch_core.telemetry.messages import MessageTelemetry
 from switch_core.telemetry.reporter import DailyReporter
 from switch_core.telemetry.service import TelemetryService
@@ -307,7 +308,11 @@ from switch_core.trust.setup import build_trust_client
 from switch_core.trust.signals import TrustSettingsSignals
 from switch_core.user_changes import LocalUserChanges, SignalUserChanges
 from switch_core.version import switch_core_version
-from switch_core.visibility.box_update_notice import notify_box_update
+from switch_core.visibility.box_update_notice import (
+    notify_box_update,
+    notify_update_now_ended,
+)
+from switch_core.visibility.box_update_now import update_now_pass
 from switch_core.visibility.box_updates import UpdateTarget, box_update_pass
 from switch_core.visibility.operators import OperatorList, warn_if_operators_hold_admin
 from switch_core.workos_directory import WorkOSDirectory
@@ -954,7 +959,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # Membership changes made in other processes reach the clients here over
     # the signal bus (`transport/membership_signals.py`).
     invites = InviteBus()
-    ephemeral = EphemeralBus()
+    ephemeral = EphemeralBus(signal_bus)
 
     # ── Stores ───────────────────────────────────────────────────────────────
     agent_store = AgentStore()
@@ -1843,6 +1848,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             # A background task's exception nobody retrieved is counted
             # before asyncio logs it as it always has.
             install_task_exception_counter(asyncio.get_running_loop())
+            await probe_skill_storage(config)
             observability = start_observability(
                 config=config,
                 version=switch_core_version(),
@@ -1956,6 +1962,21 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                     ),
                     getattr(gateway_app.state, "keyed_id_key", None),
                 ),
+                # Owners' updates of their cloud devices under way: waited
+                # on, slept, moved, woken.
+                update_now=update_now_pass(
+                    session_factory,
+                    router.post_as_agent,
+                    # Its owner emailed when it doesn't finish.
+                    partial(
+                        notify_update_now_ended,
+                        session_factory,
+                        SmtpInviteMailer.from_config(config)
+                        if config.invite_email_enabled
+                        else None,
+                    ),
+                    getattr(gateway_app.state, "keyed_id_key", None),
+                ),
             )
             # A pause or resume Core stopped part-way through is recorded
             # failed at the step it reached. Once, at start.
@@ -2041,6 +2062,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 # Last of them: what the router and the bus handed it is sent,
                 # for a few seconds at most, before the pool closes.
                 await announcer.stop()
+                await drain_skill_storage(timeout=5.0)
                 # Before the operational flush, and bounded: the whole
                 # teardown runs inside `_FORCED_EXIT_GRACE_SECONDS` and a
                 # product event is the least valuable thing in it.
