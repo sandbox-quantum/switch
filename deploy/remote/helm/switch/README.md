@@ -540,14 +540,23 @@ workspace's linked account. The chart can run it:
 ```yaml
 signal:
   enabled: true
+switchCore:
+  featureFlags:
+    enabled: ["signal_messaging"]   # plus any flags you already list
 ```
 
 With `signal.enabled` the chart renders one Deployment of the
 `switch-signal-cli` image, a ClusterIP Service on port 8080, a PVC for its
 data, a NetworkPolicy that admits only this release's switch-core pods, and a
 Secret holding its token. It sets `SIGNAL_DAEMON_URL` and
-`SIGNAL_DAEMON_SECRET` on switch-core, which is what offers the official
-Signal app to every workspace.
+`SIGNAL_DAEMON_SECRET` on switch-core, which points the official Signal app
+at the daemon.
+
+Signal is offered only with the `signal_messaging` feature flag in
+`switchCore.featureFlags.enabled` as well. The chart doesn't add it: without
+it the daemon runs, and no workspace sees Signal at all, neither the official
+app nor a daemon of its own. That lets you start the daemon before you offer
+Signal.
 
 - **The image.** signal-cli's JVM build, unmodified, runs on a Java 25
   runtime (Eclipse Temurin) on 127.0.0.1 inside the pod, and Caddy in front
@@ -558,8 +567,8 @@ Signal app to every workspace.
   under `/opt/java/openjdk/legal`.
 - **The token.** The proxy refuses every request without
   `Authorization: Bearer <token>` (`SIGNAL_CLI_TOKEN`), except `/healthz`,
-  which it answers itself for the probes; switch-core sends it
-  (`SIGNAL_DAEMON_SECRET`). It is the daemon's whole access control: whoever
+  for the probes, which asks signal-cli only whether it is up; switch-core
+  sends it (`SIGNAL_DAEMON_SECRET`). It is the daemon's whole access control: whoever
   holds it can read and send as every linked account. The chart generates it
   into the Secret `<release>-signal-token` on the first install, and reads it
   back with `lookup` on every upgrade, so it stays the same. `helm template`
@@ -574,13 +583,21 @@ Signal app to every workspace.
   Deployment runs one pod and upgrades with `Recreate`: Signal is unavailable
   for the minute the pod restarts, and messages wait on Signal's servers
   meanwhile.
+- **The probes** ask `/healthz`, which signal-cli answers once it has loaded
+  every account and is listening. Loading takes longer the more accounts it
+  holds, so the startup probe allows five minutes before the liveness probe
+  counts; after that, a daemon that stops answering for a minute is
+  restarted.
 - **The volume** (`signal.persistence`, 5Gi) holds every linked account's
   keys, sessions and contacts, and downloaded attachments, which are deleted an
   hour after download. It carries `helm.sh/resource-policy: keep`, so
   uninstalling the release leaves it; deleting it unlinks every workspace,
   and each has to link its phone again. signal-cli keeps the keys in plain
   files, so give it a storage class that encrypts at rest. Don't back it up:
-  a backup is a second copy of every key, and a restored one is stale.
+  a backup is a second copy of every key, and a restored one is stale. The
+  claim is labelled `velero.io/exclude-from-backup` and the pod annotated
+  `backup.velero.io/backup-volumes-excludes: data`, so a Velero backup of
+  the namespace leaves it out; see [BACKUP.md](BACKUP.md).
 - **amd64 only.** libsignal, which signal-cli bundles, ships no Linux arm64
   library. `signal.nodeSelector` is `kubernetes.io/arch: amd64` by default.
   Any x86_64 CPU will do.
@@ -600,7 +617,8 @@ To use a daemon run elsewhere instead (the same image, run by you), leave
 (key `existingSecretKey`, default `token`). Set both or neither. Setting
 `signal.enabled` and either of them is refused at render time. With neither,
 the official Signal app is not offered, and a workspace can still connect a
-daemon of its own.
+daemon of its own. Either way, Signal needs `signal_messaging` in
+`switchCore.featureFlags.enabled`.
 
 The pre-upgrade migration Job gets neither setting: it runs before the
 release's objects exist, so on the upgrade that turns `signal.enabled` on the

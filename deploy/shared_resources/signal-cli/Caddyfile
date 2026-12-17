@@ -2,7 +2,9 @@
 # authentication of its own, and anyone who can reach it can read and send as
 # every account it holds, so it listens on 127.0.0.1 only and this is the one
 # way in: every request must carry `Authorization: Bearer <SIGNAL_CLI_TOKEN>`,
-# except /healthz, which Caddy answers itself for probes and never passes on.
+# except /healthz, the probes' check. That one is passed on only as signal-cli's
+# /api/v1/check, which names no account and reads nothing, so it answers ok only
+# once signal-cli has loaded its accounts and is listening.
 # The entrypoint refuses to start Caddy without a token.
 {
 	admin off
@@ -10,10 +12,18 @@
 	auto_https off
 	# No access log, and no warning each time a client drops an events
 	# stream: a request's URL can name an account. Failures to reach
-	# signal-cli are errors, and still logged.
+	# signal-cli are errors, and still logged, with the account the URL
+	# named left out.
 	log {
 		output stderr
-		format json
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					delete account
+				}
+			}
+		}
 		level ERROR
 	}
 	# Plain HTTP/1.1 inside the cluster or compose network; TLS, where it is
@@ -25,7 +35,10 @@
 
 :8080 {
 	handle /healthz {
-		respond "ok" 200
+		rewrite * /api/v1/check
+		reverse_proxy 127.0.0.1:7583 {
+			header_up Host localhost
+		}
 	}
 
 	@authorized header Authorization "Bearer {env.SIGNAL_CLI_TOKEN}"

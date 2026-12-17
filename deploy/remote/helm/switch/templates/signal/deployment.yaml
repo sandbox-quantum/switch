@@ -22,6 +22,11 @@ spec:
       labels:
         {{- include "switch.labels" . | nindent 8 }}
         {{- include "switch.signalSelectorLabels" . | nindent 8 }}
+      annotations:
+        # Velero's file-system backup skips the data volume, as its snapshot
+        # skips the claim (pvc.yaml): a backup would be a second copy of
+        # every linked account's keys.
+        backup.velero.io/backup-volumes-excludes: data
     spec:
       {{- if .Values.global.imagePullSecrets }}
       {{- include "switch.imagePullSecrets" . | nindent 6 }}
@@ -52,20 +57,31 @@ spec:
                 secretKeyRef:
                   name: {{ include "switch.signalTokenSecret" . }}
                   key: {{ $s.token.existingSecretKey }}
-          # /healthz is the token proxy's own answer. The container exits as
-          # soon as signal-cli or the proxy stops, so a running container is
-          # both.
+          # /healthz needs no token and is answered by signal-cli itself, so
+          # it passes only once signal-cli has loaded every account and is
+          # listening, and fails while it has stopped answering. Loading
+          # takes longer the more accounts it holds, so it gets five minutes
+          # before liveness counts.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
           readinessProbe:
             httpGet:
               path: /healthz
               port: http
             periodSeconds: 10
+            timeoutSeconds: 5
           livenessProbe:
             httpGet:
               path: /healthz
               port: http
-            initialDelaySeconds: 10
             periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
           securityContext:
             {{- toYaml $s.securityContext | nindent 12 }}
           resources:

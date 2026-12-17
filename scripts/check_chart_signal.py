@@ -135,9 +135,16 @@ def test_the_probes_ask_the_proxy_and_never_need_the_token() -> None:
     container = signal_objects(render(*ON))["Deployment"]["spec"]["template"]["spec"][
         "containers"
     ][0]
-    for probe in ("readinessProbe", "livenessProbe"):
+    for probe in ("startupProbe", "readinessProbe", "livenessProbe"):
+        assert probe in container, f"no {probe}"
         assert container[probe]["httpGet"] == {"path": "/healthz", "port": "http"}
         assert "httpHeaders" not in container[probe]["httpGet"]
+    # /healthz is answered by signal-cli, which listens only once it has
+    # loaded every account: liveness waits for the startup probe, which gives
+    # that at least five minutes, rather than killing a slow start.
+    startup = container["startupProbe"]
+    assert startup["periodSeconds"] * startup["failureThreshold"] >= 300, startup
+    assert "initialDelaySeconds" not in container["livenessProbe"]
 
 
 def test_the_pod_is_unprivileged_and_writes_only_its_volumes() -> None:
@@ -176,6 +183,23 @@ def test_the_volume_outlives_the_release() -> None:
         render(*ON, "--set", "signal.persistence.storageClass=encrypted")
     )["PersistentVolumeClaim"]
     assert pvc["spec"]["storageClassName"] == "encrypted"
+
+
+def test_velero_leaves_the_volume_out_of_backups() -> None:
+    """A backup of the namespace (BACKUP.md, Option 3) would otherwise be a
+    second copy of every linked account's keys: the claim is excluded from
+    snapshots, and the volume from file-system backup."""
+    objects = signal_objects(render(*ON))
+    labels = objects["PersistentVolumeClaim"]["metadata"]["labels"]
+    assert labels.get("velero.io/exclude-from-backup") == "true", labels
+    template = objects["Deployment"]["spec"]["template"]
+    mounts = {
+        m["mountPath"]: m["name"]
+        for m in template["spec"]["containers"][0]["volumeMounts"]
+    }
+    annotations = template["metadata"].get("annotations", {})
+    excluded = annotations.get("backup.velero.io/backup-volumes-excludes", "")
+    assert excluded.split(",") == [mounts["/var/lib/signal-cli"]], excluded
 
 
 def test_only_switch_core_reaches_it() -> None:
@@ -289,6 +313,7 @@ TESTS: list[Callable[[], None]] = [
     test_the_probes_ask_the_proxy_and_never_need_the_token,
     test_the_pod_is_unprivileged_and_writes_only_its_volumes,
     test_the_volume_outlives_the_release,
+    test_velero_leaves_the_volume_out_of_backups,
     test_only_switch_core_reaches_it,
     test_the_chart_generates_a_token_both_sides_read,
     test_an_existing_token_secret_replaces_the_generated_one,

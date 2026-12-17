@@ -16,7 +16,8 @@ fails when a change breaks it:
   proxy of its own can name both and switch-core reads the client from the
   right;
 * every image Switch does not build itself is named by tag and digest: the
-  bases of the images it ships, the third-party images the chart and the
+  bases of the images it ships and any `# syntax=` frontend that builds
+  them, the third-party images the chart and the
   standalone compose run, and what CI runs with `docker run`. A tag can be
   moved to other content; a digest cannot;
 * every pod the chart runs is unprivileged: not root (as the user its image
@@ -77,6 +78,8 @@ PINNED = re.compile(
     r"^[a-z0-9][a-z0-9._/-]*:(?P<tag>[A-Za-z0-9][A-Za-z0-9._-]*)@sha256:[0-9a-f]{64}$"
 )
 IMAGE_WITH_TAG = re.compile(r"^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9][A-Za-z0-9._-]*(@.*)?$")
+# A Dockerfile parser directive, which is read only before the first other line.
+PARSER_DIRECTIVE = re.compile(r"^#\s*(?P<key>[A-Za-z]+)\s*=\s*(?P<value>\S+)\s*$")
 
 
 def render(*args: str) -> list[dict[str, Any]]:
@@ -183,10 +186,18 @@ def unpinned(refs: dict[str, str]) -> list[str]:
 
 
 def dockerfile_images(path: Path) -> dict[str, str]:
-    """Every image a Dockerfile builds from or copies out of, its stages aside."""
+    """Every image a Dockerfile builds from or copies out of, its stages aside,
+    and the frontend a `# syntax=` parser directive has BuildKit pull to run
+    the build."""
     refs: dict[str, str] = {}
     stages: set[str] = set()
+    in_directives = True
     for number, line in enumerate(path.read_text().splitlines(), 1):
+        directive = PARSER_DIRECTIVE.match(line) if in_directives else None
+        if directive is None:
+            in_directives = False
+        elif directive["key"].lower() == "syntax":
+            refs[f"{path}:{number}"] = directive["value"]
         words = line.split()
         if not words:
             continue
