@@ -508,6 +508,7 @@ export async function runController(
     dataDir: deps.dataDir,
     workspaces,
     policy: deps.devicePolicy?.current() ?? null,
+    consolePrompts: deps.tellConsentNeeds !== undefined,
     offered: offered(),
   });
   const runtime = boxed
