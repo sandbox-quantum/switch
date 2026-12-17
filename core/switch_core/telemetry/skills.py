@@ -48,22 +48,23 @@ def report_skill_created(
     telemetry: TelemetryService | None,
     skill: Skill,
     *,
+    file_count: int,
     file_paths: Iterable[str],
 ) -> None:
     """Report a newly created or imported skill after commit.
 
-    `file_paths` is the companion files besides `SKILL.md`; `file_count`
-    includes `SKILL.md` (`1 + len(paths)`).
+    `file_count` is `bundle.file_count` (`SKILL.md` included), matching
+    `report_skill_duplicated`; `file_paths` is the companion file paths checked
+    for scripts.
     """
-    paths = tuple(file_paths)
     emit_after_commit(
         session,
         telemetry,
         "skill_created",
         {
             "origin": skill_origin(skill.source_kind),
-            "file_count": 1 + len(paths),
-            "has_scripts": any(is_executable_skill_file(p) for p in paths),
+            "file_count": file_count,
+            "has_scripts": any(is_executable_skill_file(p) for p in file_paths),
         },
     )
 

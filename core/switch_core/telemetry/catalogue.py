@@ -1291,8 +1291,10 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     },
     # ── Skills ───────────────────────────────────────────────────────────────
     # Server-side lifecycle events for Library skills (`telemetry/skills.py`).
-    # Sent once the change commits, only when something changed. No skill name,
-    # slug, file path, content or raw id leaves the deployment.
+    # Sent once the change commits, only when something changed (except an
+    # agent's `save_skill` on an existing skill, and a confirmed reimport even
+    # of an identical archive, which always send `skill_updated`). No skill
+    # name, slug, file path, content or raw id leaves the deployment.
     "skill_created": {
         "origin": one_of("manual", "zip", "folder", "agent", "other"),
         "file_count": NUMBER,

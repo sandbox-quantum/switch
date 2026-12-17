@@ -1260,8 +1260,10 @@ committed, never for one that was refused or rolled back, and only when
 something changed — with two exceptions that always send `skill_updated`: an
 agent's `save_skill` on an existing skill, and a confirmed reimport even of an
 identical archive. None carries a skill's name, files, content or id. Changes
-that follow from an owner leaving or an agent being deleted or transferred are
-not reported. An agent's own save, attach or detach is the deployment's, with
+that follow from an owner leaving, an agent being deleted or transferred, or
+kept copies being made, rejoined and cleaned up are not reported; as a result,
+created minus deleted is not the number of live skills, and attaches minus
+detaches is not the number of live attachments. An agent's own save, attach or detach is the deployment's, with
 `source` = `agent` and no person, and so is an attach the agent asked for and
 its owner approved.
 
@@ -1272,7 +1274,7 @@ its owner approved.
 | `skill_deleted` | `was_shared` (boolean); `kept_copy` (boolean: the deleted skill was a kept copy); `agent_count` (number of agents whose skills changed); `age_days` (number) |
 | `skill_shared` | `rejoined_agent_count` (number) |
 | `skill_unshared` | `kept_copy_count` (number) |
-| `skill_duplicated` | `copied_from` (`own` \| `shared` \| `kept_copy`); `file_count` (number) |
+| `skill_duplicated` | `copied_from` (`own` \| `shared` \| `kept_copy`); `file_count` (number, `SKILL.md` included) |
 | `skill_attached` | `agent_ref`; `known_agent_type`; `attached_by_kind` (`user` \| `agent`); `skill_owner` (`self` \| `other`) |
 | `skill_detached` | `agent_ref`; `known_agent_type`; `detached_by_kind` (`user` \| `agent`) |
 | `skill_removed_by_admin` | `agent_count` (number); `people_count` (number); `kept_copy_count` (number); `source_deleted` (boolean) |

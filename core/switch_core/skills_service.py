@@ -142,6 +142,7 @@ async def store_new_skill(
         session,
         telemetry,
         bundle.skill,
+        file_count=bundle.file_count,
         file_paths=bundle.files,
     )
     return bundle

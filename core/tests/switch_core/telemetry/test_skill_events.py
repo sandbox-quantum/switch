@@ -635,6 +635,74 @@ async def _door_skill_duplicated(
     )
 
 
+async def _door_skill_duplicated_own(
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+) -> _EmittedCase:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-dup-own")
+        skill = await _seed_skill(session, ada, read_visibility="private")
+        await session.commit()
+
+    sink.sent.clear()
+    async with _gateway_client(sf, user_ref=[ada]) as client:
+        resp = await client.post(f"/gateway/skills/{skill.id}/duplicate")
+        assert resp.status_code == 201, resp.text
+        created_id = resp.json()["id"]
+
+    return _EmittedCase(
+        event="skill_duplicated",
+        expected={"copied_from": "own", "file_count": 1},
+        secrets=[_SEED_SLUG, _SEED_TITLE, skill.id, created_id, ada.id],
+    )
+
+
+async def _door_skill_duplicated_kept_copy(
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+) -> _EmittedCase:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-dup-kc")
+        grace = await _add_member(session, "grace-dup-kc")
+        grace_agent = await add_agent(
+            session, name="grace-dup-kc-agent", owner_id=grace.id
+        )
+        skill = await _seed_skill(
+            session,
+            ada,
+            read_visibility="public",
+            files={"notes.md": "extra notes"},
+        )
+        await _STORE.attach_to_agent(session, grace_agent.id, skill.id)
+        kept = await _STORE.keep_copies_for_others(session, skill, "unshared")
+        await _STORE.set_read_visibility(session, skill, "private")
+        await session.commit()
+
+    kept_copy_id = kept.copies[0].id
+    sink.sent.clear()
+    async with _gateway_client(sf, user_ref=[grace]) as client:
+        resp = await client.post(f"/gateway/skills/{kept_copy_id}/duplicate")
+        assert resp.status_code == 201, resp.text
+        created_id = resp.json()["id"]
+
+    return _EmittedCase(
+        event="skill_duplicated",
+        expected={"copied_from": "kept_copy", "file_count": 2},
+        secrets=[
+            _SEED_SLUG,
+            _SEED_TITLE,
+            skill.id,
+            kept_copy_id,
+            created_id,
+            grace_agent.id,
+            ada.id,
+            grace.id,
+        ],
+    )
+
+
 async def _door_skill_removed_by_admin(
     sf: async_sessionmaker[AsyncSession],
     _telemetry: TelemetryService,
@@ -737,6 +805,8 @@ _SUCCESS_DOORS: list[
     ("gateway_share", _door_skill_shared),
     ("gateway_unshare", _door_skill_unshared),
     ("gateway_duplicate", _door_skill_duplicated),
+    ("gateway_duplicate_own", _door_skill_duplicated_own),
+    ("gateway_duplicate_kept_copy", _door_skill_duplicated_kept_copy),
     ("gateway_remove_by_admin", _door_skill_removed_by_admin),
     ("gateway_sharing_setting", _door_skill_sharing_setting_changed),
 ]
