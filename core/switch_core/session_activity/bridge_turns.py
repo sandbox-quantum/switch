@@ -69,7 +69,9 @@ class TurnView:
         measures to now, or to the turn's end once the turn has ended, and so
         does one that started background work still running."""
         until = self.row.updated_at if self.ended else now
-        running = set(background_work(self.items, self.turn))
+        running = set(background_work(self.items, self.turn)) | {
+            " ".join(task.description.split()) for task in self.turn.background or []
+        }
         starters = {
             item.item_id
             for item in self.items
