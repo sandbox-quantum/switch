@@ -24,6 +24,7 @@ import type {
   UserInputAnswers,
   UserInputQuestion,
 } from '../events';
+import { noAskSkillsDir } from '../host/managed-skills';
 import {
   loginCommandOf,
   readiness,
@@ -38,6 +39,7 @@ import {
   StdioJsonRpcClient,
   type ProviderLogger,
 } from '../transport/stdio-json-rpc';
+import { pathScope } from '../workspace-scope';
 import type {
   AcpAdapterOptions,
   AcpCompactionProgress,
@@ -186,6 +188,8 @@ interface State {
   /** Whether someone cancelled or declined one of this turn's approval requests. */
   refusedRequest: boolean;
   context: string;
+  /** The session's skills folder (`noAskSkillsDir`), or null for none. */
+  skillsDir: string | null;
   runtimeMode: ProviderSessionStartInput['runtimeMode'];
   mcpNames: Set<string>;
   /** The registered servers whose tools are allowed without asking: all but the connectors. */
@@ -195,6 +199,12 @@ interface State {
    * `mcpServerOf` placed on a server, by id.
    */
   mcpToolCalls: Map<string, AcpToolCall>;
+  /**
+   * Every kind and file each tool call this turn has named across its
+   * announcement and updates, by id: an update or a permission request may
+   * leave out what the call named before (`readsOnlySkills`).
+   */
+  toolCallsNamed: Map<string, NamedByToolCall>;
   prompt: AcpPromptCapabilities;
   configOptions: AcpConfigOption[];
   models: ModelChoice[];
@@ -316,6 +326,7 @@ export class AcpAdapter implements ProviderAdapter {
     if (this.hasSession(input.sessionId))
       throw new ProviderSessionError(hooks.provider, input.sessionId, 'session already started');
     const cwd = await realpath(input.cwd);
+    const skillsDir = await noAskSkillsDir(input.skillsDir);
     const prefix = hooks.nativeSessionIdPrefix;
     if (input.resume && prefix && !input.resume.nativeSessionId.startsWith(prefix.prefix))
       throw new ProviderConversationUnavailableError(
@@ -330,13 +341,24 @@ export class AcpAdapter implements ProviderAdapter {
       env: input.env,
       runtimeMode: input.runtimeMode,
       mcpServers: input.mcpServers,
+      ...(skillsDir && input.nativeSkillsDir ? { skillsDir } : {}),
     });
-    const client = new StdioJsonRpcClient({
-      ...launch,
-      cwd,
-      logger: this.logger,
-      onExit: (reason) => this.exited(input.sessionId, reason),
-    });
+    let client: StdioJsonRpcClient;
+    try {
+      client = new StdioJsonRpcClient({
+        ...launch,
+        cwd,
+        logger: this.logger,
+        onExit: (reason) => this.exited(input.sessionId, reason),
+      });
+    } catch (cause) {
+      try {
+        await cleanup?.();
+      } catch {
+        // The failed start is the answer; a failed removal must not replace it.
+      }
+      throw cause;
+    }
     const state: State = {
       id: input.sessionId,
       cwd,
@@ -363,33 +385,35 @@ export class AcpAdapter implements ProviderAdapter {
       interrupted: false,
       refusedRequest: false,
       context: input.systemContext ?? '',
+      skillsDir,
       runtimeMode: input.runtimeMode,
       mcpNames: new Set(Object.keys(input.mcpServers)),
       autoApprovedMcpNames: new Set(
         Object.keys(input.mcpServers).filter((name) => !input.connectorMcpServers.includes(name))
       ),
       mcpToolCalls: new Map(),
+      toolCallsNamed: new Map(),
       prompt: {},
       configOptions: [],
       models: [],
       cleanup,
       tidied: undefined,
     };
-    this.sessions.set(state.id, state);
-    const context = this.context(state);
-    client.onNotification('session/update', (params) => {
-      const payload = params as { sessionId: string; update: AcpSessionUpdate };
-      if (payload.sessionId === state.nativeId) this.update(state, payload.update);
-    });
-    client.onServerRequest('session/request_permission', (params) =>
-      this.permission(state, context, params as AcpPermissionRequest)
-    );
-    hooks.extensions?.(context, {
-      request: (method, handler) => client.onServerRequest(method, async (p) => handler(p)),
-      notification: (method, handler) => client.onNotification(method, handler),
-    });
-    this.emit(state, { type: 'session.state.changed', status: 'starting' });
     try {
+      this.sessions.set(state.id, state);
+      const context = this.context(state);
+      client.onNotification('session/update', (params) => {
+        const payload = params as { sessionId: string; update: AcpSessionUpdate };
+        if (payload.sessionId === state.nativeId) this.update(state, payload.update);
+      });
+      client.onServerRequest('session/request_permission', (params) =>
+        this.permission(state, context, params as AcpPermissionRequest)
+      );
+      hooks.extensions?.(context, {
+        request: (method, handler) => client.onServerRequest(method, async (p) => handler(p)),
+        notification: (method, handler) => client.onNotification(method, handler),
+      });
+      this.emit(state, { type: 'session.state.changed', status: 'starting' });
       const initialized = await acpInitialize(client, hooks);
       const agent = initialized.agentCapabilities ?? {};
       if (!hooks.mcpServersAtLaunch)
@@ -467,6 +491,10 @@ export class AcpAdapter implements ProviderAdapter {
       const configured = hooks.sessionConfigOptions?.(input.runtimeMode, state.configOptions) ?? {};
       for (const [configId, value] of Object.entries(configured))
         await this.setConfigOption(state, configId, value);
+      if (input.model && !state.models.length && hooks.listsItsModels?.(binaryPath, input.env))
+        throw new Error(
+          `${hooks.label} offered no models for this session, so it cannot run ${input.model.id}.`
+        );
       if (input.model) await this.setModel(state.id, input.model);
       const nativeSessionId = `${prefix?.prefix ?? ''}${state.nativeId}`;
       this.emit(state, { type: 'session.started', nativeSessionId });
@@ -617,6 +645,7 @@ export class AcpAdapter implements ProviderAdapter {
     state.usage = [];
     state.items.clear();
     state.mcpToolCalls.clear();
+    state.toolCallsNamed.clear();
     this.emit(state, { type: 'turn.started', turnId: input.turnId });
     this.emit(state, { type: 'session.state.changed', status: 'running' });
     this.settle(state, input.turnId, this.run(state, input));
@@ -713,12 +742,20 @@ export class AcpAdapter implements ProviderAdapter {
         this.complete(state, 'interrupted', 'Interrupted.');
         return;
       }
-      const said = String(answer.error);
+      const said = promptErrorText(answer.error);
       const explained = this.hooks.explainFailure?.(said);
       this.complete(state, 'error', explained ? `${said}\n${explained}` : said);
       return;
     }
     const { reason } = answer;
+    const failed =
+      reason === 'end_turn' && !state.interrupted && state.messageText
+        ? this.hooks.failedReply?.(state.messageText)
+        : undefined;
+    if (failed) {
+      this.complete(state, 'error', failed);
+      return;
+    }
     // `cancelled` answers our own `session/cancel`, or follows a request
     // someone cancelled or declined; an agent that cancels unasked (Junie,
     // when every model refuses it) has failed.
@@ -1117,7 +1154,13 @@ export class AcpAdapter implements ProviderAdapter {
       once &&
       ((server !== undefined && state.autoApprovedMcpNames.has(server)) ||
         state.runtimeMode === 'full-access' ||
-        (state.runtimeMode === 'auto-accept-edits' && kind === 'edit'))
+        (state.runtimeMode === 'auto-accept-edits' && kind === 'edit') ||
+        (kind === 'read' &&
+          server === undefined &&
+          readsOnlySkills(
+            state.skillsDir,
+            namedBy(toolCall, kind, state.toolCallsNamed.get(toolCall.toolCallId))
+          )))
     )
       return { outcome: { outcome: 'selected', optionId: once.optionId } };
     const options: Array<{ decision: ApprovalDecision; label: string; response: unknown }> = [];
@@ -1308,6 +1351,10 @@ export class AcpAdapter implements ProviderAdapter {
     const kind = this.hooks.toolKind?.(update) ?? update.kind;
     const server = this.hooks.mcpServerOf?.(update, state.mcpNames);
     if (server !== undefined) state.mcpToolCalls.set(update.toolCallId, update);
+    state.toolCallsNamed.set(
+      update.toolCallId,
+      namedBy(update, kind, state.toolCallsNamed.get(update.toolCallId))
+    );
     const text = (update.content ?? [])
       .map((part) =>
         part.type === 'diff' ? `${part.path}\n${part.newText ?? ''}` : (part.content?.text ?? '')
@@ -1536,4 +1583,71 @@ export class AcpAdapter implements ProviderAdapter {
 
 export function createAcpAdapter(hooks: AcpProviderHooks, options: AcpAdapterOptions): AcpAdapter {
   return new AcpAdapter(hooks, options);
+}
+
+/** What one tool call has named so far: its kinds, its locations, and every string in its input. */
+interface NamedByToolCall {
+  kinds: Set<string | undefined>;
+  locations: Set<string>;
+  inputStrings: Set<string>;
+}
+
+/** `before`, plus what `call` names. Nothing a call named is ever forgotten. */
+function namedBy(
+  call: AcpToolCall,
+  kind: string | undefined,
+  before: NamedByToolCall | undefined
+): NamedByToolCall {
+  const named: NamedByToolCall = {
+    kinds: new Set(before?.kinds),
+    locations: new Set(before?.locations),
+    inputStrings: new Set(before?.inputStrings),
+  };
+  named.kinds.add(kind);
+  for (const location of call.locations ?? [])
+    named.locations.add(typeof location?.path === 'string' ? location.path : '');
+  const visit = (value: unknown): void => {
+    if (typeof value === 'string') named.inputStrings.add(value);
+    else if (Array.isArray(value)) value.forEach(visit);
+    else if (value && typeof value === 'object') Object.values(value).forEach(visit);
+  };
+  visit(call.rawInput);
+  return named;
+}
+
+/**
+ * Whether a read the agent asks about touches nothing but files in the
+ * session's skills folder, which Switch wrote for it to read. Everything the
+ * call has named, in its announcement, its updates and the request, counts:
+ * it has only ever been a read (or said no kind), it named at least one
+ * location, and every location and every string anywhere in its input is an
+ * absolute path whose real location is inside the folder (`pathScope`, which
+ * counts a file with more than one hard link as outside). Anything else,
+ * whatever the string is, asks. A call on an MCP server is never one of
+ * these: a connector's tools ask whatever they read.
+ */
+function readsOnlySkills(skillsDir: string | null, named: NamedByToolCall): boolean {
+  if (skillsDir === null || named.locations.size === 0) return false;
+  if ([...named.kinds].some((kind) => kind !== undefined && kind !== 'read')) return false;
+  return [...named.locations, ...named.inputStrings].every(
+    (path) => isAbsolute(path) && pathScope(path, { cwd: skillsDir, env: {} }).scope === 'workspace'
+  );
+}
+
+/**
+ * What a failed prompt said, for the room: the agent's own words, without the
+ * class name `String()` puts in front. ACP agents built on the SDK answer an
+ * error thrown in their handler with "Internal error" and the real message in
+ * `data.details`, which is then all that is worth saying.
+ */
+export function promptErrorText(error: unknown): string {
+  if (!(error instanceof JsonRpcError))
+    return error instanceof Error ? error.message : String(error);
+  const data = error.data;
+  const details =
+    typeof data === 'object' && data !== null && 'details' in data && data.details != null
+      ? String(data.details).trim()
+      : '';
+  if (!details) return error.message;
+  return error.message === 'Internal error' ? details : `${error.message}: ${details}`;
 }

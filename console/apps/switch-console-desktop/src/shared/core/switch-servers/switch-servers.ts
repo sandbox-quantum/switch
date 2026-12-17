@@ -247,6 +247,8 @@ export type SwitchAuthConfig = {
   /** Whether anyone may create an account with an email and password. False
    * for a server predating the field. */
   signupEnabled: boolean;
+  /** Whether this server allows self-service account deletion. False on older servers. */
+  accountDeletionEnabled: boolean;
   /** Whether this server allows test-account resets. False on older servers. */
   testAccountResetEnabled: boolean;
   /**

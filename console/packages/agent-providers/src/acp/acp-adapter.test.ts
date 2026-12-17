@@ -1,5 +1,6 @@
 import type * as fs from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { beforeEach, expect, it, vi } from 'vitest';
 import {
@@ -366,6 +367,82 @@ it('auto-approves a tool the hooks place on any session-registered MCP server', 
     outcome: { outcome: 'selected', optionId: 'once' },
   });
   expect(events.filter((e) => e.type === 'request.opened')).toHaveLength(1);
+});
+
+it('allows a read of nothing but files in the session’s skills folder, and asks about any other', async () => {
+  const { mkdtemp, mkdir, rm, writeFile } = await vi.importActual<typeof fs>('node:fs/promises');
+  const root = await mkdtemp(join(tmpdir(), 'acp-skills-'));
+  const skills = join(root, 'switch-skills');
+  await mkdir(join(skills, 'zebra-facts'), { recursive: true });
+  await writeFile(join(skills, 'zebra-facts', 'SKILL.md'), '# Zebras');
+  await writeFile(join(root, 'secret.txt'), 'x');
+  // A connector, whose tools always ask (`echo`).
+  const { adapter, events, server } = await start(
+    { ...dummy, mcpServerOf: (toolCall) => toolCall._meta?.server as string | undefined },
+    {
+      skillsDir: skills,
+      mcpServers: { echo: { transport: 'stdio', command: 'node', args: ['echo.js'] } },
+      connectorMcpServers: ['echo'],
+    }
+  );
+  await adapter.sendTurn({ sessionId: 's', turnId: 't', text: 'go' });
+  const asks: Array<[number, string, string[]]> = [
+    [80, 'read', [join(skills, 'zebra-facts', 'SKILL.md')]],
+    [81, 'read', [join(skills, 'zebra-facts', 'SKILL.md'), join(root, 'secret.txt')]],
+    [82, 'read', [join(skills, '..', 'secret.txt')]],
+    [83, 'read', []],
+    [84, 'edit', [join(skills, 'zebra-facts', 'SKILL.md')]],
+  ];
+  // Announced with a file outside the folder, then asked about with the skill alone.
+  server.notify('session/update', {
+    sessionId: 'native',
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call-85',
+      kind: 'read',
+      status: 'pending',
+      locations: [
+        { path: join(skills, 'zebra-facts', 'SKILL.md') },
+        { path: join(root, 'secret.txt') },
+      ],
+    },
+  });
+  asks.push([85, 'read', [join(skills, 'zebra-facts', 'SKILL.md')]]);
+  asks.push([86, 'read', [join(skills, 'zebra-facts', 'SKILL.md')]]);
+  asks.push([87, 'read', [join(skills, 'zebra-facts', 'SKILL.md')]]);
+  asks.push([88, 'read', [join(skills, 'zebra-facts', 'SKILL.md')]]);
+  asks.push([89, 'read', [join(skills, 'zebra-facts', 'SKILL.md')]]);
+  for (const [id, kind, paths] of asks)
+    server.send({
+      id,
+      method: 'session/request_permission',
+      params: {
+        sessionId: 'native',
+        toolCall: {
+          toolCallId: `call-${id}`,
+          kind,
+          locations: paths.map((path) => ({ path })),
+          // A path in the input the locations leave out.
+          ...(id === 86 && { rawInput: { path: join(root, 'secret.txt') } }),
+          // A bare file name, which the agent reads from its working directory.
+          ...(id === 87 && { rawInput: { path: 'secret.txt' } }),
+          // A read on a connector's MCP server.
+          ...(id === 89 && { _meta: { server: 'echo' } }),
+          // Every input string inside the folder, and a number.
+          ...(id === 88 && {
+            rawInput: { path: join(skills, 'zebra-facts', 'SKILL.md'), limit: 20 },
+          }),
+        },
+        options: [{ optionId: 'once', name: 'Allow once', kind: 'allow_once' }],
+      },
+    });
+  await flush();
+  for (const id of [80, 88])
+    expect(server.received.find((m) => m.id === id)?.result).toEqual({
+      outcome: { outcome: 'selected', optionId: 'once' },
+    });
+  expect(events.filter((e) => e.type === 'request.opened')).toHaveLength(8);
+  await rm(root, { recursive: true, force: true });
 });
 
 it('asks mcpServerOf about a request with its own call, then with the call as it was last placed', async () => {
@@ -1457,4 +1534,40 @@ it('applies a model option saved under the key an aliases hook names', async () 
   expect(
     server.received.filter((m) => m.method === 'session/set_config_option').at(-1)?.params
   ).toEqual({ sessionId: 'native', configId: 'effort', value: 'high' });
+});
+
+it('fails a turn whose closing reply is the error the agent wrote in place of failing', async () => {
+  const { adapter, server, events } = await start({ ...dummy, failedReply: cursorAcp.failedReply });
+  await adapter.sendTurn({ sessionId: 's', turnId: 't1', text: 'go' });
+  const prompt = await server.waitFor('session/prompt');
+  server.notify('session/update', {
+    sessionId: 'native',
+    update: {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: '\n\nUpgrade your plan to continue' },
+    },
+  });
+  server.send({ id: prompt.id, result: { stopReason: 'end_turn' } });
+  await flush();
+  expect(events.find((e) => e.type === 'turn.completed')).toMatchObject({
+    outcome: 'error',
+    message: 'Upgrade your plan to continue',
+  });
+});
+
+it('says what a failed prompt said, without the error class or a bare "Internal error"', async () => {
+  const { adapter, server, events } = await start();
+  await adapter.sendTurn({ sessionId: 's', turnId: 't1', text: 'go' });
+  const prompt = await server.waitFor('session/prompt');
+  const error = {
+    code: -32603,
+    message: 'Internal error',
+    data: { details: 'Rate limit exceeded' },
+  };
+  server.send({ id: prompt.id, error } as Parameters<typeof server.send>[0]);
+  await flush();
+  expect(events.find((e) => e.type === 'turn.completed')).toMatchObject({
+    outcome: 'error',
+    message: 'Rate limit exceeded',
+  });
 });

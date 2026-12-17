@@ -11,6 +11,7 @@ import {
   type AcpToolCall,
 } from '../acp/protocol';
 import type { RuntimeMode } from '../adapter';
+import { cliHasFlag } from '../cli-flag';
 import { execProvider } from '../provider-process';
 import {
   commandOutputs,
@@ -440,15 +441,30 @@ export const junieAcp: AcpProviderHooks = {
   // every session start.
   // On a Switch Cloud box's gateway, the model profile it runs on is written
   // into its home first (`prepareJunieGatewayHome`).
-  launch: async ({ binaryPath, env }) => {
+  launch: async ({ binaryPath, env, skillsDir }) => {
     const prepared = await prepareJunieGatewayHome(env);
     return {
       command: binaryPath,
-      args: ['--acp=true', '--skip-update-check'],
+      // `--skill-location` adds a folder Junie finds skills in, beside its own.
+      args: [
+        '--acp=true',
+        '--skip-update-check',
+        ...(skillsDir ? ['--skill-location', skillsDir] : []),
+      ],
       env: withJunieHome(prepared.env, process.platform),
       ...(prepared.cleanup ? { cleanup: prepared.cleanup } : {}),
     };
   },
+  nativeSkillsDir: true,
+  // Only a Junie whose help names `--skill-location`: an older one would not
+  // start. Asked as it is launched, so the check itself updates nothing.
+  nativeSkillsDirUsable: (env, binaryPath) =>
+    cliHasFlag(
+      binaryPath,
+      ['--skip-update-check', '--help'],
+      '--skill-location',
+      withJunieHome(env, process.platform)
+    ),
   loginCommand: JUNIE_LOGIN,
   terminalLogin: true,
   // The same as `--skip-update-check`: Junie otherwise downloads a newer build

@@ -122,12 +122,39 @@ class TestWhatMayBeReached:
             await _NOTHING_ALLOWED.resolve("mixed.example.com", 443)
 
     @pytest.mark.parametrize(
-        "address", ["169.254.169.254", "fd00:ec2::254", "100.100.100.200"]
+        "address",
+        [
+            "169.254.169.254",
+            "fd00:ec2::254",
+            "100.100.100.200",
+            "64:ff9b::169.254.169.254",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b:1::10.0.0.1",
+            "::ffff:0:169.254.169.254",
+        ],
     )
     async def test_metadata_is_refused_even_when_listed(self, address: str) -> None:
         policy = OutboundPolicy.parse("169.254.0.0/16,fd00::/8,100.64.0.0/10")
         with pytest.raises(OutboundURLRefused, match="metadata"):
             await policy.resolve(address, 80)
+
+    @pytest.mark.parametrize(
+        "address",
+        [
+            "192.88.99.1",
+            "2001::1",
+            "2001:2::1",
+            "2001:10::1",
+            "2001:20::1",
+            "2001:db8::1",
+            "2002:c0a8:101::1",
+        ],
+    )
+    async def test_special_purpose_non_public_addresses_are_refused(
+        self, address: str
+    ) -> None:
+        with pytest.raises(OutboundURLRefused):
+            await _NOTHING_ALLOWED.resolve(address, 443)
 
     async def test_a_name_that_does_not_resolve(
         self, monkeypatch: pytest.MonkeyPatch

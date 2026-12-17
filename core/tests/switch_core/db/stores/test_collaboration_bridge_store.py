@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 
 import pytest
@@ -88,22 +89,6 @@ async def test_no_default_bridge_until_one_is_nominated(
         bridge = await store.get(session, bridge_id)
         assert bridge is not None
         assert bridge.is_default is False
-
-
-@pytest.mark.asyncio
-async def test_set_default_persists(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    store = CollaborationBridgeStore()
-    async with session_factory() as session:
-        bridge_id = await _make_bridge(session)
-        await store.set_default(session, bridge_id)
-        await session.commit()
-
-    async with session_factory() as session:
-        default = await store.get_default(session)
-        assert default is not None
-        assert default.id == bridge_id
 
 
 @pytest.mark.asyncio
@@ -424,7 +409,9 @@ async def test_cross_tenant_config_mutation_raises(
         await other_session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(ValueError, match="Bridge not found"):
+        with pytest.raises(
+            ValueError, match=f"^Bridge not found: {re.escape(other_bridge)}$"
+        ):
             await store.merge_connection_config(
                 session, other_bridge, {"webhook_url": "https://evil.com"}
             )

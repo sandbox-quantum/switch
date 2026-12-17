@@ -115,6 +115,7 @@ async def test_the_retention_loop_reports_while_it_runs(
         await asyncio.wait_for(passes.wait(), 5)
         assert set(_ages(health)) == {
             "messages",
+            "disconnected_rooms",
             "uploads",
             "media",
             "leftovers",

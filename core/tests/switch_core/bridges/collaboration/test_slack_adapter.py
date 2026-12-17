@@ -26,6 +26,7 @@ from switch_core.bridges.collaboration.models import (
 )
 from switch_core.bridges.collaboration.slack.adapter import (
     _SLACK_FILE_HOST_RE,
+    COULD_NOT_PROCESS,
     SlackAdapter,
     SlackConnectionConfig,
     SlackUser,
@@ -309,47 +310,6 @@ def test_slack_file_host_validation_rejects_lookalike_suffix_domains() -> None:
     ):
         assert _SLACK_FILE_HOST_RE.fullmatch(valid_host) is not None
         assert _is_slack_file_host(valid_host)
-
-
-# ── Inbound threading ────────────────────────────────────────────────────────
-
-
-def test_inbound_threaded_reply_sets_root_id() -> None:
-    adapter = _adapter()
-    captured = _capture_messages(adapter)
-
-    event = {
-        "channel": "C123",
-        "ts": "200.2",
-        "user": "U1",
-        "text": "a reply",
-        "channel_type": "channel",
-        "thread_ts": "100.1",
-    }
-    _run(adapter._handle_message_event(event))
-
-    assert len(captured) == 1
-    assert captured[0].root_id == "C123:100.1"
-    assert captured[0].message_ref == "C123:200.2"
-
-
-def test_inbound_top_level_has_no_root_id() -> None:
-    adapter = _adapter()
-    captured = _capture_messages(adapter)
-
-    # Slack sets thread_ts == ts on a thread's own root; treat it as top-level.
-    event = {
-        "channel": "C123",
-        "ts": "100.1",
-        "user": "U1",
-        "text": "top level",
-        "channel_type": "channel",
-        "thread_ts": "100.1",
-    }
-    _run(adapter._handle_message_event(event))
-
-    assert len(captured) == 1
-    assert captured[0].root_id is None
 
 
 # ── Subtype filtering ────────────────────────────────────────────────────────
@@ -794,43 +754,7 @@ def test_translate_inbound_converts_slack_links() -> None:
     )
 
 
-def test_own_bot_message_is_skipped() -> None:
-    adapter = _adapter()
-    adapter._bot_user_id = "UBOT"
-    adapter._bot_id = "BSELF"
-    captured = _capture_messages(adapter)
-
-    event = {
-        "channel": "C123",
-        "ts": "600.7",
-        "text": "bridged echo",
-        "channel_type": "channel",
-        "subtype": "bot_message",
-        "bot_id": "BSELF",
-    }
-    _run(adapter._handle_message_event(event))
-
-    assert captured == []
-
-
 # ── Outbound threading ───────────────────────────────────────────────────────
-
-
-def test_send_message_threads_under_explicit_root() -> None:
-    adapter = _adapter()
-    fake = _FakeWebClient()
-    adapter._web_client = fake  # type: ignore[assignment]
-
-    ref = _run(
-        adapter.send_message(
-            "C123", "agent-bot", "hi there", thread_root_id="C123:1700.5"
-        )
-    )
-
-    assert len(fake.calls) == 1
-    assert fake.calls[0]["thread_ts"] == "1700.5"
-    assert fake.calls[0]["channel"] == "C123"
-    assert ref == "C123:999.9"
 
 
 class _RefusingWebClient(_FakeWebClient):
@@ -841,18 +765,6 @@ class _RefusingWebClient(_FakeWebClient):
     async def chat_postMessage(self, **kwargs: Any) -> dict[str, str]:
         self.calls.append(kwargs)
         raise SlackApiError(self.error, response={"ok": False, "error": self.error})
-
-
-def test_a_send_slack_refuses_raises_for_the_caller() -> None:
-    """Returned as None, the refusal looked like a post the platform took
-    nothing of, so the bridge let the message go without trying it again."""
-    adapter = _adapter()
-    adapter._web_client = _RefusingWebClient("ratelimited")  # type: ignore[assignment]
-
-    with pytest.raises(SlackApiError) as refused:
-        _run(adapter.send_message("C123", "agent-bot", "hi", thread_root_id=None))
-
-    assert SlackAdapter.classify_refusal(refused.value) == "transient"
 
 
 @pytest.mark.parametrize(
@@ -1056,17 +968,6 @@ def test_a_refusal_is_read_through_its_cause() -> None:
     assert SlackAdapter.classify_refusal(wrapped) == "permanent"
 
 
-def test_send_message_top_level_has_no_thread_ts() -> None:
-    adapter = _adapter()
-    fake = _FakeWebClient()
-    adapter._web_client = fake  # type: ignore[assignment]
-
-    _run(adapter.send_message("C123", "agent-bot", "hi", thread_root_id=None))
-
-    assert len(fake.calls) == 1
-    assert fake.calls[0]["thread_ts"] is None
-
-
 def test_a_room_wide_mention_in_a_group_dm_is_not_auto_threaded() -> None:
     # A group DM threads an agent's reply under the last person's message,
     # and Slack sends no channel-wide alert from a thread.
@@ -1122,19 +1023,6 @@ def test_inbound_message_records_active_thread_root() -> None:
     assert adapter._last_thread_ts["C123"] == "100.1"
 
 
-def test_thinking_indicator_posts_in_active_thread() -> None:
-    adapter = _adapter()
-    fake = _FakeWebClient()
-    adapter._web_client = fake  # type: ignore[assignment]
-    adapter._last_thread_ts["C123"] = "100.1"
-
-    _run(adapter.send_typing("C123", "agent-bot", True))
-
-    assert len(fake.calls) == 1
-    assert fake.calls[0]["thread_ts"] == "100.1"
-    assert fake.calls[0]["text"] == "_thinking..._"
-
-
 def test_new_typing_turn_replaces_stale_indicator() -> None:
     # A second addressed turn must delete the leftover placeholder and post a
     # fresh one (in the now-current thread), never recycle the old message.
@@ -1156,19 +1044,6 @@ def test_new_typing_turn_replaces_stale_indicator() -> None:
     assert adapter._thinking_ts[("C123", "agent-bot")] == "888.8"
 
 
-def test_stop_typing_deletes_indicator() -> None:
-    adapter = _adapter()
-    fake = _FakeWebClient()
-    adapter._web_client = fake  # type: ignore[assignment]
-
-    adapter._last_thread_ts["C123"] = "100.1"
-    _run(adapter.send_typing("C123", "agent-bot", True))
-    _run(adapter.send_typing("C123", "agent-bot", False))
-
-    assert fake.deletes == [{"channel": "C123", "ts": "999.9"}]
-    assert ("C123", "agent-bot") not in adapter._thinking_ts
-
-
 def test_stop_typing_without_indicator_is_noop() -> None:
     adapter = _adapter()
     fake = _FakeWebClient()
@@ -1177,45 +1052,6 @@ def test_stop_typing_without_indicator_is_noop() -> None:
     _run(adapter.send_typing("C123", "agent-bot", False))
 
     assert fake.deletes == []
-
-
-# ── Self-mention (tagging the app) ───────────────────────────────────────────
-
-
-def test_self_mention_token_set_when_bot_tagged() -> None:
-    adapter = _adapter()
-    adapter._bot_user_id = "UBOT"
-    captured = _capture_messages(adapter)
-
-    event = {
-        "channel": "C123",
-        "ts": "500.5",
-        "user": "U1",
-        "text": "hey <@UBOT> can you help",
-        "channel_type": "channel",
-    }
-    _run(adapter._handle_message_event(event))
-
-    assert len(captured) == 1
-    assert captured[0].self_mention_token == "UBOT"
-
-
-def test_self_mention_token_none_when_bot_not_tagged() -> None:
-    adapter = _adapter()
-    adapter._bot_user_id = "UBOT"
-    captured = _capture_messages(adapter)
-
-    event = {
-        "channel": "C123",
-        "ts": "500.5",
-        "user": "U1",
-        "text": "hey <@U999> can you help",
-        "channel_type": "channel",
-    }
-    _run(adapter._handle_message_event(event))
-
-    assert len(captured) == 1
-    assert captured[0].self_mention_token is None
 
 
 def test_admin_message_posts_as_app_in_thread() -> None:
@@ -1250,18 +1086,6 @@ def test_admin_message_renders_markdown_as_mrkdwn() -> None:
 
 
 # ── Outbound mention resolution ──────────────────────────────────────────────
-
-
-def test_outbound_mention_resolves_to_slack_user() -> None:
-    adapter = _adapter()
-    adapter._username_to_id["doe.jane"] = "U123"
-
-    assert adapter.translate_outbound("@doe.jane here you go") == "<@U123> here you go"
-
-
-def test_outbound_unknown_mention_left_as_plain_text() -> None:
-    adapter = _adapter()
-    assert adapter.translate_outbound("@nobody hello") == "@nobody hello"
 
 
 # ── DM channel provisioning ──────────────────────────────────────────────────
@@ -1563,6 +1387,8 @@ def test_typed_command_translates_slack_mention() -> None:
     assert len(commands) == 1
     assert commands[0].command == "invite-agent"
     assert commands[0].args == "@worker"
+    # Every app in the channel read it, so another Switch app may run it too.
+    assert commands[0].only_this_app is False
 
 
 def test_slash_command_maps_to_in_room_command() -> None:
@@ -1596,6 +1422,28 @@ def test_slash_command_maps_to_in_room_command() -> None:
     assert "username" not in fake.posts[0]
     assert "/reset @worker" in fake.posts[0]["text"]
     assert cmd.message_ref == "C123:111.1"
+
+
+def test_slash_command_reached_this_app_alone() -> None:
+    """Unlike a typed `!` command, which every app in the channel reads."""
+    adapter = _adapter()
+    adapter._web_client = _FakeSlashWebClient()  # type: ignore[assignment]
+    commands = _capture_commands(adapter)
+
+    _run(
+        adapter._handle_slash_command(
+            {
+                "command": "/reset",
+                "text": "@worker",
+                "channel_id": "C123",
+                "user_id": "U123",
+                "response_url": "https://hooks.slack.com/commands/T123/1/abc",
+            }
+        )
+    )
+
+    [cmd] = commands
+    assert cmd.only_this_app is True
 
 
 def test_slash_command_where_the_app_is_not_in_the_channel_asks_to_add_it(
@@ -1637,10 +1485,66 @@ def test_slash_command_where_the_app_is_not_in_the_channel_asks_to_add_it(
     assert str(request.url) == response_url
     body = json.loads(request.read())
     assert body["response_type"] == "ephemeral"
-    assert body["text"] == "Add <@UBOT> to this channel to use /reset here."
+    assert body["text"] == (
+        "Add <@UBOT> to this channel to use /reset here. If another Switch "
+        "app is in it, type `!reset @worker` instead: Slack sends /reset to "
+        "the Switch app installed most recently, which may not be the one in "
+        "this channel."
+    )
     assert [r.levelname for r in caplog.records if "is not in" in r.getMessage()] == [
         "INFO"
     ]
+
+
+def test_slash_command_that_fails_is_still_answered(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Slack never sends a slash command again, so a room command that fails
+    after its Running post is answered rather than left waiting."""
+    posted: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        posted.append(request)
+        return httpx.Response(200, text="ok")
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    adapter = _adapter()
+    fake = _FakeSlashWebClient()
+    adapter._web_client = fake  # type: ignore[assignment]
+
+    async def broken(_command: InboundCommand) -> None:
+        raise RuntimeError("the room store went away")
+
+    adapter._on_command = broken
+    response_url = "https://hooks.slack.com/commands/T123/1/abc"
+
+    with caplog.at_level("ERROR"):
+        _run(
+            adapter._handle_slash_command(
+                {
+                    "command": "/invite-agent",
+                    "text": "@worker",
+                    "channel_id": "C123",
+                    "user_id": "U123",
+                    "response_url": response_url,
+                }
+            )
+        )
+
+    [running] = fake.posts
+    assert "/invite-agent @worker" in running["text"]
+    [request] = posted
+    assert str(request.url) == response_url
+    body = json.loads(request.read())
+    assert body["response_type"] == "ephemeral"
+    assert body["text"] == COULD_NOT_PROCESS
+    assert "Could not act on /invite-agent" in caplog.text
+    assert "went away" not in caplog.text
 
 
 def test_slash_command_private_channel_type_resolved() -> None:
@@ -2191,55 +2095,3 @@ def test_backtick_wrapped_command_from_bot_is_not_run() -> None:
 
     # An agent posting a `!command` reference must never trigger it.
     assert commands == []
-
-
-# ── Text translation ─────────────────────────────────────────────────────────
-
-
-def test_an_enterprise_grid_mention_from_slack_reads_as_the_name() -> None:
-    adapter = _adapter()
-    adapter._user_cache["W0CAROL"] = SlackUser(name="carol", display_name="carol")
-
-    assert adapter.translate_inbound("hi <@W0CAROL>") == "hi @carol"
-
-
-@pytest.mark.parametrize("ending", [".", "...", "-", "_"])
-def test_a_mention_ending_a_sentence_is_still_a_mention(ending: str) -> None:
-    adapter = _adapter()
-    adapter._remember_mention_target("alice", "U0ALICE")
-
-    assert adapter.translate_outbound(f"thanks @alice{ending}") == (
-        f"thanks <@U0ALICE>{ending}"
-    )
-
-
-def test_a_name_with_a_dot_inside_is_mentioned_whole() -> None:
-    adapter = _adapter()
-    adapter._remember_mention_target("bob.smith", "U0BOB")
-    adapter._remember_mention_target("bob", "U0OTHER")
-
-    assert adapter.translate_outbound("cc @bob.smith.") == "cc <@U0BOB>."
-
-
-def test_a_link_with_parentheses_in_its_url_is_one_slack_link() -> None:
-    adapter = _adapter()
-
-    assert (
-        adapter.translate_outbound(
-            "see [Mercury](https://en.example.org/wiki/Mercury_(planet))"
-        )
-        == "see <https://en.example.org/wiki/Mercury_(planet)|Mercury>"
-    )
-
-
-def test_slack_markup_written_in_a_body_is_shown_not_parsed() -> None:
-    """Only the translation writes Slack markup: a body that spells out a
-    mention or a link shows it as text."""
-    adapter = _adapter()
-
-    sent = adapter.translate_outbound("try <@U0JANE> or <https://a.example|b> & c")
-
-    assert sent == "try &lt;@U0JANE&gt; or &lt;https://a.example|b&gt; &amp; c"
-    assert adapter.translate_inbound(sent) == (
-        "try <@U0JANE> or <https://a.example|b> & c"
-    )

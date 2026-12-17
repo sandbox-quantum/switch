@@ -148,7 +148,9 @@ describe("ResourcesPage", () => {
 
     expect(await screen.findByText("1 reference")).toBeTruthy();
     expect(screen.queryByRole("tab", { name: "Skills" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Import skill/i })).toBeNull();
     expect(gets(calls, "/skills")).toBe(0);
+    expect(gets(calls, "/skills/limits")).toBe(0);
   });
 
   describe("References", () => {

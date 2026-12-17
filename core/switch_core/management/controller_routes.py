@@ -63,6 +63,10 @@ from switch_core.connections.broker import ServiceBroker, get_service_broker
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import AuditEvent, ServiceTokenIssuance, Tenant
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.skill_blob_store import (
+    clear_storage_omissions,
+    consume_storage_omissions,
+)
 from switch_core.delivery.rest_notice import (
     MAX_REST_KEY_LENGTH,
     MAX_STOPPED,
@@ -387,7 +391,13 @@ async def get_assignment(
     session: Session,
     if_none_match: Annotated[str | None, Header()] = None,
 ) -> Response:
+    clear_storage_omissions(session)
     assignment = await management.assignment(session, principal)
+    if consume_storage_omissions(session):
+        # A skill was omitted due to a missing or corrupt object in storage.
+        # Omit the ETag and never return 304 so the controller re-pulls in full
+        # on its next sync and heals once the object is readable again.
+        return JSONResponse(assignment)
     revision = assignment["revision"]
     headers = {"ETag": _etag(revision)}
     if _etag_matches(if_none_match, revision):

@@ -7,11 +7,12 @@ import type { Command, CommandStatus, Session, Snapshot } from '@switch-console/
 import { z } from 'zod';
 import type { ProviderAdapter, ProviderSessionStartInput } from '../adapter';
 import { ActivityReporter, type Report } from './activity-reporter';
+import { liveSecretNotice, readSecretGrants, receiveSessionSecrets } from './agent-secrets';
 import { readStagedAttachment, stageAttachment, MAX_ATTACHMENT_BYTES } from './attachments';
 import { cliToolsBase, pinnedBinary } from './cli-binaries';
 import { HostWaker } from './handoff';
 import { agentHasOwnUser } from './host-permissions';
-import { removeClaudeSkillsPlugin } from './managed-skills';
+import { removeClaudeSkillsPlugin, removeSessionSkillsDir } from './managed-skills';
 import { describeToolsFor } from './mcp-tool-descriptions';
 import type { TicketJudge } from './ownership-lock';
 import { Redactions } from './redaction';
@@ -49,10 +50,12 @@ import {
 } from './session-channel';
 import { HostedSession, type SessionHostBox } from './session-host';
 import { startSessionMcp } from './session-mcp';
+import { removeSessionSecretsAt, writeSessionSecretFile } from './session-secret-files';
 import { owedSessionStart, settleSessionStart, type OwedSessionStart } from './session-start';
 import {
   needsGitHubHelpers,
   prepareSharedConfig,
+  readSharedCredentials,
   type SessionServices,
   type SharedHostConfig,
 } from './shared-config';
@@ -121,6 +124,8 @@ export type SharedHostOptions = {
   redactions: Redactions;
   /** Its services falling back to the machine's own sign-in, shown in the session once it is up. */
   serviceNotices: ServiceNotices;
+  /** The session's private secrets folder (`SWITCH_SECRETS_DIR`); null where it has none. */
+  secretsDir: string | null;
   /** Box mode only; absent, the host behaves as on Console's own hosts. */
   box?: SharedHostBox;
 };
@@ -263,12 +268,14 @@ export const READ_ONLY_SWITCH_TOOLS = new Set([
   'list_linked_rooms',
   'list_machines',
   'list_managed_agents',
+  'list_my_secrets',
   'list_participants',
   'list_reference_types',
   'list_references',
   'list_roles',
   'list_room_groups',
   'list_rooms',
+  'list_skills',
   'list_templates',
   'load_internal_documents',
   'read_context',
@@ -831,6 +838,8 @@ export async function runSharedHost(
           `Could not give session ${options.session.sessionId} its changed instructions as a developer message (${error instanceof Error ? error.message : String(error)}); it is told with its next room message instead.`
         );
       }
+    /** Secrets given while the session runs, told with its next room message. */
+    const secretNotes: string[] = [];
     // ── Telling a conversation the instructions of the rooms it is in ─────
     let toldRooms = await readToldRoomInstructions(options.root);
     const roomInstructionsTold = async (rooms: Record<string, string>): Promise<void> => {
@@ -1076,7 +1085,8 @@ export async function runSharedHost(
           }
         }
         const room = await roomInstructionsFor(event.roomId);
-        const preface = [instructionsNote, room.note].filter((note) => note !== null);
+        const told = secretNotes.splice(0);
+        const preface = [instructionsNote, ...told, room.note].filter((note) => note !== null);
         const snapshot = host!.snapshot();
         const command = roomCommand({
           agentId,
@@ -1100,7 +1110,7 @@ export async function runSharedHost(
           if (instructionsNote !== null) await instructionsTold();
           if (room.instructions !== null)
             await roomInstructionsTold({ ...toldRooms, [event.roomId]: room.instructions });
-        }
+        } else secretNotes.unshift(...told);
         await inbox.acknowledge(event);
       }
     };
@@ -1167,6 +1177,17 @@ export async function runSharedHost(
         return { accepted: true };
       },
       snapshot: async () => host!.snapshot(),
+      notice: async ({ message }) => host!.serviceFallback(message),
+      'agent-secret': async ({ secret }) => {
+        if (options.secretsDir === null)
+          throw new Error('This session has no secrets folder to write a secret into.');
+        options.redactions.add(secret.value);
+        await writeSessionSecretFile(options.secretsDir, secret.scope.name, secret.value);
+        const notice = liveSecretNotice(secret.scope.name);
+        secretNotes.push(notice);
+        options.serviceNotices.raise(notice);
+        return null;
+      },
       reasoning: async ({ turnIds }) => host!.reasoning(turnIds),
       ...(options.box
         ? {
@@ -1397,7 +1418,31 @@ export async function hostSessionProcess(input: {
   let endpoint: ServiceEndpointServer | null = null;
   let vendors: VendorServers | null = null;
   let clis: VendorServers | null = null;
+  let secretsDir: string | null = null;
+  let failed: { error: unknown } | null = null;
   try {
+    // The parent answers only a host that has said which session it runs.
+    parent.identify({
+      agentId: config.session.agentId,
+      sessionId: config.session.sessionId,
+      hostId: config.session.hostId,
+      epoch: config.session.epoch,
+    });
+    const secrets = await receiveSessionSecrets({
+      sessionId: config.session.sessionId,
+      ask: parent.ask,
+      readGrants: async () => {
+        const credentials = await readSharedCredentials(config);
+        return readSecretGrants({
+          endpoint: credentials.SWITCH_API_ENDPOINT,
+          token: credentials.SWITCH_API_TOKEN,
+          agentId: credentials.SWITCH_AGENT_ID,
+        });
+      },
+      redactions,
+      notices: serviceNotices,
+    });
+    secretsDir = secrets.filesDir;
     const { grants, unavailable } = input.services;
     vendors = await startVendorServers({
       grants,
@@ -1456,9 +1501,14 @@ export async function hostSessionProcess(input: {
       endpoint && { endpoint, execPath: process.execPath, entrypoint: input.entrypoint },
       { ...vendors.specs, ...clis.specs },
       (secret) => redactions.add(secret),
+      secrets.env,
       box?.sharedConfigBox
     );
     for (const notice of prepared.notices) serviceNotices.raise(notice);
+    if (secrets.filesDir !== null) prepared.input.env.SWITCH_SECRETS_DIR = secrets.filesDir;
+    prepared.input.systemContext = [prepared.input.systemContext, ...secrets.context]
+      .filter(Boolean)
+      .join('\n\n');
     // The people watching see it as a notice; the agent reads it with the
     // context it resumes under, so it does not go looking for tools it no
     // longer has.
@@ -1486,18 +1536,40 @@ export async function hostSessionProcess(input: {
         instructions: config.execution?.instructions ?? null,
         redactions,
         serviceNotices,
+        secretsDir: secrets.filesDir,
         ...(box ? { box: box.sharedHostBox } : {}),
       },
       input.adapter,
       input.signal
     );
-  } finally {
-    await removeClaudeSkillsPlugin(input.root, config.session.sessionId).catch(() => undefined);
-    await clis?.close();
-    await vendors?.close();
-    await endpoint?.close();
-    await mcp.close();
+  } catch (error) {
+    failed = { error };
   }
+  const failures: unknown[] = [];
+  for (const cleanup of [
+    () => removeClaudeSkillsPlugin(input.root, config.session.sessionId).catch(() => undefined),
+    () => removeSessionSkillsDir(input.root).catch(() => undefined),
+    () => (secretsDir === null ? undefined : removeSessionSecretsAt(secretsDir)),
+    () => clis?.close(),
+    () => vendors?.close(),
+    () => endpoint?.close(),
+    () => mcp.close(),
+  ])
+    await Promise.resolve()
+      .then(cleanup)
+      .catch((error: unknown) => failures.push(error));
+  for (const failure of failures)
+    console.error(
+      `Session ${config.session.sessionId} did not clean up after itself: ${failure instanceof Error ? failure.message : String(failure)}`
+    );
+  // The session's own failure is the one thrown; one in cleaning up after it is logged above.
+  if (failed) throw failed.error;
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1)
+    throw new AggregateError(
+      failures,
+      `Session ${config.session.sessionId} did not clean up after itself.`
+    );
 }
 
 /** Whether the parent found a `once` room reply already in the room and did not post it. */

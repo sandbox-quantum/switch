@@ -33,6 +33,7 @@ describe('the GA five, as before provider capabilities became data', () => {
       'junie',
       'kiro',
       'mistral-vibe',
+      'muse',
       'pi',
       'qwen',
     ];

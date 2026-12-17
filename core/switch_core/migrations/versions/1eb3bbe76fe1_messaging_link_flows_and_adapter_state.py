@@ -26,7 +26,7 @@ Expand only: a release from before this revision never reads the new column
 or tables, and makes no Signal install for the new index to refuse.
 
 Revision ID: 1eb3bbe76fe1
-Revises: 82b2eb7cd84f
+Revises: a4d8e2f19c3b
 Create Date: 2026-12-14 12:00:00.000000
 
 """
@@ -38,7 +38,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "1eb3bbe76fe1"
-down_revision: str | None = "82b2eb7cd84f"
+down_revision: str | None = "a4d8e2f19c3b"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True

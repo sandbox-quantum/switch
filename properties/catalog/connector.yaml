@@ -9,9 +9,7 @@ properties:
     formality: semi-formal
     levels: [code, system]
     owner: platform
-    status: proposed
-    gaps:
-      system: no lane asks for service tokens through the agent routes
+    status: checked
     notes: >
       Security-critical (`connections/broker.py`). The code-level machine
       holds a reference model of who may hold what, and checks every issue
@@ -23,7 +21,11 @@ properties:
       grant. Outside the broker, key rotation re-encrypts the secrets in place
       and the one-off GitHub move reads the account id from the old rows; the
       static half of the check names both and fails on any other code that
-      decrypts a connection's secret or an issued token.
+      decrypts a connection's secret or an issued token. At the system level,
+      `src/fast/service-tokens.ts` (`serviceTokenAccess`) exercises the live
+      agent service-grant and service-token routes for ungranted agents,
+      cross-agent callers, unauthenticated callers, and non-owner grant
+      attempts.
   - id: connector.refresh-single-flight
     title: Concurrent requests refresh a token once
     statement: >

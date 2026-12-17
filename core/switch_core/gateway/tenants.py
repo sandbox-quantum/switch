@@ -239,6 +239,7 @@ from switch_core.organization_invite_link_notices import (
 )
 from switch_core.private_channel_rooms import PrivateChannelRooms, notice_poster
 from switch_core.room_service import RoomService
+from switch_core.skill_storage import best_effort_delete_workspace_skill_objects
 from switch_core.telemetry import emit_after_commit, emit_safely
 from switch_core.telemetry.ages import age_days, age_hours
 from switch_core.telemetry.people import (
@@ -922,6 +923,7 @@ async def delete_tenant(
         await session.rollback()
         raise HTTPException(status_code=409, detail=str(refused)) from None
     await session.commit()
+    await best_effort_delete_workspace_skill_objects(tenant_id)
     logger.info("Admin %s deleted workspace %s", user.id, tenant_id)
     emit_safely(
         current_telemetry(),
@@ -1915,7 +1917,7 @@ async def list_invitations(
     """Every invitation of the bound tenant. Admins only."""
     _require_bound_tenant(tenant_id)
     invitations = await invitation_store.list_for_tenant(session)
-    return [_invitation_detail(i) for i in invitations]
+    return [_invitation_detail(i) for i in invitations if i.tenant_id == tenant_id]
 
 
 def _keyed_id_key_or_none(request: Request) -> KeyedIdKey | None:
@@ -1986,8 +1988,12 @@ async def revoke_invitation(
     organization invite link is its organization's to revoke, recorded in
     its audit log, so it is refused here (and not listed)."""
     _require_bound_tenant(tenant_id)
-    found = await session.get(Invitation, invitation_id)
-    if found is not None and found.organization_link:
+    found = await invitation_store.get_in_tenant(session, tenant_id, invitation_id)
+    if found is None or found.tenant_id != tenant_id:
+        raise HTTPException(
+            status_code=404, detail=f"Invitation not found: {invitation_id}"
+        )
+    if found.organization_link:
         raise HTTPException(status_code=409, detail=ORGANIZATION_LINK_ELSEWHERE)
     try:
         invitation = await invitation_store.revoke(session, invitation_id)

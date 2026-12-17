@@ -51,6 +51,9 @@ export { createOpencodeAdapter, OpencodeAdapter } from './opencode/opencode-adap
 export type { OpencodeSkill } from './opencode/server';
 export type { CodexAdapterOptions } from './codex/codex-adapter';
 export { CodexAdapter, createCodexAdapter } from './codex/codex-adapter';
+export type { MuseAdapterOptions } from './muse/muse-adapter';
+export { createMuseAdapter, MUSE_BASE_URL_ENV, MuseAdapter } from './muse/muse-adapter';
+export { checkMuseSignIn, MUSE_LOGIN, museAuthFilePath, museConfigDir } from './muse/sign-in';
 export type { PiAdapterOptions } from './pi/pi-adapter';
 export { createPiAdapter, PiAdapter } from './pi/pi-adapter';
 export { AcpAdapter, createAcpAdapter } from './acp/acp-adapter';
@@ -218,6 +221,31 @@ export {
   sealProviderLogin,
   type SealingKeyPair,
 } from './sealed-login';
+export {
+  MAX_SECRET_CIPHERTEXT_BYTES,
+  MAX_SECRET_VALUE_BYTES,
+  openAgentSecret,
+  recordSecretCheck,
+  SECRET_OFFLINE_GRACE_MS,
+  type SecretDelivery,
+  type SecretInstant,
+  secretInstantNow,
+  type SecretLease,
+  secretLeaseEnded,
+  type SecretScope,
+  sealAgentSecret,
+  secretNameProblem,
+  validateSecretScope,
+} from './sealed-secret';
+export {
+  createSessionSecretsDir,
+  removeSessionSecretFile,
+  removeSessionSecrets,
+  sessionSecretsBase,
+  sessionSecretsDir,
+  sweepSessionSecrets,
+  writeSessionSecretFile,
+} from './host/session-secret-files';
 export {
   type GoogleCredentials,
   googleCredentialsSchema,

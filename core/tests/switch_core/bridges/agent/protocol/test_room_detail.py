@@ -86,6 +86,11 @@ class _FakeRoomStore:
     async def get_join_event_listeners(self, session: Any, room_id: str) -> list[str]:
         return []
 
+    async def agent_settings_in_room(
+        self, session: Any, room_id: str
+    ) -> dict[str, dict]:
+        return {}
+
     async def list_aliases(self, session: Any, room_id: str) -> dict[str, str]:
         return {}
 

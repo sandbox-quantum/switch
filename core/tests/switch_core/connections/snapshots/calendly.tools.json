@@ -1,0 +1,240 @@
+{
+  "service": "calendly",
+  "measured_at": "2026-12-11",
+  "tools": [
+    {
+      "name": "availability-get_user_availability_schedule",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "availability-list_user_availability_schedules",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "availability-list_user_busy_times",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "event_types-get_event_type",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "event_types-list_event_type_availability_schedule",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "event_types-list_event_type_available_times",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "event_types-list_event_types",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "list_calendly_skills",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "load_calendly_skill",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "locations-list_user_meeting_locations",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "meetings-get_event",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "meetings-get_event_invitee",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "meetings-get_invitee_no_show",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "meetings-list_event_invitees",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "meetings-list_events",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "notetaker-get_recap",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "notetaker-get_recap_transcript",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "notetaker-list_recaps",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "organizations-get_organization",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "organizations-get_organization_membership",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "organizations-list_organization_invitations",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "organizations-list_organization_memberships",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "routing_forms-get_routing_form",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "routing_forms-get_routing_form_submission",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "routing_forms-list_routing_form_submissions",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "routing_forms-list_routing_forms",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "users-get_current_user",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "users-get_user",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "expected_tier": "read"
+    },
+    {
+      "name": "event_types-create_event_type",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "meetings-create_invitee_no_show",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "scheduling_links-create_single_use_scheduling_link",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "expected_tier": "write"
+    },
+    {
+      "name": "event_types-update_event_type",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "event_types-update_event_type_availability_schedule",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "meetings-cancel_event",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "meetings-create_invitee",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "meetings-delete_invitee_no_show",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "shares-create_share",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "destructive"
+    },
+    {
+      "name": "organizations-create_organization_invitation",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "never"
+    },
+    {
+      "name": "organizations-revoke_organization_invitation",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "expected_tier": "never"
+    }
+  ]
+}

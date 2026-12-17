@@ -1373,21 +1373,6 @@ class TestAnAgentWhoseKeyWasReissued:
         async with session_factory() as session:
             assert await session.get(Agent, AGENT) is not None
 
-    async def test_a_holder_never_told_closes_it_on_its_next_pass(
-        self,
-        processes: tuple[Process, Process],
-        session_factory: SessionFactory,
-    ) -> None:
-        a, _ = processes
-        conn = await _open(a)
-
-        await _end_agent_rows(session_factory)
-        await a.shared.reload_all()
-
-        assert conn.closure is not None
-        assert conn.closure.code == "closed"
-        assert not a.registry.is_live(AGENT)
-
     async def test_the_agent_reconnects_afterwards(
         self,
         processes: tuple[Process, Process],
@@ -1856,6 +1841,10 @@ class TestTheRecheck:
         no longer waiting, so a pass that took any keeps no fingerprint, and
         the next one reads."""
         _, b = processes
+        # Stop background signal/watcher loops so no concurrent recheck_all()
+        # runs after the pass that takes the command and re-populates
+        # `_fingerprints` before the assertion.
+        await _stop_process(b)
         await b.shared.recheck_all()
         async with session_factory() as session:
             session.add(

@@ -312,12 +312,34 @@ contracts:
     # (`AddressBody`, `TestBody`), and adding and changing one (`CreateBody`,
     # `PatchBody`, with its `Links`).
     #
+    # Revision 17 adds Library skill import/re-import routes (with preview_sha256
+    # confirmation), configurable skill limits (`GET /skills/limits`), and
+    # source_kind/edited_since_import/delivery_warning fields on skills.
+    #
+    # Revision 18 adds sharing a Library skill with the workspace: the
+    # `share`, `unshare` and `duplicate` routes of a skill, the `scope` of
+    # the skills list, and the owner, sharing and kept-copy fields on a skill.
+    # It also adds `destructive_mode` and `allowed_destructive_tools` to
+    # `GrantBody` for 3-tier Read / Write / Destructive connector grants.
+    #
+    # Revision 19 adds an owner updating their cloud device now
+    # (`MachineUpdateRequest`: `mode`, `seen_busy`, `keep_waiting`, `target`).
+    # A new route: a server without it answers 404, and the apps then show the
+    # version without the button; `accepts` is unchanged, so an older Switch
+    # Console is never refused.
+    #
+    # Revision 20 adds a person's own secrets and their grants to that
+    # person's agents (`CreateSecretRequest`, `PutSecretGrantRequest`,
+    # `SecretExpiryRequest`, `SecretNoteRequest`, with the `SealedSecret` and
+    # `SecretScope` they carry), and records `SealedLogin` where it now lives,
+    # unchanged.
+    #
     # A strict request body changing is the change most easily missed, so
     # core/tests/switch_core/gateway/test_gateway_api_revision.py fails until
     # it is recorded against a raised `speaks`.
     artifacts:
-      switch-core: { speaks: 16, accepts: 2 }
-      switch-console: { speaks: 16, accepts: 1 }
+      switch-core: { speaks: 20, accepts: 2 }
+      switch-console: { speaks: 20, accepts: 1 }
 
   stack-compose:
     description: >-

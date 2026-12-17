@@ -418,7 +418,16 @@ so a key OpenAI turns down never replaces one that works.
   `agy` CLI only, not the retired `antigravity-acp`) gets `AGY_ADC_AUTH=true`,
   `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_QUOTA_PROJECT` (the project),
   `GOOGLE_CLOUD_LOCATION` (the region) and the same
-  `GOOGLE_APPLICATION_CREDENTIALS`, with `GEMINI_API_KEY` blanked.
+  `GOOGLE_APPLICATION_CREDENTIALS`, with `GEMINI_API_KEY` blanked. Each agy
+  process also gets `BAICODE_MANAGEMENT_ENDPOINT_URL`, pointing at a loopback
+  relay in the agent host that passes agy's Business AI Code calls to Google
+  unchanged, but answers Google's refusal to bill the model catalog to a
+  project the account may not use (`USER_PROJECT_DENIED`) as the service
+  being turned off, so agy 1.5.30 and later run on their built-in model list
+  rather than none (`agent-providers/src/antigravity/model-catalog-relay.ts`).
+  The relay reaches Google through the proxy agy is set to use
+  (`HTTPS_PROXY`). Node before 22.21 (or 24.5 on Node 24) cannot, so there
+  agy behind a proxy runs without the relay, and the host log says so.
 - Claude can also be given an Amazon Bedrock login, on a server with the
   `additional_agent_providers` flag on: a Bedrock API key, the AWS region it
   was made in, and optionally a model (a Bedrock model or inference profile
@@ -433,8 +442,8 @@ so a key OpenAI turns down never replaces one that works.
   each `provider.login` and `provider.recheck`. When Switch cannot be reached,
   the login already held is kept.
 - A controller whose credential is handed over (`--credential-stdin`) keeps no
-  key across starts, so it registers none and uses only the machine's own
-  logins.
+  key across starts unless its parent hands one over with it (`--sealing-key-stdin`), so without one
+  it registers none and uses only the machine's own logins.
 
 #### Signing a provider in through a browser
 
@@ -664,7 +673,10 @@ switch-agent-controller run \
   `--server`. Only the server moves this way; a different controller id is
   still refused.
 - `--credential-stdin` reads the controller credential from stdin, to the end of
-  the pipe, and keeps it in memory only (the memory secret store). The parent
+  the pipe, and keeps it in memory only (the memory secret store). With
+  `--sealing-key-stdin` it is JSON `{"credential", "sealingKey": {"publicKey",
+  "privateKey"}}` from a parent that keeps the machine's sealing keypair
+  (Console does), which the controller then uses and registers as its own. The parent
   writes it and closes the pipe; the controller gives up after 10 s, and refuses a
   terminal. Nothing is written to `secrets/`, and nothing goes into the
   environment, so the agent hosts and sessions the controller starts never inherit

@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict
+from pydantic import AfterValidator, BaseModel, ConfigDict, SecretStr
 
 from switch_core.sessions.attachments import normalise_mime_type
 
@@ -294,6 +294,11 @@ class InboundCommand(BaseModel):
     # pending Discord interaction). None when the platform gives the command
     # no private reply; `PlatformAdapter.answer_command` is what reads it.
     reply_ref: str | None = None
+    # The command reached this app alone: a slash command, which the platform
+    # hands to the one app it belongs to (Slack, Discord). False for a command
+    # typed in the channel, which every app there reads, so another Switch
+    # app in the same channel may run it as well.
+    only_this_app: bool = False
 
 
 @dataclass(frozen=True)
@@ -351,6 +356,30 @@ class InboundInteraction(BaseModel):
     # the press again and different for the next press (Slack's trigger_id,
     # Discord's interaction id). None where the platform gives none.
     interaction_id: str | None = None
+
+
+class SecretForm(BaseModel):
+    """The form an agent's owner answers its secret request in, on a platform
+    that opens one (`PlatformAdapter.opens_secret_forms`). Everything shown
+    is for the owner's eyes: they asked to see it by pressing Answer."""
+
+    request_id: str
+    agent_name: str
+    name: str
+    purpose: str
+
+
+class InboundSecretAnswer(BaseModel):
+    """A submitted `SecretForm`. The value is a `SecretStr`, so neither a
+    repr nor a validation error ever shows it."""
+
+    channel_id: str
+    sender_id: str
+    sender_name: str
+    # Where a reply goes beside the press, as `InboundInteraction.thread_ref`.
+    thread_ref: str | None
+    request_id: str
+    value: SecretStr
 
 
 class InboundAgentJoin(BaseModel):

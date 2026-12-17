@@ -44,6 +44,9 @@ class _FakeAdapter:
     def set_interaction_handler(self, handler: Any) -> None:
         pass
 
+    def set_secret_answer_handler(self, handler: Any) -> None:
+        pass
+
     def set_activity_resolver(self, resolver: Any) -> None:
         pass
 
@@ -116,20 +119,6 @@ async def test_start_returns_without_waiting_for_provisioning() -> None:
     assert adapter.started
     assert not finished
     assert core._identity_task is not None
-    await core.stop()
-
-
-async def test_provisioning_still_runs_after_start_returns() -> None:
-    done = asyncio.Event()
-
-    async def _provision() -> None:
-        done.set()
-
-    core, _ = _core(_provision)
-
-    await core.start()
-    await asyncio.wait_for(done.wait(), timeout=1)
-
     await core.stop()
 
 

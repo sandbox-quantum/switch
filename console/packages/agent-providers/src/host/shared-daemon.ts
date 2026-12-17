@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { hostBoxMode, insideBox } from '../box-mode';
-import { stopProvidersOnTermination } from '../provider-process';
+import { runProviderCleanups, stopProvidersOnTermination } from '../provider-process';
 import { isProviderRuntime, providerRuntime, withSelfUpdateOff } from '../providers/registry';
 import { loginCommandOf } from '../readiness';
 import { startFailure } from '../sign-in-guidance';
@@ -338,6 +338,11 @@ async function main(): Promise<void> {
       );
     const stop = new AbortController();
     onStopRequest(() => stop.abort(), resolve(root));
+    // `onStopRequest` handles SIGTERM/SIGINT; catch SIGHUP too so graceful
+    // teardown runs, and flush any remaining sync cleanups (e.g. temp config
+    // homes) if `process.exit()` cuts shutdown short.
+    process.once('SIGHUP', () => stop.abort());
+    process.once('exit', runProviderCleanups);
     // Started by a parent that talks to it: it goes when the parent goes.
     process.on('disconnect', () => stop.abort());
     try {

@@ -8,6 +8,7 @@ import DeleteWorkspaceSection from "./DeleteWorkspaceSection";
 import PeopleSection from "./PeopleSection";
 import PrivateChannelRoomsSection from "./PrivateChannelRoomsSection";
 import RetentionSection from "./RetentionSection";
+import SkillSharingSection from "./SkillSharingSection";
 
 /** Retention, for any admin, and erasing people's data, which like setting a
  * retention window takes an admin's own membership. */
@@ -31,6 +32,13 @@ function RoomsSections({ tenant }: { tenant: TenantMembership }) {
   const { capabilities } = useAuth();
   if (!capabilities.administersWorkspace) return null;
   return <PrivateChannelRoomsSection tenantId={tenant.id} />;
+}
+
+/** Whether members can share skills, for any admin where skills are on. */
+function SkillsSections() {
+  const { capabilities } = useAuth();
+  if (!capabilities.administersWorkspace || !capabilities.features.skills) return null;
+  return <SkillSharingSection />;
 }
 
 function DeleteSection({ tenant }: { tenant: TenantMembership }) {
@@ -88,6 +96,7 @@ export default function WorkspaceGeneralPage() {
         <WorkspaceNameField tenant={tenant} />
         <DataProtectionSections tenant={tenant} />
         <RoomsSections tenant={tenant} />
+        <SkillsSections />
         <DeleteSection tenant={tenant} />
       </Stack>
     </Box>

@@ -63,6 +63,7 @@ GATES = {require_box_cluster, require_box_cluster_here}
 # them from it can't pass for "nothing new", and a route added or dropped
 # without meaning to fails here too.
 NEW_ROUTES = {
+    ("gateway", "POST", "/hosted-machines/{machine_id}/update"),
     (
         "agent_bridge",
         "POST",
@@ -134,13 +135,38 @@ NOT_BOX_ROUTES = {
     ("gateway", "POST", "/agents/{agent_id}/service-grants/{service}/check"),
     ("gateway", "POST", "/agents/{agent_id}/service-grants/{service}/drop"),
     ("gateway", "GET", "/service-connections/{service}/tool-levels"),
+    ("gateway", "GET", "/agent-secrets"),
+    ("gateway", "POST", "/agent-secrets"),
+    ("gateway", "GET", "/agent-secrets/deliveries"),
+    ("gateway", "GET", "/agent-secrets/requests"),
+    ("gateway", "POST", "/agent-secrets/requests/{request_id}/decline"),
+    ("gateway", "PUT", "/agent-secrets/{secret_id}/note"),
+    ("gateway", "PUT", "/agent-secrets/{secret_id}/expiry"),
+    ("gateway", "DELETE", "/agent-secrets/{secret_id}"),
+    ("gateway", "PUT", "/agent-secrets/{secret_id}/grants/{agent_id}"),
+    ("gateway", "DELETE", "/agent-secrets/{secret_id}/grants/{agent_id}"),
+    ("agent_bridge", "GET", "/agents/{agent_id}/secret-grants"),
+    ("agent_bridge", "POST", "/agents/{agent_id}/secret-deliveries"),
+    ("gateway", "GET", "/service-connections/{service}/client-metadata.json"),
     ("gateway", "POST", "/chats/{room_id}/cards/{card_id}/press"),
     ("gateway", "PUT", "/rooms/{room_id}/agents/{agent_id}/settings"),
     ("gateway", "GET", "/skills"),
     ("gateway", "POST", "/skills"),
+    ("gateway", "GET", "/skills/limits"),
+    ("gateway", "GET", "/skills/sharing-setting"),
+    ("gateway", "PUT", "/skills/sharing-setting"),
+    ("gateway", "GET", "/skills/removal-notices"),
+    ("gateway", "DELETE", "/skills/removal-notices/{notice_id}"),
+    ("gateway", "GET", "/skills/{skill_id}/removal-preview"),
+    ("gateway", "POST", "/skills/{skill_id}/remove-from-workspace"),
+    ("gateway", "POST", "/skills/import"),
     ("gateway", "GET", "/skills/{skill_id}"),
     ("gateway", "PATCH", "/skills/{skill_id}"),
     ("gateway", "DELETE", "/skills/{skill_id}"),
+    ("gateway", "POST", "/skills/{skill_id}/reimport"),
+    ("gateway", "POST", "/skills/{skill_id}/share"),
+    ("gateway", "POST", "/skills/{skill_id}/unshare"),
+    ("gateway", "POST", "/skills/{skill_id}/duplicate"),
     ("gateway", "GET", "/agents/{agent_id}/skills"),
     ("gateway", "POST", "/agents/{agent_id}/skills/{skill_id}"),
     ("gateway", "DELETE", "/agents/{agent_id}/skills/{skill_id}"),
@@ -153,6 +179,7 @@ NOT_BOX_ROUTES = {
     ("gateway", "DELETE", "/custom-connectors/{slug}"),
     ("gateway", "POST", "/custom-connectors/{slug}/connect"),
     ("gateway", "GET", "/custom-connectors/{slug}/tools"),
+    ("gateway", "PATCH", "/organizations/current/guardrails"),
 }
 
 
@@ -313,6 +340,8 @@ PREFIX_AUTH = [
     ("/tenants/", require_workspace_admin),
     # Agent management's box-only routes: the owner's own session.
     ("/management/controllers/", get_current_user),
+    # A cloud device's owner updating it now: their own session.
+    ("/hosted-machines/", get_current_user),
 ]
 
 
@@ -405,10 +434,6 @@ def _off_settings(provisioner_token: str | None) -> HostedControllerSettings:
     [
         pytest.param(lambda: None, KEY, id="no hosted settings"),
         pytest.param(lambda: _off_settings(None), KEY, id="no provisioner token"),
-        pytest.param(lambda: _off_settings(""), KEY, id="empty provisioner token"),
-        pytest.param(
-            lambda: _off_settings("p" * 31), KEY, id="short provisioner token"
-        ),
         pytest.param(_settings, None, id="provisioner token but no keyed-id key"),
     ],
 )

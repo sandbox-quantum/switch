@@ -503,12 +503,14 @@ export interface UpdateRoomInput {
 export class ApiError extends Error {
   readonly status: number;
   readonly detail: unknown;
+  readonly code: string | null;
 
-  constructor(status: number, detail: unknown, message: string) {
+  constructor(status: number, detail: unknown, message: string, code: string | null = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.detail = detail;
+    this.code = code;
   }
 }
 
@@ -537,7 +539,8 @@ export function errorText(detail: unknown, fallback: string): string {
 async function failure(res: Response): Promise<ApiError> {
   const payload = await res.json().catch(() => null);
   const detail = payload?.detail ?? null;
-  return new ApiError(res.status, detail, errorText(detail, `${res.status} ${res.statusText}`));
+  const code = typeof payload?.code === "string" ? payload.code : null;
+  return new ApiError(res.status, detail, errorText(detail, `${res.status} ${res.statusText}`), code);
 }
 
 async function jsonRequest<T>(
@@ -2056,6 +2059,8 @@ export interface AuthConfig {
   password_login_enabled: boolean;
   /** Whether this page offers sign-up; absent from older servers. */
   web_signup_enabled?: boolean;
+  /** Whether this server allows self-service account deletion; absent from older servers. */
+  account_deletion_enabled?: boolean;
   /** Whether this is a test server, which offers test tools; absent from older servers. */
   test_account_reset_enabled?: boolean;
   oidc_enabled: boolean;
@@ -2409,6 +2414,9 @@ export interface OrganizationGuardrails {
   api_key_last4: string | null;
   connected_by_name: string | null;
   connected_at: string | null;
+  /** Whether the agent inventory sent to Switch Trust carries managed
+   * agents' instructions; false when not connected. */
+  share_agent_instructions: boolean;
 }
 
 export async function fetchOrganizationGuardrails(): Promise<OrganizationGuardrails> {
@@ -2424,6 +2432,16 @@ export async function connectOrganizationGuardrails(
   return jsonRequest("/organizations/current/guardrails", "PUT", {
     policy_id: policyId,
     api_key: apiKey,
+  });
+}
+
+/** Turn sharing managed agents' instructions with Switch Trust's agent
+ * inventory on or off; refused while no policy is connected. */
+export async function setOrganizationGuardrailsSharing(
+  shareAgentInstructions: boolean,
+): Promise<OrganizationGuardrails> {
+  return jsonRequest("/organizations/current/guardrails", "PATCH", {
+    share_agent_instructions: shareAgentInstructions,
   });
 }
 
@@ -3773,6 +3791,17 @@ export interface SkillAttachedAgent {
   controller_supports_skills?: boolean | null;
 }
 
+/** Why the viewer's agents hold this copy of a skill that is no longer shared,
+ * and whose skill it was. The owner's name is null once that account is gone. */
+export interface SkillKept {
+  /** The original owner, whose skill this was. */
+  owner_id?: string | null;
+  owner_name: string | null;
+  owner_in_workspace: boolean;
+  kept_at: string | null;
+  reason: "unshared" | "deleted" | "owner_left" | null;
+}
+
 export interface SkillSummary {
   id: string;
   slug: string;
@@ -3780,8 +3809,26 @@ export interface SkillSummary {
   description: string;
   owner_id: string;
   owner_name?: string | null;
+  owner_in_workspace?: boolean;
+  /** "public" once its owner shared it with the workspace. */
+  read_visibility?: "private" | "public";
+  /** False for a skill someone else shares, and for a kept copy. */
+  can_edit?: boolean;
+  has_scripts?: boolean;
+  /** The viewer's own agents that have it. */
   attached_agents_count: number;
+  /** Other people's agents that have it, and how many people those are. Only
+   * the owner is told; null for everyone else. */
+  others_agents_count?: number | null;
+  others_people_count?: number | null;
+  kept?: SkillKept | null;
+  /** Shown only because the viewer is a workspace admin and sharing is off:
+   * view-only, to remove it. */
+  hidden_by_sharing_off?: boolean;
   file_count: number;
+  source_kind?: string | null;
+  imported_at?: string | null;
+  delivery_warning?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -3790,6 +3837,7 @@ export interface SkillDetail extends SkillSummary {
   content: string;
   files: Record<string, string>;
   attached_agents: SkillAttachedAgent[];
+  edited_since_import?: boolean;
 }
 
 export interface SkillCreateInput {
@@ -3797,6 +3845,7 @@ export interface SkillCreateInput {
   title?: string;
   description: string;
   content: string;
+  files?: Record<string, string>;
 }
 
 export interface SkillUpdateInput {
@@ -3804,10 +3853,182 @@ export interface SkillUpdateInput {
   title?: string;
   description?: string;
   content?: string;
+  files?: Record<string, string>;
 }
 
-export async function loadSkills(): Promise<SkillSummary[]> {
-  return jsonRequest<SkillSummary[]>("/skills", "GET");
+export interface SkillLimitsResponse {
+  upload_max_bytes: number;
+  max_skill_bytes: number;
+  max_file_bytes: number;
+  max_total_bytes: number;
+  max_extra_files: number;
+  max_skills_per_agent: number;
+}
+
+export interface SkillImportSkippedFile {
+  path: string;
+  reason: string;
+}
+
+export interface SkillImportPreviewFile {
+  path: string;
+  size_bytes: number;
+  runnable?: boolean;
+}
+
+export interface SkillReimportDiff {
+  changed: number;
+  added: number;
+  removed: number;
+}
+
+export interface SkillImportConfirmation {
+  requires_confirmation: true;
+  preview_sha256: string;
+  slug: string;
+  suggested_slug: string;
+  existing_skill_id?: string | null;
+  title: string;
+  description: string;
+  source_kind: string;
+  files: SkillImportPreviewFile[];
+  total_size_bytes: number;
+  skipped_files: SkillImportSkippedFile[];
+}
+
+export interface SkillReimportConfirmation {
+  requires_confirmation: true;
+  preview_sha256: string;
+  skill_id: string;
+  slug: string;
+  title: string;
+  source_kind: string;
+  file_count: number;
+  total_size_bytes: number;
+  files: SkillImportPreviewFile[];
+  diff: SkillReimportDiff;
+  skipped_files: SkillImportSkippedFile[];
+  renamed_from?: string | null;
+  edited_since_import: boolean;
+  description_preserved?: boolean;
+  attached_agents: SkillAttachedAgent[];
+}
+
+export interface SkillReimportResult extends SkillDetail {
+  diff: SkillReimportDiff;
+  renamed_from?: string | null;
+  skipped_files: SkillImportSkippedFile[];
+}
+
+export type WebSkillImportSource =
+  | { kind: "zip"; file: File }
+  /** A lone skill `.md` file, uploaded as a one-file folder holding SKILL.md. */
+  | { kind: "md"; file: File }
+  | {
+      kind: "folder";
+      folderName: string;
+      entries: { path: string; file: File }[];
+      skippedFiles?: SkillImportSkippedFile[];
+    };
+
+export async function loadSkillLimits(): Promise<SkillLimitsResponse> {
+  return jsonRequest<SkillLimitsResponse>("/skills/limits", "GET");
+}
+
+/** The viewer's skills, and with `all` the ones other people in the workspace
+ * share. Kept copies are listed only with `includeKept`, which only the
+ * Library list asks for: nothing that attaches may offer one. */
+export async function loadSkills(
+  scope: "mine" | "all" | "hidden" = "mine",
+  /** Add the copies the viewer keeps of skills other people stopped sharing: the Library list only. */
+  { includeKept = false }: { includeKept?: boolean } = {},
+): Promise<SkillSummary[]> {
+  return jsonRequest<SkillSummary[]>(`/skills?scope=${scope}${includeKept ? "&include_kept=true" : ""}`, "GET");
+}
+
+export interface SkillSharingSetting {
+  members_can_share_skills: boolean;
+  /** For an admin asking with `impact`: the agents turning sharing off would
+   * affect. Null otherwise. */
+  agents_affected?: number | null;
+}
+
+/** Whether the workspace lets members share skills; with `impact`, an admin
+ * also learns how many agents turning it off would affect. */
+export async function loadSkillSharingSetting(impact = false): Promise<SkillSharingSetting> {
+  return jsonRequest<SkillSharingSetting>(
+    `/skills/sharing-setting${impact ? "?impact=true" : ""}`,
+    "GET",
+  );
+}
+
+export async function setSkillSharingSetting(on: boolean): Promise<SkillSharingSetting> {
+  return jsonRequest<SkillSharingSetting>("/skills/sharing-setting", "PUT", {
+    members_can_share_skills: on,
+  });
+}
+
+export interface SkillRemovalPreview {
+  title: string;
+  agents_count: number;
+  people_count: number;
+}
+
+export interface SkillRemovalResult {
+  agents_count: number;
+  people_count: number;
+  /** False when its owner made it private a moment before. */
+  source_deleted: boolean;
+  /** Not removed, because its owner made it private just before: they still have it. */
+  owner_kept?: boolean;
+  /** Whose skill it was; null once that account is gone. */
+  owner_name?: string | null;
+}
+
+export interface SkillRemovalNotice {
+  id: string;
+  skill_id: string;
+  skill_title: string;
+  skill_slug: string;
+  was_owner: boolean;
+  agents: { id: string; name: string }[];
+  removed_at: string;
+}
+
+export async function previewSkillRemoval(id: string): Promise<SkillRemovalPreview> {
+  return jsonRequest<SkillRemovalPreview>(`/skills/${encodeURIComponent(id)}/removal-preview`, "GET");
+}
+
+export async function removeSkillFromWorkspace(id: string): Promise<SkillRemovalResult> {
+  return jsonRequest<SkillRemovalResult>(
+    `/skills/${encodeURIComponent(id)}/remove-from-workspace`,
+    "POST",
+  );
+}
+
+export async function loadSkillRemovalNotices(): Promise<SkillRemovalNotice[]> {
+  return jsonRequest<SkillRemovalNotice[]>("/skills/removal-notices", "GET");
+}
+
+export async function dismissSkillRemovalNotice(id: string): Promise<void> {
+  const res = await gatewayFetch(`${BASE}/skills/removal-notices/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  if (!res.ok) throw await failure(res);
+}
+
+export async function shareSkill(id: string): Promise<SkillDetail> {
+  return jsonRequest<SkillDetail>(`/skills/${encodeURIComponent(id)}/share`, "POST");
+}
+
+export async function unshareSkill(id: string): Promise<SkillDetail> {
+  return jsonRequest<SkillDetail>(`/skills/${encodeURIComponent(id)}/unshare`, "POST");
+}
+
+/** A private copy of a skill the viewer can read, in their own Library. */
+export async function duplicateSkill(id: string): Promise<SkillDetail> {
+  return jsonRequest<SkillDetail>(`/skills/${encodeURIComponent(id)}/duplicate`, "POST");
 }
 
 export async function loadSkill(id: string): Promise<SkillDetail> {
@@ -3815,11 +4036,117 @@ export async function loadSkill(id: string): Promise<SkillDetail> {
 }
 
 export async function createSkill(input: SkillCreateInput): Promise<SkillDetail> {
-  return jsonRequest<SkillDetail>("/skills", "POST", input);
+  const res = await gatewayFetch(
+    `${BASE}/skills`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as SkillDetail;
 }
 
 export async function updateSkill(id: string, input: SkillUpdateInput): Promise<SkillDetail> {
-  return jsonRequest<SkillDetail>(`/skills/${encodeURIComponent(id)}`, "PATCH", input);
+  const res = await gatewayFetch(
+    `${BASE}/skills/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as SkillDetail;
+}
+
+function buildWebImportFormData(
+  source: WebSkillImportSource,
+  fields: Record<string, string>,
+): FormData {
+  const form = new FormData();
+  for (const [k, v] of Object.entries(fields)) {
+    form.append(k, v);
+  }
+  if (source.kind === "zip") {
+    form.append("file", source.file, source.file.name);
+    return form;
+  }
+  if (source.kind === "md") {
+    // No folder_name: a SKILL.md with no name of its own must not be named
+    // after the file. The server falls back to "imported-skill" instead.
+    form.append("paths", "SKILL.md");
+    form.append("files", source.file, "SKILL.md");
+    return form;
+  }
+  form.append("folder_name", source.folderName);
+  if (source.skippedFiles && source.skippedFiles.length > 0) {
+    form.append("locally_skipped", JSON.stringify(source.skippedFiles));
+  }
+  for (const entry of source.entries) {
+    form.append("paths", entry.path);
+    form.append("files", entry.file, entry.file.name);
+  }
+  return form;
+}
+
+export async function importSkill(
+  source: WebSkillImportSource,
+  opts: {
+    preview?: boolean;
+    confirm?: boolean;
+    confirmSkipped?: boolean;
+    previewSha256?: string;
+    signal?: AbortSignal;
+  } = {},
+): Promise<SkillImportConfirmation | SkillDetail> {
+  const form = buildWebImportFormData(source, {
+    ...(opts.preview ? { preview: "true" } : {}),
+    ...(opts.confirm ? { confirm: "true" } : {}),
+    ...(opts.confirmSkipped ? { confirm_skipped: "true" } : {}),
+    ...(opts.previewSha256 ? { preview_sha256: opts.previewSha256 } : {}),
+  });
+  const res = await gatewayFetch(
+    `${BASE}/skills/import`,
+    {
+      method: "POST",
+      credentials: "include",
+      body: form,
+      signal: opts.signal,
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as SkillImportConfirmation | SkillDetail;
+}
+
+export async function reimportSkill(
+  skillId: string,
+  source: WebSkillImportSource,
+  opts: { confirm?: boolean; previewSha256?: string; signal?: AbortSignal } = {},
+): Promise<SkillReimportConfirmation | SkillReimportResult> {
+  const endpoint = `/skills/${encodeURIComponent(skillId)}/reimport`;
+  const form = buildWebImportFormData(source, {
+    confirm: opts.confirm ? "true" : "false",
+    ...(opts.previewSha256 ? { preview_sha256: opts.previewSha256 } : {}),
+  });
+  const res = await gatewayFetch(
+    `${BASE}${endpoint}`,
+    {
+      method: "POST",
+      credentials: "include",
+      body: form,
+      signal: opts.signal,
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as SkillReimportConfirmation | SkillReimportResult;
 }
 
 export async function deleteSkill(id: string): Promise<void> {
@@ -4396,6 +4723,8 @@ export interface ServiceGrant {
   access: "read" | "write";
   tool_mode: "allow" | "deny";
   tools: string[];
+  destructive_mode?: "off" | "allow";
+  allowed_destructive_tools?: string[];
   effective_tools: string[];
   resources: Record<string, unknown>;
   /** For a grant that names repositories (GitHub's), each one its owner
@@ -4451,10 +4780,27 @@ export async function fetchServiceGrants(agentId: string): Promise<ServiceGrants
 export async function setServiceGrant(
   agentId: string,
   service: string,
-  grant: { access: "read" | "write" | null; resources: Record<string, unknown> },
+  grant: {
+    access: "read" | "write" | null;
+    resources: Record<string, unknown>;
+    destructive_mode?: "off" | "allow";
+    allowed_destructive_tools?: string[];
+  },
 ): Promise<{ grant: ServiceGrant; warning: string | null }> {
   // An on/off grant names no level: Switch gives it the connection's.
-  const body = grant.access === null ? { resources: grant.resources } : grant;
+  const body =
+    grant.access === null
+      ? { resources: grant.resources }
+      : {
+          access: grant.access,
+          resources: grant.resources,
+          ...(grant.destructive_mode !== undefined
+            ? { destructive_mode: grant.destructive_mode }
+            : {}),
+          ...(grant.allowed_destructive_tools !== undefined
+            ? { allowed_destructive_tools: grant.allowed_destructive_tools }
+            : {}),
+        };
   return jsonRequest(`/agents/${agentId}/service-grants/${service}`, "PUT", body);
 }
 
@@ -4505,6 +4851,7 @@ export interface ServiceConnection {
   category: string | null;
   description: string;
   enabled: boolean;
+  beta?: boolean;
   connectable: boolean;
   /** Why the service cannot be granted to agents on this server; null when it can. */
   unavailable_reason: string | null;
@@ -4738,7 +5085,7 @@ export async function clearWorkspaceService(service: string): Promise<{ warning:
 }
 
 /** What each level of a service offers, by its vendor's own tool labels. */
-export type ToolLevels = { read: string[]; write: string[]; never: string[] };
+export type ToolLevels = { read: string[]; write: string[]; destructive?: string[]; never: string[] };
 
 export async function fetchToolLevels(service: string): Promise<ToolLevels> {
   return jsonRequest<ToolLevels>(`/service-connections/${encodeURIComponent(service)}/tool-levels`, "GET");

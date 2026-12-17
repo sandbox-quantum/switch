@@ -372,7 +372,7 @@ describe("ChatsPage", () => {
     );
   });
 
-  it("lists the person's rooms and group chats on no messaging app under Rooms, newest first", async () => {
+  it("lists every room the person can see under Rooms, in Switch or on a messaging app, newest first", async () => {
     renderAt(
       "/chats",
       storeWith([
@@ -393,9 +393,36 @@ describe("ChatsPage", () => {
         .getAllByRole("generic", { hidden: true })
         .filter((each) => each.getAttribute("title") !== null)
         .map((each) => each.getAttribute("title")),
-    ).toEqual(["Team chat", "Old room"]);
-    expect(within(list).queryByRole("button", { name: "Slack" })).toBeNull();
+    ).toEqual(["Team chat", "Ops room", "Not mine", "Old room", "Slack standup"]);
     expect(screen.getByText("New Room")).toBeTruthy();
+  });
+
+  it("narrows the Rooms list by name and by where the conversation is", async () => {
+    renderAt(
+      "/chats?tab=rooms",
+      storeWith([
+        chat("standup", "a2", { name: "Slack standup", channelType: "group", bridgeType: "slack" }),
+      ]),
+    );
+    const list = await screen.findByLabelText("Your rooms");
+    await waitFor(() => expect(within(list).getByText("Old room")).toBeTruthy());
+    const titles = () =>
+      within(list)
+        .getAllByRole("generic", { hidden: true })
+        .filter((each) => each.getAttribute("title") !== null)
+        .map((each) => each.getAttribute("title"));
+
+    fireEvent.click(within(list).getByRole("button", { name: "Slack" }));
+    expect(titles()).toEqual(["Ops room", "Slack standup"]);
+    fireEvent.click(within(list).getByRole("button", { name: "Switch" }));
+    expect(titles()).not.toContain("Slack standup");
+    expect(titles()).toContain("Old room");
+
+    fireEvent.click(within(list).getByRole("button", { name: "All" }));
+    fireEvent.change(within(list).getByLabelText("Filter rooms by name"), { target: { value: "old" } });
+    expect(titles()).toEqual(["Old room"]);
+    fireEvent.change(within(list).getByLabelText("Filter rooms by name"), { target: { value: "zzz" } });
+    expect(within(list).getByText("No rooms match the filter.")).toBeTruthy();
   });
 
   it("leads an admin from a banner above New Room to Messaging apps in settings, to connect one", async () => {
@@ -472,7 +499,7 @@ describe("ChatsPage", () => {
     expect(firstRoomsButton()).toBe("New Room");
   });
 
-  it("opens a room on a messaging app from its link, though the Rooms list leaves it out", async () => {
+  it("opens a room on a messaging app in a room's layout, with where its conversation is in place of the chat", async () => {
     api.fetchRoom.mockResolvedValue({
       name: "Slack Team",
       can_manage: false,
@@ -486,9 +513,15 @@ describe("ChatsPage", () => {
     );
     expect(await screen.findByText(/conversation is on/)).toBeTruthy();
     expect(screen.queryByTestId("chat-panel")).toBeNull();
+    expect(screen.queryByText("Open the room's page")).toBeNull();
+    const tabs = screen.getByRole("navigation", { name: "Room" });
+    expect(within(tabs).getAllByRole("button").map((each) => each.textContent)).toEqual([
+      "Chat",
+      "Resources",
+      "Configuration",
+    ]);
     const list = await screen.findByLabelText("Your rooms");
-    await waitFor(() => expect(within(list).getByText("Old room")).toBeTruthy());
-    expect(within(list).queryByText("Slack Team")).toBeNull();
+    await waitFor(() => expect(within(list).getByText("Slack Team")).toBeTruthy());
   });
 
   it("shows the messaging-app panel for a Slack room on an agent page", async () => {
@@ -507,7 +540,7 @@ describe("ChatsPage", () => {
     expect(screen.queryByTestId("chat-panel")).toBeNull();
   });
 
-  it("folds the person's archived rooms on no messaging app under the Rooms list, each opening on its page", async () => {
+  it("folds the person's archived rooms under the Rooms list, each opening on its Configuration tab", async () => {
     api.loadRoomsWithArchived.mockResolvedValue([
       room("ops", "Ops room"),
       room("gone", "Retired room", { archived: true }),
@@ -516,13 +549,13 @@ describe("ChatsPage", () => {
     ]);
     renderAt("/chats?tab=rooms", storeWith([]));
     const list = await screen.findByLabelText("Your rooms");
-    const fold = await within(list).findByRole("button", { name: "Archived (1)" });
+    const fold = await within(list).findByRole("button", { name: "Archived (2)" });
     expect(within(list).queryByText("Retired room")).toBeNull();
     fireEvent.click(fold);
     expect(within(list).queryByText("Not mine either")).toBeNull();
-    expect(within(list).queryByText("Retired Slack room")).toBeNull();
+    expect(within(list).getByText("Retired Slack room")).toBeTruthy();
     fireEvent.click(within(list).getByText("Retired room"));
-    expect(screen.getByTestId("where").textContent).toBe("/rooms/gone/manage");
+    expect(screen.getByTestId("where").textContent).toBe("/chats/rooms/gone?tab=configuration");
   });
 
   it("opens a room that is one of the person's chats beside the Rooms list", async () => {

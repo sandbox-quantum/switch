@@ -108,6 +108,9 @@ async def _core(
     core._adopt_human_actor = AsyncMock(return_value=None)  # type: ignore[method-assign]
     core._adopt_existing_room = AsyncMock(return_value=None)  # type: ignore[method-assign]
     core._adapter = SimpleNamespace(rooms_only_for_linked_members=False)  # type: ignore[assignment]
+    core._room_service = SimpleNamespace(  # type: ignore[assignment]
+        room_for_channel_elsewhere=AsyncMock(return_value=None)
+    )
     core.set_inbound_limits(limits)
     return core
 

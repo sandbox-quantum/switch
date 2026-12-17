@@ -743,7 +743,8 @@ async def sweep_hosted_machines(
     await _ask_for_waiting_boxes(factory, candidates, being_made, config, settings, now)
     # The warm pool: retire what no claim should take, then refill.
     await sweep_pool(factory, config, now)
-    # Boxes named for removal over a day ago and still not gone.
+    # Boxes named for removal and still not gone: over an hour, or sooner
+    # when an account deletion waits on one.
     await _stuck_removal_alerts(session, factory, now)
     # Deleted accounts' v1 copies the operator hasn't recorded destroyed.
     key = process_keyed_id_key()
@@ -755,9 +756,9 @@ async def sweep_hosted_machines(
 async def _stuck_removal_alerts(
     session: AsyncSession, factory: async_sessionmaker[AsyncSession], now: datetime
 ) -> None:
-    """Raise A13 for each box named for removal over a day ago and still not
-    confirmed gone, and clear it for any no longer stuck. An alert that fails
-    is logged and the sweep carries on."""
+    """Raise A13 for each box whose removal is stuck (`stuck_removals`), and
+    clear it for any no longer stuck. An alert that fails is logged and the
+    sweep carries on."""
     key = process_keyed_id_key()
     if key is None:
         return

@@ -85,30 +85,6 @@ def test_a_deployment_id_alone_is_not_partial_configuration(monkeypatch):
     assert config.observability_enabled is False
 
 
-def test_the_endpoint_is_a_base_url_and_says_so(monkeypatch):
-    """Pasting the full logs URL is the obvious mistake, so it is named."""
-    with pytest.raises(ValueError, match="drop the '/v1/logs'"):
-        _config(
-            monkeypatch,
-            OTLP_ENDPOINT="https://collector.example/v1/logs",
-            DEPLOYMENT_ID=DEPLOYMENT_ID,
-        )
-
-
-def test_endpoint_must_be_http(monkeypatch):
-    with pytest.raises(ValueError, match="must be an http"):
-        _config(
-            monkeypatch,
-            OTLP_ENDPOINT="collector.example",
-            DEPLOYMENT_ID=DEPLOYMENT_ID,
-        )
-
-
-def test_endpoint_must_have_a_host(monkeypatch):
-    with pytest.raises(ValueError, match="must include a host"):
-        _config(monkeypatch, OTLP_ENDPOINT="https://", DEPLOYMENT_ID=DEPLOYMENT_ID)
-
-
 def test_a_trailing_slash_is_not_a_path(monkeypatch):
     config = _config(
         monkeypatch,
@@ -157,24 +133,37 @@ def test_no_headers_is_an_empty_map(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "endpoint",
-    ["https://collector.example?api-key=abc", "https://collector.example#frag"],
+    ("endpoint", "match"),
+    [
+        # Pasting the full logs URL is the obvious mistake, so it is named.
+        pytest.param(
+            "https://collector.example/v1/logs",
+            "drop the '/v1/logs'",
+            id="a-signal-path-is-named",
+        ),
+        pytest.param("collector.example", "must be an http", id="not-http"),
+        pytest.param("https://", "must include a host", id="no-host"),
+        # Resolving the signal path against the base discards a query and a
+        # fragment. A credential written into the query, which is how several
+        # OTLP-compatible endpoints are published, would silently never be sent.
+        pytest.param(
+            "https://collector.example?api-key=abc",
+            "query string or fragment",
+            id="a-query",
+        ),
+        pytest.param(
+            "https://collector.example#frag",
+            "query string or fragment",
+            id="a-fragment",
+        ),
+        # Whitespace ends up inside the host, not the path, and resolves nowhere.
+        pytest.param(
+            "https://collector.example ", "whitespace", id="surrounding-whitespace"
+        ),
+    ],
 )
-def test_a_query_or_fragment_is_refused(monkeypatch, endpoint):
-    """Resolving the signal path against the base discards both.
-
-    A credential written into the query — which is how several OTLP-compatible
-    endpoints are published — would silently never be sent.
-    """
-    with pytest.raises(ValueError, match="query string or fragment"):
+def test_an_endpoint_that_is_not_a_collector_base_url_is_refused(
+    monkeypatch, endpoint, match
+):
+    with pytest.raises(ValueError, match=match):
         _config(monkeypatch, OTLP_ENDPOINT=endpoint, DEPLOYMENT_ID=DEPLOYMENT_ID)
-
-
-def test_surrounding_whitespace_is_refused(monkeypatch):
-    """It ends up inside the host, not the path, and resolves nowhere."""
-    with pytest.raises(ValueError, match="whitespace"):
-        _config(
-            monkeypatch,
-            OTLP_ENDPOINT="https://collector.example ",
-            DEPLOYMENT_ID=DEPLOYMENT_ID,
-        )

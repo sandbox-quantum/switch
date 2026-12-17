@@ -52,46 +52,22 @@ _ROOM = SimpleNamespace(room_id="!matrix:server")
 
 
 @pytest.mark.asyncio
-async def test_self_join_greeting_suppressed_when_disabled() -> None:
-    # CHOO-617: when the room's bridge has agent greetings toggled off, the
-    # per-agent self-join greeting is suppressed.
+@pytest.mark.parametrize("is_direct", [False, True], ids=["self-join", "direct"])
+@pytest.mark.parametrize("enabled", [False, True], ids=["off", "on"])
+async def test_the_greetings_toggle_covers_every_join_greeting(
+    is_direct: bool, enabled: bool
+) -> None:
+    # CHOO-617: with the room's bridge greetings toggled off, the agent's
+    # self-join greeting is not posted, and neither is the 1:1 "Hi! I'm ..."
+    # line, which is an agent greeting too.
     send_message = _Recorder()
     await AgentRecipient.greet(
-        _fake_self(send_message, agent_greetings_enabled=False), _TAG
-    )  # type: ignore[arg-type]
-    assert send_message.calls == []
-
-
-@pytest.mark.asyncio
-async def test_self_join_greeting_sent_when_enabled() -> None:
-    send_message = _Recorder()
-    await AgentRecipient.greet(
-        _fake_self(send_message, agent_greetings_enabled=True), _TAG
-    )  # type: ignore[arg-type]
-    assert len(send_message.calls) == 1
-
-
-@pytest.mark.asyncio
-async def test_direct_greeting_suppressed_when_disabled() -> None:
-    # The toggle also covers the 1:1 "Hi! I'm …" greeting — it's an agent
-    # greeting too.
-    send_message = _Recorder()
-    await AgentRecipient.greet(
-        _fake_self(send_message, is_direct=True, agent_greetings_enabled=False),  # type: ignore[arg-type]
+        _fake_self(send_message, is_direct=is_direct, agent_greetings_enabled=enabled),  # type: ignore[arg-type]
         _TAG,
     )
-    assert send_message.calls == []
-
-
-@pytest.mark.asyncio
-async def test_direct_greeting_sent_when_enabled() -> None:
-    send_message = _Recorder()
-    await AgentRecipient.greet(
-        _fake_self(send_message, is_direct=True, agent_greetings_enabled=True),  # type: ignore[arg-type]
-        _TAG,
-    )
-    assert len(send_message.calls) == 1
-    assert send_message.calls[0]["body"].startswith("Hi! I'm cc-bug-fixing")
+    assert len(send_message.calls) == (1 if enabled else 0)
+    if enabled and is_direct:
+        assert send_message.calls[0]["body"].startswith("Hi! I'm cc-bug-fixing")
 
 
 @pytest.mark.asyncio

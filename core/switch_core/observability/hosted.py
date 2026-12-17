@@ -85,11 +85,14 @@ from switch_core.observability.catalogue import (
     HOSTED_RECONCILER_SILENCE,
     HOSTED_ROLLOUT_BLOCKED,
     HOSTED_ROLLOUT_BOXES,
+    HOSTED_ROLLOUT_PRESS_HELD,
     HOSTED_ROLLOUT_STAGE,
     HOSTED_ROLLOUT_TARGET,
     HOSTED_ROUTE_REFUSALS,
     HOSTED_SESSIONS,
     HOSTED_START_SECONDS,
+    HOSTED_UPDATE_NOW,
+    HOSTED_UPDATE_NOW_SECONDS,
     HOSTED_VALVE_PARKS,
     HOSTED_WAITING_FOR_ROOM,
     OBSERVABILITY_SAMPLE_FAILURES,
@@ -132,6 +135,7 @@ PROVIDERS = (
     "goose",
     "qwen",
     "pi",
+    "muse",
 )
 LOGIN_PROBLEMS = ("missing", "expired")
 # The kinds of cloud machine (`cloud_machines.backend`): a v1 machine and a
@@ -983,6 +987,9 @@ def rollout_readings(summary: object) -> Iterator[GaugeReading]:
                 float(_count(counts.get(state))),
                 {"stage": stage, "state": state},
             )
+    held = summary.get("press_held")
+    if isinstance(held, int) and not isinstance(held, bool) and held >= 0:
+        yield GaugeReading(HOSTED_ROLLOUT_PRESS_HELD, float(held), {})
     blocked = summary.get("blocked")
     blocked = blocked if isinstance(blocked, list) else []
     for reason in ROLLOUT_BLOCKED:
@@ -1269,6 +1276,58 @@ def record_box_removal(outcome: str, count: int = 1) -> None:
     metrics().increment(HOSTED_BOX_REMOVALS, {"outcome": outcome}, float(count))
 
 
+UPDATE_NOW_RESULTS = (
+    "accepted",
+    "downgraded",
+    "changed",
+    "not_owner",
+    "not_available",
+    "in_progress",
+    "target_changed",
+    "limit",
+    "daily_limit",
+    "busy",
+    "waiting_for_slot",
+    "done",
+    "failed",
+)
+#: Why an update failed, as `box_update_now.ERRORS` names it; `none` for any
+#: other result.
+UPDATE_NOW_REASONS = (
+    "not_available",
+    "stopped",
+    "update_failed",
+    "start_failed",
+    "rollback_failed",
+    "stayed_busy",
+    "newer_testing",
+    "move_unconfirmed",
+    "none",
+)
+
+
+def record_update_now(result: str, reason: str) -> None:
+    """Count one press of Update, or one update's end, by a fixed `result`
+    and, for `failed`, a fixed `reason` (otherwise `none`), at once. Never
+    which box or who."""
+    if result not in UPDATE_NOW_RESULTS:
+        return
+    metrics().increment(
+        HOSTED_UPDATE_NOW,
+        {
+            "result": result,
+            "reason": reason if reason in UPDATE_NOW_REASONS else "none",
+        },
+    )
+
+
+def record_update_now_seconds(seconds: float) -> None:
+    """Time one update from its press to the box running the new image."""
+    if seconds < 0:
+        return
+    metrics().observe(HOSTED_UPDATE_NOW_SECONDS, {}, seconds)
+
+
 def record_claim_refused(reason: str) -> None:
     """Count one claim refused at a limit (`switch.hosted.claim_refused`), at
     once: a refusal commits nothing. Only a fixed word, never who."""
@@ -1290,6 +1349,7 @@ REFUSED_ROUTES = (
     "provisioner_step",
     "removal_gone",
     "pool_gone",
+    "update",
 )
 ROUTE_REFUSALS = (
     "revision_mismatch",
@@ -1312,6 +1372,14 @@ ROUTE_REFUSALS = (
     "enrollment_unavailable",
     "stale_claim",
     "person_boxes_full",
+    # A press of Update on a cloud device (`box_update_now`).
+    "not_owner",
+    "not_available",
+    "in_progress",
+    "target_changed",
+    "limit",
+    "daily_limit",
+    "busy",
     "other",
 )
 

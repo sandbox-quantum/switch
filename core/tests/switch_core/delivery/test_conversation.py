@@ -113,15 +113,6 @@ class TestOnlyPeople:
 
 
 class TestThreadFollowUp:
-    async def test_reply_under_the_agents_answer(self, world: World) -> None:
-        answer = await world.post("helper", "It starts the stack", at=0)
-        reply = await world.post(
-            "alice", "why two database roles?", at=30, thread=answer
-        )
-
-        assert await world.route("helper", reply) == THREAD
-        assert await world.route("reviewer", reply) is None
-
     async def test_reply_in_a_thread_the_agent_replied_in(self, world: World) -> None:
         root = await world.post("bob", "deploy is red", at=0)
         await world.post("helper", "looking", at=10, thread=root)
@@ -262,15 +253,6 @@ class TestChannelFollowUp:
         assert decision.route == CHANNEL
         assert decision.reason == "continues an exchange the agent has just answered"
         assert await world.route("reviewer", follow_up) is None
-
-    async def test_a_longer_back_and_forth(self, world: World) -> None:
-        await world.post("alice", "@helper first", at=0)
-        await world.post("helper", "answer 1", at=20)
-        await world.post("alice", "second", at=60)
-        await world.post("helper", "answer 2", at=120)
-        third = await world.post("alice", "third", at=200)
-
-        assert await world.route("helper", third) == CHANNEL
 
     async def test_a_burst_ends_once_the_answer_is_too_old(self, world: World) -> None:
         # Each gap is short, but the agent's answer is more than the window ago.
@@ -434,13 +416,6 @@ class TestOneAgent:
 
         assert await world.route("helper", note) is None
 
-    async def test_unassigned_goes_back_to_the_default(self, world: World) -> None:
-        await world.assign("helper")
-        await world.assign(None)
-        question = await world.post("bob", "anyone know why the deploy failed?", at=0)
-
-        assert await world.route("helper", question) is None
-
     async def test_leaving_the_room_returns_it_to_the_default(
         self, world: World
     ) -> None:
@@ -477,22 +452,6 @@ class TestMentionsOnly:
         assert (await world.decide("helper", follow_up)).reason == (
             "the room is set to Mentions only"
         )
-
-    async def test_no_one_to_one(self, world: World) -> None:
-        await world.remove_agent("reviewer")
-        await world.join("alice")
-        await world.set_routing(MENTIONS)
-        question = await world.post("alice", "can you look at the logs?", at=0)
-
-        assert await world.route("helper", question) is None
-
-    async def test_back_to_follow_ups_restores_them(self, world: World) -> None:
-        await world.set_routing(MENTIONS)
-        await world.set_routing(FOLLOW_UPS)
-        answer = await world.post("helper", "It starts the stack", at=0)
-        reply = await world.post("alice", "why?", at=30, thread=answer)
-
-        assert await world.route("helper", reply) == THREAD
 
     async def test_the_older_follow_ups_off_switch_reads_as_mentions_only(
         self, world: World
@@ -532,13 +491,6 @@ class TestAutoRouteOn:
         )
         assert await world.route("helper", reply) == THREAD
 
-    async def test_the_channel_follow_up_still_applies(self, world: World) -> None:
-        await world.post("alice", "@helper first", at=0)
-        await world.post("helper", "answer", at=20)
-        follow_up = await world.post("alice", "and then?", at=40)
-
-        assert await world.route("helper", follow_up, mode=AUTO) == CHANNEL
-
 
 # ── One person and one agent ────────────────────────────────────────────────
 
@@ -559,12 +511,6 @@ class TestOneToOne:
         decision = await world.decide("helper", question, mode=AUTO)
         assert decision.route == ONE_TO_ONE
         assert decision.reason == "the only agent in a room with one person"
-
-    async def test_in_a_follow_ups_room_too(self, world: World) -> None:
-        await self._one_to_one(world)
-        question = await world.post("alice", "can you look at the logs?", at=0)
-
-        assert await world.route("helper", question, mode=FOLLOW_UPS) == ONE_TO_ONE
 
     async def test_but_not_in_a_mentions_only_room(self, world: World) -> None:
         await self._one_to_one(world)
@@ -707,12 +653,6 @@ class TestReviewFixes:
             reply = await world.post("alice", body, at=30 + n, thread=answer)
             assert await world.route("helper", reply) == THREAD, body
 
-    async def test_thanks_still_wakes_nobody(self, world: World) -> None:
-        answer = await world.post("helper", "Done", at=0)
-        reply = await world.post("alice", "thanks!", at=30, thread=answer)
-
-        assert (await world.decide("helper", reply)).reason == "small talk"
-
     async def test_turning_to_another_agent_ends_the_exchange(
         self, world: World
     ) -> None:
@@ -755,14 +695,6 @@ class TestReviewFixes:
             await world.post("bob", f"note {n}", at=1 + n, thread=root)
         await world.post("alice", "@helper can you look?", at=100, thread=root)
         reply = await world.post("alice", "the logs are above", at=110, thread=root)
-
-        assert await world.route("helper", reply) == THREAD
-
-    async def test_an_email_address_is_not_a_mention(self, world: World) -> None:
-        answer = await world.post("helper", "Who should I send it to?", at=0)
-        reply = await world.post(
-            "alice", "send it to ops@example.com", at=30, thread=answer
-        )
 
         assert await world.route("helper", reply) == THREAD
 

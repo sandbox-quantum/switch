@@ -319,8 +319,69 @@ services:
     volumes:
       - signal-data:/var/lib/signal-cli
 
+  # ── Optional local S3 (RustFS) for skill file storage ──────────────────────
+  # Off by default; start with `docker compose --profile s3 up -d`.
+  # Uses an alpha RustFS image for local testing only (not for production).
+  # Exposes S3 API on 127.0.0.1:9000 and console on 127.0.0.1:9001, and
+  # runs a one-shot `s3-init` container to create the bucket. Point host-run
+  # switch-core at it in `.env`:
+  #   SKILL_STORAGE=s3
+  #   SKILL_S3_BUCKET=switch-skills
+  #   SKILL_S3_PREFIX=dev
+  #   SKILL_S3_ENDPOINT_URL=http://127.0.0.1:9000
+  #   SKILL_S3_ADDRESSING_STYLE=path
+  #   SKILL_S3_ALLOW_INSECURE_ENDPOINT=true
+  #   AWS_ACCESS_KEY_ID=switchdev
+  #   AWS_SECRET_ACCESS_KEY=switchdev
+  #   AWS_REGION=us-east-1
+  s3:
+    image: rustfs/rustfs:1.0.0-alpha.85@sha256:23ff2af1ec2d64e0fb9608a1c39b5eb96fcff3a8efecf332986c948b0e3e4f8a
+    profiles: ["s3"]
+    # The fresh named volume is owned by root.
+    user: "0:0"
+    command: ["/data"]
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    environment:
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_ACCESS_KEY: ${LOCAL_S3_ACCESS_KEY:-switchdev}
+      RUSTFS_SECRET_KEY: ${LOCAL_S3_SECRET_KEY:-switchdev}
+    volumes:
+      - s3-data:/data
+
+  s3-init:
+    image: amazon/aws-cli:2.27.3@sha256:cbabc31bc9904adde660719c591d67f2208d8b97ae79eb2b30e5c3c54f45f92e
+    profiles: ["s3"]
+    depends_on:
+      - s3
+    environment:
+      AWS_ACCESS_KEY_ID: ${LOCAL_S3_ACCESS_KEY:-switchdev}
+      AWS_SECRET_ACCESS_KEY: ${LOCAL_S3_SECRET_KEY:-switchdev}
+      AWS_DEFAULT_REGION: us-east-1
+      SKILL_S3_BUCKET: ${SKILL_S3_BUCKET:-switch-skills}
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -eu
+        i=0
+        until aws --endpoint-url http://s3:9000 s3api list-buckets >/dev/null 2>&1; do
+          i=$$((i+1))
+          if [ $$i -ge 30 ]; then
+            echo "s3-init: local S3 service did not become ready in time" >&2
+            exit 1
+          fi
+          sleep 1
+        done
+        aws --endpoint-url http://s3:9000 s3api head-bucket --bucket "$$SKILL_S3_BUCKET" >/dev/null 2>&1 ||
+          aws --endpoint-url http://s3:9000 s3api create-bucket --bucket "$$SKILL_S3_BUCKET"
+
 volumes:
   pgdata:
   decision-models:
   decision-hf:
   signal-data:
+  s3-data:

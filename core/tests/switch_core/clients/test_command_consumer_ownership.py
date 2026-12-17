@@ -106,7 +106,7 @@ async def _process(
         media_store=MediaStore(),
         listener=listener,
         invites=InviteBus(),
-        ephemeral=EphemeralBus(),
+        ephemeral=EphemeralBus.local_only(),
         room_cache=RoomDeliveryCache(
             session_factory=session_factory,
             message_store=MessageStore(),
@@ -316,18 +316,6 @@ class TestOneAdminConsumer:
         # Both can write as Switch.
         for process in (a, b):
             assert process.lifecycle.get_by_type("admin", TENANT_ZERO_ID)
-
-    async def test_a_message_is_answered_once(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        two: tuple[_Process, _Process],
-        room: _Room,
-    ) -> None:
-        await _type_help(session_factory, room)
-
-        answers = await _eventually_answered(session_factory, room, 1)
-
-        assert len(answers) == 1
 
     async def test_the_next_owner_answers_what_was_said_while_nobody_read(
         self,

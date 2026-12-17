@@ -25,6 +25,8 @@ async function status(call: () => Promise<unknown>): Promise<[number, string]> {
  *
  * The room is made for the run and deleted afterwards. Only it is changed:
  * other rooms the review lists are left alone.
+ *
+ * @property rooms.visibility-enforced
  */
 export const privateChannelRooms: FastScenario = {
   header: {

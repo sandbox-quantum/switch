@@ -1477,6 +1477,9 @@ class DeleteAccountRequest(BaseModel):
     # (`accounts/own_organizations.py`). Older clients don't send it, and
     # keep those organizations as before.
     delete_organizations: bool = False
+    # Also erase all messages and attachments the person sent across their
+    # workspaces instead of keeping them under "Former member".
+    delete_messages: bool = False
 
 
 class DeleteAccountProgress(BaseModel):
@@ -2278,6 +2281,7 @@ class AuthConfigResponse(BaseModel):
     # `hosted_agents`: also under "open" sign-up, where the account
     # starts in no workspace and the dashboard has it create one.
     web_signup_enabled: bool
+    account_deletion_enabled: bool
     test_account_reset_enabled: bool
     oidc_enabled: bool
     oidc_provider_label: str | None
@@ -3090,7 +3094,9 @@ class OrganizationGuardrailsResponse(BaseModel):
     """The Switch Trust policy the organization connected, as its admins see
     it: never the API key, only its last four characters, None when it can't
     be read. `policy_name` is Switch Trust's name for the policy when it gave
-    one; `policy_url` where Switch Trust shows it, when Switch knows."""
+    one; `policy_url` where Switch Trust shows it, when Switch knows.
+    `share_agent_instructions` is whether the agent inventory sent to Switch
+    Trust carries managed agents' instructions; false when not connected."""
 
     connected: bool
     policy_id: str | None
@@ -3099,6 +3105,7 @@ class OrganizationGuardrailsResponse(BaseModel):
     api_key_last4: str | None
     connected_by_name: str | None
     connected_at: str | None
+    share_agent_instructions: bool
 
 
 class WorkspaceGuardrails(BaseModel):
@@ -3125,6 +3132,13 @@ class OrganizationGuardrailsConnectRequest(BaseModel):
     api_key: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
     ]
+
+
+class OrganizationGuardrailsUpdateRequest(BaseModel):
+    """What can change about a connected policy without connecting it again:
+    whether the agent inventory carries managed agents' instructions."""
+
+    share_agent_instructions: bool
 
 
 # ── Feature flags ────────────────────────────────────────────────────────────

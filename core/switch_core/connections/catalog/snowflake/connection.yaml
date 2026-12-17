@@ -3,6 +3,7 @@ name: Snowflake
 category: Data
 description: Run SQL and the other tools of your Snowflake account's managed MCP server, under the role your administrator chose.
 enabled: true
+feature_flag: beta_connectors
 publisher: Snowflake
 links:
   documentation: https://docs.snowflake.com/en/user-guide/snowflake-cortex/cortex-agents-mcp

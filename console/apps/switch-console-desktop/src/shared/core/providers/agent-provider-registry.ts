@@ -129,6 +129,7 @@ export const PROVIDER_FLAGS: Readonly<Partial<Record<AgentProviderId, FeatureFla
   cline: 'additional_agent_providers',
   junie: 'additional_agent_providers',
   hermes: 'additional_agent_providers',
+  muse: 'additional_agent_providers',
 };
 
 /**

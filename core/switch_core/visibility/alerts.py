@@ -1,6 +1,7 @@
 """Operator alerts for hosted agents.
 
-Seven conditions raise an alert, each with ids only:
+Each condition below raises an alert, with ids only (the box conditions of
+an owner's update, A17 and A18, are described with `Condition`):
 
 - A1 a box pushed off its machine;
 - A2 a box restarting 3 or more times in an hour;
@@ -114,6 +115,15 @@ class Condition(StrEnum):
     # target is the machine's keyed id.
     V1_LEFTOVERS_WAITING = "v1_leftovers_waiting"  # A15
     V1_LEFTOVERS_OVERDUE = "v1_leftovers_overdue"  # A16
+    # A box its owner updated (`box_update_now`) didn't start on the new
+    # version and was moved back (A17), or didn't start on its old one either
+    # (A18). Raised by that update's sweep only, and cleared when a later
+    # update of the box finishes. Its target is the box's keyed id.
+    BOX_UPDATE_MOVED_BACK = "box_update_moved_back"  # A17
+    BOX_UPDATE_STUCK = "box_update_stuck"  # A18
+    # An owner's update whose move didn't happen (`update_failed`) or can't be
+    # confirmed (`move_unconfirmed`): the device is fine, so a warning.
+    BOX_UPDATE_NOT_MOVED = "box_update_not_moved"  # A19
 
 
 class TargetType(StrEnum):
@@ -144,6 +154,9 @@ SEVERITY: Mapping[Condition, str] = {
     Condition.BOX_MAP_NEAR_CEILING: "warning",
     Condition.V1_LEFTOVERS_WAITING: "warning",
     Condition.V1_LEFTOVERS_OVERDUE: "critical",
+    Condition.BOX_UPDATE_MOVED_BACK: "critical",
+    Condition.BOX_UPDATE_STUCK: "critical",
+    Condition.BOX_UPDATE_NOT_MOVED: "warning",
 }
 
 TARGET_OF: Mapping[Condition, TargetType] = {
@@ -163,6 +176,9 @@ TARGET_OF: Mapping[Condition, TargetType] = {
     Condition.BOX_MAP_NEAR_CEILING: TargetType.CAP,
     Condition.V1_LEFTOVERS_WAITING: TargetType.CLOUD_MACHINE,
     Condition.V1_LEFTOVERS_OVERDUE: TargetType.CLOUD_MACHINE,
+    Condition.BOX_UPDATE_MOVED_BACK: TargetType.BOX,
+    Condition.BOX_UPDATE_STUCK: TargetType.BOX,
+    Condition.BOX_UPDATE_NOT_MOVED: TargetType.BOX,
 }
 
 BOX_CONDITIONS = frozenset(
@@ -609,7 +625,7 @@ def alert_title(condition: Condition, target_id: str, figure: float | None) -> s
         case Condition.BOX_REMOVAL_UNJUSTIFIED:
             return f"Box {t} is listed for removal without Core's claim"
         case Condition.BOX_REMOVAL_STUCK:
-            return f"Box {t} has waited over a day to be removed"
+            return f"Box {t} is stuck waiting to be removed"
         case Condition.BOX_MAP_NEAR_CEILING:
             level = "95%" if target_id == "box_map_95" else "80%"
             return f"The box operator's live boxes passed {level} of its ceiling ({n}%)"
@@ -617,6 +633,12 @@ def alert_title(condition: Condition, target_id: str, figure: float | None) -> s
             return f"A deleted account's v1 copy on machine {t} has waited over a day to be destroyed"
         case Condition.V1_LEFTOVERS_OVERDUE:
             return f"A deleted account's v1 copy on machine {t} is past its 7 days"
+        case Condition.BOX_UPDATE_MOVED_BACK:
+            return f"Box {t} didn't start on its new version after its owner's update and was moved back"
+        case Condition.BOX_UPDATE_NOT_MOVED:
+            return f"Box {t} wasn't moved to its new version at its owner's update"
+        case Condition.BOX_UPDATE_STUCK:
+            return f"Box {t} didn't start on its new version or its old one after its owner's update"
         case Condition.TURN_OFF_FAILED:
             user, _, workspace = target_id.partition(":")
             return (
@@ -639,10 +661,13 @@ DETAIL: Mapping[Condition, str] = {
     Condition.BOX_CAP_REACHED: "New users wait for room until provisioning drops back under the cap. The cap is a Core setting.",
     Condition.OPERATOR_BULK_ACTIONS: "Check the Audit log for this operator's recent actions. Nothing is blocked until the hourly limit.",
     Condition.BOX_REMOVAL_UNJUSTIFIED: "Nothing is deleted for it. If the box is a person's live box, an admin must repair its entry (the deployment repository's runbook).",
-    Condition.BOX_REMOVAL_STUCK: "Check the box provisioner's and the reaper's logs for this box. Its disk is still in the cluster.",
+    Condition.BOX_REMOVAL_STUCK: "Named for removal over an hour ago, or 15 minutes when an account deletion or reset waits on it. The box operator's log says what's left (`removal of <namespace> stuck`); a disk the cluster kept is deleted by hand.",
     Condition.BOX_MAP_NEAR_CEILING: "New boxes are refused at the ceiling. Check that removals are going through, or raise the operator's ceiling.",
     Condition.V1_LEFTOVERS_WAITING: "Destroy its v1 VM, disk and snapshot with the migration clean-up, then record it (switch-hosted-migration leftovers-destroyed).",
     Condition.V1_LEFTOVERS_OVERDUE: "The person was told their copy goes within 7 days. Destroy it now, then record it (switch-hosted-migration leftovers-destroyed).",
+    Condition.BOX_UPDATE_MOVED_BACK: "Its agents run on the old version again. The new version may not start for others either: check the box's logs before more owners update.",
+    Condition.BOX_UPDATE_NOT_MOVED: "It runs where it was. Check the box operator's logs for why the move was refused or not answered; the owner can try again.",
+    Condition.BOX_UPDATE_STUCK: "The owner's agents are down and they were told we're looking at it. Check the box's StatefulSet and logs, and move it to a version that starts.",
 }
 
 

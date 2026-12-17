@@ -640,9 +640,11 @@ class TestTheNoticeText:
     def test_the_result_names_what_was_made(self) -> None:
         created = replace(_request(), agent_id=None, action={"kind": "new_agent"})
         granted = replace(_request(), action={"kind": "service_grant"})
+        attached = replace(_request(), action={"kind": "skill_attach"})
 
         assert made_result(created, "Ada").endswith("· builder was created")
         assert made_result(granted, "Ada").endswith("· builder was given access")
+        assert made_result(attached, "Ada").endswith("· builder has the skill attached")
 
     def test_expired_is_past_tense_and_offers_to_ask_again(self) -> None:
         assert expired_text(_request()) == (

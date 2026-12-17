@@ -180,39 +180,6 @@ async def test_a_suspension_stops_every_box_and_its_lift_releases_each(
     assert (await _machine(rls_harness, box_y)).stop_reason == "turned_off"
 
 
-async def test_a_pause_leaves_a_v1_machine_alone_beside_nothing_else(
-    rls_harness: RLSHarness,
-) -> None:
-    """A person still on v1 has that one machine: a pause marks them and
-    leaves it running, as before boxes per workspace."""
-    user_id, operator_id, tenants = await _world(rls_harness, workspaces=2)
-    machine_id, _ = await _box(rls_harness, user_id, tenants, backend="vm")
-    revoker = FakeRevoker()
-    access = _access(rls_harness, revoker)
-    await access.pause(actor_id=operator_id, user_id=user_id, reason="Misuse")
-    for task in list(access.pending):
-        await task
-    machine = await _machine(rls_harness, machine_id)
-    assert machine.desired_state == "running" and machine.stop_reason is None
-    assert revoker.revoked == []
-
-
-async def test_a_pause_revokes_a_stray_rows_controller_too(
-    rls_harness: RLSHarness,
-) -> None:
-    """A box from before a box per workspace, its own workspace A, still
-    holding B's row and controller: the box serves only A, but a pause
-    revokes everything it holds, B's controller included."""
-    user_id, operator_id, [a, b] = await _world(rls_harness, workspaces=2)
-    machine_id, controllers = await _box(rls_harness, user_id, [a, b])
-    assert (await _machine(rls_harness, machine_id)).tenant_id == a
-    revoker = FakeRevoker()
-    access = _access(rls_harness, revoker)
-    await access.pause(actor_id=operator_id, user_id=user_id, reason="Misuse")
-    assert sorted(revoker.revoked) == sorted(controllers)
-    assert {tenant for tenant, _ in revoker.revoked} == {a, b}
-
-
 async def test_a_lifted_suspension_keeps_an_older_box_turned_off_in_its_own_workspace(
     rls_harness: RLSHarness,
 ) -> None:

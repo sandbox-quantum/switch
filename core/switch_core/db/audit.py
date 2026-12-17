@@ -98,6 +98,16 @@ class AuditAction(StrEnum):
     SERVICE_GRANT_PLACED = "service_grant.placed"
     # Its owner dropped repositories a grant no longer reached.
     SERVICE_GRANT_REPOSITORIES_DROPPED = "service_grant.repositories_dropped"
+    # A person's own secret, and its grants to their agents; never a value.
+    AGENT_SECRET_CREATED = "agent_secret.created"
+    AGENT_SECRET_UPDATED = "agent_secret.updated"
+    AGENT_SECRET_DELETED = "agent_secret.deleted"
+    AGENT_SECRET_GRANTED = "agent_secret.granted"
+    AGENT_SECRET_REVOKED = "agent_secret.revoked"
+    # An agent asked its owner for a secret (`request_secret`), and the owner
+    # declined it; a request the owner grants is `AGENT_SECRET_GRANTED`.
+    AGENT_SECRET_REQUESTED = "agent_secret.requested"
+    AGENT_SECRET_DECLINED = "agent_secret.declined"
     AGENT_DELETION_REQUESTED = "agent.deletion_requested"
     # An agent changed another of its owner's agents, or created one, with
     # nobody confirming (`bridges/agent/agent_change_requests.py`).
@@ -113,6 +123,9 @@ class AuditAction(StrEnum):
     AGENT_DELETED = "agent.deleted"
     WORKSPACE_SERVICE_ENABLED = "workspace_service.enabled"
     WORKSPACE_SERVICE_DISABLED = "workspace_service.disabled"
+    SKILL_SAVED_BY_AGENT = "skill.saved_by_agent"
+    SKILL_ATTACHED_BY_AGENT = "skill.attached_by_agent"
+    SKILL_DETACHED_BY_AGENT = "skill.detached_by_agent"
     # Switch posted "I was restarted…" in a room as a managed agent: for its
     # controller or for a box that never came back.
     AGENT_RESTART_NOTICE_POSTED = "agent.restart_notice_posted"
@@ -135,6 +148,14 @@ class AuditAction(StrEnum):
     OWNERSHIP_TRANSFERRED = "ownership.transferred"
     ROOM_ADMIN_ADDED = "room_admin.added"
     ROOM_ADMIN_REMOVED = "room_admin.removed"
+    # A workspace admin turned "Members can share skills" on or off
+    # (`details.agents_resynced`: the agents told to fetch their skills again).
+    SKILL_SHARING_ENABLED = "skill_sharing.enabled"
+    SKILL_SHARING_DISABLED = "skill_sharing.disabled"
+    # A workspace admin removed a shared skill from the workspace, with every
+    # copy kept of it. The details name its files and their hashes, never the
+    # content.
+    SKILL_REMOVED_BY_ADMIN = "skill.removed_by_admin"
     RETENTION_POLICY_SET = "retention_policy.set"
     RETENTION_POLICY_CLEARED = "retention_policy.cleared"
     PERSON_ERASURE_REQUESTED = "person_erasure.requested"
@@ -213,6 +234,9 @@ class OrganizationAuditAction(StrEnum):
     SERVICE_CLEARED = "organization.service_cleared"
     GUARDRAILS_CONNECTED = "organization.guardrails_connected"
     GUARDRAILS_DISCONNECTED = "organization.guardrails_disconnected"
+    GUARDRAILS_INSTRUCTIONS_SHARING_CHANGED = (
+        "organization.guardrails_instructions_sharing_changed"
+    )
     # Changes made in a directory kept outside Switch, brought in at sign-in,
     # from its events or by the daily check (`details.source`).
     MEMBER_ADDED_FROM_DIRECTORY = "organization.member_added_from_directory"
@@ -296,6 +320,9 @@ class ServerAuditAction(StrEnum):
     # What a run of the purge did at WorkOS, or that it could not (no API
     # key), and what it had Switch Trust delete (`accounts/purge_elsewhere.py`).
     ORGANIZATION_PURGE_WORKOS = "organization.purge_workos"
+    # Operator skill storage commands (`switch-skill-storage migrate/sweep --execute`).
+    SKILL_STORAGE_MIGRATED = "skill_storage.migrated"
+    SKILL_STORAGE_SWEPT = "skill_storage.swept"
     ORGANIZATION_PURGE_TRUST = "organization.purge_trust"
     # The operator exported everything Switch holds for an organization at
     # its owner's request (`accounts/organization_export.py`): the archive's
@@ -355,6 +382,9 @@ class ServerAuditAction(StrEnum):
     # the deadline (`visibility/box_updates.py`). Machine, image and times only.
     HOSTED_BOX_UPDATE_NOTIFIED = "hosted.box_update_notified"
     HOSTED_BOX_UPDATE_STOPPED = "hosted.box_update_stopped"
+    # A box's owner pressed Update (`box_update_now`): who, the box's keyed id,
+    # the mode and what came of the press; and each update's outcome.
+    HOSTED_BOX_UPDATE_NOW = "hosted.box_update_now"
     # The operator destroyed those leftovers, and read each back as gone.
     HOSTED_MIGRATION_LEFTOVERS_DESTROYED = "hosted.migration_leftovers_destroyed"
     # The warm pool: a pool box given to its person (the claim), and one the

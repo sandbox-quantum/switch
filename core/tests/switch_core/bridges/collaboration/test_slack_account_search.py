@@ -20,7 +20,9 @@ class _Directory:
     def __init__(self, members: list[dict[str, Any]]) -> None:
         self._members = members
 
-    async def users_list(self, *, limit: int, cursor: str | None) -> dict[str, Any]:
+    async def users_list(
+        self, *, limit: int, cursor: str | None, team_id: str | None
+    ) -> dict[str, Any]:
         return {"members": self._members, "response_metadata": {}}
 
 
@@ -28,6 +30,7 @@ def _adapter(
     *, scopes: frozenset[str] | None, members: tuple[dict[str, Any], ...] = ()
 ) -> SlackAdapter:
     adapter = SlackAdapter.__new__(SlackAdapter)
+    adapter._org_install = False
     adapter._granted_scopes = scopes
     adapter._web_client = _Directory(list(members))  # type: ignore[assignment]
     return adapter

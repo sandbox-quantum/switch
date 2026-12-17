@@ -579,17 +579,22 @@ Nothing waits for the customer to empty anything first.
    workspace or organization and no rows left in one. Others keep their
    account and lose only what was here; the server's administrator account is
    always kept. Each deletion, or failure, is recorded on its own.
-7. **WorkOS**, with the server's `WORKOS_API_KEY`
-   (`accounts/workos_offboarding.py`). The WorkOS environment may be shared
-   with other products, so only what Switch alone had there goes. Each
-   person's membership of the organization's WorkOS organization is removed,
-   in any status. A WorkOS user is deleted only when no account here signs
-   in as it any more and, those memberships gone, it is a member of no
-   organization in the environment; anyone still in another organization is
-   kept, and the outcome says so. The WorkOS organization is deleted only
-   when nobody is left in it in any status and it has no SSO connection or
-   directory. Without the key nothing at WorkOS changes: the command lists
-   the organization, users and memberships to remove there and exits 4.
+7. **WorkOS**, only when `--delete-workos` is passed and the server has
+   `WORKOS_API_KEY` (`accounts/workos_offboarding.py`). Because the WorkOS
+   environment may be shared with Switch Trust (where one WorkOS organization
+   serves both products), the purge leaves WorkOS untouched by default, lists
+   the organization, users and memberships remaining there, records
+   `skipped_by_operator: true` in `organization.purge_workos`, and exits 4.
+   Pass `--delete-workos` only after confirming no Switch Trust tenant depends
+   on the WorkOS organization. With `--delete-workos`, only what Switch alone
+   had there goes: each person's membership of the organization's WorkOS
+   organization is removed, in any status; a WorkOS user is deleted only when
+   no account here signs in as it any more and, those memberships gone, it is
+   a member of no organization in the environment (anyone still in another
+   organization is kept, and the outcome says so); and the WorkOS organization
+   is deleted only when nobody is left in it in any status and it has no SSO
+   connection or directory. Without `WORKOS_API_KEY` nothing at WorkOS changes:
+   the command lists what remains there and exits 4.
 Steps 3 and 7 run on every run, the resumed ones included, and each
 records what it did (`organization.purge_trust`, `organization.purge_workos`).
 Every deletion there treats 404 as done, so a failure is retried by running

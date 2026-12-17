@@ -226,6 +226,7 @@ KNOWN_RUNTIMES = (
     "cline",
     "junie",
     "hermes",
+    "muse",
 )
 
 # The runtime behind an agent, from `known_agent_type` in its metadata.

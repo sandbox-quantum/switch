@@ -9,9 +9,10 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.config import SwitchConfig
 from switch_core.db.models import User
 from switch_core.gateway.auth import get_current_user
-from switch_core.gateway.dependencies import get_session
+from switch_core.gateway.dependencies import get_config, get_session
 from switch_core.gateway.schemas import WorkspaceGuardrails
 from switch_core.trust.workspace_policy import (
     checks_messages,
@@ -25,6 +26,7 @@ router = APIRouter()
 @router.get("/workspace/guardrails")
 async def get_workspace_guardrails(
     session: Annotated[AsyncSession, Depends(get_session)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
     _user: Annotated[User, Depends(get_current_user)],
 ) -> WorkspaceGuardrails:
     settings = await trust_settings_for_workspace(session)
@@ -36,5 +38,10 @@ async def get_workspace_guardrails(
         checking=True,
         policy_id=settings.policy_id,
         policy_name=settings.policy_name,
-        policy_url=policy_url(settings.endpoint, settings.policy_id),
+        policy_url=policy_url(
+            settings.endpoint,
+            settings.policy_id,
+            trust_api_url=config.trust_api_url,
+            trust_app_url=config.trust_app_url,
+        ),
     )

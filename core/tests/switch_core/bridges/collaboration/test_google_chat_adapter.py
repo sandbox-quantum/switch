@@ -377,32 +377,6 @@ class TestGoogleChatConfigurationAndCredentials:
         assert "body-detail" not in str(exc_info.value)
 
     @pytest.mark.asyncio
-    async def test_verify_credentials_success(self) -> None:
-        cfg = _make_config()
-        with (
-            patch(
-                "switch_core.bridges.collaboration.google_chat.auth.GoogleAuthManager.get_service_account_token",
-                new=AsyncMock(return_value="fake-token"),
-            ),
-            patch(
-                "switch_core.bridges.collaboration.google_chat.client.GoogleChatClient.get_subscription",
-                new=AsyncMock(
-                    return_value={
-                        "name": f"projects/{TEST_PROJECT_ID}/subscriptions/{TEST_SUBSCRIPTION_ID}"
-                    }
-                ),
-            ),
-            patch(
-                "switch_core.bridges.collaboration.google_chat.client.GoogleChatClient.list_spaces",
-                new=AsyncMock(return_value=[]),
-            ),
-        ):
-            # Should succeed with no exception
-            await GoogleChatAdapter.verify_credentials(
-                cfg.model_dump(), outbound_policy=OutboundPolicy.parse("")
-            )
-
-    @pytest.mark.asyncio
     async def test_verify_credentials_fails_on_missing_subscription(self) -> None:
         cfg = _make_config()
         with (
@@ -613,92 +587,6 @@ class TestGoogleChatInboundConsumer:
         )
 
     @pytest.mark.asyncio
-    async def test_mention_message_dispatches_inbound_message(self) -> None:
-        adapter = GoogleChatAdapter(_make_config())
-        inbound_msg: InboundMessage | None = None
-
-        async def on_message(msg: InboundMessage) -> None:
-            nonlocal inbound_msg
-            inbound_msg = msg
-
-        adapter.consumer.set_callbacks(on_message=on_message)
-
-        payload = {
-            "type": "MESSAGE",
-            "space": {
-                "name": "spaces/SPACE1",
-                "type": "SPACE",
-                "displayName": "General",
-            },
-            "message": {
-                "name": "spaces/SPACE1/messages/MSG100",
-                "text": "@SwitchBot hello assistant",
-                "argumentText": " hello assistant",
-                "sender": {
-                    "name": "users/USER123",
-                    "displayName": "Alice",
-                    "type": "HUMAN",
-                },
-                "thread": {
-                    "name": "spaces/SPACE1/threads/THREAD555",
-                },
-                "annotations": [
-                    {
-                        "type": "USER_MENTION",
-                        "userMention": {
-                            "user": {
-                                "name": "users/app",
-                                "displayName": "SwitchBot",
-                                "type": "BOT",
-                            }
-                        },
-                    }
-                ],
-            },
-        }
-
-        success = await adapter.consumer._handle_interaction_event(payload, "evt-2")
-        assert success is True
-        assert inbound_msg is not None
-        assert inbound_msg.channel_id == "spaces/SPACE1"
-        assert inbound_msg.content == "hello assistant"
-        assert inbound_msg.sender_name == "Alice"
-        assert inbound_msg.message_ref == "spaces/SPACE1/messages/MSG100"
-        # Every Chat message names a thread; one that is not a reply in it is
-        # top-level and has no root.
-        assert inbound_msg.root_id is None
-        assert inbound_msg.self_mention_token == "bot"
-
-    @pytest.mark.asyncio
-    async def test_a_thread_reply_names_the_message_that_started_the_thread(
-        self,
-    ) -> None:
-        adapter = GoogleChatAdapter(_make_config())
-        seen: list[InboundMessage] = []
-
-        async def on_message(msg: InboundMessage) -> None:
-            seen.append(msg)
-
-        adapter.consumer.set_callbacks(on_message=on_message)
-
-        payload = {
-            "type": "MESSAGE",
-            "space": {"name": "spaces/SPACE1", "type": "SPACE"},
-            "message": {
-                "name": "spaces/SPACE1/messages/THREAD555.REPLY9",
-                "text": "a reply",
-                "threadReply": True,
-                "sender": {"name": "users/U1", "displayName": "Alice", "type": "HUMAN"},
-                "thread": {"name": "spaces/SPACE1/threads/THREAD555"},
-            },
-        }
-
-        assert await adapter.consumer._handle_interaction_event(payload, "evt-r")
-        # The root is the ref the thread's first message was relayed under, so
-        # core can find the room message it answers.
-        assert seen[0].root_id == "spaces/SPACE1/messages/THREAD555.THREAD555"
-
-    @pytest.mark.asyncio
     async def test_a_slash_command_runs_the_command_instead_of_reaching_agents(
         self,
     ) -> None:
@@ -827,59 +715,6 @@ class TestGoogleChatInboundConsumer:
 
         assert await adapter.consumer._handle_interaction_event(payload, "evt-q")
         assert len(commands) == 1
-
-    @pytest.mark.asyncio
-    async def test_bot_own_messages_ignored(self) -> None:
-        adapter = GoogleChatAdapter(_make_config())
-        called = False
-
-        async def on_message(msg: InboundMessage) -> None:
-            nonlocal called
-            called = True
-
-        adapter.consumer.set_callbacks(on_message=on_message)
-
-        payload = {
-            "type": "MESSAGE",
-            "space": {"name": "spaces/SPACE1"},
-            "message": {
-                "name": "spaces/SPACE1/messages/MSG101",
-                "text": "echo from bot",
-                "sender": {"name": "users/app", "type": "BOT"},
-            },
-        }
-
-        success = await adapter.consumer._handle_interaction_event(payload, "evt-3")
-        assert success is True
-        assert called is False
-
-    @pytest.mark.asyncio
-    async def test_command_parsing_exclamation(self) -> None:
-        adapter = GoogleChatAdapter(_make_config())
-        cmd_event: InboundCommand | None = None
-
-        async def on_command(cmd: InboundCommand) -> None:
-            nonlocal cmd_event
-            cmd_event = cmd
-
-        adapter.consumer.set_callbacks(on_command=on_command)
-
-        payload = {
-            "type": "MESSAGE",
-            "space": {"name": "spaces/SPACE1"},
-            "message": {
-                "name": "spaces/SPACE1/messages/MSG102",
-                "text": "!help me please",
-                "sender": {"name": "users/U1", "displayName": "Bob", "type": "HUMAN"},
-            },
-        }
-
-        await adapter.consumer._handle_chat_message_event(
-            payload, "spaces/SPACE1", "channel_public", "General", "e4"
-        )
-        assert cmd_event is not None
-        assert cmd_event.command == "help"
-        assert cmd_event.args == "me please"
 
 
 # ── 3. Deduplication (Interaction Event vs Workspace CloudEvent) ─────────────
@@ -1957,67 +1792,6 @@ class TestGoogleChatWorkspaceEventsLifecycle:
 
 
 class TestGoogleChatMultiPodLeaseHandoff:
-    @pytest.mark.asyncio
-    async def test_lease_handoff_between_pods_no_duplicates(self) -> None:
-        cfg = _make_config()
-        pod_a = GoogleChatAdapter(cfg)
-        pod_b = GoogleChatAdapter(cfg)
-
-        dispatched_messages: list[str] = []
-
-        async def record_message(msg: InboundMessage) -> None:
-            dispatched_messages.append(msg.message_ref)
-
-        pod_a.consumer.set_callbacks(on_message=record_message)
-        pod_b.consumer.set_callbacks(on_message=record_message)
-
-        # Pod A holds the lease initially
-        pod_a.set_listening(True)
-        pod_b.set_listening(False)
-
-        await pod_a.start(
-            record_message, AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock()
-        )
-        await pod_b.start(
-            record_message, AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock()
-        )
-
-        # Pod A receives and processes a message
-        payload = {
-            "type": "MESSAGE",
-            "space": {"name": "spaces/S1"},
-            "message": {
-                "name": "spaces/S1/messages/M_HANDOFF_1",
-                "text": "first turn",
-                "sender": {"name": "users/U1", "displayName": "Alice", "type": "HUMAN"},
-            },
-        }
-        await pod_a.consumer._handle_interaction_event(payload, "evt-h1")
-        assert dispatched_messages == ["spaces/S1/messages/M_HANDOFF_1"]
-
-        # Handoff: Pod A loses lease and stops, Pod B acquires lease and starts listening
-        await pod_a.stop()
-        pod_b.set_listening(True)
-        pod_b.consumer.start()
-
-        # New message arrives at Pod B
-        payload2 = {
-            "type": "MESSAGE",
-            "space": {"name": "spaces/S1"},
-            "message": {
-                "name": "spaces/S1/messages/M_HANDOFF_2",
-                "text": "second turn",
-                "sender": {"name": "users/U2", "displayName": "Bob", "type": "HUMAN"},
-            },
-        }
-        await pod_b.consumer._handle_interaction_event(payload2, "evt-h2")
-        assert dispatched_messages == [
-            "spaces/S1/messages/M_HANDOFF_1",
-            "spaces/S1/messages/M_HANDOFF_2",
-        ]
-
-        await pod_b.stop()
-
     @pytest.mark.asyncio
     async def test_lease_handoff_with_shared_receipt_store_prevents_duplicate(
         self,

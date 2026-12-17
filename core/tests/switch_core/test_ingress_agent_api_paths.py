@@ -19,6 +19,8 @@ from switch_core.bridges.agent.auth import PUBLIC_PATH_PREFIXES
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
 from switch_core.keys import Keyring
 from switch_core.management.controller_routes import router as controller_router
+from switch_core.skill_limits import DEFAULT_SKILL_LIMITS
+from switch_core.skill_storage import SkillStorageSettings
 from switch_core.trust.client import NullTrustClient
 from tests.db_buffer import QuietRooms
 
@@ -49,6 +51,9 @@ def _config() -> Any:
         agent_open_limit = 8
         request_max_bytes = 4 * 1024 * 1024
         upload_max_bytes = 64 * 1024 * 1024
+        skill_limits = DEFAULT_SKILL_LIMITS
+        skill_storage_settings = SkillStorageSettings()
+        feature_flags: dict[str, bool] = {}
         keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
         oauth_issuer_url = None
         oauth_audience = None

@@ -10,12 +10,13 @@ import {
   type DeviceConsentNeed,
   emptyDevicePolicy,
   openHubStream,
+  sealAgentSecret,
   sealProviderLogin,
   writeDevicePolicy,
 } from '@switch-console/agent-providers';
 import { writeNodeCli } from '@switch-console/agent-providers/testing';
 import { grokBuildEnabled, setGrokBuildEnabled } from '@switch-console/shared';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type ControllerDeps,
   type ControllerExit,
@@ -29,7 +30,7 @@ import { silentLogger } from './log';
 import { ProviderRechecks } from './provider-rechecks';
 import type { LocalRelay } from './relay';
 import type { AgentAssignment, StatusReport } from './schemas';
-import { CONTROLLER_CREDENTIAL, FileSecretStore, MemorySecretStore } from './secrets';
+import { CONTROLLER_CREDENTIAL, FileSecretStore, MemorySecretStore, SEALING_KEY } from './secrets';
 import { type ReleaseInstaller, SelfUpdater, type UpdateAttempt } from './self-update';
 import { PathProviderLocator } from './status';
 import { ControllerStore } from './store';
@@ -102,6 +103,7 @@ function deps(server = core.url): ControllerDeps {
     version: '0.1.0',
     deviceId: 'd'.repeat(64),
     updatedBy: 'self',
+    agentsInProcess: true,
     selfUpdate: null,
     supervised: false,
     box: false,
@@ -210,6 +212,7 @@ afterEach(async () => {
   for (const blocker of blockers) blocker.close();
   stop.abort();
   await running?.catch(() => {});
+  vi.useRealTimers();
   await core.stop();
   store.close();
   // maxRetries/retryDelay: Windows can hold a just-closed database or watcher
@@ -219,6 +222,63 @@ afterEach(async () => {
 });
 
 describe('runController', () => {
+  it('reports it delivers secrets only where agents run in its own process', async () => {
+    running = runController(deps(), stop.signal);
+    await waitFor(() => core.statusReports.length > 0, 'a status report');
+    expect(core.statusReports.at(-1)!.controller.features).toEqual([
+      'provider.login.browser',
+      'skills.isolated',
+      'agent.secrets',
+      'controller.unsupervised',
+    ]);
+    stop.abort();
+    await running;
+    running = null;
+    core.statusReports.length = 0;
+    stop = new AbortController();
+    running = runController({ ...deps(), agentsInProcess: false }, stop.signal);
+    await waitFor(() => core.statusReports.length > 0, 'a status report');
+    expect(core.statusReports.at(-1)!.controller.features).toEqual([
+      'provider.login.browser',
+      'skills.isolated',
+      'controller.unsupervised',
+    ]);
+  });
+
+  it("opens an agent's secret with this machine's key only for this controller and that agent", async () => {
+    core.setAssignment({ revision: 1, agents: [agent(1)] });
+    running = runController(deps(), stop.signal);
+    await waitFor(() => runtime.launches('agent-1').length === 1, 'the agent started');
+    const { publicKey } = JSON.parse((await secrets.get(SEALING_KEY))!) as { publicKey: string };
+    const openSecret = runtime.openStream!('agent-1').openSecret!;
+    const scope = {
+      controllerId: core.controllerId,
+      agentId: 'agent-1',
+      secretId: 'secret-1',
+      name: 'EXAMPLE_API_KEY',
+      delivery: 'env' as const,
+      expiresAt: null,
+    };
+    const value = 'example-secret-value';
+    const sealedFor = (sealedScope: typeof scope) => ({
+      scope: sealedScope,
+      sealed: sealAgentSecret({ publicKey, scope: sealedScope, value }),
+    });
+    expect(openSecret(sealedFor(scope))).toBe(value);
+    // Its sessions' secret files are kept under this controller's own id.
+    expect(openSecret.controllerId).toBe(core.controllerId);
+    // Switch naming another agent or machine is refused before anything is opened.
+    expect(() => openSecret(sealedFor({ ...scope, agentId: 'agent-2' }))).toThrow(
+      /another agent \(agent-2\)/
+    );
+    expect(() => openSecret(sealedFor({ ...scope, controllerId: 'controller-other' }))).toThrow(
+      /another machine \(controller-other\)/
+    );
+    expect(() => runtime.openStream!('agent-2').openSecret!(sealedFor(scope))).toThrow(
+      /another agent \(agent-1\)/
+    );
+  });
+
   it('starts the agent pointed at its relay, relays its events, confirms them upstream, and exits when revoked', async () => {
     core.setAssignment({ revision: 1, agents: [agent(1)] });
     running = runController(deps(), stop.signal);
@@ -1005,45 +1065,69 @@ describe('the release Switch names', () => {
   });
 
   it('reports at the attached floor once a report taken after the socket attached went out', async () => {
-    let clock = Date.now();
-    const step = async (ms: number) => {
-      clock += ms;
-      await delay(200);
+    // The status poll runs only when the test ticks it, at a clock the test
+    // set, so each tick's decision is known as soon as it returns. Reports the
+    // controller sends for itself (attaching, a provider check landing) come
+    // whenever they come, so none is counted: each check waits for a report
+    // taken at the clock the tick ran at.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const start = Date.now();
+    let clock = start;
+    const due: unknown[] = [];
+    const base = deps();
+    // Pings are on the faked interval too: the socket must not time out unpinged.
+    const timing = { ...base.timing, streamIdleMs: 10 * 60_000 };
+    const log = {
+      ...silentLogger,
+      debug: (message: string, fields?: Record<string, unknown>) => {
+        if (message === 'A periodic status report is due') due.push(fields?.withinS);
+      },
+    };
+    const poll = () => vi.advanceTimersByTime(timing.statusPollMs);
+    const reportedAt = (at: number) =>
+      waitFor(
+        () => core.statusReports.some((report) => report.seq >= at),
+        `a report taken at ${at - start}ms`
+      );
+    // A ping is delivered after `connection_state`, so its answer means the
+    // controller took in what the socket said when it attached.
+    const attachedSocket = async (what: string) => {
+      await waitFor(() => core.streamCount === 1, what);
+      const beats = core.beats.length;
+      vi.advanceTimersByTime(core.heartbeatIntervalS * 1000);
+      await waitFor(() => core.beats.length > beats, `${what}: a ping answered`);
     };
     core.reportWithinS = 1;
     core.attachedReportWithinS = 5;
-    // Counted only once what attaching sends has gone out: on a loaded
-    // machine a report the attach asked for can land after a fixed wait.
-    const quiet = async () => {
-      let seen = -1;
-      while (seen !== core.statusReports.length) {
-        seen = core.statusReports.length;
-        await delay(300);
-      }
-    };
     core.setAssignment({ revision: 1, agents: [] });
-    running = runController({ ...deps(), now: () => clock }, stop.signal);
-    await waitFor(() => core.streamCount === 1 && core.statusReports.length >= 1, 'attached');
-    await quiet();
+    running = runController({ ...base, timing, log, now: () => clock }, stop.signal);
+    await attachedSocket('attached');
+    expect(due).toEqual([]);
 
-    let sent = core.statusReports.length;
-    await step(1_100);
-    expect(core.statusReports.length).toBe(sent + 1);
-    sent = core.statusReports.length;
+    // `report_within_s` after attaching: this report settles the socket.
+    clock += 1_100;
+    poll();
+    expect(due).toEqual([1]);
+    await reportedAt(clock);
     // Past `report_within_s`, short of `attached_report_within_s`.
-    await step(1_100);
-    await step(1_100);
-    expect(core.statusReports.length).toBe(sent);
-    await step(3_000);
-    expect(core.statusReports.length).toBe(sent + 1);
+    clock += 1_100;
+    poll();
+    clock += 3_400;
+    poll();
+    expect(due).toEqual([1]);
+    // `attached_report_within_s` after the report that settled it.
+    clock += 500;
+    poll();
+    expect(due).toEqual([1, 5]);
+    await reportedAt(clock);
 
     // A new socket starts over at `report_within_s`.
     core.closeStreams();
-    await waitFor(() => core.streamCount === 1, 'attached again');
-    await quiet();
-    sent = core.statusReports.length;
-    await step(1_100);
-    expect(core.statusReports.length).toBe(sent + 1);
+    await attachedSocket('attached again');
+    clock += 1_100;
+    poll();
+    expect(due).toEqual([1, 5, 1]);
+    await reportedAt(clock);
     stop.abort();
     expect(await running).toBe('stopped');
   });

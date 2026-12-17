@@ -1,9 +1,11 @@
 """A turn's status drawn on the agent's own posts.
 
 Where the platform can draw it there (`draws_status_on_posts`: Slack), a turn
-gets no status message of its own: the asking message carries the working
-marker until the turn ends, and the status (the turn's steps, the stop control, how long it
-took) is drawn under the agent's latest post in the conversation.
+keeps no status message of its own: the asking message carries the working
+marker until the turn ends, and the status (the turn's steps, the stop
+control) is drawn under the agent's latest post in the conversation while the
+turn runs. A turn that ends well leaves no status; one that failed or was
+stopped keeps its status, which says so.
 
 The conversation is where the person asked: anywhere in the channel, a new
 thread included, for a message at the channel root, and that thread for a
@@ -11,13 +13,16 @@ message in a thread.
 
 The status moves down to a newer post only once the agent has kept working a
 few seconds after it, so a burst of posts does not drag it along, and an
-answer the agent ends its turn on takes it at once. The first post to carry
-it takes it at once too.
+answer the agent ends its turn on takes it at once.
 
-An agent that has said nothing a few seconds after it was asked, or after a
-message was steered into its turn, gets a post in its name that carries the
-status until the agent posts. A question or approval it is waiting on counts
-as having said something.
+A turn has a status from its start: until the agent posts, the status is a
+post of its own in the agent's name, with no words. The agent's first post
+takes the status as any newer post does, once the agent has kept working after
+it, and the post that carried it is then deleted. A turn that ends well before
+that, as one answered in a single post does, has that post deleted and nothing
+drawn on the answer. A turn waiting on a question or approval before the
+agent has posted gets none: the card is there to see. Nothing is posted for
+the agent when a message is steered into its turn.
 """
 
 from __future__ import annotations
@@ -34,16 +39,6 @@ from switch_core.db.models import AgentSessionActivityItem, BridgeMessageMap, Me
 #: starts (`SESSION_STARTING_MESSAGE` in Console's host). Not posted, on any
 #: platform: the asking message's marker already says the agent is on it.
 HOST_SESSION_STARTING_LINE = "Starting a session to handle this — one moment."
-
-#: Posted in the agent's name when it has said nothing since it was asked.
-STARTING_TO_WORK = "Starting to work…"
-
-#: Posted in the agent's name when it has said nothing since a message was
-#: steered into its turn.
-PICKING_UP_STEER = "Got it, taking that into account…"
-
-#: How long the agent has to say something before a post is made for it.
-GRACE = timedelta(seconds=15)
 
 #: How long the agent has to keep working after a post before the status moves
 #: down to it.

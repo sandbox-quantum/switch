@@ -985,6 +985,10 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
   value: {{ .Values.switchCore.signupEnabled | quote }}
 - name: GATEWAY_SIGNUP_MAX_PER_HOUR
   value: {{ .Values.switchCore.signupMaxPerHour | quote }}
+{{- if .Values.switchCore.allowAccountDeletion }}
+- name: GATEWAY_ALLOW_ACCOUNT_DELETION
+  value: "true"
+{{- end }}
 {{- if .Values.switchCore.allowTestAccountReset }}
 - name: GATEWAY_ALLOW_TEST_ACCOUNT_RESET
   value: "true"
@@ -1011,6 +1015,32 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 {{- with .Values.switchCore.featureFlags.enabled }}
 - name: FEATURE_FLAGS_ENABLED
   value: {{ join "," . | quote }}
+{{- end }}
+{{- with .Values.switchCore.skills }}
+{{- if ne (toString .uploadMaxBytes) "" }}
+- name: SKILL_UPLOAD_MAX_BYTES
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.uploadMaxBytes" "value" .uploadMaxBytes "min" 1) | quote }}
+{{- end }}
+{{- if ne (toString .maxSkillBytes) "" }}
+- name: SKILL_MAX_BYTES
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxSkillBytes" "value" .maxSkillBytes "min" 1) | quote }}
+{{- end }}
+{{- if ne (toString .maxFileBytes) "" }}
+- name: SKILL_MAX_FILE_BYTES
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxFileBytes" "value" .maxFileBytes "min" 1) | quote }}
+{{- end }}
+{{- if ne (toString .maxTotalBytes) "" }}
+- name: SKILL_MAX_TOTAL_BYTES
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxTotalBytes" "value" .maxTotalBytes "min" 1) | quote }}
+{{- end }}
+{{- if ne (toString .maxExtraFiles) "" }}
+- name: SKILL_MAX_EXTRA_FILES
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxExtraFiles" "value" .maxExtraFiles "min" 0) | quote }}
+{{- end }}
+{{- if ne (toString .maxSkillsPerAgent) "" }}
+- name: SKILL_MAX_PER_AGENT
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxSkillsPerAgent" "value" .maxSkillsPerAgent "min" 1) | quote }}
+{{- end }}
 {{- end }}
 {{- with .Values.switchCore.disabledServices }}
 - name: DISABLED_SERVICES
@@ -1182,6 +1212,10 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 - name: TRUST_APP_URL
   value: {{ .Values.switchCore.trustAppUrl | quote }}
 {{- end }}
+{{- if .Values.switchCore.trustApiUrl }}
+- name: TRUST_API_URL
+  value: {{ .Values.switchCore.trustApiUrl | quote }}
+{{- end }}
 {{- if .Values.switchCore.gatewayPublicUrl }}
 - name: GATEWAY_PUBLIC_URL
   value: {{ .Values.switchCore.gatewayPublicUrl | quote }}
@@ -1305,6 +1339,113 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
     secretKeyRef:
       name: {{ include "switch.secretName" . }}
       key: TELEGRAM_APP_WEBHOOK_SECRET
+{{- end }}
+{{- include "switch.skillStorageEnv" . }}
+{{- end }}
+
+{{/*
+Optional S3 object storage for skill blobs (switchCore.skills.storage).
+Emits nothing when at default values (mode: database and no s3 settings), so
+the default chart render stays unchanged.
+*/}}
+{{- define "switch.skillStorageEnv" -}}
+{{- $storage := (.Values.switchCore.skills | default dict).storage | default dict -}}
+{{- $mode := $storage.mode | default "database" -}}
+{{- $s3 := $storage.s3 | default dict -}}
+{{- $bucket := $s3.bucket | default "" -}}
+{{- $prefix := $s3.prefix | default "" -}}
+{{- $region := $s3.region | default "" -}}
+{{- $endpointUrl := $s3.endpointUrl | default "" -}}
+{{- $addressingStyle := $s3.addressingStyle | default "" -}}
+{{- $allowInsecure := $s3.allowInsecureEndpoint | default false -}}
+{{- $kmsKeyId := $s3.kmsKeyId | default "" -}}
+{{- $cacheMaxBytes := $s3.cacheMaxBytes -}}
+{{- $credentialsSecret := $s3.credentialsSecret | default "" -}}
+{{- if not (has $mode (list "database" "s3")) -}}
+{{- fail (printf "switchCore.skills.storage.mode must be \"database\" or \"s3\". Got %q." $mode) -}}
+{{- end -}}
+{{- if and (eq $mode "s3") (not $bucket) -}}
+{{- fail "switchCore.skills.storage.s3.bucket is required when switchCore.skills.storage.mode is \"s3\"." -}}
+{{- end -}}
+{{- if $prefix -}}
+{{- $cleanPrefix := $prefix | trim | trimSuffix "/" -}}
+{{- if hasPrefix "/" $cleanPrefix -}}
+{{- fail (printf "switchCore.skills.storage.s3.prefix must not start with '/'. Got %q." $prefix) -}}
+{{- end -}}
+{{- if contains "//" $cleanPrefix -}}
+{{- fail (printf "switchCore.skills.storage.s3.prefix must not contain '//'. Got %q." $prefix) -}}
+{{- end -}}
+{{- if and $cleanPrefix (not (regexMatch "^[A-Za-z0-9._/-]+$" $cleanPrefix)) -}}
+{{- fail (printf "switchCore.skills.storage.s3.prefix may contain only letters, digits, '.', '_', '-', and '/'. Got %q." $prefix) -}}
+{{- end -}}
+{{- if has ".." (splitList "/" $cleanPrefix) -}}
+{{- fail (printf "switchCore.skills.storage.s3.prefix must not contain '..'. Got %q." $prefix) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $addressingStyle (not (has $addressingStyle (list "auto" "path" "virtual"))) -}}
+{{- fail (printf "switchCore.skills.storage.s3.addressingStyle must be \"auto\", \"path\", or \"virtual\". Got %q." $addressingStyle) -}}
+{{- end -}}
+{{- $cacheMaxBytesStr := "" -}}
+{{- if and (not (kindIs "invalid" $cacheMaxBytes)) (ne (toString $cacheMaxBytes) "") -}}
+{{- $cacheMaxBytesStr = include "switch.skillLimitInt" (dict "name" "switchCore.skills.storage.s3.cacheMaxBytes" "value" $cacheMaxBytes "min" 0) -}}
+{{- end -}}
+{{- $saAnnotations := (.Values.switchCore.serviceAccount | default dict).annotations | default dict -}}
+{{- if and $credentialsSecret (index $saAnnotations "eks.amazonaws.com/role-arn") -}}
+{{- fail "switchCore.skills.storage.s3.credentialsSecret cannot be combined with switchCore.serviceAccount.annotations[\"eks.amazonaws.com/role-arn\"]: static AWS keys override IRSA. Use one or the other." -}}
+{{- end -}}
+{{- if or (eq $mode "s3") $bucket $credentialsSecret }}
+- name: SKILL_STORAGE
+  value: {{ $mode | quote }}
+{{- with $bucket }}
+- name: SKILL_S3_BUCKET
+  value: {{ . | quote }}
+{{- end }}
+{{- with $prefix }}
+- name: SKILL_S3_PREFIX
+  value: {{ . | quote }}
+{{- end }}
+{{- with $region }}
+- name: SKILL_S3_REGION
+  value: {{ . | quote }}
+{{- end }}
+{{- with $endpointUrl }}
+- name: SKILL_S3_ENDPOINT_URL
+  value: {{ . | quote }}
+{{- end }}
+{{- with $addressingStyle }}
+- name: SKILL_S3_ADDRESSING_STYLE
+  value: {{ . | quote }}
+{{- end }}
+{{- if $allowInsecure }}
+- name: SKILL_S3_ALLOW_INSECURE_ENDPOINT
+  value: "true"
+{{- end }}
+{{- with $kmsKeyId }}
+- name: SKILL_S3_KMS_KEY_ID
+  value: {{ . | quote }}
+{{- end }}
+{{- with $cacheMaxBytesStr }}
+- name: SKILL_S3_CACHE_MAX_BYTES
+  value: {{ . | quote }}
+{{- end }}
+{{- if $credentialsSecret }}
+- name: AWS_ACCESS_KEY_ID
+  valueFrom:
+    secretKeyRef:
+      name: {{ $credentialsSecret }}
+      key: AWS_ACCESS_KEY_ID
+- name: AWS_SECRET_ACCESS_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ $credentialsSecret }}
+      key: AWS_SECRET_ACCESS_KEY
+- name: AWS_SESSION_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ $credentialsSecret }}
+      key: AWS_SESSION_TOKEN
+      optional: true
+{{- end }}
 {{- end }}
 {{- end }}
 
@@ -1500,4 +1641,42 @@ organizations kept in WorkOS alike.
 - name: WORKOS_CLIENT_ID
   value: {{ . | quote }}
 {{- end }}
+{{- end }}
+
+{{/*
+Validate and render a switchCore.skills.* integer limit without Go float64
+scientific notation. Refuses non-numeric strings (e.g. "10m", "abc"),
+fractional floats, and values below `min`.
+*/}}
+{{- define "switch.skillLimitInt" -}}
+{{- $v := .value -}}
+{{- $name := .name -}}
+{{- $min := int64 .min -}}
+{{- if kindIs "string" $v -}}
+  {{- if not (regexMatch "^[0-9]+$" $v) -}}
+    {{- fail (printf "%s must be a plain integer (got %q)" $name $v) -}}
+  {{- end -}}
+{{- else if not (or (kindIs "int" $v) (kindIs "int64" $v) (kindIs "float64" $v)) -}}
+  {{- fail (printf "%s must be an integer (got %T)" $name $v) -}}
+{{- end -}}
+{{- $n := int64 $v -}}
+{{- if and (kindIs "float64" $v) (ne (float64 $n) $v) -}}
+  {{- fail (printf "%s must be a whole integer (got %v)" $name $v) -}}
+{{- end -}}
+{{- if lt $n $min -}}
+  {{- fail (printf "%s must be at least %d (got %d)" $name $min $n) -}}
+{{- end -}}
+{{- printf "%d" $n -}}
+{{- end }}
+
+{{/*
+Proxy body size (e.g. "26m") derived from switchCore.skills.uploadMaxBytes:
+ceil(uploadMaxBytes / 1 MiB) + 1 MiB for multipart framing.
+*/}}
+{{- define "switch.skillsProxyBodySize" -}}
+{{- $skills := .Values.switchCore.skills | default dict -}}
+{{- $raw := $skills.uploadMaxBytes | default 26214400 -}}
+{{- $bytes := int64 (include "switch.skillLimitInt" (dict "name" "switchCore.skills.uploadMaxBytes" "value" $raw "min" 1)) -}}
+{{- $mib := add (div (add $bytes 1048575) 1048576) 1 -}}
+{{- printf "%dm" $mib -}}
 {{- end }}

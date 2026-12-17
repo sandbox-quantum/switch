@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from sqlalchemy import ColumnElement, and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.db.models import Invitation
+from switch_core.db.models import Invitation, require_tenant_id
 
 _TOKEN_BYTES = 32
 
@@ -269,13 +269,19 @@ class InvitationStore:
         when it has already ended — revoked, expired or used up: revoking it
         again would rewrite when, and by whom, it ended.
         """
-        invitation = await session.get(
-            Invitation, invitation_id, with_for_update=True, populate_existing=True
+        tenant_id = require_tenant_id()
+        invitation = await session.scalar(
+            select(Invitation)
+            .where(Invitation.id == invitation_id, Invitation.tenant_id == tenant_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
-        if invitation is None:
+        if invitation is None or invitation.tenant_id != tenant_id:
             raise ValueError(f"Invitation not found: {invitation_id}")
         if not await session.scalar(
-            select(_usable()).where(Invitation.id == invitation_id)
+            select(_usable()).where(
+                Invitation.id == invitation_id, Invitation.tenant_id == tenant_id
+            )
         ):
             raise InvitationNotUsableError(
                 "This invitation has already ended: revoked, expired or used up."

@@ -21,9 +21,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import queue
 import subprocess
 import sys
 import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 SPECS = Path(__file__).resolve().parent
@@ -62,6 +66,18 @@ SIGNAL_INVARIANTS = [
     "ReadsEveryRow",
 ]
 
+STEERING_INVARIANTS = [
+    "CapabilityRespected",
+    "OrderPreserved",
+    "TurnEndRaceNoLoss",
+    "WorkMarkersCleared",
+    "ItemRevisionMonotonic",
+    "TurnEndedTerminal",
+    "OrphanedTurnReapedOnlyOffline",
+    "ApprovalAuthz",
+    "ApprovalSingleSettlement",
+]
+
 # Modules in configs.qnt whose every invariant must hold, with those it names,
 # and the ones that take minutes.
 CHECKS = [
@@ -75,6 +91,8 @@ CHECKS = [
     ("lease_eventual", LEASE_TEMPORAL),
     ("hosted_bind_check", BIND_INVARIANTS),
     ("hosted_bind_eventual", BIND_TEMPORAL),
+    ("steering_steer", STEERING_INVARIANTS),
+    ("steering_queue", STEERING_INVARIANTS),
 ]
 DEEP_CHECKS = [
     ("recipients_deep", INVARIANTS),
@@ -124,10 +142,30 @@ MUTANTS = [
     ("mutant_prepare_skips_owner_written", "CodeOnlyForCommittedBox"),
     ("mutant_fail_bind_keeps_pool", "ClaimSettles"),
     ("mutant_deleted_box_never_named", "ClaimSettles"),
+    ("mutant_steer_without_capability", "CapabilityRespected"),
+    ("mutant_steer_with_open_approval", "CapabilityRespected"),
+    ("mutant_duplicate_steer", "OrderPreserved"),
+    ("mutant_reverse_steer_order", "OrderPreserved"),
+    ("mutant_drop_on_turn_end_race", "TurnEndRaceNoLoss"),
+    ("mutant_attach_to_ended_turn", "TurnEndRaceNoLoss"),
+    ("mutant_leak_work_markers", "WorkMarkersCleared"),
+    ("mutant_allow_stale_revision", "ItemRevisionMonotonic"),
+    ("mutant_reopen_ended_turn", "TurnEndedTerminal"),
+    ("mutant_reap_live_session", "OrphanedTurnReapedOnlyOffline"),
+    ("mutant_reap_before_quiet", "OrphanedTurnReapedOnlyOffline"),
+    ("mutant_reap_with_open_approval", "OrphanedTurnReapedOnlyOffline"),
+    ("mutant_skip_approval_authz", "ApprovalAuthz"),
+    ("mutant_double_settle_approval", "ApprovalSingleSettlement"),
+    ("mutant_settle_expired_approval", "ApprovalSingleSettlement"),
 ]
 
 
-def check(module: str, invariants: list[str]) -> tuple[str, str]:
+_BASE_SERVER_PORT = 18822
+
+
+def check(
+    module: str, invariants: list[str], port: int = _BASE_SERVER_PORT
+) -> tuple[str, str]:
     """What `quint verify` concluded for a module, from the JSON it writes with
     `--out` rather than from what it prints: `ok`, `violation`, or `error` when
     it concluded nothing (a type error, a crash of TLC or Java, a changed
@@ -144,6 +182,7 @@ def check(module: str, invariants: list[str]) -> tuple[str, str]:
                 "quint",
                 "verify",
                 "--backend=tlc",
+                f"--server-endpoint=127.0.0.1:{port}",
                 f"--main={module}",
                 "--init=init",
                 "--step=step",
@@ -173,34 +212,111 @@ def check(module: str, invariants: list[str]) -> tuple[str, str]:
     return "error", f"status {status!r}, exit {run.returncode}\n{said}"
 
 
-def verify(modules: list[tuple[str, list[str]]]) -> int:
+def _parse_shard(spec: str) -> tuple[int, int]:
+    parts = spec.split("/")
+    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        raise argparse.ArgumentTypeError(f"shard must be K/N (got {spec!r})")
+    index, total = int(parts[0]), int(parts[1])
+    if total < 1 or not (1 <= index <= total):
+        raise argparse.ArgumentTypeError(
+            f"shard index must satisfy 1 <= K <= N (got {spec!r})"
+        )
+    return index, total
+
+
+def _take_shard[T](items: list[T], shard: tuple[int, int] | None) -> list[T]:
+    if shard is None:
+        return items
+    index, total = shard
+    return items[index - 1 :: total]
+
+
+def _default_jobs() -> int:
+    return max(1, min(os.cpu_count() or 1, 4))
+
+
+def _check_with_port(
+    ports: queue.Queue[int], module: str, invariants: list[str]
+) -> tuple[str, str, float]:
+    port = ports.get()
+    started = time.monotonic()
+    try:
+        status, said = check(module, invariants, port=port)
+        return status, said, time.monotonic() - started
+    finally:
+        ports.put(port)
+
+
+def _port_pool(jobs: int) -> queue.Queue[int]:
+    ports: queue.Queue[int] = queue.Queue()
+    for offset in range(jobs):
+        ports.put(_BASE_SERVER_PORT + offset)
+    return ports
+
+
+def verify(modules: list[tuple[str, list[str]]], jobs: int = 1) -> int:
     failures = 0
-    for module, invariants in modules:
-        status, said = check(module, invariants)
-        if status == "ok":
-            print(f"ok     {module}: {', '.join(invariants)}")
-            continue
-        failures += 1
-        print(f"FAILED {module}: {status}", file=sys.stderr)
-        print(said[-4000:], file=sys.stderr)
+    ports = _port_pool(jobs)
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = {
+            pool.submit(_check_with_port, ports, module, invariants): (
+                module,
+                invariants,
+            )
+            for module, invariants in modules
+        }
+        for future in as_completed(futures):
+            module, invariants = futures[future]
+            status, said, elapsed = future.result()
+            if status == "ok":
+                print(
+                    f"ok     {module} ({elapsed:.1f}s): {', '.join(invariants)}",
+                    flush=True,
+                )
+                continue
+            failures += 1
+            print(
+                f"FAILED {module} ({elapsed:.1f}s): {status}",
+                file=sys.stderr,
+                flush=True,
+            )
+            print(said[-4000:], file=sys.stderr, flush=True)
     return failures
 
 
-def mutants() -> int:
+def mutants(entries: list[tuple[str, str]] | None = None, *, jobs: int = 1) -> int:
+    selected = MUTANTS if entries is None else entries
     failures = 0
-    for module, invariant in MUTANTS:
-        status, said = check(module, [invariant])
-        if status == "violation":
-            print(f"ok     {module} violates {invariant}")
-            continue
-        failures += 1
-        reason = (
-            f"{invariant} held, so it cannot see this bug"
-            if status == "ok"
-            else "the check did not run to a conclusion"
-        )
-        print(f"FAILED {module}: {reason}", file=sys.stderr)
-        print(said[-4000:], file=sys.stderr)
+    ports = _port_pool(jobs)
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = {
+            pool.submit(_check_with_port, ports, module, [invariant]): (
+                module,
+                invariant,
+            )
+            for module, invariant in selected
+        }
+        for future in as_completed(futures):
+            module, invariant = futures[future]
+            status, said, elapsed = future.result()
+            if status == "violation":
+                print(
+                    f"ok     {module} ({elapsed:.1f}s) violates {invariant}",
+                    flush=True,
+                )
+                continue
+            failures += 1
+            reason = (
+                f"{invariant} held, so it cannot see this bug"
+                if status == "ok"
+                else "the check did not run to a conclusion"
+            )
+            print(
+                f"FAILED {module} ({elapsed:.1f}s): {reason}",
+                file=sys.stderr,
+                flush=True,
+            )
+            print(said[-4000:], file=sys.stderr, flush=True)
     return failures
 
 
@@ -210,12 +326,27 @@ def main() -> int:
         "mode", nargs="?", choices=["verify", "mutants", "all"], default="all"
     )
     parser.add_argument("--deep", action="store_true", help="also the larger bounds")
+    parser.add_argument(
+        "--shard",
+        type=_parse_shard,
+        default=None,
+        help="run only shard K/N (1-indexed round-robin across checks and mutants)",
+    )
+    parser.add_argument(
+        "-j",
+        "--jobs",
+        type=int,
+        default=_default_jobs(),
+        help="number of Quint/TLC checks to run in parallel (default: min(cpus, 4))",
+    )
     args = parser.parse_args()
+    jobs = max(1, args.jobs)
     failures = 0
     if args.mode in ("verify", "all"):
-        failures += verify(CHECKS + (DEEP_CHECKS if args.deep else []))
+        modules = _take_shard(CHECKS + (DEEP_CHECKS if args.deep else []), args.shard)
+        failures += verify(modules, jobs=jobs)
     if args.mode in ("mutants", "all"):
-        failures += mutants()
+        failures += mutants(_take_shard(MUTANTS, args.shard), jobs=jobs)
     return 1 if failures else 0
 
 

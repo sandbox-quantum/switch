@@ -140,7 +140,7 @@ from switch_core.management.schemas import (
     takes_model_logins,
     workspaces_dir_of,
 )
-from switch_core.management.sealed_logins import PublicKey, SealedLogin, key_id
+from switch_core.management.sealed_logins import PublicKey
 from switch_core.management.signals import ControllerSignals
 from switch_core.process_lease import ProcessLeases, read_leases
 from switch_core.providers.box_model_logins import (
@@ -165,7 +165,11 @@ from switch_core.quotas import (
     require_controller_room,
     require_enrollment_code_room,
 )
-from switch_core.skill_validation import render_skill_markdown
+from switch_core.sealed_envelope import SealedLogin, key_id
+from switch_core.skill_validation import (
+    log_unrenderable_skill_once,
+    render_skill_markdown_cached,
+)
 from switch_core.telemetry.attribution import Attribution, current_attribution
 from switch_core.telemetry.catalogue import PROVIDER
 from switch_core.telemetry.milestones import reach
@@ -986,7 +990,9 @@ class ManagementService:
         archived = await is_archived(session, principal.tenant_id)
         attached_by_agent = (
             await SkillStore().list_bundles_for_agents(
-                session, [agent.id for _, agent in rows]
+                session,
+                [agent.id for _, agent in rows],
+                sharing_on=await SkillStore().sharing_on(session),
             )
             if supports_isolated_skills(controller)
             and skills_enabled(getattr(self.settings, "feature_flags", None) or {})
@@ -996,11 +1002,22 @@ class ManagementService:
         def _wire_skills(agent_id: str) -> list[dict[str, Any]]:
             wire: list[dict[str, Any]] = []
             for bundle in attached_by_agent.get(agent_id, ()):
+                try:
+                    rendered = render_skill_markdown_cached(
+                        bundle.skill.slug, bundle.skill.description, bundle.content
+                    )
+                except Exception as exc:
+                    log_unrenderable_skill_once(
+                        "assignment",
+                        bundle.skill.id,
+                        bundle.skill.slug,
+                        bundle.skill.updated_at,
+                        exc,
+                    )
+                    continue
                 entry: dict[str, Any] = {
                     "name": bundle.skill.slug,
-                    "content": render_skill_markdown(
-                        bundle.skill.slug, bundle.skill.description, bundle.content
-                    ),
+                    "content": rendered,
                 }
                 if bundle.files:
                     entry["files"] = dict(bundle.files)

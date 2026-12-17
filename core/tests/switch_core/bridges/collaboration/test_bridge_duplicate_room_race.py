@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 from sqlalchemy.exc import IntegrityError
 
@@ -54,7 +55,10 @@ def _make_bridge(**overrides: Any) -> CollaborationCore:
     bridge._bridge_tenant_id = "tenant-1"
     bridge._bridge_display_name = "Switch"
     bridge._adapter = _Adapter()  # type: ignore[assignment]
-    bridge._room_service = SimpleNamespace(create_room=create_room)  # type: ignore[assignment]
+    bridge._room_service = SimpleNamespace(  # type: ignore[assignment]
+        create_room=create_room,
+        room_for_channel_elsewhere=AsyncMock(return_value=None),
+    )
     # Instance attrs shadow the class methods so the DB is never touched.
     bridge._resolve_agents_for_channel = _resolve_agents_for_channel  # type: ignore[assignment]
     bridge._adopt_existing_room = _adopt_existing_room  # type: ignore[assignment]
@@ -142,7 +146,10 @@ async def test_integrity_error_falls_back_to_existing_room() -> None:
 
     bridge = _make_bridge(
         _adopt_existing_room=_adopt,
-        _room_service=SimpleNamespace(create_room=create_room),
+        _room_service=SimpleNamespace(
+            create_room=create_room,
+            room_for_channel_elsewhere=AsyncMock(return_value=None),
+        ),
     )
 
     result = await CollaborationCore._create_room_for_channel(

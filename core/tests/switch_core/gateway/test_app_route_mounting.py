@@ -115,7 +115,22 @@ def test_the_skills_routes_are_mounted_only_with_the_skills_flag() -> None:
     def paths(app: object) -> set[str]:
         return {route.path for route in app.routes}  # type: ignore[attr-defined]
 
-    assert "/skills" not in paths(_app())
-    assert "/agents/{agent_id}/skills" not in paths(_app())
+    skill_paths = {
+        "/skills",
+        "/skills/limits",
+        "/skills/sharing-setting",
+        "/skills/removal-notices",
+        "/skills/removal-notices/{notice_id}",
+        "/skills/{skill_id}/removal-preview",
+        "/skills/{skill_id}/remove-from-workspace",
+        "/skills/import",
+        "/skills/{skill_id}/reimport",
+        "/skills/{skill_id}/share",
+        "/skills/{skill_id}/unshare",
+        "/skills/{skill_id}/duplicate",
+        "/agents/{agent_id}/skills",
+    }
+    off = paths(_app())
+    assert skill_paths.isdisjoint(off)
     on = paths(_app(feature_flags_enabled="skills"))
-    assert {"/skills", "/agents/{agent_id}/skills"} <= on
+    assert skill_paths <= on

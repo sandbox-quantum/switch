@@ -78,7 +78,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        agent_type: [copilot, pi, droid, qwen, cline, goose, junie, mistral-vibe, kiro, deepseek-harness, hermes]
+        agent_type: [copilot, pi, droid, qwen, cline, goose, junie, mistral-vibe, kiro, deepseek-harness, hermes, muse]
     uses: ./.github/workflows/e2e.yml
     with:
       lane: provider
@@ -122,7 +122,7 @@ jobs:
 
   agentic:
     name: Agentic lane
-    if: ${{ startsWith(github.ref, 'refs/tags/') }}
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
     uses: ./.github/workflows/e2e.yml
     with:
       lane: agentic
@@ -184,7 +184,7 @@ jobs:
             # the run from starting for want of the secret.
             jobs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" \
               --jq '.jobs[] | select(.name | test("^Provider lane \\(")) | [.name, (.conclusion // "unfinished")] | @tsv')"
-            for provider in copilot pi droid qwen cline goose junie mistral-vibe kiro deepseek-harness hermes; do
+            for provider in copilot pi droid qwen cline goose junie mistral-vibe kiro deepseek-harness hermes muse; do
               conclusion="$(awk -F'\t' -v n="Provider lane ($provider) / provider lane" '$1 == n {print $2}' <<<"$jobs")"
               case "$conclusion" in
                 success) mark=✅ text=passed ;;
@@ -194,9 +194,10 @@ jobs:
               esac
               lines="$(printf '%s\n%s Provider lane, %s — %s' "$lines" "$mark" "$provider" "$text")"
             done
-            lines="$(printf '%s\n%s\n%s' "$lines" \
+            lines="$(printf '%s\n%s\n%s\n%s' "$lines" \
               "$(line 'Explore lane (ephemeral)' "$EXPLORE_RESULT" "$EXPLORE_SUMMARY")" \
-              "$(line 'Fast lane, two replicas (ephemeral)' "$REPLICAS_RESULT" "$REPLICAS_SUMMARY")")"
+              "$(line 'Fast lane, two replicas (ephemeral)' "$REPLICAS_RESULT" "$REPLICAS_SUMMARY")" \
+              "$(line 'Agentic lane (ephemeral)' "$AGENTIC_RESULT" "$AGENTIC_SUMMARY")")"
           fi
           if [ "$tagged" = true ]; then
             lines="$(printf '%s\n%s\n%s\n%s' \

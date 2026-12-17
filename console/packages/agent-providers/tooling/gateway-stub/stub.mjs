@@ -406,7 +406,15 @@ function answer(req, res, path, url, body) {
   }
   const model = typeof parsed.model === 'string' ? parsed.model : MODELS[0];
   const stream = parsed.stream === true;
-  const decoded = decodeURIComponent(path);
+  let decoded;
+  try {
+    decoded = decodeURIComponent(path);
+  } catch {
+    json(res, 400, {
+      error: { type: 'bad_request', message: `stub: malformed path ${path}` },
+    });
+    return 'bad-request';
+  }
 
   // Bedrock runtime: /model/{id}/converse[-stream] and /model/{id}/invoke[-with-response-stream].
   const bedrock =
