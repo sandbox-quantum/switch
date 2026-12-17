@@ -90,12 +90,14 @@ class SharedSkillChangedError(ValueError):
 
 
 def skill_attach_digest(
-    *, slug: str, title: str, content: str, files: Mapping[str, str]
+    *, slug: str, title: str, description: str, content: str, files: Mapping[str, str]
 ) -> str:
-    """Deterministic SHA-256 digest of a skill's slug, title, SKILL.md content,
-    and extra files (paths and contents)."""
+    """Deterministic SHA-256 digest of a skill's slug, title, description,
+    SKILL.md content, and extra files (paths and contents)."""
     bundle_sha = compute_skill_bundle_sha256(content, dict(files))
-    return hashlib.sha256(f"{slug}\0{title}\0{bundle_sha}".encode()).hexdigest()
+    return hashlib.sha256(
+        f"{slug}\0{title}\0{description}\0{bundle_sha}".encode()
+    ).hexdigest()
 
 
 async def notify_agent_skills_changed(
@@ -281,6 +283,7 @@ async def attach_skill_for_user(
         current_digest = skill_attach_digest(
             slug=locked_skill.slug,
             title=locked_skill.title,
+            description=locked_skill.description,
             content=bundle.content,
             files=bundle.files,
         )
@@ -310,6 +313,7 @@ async def attach_skill_for_user(
                 attach_digest=skill_attach_digest(
                     slug=locked_skill.slug,
                     title=locked_skill.title,
+                    description=locked_skill.description,
                     content=bundle.content,
                     files=bundle.files,
                 ),

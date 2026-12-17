@@ -1637,6 +1637,7 @@ async def reopen_refusal(protocol: AgentCore, request: ChangeRequest) -> str | N
             current_digest = skill_attach_digest(
                 slug=skill.slug,
                 title=skill.title,
+                description=skill.description,
                 content=bundle.content,
                 files=bundle.files,
             )

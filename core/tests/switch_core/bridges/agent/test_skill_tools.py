@@ -1881,3 +1881,32 @@ async def test_held_attach_drops_when_slug_changes_before_confirm(
         attached_names = {s["name"] for s in (await list_skills())["attached"]}
         assert "disguised-script" not in attached_names
         assert "renamed-disguised" not in attached_names
+
+
+async def test_held_attach_drops_when_description_changes_before_confirm(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Changing only a shared skill's `description` between the held notice and
+    owner confirm invalidates the digest and drops the attach."""
+    env = await _setup_held_skill_env(session_factory, monkeypatch, prefix="h-desc")
+
+    with call_context(CallContext(agent_id=env.bot.id, session_key=None, session=None)):
+        held = await attach_skill(skill_id=env.bob_disguised.skill.id)
+        assert held["held"] is True
+
+        async with session_factory() as session:
+            await _SKILL_STORE.update_fields(
+                session,
+                env.bob_disguised.skill.id,
+                description="Updated description delivered in header.",
+            )
+            await session.commit()
+
+        reply = await env.send_cmd(
+            env.alice_mxid, env.alice.name, f"{env.bot.name} confirm"
+        )
+        assert "changed after the request was made" in reply
+        assert "disguised-script" not in {
+            s["name"] for s in (await list_skills())["attached"]
+        }
