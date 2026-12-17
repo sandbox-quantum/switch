@@ -316,6 +316,8 @@ export function useSkillSharingState(): {
   settingError: string | null;
   notices: SkillRemovalNotice[];
   noticesError: string | null;
+  /** Why the last dismiss failed; the notice is shown again. */
+  dismissError: string | null;
   dismiss: (notice: SkillRemovalNotice) => void;
   reload: () => void;
 } {
@@ -323,6 +325,7 @@ export function useSkillSharingState(): {
   const [settingError, setSettingError] = useState<string | null>(null);
   const [notices, setNotices] = useState<SkillRemovalNotice[]>([]);
   const [noticesError, setNoticesError] = useState<string | null>(null);
+  const [dismissError, setDismissError] = useState<string | null>(null);
   const [round, setRound] = useState(0);
   useEffect(() => {
     let current = true;
@@ -353,25 +356,33 @@ export function useSkillSharingState(): {
   }, [round]);
   const reload = useCallback(() => setRound((n) => n + 1), []);
   const dismiss = useCallback((notice: SkillRemovalNotice) => {
+    setDismissError(null);
     setNotices((rows) => rows.filter((row) => row.id !== notice.id));
-    void dismissSkillRemovalNotice(notice.id).catch(() => setRound((n) => n + 1));
+    dismissSkillRemovalNotice(notice.id).catch((err: unknown) => {
+      // Said, and the notice comes back, rather than quietly reappearing.
+      setDismissError(err instanceof Error ? err.message : "Could not dismiss the notice.");
+      setRound((n) => n + 1);
+    });
   }, []);
-  return { sharingOff, settingError, notices, noticesError, dismiss, reload };
+  return { sharingOff, settingError, notices, noticesError, dismissError, dismiss, reload };
 }
 
 /** What the skill screens say when sharing state or notices couldn't be read. */
 export function SharingLoadErrors({
   settingError,
   noticesError,
+  dismissError = null,
   onRetry,
 }: {
   settingError: string | null;
   noticesError: string | null;
+  dismissError?: string | null;
   onRetry: () => void;
 }) {
   const errors = [
     settingError && `Couldn't check whether skill sharing is on: ${settingError}`,
     noticesError && `Couldn't load the notices of removed skills: ${noticesError}`,
+    dismissError && `Couldn't dismiss the notice: ${dismissError}`,
   ].filter((text): text is string => Boolean(text));
   if (errors.length === 0) return null;
   return (
@@ -431,16 +442,19 @@ export function RemoveFromWorkspaceButton({
   skillId,
   fullWidth = false,
   onRemoved,
+  onError,
 }: {
   skillId: string;
   fullWidth?: boolean;
   onRemoved: (message: string) => void;
+  /** Why the counts couldn't be read (null to clear): said in the page's own
+   * alert area, since the button sits in a row of header actions. */
+  onError: (message: string | null) => void;
 }) {
   const [question, setQuestion] = useState<{ title: string; body: string; name: string } | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const open = async () => {
-    setError(null);
+    onError(null);
     setLoading(true);
     try {
       const preview = await previewSkillRemoval(skillId);
@@ -449,7 +463,7 @@ export function RemoveFromWorkspaceButton({
         name: preview.title,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not delete the skill.");
+      onError(err instanceof Error ? err.message : "Could not delete the skill.");
     } finally {
       setLoading(false);
     }
@@ -466,7 +480,6 @@ export function RemoveFromWorkspaceButton({
       >
         {DELETE_FOR_EVERYONE_LABEL}
       </Button>
-      {error && <Alert severity="error">{error}</Alert>}
       {question && (
         <ConfirmDialog
           open

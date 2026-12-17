@@ -44,6 +44,8 @@ interface Props {
   onGone: () => void;
   /** The viewer's agents that have it changed. */
   onChanged: () => void;
+  /** Why reading the skill again after such a change failed. */
+  refreshError?: string | null;
 }
 
 const READ_ONLY = { htmlInput: { readOnly: true } };
@@ -55,7 +57,14 @@ const noChange = () => {};
  * can attach the first to their agents, and duplicate either into their own
  * Library.
  */
-export default function SkillReadOnlyView({ skill, fromAgent, admin = false, onGone, onChanged }: Props) {
+export default function SkillReadOnlyView({
+  skill,
+  fromAgent,
+  admin = false,
+  onGone,
+  onChanged,
+  refreshError = null,
+}: Props) {
   const navigate = useNavigate();
   const limits = useSkillLimits();
   const narrow = useNarrow();
@@ -72,6 +81,7 @@ export default function SkillReadOnlyView({ skill, fromAgent, admin = false, onG
       key="remove"
       skillId={skill.id}
       fullWidth={narrow}
+      onError={setError}
       onRemoved={(message) => {
         const state: SkillPageState = { notice: message };
         navigate(SKILLS_PATH, { replace: true, state });
@@ -174,6 +184,7 @@ export default function SkillReadOnlyView({ skill, fromAgent, admin = false, onG
         />
       )}
       {error && <Alert severity="error">{error}</Alert>}
+      {refreshError && <Alert severity="error">{refreshError}</Alert>}
 
       <Stack spacing={2.5}>
         {/* The viewer can't fix it, but it is why their agent may not load the skill. */}

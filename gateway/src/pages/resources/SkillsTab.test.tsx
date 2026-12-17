@@ -1,6 +1,6 @@
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, RouterProvider, createMemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session, SkillSummary } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
@@ -116,6 +116,20 @@ describe("Resources → Skills tab", () => {
     await waitFor(() => expect(screen.queryByText("Alpha")).toBeNull());
     expect(screen.getByText("Triage")).toBeTruthy();
     expect(screen.getByText("Zeta")).toBeTruthy();
+  });
+
+  it("says what the page before had to say once, and forgets it so a reload doesn't", async () => {
+    answer({ "GET /skills": [200, []] });
+    const router = createMemoryRouter([{ path: "/resources", element: <ResourcesPage /> }], {
+      initialEntries: [
+        { pathname: "/resources", search: "?tab=skills", state: { notice: 'Deleted "Triage" for everyone.' } },
+      ],
+    });
+    render(<RouterProvider router={router} />);
+    await screen.findByText('Deleted "Triage" for everyone.');
+    await waitFor(() =>
+      expect((router.state.location.state as { notice?: string } | null)?.notice).toBeUndefined(),
+    );
   });
 
   it("lists what other people share beside the user's own, saying whose each is", async () => {

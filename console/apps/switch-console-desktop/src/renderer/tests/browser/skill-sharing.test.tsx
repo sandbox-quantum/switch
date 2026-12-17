@@ -38,6 +38,7 @@ const rpcMock = vi.hoisted(() => ({
   listSkillRemovalNotices: vi.fn(),
   previewSkillRemoval: vi.fn(),
   removeSkillFromWorkspace: vi.fn(),
+  dismissSkillRemovalNotice: vi.fn(),
   deleteSkill: vi.fn(),
 }));
 const workspaceAdmin = vi.hoisted(() => ({ value: false }));
@@ -58,7 +59,8 @@ vi.mock('@renderer/lib/modal/modal-provider', () => ({
   useShowModal: (id: string) => (args: unknown) => showModal(id, args),
 }));
 vi.mock('@renderer/lib/modal/use-close-guard', () => ({ useCloseGuard: () => {} }));
-vi.mock('@renderer/lib/hooks/use-toast', () => ({ toast: () => {} }));
+const toastMock = vi.hoisted(() => vi.fn());
+vi.mock('@renderer/lib/hooks/use-toast', () => ({ toast: toastMock }));
 const managedAgents = vi.hoisted(() => ({ list: [] as unknown[] }));
 vi.mock('@renderer/features/managed-agents/use-managed-agents', () => ({
   useManagedAgents: () => ({ data: managedAgents.list, isPending: false, isError: false }),
@@ -540,6 +542,48 @@ describe('a copy you keep of a skill someone stopped sharing', () => {
     );
     expect(container.textContent).toContain('No other skills to attach right now.');
     expect(container.textContent).not.toContain('No skills to attach yet.');
+  });
+});
+
+describe('review fixes', () => {
+  it("says a notice couldn't be dismissed", async () => {
+    rpcMock.listSkillRemovalNotices.mockResolvedValue([
+      {
+        id: 'n1',
+        skillId: 'sk-9',
+        skillTitle: 'Postmortem',
+        skillSlug: 'postmortem',
+        wasOwner: false,
+        agents: [],
+        removedAt: '2026-12-14T10:00:00Z',
+      },
+    ]);
+    rpcMock.dismissSkillRemovalNotice.mockRejectedValue(new Error('Server error'));
+    await mount(
+      <SkillsPanel serverId="srv" workspaceId="ws" skillId={null} createNonce={0} sharing />
+    );
+    await act(async () => button('Dismiss')?.click());
+    await act(async () => {});
+    expect(toastMock).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Couldn't dismiss the notice." })
+    );
+  });
+
+  it("keeps a workspace admin's menu clear of a long title on someone else's card", async () => {
+    workspaceAdmin.value = true;
+    rpcMock.listSkills.mockResolvedValue([theirs()]);
+    await mount(
+      <SkillsPanel serverId="srv" workspaceId="ws" skillId={null} createNonce={0} sharing />
+    );
+    const card = container.querySelector('[data-skill-card="sk-ada"]') as HTMLElement;
+    expect(card.querySelector('[aria-label="Release notes actions"]')).not.toBeNull();
+    expect(card.querySelector('h3')?.parentElement?.className).toContain('pr-8');
+  });
+
+  it("shows no editing errors on a page that's only to read", async () => {
+    rpcMock.getSkill.mockResolvedValue(theirs({ description: 'x'.repeat(1100) }));
+    await mount(page('sk-ada'));
+    expect(container.textContent).not.toContain('Description must be at most');
   });
 });
 

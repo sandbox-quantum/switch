@@ -564,7 +564,7 @@ function SkillCard({
         onClick={onOpen}
       />
       <div className="pointer-events-none flex flex-1 flex-col gap-2 p-4">
-        <div className={`flex items-center gap-2 ${mine ? 'pr-8' : ''}`}>
+        <div className={`flex items-center gap-2 ${mine || onRemove ? 'pr-8' : ''}`}>
           <Sparkles className="size-4.5 shrink-0 text-foreground-muted" />
           <h3 className="min-w-0 truncate font-medium text-foreground">{skill.title}</h3>
           {showYours && <Badge variant="secondary">Yours</Badge>}
@@ -1430,8 +1430,10 @@ function SkillEditor({
     };
   }, [dirty, confirm]);
 
-  const nameError = !locked && (slug || dirty) ? validateSkillNameInput(slug) : null;
-  const descriptionError = description || dirty ? validateSkillDescriptionInput(description) : null;
+  // A page only to read says nothing about editing: it can't be edited.
+  const nameError = !readOnly && !locked && (slug || dirty) ? validateSkillNameInput(slug) : null;
+  const descriptionError =
+    !readOnly && (description || dirty) ? validateSkillDescriptionInput(description) : null;
   // SKILL.md may not rename a shared skill either. The text is the person's,
   // so it is left alone and they are told what to put back.
   const writtenName = locked ? parseSkillFrontmatter(content).name : null;
@@ -1447,7 +1449,7 @@ function SkillEditor({
   })();
   const contentUnchanged =
     initial !== undefined && (content === initial.content || content === syncedInitialContent);
-  const mainTooBig = !contentUnchanged && mainBytes > limits.maxSkillBytes;
+  const mainTooBig = !readOnly && !contentUnchanged && mainBytes > limits.maxSkillBytes;
   const filesHaveErrors =
     supportsFiles && hasCompanionFileErrors(fileRows, content, limits, initial?.files);
   const formValid =

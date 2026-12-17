@@ -287,14 +287,25 @@ export default function SkillsTab({ refreshKey, onImport }: Props) {
   const rows = useMemo(() => data ?? [], [data]);
   const narrow = useNarrow();
   const admin = useAuth().capabilities.administersWorkspace;
-  const { sharingOff, settingError, notices, noticesError, dismiss, reload } = useSkillSharingState();
+  const { sharingOff, settingError, notices, noticesError, dismissError, dismiss, reload } =
+    useSkillSharingState();
   // The page's refresh reads the switch and the notices again too.
   useRefetchOnRefresh(refreshKey, reload);
-  // What a skill's page said on leaving it, such as after a removal: once.
+  // What a skill's page said on leaving it, such as after a removal: said
+  // once, then forgotten, so a reload or a step back doesn't say it again.
   const location = useLocation();
-  const [notice, setNotice] = useState<string | null>(
-    (location.state as SkillPageState | null)?.notice ?? null,
-  );
+  const pageState = location.state as SkillPageState | null;
+  const [notice, setNotice] = useState<string | null>(null);
+  const arrivedWith = pageState?.notice;
+  useEffect(() => {
+    if (!arrivedWith) return;
+    setNotice(arrivedWith);
+    navigate(location.pathname + location.search, {
+      replace: true,
+      state: { ...pageState, notice: undefined },
+    });
+    // Only a new notice matters; the rest is read as it stands then.
+  }, [arrivedWith]);
 
   const columns = useMemo<TableColumn<SkillSummary>[]>(
     () => [
@@ -376,7 +387,12 @@ export default function SkillsTab({ refreshKey, onImport }: Props) {
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", flexGrow: 1, minHeight: 0, gap: 2 }}>
-      <SharingLoadErrors settingError={settingError} noticesError={noticesError} onRetry={reload} />
+      <SharingLoadErrors
+        settingError={settingError}
+        noticesError={noticesError}
+        dismissError={dismissError}
+        onRetry={reload}
+      />
       <RemovalNoticeLines notices={notices} onDismiss={dismiss} />
       {sharingOff && <Alert severity="info">{SHARING_OFF_LINE}</Alert>}
       {admin && sharingOff && <HiddenSkills refreshKey={refreshKey} />}

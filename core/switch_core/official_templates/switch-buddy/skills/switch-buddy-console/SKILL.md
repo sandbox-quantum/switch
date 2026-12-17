@@ -109,7 +109,7 @@ use the web address when there is one, and say plainly where a link opens.
   had, which gets no more updates. Anyone can **Duplicate to my Library** to get a copy of
   their own to change. A workspace admin can turn off **Members can share skills** in the
   web dashboard's workspace settings, which takes other people's skills off agents until
-  it's back on, and can **Remove from workspace** any shared skill outright.
+  it's back on, and can use **Delete for everyone** on any shared skill to remove it outright.
 
 ## When a new version of you arrives
 
