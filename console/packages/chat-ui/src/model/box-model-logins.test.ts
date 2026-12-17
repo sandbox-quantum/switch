@@ -16,6 +16,7 @@ import {
   modelProviderOfLogin,
   ownLogins,
   reportedBoxLogin,
+  unlistedModelsNote,
 } from './box-model-logins';
 import type { ModelProvider } from './model-key-login';
 import { noProviderSupport, type ProviderSupport } from './provider-catalogue';
@@ -90,6 +91,15 @@ describe('box model logins', () => {
     expect(boxLoginTakeover(qwen, logins)).toBe('amazon-bedrock');
     expect(boxLoginTakeover(claude, [])).toBeNull();
     expect(boxLoginTakeover(noProviderSupport('kiro'), logins)).toBeNull();
+  });
+
+  it('say on a model field that Switch lists no models, naming the box login a provider uses', () => {
+    expect(unlistedModelsNote('Switch Cloud', 'amazon-bedrock')).toBe(
+      "Enter a model ID; Switch Cloud doesn't list models for the box's Amazon Bedrock login."
+    );
+    expect(unlistedModelsNote('laptop', null)).toBe(
+      "Enter a model alias or ID; Switch doesn't list laptop's models here, so it isn't checked."
+    );
   });
 
   it('say on removal which providers it signs out, and which move to another', () => {

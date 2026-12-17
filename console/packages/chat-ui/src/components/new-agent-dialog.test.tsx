@@ -618,6 +618,24 @@ describe('NewAgentDialog', () => {
       );
     });
 
+    it('says under the model that the box lists no models for the box login a provider uses', async () => {
+      const onBedrock = { ...goose, boxModelLogin: 'amazon-bedrock' };
+      show(
+        hostWith({
+          devices: [boxWith({ goose: ['amazon-bedrock'] }, onBedrock)],
+          providers: withGoose,
+        })
+      );
+      fireEvent.click(screen.getByRole('button', { name: /^Goose/ }));
+      await userEvent.click(screen.getByRole('button', { name: /Advanced configuration/ }));
+      expect(
+        screen.getByText(
+          "Enter a model ID; Switch Cloud doesn't list models for the box's Amazon Bedrock login."
+        )
+      ).toBeTruthy();
+      expect(screen.queryByText(/Couldn't read/)).toBeNull();
+    });
+
     it('says nothing of the box login on the card of a provider not installed there', () => {
       show(
         hostWith({

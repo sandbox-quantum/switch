@@ -304,6 +304,45 @@ describe("AgentSettingsView", () => {
     ).toBeTruthy();
   });
 
+  it("says under the model that Switch lists no models, naming the box login the agent's provider uses", async () => {
+    const onCloud = managed({ controller_id: "box-1", controller_kind: "ec2", controller_name: "i-0abc" });
+    agentsClient.getManagedAgent.mockResolvedValue(onCloud);
+    management.fetchControllers.mockResolvedValue([
+      {
+        id: "box-1",
+        kind: "ec2",
+        state: "online",
+        status: {
+          providers: [
+            {
+              provider: "claude",
+              installed: true,
+              auth: "ok",
+              auth_source: "sealed",
+              box_model_login: "amazon-bedrock",
+            },
+          ],
+        },
+      },
+    ]);
+    const user = userEvent.setup();
+    renderSettings(detail(), onCloud, null);
+    await user.click(await screen.findByRole("button", { name: /^Advanced configuration/ }));
+    expect(
+      await screen.findByText("Enter a model ID; Switch Cloud doesn't list models for the box's Amazon Bedrock login."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Couldn't read/)).toBeNull();
+  });
+
+  it("says under the model that Switch lists no models of the agent's device", async () => {
+    const user = userEvent.setup();
+    renderSettings(detail(), managed());
+    await user.click(await screen.findByRole("button", { name: /^Advanced configuration/ }));
+    expect(
+      screen.getByText("Enter a model alias or ID; Switch doesn't list laptop's models here, so it isn't checked."),
+    ).toBeTruthy();
+  });
+
   it("says device where Console says machine", async () => {
     renderSettings(detail({ display_name: "PM" }), managed({ display_name: "PM" }));
     expect(await screen.findByText((_, el) => el?.tagName === "P" && el.textContent === "Name: pm-agent")).toBeTruthy();

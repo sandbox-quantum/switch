@@ -16,7 +16,9 @@ import {
   advancedConfigOf,
 } from "@switch-console/chat-ui/components/new-agent-dialog";
 import { AgentAvatar } from "@switch-console/chat-ui/host";
+import { unlistedModelsNote } from "@switch-console/chat-ui/model/box-model-logins";
 import { failureText } from "@switch-console/chat-ui/model/failures";
+import { isModelProvider } from "@switch-console/chat-ui/model/model-key-login";
 import { Badge } from "@switch-console/chat-ui/primitives/badge";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import {
@@ -377,7 +379,10 @@ function AgentSettings({
           warning: true,
         }
       : {
-          text: `Couldn't read ${deviceLabel ?? "its device"}'s models, so this isn't checked. You can enter a model alias or ID.`,
+          text: unlistedModelsNote(
+            deviceLabel ?? "its device",
+            reported?.boxModelLogin && isModelProvider(reported.boxModelLogin) ? reported.boxModelLogin : null,
+          ),
           warning: false,
         };
 

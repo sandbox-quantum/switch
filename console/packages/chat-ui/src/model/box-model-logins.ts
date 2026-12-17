@@ -218,6 +218,17 @@ export function boxLoginCardNote(
 }
 
 /**
+ * What a model field says where Switch lists no models for it, as on the web,
+ * which reads none from a machine: to enter one, and, where the provider uses
+ * a box model login (`used`), that the box lists none for that login.
+ */
+export function unlistedModelsNote(machineName: string, used: ModelProvider | null): string {
+  return used
+    ? `Enter a model ID; ${machineName} doesn't list models for the box's ${modelProviderLabel(used)} login.`
+    : `Enter a model alias or ID; Switch doesn't list ${machineName}'s models here, so it isn't checked.`;
+}
+
+/**
  * A provider a box model login could be used by: its id and name, its
  * support, whether it has its own login, and what the box last reported of
  * it (`report`; absent before it has).

@@ -13,6 +13,7 @@ import {
   boxLoginCardNote,
   boxLoginInUse,
   MODEL_LOGIN_CONFIG_KEY,
+  unlistedModelsNote,
 } from '../model/box-model-logins';
 import {
   MACHINE_REST_BADGE,
@@ -668,7 +669,7 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
             fields={fields}
             fieldNote={(field) =>
               field.key === MODEL_FIELD.key || field.catalogue
-                ? `Couldn't read ${device.name}'s models, so this isn't checked. You can enter a model alias or ID.`
+                ? unlistedModelsNote(device.name, usedLogin)
                 : undefined
             }
             renderInput={(field) => (
