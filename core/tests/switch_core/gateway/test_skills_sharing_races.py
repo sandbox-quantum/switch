@@ -55,6 +55,7 @@ from switch_core.gateway.skills import (
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.gateway.agent_route_harness import add_agent
 from tests.switch_core.gateway.test_skills_sharing_routes import _member
+from tests.switch_core.skill_storage_harness import skill_storage_mode  # noqa: F401
 
 # Every test here stores a skill's files.
 pytestmark = pytest.mark.usefixtures("skill_storage_mode")

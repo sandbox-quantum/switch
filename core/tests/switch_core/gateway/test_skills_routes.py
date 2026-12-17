@@ -56,6 +56,7 @@ from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 from tests.switch_core.gateway.skills_route_harness import (
     gateway_client as _gateway_client,
 )
+from tests.switch_core.skill_storage_harness import skill_storage_mode  # noqa: F401
 
 MAX_SKILLS = DEFAULT_SKILL_LIMITS.max_skills_per_agent
 
