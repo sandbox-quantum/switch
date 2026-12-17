@@ -752,18 +752,17 @@ class SkillStore:
         now = datetime.now(UTC)
         # Every copy that might be reused, locked once in id order, before any
         # holder's: the order every other path that locks kept copies takes.
-        if agents_by_holder:
-            await session.execute(
-                select(Skill.id)
-                .where(
-                    Skill.tenant_id == tenant_id,
-                    Skill.kept_from_skill_id == skill.id,
-                    Skill.kept_reason == reason,
-                    Skill.owner_id.in_(list(agents_by_holder)),
-                )
-                .order_by(Skill.id.asc())
-                .with_for_update()
+        await session.execute(
+            select(Skill.id)
+            .where(
+                Skill.tenant_id == tenant_id,
+                Skill.kept_from_skill_id == skill.id,
+                Skill.kept_reason == reason,
+                Skill.owner_id.in_(list(agents_by_holder)),
             )
+            .order_by(Skill.id.asc())
+            .with_for_update()
+        )
         for holder_id in sorted(agents_by_holder):
             agent_ids = agents_by_holder[holder_id]
             kept = await self._reusable_kept_copy(

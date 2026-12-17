@@ -319,6 +319,8 @@ export function useSkillSharingState(): {
   /** Why the last dismiss failed; the notice is shown again. */
   dismissError: string | null;
   dismiss: (notice: SkillRemovalNotice) => void;
+  /** Tries the failed dismiss again. */
+  retryDismiss: () => void;
   reload: () => void;
 } {
   const [sharingOff, setSharingOff] = useState(false);
@@ -326,6 +328,7 @@ export function useSkillSharingState(): {
   const [notices, setNotices] = useState<SkillRemovalNotice[]>([]);
   const [noticesError, setNoticesError] = useState<string | null>(null);
   const [dismissError, setDismissError] = useState<string | null>(null);
+  const [failedDismiss, setFailedDismiss] = useState<SkillRemovalNotice | null>(null);
   const [round, setRound] = useState(0);
   useEffect(() => {
     let current = true;
@@ -357,14 +360,19 @@ export function useSkillSharingState(): {
   const reload = useCallback(() => setRound((n) => n + 1), []);
   const dismiss = useCallback((notice: SkillRemovalNotice) => {
     setDismissError(null);
+    setFailedDismiss(null);
     setNotices((rows) => rows.filter((row) => row.id !== notice.id));
     dismissSkillRemovalNotice(notice.id).catch((err: unknown) => {
       // Said, and the notice comes back, rather than quietly reappearing.
       setDismissError(err instanceof Error ? err.message : "Could not dismiss the notice.");
+      setFailedDismiss(notice);
       setRound((n) => n + 1);
     });
   }, []);
-  return { sharingOff, settingError, notices, noticesError, dismissError, dismiss, reload };
+  const retryDismiss = useCallback(() => {
+    if (failedDismiss) dismiss(failedDismiss);
+  }, [dismiss, failedDismiss]);
+  return { sharingOff, settingError, notices, noticesError, dismissError, dismiss, retryDismiss, reload };
 }
 
 /** What the skill screens say when sharing state or notices couldn't be read. */
@@ -373,26 +381,29 @@ export function SharingLoadErrors({
   noticesError,
   dismissError = null,
   onRetry,
+  onRetryDismiss,
 }: {
   settingError: string | null;
   noticesError: string | null;
   dismissError?: string | null;
   onRetry: () => void;
+  /** Retry on the dismiss line tries that dismiss again. */
+  onRetryDismiss?: () => void;
 }) {
   const errors = [
-    settingError && `Couldn't check whether skill sharing is on: ${settingError}`,
-    noticesError && `Couldn't load the notices of removed skills: ${noticesError}`,
-    dismissError && `Couldn't dismiss the notice: ${dismissError}`,
-  ].filter((text): text is string => Boolean(text));
+    settingError && { text: `Couldn't check whether skill sharing is on: ${settingError}`, retry: onRetry },
+    noticesError && { text: `Couldn't load the notices of removed skills: ${noticesError}`, retry: onRetry },
+    dismissError && { text: `Couldn't dismiss the notice: ${dismissError}`, retry: onRetryDismiss ?? onRetry },
+  ].filter((error): error is { text: string; retry: () => void } => Boolean(error));
   if (errors.length === 0) return null;
   return (
     <Stack spacing={1}>
-      {errors.map((text) => (
+      {errors.map(({ text, retry }) => (
         <Alert
           key={text}
           severity="error"
           action={
-            <Button color="inherit" size="small" onClick={onRetry}>
+            <Button color="inherit" size="small" onClick={retry}>
               Retry
             </Button>
           }

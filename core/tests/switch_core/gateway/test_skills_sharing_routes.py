@@ -712,12 +712,14 @@ async def test_a_duplicate_of_a_kept_copy_leaves_out_tool_permissions_and_hooks(
         assert copy["content"].rstrip().endswith("# Steps")
 
 
-async def test_unsharing_a_kept_copy_is_refused_and_hidden_while_sharing_is_off(
+async def test_changing_a_kept_copy_is_refused_and_hidden_while_sharing_is_off(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """A kept copy is never its holder's to share or unshare: 409 while sharing
-    is on. While it is off the copy is hidden like every other read of it, so
-    unshare answers 404 and returns nothing of its content."""
+    """A kept copy is never its holder's to change: unshare, update, re-import
+    and delete answer 409 while sharing is on. While it is off the copy is
+    hidden like every other read of it, so they answer 404, and a clash with
+    its short name doesn't say whose skill it was. Nothing of its content is
+    returned either way."""
     async with session_factory() as session:
         ada = await _member(session, "ada")
         grace = await _member(session, "grace")
@@ -737,13 +739,31 @@ async def test_unsharing_a_kept_copy_is_refused_and_hidden_while_sharing_is_off(
 
         who[0] = grace
         [kept] = (await client.get(f"/gateway/agents/{grace_bot.id}/skills")).json()
-        path = f"/gateway/skills/{kept['id']}/unshare"
-        refused = await client.post(path)
-        assert refused.status_code == 409
-        assert "Secret steps" not in refused.text
+        path = f"/gateway/skills/{kept['id']}"
+
+        async def changes() -> list[httpx.Response]:
+            return [
+                await client.post(f"{path}/unshare"),
+                await client.patch(path, json={"content": "# Mine\n"}),
+                await _reimport(client, kept["id"], kept["slug"]),
+                await client.delete(path),
+            ]
+
+        for refused in await changes():
+            assert refused.status_code == 409, refused.text
+            assert "Secret steps" not in refused.text
+        clash = await client.post(
+            "/gateway/skills", json={"slug": kept["slug"], "content": "# Mine\n"}
+        )
+        assert clash.status_code == 409 and "ada" in clash.text
 
         async with session_factory() as session:
             await SkillStore().set_sharing_on(session, False)
             await session.commit()
-        hidden = await client.post(path)
-        assert _answer(hidden) == _NOT_FOUND
+        for hidden in await changes():
+            assert _answer(hidden) == _NOT_FOUND
+        clash = await client.post(
+            "/gateway/skills", json={"slug": kept["slug"], "content": "# Mine\n"}
+        )
+        assert clash.status_code == 409
+        assert "ada" not in clash.text and "someone else's" in clash.text

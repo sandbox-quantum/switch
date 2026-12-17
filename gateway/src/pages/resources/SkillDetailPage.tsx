@@ -144,6 +144,8 @@ export default function SkillDetailPage() {
     const seq = ++requestSeqRef.current;
     setLoading(true);
     setError(null);
+    setRefreshError(null);
+    setRemoveError(null);
     setGone(false);
     setAccessError(null);
     try {

@@ -771,8 +771,8 @@ async def attach_skill(name: str, agent_name: str | None = None) -> dict[str, An
 
 @gated_operation(SKILL_LIBRARY_OPERATIONS)
 async def detach_skill(name: str, agent_name: str | None = None) -> dict[str, Any]:
-    """Detach a skill from yourself or another managed agent: one of your
-    owner's, or one someone in the workspace shares.
+    """Detach a skill from yourself or another managed agent. The skill may be
+    one of your owner's or one someone in the workspace shares.
 
     Owner-only: only your owner may ask you to detach a skill. The skill stays
     in your owner's Library. Detaching from another agent requires 'Can manage

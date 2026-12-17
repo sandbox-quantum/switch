@@ -825,7 +825,7 @@
       }
     },
     {
-      "description": "Detach a skill from yourself or another managed agent: one of your\nowner's, or one someone in the workspace shares.\n\nOwner-only: only your owner may ask you to detach a skill. The skill stays\nin your owner's Library. Detaching from another agent requires 'Can manage\nagents' and workspace agent management permission. Changes reach the agent\nfrom its next message.\n\nArgs:\n    name: Short name (slug) of the skill to detach.\n    agent_name: Optional name or ID of another agent owned by your owner.\n        Omit to detach from yourself.\n\nReturns:\n    `{skill_id, name, agent_id, agent_name, attached: false}`.",
+      "description": "Detach a skill from yourself or another managed agent. The skill may be\none of your owner's or one someone in the workspace shares.\n\nOwner-only: only your owner may ask you to detach a skill. The skill stays\nin your owner's Library. Detaching from another agent requires 'Can manage\nagents' and workspace agent management permission. Changes reach the agent\nfrom its next message.\n\nArgs:\n    name: Short name (slug) of the skill to detach.\n    agent_name: Optional name or ID of another agent owned by your owner.\n        Omit to detach from yourself.\n\nReturns:\n    `{skill_id, name, agent_id, agent_name, attached: false}`.",
       "name": "detach_skill",
       "parameters": {
         "additionalProperties": false,

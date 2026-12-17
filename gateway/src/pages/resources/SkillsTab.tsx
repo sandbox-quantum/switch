@@ -287,7 +287,7 @@ export default function SkillsTab({ refreshKey, onImport }: Props) {
   const rows = useMemo(() => data ?? [], [data]);
   const narrow = useNarrow();
   const admin = useAuth().capabilities.administersWorkspace;
-  const { sharingOff, settingError, notices, noticesError, dismissError, dismiss, reload } =
+  const { sharingOff, settingError, notices, noticesError, dismissError, dismiss, retryDismiss, reload } =
     useSkillSharingState();
   // The page's refresh reads the switch and the notices again too.
   useRefetchOnRefresh(refreshKey, reload);
@@ -392,6 +392,7 @@ export default function SkillsTab({ refreshKey, onImport }: Props) {
         noticesError={noticesError}
         dismissError={dismissError}
         onRetry={reload}
+        onRetryDismiss={retryDismiss}
       />
       <RemovalNoticeLines notices={notices} onDismiss={dismiss} />
       {sharingOff && <Alert severity="info">{SHARING_OFF_LINE}</Alert>}

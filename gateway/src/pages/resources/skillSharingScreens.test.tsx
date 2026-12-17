@@ -479,12 +479,15 @@ describe("when something the page does in place fails", () => {
     removed_at: "2026-12-14T10:00:00+00:00",
   };
 
-  it("says a notice couldn't be dismissed, and shows it again", async () => {
-    answer({
+  it("says a notice couldn't be dismissed, shows it again, and retries the dismiss", async () => {
+    const calls = answer({
       "GET /skills": [200, []],
       "GET /skills/sharing-setting": [200, { members_can_share_skills: true }],
       "GET /skills/removal-notices": [200, [notice]],
-      "DELETE /skills/removal-notices/n1": [500, { detail: "Server error" }],
+      "DELETE /skills/removal-notices/n1": [
+        [500, { detail: "Server error" }],
+        [204, null],
+      ],
     });
     render(
       <MemoryRouter>
@@ -492,8 +495,13 @@ describe("when something the page does in place fails", () => {
       </MemoryRouter>,
     );
     fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
-    await screen.findByText("Couldn't dismiss the notice: Server error");
+    const line = await screen.findByText("Couldn't dismiss the notice: Server error");
     expect(await screen.findByRole("button", { name: "Dismiss" })).toBeTruthy();
+    // Retry on that line tries the dismiss again, and the line goes once it works.
+    const retry = within(line.closest('[role="alert"]') as HTMLElement).getByRole("button", { name: "Retry" });
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.queryByText("Couldn't dismiss the notice: Server error")).toBeNull());
+    await waitFor(() => expect(calls.filter((call) => call.method === "DELETE")).toHaveLength(2));
   });
 
   it("says Delete for everyone's counts couldn't be read below the header, not in it", async () => {
