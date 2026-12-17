@@ -113,6 +113,18 @@ export function fittingBoxLogins(
 }
 
 /**
+ * The box model login a provider moves to once its own login is taken off
+ * the box: the first that fits it with no login of its own, as the box picks
+ * one. Null where none fits, so its agents stop until it is given a login.
+ */
+export function boxLoginTakeover(
+  support: ProviderSupport,
+  logins: readonly BoxModelLogin[]
+): ModelProvider | null {
+  return boxLoginInUse(fittingBoxLogins(support, logins, false));
+}
+
+/**
  * What a box last reported of a provider, as far as box model logins go:
  * whether it is signed in, and the model provider whose box model login it
  * runs on (the controller's `box_model_login`), set where that is its login,

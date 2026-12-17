@@ -819,6 +819,34 @@ describe("AIProvidersPage: a Switch Cloud box's model logins", () => {
     expect(screen.getByRole("button", { name: "Remove Goose's login from Switch Cloud" })).toBeTruthy();
   });
 
+  it("says on removing a provider's own login that a box login that fits takes over, if one does", async () => {
+    const own = (provider: string) => ({ provider, revision: 1, key_id: "k1", updated_at: "2026-12-03T10:00:00Z" });
+    answer({
+      "GET /management/controllers": [
+        200,
+        [await box({}, [report("claude", { auth_source: "sealed" }), report("goose", { auth_source: "sealed" })])],
+      ],
+      "GET /management/controllers/cloud-1/provider-logins": [200, [LISTED[1], own("claude"), own("goose")]],
+      "GET /management/providers": [200, BOX_PROVIDERS],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Goose's login from Switch Cloud" }));
+    let dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("Goose agents on Switch Cloud switch to the box’s Amazon Bedrock login.");
+    expect(dialog.textContent).not.toContain("stop working");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // Claude Code takes only the box's Anthropic login, which it doesn't have.
+    fireEvent.click(screen.getByRole("button", { name: "Remove Claude Code's login from Switch Cloud" }));
+    dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain(
+      "Claude Code agents on Switch Cloud stop working until you give it a login again.",
+    );
+  });
+
   it("adds a model login sealed in the browser for the box, under its model provider", async () => {
     const calls = answer({
       "GET /management/controllers": [200, [await box()]],

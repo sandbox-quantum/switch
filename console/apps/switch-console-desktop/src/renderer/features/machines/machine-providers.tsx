@@ -12,6 +12,7 @@ import {
   type BoxModelLogin,
   boxLoginInUse,
   boxLoginSource,
+  boxLoginTakeover,
   boxModelLogins,
   boxModelLoginsOffered,
   boxModelProviders,
@@ -306,12 +307,9 @@ export function providerRow(
     provider.ready &&
     keptOnCloudDevice(providerSupport(provider.provider));
   // The box login the machine reported it runs on, past one it refused; the first that fits until it has.
+  const support = providerSupportOn(provider.provider, flags);
   const boxLogin = boxLoginInUse(
-    fittingBoxLogins(
-      providerSupportOn(provider.provider, flags),
-      boxLogins,
-      given.includes(provider.provider)
-    ),
+    fittingBoxLogins(support, boxLogins, given.includes(provider.provider)),
     null,
     boxLoginReport(provider)
   );
@@ -353,6 +351,8 @@ export function providerRow(
     // Not installed too: a CLI installed since is found at once rather than at the next check.
     canRecheck: known !== null,
     canRemove: known !== null && (given.includes(provider.provider) || keptOnDevice),
+    // Its own login removed, a box login that fits takes over.
+    takeover: boxLoginTakeover(support, boxLogins),
   };
 }
 

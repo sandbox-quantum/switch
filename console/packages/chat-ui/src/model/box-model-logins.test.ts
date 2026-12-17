@@ -6,6 +6,7 @@ import {
   boxLoginNote,
   boxLoginRemoval,
   boxLoginRemovalDescription,
+  boxLoginTakeover,
   boxModelLogins,
   boxModelLoginsOffered,
   boxModelLoginSupport,
@@ -81,6 +82,14 @@ describe('box model logins', () => {
     expect(boxLoginInUse(['anthropic'], 'amazon-bedrock')).toBe('anthropic');
     expect(boxLoginInUse([])).toBeNull();
     expect(boxLoginNote('anthropic')).toBe("Uses the box's Anthropic login");
+  });
+
+  it('take over a provider whose own login is removed: the first that fits it, else none', () => {
+    const logins = boxModelLogins(listed);
+    expect(boxLoginTakeover(goose, logins)).toBe('anthropic');
+    expect(boxLoginTakeover(qwen, logins)).toBe('amazon-bedrock');
+    expect(boxLoginTakeover(claude, [])).toBeNull();
+    expect(boxLoginTakeover(noProviderSupport('kiro'), logins)).toBeNull();
   });
 
   it('say on removal which providers it signs out, and which move to another', () => {

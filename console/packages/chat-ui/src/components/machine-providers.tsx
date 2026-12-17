@@ -3,6 +3,7 @@ import { KeyRound, LogOut, RefreshCw } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { ProviderAccess } from '../model/cloud-machine-state';
 import { cn } from '../model/cn';
+import type { ModelProvider } from '../model/model-key-login';
 import { Button } from '../primitives/button';
 import {
   Dialog,
@@ -43,6 +44,11 @@ export type MachineProviderRow = {
   canRecheck: boolean;
   /** Switch holds a login for it on this machine, which can be taken back from here. */
   canRemove: boolean;
+  /**
+   * The box model login it moves to once that login is removed
+   * (`boxLoginTakeover`); absent or null where none fits, so its agents stop.
+   */
+  takeover?: ModelProvider | null;
 };
 
 /**
@@ -357,7 +363,7 @@ function ProviderRow({
             <RemoveProviderLoginDialog
               open={removing}
               title={`Remove ${name}'s login from ${machineName}?`}
-              description={removeLoginDescription(name, machineName)}
+              description={removeLoginDescription(name, machineName, row.takeover ?? null)}
               remove={async () => {
                 const asked = Date.now();
                 await host.removeLogin!(row.provider);

@@ -15,6 +15,7 @@ import {
   type BoxModelLogin,
   boxLoginInUse,
   boxLoginSource,
+  boxLoginTakeover,
   boxModelLogins,
   boxModelLoginsOffered,
   boxModelProviders,
@@ -183,6 +184,8 @@ export function providerRows(
       // Not installed too: a CLI installed since is found at once rather than at the next check.
       canRecheck: true,
       canRemove: given.includes(report.provider) || (report.installed && keptOnDevice),
+      // Its own login removed, a box login that fits takes over.
+      takeover: cloud ? boxLoginTakeover(can, boxLogins) : null,
     };
   });
 }

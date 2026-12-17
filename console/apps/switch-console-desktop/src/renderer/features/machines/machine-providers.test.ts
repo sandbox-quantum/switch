@@ -87,6 +87,9 @@ describe("a provider's row on a Switch Cloud box with model logins", () => {
     expect(row.source).toBe('Sent from Switch Console');
     expect(row.canGive).toBe(false);
     expect(row.canRemove).toBe(true);
+    // Removed, the box's login that fits takes over.
+    expect(row.takeover).toBe('anthropic');
+    expect(providerRow(goose(), box, now, ['goose'], on, []).takeover).toBeNull();
   });
 
   it('reads as before with no box login that fits, or none offered', () => {
