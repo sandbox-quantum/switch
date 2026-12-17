@@ -531,14 +531,14 @@ def rollout_pass(
         logger.info("Box image rollout goes on after a hold: generation=%d", state.generation)
     state.held = held_now
     state.critical_left = 0
-    if settings.paused:
+    if settings.paused or state.stopped is not None:
+        # Held: nothing to move, wake or ask Core about until it goes on.
         state.movable = frozenset()
-        logger.info("Box image rollout paused.")
+        state.wake = state.ask = frozenset()
+        state.backlog = []
         state.canaries_passed = False
-        return state
-    if state.stopped is not None:
-        state.movable = frozenset()
-        state.canaries_passed = False
+        if settings.paused:
+            logger.info("Box image rollout paused.")
         return state
     namespaces = sorted(set(boxes) - state.press_held)
     for held in state.press_held:
@@ -588,6 +588,8 @@ def rollout_pass(
         state.stopped = failed
         state.held = True
         state.movable = frozenset()
+        state.wake = state.ask = frozenset()
+        state.backlog = []
         state.canaries_passed = False
         logger.error(
             "Box operator ALERT: a box didn't come ready on its new image; rollout stopped: namespace=%s"
@@ -612,6 +614,10 @@ def rollout_pass(
         if any(image != settings.image for image in _images(sts))
     }
     if settings.urgency == "critical":
+        # No canary gate: no canary to wake, no gate to time.
+        state.wake = frozenset()
+        state.gate_since = None
+        state.gate_alerted = False
         state.stage = _move_pass(
             kube, {"critical": sorted(pending)}, current, settings, state, now
         ) or ("done" if current else "idle")

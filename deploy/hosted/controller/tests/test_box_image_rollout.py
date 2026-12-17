@@ -1322,3 +1322,18 @@ def test_a_ready_box_core_says_is_unhealthy_that_goes_back_to_sleep_fails():
     kube.sts[ns(1)]["spec"]["replicas"] = 0  # Core gave up on it
     state = rollout_pass(kube, kube.sts, s, state, 660)
     assert ns(1) in state.failed and state.stopped == ns(1)
+
+
+def test_pausing_stopping_or_going_critical_drops_the_canary_wake_and_the_questions():
+    kube = Kube({ns(1): OLD, ns(2): OLD, ns(3): OLD})
+    state = rollout_pass(kube, kube.sts, settings(), Rollout(), 0)
+    state = rollout_pass(kube, kube.sts, settings(), state, 30)
+    assert state.wake == {ns(1)} and state.gate_since is not None
+    paused = rollout_pass(kube, kube.sts, settings(paused=True), state, 60)
+    assert paused.wake == frozenset() and paused.ask == frozenset() and paused.backlog == []
+    state = rollout_pass(kube, kube.sts, settings(), paused, 90)
+    assert state.wake == {ns(1)}
+    critical = rollout_pass(kube, kube.sts, settings(urgency="critical"), state, 120)
+    assert (
+        critical.wake == frozenset() and critical.gate_since is None and not critical.gate_alerted
+    )
