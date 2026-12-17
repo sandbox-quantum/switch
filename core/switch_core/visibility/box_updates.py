@@ -49,7 +49,12 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
-from switch_core.db.models import AgentSessionActivityItem, CloudMachine, User
+from switch_core.db.models import (
+    AgentSessionActivityItem,
+    CloudMachine,
+    HostedOperatorReport,
+    User,
+)
 from switch_core.db.models import BoxUpdateRecord as BoxUpdateRow
 from switch_core.db.stores.box_update_store import (
     BoxUpdateRecord,
@@ -642,6 +647,11 @@ async def rollout_generation(
         async with session_factory() as session:
             report = await operator(session)
             await session.commit()
+    return generation_of(report, target)
+
+
+def generation_of(report: HostedOperatorReport | None, target: UpdateTarget) -> int:
+    """`rollout_generation` from a report already read."""
     if (
         report is None
         or report.rollout_generation is None
@@ -1104,9 +1114,11 @@ async def sweep_box_updates(
                     return False
                 if not await pending.still_pending(machine, target, now):
                     return False
-                fresh_generation = await rollout_generation(session_factory, target)
+                # One fresh read, nothing written: the generation, the box's
+                # update record and the updates seen.
                 with no_tenant():
                     async with session_factory() as fresh:
+                        fresh_generation = generation_of(await operator(fresh), target)
                         record = await update_record(
                             fresh,
                             box.machine_id,
@@ -1114,9 +1126,9 @@ async def sweep_box_updates(
                             generation=fresh_generation,
                             stale_before=now - NOTICE_STALE,
                         )
+                        fresh_seen = await seen_targets(fresh)
                         await fresh.commit()
                 running = ((machine.heartbeat or {}).get(BOX_KEY) or {}).get("image")
-                fresh_seen = await _seen(session_factory, target, now)
                 target_now = _with_seen_urgency(target, fresh_seen)
                 mine = await box_target(
                     session_factory,

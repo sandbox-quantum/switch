@@ -1761,3 +1761,28 @@ async def test_a_box_woken_on_its_old_image_after_the_hold_isn_t_stopped_again_a
         session_factory, pending, _Turns(), _Notices(), late + CUT_IN
     )
     assert later.stopped == [machine_id]
+
+
+async def test_a_sweep_keeps_the_target_once_not_once_per_box(
+    session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stop decided under each box's lock reads the update history fresh but never writes it: the target is
+    kept once per sweep, not once per box."""
+    from switch_core.visibility import box_updates
+
+    writes: list[str] = []
+    real = box_updates.record_target
+
+    async def counted(session, **kw):  # type: ignore[no-untyped-def]
+        writes.append(kw["image"])
+        await real(session, **kw)
+
+    monkeypatch.setattr(box_updates, "record_target", counted)
+    boxes = [await _pending_box(session_factory) for _ in range(5)]
+    at = T0 + timedelta(minutes=10)
+    for box in boxes:
+        await _reports(session_factory, box.machine_id, at)
+    result = await sweep_box_updates(
+        session_factory, _Pending(_target(), boxes), _Turns(), _Notices(), at
+    )
+    assert len(result.stopped) == 5 and len(writes) == 1
