@@ -192,7 +192,9 @@ class TestHealth:
     ) -> None:
         """The daemon's log masks numbers and ids, so the ACI can't be
         searched for there: the error says so and names the runbook step
-        that matches the two."""
+        that matches the two. That comes before any restart, which takes
+        Signal down for every workspace and helps only an account that
+        failed to load."""
         await world.install(world.tenant_a, ACI_A, user_id=world.admin_a)
         caplog.set_level(logging.ERROR, logger=upkeep_module.__name__)
 
@@ -207,6 +209,8 @@ class TestHealth:
         step = re.search(r"'(An account missing from the daemon)'", error)
         assert step, error
         assert f"\n### {step[1]}\n" in _SIGNAL_DOCS.read_text()
+        assert error.index(step[0]) < error.index("restart"), error
+        assert "restart the daemon only if" in error, error
 
     async def test_an_account_on_the_daemon_is_left_as_it_is(
         self, world: World

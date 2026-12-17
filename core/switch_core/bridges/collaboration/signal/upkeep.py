@@ -453,14 +453,17 @@ class SignalUpkeep:
                 await self._remember(install, {ACCOUNT_MISSING_SINCE: now})
                 logger.error(
                     "The server's Signal daemon does not have account %s, which "
-                    "workspace %s installed. It may have failed its check as the "
-                    "daemon started: restart the daemon. Its log won't show this "
-                    "ACI, since it masks numbers and ids to their last two "
+                    "workspace %s installed. Find its line in the daemon's log "
+                    "(the Signal docs' operator runbook, 'An account missing from "
+                    "the daemon'), and restart the daemon only if the account "
+                    "failed to load as the daemon started: a restart takes Signal "
+                    "down for every workspace, and an account Signal no longer "
+                    "accepts has to be linked again instead. The log won't show "
+                    "this ACI, since it masks numbers and ids to their last two "
                     "characters (--scrub-log) and names an account by its number: "
                     "find the ACI in the daemon's data/accounts.json for the "
-                    "number to look for (the Signal docs' operator runbook, "
-                    "'An account missing from the daemon'). The workspace is told "
-                    "to link it again if it is still missing on the next check.",
+                    "number to look for. The workspace is told to link it again "
+                    "if it is still missing on the next check.",
                     install.aci,
                     install.tenant_id,
                 )

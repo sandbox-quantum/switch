@@ -116,6 +116,10 @@ jobs:
               - 'deploy/shared_resources/signal-cli/**'
               - 'deploy/local/docker-compose.yml'
               - 'deploy/local/standalone-docker-compose.yml'
+              # The Signal docs, whose operator runbook headings the upkeep's
+              # errors name, as this test checks:
+              # core/tests/switch_core/bridges/collaboration/test_signal_upkeep.py
+              - 'docs/messaging-platforms/signal.md'
               # The box services and the fake cluster the hosted cluster
               # machine in core/tests runs them on.
               - 'deploy/hosted/controller/src/**'
