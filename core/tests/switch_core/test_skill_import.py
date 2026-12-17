@@ -8,6 +8,7 @@ import stat
 import struct
 import threading
 import zipfile
+from functools import partial
 
 import pytest
 import yaml
@@ -430,7 +431,6 @@ async def test_per_caller_import_slot_returns_429_without_blocking_others() -> N
 @pytest.mark.asyncio
 async def test_queued_import_cancellation_does_not_leak_slots() -> None:
     from concurrent.futures import ThreadPoolExecutor
-    from functools import partial
 
     loop = asyncio.get_running_loop()
     free_worker = threading.Event()
