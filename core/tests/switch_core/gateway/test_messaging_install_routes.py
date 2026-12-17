@@ -97,9 +97,14 @@ class _Service:
     rooms: dict[str, SimpleNamespace] = field(
         default_factory=lambda: {"t1": _room(owner_id="u-user")}
     )
+    # What disconnecting leaves behind, by platform.
+    left: dict[str, str] = field(default_factory=dict)
 
     def platforms(self) -> list[str]:
         return ["signal", "slack", "telegram"]
+
+    def left_behind(self, platform: str) -> str | None:
+        return self.left.get(platform)
 
     def installer(self, platform: str) -> Any:
         if platform not in self.platforms():
@@ -371,6 +376,16 @@ class TestOAuthIsATenantAdmins:
         assert refused.value.status_code == 403
         assert service.disconnected == []
 
+    async def test_what_disconnecting_left_behind_is_said(self) -> None:
+        service = _Service(
+            installs=[_install("g1", "signal")],
+            left={"signal": "Switch's copy of the account was not deleted."},
+        )
+        with tenant_scope(_TENANT):
+            ended = await disconnect_install("g1", _Session(), service, _user(), True)  # type: ignore[arg-type]
+        assert service.disconnected == ["g1"]
+        assert ended.left_behind == "Switch's copy of the account was not deleted."
+
 
 class TestChats:
     async def test_a_member_sees_only_the_chats(self) -> None:
@@ -468,8 +483,9 @@ class TestPrivateRooms:
     async def test_an_admin_can(self) -> None:
         service = _Service(rooms={"t1": _room(read="private", write="private")})
         with tenant_scope(_TENANT):
-            await disconnect_install("t1", _Session(), service, _user(), True)  # type: ignore[arg-type]
+            ended = await disconnect_install("t1", _Session(), service, _user(), True)  # type: ignore[arg-type]
         assert service.disconnected == ["t1"]
+        assert ended.left_behind is None
 
     async def test_a_chat_whose_room_is_gone_is_not_a_members(self) -> None:
         """No room's permissions cover it any more, so the tenant's admins

@@ -285,6 +285,53 @@ async def let_go_at_platform(
         await installer.release(external_workspace_id=external_workspace_id)
 
 
+def left_behind(installers: MessagingInstallerRegistry, platform: str) -> str | None:
+    """What ending an install of `platform` leaves that this server can't
+    remove, in words for whoever ended it; None when nothing is. A platform
+    installed by link whose app is turned off here leaves its account on the
+    daemon that held it."""
+    if not installers.gone_by_link(platform):
+        return None
+    name = platform.title()
+    return (
+        f"This server's official {name} app is turned off, so Switch's copy of "
+        f"the account was not deleted from the daemon that held it. Ask the "
+        f"server's operator to delete it there, and remove Switch under Linked "
+        f"devices on the phone."
+    )
+
+
+async def end_at_platform(
+    installers: MessagingInstallerRegistry,
+    platform: str,
+    *,
+    bot_token: str | None,
+    external_workspace_id: str,
+    bridge_connected: bool,
+) -> str | None:
+    """`let_go_at_platform` with the platform's installer, or, for a platform
+    installed by link whose app is turned off here, nothing to let go with:
+    the install still ends, and what it leaves is logged and returned for the
+    caller to say. Raises `MessagingInstallError` for any other platform this
+    server has no installer for."""
+    left = left_behind(installers, platform)
+    if left is not None:
+        logger.warning(
+            "Ending the %s install of %s without its app, which is turned off "
+            "here: its account stays on the daemon that held it",
+            platform,
+            external_workspace_id,
+        )
+        return left
+    await let_go_at_platform(
+        installers.get(platform),
+        bot_token=bot_token,
+        external_workspace_id=external_workspace_id,
+        bridge_connected=bridge_connected,
+    )
+    return None
+
+
 class MessagingInstallService:
     def __init__(
         self,
@@ -342,6 +389,11 @@ class MessagingInstallService:
 
     def platforms(self) -> list[str]:
         return self._installers.platforms()
+
+    def left_behind(self, platform: str) -> str | None:
+        """What disconnecting an install of `platform` leaves that this
+        server can't remove (`left_behind`); None when nothing is."""
+        return left_behind(self._installers, platform)
 
     async def begin(self, session: AsyncSession, *, platform: str, user_id: str) -> str:
         """Start an install and return where to send the browser.
@@ -862,7 +914,10 @@ class MessagingInstallService:
         rather than any chat's, and outlives the last of them until an admin
         deletes it: a chat ending detaches only its own room, whoever ended it.
         """
-        if self._installers.get(platform).installs_by_claim:
+        if (
+            not self._installers.gone_by_link(platform)
+            and self._installers.get(platform).installs_by_claim
+        ):
             if self._rooms is None:
                 raise RuntimeError(
                     f"{platform} is installed by claim, so ending one of its "
@@ -1021,8 +1076,9 @@ class MessagingInstallService:
                 return await self._store.get(session, install_id=install_id)
 
         with tenant_scope(tenant_id):
-            await let_go_at_platform(
-                self._installers.get(platform),
+            await end_at_platform(
+                self._installers,
+                platform,
                 bot_token=None if token is None else self._keyring.decrypt(token),
                 external_workspace_id=workspace_id,
                 bridge_connected=bridge_id is not None

@@ -63,6 +63,13 @@ LEGACY_KEYS = frozenset({"allowed_senders", "default_agent"})
 EventDelivery = Literal["own_connection", "shared"]
 
 
+def stored_before_v5(config: Mapping[str, object]) -> bool:
+    """Whether a connection's stored settings are an earlier release's: they
+    carry its keys, or no `event_delivery`, which every connection stored
+    since has."""
+    return bool(LEGACY_KEYS & set(config)) or "event_delivery" not in config
+
+
 def clean_daemon_url(value: str | None) -> str | None:
     """A daemon address as entered, trimmed, or None for a blank one. Raises
     `ValueError`, in words for whoever typed it, for anything but a bare
@@ -143,14 +150,11 @@ class SignalConnectionConfig(BridgeConnectionConfig):
     def _note_earlier_release(
         cls, data: Any, handler: ValidatorFunctionWrapHandler
     ) -> SignalConnectionConfig:
-        """Remember whether these settings were stored by an earlier release:
-        they carry its keys, or no `event_delivery`, which every connection
-        stored since has."""
+        """Remember whether these settings were stored by an earlier release
+        (`stored_before_v5`)."""
         config: SignalConnectionConfig = handler(data)
         if isinstance(data, Mapping):
-            config._pre_v5 = bool(LEGACY_KEYS & set(data)) or (
-                "event_delivery" not in data
-            )
+            config._pre_v5 = stored_before_v5(data)
         return config
 
     @field_validator("daemon_url")

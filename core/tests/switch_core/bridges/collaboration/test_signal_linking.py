@@ -86,6 +86,10 @@ from .signal_world import (
 )
 
 OWN_URL = "http://127.0.0.1:8080"
+REMOVE_DEVICE = (
+    "Switch removed what this link made, so remove the new “Switch” device "
+    "under Linked devices on the phone."
+)
 
 
 @pytest.fixture(autouse=True)
@@ -228,6 +232,7 @@ class TestOfficialLink:
         flow = await world.flow(world.tenant_a, flow_id)
         assert flow.status == "failed"
         assert flow.error is not None and "no room for it" in flow.error
+        assert flow.error.endswith(REMOVE_DEVICE)
         assert await world.active_installs(world.tenant_a) == []
         assert ACI_A not in world.fake.accounts
 
@@ -344,18 +349,31 @@ class TestOutcomes:
         (ended,) = [r for r in caplog.records if "ended failed" in r.getMessage()]
         assert ended.levelno == logging.WARNING
 
+    @pytest.mark.parametrize(
+        ("code", "message", "shown"),
+        [
+            (
+                -1,
+                f'Could not link {NUMBER_B}: "{DATA_PATH}/412345" is locked\n'
+                "second line",
+                "Could not link [number]: [path] is locked",
+            ),
+            (
+                -3,
+                f"Link request error: {DATA_PATH}/412345.d/account.db: No space "
+                "left on device (FileSystemException)",
+                "[path]: No space left on device",
+            ),
+        ],
+    )
     async def test_what_signal_cli_says_is_never_shown_as_it_comes(
-        self, world: World
+        self, world: World, code: int, message: str, shown: str
     ) -> None:
-        flow = await refused_with(
-            world,
-            -1,
-            f'Could not link {NUMBER_B}: "{DATA_PATH}/412345" is locked\nsecond line',
-        )
+        flow = await refused_with(world, code, message)
         assert flow.status == "failed"
         assert flow.error == (
-            "Signal couldn't finish linking the phone: Could not link [number]: "
-            "[path] is locked. Get a new code and try again."
+            f"Signal couldn't finish linking the phone: {shown}. Get a new code "
+            "and try again."
         )
 
     async def test_a_daemon_that_will_not_start_a_link_is_a_refusal(
@@ -575,6 +593,35 @@ class TestCancelling:
         ]
         assert await world.active_installs(world.tenant_a) == []
         assert (await world.lease()) is None
+        view = await world.links.read(tenant_id=world.tenant_a, flow_id=flow_id)
+        assert view.status == "cancelled"
+        assert view.error == (
+            f"The phone finished linking after this link ended. {REMOVE_DEVICE}"
+        )
+
+    async def test_a_cancelled_link_of_the_account_the_workspace_holds_keeps_it(
+        self, world: World
+    ) -> None:
+        """Linking its own account again, cancelled as the phone finished:
+        the account is the install's, and the phone's new device is the one
+        it uses, so nothing tells the admin to remove it."""
+        await linked(world, ACI_A)
+        world.fake.revoked.add(ACI_A)
+        world.fake.link_gate = asyncio.Event()
+        world.fake.next_link = (ACI_A, NUMBER_A)
+        flow_id = await link(world, world.tenant_a, world.admin_a)
+        await world.fake.finishing.wait()
+
+        await world.links.cancel(tenant_id=world.tenant_a, flow_id=flow_id)
+        world.fake.link_gate.set()
+        await world.settle()
+
+        view = await world.links.read(tenant_id=world.tenant_a, flow_id=flow_id)
+        assert view.status == "cancelled"
+        assert view.account is not None and view.account.aci == ACI_A
+        assert view.error is None
+        assert ACI_A in world.fake.accounts
+        assert world.fake.sent("deleteLocalAccountData") == []
 
     async def test_another_workspace_cannot_read_or_cancel_it(
         self, world: World
@@ -781,7 +828,7 @@ class TestLinkingAgain:
         assert flow.status == "failed"
         assert flow.error == (
             "This workspace's Signal connection uses a different account. "
-            "Disconnect Signal first to switch accounts."
+            f"Disconnect Signal first to switch accounts. {REMOVE_DEVICE}"
         )
         assert flow.account_aci == ACI_B
         assert ACI_B not in world.fake.accounts
@@ -815,13 +862,14 @@ class TestLinkingAgain:
         flow = await world.flow(world.tenant_a, again)
         assert flow.status == "failed"
         assert flow.error is not None and "start over" in flow.error
+        assert ACI_A in world.fake.accounts, "its install still holds it"
+        assert "Linked devices" not in flow.error
         assert world.lifecycle.restarted == []
 
 
 TAKEN = (
     "That Signal account is already connected to another Switch workspace on "
-    "this server, so Switch removed what this link made. Remove the new "
-    "“Switch” device under Linked devices on the phone too."
+    f"this server. {REMOVE_DEVICE}"
 )
 
 
@@ -1052,7 +1100,8 @@ class TestOwnDaemon:
         own.link_gate.set()
         await world.settle()
 
-        assert (await world.flow(world.tenant_a, flow_id)).status == "cancelled"
+        flow = await world.flow(world.tenant_a, flow_id)
+        assert (flow.status, flow.error) == ("cancelled", None)
         assert ACI_B in own.accounts
         assert own.sent("deleteLocalAccountData") == []
 

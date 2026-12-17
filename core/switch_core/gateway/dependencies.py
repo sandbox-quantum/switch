@@ -402,7 +402,9 @@ def get_invite_link_join_notices(
 
 
 def get_install_service() -> MessagingInstallService | None:
-    """None when this deployment registered no messaging app of its own.
+    """None when this deployment registered no messaging app of its own and
+    offers no platform installed by link (which may have installs from when
+    it had that app).
 
     Nullable rather than absent because that is the ordinary case, and the
     endpoints have to answer it with a refusal that says so rather than with a

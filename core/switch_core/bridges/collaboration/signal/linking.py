@@ -189,6 +189,9 @@ _RATE_LIMITED = "Device linking rate limited"
 #: (<exception>)`.
 _WRAPPED = re.compile(r"^Link request error: (?P<reason>.*?)(?: \(\w+\))?$")
 _QUOTED = re.compile(r'"[^"]*"')
+#: A bare absolute path, as Java's file errors give one (`<file>: <reason>`),
+#: but not the path of a URL.
+_PATH = re.compile(r"(?<![\w.:/])/[^\s:\"'()]+")
 
 #: How long after a link's code was made its daemon may still be waiting on
 #: the phone, and so still holds its lease: `finishLink` starts as the flow
@@ -206,9 +209,15 @@ _Discard = Literal["keep", "unless_held", "replaced"]
 
 _TAKEN = (
     "That Signal account is already connected to another Switch workspace on "
-    "this server, so Switch removed what this link made. Remove the new "
-    "“Switch” device under Linked devices on the phone too."
+    "this server."
 )
+#: Said wherever Switch deletes an account the phone linked: deleting it on
+#: the daemon leaves the phone listing a device that will never be back.
+_REMOVE_DEVICE = (
+    "Switch removed what this link made, so remove the new “Switch” device "
+    "under Linked devices on the phone."
+)
+_LINKED_LATE = f"The phone finished linking after this link ended. {_REMOVE_DEVICE}"
 
 
 @dataclass(frozen=True)
@@ -842,7 +851,8 @@ class SignalLinks:
                 account.aci,
                 link.tenant_id,
             )
-            await self._discard(link, account, "unless_held")
+            if await self._goes(link, account, "unless_held"):
+                await self._delete(link, account)
             return
 
         try:
@@ -863,7 +873,15 @@ class SignalLinks:
                 "finished it; deleting the account it made",
                 link.id,
             )
-            await self._discard(link, account, "unless_held")
+            if await self._goes(link, account, "unless_held"):
+                await self._delete(link, account)
+                async with tenant_session(
+                    self._session_factory, link.tenant_id
+                ) as session:
+                    await self._flows.explain_unlinked(
+                        session, link.id, error=_LINKED_LATE
+                    )
+                    await session.commit()
             return
         if link.relink is not None:
             try:
@@ -919,20 +937,24 @@ class SignalLinks:
         *,
         linked: bool,
     ) -> None:
+        goes = refused.discard != "keep" and await self._goes(
+            link, account, refused.discard
+        )
+        error = f"{refused} {_REMOVE_DEVICE}" if goes else str(refused)
         async with tenant_session(self._session_factory, link.tenant_id) as session:
             if linked:
-                await self._flows.fail_unbridged(session, link.id, error=str(refused))
+                await self._flows.fail_unbridged(session, link.id, error=error)
             else:
-                await self._flows.fail(session, link.id, error=str(refused))
+                await self._flows.fail(session, link.id, error=error)
             await session.commit()
         logger.warning(
             "Signal link %s linked account %s and was refused: %s",
             link.id,
             account.aci,
-            refused,
+            error,
         )
-        if refused.discard != "keep":
-            await self._discard(link, account, refused.discard)
+        if goes:
+            await self._delete(link, account)
 
     async def _install(
         self, link: _Link, account: SignalAccount, created_by: str | None
@@ -1206,16 +1228,15 @@ class SignalLinks:
             },
         )
 
-    async def _discard(
+    async def _goes(
         self, link: _Link, account: SignalAccount, discard: _Discard
-    ) -> None:
-        """Delete an account a link made on the server's daemon and nothing is
-        to use. Never one this workspace's install holds, and never one
+    ) -> bool:
+        """Whether an account a link made on the server's daemon is to be
+        deleted. Never one this workspace's install holds, and never one
         another workspace's holds unless this link `replaced` that copy: then
         that install is left to find its account gone and ask to be linked
         again. Never one on a workspace's own daemon, which is theirs to keep
-        or remove. A failure is left to the sweep, which finds the account in
-        Switch's record of the accounts its links made."""
+        or remove."""
         if link.mode == "own":
             logger.warning(
                 "Left Signal account %s that link %s made on workspace %s's own "
@@ -1224,7 +1245,7 @@ class SignalLinks:
                 link.id,
                 link.tenant_id,
             )
-            return
+            return False
         holder = await tenant_of_messaging_install(
             self._session_factory, PLATFORM, account.aci
         )
@@ -1234,7 +1255,7 @@ class SignalLinks:
                 account.aci,
                 holder,
             )
-            return
+            return False
         if holder is not None:
             logger.warning(
                 "Signal link %s of workspace %s linked account %s, which "
@@ -1246,6 +1267,12 @@ class SignalLinks:
                 account.aci,
                 holder,
             )
+        return True
+
+    async def _delete(self, link: _Link, account: SignalAccount) -> None:
+        """Delete the server daemon's copy of an account a link made. A
+        failure is left to the sweep, which finds the account in Switch's
+        record of the accounts its links made."""
         try:
             await link.daemon.delete_local_account_data(account.aci)
         except (SignalDaemonError, httpx.HTTPError):
@@ -1324,13 +1351,14 @@ def _no_scan(exc: SignalDaemonError) -> bool:
 
 def _said(exc: SignalDaemonError) -> str:
     """What signal-cli said, fit to show an admin: its first line, without
-    its wrapping, quoted paths or anything like a phone number."""
+    its wrapping, paths or anything like a phone number."""
     lines = exc.message.strip().splitlines()
     said = lines[0] if lines else ""
     wrapped = _WRAPPED.match(said)
     if wrapped is not None:
         said = wrapped["reason"]
-    said = redact_numbers(_QUOTED.sub("[path]", said)).strip().rstrip(".")
+    said = _PATH.sub("[path]", _QUOTED.sub("[path]", said))
+    said = redact_numbers(said).strip().rstrip(".")
     return said or f"no reason given (code {exc.code})"
 
 

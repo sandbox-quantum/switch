@@ -90,6 +90,11 @@ devices and then scans another workspace's code, Switch refuses the link and
 removes what it made, and the workspace the account was connected to is asked
 to link it again.
 
+Whenever Switch removes what a link made after the phone scanned the code
+(a refused link, or one cancelled or expired as the phone finished), the
+phone still lists the new **Switch** device, and Switch says to remove it
+under **Linked devices** on the phone.
+
 ## Connect your own daemon
 
 On a server with the official app, choose **Use your own app instead** in
@@ -331,7 +336,8 @@ on an account kept for Switch, either way above. The new connection goes
 through the confirmation from the phone like any other. Then:
 
 - **Rooms.** Disconnecting keeps the old connection's rooms in Switch, no
-  longer linked to Signal.
+  longer linked to Signal. Their messages up to then are deleted 30 days
+  later, as when the official app is disconnected.
 - **People.** Accounts linked on the old connection go with it: each person
   links their Signal account again (above), and their next message reaches
   their switch-buddy.
@@ -355,6 +361,12 @@ Disconnect the connection in Switch Console or the dashboard.
 
 Either way the phone still lists Switch as a linked device. Remove **Switch**
 under **Signal → Settings → Linked devices** on the phone.
+
+If the server's operator has turned the official app off, its connections
+are paused and say so. You can still disconnect one under **Installed
+apps**, but Switch can't reach the daemon that held the account, so the
+account stays there: Switch says so when you disconnect, and the operator
+deletes it on the daemon.
 
 ## Keep it running
 

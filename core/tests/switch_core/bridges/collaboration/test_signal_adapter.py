@@ -23,6 +23,9 @@ from switch_core.bridges.collaboration.adapter import (
     ChannelNotBindable,
     RequestCard,
 )
+from switch_core.bridges.collaboration.lifecycle_service import (
+    CollaborationBridgeLifecycleService,
+)
 from switch_core.bridges.collaboration.models import (
     BridgeOperationError,
     DirectPrompt,
@@ -936,9 +939,13 @@ class TestConfirmation:
                 "allowed_senders": [ALICE_NUMBER],
             }
         )
-        assert "Disconnect it and connect Signal again" in (
-            await b.adapter.attention() or ""
-        )
+        attention = await b.adapter.attention() or ""
+        assert "Disconnect it and connect Signal again" in attention
+        # What deleting it does (`delete_bridge`): its rooms are detached
+        # as an install's are, and purged after the grace period.
+        assert "Its rooms stay in Switch, no longer linked to Signal" in attention
+        grace = CollaborationBridgeLifecycleService.UNINSTALL_PURGE_GRACE_DAYS
+        assert f"deleted {grace} days later" in attention
         assert fake.stream_requests == [] and fake.calls == []
         with pytest.raises(SignalRefused) as refused:
             await b.adapter.send_message(ALICE, "helper", "hi")
@@ -2201,6 +2208,9 @@ class TestHealth:
         attention = await b.adapter.attention()
         assert attention is not None
         assert "SIGNAL_DAEMON_URL" in attention
+        # Disconnecting works without the daemon, and leaves the account.
+        assert "disconnect it under Installed apps" in attention
+        assert "the operator has to" in attention
         # Linking again would not help: the server has no daemon to link to.
         assert await b.adapter.attention_action() is None
         assert b.adapter._session is None

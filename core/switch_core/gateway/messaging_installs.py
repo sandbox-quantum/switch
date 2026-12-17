@@ -183,6 +183,14 @@ class InstalledApp(BaseModel):
     can_disconnect: bool
 
 
+class DisconnectedApp(InstalledApp):
+    """An install just disconnected, and what disconnecting it left that
+    this server can't remove, in words for the admin; None when nothing is
+    (`MessagingInstallService.left_behind`)."""
+
+    left_behind: str | None
+
+
 class InstalledApps(BaseModel):
     installs: list[InstalledApp]
 
@@ -637,7 +645,7 @@ async def disconnect_install(
     service: Annotated[MessagingInstallService | None, Depends(get_install_service)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
-) -> InstalledApp:
+) -> DisconnectedApp:
     """End an install: revoke the credential, remove the bridge, free the workspace.
 
     Not on the request's session, deliberately. Disconnecting revokes a token
@@ -694,9 +702,12 @@ async def disconnect_install(
     logger.info("User %s disconnected messaging install %s", user.id, install_id)
     # Ended, so it has let go of whatever it was called, and a chat has let go
     # of its room (`chat_rooms`), which may leave it an admin's.
-    return _installed(
+    shown = _installed(
         ended,
         None,
         can_disconnect=_disconnect_refusal(installs, ended.platform, None, principal)
         is None,
+    )
+    return DisconnectedApp(
+        **shown.model_dump(), left_behind=installs.left_behind(ended.platform)
     )

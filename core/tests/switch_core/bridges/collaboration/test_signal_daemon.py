@@ -155,6 +155,27 @@ async def test_deleting_an_account_the_daemon_lacks_succeeds(
     ]
 
 
+@pytest.mark.parametrize("still_listed", [True, False])
+async def test_no_such_account_is_believed_only_once_the_list_agrees(
+    fake: FakeSignalCli, still_listed: bool
+) -> None:
+    account = ACI if still_listed else "11111111-2222-4333-8444-555555555555"
+    fake.answer(
+        "deleteLocalAccountData",
+        error=(-32602, "Specified account does not exist", None),
+    )
+    if still_listed:
+        with pytest.raises(SignalDaemonError) as raised:
+            await fake.daemon().delete_local_account_data(account)
+        assert raised.value.code == -32602
+    else:
+        await fake.daemon().delete_local_account_data(account)
+    assert [name for name, _ in fake.calls] == [
+        "deleteLocalAccountData",
+        "listAccounts",
+    ]
+
+
 async def test_linking_an_account_the_daemon_has_is_refused(
     fake: FakeSignalCli,
 ) -> None:
@@ -244,11 +265,12 @@ async def test_signal_cli_streams_every_account_to_a_request_naming_none(
     ):
         assert response.status_code == 200
         accounts: list[str] = []
-        async for line in response.aiter_lines():
-            if line.startswith("data:"):
-                accounts.append(json.loads(line[5:])["account"])
-            if len(accounts) == 2:
-                break
+        async with asyncio.timeout(5):
+            async for line in response.aiter_lines():
+                if line.startswith("data:"):
+                    accounts.append(json.loads(line[5:])["account"])
+                if len(accounts) == 2:
+                    break
     assert sorted(accounts) == sorted([NUMBER, OTHER])
 
 
