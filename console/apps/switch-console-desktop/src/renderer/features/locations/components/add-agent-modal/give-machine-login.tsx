@@ -370,12 +370,15 @@ export function GiveBoxModelLoginForm({
   serverId,
   machine,
   modelProviders,
+  note,
   onClose,
   ready,
 }: {
   serverId: string;
   machine: OwnedMachine;
   modelProviders: readonly ModelProvider[];
+  /** Said after the form's hint (`boxModelLoginNote`). */
+  note: string | null;
   onClose: () => void;
   /** Awaited before anything is sent to the box: Switch Cloud stopped is started first, after asking. */
   ready: () => Promise<void>;
@@ -385,6 +388,7 @@ export function GiveBoxModelLoginForm({
     <GiveBoxModelLogin
       machineName={machine.name}
       modelProviders={modelProviders}
+      note={note}
       queryKey={[MANAGED_AGENTS_KEY, serverId]}
       give={async (login) => {
         if (sealTo === null) throw new Error(`There is no key to seal ${machine.name}’s login to.`);

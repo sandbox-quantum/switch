@@ -14,6 +14,7 @@ import {
   boxLoginNote,
   boxModelLogins,
   boxModelLoginsOffered,
+  boxModelLoginNote,
   boxModelProviders,
   fittingBoxLogins,
   ownLogins,
@@ -212,6 +213,7 @@ function MachineModelLogins({
           serverId={serverId}
           machine={machine}
           modelProviders={modelProviders}
+          note={boxModelLoginNote(candidates.map((candidate) => candidate.support))}
           onClose={onClose}
           ready={ready}
         />
@@ -300,10 +302,12 @@ export function providerRow(
   const known = isValidProviderId(provider.provider) ? provider.provider : null;
   const installed = provider.problem !== 'not installed';
   // Cursor's or Antigravity's sign-in Switch Cloud keeps itself: removed by signing it out there.
+  // Not a box model login it runs on, which signing out there leaves in place.
   const keptOnDevice =
     machine.cloud &&
     installed &&
     provider.ready &&
+    provider.authSource === 'local' &&
     keptOnCloudDevice(providerSupport(provider.provider));
   // The box login the machine reported it runs on, past one it refused; the first that fits until it has.
   const boxLogin = boxLoginInUse(

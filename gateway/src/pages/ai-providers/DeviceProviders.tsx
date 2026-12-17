@@ -17,6 +17,7 @@ import {
   boxLoginNote,
   boxModelLogins,
   boxModelLoginsOffered,
+  boxModelLoginNote,
   boxModelProviders,
   fittingBoxLogins,
   modelLoginId,
@@ -144,7 +145,8 @@ export function providerRows(
   return (device.status?.providers ?? []).map((report) => {
     const can = support(report.provider);
     // Cursor's or Antigravity's sign-in a cloud device keeps itself: removed by signing it out there.
-    const keptOnDevice = cloud && keptOnCloudDevice(can) && report.auth === "ok";
+    // Not a box model login it runs on, which signing out there leaves in place.
+    const keptOnDevice = cloud && keptOnCloudDevice(can) && report.auth === "ok" && report.auth_source === "local";
     // The box login the device reported it runs on, past one it refused; the first that fits until it has.
     const boxLogin = cloud
       ? boxLoginInUse(fittingBoxLogins(can, boxLogins, given.includes(report.provider)), null, boxLoginReport(report))
@@ -466,6 +468,7 @@ function DeviceModelLogins({
         <GiveBoxModelLogin
           machineName={name}
           modelProviders={modelProviders}
+          note={boxModelLoginNote(candidates.map((candidate) => candidate.support))}
           queryKey={PROVIDERS_KEY}
           give={async (login) => {
             await ready();

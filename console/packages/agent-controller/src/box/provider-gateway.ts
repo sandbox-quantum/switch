@@ -966,8 +966,9 @@ export class ProviderGateway {
    * event stream there and then, with a comment every `sseKeepaliveEveryMs`,
    * and the provider's answer follows once it comes: its events as they are,
    * or, for an error or no answer at all, one last event carrying the error
-   * as the Gemini API words one (`{"error": {...}}`). An answer that comes in
-   * time is passed back as it is, its status included.
+   * as the Gemini API words one (`{"error": {...}}`), as does a success that
+   * isn't a plain event stream, which agy could not read after the comments.
+   * An answer that comes in time is passed back as it is, its status included.
    */
   private async relayKeptAlive(
     res: ServerResponse,
@@ -1001,7 +1002,10 @@ export class ProviderGateway {
     if (!res.headersSent) return this.relay(res, response);
     const status = response.statusCode ?? 502;
     const encoding = header(response.headers, 'content-encoding');
-    if (status >= 200 && status < 300 && (encoding === null || encoding === 'identity')) {
+    const plain = encoding === null || encoding === 'identity';
+    const events = /^text\/event-stream\b/i.test(header(response.headers, 'content-type') ?? '');
+    const ok = status >= 200 && status < 300;
+    if (ok && plain && events) {
       try {
         await pipeline(response, res);
       } catch (error) {
@@ -1012,12 +1016,14 @@ export class ProviderGateway {
     const said = await readCapped(response, MAX_ERROR_BYTES);
     res.end(
       sseError(
-        status >= 200 && status < 300
-          ? {
+        !ok
+          ? (providerError(said) ?? { code: status, message: `The provider answered ${status}.` })
+          : {
               code: 502,
-              message: 'The provider answered in an encoding the gateway does not pass on.',
+              message: plain
+                ? 'The provider answered with something other than an event stream, which the gateway does not pass on here.'
+                : 'The provider answered in an encoding the gateway does not pass on.',
             }
-          : (providerError(said) ?? { code: status, message: `The provider answered ${status}.` })
       )
     );
     return status;

@@ -59,7 +59,7 @@ describe('the GA five, as before provider capabilities became data', () => {
         claude: ['setup-token: Setup token', 'api-key: API key', 'vertex: Vertex AI'],
         codex: ['api-key: API key'],
         opencode: ['api-key: OpenCode Go API key'],
-        // Added since: a box fronts its Vertex AI login (`antigravity/gateway.ts`).
+        // The one entry not as before: a box fronts Antigravity's Vertex AI login (`antigravity/gateway.ts`).
         antigravity: ['vertex: Vertex AI'],
         cursor: [],
       });

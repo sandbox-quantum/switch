@@ -134,6 +134,17 @@ describe("a provider's row on a Switch Cloud box with model logins", () => {
     expect(providerRow(goose(), box, now, [], on, both).source).toBe('Sent from Switch Console');
   });
 
+  it('offers no Remove for Antigravity on the box’s Vertex AI login, only for a sign-in the box keeps', () => {
+    const vertex = boxModelLogins([{ provider: 'model:vertex', revision: 1, updatedAt: null }]);
+    const onVertex = { ...box, antigravityVertex: true } as MachineDetail;
+    const antigravity = (extra: Partial<MachineProviderDetail>) =>
+      providerRow(goose({ provider: 'antigravity', ...extra }), onVertex, now, [], on, vertex);
+    const onBoxLogin = antigravity({ boxModelLogin: 'vertex' });
+    expect(onBoxLogin.source).toBe("Uses the box's Vertex AI login");
+    expect(onBoxLogin.canRemove).toBe(false);
+    expect(antigravity({ authSource: 'local' }).canRemove).toBe(true);
+  });
+
   it('names on removal the providers the box reported using that login', () => {
     const machine = { ...box, providers: [onBedrock, refused] } as MachineDetail;
     const candidates = boxLoginCandidates(machine, on, []);

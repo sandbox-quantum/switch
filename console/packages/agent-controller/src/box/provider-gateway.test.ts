@@ -1537,6 +1537,33 @@ describe('Gemini on Vertex AI as Antigravity calls it', () => {
       expect(answer.body.endsWith(EVENT)).toBe(true);
     });
 
+    it('ends with an error event for a success that isn’t a plain event stream', async () => {
+      upstream.respond = answerAfter(WAIT_MS + 60, 200, '[{"candidates":[]}]', {
+        'content-type': 'application/json',
+      });
+      const answer = await stream();
+      expect(answer.status).toBe(200);
+      expect(answer.body.startsWith(': keepalive\n\n')).toBe(true);
+      expect(answer.body).not.toContain('candidates');
+      expect(
+        answer.body.endsWith(
+          'data: {"error":{"code":502,"message":"The provider answered with something other than an event stream, which the gateway does not pass on here."}}\n\n'
+        )
+      ).toBe(true);
+      upstream.respond = answerAfter(WAIT_MS + 60, 200, 'compressed', {
+        'content-encoding': 'gzip',
+      });
+      expect(
+        (await stream()).body.endsWith(
+          'data: {"error":{"code":502,"message":"The provider answered in an encoding the gateway does not pass on."}}\n\n'
+        )
+      ).toBe(true);
+      upstream.respond = answerAfter(WAIT_MS + 60, 200, EVENT, {
+        'content-type': 'text/event-stream; charset=utf-8',
+      });
+      expect((await stream()).body.endsWith(EVENT)).toBe(true);
+    });
+
     it('stops when the agent goes away, ending the call upstream', async () => {
       let upstreamClosed = false;
       upstream.respond = (res) => {

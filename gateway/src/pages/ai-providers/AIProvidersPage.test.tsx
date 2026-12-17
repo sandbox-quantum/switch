@@ -745,6 +745,25 @@ describe("AIProvidersPage: a Switch Cloud box's model logins", () => {
     report("goose", { auth_source: "sealed", box_model_login: "amazon-bedrock" }),
   ];
 
+  it("offers no Remove for Antigravity on the box's Vertex AI login, which signing it out would leave", async () => {
+    answer({
+      "GET /management/controllers": [
+        200,
+        [await box({ antigravity_vertex: true }, [report("antigravity", { auth_source: "sealed", box_model_login: "vertex" })])],
+      ],
+      "GET /management/controllers/cloud-1/provider-logins": [
+        200,
+        [{ provider: "model:vertex", revision: 1, key_id: "k1", updated_at: "2026-12-01T10:00:00Z" }],
+      ],
+      "GET /management/providers": [200, { providers: [servedProvider("antigravity", "Antigravity")] }],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+    });
+    renderPage();
+
+    await waitFor(() => expect(providerRow("Antigravity").textContent).toContain("Uses the box's Vertex AI login"));
+    expect(within(providerRow("Antigravity")).queryByRole("button", { name: /Remove/ })).toBeNull();
+  });
+
   it("says the box login the box reported a provider runs on, past a refused first one", async () => {
     answer({
       "GET /management/controllers": [200, [await box({}, REFUSED_ANTHROPIC)]],
@@ -842,6 +861,28 @@ describe("AIProvidersPage: a Switch Cloud box's model logins", () => {
     const given = calls.find((call) => call.method === "PUT");
     expect(given?.path).toBe("/management/controllers/cloud-1/provider-logins/model%3Aanthropic");
     expect(JSON.stringify(given?.body)).not.toContain("sk-ant-not-real");
+  });
+
+  it("says in the model login form that Antigravity uses a Vertex AI login only at global, on a box that runs it so", async () => {
+    for (const antigravity_vertex of [true, false]) {
+      answer({
+        "GET /management/controllers": [200, [await box({ antigravity_vertex })]],
+        "GET /management/controllers/cloud-1/provider-logins": [200, []],
+        "GET /management/providers": [
+          200,
+          { providers: [...BOX_PROVIDERS.providers, servedProvider("antigravity", "Antigravity")] },
+        ],
+        "GET /hosted-machines": [200, { available: true, machines: [] }],
+      });
+      renderPage();
+
+      const section = await screen.findByRole("region", { name: "Model logins" });
+      fireEvent.click(await within(section).findByRole("button", { name: "Add a model login" }));
+      const note = within(section).queryByText(/Antigravity on Switch Cloud runs on Vertex AI at location global only/);
+      expect(Boolean(note), String(antigravity_vertex)).toBe(antigravity_vertex);
+      cleanup();
+      providersQueryClient.clear();
+    }
   });
 
   it("offers no model login form before the server's providers are read, nor without a sealing key", async () => {
