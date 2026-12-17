@@ -42,7 +42,7 @@ import re
 import secrets
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Literal
@@ -123,6 +123,7 @@ from switch_core.bridges.collaboration.signal.daemon import (
     SignalDaemonError,
     SignalDaemonUnauthorized,
     SignalEvent,
+    SignalHostRefused,
     normalize_aci,
 )
 from switch_core.bridges.collaboration.signal.formatting import (
@@ -143,7 +144,11 @@ from switch_core.bridges.collaboration.signal.sends import (
     redact_numbers,
     refusal_of,
 )
-from switch_core.outbound import OutboundPolicy, OutboundURLRefused
+from switch_core.outbound import (
+    OutboundHostUnresolved,
+    OutboundPolicy,
+    OutboundURLRefused,
+)
 from switch_core.sessions.contract import ApprovalContent
 
 __all__ = ["SignalAdapter", "SignalConnectionConfig"]
@@ -289,6 +294,22 @@ class SignalAdapter(PlatformAdapter):
     #: The wait before the stream is opened again, doubling to the most.
     first_backoff_seconds: ClassVar[float] = 1.0
     max_backoff_seconds: ClassVar[float] = 30.0
+    #: How often an open stream checks, between events, that the bridge is
+    #: still surely held: an idle stream carries only keepalives, which
+    #: never reach the adapter.
+    hold_check_seconds: ClassVar[float] = 1.0
+    #: How long a stream has to stay open, with no error, to count as open
+    #: before its first event: longer than its read timeout
+    #: (`STREAM_READ_TIMEOUT`), so one whose daemon never answers has failed
+    #: by then.
+    stream_settles_seconds: ClassVar[float] = 60.0
+    #: How many failures to open or read the stream, one after another,
+    #: before an own connection says the daemon can't be reached.
+    stream_failures_before_attention: ClassVar[int] = 6
+    #: How often an own daemon is asked, while the stream is open, whether
+    #: it still has the account: signal-cli keeps the stream going on
+    #: keepalives after the phone unlinks the device.
+    account_check_seconds: ClassVar[float] = 300.0
 
     def __init__(self, *, config: SignalConnectionConfig) -> None:
         super().__init__()
@@ -303,6 +324,14 @@ class SignalAdapter(PlatformAdapter):
         self._tasks: set[asyncio.Task[None]] = set()
         # What a workspace admin has to do, by kind (`attention`).
         self._attentions: dict[str, str] = {}
+        # What keeps the listening copy's stream from working, a key of
+        # `_STREAM_NOTES`, and how many tries to open it have failed running.
+        self._stream_trouble: str | None = None
+        self._stream_failures = 0
+        self._stream_opened = False
+        # When an own connection last looked for its account on the daemon
+        # outside the stream (`_find_lost_account`, `_look_for_account_soon`).
+        self._looked_at: float | None = None
         self._tenant_id: str | None = None
         self._bridge_id: str | None = None
         # Whether the official app's health check wants this account linked
@@ -518,17 +547,22 @@ class SignalAdapter(PlatformAdapter):
         return external_user_id not in contacts
 
     async def attention(self) -> str | None:
+        self._look_for_account_soon()
+        notes = dict(self._attentions)
+        stream = self._stream_note()
+        if stream is not None:
+            notes["stream"] = stream
         found = [
-            self._attentions[kind]
+            notes[kind]
             for kind in (
                 "pre_v5",
                 "no_daemon",
                 "not_installed",
-                "stream_stopped",
+                "stream",
                 "link_again",
                 "captcha",
             )
-            if kind in self._attentions
+            if kind in notes
         ]
         awaited = self._awaited_confirmation()
         overdue = self._confirmation_overdue(awaited)
@@ -659,7 +693,10 @@ class SignalAdapter(PlatformAdapter):
         on_app_joined: Callable[[InboundAppJoin], Awaitable[None]],
     ) -> None:
         """Resolve the account, then, where the bridge is held, open its
-        stream.
+        stream. An own daemon that is down or refusing as the connection
+        starts is waited out: the stream keeps trying and says what is wrong
+        (`_stream_failed`), and a quiet copy looks for the account again when
+        it needs it (`_find_lost_account`).
 
         A connection stored by an earlier release does not run at all: it
         was set up to link someone's own phone, guarded by an allow-list
@@ -708,11 +745,19 @@ class SignalAdapter(PlatformAdapter):
                 )
             except ValueError as exc:
                 raise BridgeCredentialError(str(exc)) from exc
-        resolved = await self._resolve_account()
+        try:
+            await self._resolve_account()
+        except (SignalDaemonError, httpx.HTTPError, OutboundHostUnresolved) as exc:
+            if self._config.shared:
+                raise
+            logger.warning(
+                "Could not find Signal account %s on its daemon as the "
+                "connection started (%r); trying again",
+                self._config.account,
+                exc,
+            )
         if not self._listening:
             return
-        if resolved:
-            await self._load_confirmation()
         self._listener = asyncio.create_task(self._listen())
         self._listener.add_done_callback(self._listener_ended)
 
@@ -720,7 +765,7 @@ class SignalAdapter(PlatformAdapter):
         """The stream's task ends only when the bridge stops it. Ending any
         other way leaves the connection looking healthy while nothing sent
         to the account reaches Switch, so it is said in the log and on the
-        connection (`attention`)."""
+        connection (`attention`), for quiet copies too."""
         if task.cancelled():
             return
         logger.error(
@@ -729,11 +774,8 @@ class SignalAdapter(PlatformAdapter):
             self._aci or self._config.account,
             exc_info=task.exception(),
         )
-        self._attentions["stream_stopped"] = (
-            "Switch stopped reading this Signal account after an unexpected "
-            "error, so messages sent to it aren't reaching Switch. Restart this "
-            "connection; the server's log has the error."
-        )
+        self._stream_trouble = "stopped"
+        self._spawn(self._save_stream_trouble())
 
     async def stop(self) -> None:
         for task in [self._listener, self._position_task, *self._tasks]:
@@ -808,10 +850,10 @@ class SignalAdapter(PlatformAdapter):
             await daemon.aclose()
 
     async def _resolve_account(self) -> bool:
-        """Find the account on the daemon. False, with an attention, when an
-        own connection's daemon no longer has it; a shared connection's
-        outage is the operator's, so it is logged and the configured ACI
-        used."""
+        """Find the account on the daemon. False, with an attention and no
+        session (which closes an open stream), when an own connection's
+        daemon no longer has it; a shared connection's outage is the
+        operator's, so it is logged and the configured ACI used."""
         assert self._daemon is not None
         try:
             accounts = await self._daemon.list_accounts()
@@ -837,16 +879,84 @@ class SignalAdapter(PlatformAdapter):
                 self._use_account(self._config.account, self._config.number)
                 return True
             self._account_missing()
+            self._session = None
             return False
         self._attentions.pop("link_again", None)
         self._use_account(found.aci, found.number or self._config.number)
         return True
 
     def _use_account(self, aci: str, number: str | None) -> None:
+        """Use `aci` from now on. An own connection named by its number can
+        find that number under another account than before: that account is
+        new to Switch, so it is confirmed from its phone again before
+        anything it receives is relayed, and nothing learned of the old one
+        is kept."""
         assert self._daemon is not None
-        self._aci = normalize_aci(aci) or aci
+        resolved = normalize_aci(aci) or aci
+        if self._aci is not None and resolved != self._aci:
+            logger.warning(
+                "Signal account %s is now %s on the daemon, not %s; nothing is "
+                "relayed until its phone confirms it",
+                self._config.account,
+                resolved,
+                self._aci,
+            )
+            self._confirmed = False
+            self._confirmation_loaded = False
+            self._swept = False
+            self._contacts = None
+            self._groups.clear()
+            self._admitted.clear()
+            self._left.clear()
+        self._aci = resolved
         self._number = number
         self._session = self._daemon.for_account(self._aci)
+
+    async def _find_lost_account(self, *, every: float) -> None:
+        """An own connection with no account yet looks for it on the daemon
+        again, at most once per `every` seconds: a quiet copy has no stream
+        to find it for it, and nothing it sends works until it has. What the
+        daemon raises is raised."""
+        if (
+            self._session is not None
+            or self._config.shared
+            or self._config.pre_v5
+            or self._daemon is None
+        ):
+            return
+        now = time.monotonic()
+        if self._looked_at is not None and now - self._looked_at < every:
+            return
+        self._looked_at = now
+        await self._resolve_account()
+
+    def _look_for_account_soon(self) -> None:
+        """An own connection looks on the daemon, in the background and at
+        most every `RELINK_CHECK_SECONDS`, for whether it still has the
+        account, or has it again: what the next `attention` says, in every
+        copy, including one that has no stream to tell it."""
+        if self._config.shared or self._config.pre_v5 or self._daemon is None:
+            return
+        now = time.monotonic()
+        if self._looked_at is not None and now - self._looked_at < RELINK_CHECK_SECONDS:
+            return
+        self._looked_at = now
+        self._spawn(self._look_for_account())
+
+    async def _look_for_account(self) -> None:
+        try:
+            await self._resolve_account()
+        except (SignalDaemonError, httpx.HTTPError, OutboundURLRefused) as exc:
+            logger.warning(
+                "Could not look for Signal account %s on its daemon: %r",
+                self._config.account,
+                exc,
+            )
+        except Exception:
+            logger.exception(
+                "Looking for Signal account %s on its daemon failed",
+                self._config.account,
+            )
 
     def _account_missing(self) -> None:
         """An own connection's daemon has lost the account: unlinked from the
@@ -954,9 +1064,15 @@ class SignalAdapter(PlatformAdapter):
     async def _listen(self) -> None:
         """Hold the account's stream open, reconnecting with backoff, from
         after the last event handled, while this process surely holds the
-        bridge (`_until_held`)."""
+        bridge (`_until_held`). What keeps it from opening is said on the
+        connection (`_stream_failed`) until it opens again."""
+        carried = self.adapter_state.get("stream_trouble")
+        if carried in ("unauthorized", "host_refused", "unreachable"):
+            self._stream_trouble = carried
+        await self._save_stream_trouble()
         backoff = self.first_backoff_seconds
         while True:
+            self._stream_opened = False
             try:
                 await self._until_held()
                 await self._until_installed()
@@ -982,45 +1098,180 @@ class SignalAdapter(PlatformAdapter):
                 async with contextlib.aclosing(
                     self._session.events(self._last_event_id)
                 ) as events:
-                    async for event in events:
-                        if not self.still_holds():
-                            logger.warning(
-                                "Closing the Signal event stream for %s at event "
-                                "%s: this process no longer surely holds the "
-                                "bridge. It is read again from the last event "
-                                "handled once it does",
-                                self._aci,
-                                event.id,
-                            )
-                            break
-                        backoff = self.first_backoff_seconds
-                        try:
-                            await self._handle_event(event)
-                        except Exception:
-                            logger.exception(
-                                "Failed to handle Signal event %s", event.id
-                            )
-                        self._note_position(event.id)
-                    else:
-                        logger.warning("Signal event stream ended; reconnecting")
+                    await self._read_stream(events)
             except asyncio.CancelledError:
                 raise
             except SignalDaemonError as exc:
+                logger.warning("Signal event stream failed: %s", exc)
                 if exc.code == 400 and not self._config.shared:
                     self._account_missing()
                     self._session = None
-                logger.warning("Signal event stream failed: %s", exc)
-            except httpx.ReadTimeout:
+                else:
+                    await self._stream_failed(exc)
+            except httpx.ReadTimeout as exc:
                 logger.warning(
                     "Signal event stream for %s sent nothing, not even a "
                     "keepalive, for %.0f s; taking it for dead and opening it again",
                     self._aci,
                     STREAM_READ_TIMEOUT,
                 )
+                await self._stream_failed(exc)
             except (httpx.HTTPError, OutboundURLRefused) as exc:
                 logger.warning("Signal event stream dropped: %r", exc)
+                await self._stream_failed(exc)
+            if self._stream_opened:
+                backoff = self.first_backoff_seconds
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, self.max_backoff_seconds)
+
+    async def _read_stream(self, events: AsyncIterator[SignalEvent]) -> None:
+        """Handle the stream's events until it ends, or until it is closed
+        because this process no longer surely holds the bridge, or the
+        account it is for is gone or has changed. Those are checked between
+        events as well: an idle stream carries only keepalives, which never
+        reach here, and would otherwise stay open on them for good."""
+        account = self._aci
+        opened_at = time.monotonic()
+        # An own daemon is asked at the first check too: its answer, while
+        # the stream is still open, is the first sign the stream works.
+        checked_at = opened_at - self.account_check_seconds
+        reading = asyncio.create_task(_next_event(events))
+        try:
+            while True:
+                await asyncio.wait({reading}, timeout=self.hold_check_seconds)
+                if not self.still_holds():
+                    logger.warning(
+                        "Closing the Signal event stream for %s: this process no "
+                        "longer surely holds the bridge. It is read again from "
+                        "the last event handled once it does",
+                        account,
+                    )
+                    return
+                if self._session is None or self._aci != account:
+                    logger.warning(
+                        "Closing the Signal event stream for %s: the daemon no "
+                        "longer has that account",
+                        account,
+                    )
+                    return
+                if not reading.done():
+                    now = time.monotonic()
+                    if (
+                        not self._stream_opened
+                        and now - opened_at >= self.stream_settles_seconds
+                    ):
+                        await self._stream_open()
+                    if (
+                        not self._config.shared
+                        and now - checked_at >= self.account_check_seconds
+                    ):
+                        checked_at = now
+                        if await self._check_account(account) and not reading.done():
+                            await self._stream_open()
+                    continue
+                event = reading.result()
+                if event is None:
+                    logger.warning("Signal event stream ended; reconnecting")
+                    return
+                await self._stream_open()
+                try:
+                    await self._handle_event(event)
+                except Exception:
+                    logger.exception("Failed to handle Signal event %s", event.id)
+                self._note_position(event.id)
+                reading = asyncio.create_task(_next_event(events))
+        finally:
+            reading.cancel()
+            await asyncio.gather(reading, return_exceptions=True)
+
+    async def _check_account(self, account: str | None) -> bool:
+        """Whether an own daemon says it still has the account an open stream
+        is for (`_resolve_account`, which drops the session when it is gone).
+        After the phone unlinks the device, signal-cli keeps the stream going
+        on keepalives, and only its account list says the account is gone. A
+        failure to ask is logged and the stream left open."""
+        try:
+            await self._resolve_account()
+        except (SignalDaemonError, httpx.HTTPError, OutboundURLRefused) as exc:
+            logger.warning(
+                "Could not ask the Signal daemon whether it still has account %s: %r",
+                account,
+                exc,
+            )
+            return False
+        return self._session is not None and self._aci == account
+
+    async def _stream_failed(self, exc: Exception) -> None:
+        """A try to open or read the stream failed. A refused secret or Host
+        is said at once; anything else once it has failed
+        `stream_failures_before_attention` times running."""
+        self._stream_failures += 1
+        if isinstance(exc, SignalDaemonUnauthorized):
+            await self._set_stream_trouble("unauthorized")
+        elif isinstance(exc, SignalHostRefused):
+            await self._set_stream_trouble("host_refused")
+        elif self._stream_failures >= self.stream_failures_before_attention:
+            await self._set_stream_trouble("unreachable")
+
+    async def _stream_open(self) -> None:
+        """The stream carried an event, stayed open long enough to count as
+        open (`stream_settles_seconds`), or its own daemon answered for the
+        account while it was open."""
+        self._stream_opened = True
+        self._stream_failures = 0
+        await self._set_stream_trouble(None)
+
+    async def _set_stream_trouble(self, trouble: str | None) -> None:
+        if trouble != self._stream_trouble:
+            self._stream_trouble = trouble
+            if trouble is None:
+                logger.info(
+                    "The Signal event stream for %s is open again",
+                    self._aci or self._config.account,
+                )
+            else:
+                logger.error(
+                    "The Signal event stream for %s can't be opened (%s); nothing "
+                    "sent to the account reaches Switch until it is. Trying again",
+                    self._aci or self._config.account,
+                    trouble,
+                )
+        await self._save_stream_trouble()
+
+    async def _save_stream_trouble(self) -> None:
+        """Store what keeps the stream from working, when it isn't what is
+        stored already, for quiet copies to say (`_stream_note`). Only while
+        the bridge is surely held. A save that fails is logged, and made at
+        the stream's next change."""
+        trouble = self._stream_trouble
+        if (
+            self.adapter_state.get("stream_trouble") == trouble
+            or not self.still_holds()
+        ):
+            return
+        try:
+            await self._save_state(stream_trouble=trouble)
+        except Exception:
+            logger.exception(
+                "Could not save the Signal event stream's state for %s",
+                self._aci or self._config.account,
+            )
+
+    def _stream_note(self) -> str | None:
+        """What keeps the stream from working, as the listening copy knows
+        it; a quiet copy reads it from the state the holder stored. A shared
+        connection's daemon is the operator's, so there only a stream that
+        stopped is said."""
+        trouble = (
+            self._stream_trouble
+            if self._listening
+            else self.adapter_state.get("stream_trouble")
+        )
+        if not isinstance(trouble, str) or (
+            self._config.shared and trouble != "stopped"
+        ):
+            return None
+        return _STREAM_NOTES.get(trouble)
 
     async def _until_held(self) -> None:
         """Wait, with no stream open, until this process surely holds the
@@ -1548,8 +1799,10 @@ class SignalAdapter(PlatformAdapter):
     # ── Groups ───────────────────────────────────────────────────────────────
 
     async def _group_info(self, group_id: str) -> _Group | None:
-        assert self._session is not None
-        result = await self._session.call("listGroups", {"groupId": [group_id]})
+        await self._find_lost_account(every=RELINK_CHECK_SECONDS)
+        result = await self._account_session().call(
+            "listGroups", {"groupId": [group_id]}
+        )
         if not isinstance(result, list):
             return None
         for item in result:
@@ -1756,6 +2009,7 @@ class SignalAdapter(PlatformAdapter):
         *,
         answer_limit: int = RPC_ANSWER_LIMIT,
     ) -> object:
+        await self._find_lost_account(every=RELINK_CHECK_SECONDS)
         try:
             result = await self._account_session().call(
                 method, params, answer_limit=answer_limit
@@ -2684,6 +2938,41 @@ def _number_named(connection_config: Mapping[str, object]) -> str:
     if isinstance(number, str) and E164.fullmatch(number):
         return f"this connection's Signal number, {number}"
     return "your team's Signal account for Switch"
+
+
+#: What keeps the stream from working (`_stream_trouble`), as the connection
+#: says it.
+_STREAM_NOTES = {
+    "unauthorized": (
+        "Your signal-cli daemon refused Switch's secret, so messages sent to "
+        "this Signal account aren't reaching Switch. Edit this connection to "
+        "give it the daemon's current secret. Switch keeps trying."
+    ),
+    "host_refused": (
+        "Your signal-cli daemon answers only requests addressed to localhost, "
+        "so messages sent to this Signal account aren't reaching Switch. Put "
+        "it behind a proxy that sets the Host header to localhost, or have it "
+        "listen on 0.0.0.0. Switch keeps trying."
+    ),
+    "unreachable": (
+        "Switch can't reach your signal-cli daemon, so messages sent to this "
+        "Signal account aren't reaching Switch. Check that the daemon is "
+        "running and that Switch can reach its address. Switch keeps trying."
+    ),
+    "stopped": (
+        "Switch stopped reading this Signal account after an unexpected "
+        "error, so messages sent to it aren't reaching Switch. Restart this "
+        "connection; the server's log has the error."
+    ),
+}
+
+
+async def _next_event(events: AsyncIterator[SignalEvent]) -> SignalEvent | None:
+    """The stream's next event; None once it has ended."""
+    try:
+        return await anext(events)
+    except StopAsyncIteration:
+        return None
 
 
 _LINK_AGAIN_OFFICIAL = (

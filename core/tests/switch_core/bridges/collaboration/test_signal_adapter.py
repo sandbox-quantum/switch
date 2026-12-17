@@ -24,6 +24,7 @@ from switch_core.bridges.collaboration.adapter import (
     RequestCard,
 )
 from switch_core.bridges.collaboration.models import (
+    BridgeOperationError,
     DirectPrompt,
     InboundAppJoin,
     InboundChannelRemoved,
@@ -63,7 +64,7 @@ from switch_core.bridges.collaboration.signal.sends import (
 )
 from switch_core.db.models import ApprovalRequest
 from switch_core.gateway.collaborations import _attention, _attention_action
-from switch_core.outbound import OutboundPolicy
+from switch_core.outbound import OutboundHostUnresolved, OutboundPolicy
 from switch_core.session_activity.cards import approval_request
 from switch_core.sessions.contract import DecidedBy
 
@@ -75,6 +76,7 @@ NUMBER = "+15550100001"
 ALICE = "aaaaaaaa-1111-4111-8111-111111111111"
 ALICE_NUMBER = "+15550100002"
 BOB = "bbbbbbbb-2222-4222-8222-222222222222"
+OTHER_ACCOUNT = "dddddddd-4444-4444-8444-444444444444"
 STRANGER = "cccccccc-3333-4333-8333-333333333333"
 GROUP = "dGVhbS1ncm91cC1vbmU="
 GROUP_CHANNEL = f"group.{GROUP}"
@@ -90,6 +92,8 @@ class FastSignalAdapter(SignalAdapter):
     group_sweep_after_seconds = 0.01
     first_backoff_seconds = 0.01
     max_backoff_seconds = 0.02
+    hold_check_seconds = 0.01
+    stream_settles_seconds = 0.05
 
 
 def confirmed_state() -> dict[str, object]:
@@ -492,9 +496,9 @@ class TestInbound:
     ) -> None:
         """signal-cli takes messages off Signal's servers only while a
         stream is open, so a stream left open while this process can't act
-        on what it reads would lose them. It is closed at the first such
-        event, and opened again from the last event handled once the bridge
-        is surely held."""
+        on what it reads would lose them. It is closed as soon as that is
+        noticed, and opened again from the last event handled once the
+        bridge is surely held."""
         b = await running()
         fake.deliver(ACCOUNT, fake.message(ALICE, "first"))
         await until(lambda: b.messages)
@@ -1019,6 +1023,227 @@ class TestStream:
         fake.deliver(ACCOUNT, fake.message(ALICE, "back"))
         await until(lambda: b.messages)
         assert [m.content for m in b.messages] == ["back"]
+
+
+class TestDaemonTrouble:
+    """An own daemon that is down, refusing, or without the account, as the
+    connection starts or while it runs: waited out, and said on the
+    connection, by every copy, until it works again."""
+
+    async def test_an_own_daemon_still_starting_is_waited_out(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        """The proxy in front of a daemon still starting answers 502. A
+        bridge that failed to start on that would stay down for good."""
+        fake.proxy_status = 502
+        b = await running()
+        assert b.adapter._session is None
+        fake.proxy_status = None
+        await until(lambda: fake.connected(ACCOUNT))
+        fake.deliver(ACCOUNT, fake.message(ALICE, "after the wait"))
+        await until(lambda: b.messages)
+        assert [m.content for m in b.messages] == ["after the wait"]
+
+    async def test_a_daemon_name_that_does_not_resolve_at_start_is_waited_out(
+        self, running: Open, fake: FakeSignalCli, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        list_accounts = SignalDaemon.list_accounts
+        failures = [OutboundHostUnresolved("signal-cli.test does not resolve")]
+
+        async def flaky(daemon: SignalDaemon) -> object:
+            if failures:
+                raise failures.pop()
+            return await list_accounts(daemon)
+
+        monkeypatch.setattr(SignalDaemon, "list_accounts", flaky)
+        await running()
+        await until(lambda: fake.connected(ACCOUNT))
+
+    async def test_a_quiet_copy_started_without_its_account_sends_once_it_is_back(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        account = fake.accounts.pop(ACCOUNT)
+        quiet = await running(listening=False)
+        assert quiet.adapter._session is None
+        fake.accounts[ACCOUNT] = account
+        await quiet.adapter.send_message(ALICE, "helper", "hi")
+        assert [p["recipient"] for p in fake.sent()] == [[ALICE]]
+
+    async def test_a_quiet_copys_link_again_clears_once_the_daemon_has_it(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        account = fake.accounts.pop(ACCOUNT)
+        quiet = await running(listening=False)
+        fake.accounts[ACCOUNT] = account
+        # Answered at once from what the copy knew; it looks again meanwhile.
+        assert "Link the phone to the daemon again" in (
+            await quiet.adapter.attention() or ""
+        )
+        await until(lambda: quiet.adapter._session is not None)
+        assert await quiet.adapter.attention() is None
+        assert await quiet.adapter.attention_action() is None
+
+    async def test_erasing_a_person_before_the_account_is_found_fails_loudly(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        account = fake.accounts.pop(ACCOUNT)
+        quiet = await running(listening=False)
+        with pytest.raises(BridgeOperationError):
+            await quiet.adapter.forget_person(ALICE)
+        assert fake.sent("removeContact") == []
+        fake.accounts[ACCOUNT] = account
+        await quiet.adapter.forget_person(ALICE)
+        assert fake.sent("removeContact") == [
+            {"recipient": ALICE, "forget": True, "account": ACCOUNT}
+        ]
+
+    async def test_a_refused_secret_is_said_by_every_copy_until_accepted(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        """The workspace rotated the token on its proxy and not in Switch:
+        every stream request answers 401."""
+        b = await running()
+        quiet = await running(listening=False)
+        secret = fake.secret
+        fake.secret = "rotated-on-the-proxy"
+        await fake.drop_streams()
+        await until(
+            lambda: b.adapter.adapter_state.get("stream_trouble") == "unauthorized"
+        )
+        assert "refused Switch's secret" in (await b.adapter.attention() or "")
+        row = SimpleNamespace(id="bridge-1", adapter_state=b.saved[-1])
+        assert "refused Switch's secret" in (
+            await _attention(row, _OneBridge(quiet.adapter)) or ""  # type: ignore[arg-type]
+        )
+
+        fake.secret = secret
+        await until(lambda: b.adapter.adapter_state.get("stream_trouble") is None)
+        assert fake.connected(ACCOUNT)
+        assert await b.adapter.attention() is None
+        row = SimpleNamespace(id="bridge-1", adapter_state=b.saved[-1])
+        assert await _attention(row, _OneBridge(quiet.adapter)) is None  # type: ignore[arg-type]
+
+    async def test_a_daemon_that_answers_only_localhost_says_so(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        b = await running()
+        fake.host_rule = True
+        await fake.drop_streams()
+        await until(
+            lambda: b.adapter.adapter_state.get("stream_trouble") == "host_refused"
+        )
+        assert "addressed to localhost" in (await b.adapter.attention() or "")
+
+    async def test_a_daemon_that_stays_unreachable_says_so_until_it_answers(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        b = await running()
+        fake.unreachable = True
+        await fake.drop_streams()
+        await until(
+            lambda: b.adapter.adapter_state.get("stream_trouble") == "unreachable"
+        )
+        assert b.adapter._stream_failures >= b.adapter.stream_failures_before_attention
+        assert "can't reach your signal-cli daemon" in (
+            await b.adapter.attention() or ""
+        )
+        fake.unreachable = False
+        await until(lambda: b.adapter.adapter_state.get("stream_trouble") is None)
+        assert await b.adapter.attention() is None
+
+    async def test_the_servers_daemon_refusing_is_not_the_workspaces(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        b = await running(config=shared_config())
+        fake.secret = "rotated-by-the-operator"
+        await fake.drop_streams()
+        await until(lambda: b.adapter._stream_trouble == "unauthorized")
+        assert await b.adapter.attention() is None
+
+    async def test_a_dead_stream_is_said_by_quiet_copies_until_it_runs_again(
+        self, running: Open, fake: FakeSignalCli, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        b = await running()
+        quiet = await running(listening=False)
+
+        async def broken(events: object) -> None:
+            raise RuntimeError("a fault nobody expected")
+
+        monkeypatch.setattr(b.adapter, "_read_stream", broken)
+        await fake.drop_streams()
+        await until(lambda: b.adapter.adapter_state.get("stream_trouble") == "stopped")
+        row = SimpleNamespace(id="bridge-1", adapter_state=b.saved[-1])
+        assert "Restart this connection" in (
+            await _attention(row, _OneBridge(quiet.adapter)) or ""  # type: ignore[arg-type]
+        )
+
+        await b.adapter.stop()
+        again = await running(state=dict(b.adapter.adapter_state))
+        await until(lambda: again.adapter.adapter_state.get("stream_trouble") is None)
+        row = SimpleNamespace(id="bridge-1", adapter_state=again.saved[-1])
+        assert await _attention(row, _OneBridge(quiet.adapter)) is None  # type: ignore[arg-type]
+
+    async def test_an_account_unlinked_while_its_stream_is_open_asks_to_link_again(
+        self, running: Open, fake: FakeSignalCli, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """signal-cli closes the account and keeps its stream going on
+        keepalives: only its account list says the account is gone."""
+        monkeypatch.setattr(FastSignalAdapter, "account_check_seconds", 0.02)
+        fake.keepalive_every = 0.01
+        b = await running()
+        await until(lambda: b.adapter._stream_opened)
+        account = fake.unlink_device(ACCOUNT)
+        await until(lambda: not fake.connected(ACCOUNT))
+        assert "link_again" in b.adapter._attentions
+        assert await b.adapter.attention_action() == "link_again_own_daemon"
+        assert "Link the phone to the daemon again" in (
+            await b.adapter.attention() or ""
+        )
+
+        fake.accounts[ACCOUNT] = account
+        await until(lambda: fake.connected(ACCOUNT))
+        fake.deliver(ACCOUNT, fake.message(ALICE, "linked again"))
+        await until(lambda: b.messages)
+        assert await b.adapter.attention() is None
+
+    async def test_a_number_found_under_another_account_is_confirmed_again(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        """The connection names its account by number, and the daemon now has
+        that number under another account: confirmed for the old one is not
+        confirmed for it."""
+        b = await running()
+        fake.unlink_device(ACCOUNT)
+        fake.add_account(OTHER_ACCOUNT, NUMBER)
+        await fake.drop_streams()
+        await until(lambda: fake.connected(OTHER_ACCOUNT))
+        assert b.adapter._aci == OTHER_ACCOUNT
+        fake.deliver(OTHER_ACCOUNT, fake.message(ALICE, "to the other account"))
+        await asyncio.sleep(0.05)
+        assert b.messages == []
+        confirmation = b.adapter.adapter_state["confirmation"]
+        assert isinstance(confirmation, dict)
+        assert confirmation["account"] == OTHER_ACCOUNT
+        assert confirmation["confirmed_at"] is None
+        assert f"send {confirmation['code']} to Note to Self" in (
+            await b.adapter.attention() or ""
+        )
+
+    async def test_an_idle_stream_is_closed_as_soon_as_the_hold_lapses(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        """Not at its next event: with the stream open, signal-cli takes the
+        account's messages off Signal's servers, keepalives or not."""
+        b = await running()
+        b.holds = False
+        await until(lambda: not fake.connected(ACCOUNT))
+        opened = len(fake.stream_requests)
+        fake.deliver(ACCOUNT, fake.message(ALICE, "while not held"))
+        await asyncio.sleep(0.05)
+        assert b.messages == [] and len(fake.stream_requests) == opened
+        b.holds = True
+        await until(lambda: b.messages)
+        assert [m.content for m in b.messages] == ["while not held"]
 
 
 class TestSending:

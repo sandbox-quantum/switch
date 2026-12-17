@@ -342,6 +342,49 @@ async def test_a_bridge_whose_credentials_were_rejected_is_not_tried_again(
         await service.stop_all()
 
 
+async def test_a_bridge_that_crashed_after_its_adapter_started_stops_it(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The database blipped after the adapter came up, and the bridge was
+    tried again. The first adapter's connection, a Signal event stream say,
+    must not go on reading beside the new one's."""
+    monkeypatch.setattr(lifecycle_module, "STOP_GRACE_SECONDS", 0.01)
+    monkeypatch.setattr(lifecycle_module, "CRASH_RETRY_DELAYS", (0.01,))
+    started: list[_StubAdapter] = []
+    stopped: list[_StubAdapter] = []
+    failures = [sa_exc.OperationalError("SELECT 1", {}, Exception("connection lost"))]
+
+    class _Recorded(_StubAdapter):
+        async def start(self, *a: object, **k: object) -> None:
+            started.append(self)
+
+        async def stop(self, *a: object, **k: object) -> None:
+            stopped.append(self)
+
+    async def start(self: CollaborationCore) -> None:
+        await self._adapter.start()  # type: ignore[call-arg]
+        if failures:
+            raise failures.pop(0)
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(lifecycle_module.CollaborationCore, "start", start)
+    bridge_id = await _bridge(session_factory)
+    service = _service(session_factory)
+    service.register_adapter("mattermost", _Recorded, _StubConfig)
+    try:
+        await service.start(bridge_id)
+        for _ in range(100):
+            if len(started) == 2:
+                break
+            await asyncio.sleep(0.01)
+
+        assert len(started) == 2
+        assert stopped == [started[0]]
+    finally:
+        await service.stop_all()
+
+
 async def _set_archived(
     session_factory: async_sessionmaker[AsyncSession], bridge_id: str, *, archived: bool
 ) -> None:

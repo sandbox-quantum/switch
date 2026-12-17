@@ -15,8 +15,11 @@ What it models, from signal-cli 0.14.11:
   stream is open waits "on Signal's servers" until one opens.
   Keepalive comments (`--sse-keepalive-interval`) only when asked for
   (`keepalive_every`): without them an idle stream sends nothing at all.
-- The token proxy: 401 without the right Bearer token. And signal-cli's own
-  Host rule (421), when asked to.
+- The token proxy: 401 without the right Bearer token, and any status for
+  every request when asked to (a daemon behind it still starting). And
+  signal-cli's own Host rule (421), when asked to.
+- A device the phone removed (`unlink_device`): the account closed, and a
+  stream already open for it left open.
 - Linking: `startLink`, `finishLink` (signal-cli's own words for a code
   nobody scanned, and for an account it already has, unless that account's
   device was removed from the phone: then signal-cli links it again over
@@ -171,6 +174,9 @@ class FakeSignalCli:
         self.revoked: set[str] = set()
         #: Set to refuse every connection, as a daemon that is down does.
         self.unreachable = False
+        #: Set to answer every request with this HTTP status, as a proxy in
+        #: front of a daemon still starting does (502).
+        self.proxy_status: int | None = None
         #: Seconds between keepalive comments on an idle stream; None for
         #: none.
         self.keepalive_every: float | None = None
@@ -198,6 +204,14 @@ class FakeSignalCli:
         )
         self.accounts[aci] = account
         return account
+
+    def unlink_device(self, aci: str) -> FakeAccount:
+        """The phone removed the account's linked device. signal-cli closes
+        the account: it is gone from `listAccounts`, calls for it answer
+        -32602 and a new stream for it 400. A stream already open for it is
+        never ended, and nothing but keepalives reaches it."""
+        self.revoked.add(aci)
+        return self.accounts.pop(aci)
 
     def client(self, **kwargs: Any) -> httpx.AsyncClient:
         kwargs.pop("transport", None)
@@ -378,6 +392,8 @@ class FakeSignalCli:
     async def _handle(self, request: httpx.Request) -> httpx.Response:
         if self.unreachable:
             raise httpx.ConnectError("Connection refused", request=request)
+        if self.proxy_status is not None:
+            return httpx.Response(self.proxy_status)
         if self.secret is not None and request.headers.get("authorization") != (
             f"Bearer {self.secret}"
         ):
