@@ -865,6 +865,7 @@ class CollaborationCore:
             bridge_tenant_id=bridge_tenant_id,
             session_factory=session_factory,
             external_user_store=external_user_store,
+            is_linked_member=self._is_linked_member,
         )
         # Set by `set_rooms_changed_signal`: tells every other process to map
         # this bridge's rooms again, after a room here followed its channel
@@ -1978,6 +1979,8 @@ class CollaborationCore:
                     if index:
                         await asyncio.sleep(CONNECTION_NOTICE_SPACING_SECONDS)
                     try:
+                        if not await self._anyone_to_announce_to(channel_id):
+                            continue
                         told += await self.announce_connection(channel_id)
                     except Exception:
                         logger.warning(
@@ -2002,6 +2005,18 @@ class CollaborationCore:
                     "%s could not read which channels are owed the connection notice",
                     self._bridge_type,
                 )
+
+    async def _anyone_to_announce_to(self, channel_id: str) -> bool:
+        """Whether a channel owed the connection notice has anyone in it to
+        read it. On a platform joined by invitation, a channel nobody has
+        joined yet (or one still being made) has not, and is told when the
+        first person joins (`_announce_to_first_joiner`)."""
+        if not self._adapter.adds_people_by_invitation:
+            return True
+        room_ids = await self._room_of_channel(channel_id)
+        return room_ids is not None and await self._invitations.anyone_joined(
+            room_ids[0]
+        )
 
     async def _refresh_channel_types(self) -> None:
         """Have the adapter re-read the type of every channel this bridge's
@@ -2576,6 +2591,11 @@ class CollaborationCore:
                 )
                 is not None
             ]
+
+    async def _is_linked_member(self, external_user_id: str) -> bool:
+        """Whether a member of the bridge's workspace has confirmed this chat
+        account (`_member_claimants`)."""
+        return bool(await self._member_claimants(external_user_id))
 
     async def _linked_member(self, external_user_id: str) -> str | None:
         """The one member of the bridge's workspace who has confirmed a chat
@@ -4095,8 +4115,11 @@ class CollaborationCore:
         platform calls), so every other process is told to map the bridge's
         rooms again. On a platform joined by invitation, the room's channel
         only now exists, so the people invited while it was being made are
-        sent their way in.
+        sent their way in: read as the room moves, with its row locked, so
+        each is sent it once, here or by their own invitation
+        (`ChannelInvitations.invite`).
         """
+        waiting: list[ExternalUser] = []
         lock = self._channel_locks.setdefault(old_id, asyncio.Lock())
         async with lock:
             # Reached from the adapter's own task rather than through
@@ -4135,6 +4158,8 @@ class CollaborationCore:
                     return False
             async with tenant_session(self._session_factory, room.tenant_id) as session:
                 await self._room_store.update_external_channel(session, room.id, new_id)
+                if self._adapter.adds_people_by_invitation:
+                    waiting = await self._invitations.waiting_people(session, room.id)
                 await session.commit()
 
             self._channel_to_room.pop(old_id, None)
@@ -4155,7 +4180,7 @@ class CollaborationCore:
         if notice is not None:
             await self._adapter.admin_message(new_id, notice)
         if self._adapter.adds_people_by_invitation:
-            await self._invitations.send_waiting(room.id, new_id)
+            await self._invitations.send_way_in(new_id, waiting)
         return True
 
     def set_rooms_changed_signal(self, signal: Callable[[], None]) -> None:
@@ -4168,17 +4193,15 @@ class CollaborationCore:
     async def invite_people(
         self,
         room_id: str,
-        channel_id: str,
         names: list[str],
         external_user_ids: list[str],
     ) -> Invited:
         """Invite people into a room's channel on a platform joined by
-        invitation only (`ChannelInvitations.invite`). The room is told who
-        could not be invited and why, whoever asked: an agent, the
-        dashboard or a command in the room."""
-        invited = await self._invitations.invite(
-            room_id, channel_id, names, external_user_ids
-        )
+        invitation only (`ChannelInvitations.invite`), whichever id the
+        channel has by then. The room is told who could not be invited and
+        why, whoever asked: an agent, the dashboard or a command in the
+        room."""
+        invited = await self._invitations.invite(room_id, names, external_user_ids)
         for external_user_id, reason in invited.unreached.items():
             logger.warning(
                 "Invited %s into room %s's %s group, but %s",
@@ -4189,14 +4212,14 @@ class CollaborationCore:
             )
         if not invited.refused:
             return invited
-        room_ids = await self._room_of_channel(channel_id)
+        room_ids = await self._room_of_channel(invited.channel_id)
         if room_ids is None:
             logger.error(
                 "Room %s was not told who could not be invited into its %s "
                 "group: no room is bound to channel %s",
                 room_id,
                 self._bridge_display_name,
-                channel_id,
+                invited.channel_id,
             )
             return invited
         name_of = dict(zip(external_user_ids, names, strict=True))
@@ -4329,19 +4352,14 @@ class CollaborationCore:
                 exc_info=True,
             )
 
-    async def _handle_channel_notice(self, channel_id: str, text: str) -> None:
+    async def _handle_channel_notice(self, channel_id: str, text: str) -> bool:
         """Tell the room bound to a channel something the platform said about
-        the channel itself."""
+        the channel itself. Whether a room is bound to it to tell."""
         room_ids = await self._room_of_channel(channel_id)
         if room_ids is None:
-            logger.warning(
-                "%s channel %s has no room to tell: %s",
-                self._bridge_type,
-                channel_id,
-                text,
-            )
-            return
+            return False
         await self._post_channel_notice(room_ids[0], room_ids[1], text)
+        return True
 
     async def _post_channel_notice(
         self, room_id: str, transport_room_id: str, text: str
@@ -4373,8 +4391,11 @@ class CollaborationCore:
 
         Their posts are not relayed. They are told once, privately, and the
         room once, so someone can take them out; they are not taken out here,
-        since on WhatsApp a person removed can never come back."""
-        if await self._member_claimants(sender_id):
+        since on WhatsApp a person removed can never come back. A channel no
+        room is bound to is left to the path every post takes, which drops
+        it: there is nobody to tell."""
+        room_ids = await self._room_of_channel(channel_id)
+        if room_ids is None or await self._member_claimants(sender_id):
             return False
         told = (channel_id, sender_id)
         if told in self._unlinked_told:
@@ -4399,16 +4420,14 @@ class CollaborationCore:
                 channel_id,
                 exc_info=True,
             )
-        room_ids = await self._room_of_channel(channel_id)
-        if room_ids is not None:
-            await self._post_channel_notice(
-                room_ids[0],
-                room_ids[1],
-                f"{sender_name} is in the {self._adapter.platform_name} group but "
-                "their account isn't linked to a member of this workspace, so "
-                "their messages don't reach the room. Remove them from the room "
-                "if they shouldn't be in the group.",
-            )
+        await self._post_channel_notice(
+            room_ids[0],
+            room_ids[1],
+            f"{sender_name} is in the {self._adapter.platform_name} group but "
+            "their account isn't linked to a member of this workspace, so "
+            "their messages don't reach the room. Remove them from the room "
+            "if they shouldn't be in the group.",
+        )
         return True
 
     # ── Taken back on the platform ───────────────────────────────────────────
@@ -6730,9 +6749,14 @@ class CollaborationCore:
 
         Someone Switch never put in the room, or a channel with no room, is
         nothing to undo. Nor is the platform asked to remove them: it just
-        said they are gone.
+        said they are gone. On a platform joined by invitation the leave can
+        reach a process that has not mapped the room yet, so the room is
+        read from the database there.
         """
-        room_ids = self._channel_to_room.get(leave.channel_id)
+        if self._adapter.adds_people_by_invitation:
+            room_ids = await self._room_of_channel(leave.channel_id)
+        else:
+            room_ids = self._channel_to_room.get(leave.channel_id)
         if room_ids is None:
             return
         room_id, _ = room_ids

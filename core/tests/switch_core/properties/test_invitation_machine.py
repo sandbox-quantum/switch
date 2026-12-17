@@ -9,17 +9,24 @@ the room up with the group.
 
 from __future__ import annotations
 
+import asyncio
+from typing import Any
+
 import pytest
 from hypothesis import settings
 from hypothesis.stateful import run_state_machine_as_test
 
+from switch_core.room_service import RoomService
 from tests.switch_core.properties.invitation_machine import (
     COVERAGE,
     LIMIT,
     LINKED,
     LINKED_LATER,
+    PENDING,
     SHOULD_REACH,
+    STRANGER,
     machine_on,
+    platform_id,
 )
 from tests.switch_core.properties.shards import Shard
 
@@ -134,5 +141,146 @@ def test_leaving_on_their_own_is_not_taken_for_an_earlier_removal(
         machine.leave("ana", 0)
         machine.add_to_room("ana", 0)
         machine.the_room_holds_the_invited_and_joined()
+    finally:
+        machine.teardown()
+
+
+@pytest.mark.property("bridge.invite-only-admits-the-invited")
+def test_two_added_at_once_for_the_last_place_are_not_both_let_in(
+    postgres_schema: str,
+) -> None:
+    """Two people added through both processes at the same moment, with one
+    place left in the group: one is invited, the other refused as the
+    group is full, whichever goes first."""
+    COVERAGE.clear()
+    machine = machine_on(postgres_schema)()
+    try:
+        for name in LINKED[: LIMIT - 1]:
+            machine.add_to_room(name, 0)
+        machine.add_two_at_once(LINKED[LIMIT - 1], LINKED[LIMIT], 0, 1)
+        machine.the_room_holds_the_invited_and_joined()
+        machine.the_group_never_overflows()
+        assert COVERAGE["two added at once for the last place"] == 1
+        assert COVERAGE["an invitation refused: the group is full"] == 1
+    finally:
+        machine.teardown()
+
+
+@pytest.mark.property("bridge.invite-only-admits-the-invited")
+def test_someone_not_linked_is_not_invited_and_someone_joined_is_sent_nothing(
+    postgres_schema: str,
+) -> None:
+    COVERAGE.clear()
+    machine = machine_on(postgres_schema)()
+    try:
+        machine.add_to_room(STRANGER, 0)
+        machine.add_to_room("ana", 1)
+        machine.ask_to_join("ana", 0, 1)
+        machine.add_to_room("ana", 0)
+        machine.the_room_holds_the_invited_and_joined()
+        assert COVERAGE["an invitation refused: not linked"] == 1
+    finally:
+        machine.teardown()
+
+
+@pytest.mark.property("bridge.invite-only-admits-the-invited")
+def test_someone_added_with_the_placeholder_after_the_group_was_made_is_sent_it(
+    postgres_schema: str,
+) -> None:
+    """Added by a caller that read the room before it moved onto its group:
+    the group is made, and everyone invited by then sent the way in, before
+    this invitation is written. It is sent on the group, not the
+    placeholder, where it would reach nobody."""
+    COVERAGE.clear()
+    machine = machine_on(postgres_schema)()
+    try:
+        holder = machine._holder()
+        room_id = machine.run(machine.pending_room("r1"))
+        machine.run(machine.group_made(holder, "r1", "G2"))
+        missed = machine.run(
+            RoomService._add_users_to_channel(
+                machine._core(1 - holder), room_id, f"{PENDING}r1", ["ana"]
+            )
+        )
+        assert missed == []
+        assert machine.platform.sent == [("G2", platform_id("ana"))]
+    finally:
+        machine.teardown()
+
+
+@pytest.mark.property("bridge.invite-only-admits-the-invited")
+def test_people_added_while_their_group_is_made_are_each_sent_the_way_in_once(
+    postgres_schema: str,
+) -> None:
+    """The group made and someone added at the same moment, on different
+    processes, for one fresh room after another: each person is sent the
+    way in exactly once, on the group, whichever comes first."""
+    COVERAGE.clear()
+    machine = machine_on(postgres_schema)()
+    try:
+        for attempt in range(8):
+            request, group = f"r{attempt}", f"G{attempt + 2}"
+            made_on = attempt % 2
+            room_id = machine.run(machine.pending_room(request))
+
+            async def together(room_id: str = room_id, made_on: int = made_on) -> None:
+                await asyncio.gather(
+                    machine.group_made(made_on, request, group),
+                    machine._room_service(1 - made_on).add_users_to_room(
+                        room_id, ["ana", "ben"]
+                    ),
+                )
+
+            machine.run(together())
+            for name in ("ana", "ben"):
+                sends = [
+                    channel
+                    for channel, person in machine.platform.sent
+                    if person == platform_id(name) and channel == group
+                ]
+                assert sends == [group], (
+                    f"{name}, added to room {attempt} while its group was made, "
+                    f"was sent the way in {len(sends)} times on it"
+                )
+        assert {channel for channel, _ in machine.platform.sent} == {
+            f"G{attempt + 2}" for attempt in range(8)
+        }
+    finally:
+        machine.teardown()
+
+
+@pytest.mark.property("bridge.invite-only-admits-the-invited")
+def test_someone_added_between_the_move_and_its_read_is_sent_the_way_in_once(
+    postgres_schema: str,
+) -> None:
+    """The room moves onto its group, and someone is added on the other
+    process while the move is still reading who is waiting. The move holds
+    the room's row until it has read them, so the invitation waits for it
+    and sends the way in itself; read after the move let go, both would."""
+    COVERAGE.clear()
+    machine = machine_on(postgres_schema)()
+    try:
+        holder = machine._holder()
+        room_id = machine.run(machine.pending_room("r1"))
+        invitations = machine._core(holder)._invitations
+        read_waiting = invitations.waiting_people
+        adding: list[asyncio.Task[list[str]]] = []
+
+        async def added_meanwhile(session: Any, room: str) -> Any:
+            task = asyncio.create_task(
+                machine._room_service(1 - holder).add_users_to_room(room_id, ["ana"])
+            )
+            adding.append(task)
+            await asyncio.wait({task}, timeout=1.0)
+            return await read_waiting(session, room)
+
+        invitations.waiting_people = added_meanwhile  # type: ignore[method-assign]
+
+        async def move_then_finish() -> list[str]:
+            await machine.group_made(holder, "r1", "G2")
+            return await adding[0]
+
+        assert machine.run(move_then_finish()) == []
+        assert machine.platform.sent == [("G2", platform_id("ana"))]
     finally:
         machine.teardown()

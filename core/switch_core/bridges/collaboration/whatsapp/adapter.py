@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import json
@@ -236,6 +237,10 @@ GROUPS_ELIGIBLE = "APPROVED"
 #: make groups, and lines up the groups' rooms, which also lapses invitations
 #: left unused.
 _GROUPS_RECHECK_SECONDS = 3600.0
+#: How soon a round that failed is tried again, doubling each time up to
+#: `_GROUPS_RECHECK_SECONDS`: an answer WhatsApp did not give at start is
+#: what makes a room on this number wait.
+_GROUPS_RETRY_SECONDS = 60.0
 #: How long a group WhatsApp has made waits for its room to be found on the
 #: request's id: the room is bound to it as soon as the call that asked for
 #: the group returns, which can be after WhatsApp's webhook arrives.
@@ -250,6 +255,10 @@ _GROUPS_UNCHECKED = (
     "Switch hasn't yet asked WhatsApp whether this number may make groups; it "
     "asks when the connection starts. Try again in a minute."
 )
+
+
+class InviteNotSent(Exception):
+    """WhatsApp did not take a group's invite for one person."""
 
 
 def is_group(channel_id: str) -> bool:
@@ -662,11 +671,14 @@ class WhatsAppAdapter(PlatformAdapter):
     def editable_config_keys(
         cls, connection_config: Mapping[str, object]
     ) -> frozenset[str] | None:
-        """Nothing on a connection to the official app is the admin's to
-        change: its token, number and account are what Embedded Signup
-        granted, and connecting another number is signing up again."""
+        """On a connection to the official app, only the group invite
+        template is the admin's to change: its token, number and account are
+        what Embedded Signup granted, and connecting another number is
+        signing up again."""
         if connection_config.get("event_delivery") == "shared":
-            return frozenset()
+            return frozenset(
+                {"group_invite_template", "group_invite_template_language"}
+            )
         return None
 
     @classmethod
@@ -880,14 +892,14 @@ class WhatsAppAdapter(PlatformAdapter):
             )
 
     async def stop(self) -> None:
-        if self._groups_task is not None:
-            self._groups_task.cancel()
-            try:
-                await self._groups_task
-            except asyncio.CancelledError:
-                pass
+        try:
+            if self._groups_task is not None:
+                self._groups_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self._groups_task
+        finally:
             self._groups_task = None
-        await self._http.aclose()
+            await self._http.aclose()
 
     @property
     def serves_shared_app(self) -> bool:
@@ -2818,21 +2830,32 @@ class WhatsAppAdapter(PlatformAdapter):
             )
             return list(user_external_ids)
         subject = await self._group_subject(channel_id)
-        unsent = [
-            person
-            for person in user_external_ids
-            if not await self._send_invite(person, channel_id, subject, link)
-        ]
-        if self._config.group_invite_template is None:
+        names = dict(zip(user_external_ids, user_names, strict=True))
+        sent: list[str] = []
+        unsent: list[str] = []
+        for person in user_external_ids:
+            try:
+                await self._send_invite(person, channel_id, subject, link)
+            except InviteNotSent as exc:
+                logger.warning(
+                    "Could not send %s the invite to WhatsApp group %s: %s",
+                    person,
+                    channel_id,
+                    exc,
+                )
+                unsent.append(person)
+            else:
+                sent.append(person)
+        if sent and self._config.group_invite_template is None:
+            reached = ", ".join(self._shown_name(names[p], p) for p in sent)
             await self.report_channel_notice(
                 channel_id,
-                f"Sent {shown} the invite to this room's WhatsApp group. "
+                f"Sent {reached} the invite to this room's WhatsApp group. "
                 "WhatsApp delivers it only if they've written to the number in "
                 f"the last 24 hours; if it didn't reach them, send them {link} "
                 "yourself. They ask to join with it, and Switch lets them in.",
             )
-        elif unsent:
-            names = dict(zip(user_external_ids, user_names, strict=True))
+        if unsent:
             missed = ", ".join(self._shown_name(names[p], p) for p in unsent)
             await self.report_channel_notice(
                 channel_id,
@@ -2844,9 +2867,10 @@ class WhatsAppAdapter(PlatformAdapter):
 
     async def _send_invite(
         self, person: str, group_id: str, subject: str | None, link: str
-    ) -> bool:
+    ) -> None:
         """Send one person a group's invite: the template when one is set up,
-        else a message with the link. Whether WhatsApp took it."""
+        else a message with the link. Raises `InviteNotSent` when WhatsApp
+        did not take it."""
         template = self._config.group_invite_template
         try:
             if template is not None:
@@ -2882,16 +2906,9 @@ class WhatsAppAdapter(PlatformAdapter):
                     relayed=False,
                 )
         except MessagePartlySent:
-            return True
+            return
         except (WhatsAppRefused, WhatsAppStillBusy, httpx.HTTPError) as exc:
-            logger.warning(
-                "Could not send %s the invite to WhatsApp group %s: %s",
-                person,
-                group_id,
-                exc,
-            )
-            return False
-        return True
+            raise InviteNotSent(str(exc)) from exc
 
     async def _group_subject(self, group_id: str) -> str | None:
         """A group's subject, for naming it in an invite; None, logged, when
@@ -3163,7 +3180,7 @@ class WhatsAppAdapter(PlatformAdapter):
 
         The room is bound to the placeholder once the call that asked for
         the group returns, which can be after this webhook arrives, so the
-        move is tried again for `_GROUP_ROOM_WAIT`. A group no room is
+        move, or telling the room, is tried again for `_GROUP_ROOM_WAIT`. A group no room is
         waiting for by then (the room was deleted, or never made) is deleted,
         as nobody could reach it."""
         request_id = group.get("request_id")
@@ -3180,11 +3197,22 @@ class WhatsAppAdapter(PlatformAdapter):
                 request_id,
                 reason,
             )
-            await self.report_channel_notice(
+            waited = 0.0
+            while not await self.tell_room_of_channel(
                 placeholder,
                 f"WhatsApp couldn't make this room's group: {reason}. Nothing "
                 "in the room reaches WhatsApp; make a new room to try again.",
-            )
+            ):
+                if waited >= _GROUP_ROOM_WAIT:
+                    logger.error(
+                        "No room was told WhatsApp couldn't make the group for "
+                        "request %s: none was waiting for it after %.0fs",
+                        request_id,
+                        waited,
+                    )
+                    return
+                await asyncio.sleep(_GROUP_ROOM_STEP)
+                waited += _GROUP_ROOM_STEP
             return
         if self._on_channel_migrated is None:
             logger.error(
@@ -3323,9 +3351,13 @@ class WhatsAppAdapter(PlatformAdapter):
         reads (`channel_creation_blocker`); and, while it may, line up each
         group's room, which also takes out people whose invitations lapsed.
         The first time it may, check the Meta app delivers the group webhook
-        fields. A failed round is logged and tried again in an hour."""
+        fields. A failed round, whatever failed, is logged and tried again
+        soon, then less often (`_GROUPS_RETRY_SECONDS`), so one bad answer
+        does not end the upkeep."""
         subscriptions_checked = False
+        retry = _GROUPS_RETRY_SECONDS
         while True:
+            pause = _GROUPS_RECHECK_SECONDS
             if self.still_holds():
                 try:
                     await self._check_groups_eligibility()
@@ -3338,13 +3370,17 @@ class WhatsAppAdapter(PlatformAdapter):
                                 c for c in self._bridged_channel_ids() if is_group(c)
                             )
                         )
-                except (WhatsAppGraphError, httpx.HTTPError):
+                    retry = _GROUPS_RETRY_SECONDS
+                except Exception:
+                    pause = retry
+                    retry = min(retry * 2, _GROUPS_RECHECK_SECONDS)
                     logger.exception(
                         "Could not check WhatsApp groups for phone number %s; "
-                        "trying again in an hour",
+                        "trying again in %.0fs",
                         self._config.phone_number_id,
+                        pause,
                     )
-            await asyncio.sleep(_GROUPS_RECHECK_SECONDS)
+            await asyncio.sleep(pause)
 
     async def _check_groups_eligibility(self) -> None:
         """Ask WhatsApp for the number's Official Business Account status and

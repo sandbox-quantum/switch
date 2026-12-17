@@ -1123,7 +1123,7 @@ class PlatformAdapter(ABC):
         ) = None
         # Set by set_channel_notice_handler. Called with (channel_id, text)
         # for something the room bound to a channel should be told.
-        self._on_channel_notice: Callable[[str, str], Awaitable[None]] | None = None
+        self._on_channel_notice: Callable[[str, str], Awaitable[bool]] | None = None
         # Set by set_learned_config_persister. Stores a value the adapter
         # learned from the platform into the bridge's connection config.
         self._persist_learned_config: (
@@ -3154,18 +3154,31 @@ class PlatformAdapter(ABC):
         return []
 
     def set_channel_notice_handler(
-        self, handler: Callable[[str, str], Awaitable[None]]
+        self, handler: Callable[[str, str], Awaitable[bool]]
     ) -> None:
         """Install the callback for something the room bound to a channel
         should be told about the channel itself: that its invite link is
         ready, that the platform suspended it, that someone asked to join who
-        was not invited."""
+        was not invited. It answers whether a room is bound to the channel
+        to tell."""
         self._on_channel_notice = handler
 
     async def report_channel_notice(self, channel_id: str, text: str) -> None:
         """Tell the room bound to `channel_id` something about its channel,
-        in words for the people in it. With nobody listening it is logged as
-        an error, since nobody else will hear it."""
+        in words for the people in it. With nobody listening, or no room
+        bound to the channel, it is logged, since nobody else will hear it."""
+        if not await self.tell_room_of_channel(channel_id, text):
+            logger.warning(
+                "%s: %s has no room to tell: %s",
+                type(self).__name__,
+                channel_id,
+                text,
+            )
+
+    async def tell_room_of_channel(self, channel_id: str, text: str) -> bool:
+        """`report_channel_notice`, for a caller that waits for the room:
+        whether a room was bound to the channel to tell. With no handler it
+        is logged as an error and is False."""
         if self._on_channel_notice is None:
             logger.error(
                 "%s: no handler to tell the room of %s: %s",
@@ -3173,8 +3186,8 @@ class PlatformAdapter(ABC):
                 channel_id,
                 text,
             )
-            return
-        await self._on_channel_notice(channel_id, text)
+            return False
+        return await self._on_channel_notice(channel_id, text)
 
     def set_learned_config_persister(
         self, persist: Callable[[str, object], Awaitable[None]]

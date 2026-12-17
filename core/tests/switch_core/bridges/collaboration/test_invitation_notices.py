@@ -11,8 +11,11 @@ from types import SimpleNamespace
 from typing import Any
 
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
-from switch_core.bridges.collaboration.invitations import Invited
-from switch_core.bridges.collaboration.models import InboundJoinRequest
+from switch_core.bridges.collaboration.invitations import ChannelInvitations, Invited
+from switch_core.bridges.collaboration.models import (
+    InboundJoinRequest,
+    InboundUserLeave,
+)
 
 GROUP = "G1"
 ROOM = ("room-1", "!room-1:test")
@@ -44,10 +47,8 @@ class _Invitations:
     async def is_invited(self, room_id: str, platform_id: str) -> bool:
         return platform_id in self.invited
 
-    async def invite(
-        self, room_id: str, channel_id: str, names: list[str], ids: list[str]
-    ) -> Invited:
-        return Invited(refused=self.refused, unreached={})
+    async def invite(self, room_id: str, names: list[str], ids: list[str]) -> Invited:
+        return Invited(channel_id=GROUP, refused=self.refused, unreached={})
 
 
 def _core(
@@ -153,7 +154,7 @@ async def test_people_who_cannot_be_invited_are_listed_to_the_room() -> None:
         }
     )
     await CollaborationCore.invite_people(  # type: ignore[arg-type]
-        core, ROOM[0], GROUP, ["ana", "ben"], ["US.1", "US.2"]
+        core, ROOM[0], ["ana", "ben"], ["US.1", "US.2"]
     )
     assert core.notices == [
         "Couldn't add to the WhatsApp group:\n"
@@ -181,3 +182,95 @@ async def test_a_linked_poster_is_relayed() -> None:
         core, GROUP, "US.1", "ana"
     )
     assert core.notices == []
+
+
+async def test_an_unlinked_poster_in_a_group_with_no_room_is_left_to_be_dropped() -> (
+    None
+):
+    core = _core()
+    dropped = await CollaborationCore._turned_away_from_invited_channel(  # type: ignore[arg-type]
+        core, "OTHER", "US.9", "zed"
+    )
+    assert not dropped
+    assert core._adapter.private == []
+    assert core.notices == []
+
+
+async def test_a_waiting_request_is_approved_only_for_someone_still_linked() -> None:
+    """Invited, then asked before the invitation was written: approved when
+    the invitation is, but only while their account is still linked."""
+
+    class Adapter(_Adapter):
+        async def pending_join_requests(self, channel_id: str) -> list[Any]:
+            return [_request("US.1", "jr-1"), _request("US.2", "jr-2")]
+
+    async def is_linked_member(external_user_id: str) -> bool:
+        return external_user_id == "US.1"
+
+    adapter = Adapter()
+    invitations = ChannelInvitations(
+        adapter=adapter,  # type: ignore[arg-type]
+        bridge_id="b-1",
+        bridge_tenant_id="t-1",
+        session_factory=None,  # type: ignore[arg-type]
+        external_user_store=None,  # type: ignore[arg-type]
+        is_linked_member=is_linked_member,
+    )
+    await invitations._approve_waiting_requests(GROUP, {"US.1", "US.2"})
+    assert adapter.answers == [(["jr-1"], [])]
+
+
+async def test_a_leave_reaching_a_process_that_never_mapped_the_group_is_heard() -> (
+    None
+):
+    left: list[str] = []
+    removed: list[list[str]] = []
+
+    async def room_of_channel(channel_id: str) -> tuple[str, str] | None:
+        return ROOM if channel_id == GROUP else None
+
+    async def record_left(room_id: str, platform_id: str) -> None:
+        left.append(platform_id)
+
+    async def remove_people_from_room(room_id: str, ids: list[str], **_: Any) -> None:
+        removed.append(ids)
+
+    core = SimpleNamespace(
+        _adapter=SimpleNamespace(adds_people_by_invitation=True),
+        _channel_to_room={},
+        _room_of_channel=room_of_channel,
+        _expected_remover=lambda channel_id, person: (False, None),
+        _invitations=SimpleNamespace(left=record_left),
+        _room_service=SimpleNamespace(remove_people_from_room=remove_people_from_room),
+        _human_actors={},
+    )
+    await CollaborationCore._handle_user_left_channel(  # type: ignore[arg-type]
+        core,
+        InboundUserLeave(
+            channel_id=GROUP, external_user_id="US.1", removed_by_name=None
+        ),
+    )
+    assert left == ["US.1"]
+    assert removed == [["US.1"]]
+
+
+async def test_only_a_group_someone_joined_is_owed_the_connection_notice() -> None:
+    joined_rooms = {"room-2"}
+
+    async def room_of_channel(channel_id: str) -> tuple[str, str] | None:
+        return {"G1": ROOM, "G2": ("room-2", "!room-2:test")}.get(channel_id)
+
+    async def anyone_joined(room_id: str) -> bool:
+        return room_id in joined_rooms
+
+    core = SimpleNamespace(
+        _adapter=SimpleNamespace(adds_people_by_invitation=True),
+        _room_of_channel=room_of_channel,
+        _invitations=SimpleNamespace(anyone_joined=anyone_joined),
+    )
+    owed = [
+        channel
+        for channel in ("G1", "G2", "wa-pending:r1")
+        if await CollaborationCore._anyone_to_announce_to(core, channel)  # type: ignore[arg-type]
+    ]
+    assert owed == ["G2"]

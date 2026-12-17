@@ -1604,6 +1604,29 @@ class RoomStore:
         await session.flush()
         return True
 
+    async def external_channel_for_update(
+        self, session: AsyncSession, room_id: str
+    ) -> str | None:
+        """A room's channel id, with its row locked until the transaction
+        ends: for work that must not cross the room moving onto another id
+        of its channel (`update_external_channel`). Raises for a room that
+        is not there.
+
+        `FOR NO KEY UPDATE`, the lock an update of the row takes, so a row
+        that only refers to the room (inserting one takes `FOR KEY SHARE`)
+        is not held up."""
+        row = (
+            await session.execute(
+                select(Room.id, Room.external_channel_id)
+                .where(Room.id == room_id)
+                .with_for_update(key_share=True)
+            )
+        ).one_or_none()
+        if row is None:
+            raise ValueError(f"Room not found: {room_id}")
+        channel_id: str | None = row.external_channel_id
+        return channel_id
+
     async def update_external_channel(
         self, session: AsyncSession, room_id: str, external_channel_id: str
     ) -> None:

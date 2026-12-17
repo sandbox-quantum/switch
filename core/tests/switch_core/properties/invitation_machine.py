@@ -7,11 +7,12 @@ the bridge approves or rejects the request. One room bound to one group, run
 by two switch-core processes as `main` runs them (`bridge_processes.py`). The
 platform's webhooks reach either process, as Meta's do.
 
-A step adds someone to the room, has someone ask to join, leave on their own
-or be taken out of the room by Switch, lets four days pass, or lines the room
-up with the group as the holder does every hour. The people are four members
-of the workspace who linked their chat accounts (one of them linked after
-the processes started, so neither has seen them) and one stranger who did not.
+A step adds someone to the room, or two people at once from both processes,
+has someone ask to join, leave on their own or be taken out of the room by
+Switch, lets four days pass, or lines the room up with the group as the
+holder does every hour. The people are four members of the workspace who
+linked their chat accounts (one of them linked after the processes started,
+so neither has seen them) and one stranger who did not.
 
 What is checked:
 
@@ -19,12 +20,18 @@ What is checked:
   let the invitation lapse, was not taken out after joining, and is linked to
   a member of the workspace; everything else is rejected.
 - Adding someone Switch took out after they joined is refused, as WhatsApp
-  never lets them back in by link, and so is adding a ninth person (a third
-  here) to a full group.
+  never lets them back in by link, and so is adding someone not linked, and
+  a ninth person (a fourth here) to a full group, even when two are added
+  at once for its last place. Someone added is sent the way in once, unless
+  they are in the group already.
 - The room holds exactly the people invited or joined and not since gone:
   someone who leaves or is taken out leaves the room, whichever process
   hears of it, and someone whose invitation lapsed leaves it at the next
   line-up, while someone invited and not yet joined stays.
+
+Fixed scenarios beside the machine walk a room whose group is still being
+made: people added to it while it moves onto the group are each sent the way
+in once, on the group.
 
 Time is moved without sleeping: every invitation's expiry is made older, which
 is all a lapse reads.
@@ -88,6 +95,7 @@ from tests.switch_core.bridges.collaboration.bridge_processes import (
 
 GROUP_CHAT = "groupchat"
 GROUP = "G1"
+PENDING = "pending:"
 LIMIT = 3
 TICK = timedelta(days=4)
 LINKED = ("ana", "ben", "cy", "dee")
@@ -105,7 +113,9 @@ SHOULD_REACH = (
     "a person taken out after joining turned away",
     "a lapsed invitation turned away",
     "an invitation refused: taken out before",
+    "an invitation refused: not linked",
     "an invitation refused: the group is full",
+    "two added at once for the last place",
     "a lapsed invitee taken out by the line-up",
     "an invitee still waiting kept by the line-up",
     "a leave heard by the process that did not add them",
@@ -130,6 +140,8 @@ class GroupPlatform(Platform):
         super().__init__()
         self.participants: set[str] = set()
         self.invites: list[str] = []
+        # (channel, person) for every way in sent, to any channel.
+        self.sent: list[tuple[str, str]] = []
         self.answers: list[tuple[str, bool]] = []
         self.removals: list[str] = []
 
@@ -162,7 +174,12 @@ class GroupChat(Chat):
     async def add_users_to_channel(
         self, channel_id: str, user_names: list[str], user_external_ids: list[str]
     ) -> list[str]:
-        self.platform.invites.extend(user_external_ids)
+        # As WhatsApp: a group still being made sends nothing and fails nobody.
+        if channel_id.startswith(PENDING):
+            return []
+        self.platform.sent.extend((channel_id, p) for p in user_external_ids)
+        if channel_id == GROUP:
+            self.platform.invites.extend(user_external_ids)
         return []
 
     async def answer_join_requests(
@@ -482,29 +499,152 @@ class InvitationMachine(RuleBasedStateMachine):
         name = self._named(data, [p.name for p in self.people.values() if p.in_room])
         self.take_out(name, process, heard_by)
 
-    def add_to_room(self, name: str, process: int) -> None:
-        """Someone is added to the room, from either process: invited, and
-        sent the way in, unless they cannot be."""
-        person = self.people[name]
-        room_count = sum(1 for p in self.people.values() if p.in_room)
-        missed = self.run(
-            self._room_service(process).add_users_to_room(self.room_id, [name])
-        )
+    def _refusal(self, person: Person, in_room: Collection[str]) -> str | None:
+        """Why adding the person is refused, given who is in the room; None
+        when they are invited."""
         if person.standing == "taken out":
-            assert missed == [name], f"{name}, taken out after joining, was invited"
-            note("an invitation refused: taken out before")
-            return
-        if not person.in_room and room_count >= LIMIT:
-            assert missed == [name], f"{name} was invited into a full group"
-            note("an invitation refused: the group is full")
-            return
-        assert missed == [], f"{name} could not be invited: {missed}"
-        assert self.platform.invites[-1] == person.id
+            return "an invitation refused: taken out before"
+        if not person.linked:
+            return "an invitation refused: not linked"
+        if person.name not in in_room and len(in_room) >= LIMIT:
+            return "an invitation refused: the group is full"
+        return None
+
+    def _admit(self, person: Person, process: int) -> None:
         if person.standing != "joined":
             person.standing = "invited"
             person.expires_in = INVITATION_LIFETIME
         person.in_room = True
         person.seen_by = person.seen_by | {process}
+
+    def _names_in_room(self) -> set[str]:
+        return {p.name for p in self.people.values() if p.in_room}
+
+    def add_to_room(self, name: str, process: int) -> None:
+        """Someone is added to the room, from either process: invited, and
+        sent the way in, unless they cannot be or are in the group already."""
+        person = self.people[name]
+        refusal = self._refusal(person, self._names_in_room())
+        before = len(self.platform.invites)
+        missed = self.run(
+            self._room_service(process).add_users_to_room(self.room_id, [name])
+        )
+        if refusal is not None:
+            assert missed == [name], f"{name} was invited, expected {refusal}"
+            note(refusal)
+            return
+        assert missed == [], f"{name} could not be invited: {missed}"
+        expected = [] if person.standing == "joined" else [person.id]
+        assert self.platform.invites[before:] == expected, (
+            f"{name} ({person.standing}) was sent {self.platform.invites[before:]}"
+        )
+        self._admit(person, process)
+
+    @rule(
+        names=st.lists(st.sampled_from(PEOPLE), min_size=2, max_size=2, unique=True),
+        first=st.integers(0, 1),
+        second=st.integers(0, 1),
+    )
+    def two_are_added_at_once(self, names: list[str], first: int, second: int) -> None:
+        self.add_two_at_once(names[0], names[1], first, second)
+
+    def add_two_at_once(self, a: str, b: str, first: int, second: int) -> None:
+        """Two people are added at the same moment, through either process.
+        What comes of it is what one order or the other would give: never
+        both into a group with one place left.
+
+        Which of two racing for the last place wins is up to the database,
+        and Hypothesis needs a run to go the same way each time it replays
+        it, so the winner is taken out again afterwards: either way the
+        room is left as it was."""
+        people = (self.people[a], self.people[b])
+        in_room = self._names_in_room()
+        before = len(self.platform.invites)
+        missed = self.run(self._add_together(a, b, first, second))
+        refused = {a: missed[0] == [a], b: missed[1] == [b]}
+        outcomes: list[dict[str, str | None]] = []
+        for order in (people, people[::-1]):
+            seats = set(in_room)
+            outcome: dict[str, str | None] = {}
+            for person in order:
+                outcome[person.name] = self._refusal(person, seats)
+                if outcome[person.name] is None:
+                    seats.add(person.name)
+            outcomes.append(outcome)
+        matching = [
+            outcome
+            for outcome in outcomes
+            if {name: why is not None for name, why in outcome.items()} == refused
+        ]
+        assert matching, (
+            f"{a} and {b} added at once into a room holding {sorted(in_room)}: "
+            f"refused {refused}, which no order of the two gives"
+        )
+        outcome = matching[0]
+        if len(in_room) == LIMIT - 1 and all(
+            self._refusal(person, in_room) is None and person.name not in in_room
+            for person in people
+        ):
+            note("two added at once for the last place")
+        for name, why in outcome.items():
+            if why is not None:
+                note(why)
+        expected = sorted(
+            person.id
+            for person in people
+            if outcome[person.name] is None and person.standing != "joined"
+        )
+        assert sorted(self.platform.invites[before:]) == expected, (
+            f"{a} and {b} added at once were sent {self.platform.invites[before:]}, "
+            f"expected {expected}"
+        )
+        for person, process in zip(people, (first, second), strict=True):
+            if outcome[person.name] is None:
+                self._admit(person, process)
+        if outcomes[0] != outcomes[1]:
+            (winner,) = [p for p in people if outcome[p.name] is None]
+            seen_by = winner.seen_by
+            self.take_out(winner.name, first, second)
+            winner.seen_by = seen_by
+
+    async def _add_together(
+        self, a: str, b: str, first: int, second: int
+    ) -> tuple[list[str], list[str]]:
+        missed_a, missed_b = await asyncio.gather(
+            self._room_service(first).add_users_to_room(self.room_id, [a]),
+            self._room_service(second).add_users_to_room(self.room_id, [b]),
+        )
+        return missed_a, missed_b
+
+    # ── A room whose group is still being made ───────────────────────────────
+
+    async def pending_room(self, request: str) -> str:
+        """A second room on the bridge, on the placeholder of a group the
+        platform is still making."""
+        async with self.session_factory() as session:
+            room = Room(
+                transport_room_id=f"!pending-{uuid.uuid4().hex[:8]}:test",
+                name=f"pending {request}",
+                description="",
+                bridge_id=self.bridge_id,
+                external_channel_id=f"{PENDING}{request}",
+                channel_type="channel_private",
+            )
+            session.add(room)
+            await session.flush()
+            bridge = await session.get(CollaborationBridge, self.bridge_id)
+            assert bridge is not None
+            await RoomStore().add_client(session, bridge.client_id, room.id)
+            await session.commit()
+            return room.id
+
+    async def group_made(self, process: int, request: str, group: str) -> None:
+        """The platform names the group made for a placeholder, to either
+        process (`PlatformAdapter._on_channel_migrated`)."""
+        moved = await self._core(process)._handle_channel_migrated(
+            f"{PENDING}{request}", group
+        )
+        assert moved, f"no room moved off {PENDING}{request}"
 
     def ask_to_join(self, name: str, heard_by: int, joined_on: int) -> None:
         """Someone holding the link asks to join, and the request reaches

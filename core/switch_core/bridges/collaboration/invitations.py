@@ -6,6 +6,9 @@ person to such a channel records an invitation, and the bridge approves a
 request to join only from someone invited and linked to a member of the
 workspace. A forwarded link lets nobody else in.
 
+Only someone whose chat account is linked to a member of the workspace is
+invited: anyone else would be turned away when they asked.
+
 Switch puts a person in the room as soon as they are added to its channel, as
 on every platform, so for these channels the room holds everyone invited or
 joined. An invitation unused for `INVITATION_LIFETIME` lapses, and the person
@@ -20,13 +23,14 @@ People are handed in and out by platform id; the store keeps
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.channel_invitation_store import ChannelInvitationStore
+from switch_core.db.stores.room_store import RoomStore
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -53,15 +57,25 @@ def channel_full(platform: str, limit: int) -> str:
     return f"the {platform} group is full: it holds {limit} people at most"
 
 
+def not_linked(platform: str) -> str:
+    return (
+        f"their {platform} account isn't linked to a member of this workspace, "
+        f"and the {platform} group lets in only people whose account is. Add "
+        "them again once they've linked it"
+    )
+
+
 @dataclass(frozen=True)
 class Invited:
-    """What came of inviting people into a channel.
+    """What came of inviting people into a room's channel.
 
-    `refused` are not invited, with why: removed before, or no room left.
-    `unreached` are invited, but the way in could not be sent to them; the
-    adapter has told the room how to pass it on, and they can still join.
-    Both map platform ids to words completing "could not be added: …"."""
+    `channel_id` is the room's channel as it stood when they were invited.
+    `refused` are not invited, with why: removed before, not linked, or no
+    room left. `unreached` are invited, but the way in could not be sent to
+    them; the adapter has told the room how to pass it on, and they can still
+    join. Both map platform ids to words completing "could not be added: …"."""
 
+    channel_id: str
     refused: dict[str, str]
     unreached: dict[str, str]
 
@@ -77,18 +91,20 @@ class ChannelInvitations:
         bridge_tenant_id: str,
         session_factory: async_sessionmaker[AsyncSession],
         external_user_store: ExternalUserStore,
+        is_linked_member: Callable[[str], Awaitable[bool]],
     ) -> None:
         self._adapter = adapter
         self._bridge_id = bridge_id
         self._bridge_tenant_id = bridge_tenant_id
         self._session_factory = session_factory
         self._external_users = external_user_store
+        self._is_linked_member = is_linked_member
         self._store = ChannelInvitationStore()
+        self._rooms = RoomStore()
 
     async def invite(
         self,
         room_id: str,
-        channel_id: str,
         names: Sequence[str],
         platform_ids: Sequence[str],
     ) -> Invited:
@@ -98,43 +114,60 @@ class ChannelInvitations:
         `PlatformAdapter.add_users_to_channel`. Recorded before anything is
         sent, so a person who acts on the link at once finds their invitation
         waiting. Someone already in the room is invited again, which renews
-        an invitation not yet used."""
+        an invitation not yet used; someone already in the channel is not
+        sent the way in again.
+
+        The room's row is locked while the invitations are written, which
+        serialises this with another invitation into the room (so two at
+        once cannot overfill the channel: everyone invited and not yet
+        joined counts as a place taken) and with the room moving off the
+        placeholder of a channel still being made
+        (`CollaborationCore._handle_channel_migrated`). Whichever goes second
+        sends the way in: a channel read here that is still a placeholder
+        sends nothing, and the move sends to everyone invited by then."""
         platform = self._adapter.platform_name
         now = datetime.now(UTC)
+        asked = list(dict.fromkeys(platform_ids))
+        linked = {p for p in asked if await self._is_linked_member(p)}
         refused: dict[str, str] = {}
         async with tenant_session(
             self._session_factory, self._bridge_tenant_id
         ) as session:
-            rows = await self._rows(session, platform_ids)
-            present = {
-                person.external_user_id
-                for person in await self._external_users.get_by_room(session, room_id)
-                if person.bridge_id == self._bridge_id
-            }
-            removed = await self._store.removed(
-                session, room_id, [row.id for row in rows.values()]
-            )
-            for platform_id, row in rows.items():
-                if row.id in removed:
-                    refused[platform_id] = removed_cannot_rejoin(platform)
-            limit = self._adapter.channel_member_limit
-            if limit is not None:
-                arriving = [
-                    platform_id
-                    for platform_id in platform_ids
-                    if platform_id in rows
-                    and platform_id not in refused
-                    and platform_id not in present
-                ]
-                room_left = max(limit - len(present), 0)
-                for platform_id in arriving[room_left:]:
-                    refused[platform_id] = channel_full(platform, limit)
-            for platform_id in platform_ids:
-                if platform_id not in rows:
+            channel_id = await self._rooms.external_channel_for_update(session, room_id)
+            if channel_id is None:
+                raise ValueError(f"Room {room_id} has no channel on {platform}")
+            rows = await self._rows(session, asked)
+            known = [row.id for row in rows.values()]
+            removed = await self._store.removed(session, room_id, known)
+            joined = await self._store.joined(session, room_id, known)
+            for platform_id in asked:
+                row = rows.get(platform_id)
+                if row is None:
                     refused[platform_id] = (
                         f"{platform} has not told Switch who they are"
                     )
-            inviting = [p for p in platform_ids if p not in refused]
+                elif row.id in removed:
+                    refused[platform_id] = removed_cannot_rejoin(platform)
+                elif platform_id not in linked:
+                    refused[platform_id] = not_linked(platform)
+            limit = self._adapter.channel_member_limit
+            if limit is not None:
+                taken = {
+                    person.id
+                    for person in await self._external_users.get_by_room(
+                        session, room_id
+                    )
+                    if person.bridge_id == self._bridge_id
+                } | await self._store.waiting(session, room_id, now)
+                arriving = [
+                    platform_id
+                    for platform_id in asked
+                    if platform_id not in refused and rows[platform_id].id not in taken
+                ]
+                room_left = max(limit - len(taken), 0)
+                for platform_id in arriving[room_left:]:
+                    refused[platform_id] = channel_full(platform, limit)
+            inviting = [p for p in asked if p not in refused]
             await self._store.invite(
                 session,
                 room_id,
@@ -142,24 +175,28 @@ class ChannelInvitations:
                 expires_at=now + INVITATION_LIFETIME,
             )
             await session.commit()
-        if not inviting:
-            return Invited(refused=refused, unreached={})
+        sending = [p for p in inviting if rows[p].id not in joined]
+        if not sending:
+            return Invited(channel_id=channel_id, refused=refused, unreached={})
         by_id = dict(zip(platform_ids, names, strict=True))
         unsent = await self._adapter.add_users_to_channel(
-            channel_id, [by_id[p] for p in inviting], inviting
+            channel_id, [by_id[p] for p in sending], sending
         )
         unreached = {
             platform_id: f"the {platform} invite link could not be sent to them"
             for platform_id in unsent
         }
-        await self._approve_waiting_requests(channel_id, set(inviting))
-        return Invited(refused=refused, unreached=unreached)
+        await self._approve_waiting_requests(channel_id, set(sending))
+        return Invited(channel_id=channel_id, refused=refused, unreached=unreached)
 
     async def _approve_waiting_requests(
         self, channel_id: str, invited: set[str]
     ) -> None:
         """Approve requests to join already made by people just invited: they
-        asked before Switch invited them, and were rejected, or are waiting."""
+        asked before Switch invited them, and were rejected, or are waiting.
+        Each is still asked whether they are a linked member, as a request
+        reaching the bridge is (`CollaborationCore._handle_join_request`):
+        their link may have gone since they were invited."""
         try:
             waiting = await self._adapter.pending_join_requests(channel_id)
         except Exception:
@@ -171,7 +208,12 @@ class ChannelInvitations:
                 exc_info=True,
             )
             return
-        approve = [r.request_ref for r in waiting if r.external_user_id in invited]
+        approve = [
+            r.request_ref
+            for r in waiting
+            if r.external_user_id in invited
+            and await self._is_linked_member(r.external_user_id)
+        ]
         if not approve:
             return
         failed = await self._adapter.answer_join_requests(
@@ -186,20 +228,20 @@ class ChannelInvitations:
                 reason,
             )
 
-    async def send_waiting(self, room_id: str, channel_id: str) -> None:
-        """Send the way in to everyone invited and not yet joined: for a room
-        whose channel was only now made (its placeholder moved onto it), so
-        nothing could be sent when they were invited."""
-        now = datetime.now(UTC)
-        async with tenant_session(
-            self._session_factory, self._bridge_tenant_id
-        ) as session:
-            waiting = await self._store.waiting(session, room_id, now)
-            people = [
-                person
-                for person in await self._external_users.get_by_room(session, room_id)
-                if person.id in waiting
-            ]
+    async def waiting_people(
+        self, session: AsyncSession, room_id: str
+    ) -> list[ExternalUser]:
+        """Everyone invited into the room's channel and not yet joined, read
+        in the caller's transaction: the room moving off a channel's
+        placeholder reads them with the room's row locked, as `invite` does,
+        so each person is sent the way in once, by one or the other."""
+        return await self._store.waiting_people(session, room_id, datetime.now(UTC))
+
+    async def send_way_in(
+        self, channel_id: str, people: Sequence[ExternalUser]
+    ) -> None:
+        """Send the way into a channel only now made to the people invited
+        while it was being made (`waiting_people`)."""
         if not people:
             return
         await self._adapter.add_users_to_channel(
@@ -207,6 +249,14 @@ class ChannelInvitations:
             [person.external_username for person in people],
             [person.external_user_id for person in people],
         )
+
+    async def anyone_joined(self, room_id: str) -> bool:
+        """Whether anyone is in the room's channel: until someone is, there is
+        nobody there to post to."""
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
+            return await self._store.anyone_joined(session, room_id)
 
     async def is_invited(self, room_id: str, platform_id: str) -> bool:
         """Whether the person may be let into the room's channel."""

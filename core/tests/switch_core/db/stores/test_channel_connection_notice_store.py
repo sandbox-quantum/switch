@@ -178,6 +178,8 @@ class TestUnannounced:
 
 
 class _Adapter:
+    adds_people_by_invitation = False
+
     def __init__(self, answers: list[Any], *, takes: float = 0.0) -> None:
         self._answers = answers
         self._takes = takes
@@ -221,6 +223,12 @@ def _bridge(
     )
     bridge.announce_connection = lambda channel_id: (
         CollaborationCore.announce_connection(
+            bridge,  # type: ignore[arg-type]
+            channel_id,
+        )
+    )
+    bridge._anyone_to_announce_to = lambda channel_id: (
+        CollaborationCore._anyone_to_announce_to(
             bridge,  # type: ignore[arg-type]
             channel_id,
         )

@@ -11,6 +11,7 @@ shaped as Meta's Groups API reference draws them.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -138,13 +139,19 @@ class Told:
         self.left: list[InboundUserLeave] = []
         self.moves: list[tuple[str, str]] = []
         self.move_answers: list[bool] = []
+        # Whether a room is bound to the channel, answer by answer; True
+        # once they run out.
+        self.room_bound: list[bool] = []
         adapter.set_channel_notice_handler(self._notice)
         adapter.set_join_request_handler(self._request)
         adapter.set_user_left_handler(self._left)
         adapter.set_channel_migration_handler(self._moved)
 
-    async def _notice(self, channel_id: str, text: str) -> None:
+    async def _notice(self, channel_id: str, text: str) -> bool:
+        if self.room_bound and not self.room_bound.pop(0):
+            return False
         self.notices.append((channel_id, text))
+        return True
 
     async def _request(self, request: InboundJoinRequest) -> None:
         self.requests.append(request)
@@ -359,6 +366,29 @@ class TestMakingAGroup:
         assert "as many groups as WhatsApp allows" in notice
         assert told.moves == []
 
+    async def test_a_failure_before_its_room_is_bound_is_told_once_it_is(
+        self,
+        adapter: WhatsAppAdapter,
+        heard: Heard,
+        told: Told,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(whatsapp_adapter, "_GROUP_ROOM_STEP", 0.0)
+        told.room_bound = [False, False]
+        await deliver(
+            adapter,
+            group_event(
+                "group_lifecycle_update",
+                {
+                    "type": "group_create",
+                    "request_id": "req-1",
+                    "errors": [{"code": 131211, "message": "limit"}],
+                },
+            ),
+        )
+        ((channel, _),) = told.notices
+        assert channel == PENDING
+
     def test_a_repeat_of_the_same_event_has_the_same_receipt(
         self, adapter: WhatsAppAdapter
     ) -> None:
@@ -534,6 +564,20 @@ class TestInvitingPeople:
         ((channel, notice),) = told.notices
         assert channel == GROUP_ID
         assert LINK in notice and "24 hours" in notice and "bob" in notice
+
+    async def test_someone_it_could_not_be_sent_to_is_not_named_as_sent(
+        self, adapter: WhatsAppAdapter, graph: FakeGraph, told: Told
+    ) -> None:
+        graph.on("POST", MESSAGES, answers(refusing(400, 131026, "undeliverable"), OK))
+        unsent = await adapter.add_users_to_channel(
+            GROUP_ID, ["bob_" + BOB_ID, "carol_" + CAROL_ID], [BOB_ID, CAROL_ID]
+        )
+        assert unsent == [BOB_ID]
+        (sent_notice, missed_notice) = [notice for _, notice in told.notices]
+        assert sent_notice.startswith("Sent carol")
+        assert "bob" not in sent_notice
+        assert missed_notice.startswith("Couldn't send bob")
+        assert LINK in missed_notice
 
     async def test_with_the_invite_template_it_is_sent_instead(
         self, graph: FakeGraph
@@ -891,3 +935,45 @@ def test_a_group_message_from_text_helper_is_shaped_as_meta_sends_it() -> None:
     message = text("wamid.g1", "hi", group_id=GROUP_ID)
     (value,) = [c["value"] for e in message["entry"] for c in e["changes"]]
     assert value["messages"][0]["group_id"] == GROUP_ID
+
+
+class TestUpkeep:
+    async def test_a_failed_round_of_any_kind_is_tried_again_soon(
+        self,
+        adapter: WhatsAppAdapter,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        rounds: list[str] = []
+        pauses: list[float] = []
+
+        async def check() -> None:
+            rounds.append("checked")
+            if len(rounds) < 3:
+                raise BridgeOperationError("no app id")
+            raise asyncio.CancelledError
+
+        async def pause(seconds: float) -> None:
+            pauses.append(seconds)
+
+        monkeypatch.setattr(adapter, "still_holds", lambda: True)
+        monkeypatch.setattr(adapter, "_check_groups_eligibility", check)
+        monkeypatch.setattr(whatsapp_adapter.asyncio, "sleep", pause)
+        with pytest.raises(asyncio.CancelledError):
+            await adapter._keep_groups_checked()
+        assert rounds == ["checked"] * 3
+        assert pauses == [60.0, 120.0]
+        assert [r.levelname for r in caplog.records].count("ERROR") == 2
+
+    async def test_stopping_closes_the_client_whatever_the_upkeep_died_of(
+        self, adapter: WhatsAppAdapter
+    ) -> None:
+        async def died() -> None:
+            raise RuntimeError("upkeep died")
+
+        adapter._groups_task = asyncio.create_task(died())
+        await asyncio.sleep(0)
+        with pytest.raises(RuntimeError, match="upkeep died"):
+            await adapter.stop()
+        assert adapter._http.is_closed
+        assert adapter._groups_task is None

@@ -1271,10 +1271,7 @@ class RoomService:
         failures: list[dict[str, Any]] = []
         if adapter.adds_people_by_invitation:
             invited = await collaboration_core.invite_people(
-                room_id,
-                external_channel_id,
-                [creator.external_username],
-                [creator.external_user_id],
+                room_id, [creator.external_username], [creator.external_user_id]
             )
             reason = invited.refused.get(creator.external_user_id)
             if reason is not None:
@@ -1480,7 +1477,7 @@ class RoomService:
         by_id = {resolved[name]: name for name in names}
         if collaboration_core.adapter.adds_people_by_invitation:
             invited = await collaboration_core.invite_people(
-                room_id, external_channel_id, names, [resolved[name] for name in names]
+                room_id, names, [resolved[name] for name in names]
             )
             failures.extend(
                 {

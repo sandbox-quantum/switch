@@ -78,8 +78,11 @@ properties:
       request to join a room's group is approved exactly when the person was
       added to the room, their invitation has not lapsed, they were not taken
       out after joining, and their chat account is linked to a member of the
-      workspace. The room holds the people invited or joined and not since
-      gone, and never more than the group can hold.
+      workspace. Only a linked member can be invited, and each person invited
+      is sent the way in once, even when the group is still being made as they
+      are added. The room holds the people invited or joined and not since
+      gone, and never more than the group can hold, even when people are
+      added at the same moment through different processes.
     kind: safety
     formality: semi-formal
     levels: [code, system]
@@ -101,7 +104,11 @@ properties:
       added to the room and taken out of it from either process, invitations
       lapse as time is moved, and the holder lines the room up with the
       group. One linked person is linked after both processes started, so
-      neither loaded them.
+      neither loaded them. Two people are added at once through both
+      processes, and fixed scenarios add people to a room whose group is
+      still being made while it moves onto the group, one with a caller's
+      stale placeholder and one racing the move. `ChannelInvitations.invite`
+      and `_handle_channel_migrated` serialise on the room's row.
   - id: bridge.no-echo-loop
     title: An outbound bridged post never re-enters Switch as inbound
     statement: >

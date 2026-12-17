@@ -1220,10 +1220,11 @@ For a private 1:1 between one agent and one human, create a room with
   invitation only (public and private are the same there), and only a number
   with the blue tick may make one (`can_create_channels`). WhatsApp names
   the group a few seconds after the room is made. Nobody can be put in a
-  WhatsApp group: each person added to the room is sent its invite link, and
-  only someone Switch invited, whose WhatsApp account is linked to a member
-  of the workspace, is let in when they ask to join. Anyone else holding the
-  link is turned away. A group holds 8 people besides the business number,
+  WhatsApp group: only someone whose WhatsApp account is linked to a member
+  of the workspace can be added (anyone else comes back as not added, with
+  why, until they link it), each person added to the room is sent its invite
+  link, and only someone Switch invited is let in when they ask to join.
+  Anyone else holding the link is turned away. A group holds 8 people besides the business number,
   so a ninth is refused. An invitation unused for 7 days lapses and the
   person is taken out of the room; add them again to send a new one.
   Someone taken out of the room after joining can never rejoin that group:

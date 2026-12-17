@@ -13,7 +13,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.db.models import ChannelInvitation
+from switch_core.db.models import ChannelInvitation, ExternalUser
 
 
 class ChannelInvitationStore:
@@ -69,6 +69,36 @@ class ChannelInvitationStore:
         )
         return set(result.scalars().all())
 
+    async def joined(
+        self, session: AsyncSession, room_id: str, external_user_ids: Collection[str]
+    ) -> set[str]:
+        """Of these people, the ones in the room's channel: joined, and not
+        taken out since."""
+        if not external_user_ids:
+            return set()
+        result = await session.execute(
+            select(ChannelInvitation.external_user_id).where(
+                ChannelInvitation.room_id == room_id,
+                ChannelInvitation.external_user_id.in_(list(external_user_ids)),
+                ChannelInvitation.joined_at.is_not(None),
+                ChannelInvitation.removed_at.is_(None),
+            )
+        )
+        return set(result.scalars().all())
+
+    async def anyone_joined(self, session: AsyncSession, room_id: str) -> bool:
+        """Whether anyone is in the room's channel."""
+        result = await session.execute(
+            select(ChannelInvitation.external_user_id)
+            .where(
+                ChannelInvitation.room_id == room_id,
+                ChannelInvitation.joined_at.is_not(None),
+                ChannelInvitation.removed_at.is_(None),
+            )
+            .limit(1)
+        )
+        return result.scalar_one_or_none() is not None
+
     async def is_invited(
         self, session: AsyncSession, room_id: str, external_user_id: str, now: datetime
     ) -> bool:
@@ -101,6 +131,27 @@ class ChannelInvitationStore:
             )
         )
         return set(result.scalars().all())
+
+    async def waiting_people(
+        self, session: AsyncSession, room_id: str, now: datetime
+    ) -> list[ExternalUser]:
+        """The people `waiting` names, as their rows, whether or not they have
+        been put in the room yet."""
+        result = await session.execute(
+            select(ExternalUser)
+            .join(
+                ChannelInvitation,
+                ChannelInvitation.external_user_id == ExternalUser.id,
+            )
+            .where(
+                ChannelInvitation.room_id == room_id,
+                ChannelInvitation.joined_at.is_(None),
+                ChannelInvitation.removed_at.is_(None),
+                ChannelInvitation.expires_at > now,
+            )
+            .order_by(ExternalUser.external_user_id)
+        )
+        return list(result.scalars().all())
 
     async def lapsed(
         self, session: AsyncSession, room_id: str, now: datetime

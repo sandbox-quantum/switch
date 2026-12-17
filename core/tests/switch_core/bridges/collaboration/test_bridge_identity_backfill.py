@@ -16,6 +16,8 @@ from switch_core.bridges.collaboration.collaboration_core import CollaborationCo
 
 
 class _FakeAdapter:
+    adds_people_by_invitation = False
+
     def __init__(self) -> None:
         self.started = False
         self.stopped = False
