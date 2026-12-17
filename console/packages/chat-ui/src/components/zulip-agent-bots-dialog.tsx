@@ -159,7 +159,10 @@ export function ZulipAgentBotsDialog({
               by that person, and Zulip turns them off if that account is deactivated.
             </p>
             <p className="text-foreground-muted">
-              Switch doesn&apos;t show which account it uses now. One given here takes its place.
+              Switch doesn&apos;t show which account it uses now. One given here takes its place. If
+              it&apos;s an organization admin&apos;s, Switch moves the bots it already made over to
+              them. If not, a Zulip admin has to move them, and until then those agents post through
+              the Switch bot.
             </p>
             {orgUrl === null ? (
               <GuideStatus ok={false}>

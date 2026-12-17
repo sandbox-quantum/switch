@@ -426,6 +426,10 @@ def _remember_vote(poll: dict[str, Any], submessage_id: int) -> None:
         poll["seen_through"] = max(poll.get("seen_through", 0), *let_go)
 
 
+#: How many owner accounts that made the agents' bots are remembered.
+_OWNERS_KEPT = 10
+
+
 def _retry_after(exc: BaseException) -> float:
     """How long Zulip asked to wait before asking again, where it did."""
     found = zulip_error_in(exc)
@@ -640,6 +644,10 @@ class ZulipAdapter(PlatformAdapter):
         # the stored state: the bot of one that is gone is deactivated at the
         # next sync, whichever process saw it go.
         self._kept_agent_bots: set[str] = set()
+        # The owner accounts this connection made the agents' bots with,
+        # oldest first, kept in the stored state: an owner set later who is
+        # an organization admin is given the earlier owners' bots.
+        self._agent_bots_owners: list[int] = []
         # Whether the organization requires every account's name to be
         # unlike every other's, which a bot's name is checked against.
         self._unique_names = False
@@ -870,6 +878,7 @@ class ZulipAdapter(PlatformAdapter):
                 ),
                 make_client=self._account_client,
                 unique_names=lambda: self._unique_names,
+                earlier_owners=lambda: self._agent_bots_owners,
             )
         self._started = True
         if self._listening:
@@ -1028,6 +1037,11 @@ class ZulipAdapter(PlatformAdapter):
         kept = state.get("agent_bots")
         if isinstance(kept, list):
             self._kept_agent_bots = {str(agent_id) for agent_id in kept}
+        owners = state.get("agent_bots_owners")
+        if isinstance(owners, list):
+            self._agent_bots_owners = [
+                owner for owner in owners if isinstance(owner, int)
+            ]
         self._stored_relay = self._relay_state()
 
     def _snapshot(self) -> dict[str, object]:
@@ -1057,6 +1071,7 @@ class ZulipAdapter(PlatformAdapter):
             "relay_failures": failures,
             "agent_pictures": dict(self._agent_pictures),
             "agent_bots": sorted(self._kept_agent_bots),
+            "agent_bots_owners": list(self._agent_bots_owners),
         }
         if rewalk_up_to is not None:
             state["rewalk_up_to"] = rewalk_up_to
@@ -4869,6 +4884,11 @@ class ZulipAdapter(PlatformAdapter):
             if not transient(exc):
                 await self._owner_refused(exc)
             raise
+        owner_id = self._agent_bots.owner_id
+        if owner_id is not None and owner_id not in self._agent_bots_owners:
+            self._agent_bots_owners = [*self._agent_bots_owners, owner_id][
+                -_OWNERS_KEPT:
+            ]
         self._learned_at = time.monotonic()
         self._learn_agent_mentions()
         return leftovers
@@ -4936,7 +4956,16 @@ class ZulipAdapter(PlatformAdapter):
     async def _agent_bot_failed(self, exc: BaseException) -> None:
         """What one agent's bot failing says of the connection, kept as its
         attention."""
-        if isinstance(exc, AgentBotElsewhere):
+        if isinstance(exc, AgentBotElsewhere) and exc.earlier_owner:
+            self._agent_bots_attention(
+                "Some agents' Zulip bots still belong to "
+                f"{exc.owner_name or 'an earlier agent bots owner'}, who was this "
+                "connection's agent bots owner before, so those agents post "
+                "through the Switch bot. Set an organization admin as the agent "
+                "bots owner and Switch moves the bots over, or a Zulip admin can "
+                "give them to the owner (Organization settings, then Bots)."
+            )
+        elif isinstance(exc, AgentBotElsewhere):
             who = exc.owner_name or "accounts Switch didn't make"
             self._agent_bots_attention(
                 f"Some agents' Zulip bots belong to {who}, not to the agent "
@@ -5029,11 +5058,13 @@ class ZulipAdapter(PlatformAdapter):
     async def _save_agent_bots(self) -> None:
         """Store the icons the agents' bots were given and which agents'
         bots this connection keeps, where they changed."""
-        if self.adapter_state.get(
-            "agent_pictures", {}
-        ) == self._agent_pictures and self.adapter_state.get(
-            "agent_bots", []
-        ) == sorted(self._kept_agent_bots):
+        if (
+            self.adapter_state.get("agent_pictures", {}) == self._agent_pictures
+            and self.adapter_state.get("agent_bots", [])
+            == sorted(self._kept_agent_bots)
+            and self.adapter_state.get("agent_bots_owners", [])
+            == self._agent_bots_owners
+        ):
             return
         try:
             await self._save_state()

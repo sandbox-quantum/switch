@@ -19,7 +19,7 @@ import hashlib
 import logging
 import re
 import unicodedata
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -53,11 +53,16 @@ class AgentBotElsewhere(AgentIdentityConflict):
     """The agent's bot exists, but not as a bot of the agent bots owner: made
     by a former owner, or an account that took its address. Switch takes over
     no account another person owns, so the agent posts through the Switch
-    bot until the bot is given to the owner."""
+    bot until the bot is given to the owner. `earlier_owner` where it is the
+    bot of an owner this connection had before, which an owner who is an
+    organization admin is given."""
 
-    def __init__(self, message: str, *, owner_name: str | None) -> None:
+    def __init__(
+        self, message: str, *, owner_name: str | None, earlier_owner: bool
+    ) -> None:
         super().__init__(message)
         self.owner_name = owner_name
+        self.earlier_owner = earlier_owner
 
 
 @dataclass
@@ -179,7 +184,9 @@ class AgentBots:
 
     `make_client` gives the client acting as one account, by its email and
     key; `unique_names` whether the organization requires every account's
-    name to differ from every other's once folded. Every call the owner
+    name to differ from every other's once folded; `earlier_owners` the
+    accounts this connection made bots with before, whose bots an owner who
+    is an organization admin takes over. Every call the owner
     makes raises Zulip's refusal as `ZulipError`. One change at a time: two
     would each make the same bot, and Zulip would refuse the second as a
     name in use."""
@@ -190,11 +197,14 @@ class AgentBots:
         owner: httpx.AsyncClient,
         make_client: Callable[[str, str], httpx.AsyncClient],
         unique_names: Callable[[], bool],
+        earlier_owners: Callable[[], Collection[int]],
     ) -> None:
         self._owner = owner
         self._make_client = make_client
         self._unique_names = unique_names
+        self._earlier_owners = earlier_owners
         self._owner_id: int | None = None
+        self._owner_is_admin = False
         self._bots: dict[str, AgentBot] = {}
         self._agent_of_user: dict[int, str] = {}
         # Each bot's key, kept apart from `AgentBot` so no log of one shows it.
@@ -230,10 +240,16 @@ class AgentBots:
         answer = await call(self._owner, "GET", "/api/v1/users")
         return Roster(answer.get("members", []))
 
+    @property
+    def owner_id(self) -> int | None:
+        """The owner account's user id, once Zulip was asked."""
+        return self._owner_id
+
     async def owner_account(self) -> dict[str, Any]:
         """The owner account as Zulip has it now."""
         me = await call(self._owner, "GET", "/api/v1/users/me")
         self._owner_id = int(me["user_id"])
+        self._owner_is_admin = bool(me.get("is_admin"))
         return me
 
     async def name_holder(self, agent: AgentIdentity) -> str | None:
@@ -483,15 +499,40 @@ class AgentBots:
             await self.owner_account()
         if user.get("is_bot") and user.get("bot_owner_id") == self._owner_id:
             return
+        earlier = (
+            bool(user.get("is_bot"))
+            and user.get("bot_owner_id") in self._earlier_owners()
+        )
+        if earlier and self._owner_is_admin:
+            await call(
+                self._owner,
+                "PATCH",
+                f"/api/v1/bots/{user['user_id']}",
+                data={"bot_owner_id": str(self._owner_id)},
+            )
+            roster.update({**user, "bot_owner_id": self._owner_id})
+            logger.info(
+                "Gave the Zulip bot of agent %s, made by an earlier agent bots "
+                "owner, to the owner set now",
+                agent.name,
+            )
+            return
         owner = roster.name_of(user.get("bot_owner_id")) if user.get("is_bot") else None
         held_by = f"a bot {owner} owns" if owner else "an account Switch didn't make"
+        remedy = (
+            "Set an organization admin as the agent bots owner and Switch moves "
+            "the bot over, or a Zulip admin can give it to the owner "
+            "(Organization settings, then Bots)."
+            if earlier
+            else "A Zulip admin can give the bot to the owner (Organization "
+            "settings, then Bots), or set its owner as the agent bots owner again."
+        )
         raise AgentBotElsewhere(
             f"The Zulip address of agent {agent.name}'s bot ({user['email']}) "
             f"belongs to {held_by}, not to the agent bots owner set on this "
-            "connection, so the agent posts through the Switch bot. A Zulip "
-            "admin can give the bot to the owner (Organization settings, then "
-            "Bots), or set its owner as the agent bots owner again.",
+            f"connection, so the agent posts through the Switch bot. {remedy}",
             owner_name=owner,
+            earlier_owner=earlier,
         )
 
     def _check_free(

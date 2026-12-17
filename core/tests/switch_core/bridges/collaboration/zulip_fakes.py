@@ -1380,6 +1380,17 @@ class FakeZulip:
             if refused is not None:
                 return error("BAD_REQUEST", refused)
             self.rename_user(bot_id, data["full_name"])
+        if "bot_owner_id" in data:
+            # As Zulip's `patch_bot_backend`: only an administrator gives a
+            # bot to another owner, an active person.
+            if self.users[caller].get("role", _MEMBER) > ADMIN:
+                return error(
+                    "UNAUTHORIZED_PRINCIPAL", "Must be an organization administrator"
+                )
+            owner = self.users.get(int(data["bot_owner_id"]))
+            if owner is None or not owner["is_active"] or owner["is_bot"]:
+                return error("BAD_REQUEST", "Failed to change owner")
+            self.users[bot_id]["bot_owner_id"] = owner["user_id"]
         return ok()
 
     def _reactivate(self, user_id: int, caller: int) -> httpx.Response:

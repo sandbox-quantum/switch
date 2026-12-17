@@ -920,6 +920,53 @@ async def test_an_agents_bot_another_account_owns_is_not_taken_over(
     assert ref is not None and zulip.messages[int(ref)]["sender_id"] == BOT_ID
 
 
+async def test_an_admin_set_as_owner_is_given_the_earlier_owners_bots(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    """The agents' bots the connection made with an earlier owner move to an
+    owner set later who is an organization admin: each agent goes on posting
+    as its own bot, and the owners it made bots with are kept."""
+    zulip.users[OWNER_ID]["role"] = ADMIN
+    zulip.add_user(
+        30, "Notes Helper", email=NOTES_EMAIL, is_bot=True, bot_type=1, owner=PERSON
+    )
+    zulip.keys[30] = "notes-helper-key"
+    ops = zulip.add_stream("ops")
+    state = {**listened_before(), "agent_bots_owners": [PERSON]}
+    adapter, heard = await _holding(zulip, state)
+    failures = await adapter.sync_agent_identities([NOTES])
+    attention = await adapter.attention()
+    ref = await adapter.send_message(str(ops), NOTES.name, "still me")
+    await adapter.stop()
+    assert failures == []
+    assert attention is None
+    assert zulip.users[30]["bot_owner_id"] == OWNER_ID
+    assert ref is not None and zulip.messages[int(ref)]["sender_id"] == 30
+    assert heard.saved[-1]["agent_bots_owners"] == [PERSON, OWNER_ID]
+
+
+async def test_an_owner_set_later_who_isnt_an_admin_is_told_how_to_get_the_bots(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    """Only an organization admin may give a bot to another owner: an owner
+    who isn't one leaves the earlier owner's bots where they are, and the
+    attention says how to move them."""
+    zulip.add_user(
+        30, "Notes Helper", email=NOTES_EMAIL, is_bot=True, bot_type=1, owner=PERSON
+    )
+    state = {**listened_before(), "agent_bots_owners": [PERSON]}
+    adapter, _ = await _holding(zulip, state)
+    failures = await adapter.sync_agent_identities([NOTES])
+    attention = await adapter.attention()
+    await adapter.stop()
+    assert [(name, type(exc)) for name, exc in failures] == [
+        ("notes-helper", AgentBotElsewhere)
+    ]
+    assert attention is not None and "Set an organization admin" in attention
+    assert zulip.users[30]["bot_owner_id"] == PERSON
+    assert zulip.sent("PATCH", "/api/v1/bots/30") == []
+
+
 async def test_a_dm_to_an_agents_bot_is_answered_with_where_it_listens(
     zulip: FakeZulip, icons: list[str]
 ) -> None:

@@ -67,6 +67,9 @@ describe('ZulipAgentBotsDialog', () => {
     expect(screen.getByText(/Each agent posts in Zulip as a bot of its own/)).toBeTruthy();
     expect(screen.getByText(/owned by that person/)).toBeTruthy();
     expect(
+      screen.getByText(/Switch moves the bots it already made over to them\. If not, a Zulip admin/)
+    ).toBeTruthy();
+    expect(
       screen.getByText(
         /Use the zuliprc of the person who owns the Switch bot, or of an organization admin\./
       )
