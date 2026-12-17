@@ -27,11 +27,14 @@ export default function LinkAgainDialog({
   app,
   onClose,
   onLinked,
+  onLeftStarting,
 }: {
   /** The connection to link again; null while the dialog is closed. */
   app: BridgeDetail | null;
   onClose: () => void;
   onLinked: () => void;
+  /** It closed while the connection was still restarting (`useRereadWhileStarting`). */
+  onLeftStarting: () => void;
 }) {
   const { session } = useAuth();
   return (
@@ -59,6 +62,7 @@ export default function LinkAgainDialog({
                 platform={app.bridge_type}
                 bridgeId={app.bridge_id}
                 connectionName={app.display_name}
+                onLeftStarting={onLeftStarting}
                 onDone={() => {
                   onLinked();
                   onClose();

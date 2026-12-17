@@ -1,11 +1,49 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   countdown,
   deviceLinkCopy,
   linkedAccountName,
+  rereadWhileStarting,
   secondsUntil,
+  STARTING_REREAD_GAP_MS,
+  STARTING_REREADS,
   svgImageSource,
 } from './device-link';
+
+describe('rereadWhileStarting', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('reads every few seconds for about a minute, then stops', () => {
+    const read = vi.fn();
+    rereadWhileStarting(read);
+
+    expect(read).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(STARTING_REREAD_GAP_MS);
+    expect(read).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(STARTING_REREAD_GAP_MS * (STARTING_REREADS - 1));
+    expect(read).toHaveBeenCalledTimes(STARTING_REREADS);
+    expect(STARTING_REREAD_GAP_MS * STARTING_REREADS).toBe(60_000);
+
+    vi.advanceTimersByTime(STARTING_REREAD_GAP_MS * 10);
+    expect(read).toHaveBeenCalledTimes(STARTING_REREADS);
+  });
+
+  it('stops when told to', () => {
+    const read = vi.fn();
+    const stop = rereadWhileStarting(read);
+    vi.advanceTimersByTime(STARTING_REREAD_GAP_MS * 2);
+
+    stop();
+
+    vi.advanceTimersByTime(STARTING_REREAD_GAP_MS * 10);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe('countdown', () => {
   it('reads minutes and padded seconds', () => {

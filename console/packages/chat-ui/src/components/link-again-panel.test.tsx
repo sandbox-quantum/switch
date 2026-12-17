@@ -41,6 +41,7 @@ describe('LinkAgainPanel', () => {
           platform="signal"
           bridgeId="b-own"
           connectionName="Team Signal"
+          onLeftStarting={vi.fn()}
           onDone={vi.fn()}
         />
       </QueryClientProvider>

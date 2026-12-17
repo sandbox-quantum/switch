@@ -122,8 +122,17 @@ function offered(platforms: string[], linkable: string[] = []) {
 function renderDialog(initialType: string) {
   const onSuccess = vi.fn();
   const onClose = vi.fn();
-  render(<RegisterMessagingAppDialog open initialType={initialType} onClose={onClose} onSuccess={onSuccess} />);
-  return { onSuccess, onClose };
+  const onLeftStarting = vi.fn();
+  render(
+    <RegisterMessagingAppDialog
+      open
+      initialType={initialType}
+      onClose={onClose}
+      onSuccess={onSuccess}
+      onLeftStarting={onLeftStarting}
+    />,
+  );
+  return { onSuccess, onClose, onLeftStarting };
 }
 
 function type(label: string, value: string) {
@@ -347,7 +356,7 @@ describe("linking Signal from the phone", () => {
     api.fetchMessagingAppLink.mockResolvedValue(
       link({ expiresAt: new Date(Date.now() + code.link.secondsLeft * 1000).toISOString() }),
     );
-    const { onClose } = renderDialog("signal");
+    const { onClose, onLeftStarting } = renderDialog("signal");
 
     fireEvent.click(await screen.findByRole("button", { name: "Connect Signal" }));
     const qr = await screen.findByRole("img", { name: "QR code that links Signal" });
@@ -369,6 +378,25 @@ describe("linking Signal from the phone", () => {
     expect(onClose).toHaveBeenCalled();
     cleanup();
     expect(api.cancelMessagingAppLink).toHaveBeenCalledWith("signal", "l-1");
+    expect(onLeftStarting).not.toHaveBeenCalled();
+  });
+
+  it("says when it closed while the linked phone's connection was still starting", async () => {
+    api.fetchInstallablePlatforms.mockResolvedValue(offered([], ["signal"]));
+    api.beginMessagingAppLink.mockResolvedValue(started("l-1"));
+    api.fetchMessagingAppLink.mockResolvedValue(
+      link({ status: "linked", account: { number: "+15550100", aci: "aci-1" } }),
+    );
+    const { onClose, onLeftStarting } = renderDialog("signal");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Signal" }));
+    await screen.findByText(/Linked\. Starting the connection/);
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(onClose).toHaveBeenCalled();
+    cleanup();
+
+    expect(onLeftStarting).toHaveBeenCalledTimes(1);
+    expect(api.cancelMessagingAppLink).not.toHaveBeenCalled();
   });
 
   it("waits for the phone to confirm, says messages until then are dropped, and hands over the connection", async () => {

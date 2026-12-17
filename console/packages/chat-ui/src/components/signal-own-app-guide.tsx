@@ -245,6 +245,7 @@ export function SignalOwnAppGuide({
                     );
                     choose(added.aci);
                   }}
+                  onLeftStarting={null}
                   onDone={null}
                   onCancel={() => setChoice(null)}
                   renderStart={({ begin, starting, problem }) => (

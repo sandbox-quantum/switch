@@ -1,4 +1,6 @@
 import type { DeviceLinkHost } from "@switch-console/chat-ui/components/link-device-panel";
+import { rereadWhileStarting } from "@switch-console/chat-ui/model/device-link";
+import { useCallback, useEffect, useRef } from "react";
 import { ApiError, beginMessagingAppLink, cancelMessagingAppLink, fetchMessagingAppLink } from "../../data/api";
 
 /** Linking a phone as a device, through the gateway's link routes. */
@@ -13,4 +15,23 @@ export function describeError(error: unknown, fallback: string): string {
   const raw = (error instanceof Error ? error.message : String(error)).trim();
   if (error instanceof ApiError && /^[A-Z].{10,}[.!?]$/.test(raw)) return raw;
   return raw ? `${fallback} (${raw})` : fallback;
+}
+
+/**
+ * What to call when a link dialog closed while a linked phone's connection was
+ * still starting: `read` then runs every few seconds for about a minute, so
+ * the connection shows up without a reload. Calling it again starts the minute
+ * over; it stops when the page goes away.
+ */
+export function useRereadWhileStarting(read: () => void): () => void {
+  const latest = useRef(read);
+  useEffect(() => {
+    latest.current = read;
+  });
+  const stop = useRef<(() => void) | null>(null);
+  useEffect(() => () => stop.current?.(), []);
+  return useCallback(() => {
+    stop.current?.();
+    stop.current = rereadWhileStarting(() => latest.current());
+  }, []);
 }

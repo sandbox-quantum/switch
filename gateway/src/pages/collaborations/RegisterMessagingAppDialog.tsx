@@ -59,6 +59,8 @@ interface Props {
   initialType: string;
   onClose: () => void;
   onSuccess: (app: ConnectedMessagingApp) => void;
+  /** It closed while a linked phone's connection was still starting (`useRereadWhileStarting`). */
+  onLeftStarting: () => void;
 }
 
 function openExternal(url: string): Promise<boolean> {
@@ -132,7 +134,7 @@ function WebConfirmButton(props: { onClick: () => void; disabled: boolean; child
  * phone linked to it. A click outside leaves it open, as
  * in Console; Escape closes it unless a connect is under way.
  */
-export default function RegisterMessagingAppDialog({ open, initialType, onClose, onSuccess }: Props) {
+export default function RegisterMessagingAppDialog({ open, initialType, onClose, onSuccess, onLeftStarting }: Props) {
   const [guarded, setGuarded] = useState(false);
   return (
     <Dialog
@@ -152,6 +154,7 @@ export default function RegisterMessagingAppDialog({ open, initialType, onClose,
                 onClose();
               }}
               onClose={onClose}
+              onLeftStarting={onLeftStarting}
               setGuarded={setGuarded}
             />
           </QueryClientProvider>
@@ -166,6 +169,7 @@ export function ConnectMessagingAppContent(props: {
   platform: string;
   onConnected: (app: ConnectedMessagingApp) => void;
   onClose: () => void;
+  onLeftStarting: () => void;
   setGuarded: (guarded: boolean) => void;
 }) {
   return (
@@ -179,11 +183,13 @@ function ConnectApp({
   platform,
   onConnected,
   onClose,
+  onLeftStarting,
   setGuarded,
 }: {
   platform: string | undefined;
   onConnected: (app: ConnectedMessagingApp) => void;
   onClose: () => void;
+  onLeftStarting: () => void;
   setGuarded: (guarded: boolean) => void;
 }) {
   const { session, canAdminTenant } = useAuth();
@@ -244,6 +250,7 @@ function ConnectApp({
       return { url: claim.url, code: claim.code, botHandle: claim.bot_handle };
     },
     ...LINK_CALLS,
+    leftWhileStarting: onLeftStarting,
     createBridge: createApp,
     setCloseGuard: setGuarded,
     renderOwnAppGuide: ({ platform: guided, ...props }) =>

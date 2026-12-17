@@ -38,6 +38,7 @@ import { useBridges, useInstallablePlatforms, useInstalledApps } from "../../dat
 import { formatDate, platformLabel, pluralize, sentenceCase, TABULAR_SX } from "../../theme/format";
 import AddToChatDialog from "../collaborations/AddToChatDialog";
 import AttentionBanner, { type AttentionAction } from "../collaborations/AttentionBanner";
+import { useRereadWhileStarting } from "../collaborations/deviceLinkCalls";
 import DeleteConnectionText from "../collaborations/DeleteConnectionText";
 import { deleteConnection, installsBacking } from "../collaborations/deleteConnection";
 import DisconnectAppDialog from "../collaborations/DisconnectAppDialog";
@@ -143,6 +144,7 @@ export default function MessagingAppsPage() {
     refreshAccounts();
     refetchInstalls();
   }, [refetch, refreshAccounts, refetchInstalls]);
+  const rereadWhileStarting = useRereadWhileStarting(refreshAll);
 
   // Adding an app goes straight on to linking your own account there, as in
   // Console: an admin back from installing it would not know that is still
@@ -238,7 +240,8 @@ export default function MessagingAppsPage() {
       </Box>
 
       {/* Read again however the dialog closes: a linked phone makes its
-          connection at the scan, and the dialog may be closed before Done. */}
+          connection at the scan, and the dialog may be closed before Done,
+          even before the connection exists. */}
       <RegisterMessagingAppDialog
         open={registerOpen}
         initialType=""
@@ -247,6 +250,7 @@ export default function MessagingAppsPage() {
           refreshAll();
         }}
         onSuccess={(app) => void connected(app)}
+        onLeftStarting={rereadWhileStarting}
       />
     </Box>
   );
@@ -289,6 +293,7 @@ function ConnectedApps({
   const [disconnectTarget, setDisconnectTarget] = useState<InstalledApp | null>(null);
   const [olderTarget, setOlderTarget] = useState<{ app: BridgeDetail; links: UnconfirmedLink[] } | null>(null);
   const [olderLinks, setOlderLinks] = useState<OlderLinks>({});
+  const rereadWhileStarting = useRereadWhileStarting(onChanged);
 
   // Busiest first, as the table opens with its arrow on Rooms; by name among
   // apps with as many rooms, an order the table's sort keeps.
@@ -679,6 +684,7 @@ function ConnectedApps({
           onChanged();
         }}
         onSuccess={onChanged}
+        onLeftStarting={rereadWhileStarting}
       />
 
       <LinkAgainDialog
@@ -688,6 +694,7 @@ function ConnectedApps({
           onChanged();
         }}
         onLinked={onChanged}
+        onLeftStarting={rereadWhileStarting}
       />
 
       <ConfirmDialog

@@ -47,6 +47,28 @@ export function linkedAccountName(account: LinkedAccount, label: string): string
   return account.number ?? `${label} account ${account.aci.slice(0, 8)}`;
 }
 
+/** How often an app reads its connections again after a link dialog closed while one was starting. */
+export const STARTING_REREAD_GAP_MS = 10_000;
+
+/** How many times it does: about a minute in all. */
+export const STARTING_REREADS = 6;
+
+/**
+ * Calls `read` every few seconds for about a minute. A linked phone's
+ * connection can still be starting when its dialog closes, and nothing on
+ * screen watches for it then, so the app reads its connections again until
+ * the connection has had time to show up with its code. Returns a stop.
+ */
+export function rereadWhileStarting(read: () => void): () => void {
+  let reads = 0;
+  const timer = setInterval(() => {
+    reads += 1;
+    if (reads >= STARTING_REREADS) clearInterval(timer);
+    read();
+  }, STARTING_REREAD_GAP_MS);
+  return () => clearInterval(timer);
+}
+
 /** Whole seconds from `now` until `iso`, never below zero; zero for a time that does not parse. */
 export function secondsUntil(iso: string, now: number): number {
   const at = Date.parse(iso);

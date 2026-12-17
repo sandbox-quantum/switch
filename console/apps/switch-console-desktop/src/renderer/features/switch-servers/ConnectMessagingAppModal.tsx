@@ -3,6 +3,7 @@ import {
   ConnectMessagingAppDialog,
   type ConnectMessagingAppHost,
 } from '@switch-console/chat-ui/components/connect-messaging-app';
+import { rereadWhileStarting } from '@switch-console/chat-ui/model/device-link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { observer } from 'mobx-react-lite';
 import { useCallback } from 'react';
@@ -59,8 +60,12 @@ export const ConnectMessagingAppModal = observer(function ConnectMessagingAppMod
   // A linked phone makes its connection at the scan, and the dialog may be
   // closed before Done (it says so), so the bridge list is read again however
   // the dialog goes away.
+  const rereadBridges = useCallback(
+    () => void queryClient.invalidateQueries({ queryKey: ['remote-bridges', workspaceId] }),
+    [queryClient, workspaceId]
+  );
   useOnUnmount(() => {
-    void queryClient.invalidateQueries({ queryKey: ['remote-bridges', workspaceId] });
+    rereadBridges();
     onClosed();
   });
   // Every way of adding an app ends here, whoever opened the dialog: the
@@ -127,6 +132,7 @@ export const ConnectMessagingAppModal = observer(function ConnectMessagingAppMod
         ),
     beginChatClaim: (platform) => rpc.workspaces.beginChatClaim({ workspaceId: ws, platform }),
     ...linkCalls(ws),
+    leftWhileStarting: () => void rereadWhileStarting(rereadBridges),
     createBridge: async (app) => {
       const result = await rpc.workspaces.createBridge({ workspaceId: ws, ...app });
       return result.kind === 'created'
