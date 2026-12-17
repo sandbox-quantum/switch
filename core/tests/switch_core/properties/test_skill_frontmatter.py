@@ -542,6 +542,11 @@ def _files_with_a_header(draw: st.DrawFn) -> _Save:
         entries = draw(_ordinary_headers(about))
     name, description, header_may_describe = about
 
+    # A header of nothing but blank lines is an empty header: there is no
+    # line of it to keep.
+    if all(written == ("",) for _, written in entries):
+        entries = []
+
     newline = draw(st.sampled_from(["\n", "\n", "\r\n"]))
     lines = [line for _, written in entries for line in written]
     padding = draw(st.sampled_from(["", "", " ", "\t "]))
