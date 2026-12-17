@@ -259,14 +259,20 @@ def opened_elsewhere(request: Request, callback: str, name: str) -> str | None:
     The vendor returns the browser to `callback`, where the Switch session it
     must carry is only if the page is open on that host too: a cookie is the
     host's, whatever the port. The dashboard's POST names the page's origin.
+    Both addresses are named: the person is already on a Switch address, so
+    naming only the other reads as being told to go where they are.
     """
     origin = request.headers.get("origin")
-    if origin is None or urlsplit(origin).hostname == urlsplit(callback).hostname:
+    if origin is None:
         return None
-    where = f"{urlsplit(callback).scheme}://{urlsplit(callback).netloc}"
+    page, back = urlsplit(origin), urlsplit(callback)
+    if page.hostname == back.hostname:
+        return None
+    here = f"{page.scheme}://{page.netloc}" if page.hostname else "another address"
+    where = f"{back.scheme}://{back.netloc}"
     return (
-        f"{name} returns sign-ins to Switch at {where}, and this page is open at "
-        f"another address. Open Switch at {where} and connect from there."
+        f"You're on {here}; {name} returns sign-ins to {where}. "
+        f"Open Switch at {where} and connect from there."
     )
 
 

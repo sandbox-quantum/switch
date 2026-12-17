@@ -26,6 +26,13 @@ registers agents with a POST to `/agents` and also answers GET
 router whether an API route takes the request as a GET or a HEAD, and passes
 it on if one does. That holds for routes added after the middleware is built, such as
 the management and messaging routes `main.run` installs.
+
+A page belongs on one host. switch-core answers on every address that reaches
+it, the API's own among them, but a session cookie is its host's, and vendors
+return connector sign-ins to GATEWAY_PUBLIC_URL. A page opened anywhere else
+would sign in there and then fail every connector, so it is sent to that host
+with its path and query (`dashboard_home`). Only a page moves: the API, and
+the files an open page loads, answer wherever they are asked for.
 """
 
 from __future__ import annotations
@@ -34,8 +41,10 @@ import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote, urlsplit
 
-from starlette.responses import FileResponse
+from starlette.requests import HTTPConnection
+from starlette.responses import FileResponse, RedirectResponse, Response
 from starlette.routing import Match, Router
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -252,17 +261,67 @@ def _api_answers(router: Router, scope: Scope) -> bool:
     )
 
 
+# Left on the host a page was sent away from. A browser that comes back with it
+# was sent straight back: a proxy rewriting the Host header, or redirecting the
+# home address here. Long enough to see that, short enough that someone who
+# opens an old link here later is still sent home.
+_SENT_HOME_COOKIE = "switch_sent_home"
+_SENT_HOME_SECONDS = 30
+
+
+def dashboard_home(public_url: str | None, sign_in_callback: str | None) -> str | None:
+    """The origin the dashboard's pages are sent to from any other host, or
+    None to serve them wherever they are asked for.
+
+    `public_url` is GATEWAY_PUBLIC_URL, where vendors return connector
+    sign-ins. `sign_in_callback` is where single sign-on returns the browser,
+    when it is offered and named. A sign-in leaves its session on that host, so
+    when it is another, sending its pages away could send the person to sign in
+    again, and back, for good: the pages then stay put. Not a warning, because
+    a proxy in front often sends the sign-in host on to the public one, and
+    then the two are one host in all but name; where they are not, a connector
+    started on the wrong one says so, naming both (`opened_elsewhere`).
+    """
+    if not public_url:
+        return None
+    home = urlsplit(public_url)
+    origin = f"{home.scheme}://{home.netloc}"
+    if sign_in_callback is not None:
+        callback = urlsplit(sign_in_callback)
+        if callback.hostname != home.hostname:
+            logger.info(
+                "dashboard pages are served at any host: single sign-on returns to "
+                "%s://%s (GATEWAY_OIDC_REDIRECT_URL), not to %s (GATEWAY_PUBLIC_URL), "
+                "and sending its pages there could leave them signed out",
+                callback.scheme,
+                callback.netloc,
+                origin,
+            )
+            return None
+    logger.info("dashboard pages asked for at another host are sent to %s", origin)
+    return origin
+
+
 class GatewayUiMiddleware:
     """Answers a GET or HEAD for a dashboard file or page; passes on the rest.
 
     `router` is the app's own, read on every request rather than copied, so a
     route added once the app is built still takes precedence over a page.
+    `home` is `dashboard_home`'s origin: a page asked for at another host is
+    sent there. None serves pages at any host.
     """
 
-    def __init__(self, app: ASGIApp, ui: GatewayUi, router: Router) -> None:
+    def __init__(
+        self, app: ASGIApp, ui: GatewayUi, router: Router, home: str | None
+    ) -> None:
         self.app = app
         self.ui = ui
         self.router = router
+        self.home = home
+        self.home_host = urlsplit(home).hostname if home is not None else None
+        # Logged once: the Host header is the client's, so one line per host
+        # would be one per whatever anyone sends.
+        self._bounce_logged = False
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope["method"] not in ("GET", "HEAD"):
@@ -278,9 +337,51 @@ class GatewayUiMiddleware:
             return
         file, cache_control = resolved
         scope[GATEWAY_UI_SCOPE_KEY] = True
+        if file == self.ui.index:
+            sent_home = self._sent_home(scope)
+            if sent_home is not None:
+                await sent_home(scope, receive, send)
+                return
         response = FileResponse(
             file,
             status_code=status_code,
             headers={"Cache-Control": cache_control, **_PAGE_HEADERS},
         )
         await response(scope, receive, send)
+
+    def _sent_home(self, scope: Scope) -> Response | None:
+        """The redirect to this page on the home host, or None to serve it here."""
+        if self.home is None:
+            return None
+        connection = HTTPConnection(scope)
+        host = connection.url.hostname
+        if host == self.home_host:
+            return None
+        if _SENT_HOME_COOKIE in connection.cookies:
+            if not self._bounce_logged:
+                self._bounce_logged = True
+                logger.warning(
+                    "A dashboard page at %s was asked for again moments after being "
+                    "sent to %s: a proxy in front may be rewriting the Host header, "
+                    "or sending that address back here. Serving it rather than "
+                    "sending the browser round again.",
+                    host,
+                    self.home,
+                )
+            return None
+        raw_path: bytes | None = scope.get("raw_path")
+        path = raw_path.decode("latin-1") if raw_path else quote(scope["path"])
+        query = scope.get("query_string", b"").decode("latin-1")
+        response = RedirectResponse(
+            self.home + path + (f"?{query}" if query else ""), status_code=302
+        )
+        response.set_cookie(
+            _SENT_HOME_COOKIE,
+            "1",
+            max_age=_SENT_HOME_SECONDS,
+            path="/",
+            secure=connection.url.scheme == "https",
+            httponly=True,
+            samesite="lax",
+        )
+        return response

@@ -1803,9 +1803,10 @@ class TestWeb:
             # Another port on the same host shares its cookies.
             other_port = await browser.start(origin="https://switch.example.com:8443")
         assert refused.status_code == 409
+        # Both addresses, so the advice does not read as the same one twice.
         assert refused.json()["detail"] == (
-            "Example returns sign-ins to Switch at https://switch.example.com, and "
-            "this page is open at another address. Open Switch at "
+            "You're on https://switch.internal.example; Example returns sign-ins "
+            "to https://switch.example.com. Open Switch at "
             "https://switch.example.com and connect from there."
         )
         assert other_port.status_code == 200, other_port.text
