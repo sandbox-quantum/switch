@@ -359,7 +359,10 @@ def test_an_accepted_path_is_one_every_computer_can_hold() -> None:
     @_with_examples(_ONCE_REFUSED_BY_NAME, "path")
     def check(path: str) -> None:
         accepted = _accepted(path)
-        seen["accepted" if accepted is not None else "refused"] += 1
+        # Only what the generator made is counted: a pinned path is there on
+        # every run, so it says nothing about the generator.
+        if path not in _ONCE_REFUSED_BY_NAME:
+            seen["accepted" if accepted is not None else "refused"] += 1
         if accepted is None:
             return
         note(f"accepted as {accepted!r}")
@@ -401,15 +404,17 @@ def test_a_skill_never_holds_two_names_for_one_file() -> None:
     @_with_examples(_ONCE_REFUSED_TOGETHER, "skill")
     def check(skill: tuple[list[str], list[str]]) -> None:
         paths, already_there = skill[0], set(skill[1])
+        # Only what the generator made is counted, as above.
+        counted = seen if skill not in _ONCE_REFUSED_TOGETHER else Counter()
         files = {path: "text" for path in paths}
         try:
             accepted = validate_skill_files(files, allowed_existing_paths=already_there)
         except ValueError:
-            seen["refused"] += 1
+            counted["refused"] += 1
             return
         assert accepted is not None
-        seen["accepted"] += 1
-        seen["accepted with a kept file"] += bool(already_there & set(accepted))
+        counted["accepted"] += 1
+        counted["accepted with a kept file"] += bool(already_there & set(accepted))
         note(f"accepted as {sorted(accepted)}, kept {sorted(already_there)}")
         for path in accepted:
             if path in already_there:

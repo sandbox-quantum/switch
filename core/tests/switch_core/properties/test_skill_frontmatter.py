@@ -676,17 +676,21 @@ def _with_examples(examples: list, name: str) -> Callable[[Callable], Callable]:
 @pytest.mark.property("skills.saved-skill-renders")
 def test_a_saved_skill_is_delivered_and_keeps_what_the_save_does_not_own() -> None:
     seen: Counter[str] = Counter()
+    pinned = _ONCE_REFUSED + _PAST_A_LIMIT + _EDITED
 
     @settings(_many())
     @given(save=_saves())
-    @_with_examples(_ONCE_REFUSED + _PAST_A_LIMIT + _EDITED, "save")
+    @_with_examples(pinned, "save")
     def check(save: _Save) -> None:
+        # Only what the generator made is counted: a pinned save is there on
+        # every run, so it says nothing about the generator.
+        counted = seen if save not in pinned else Counter()
         saved = _saved(save)
         if saved is None:
             assert save not in _EDITED, "an ordinary save was refused"
-            seen["refused"] += 1
+            counted["refused"] += 1
             return
-        seen["saved"] += 1
+        counted["saved"] += 1
         note(f"stored as {saved!r}")
         lines, after = _split(saved)
         unfit = _why_not_kept(lines, save.name)
@@ -711,11 +715,11 @@ def test_a_saved_skill_is_delivered_and_keeps_what_the_save_does_not_own() -> No
         if save.header is not None or save.content.endswith(save.after_header):
             if save.header is None and save.content in _OTHER_FILES:
                 return
-            seen[_check_only_its_own_lines_changed(save, saved)] += 1
+            counted[_check_only_its_own_lines_changed(save, saved)] += 1
 
     check()
     # A save that refused everything, or never edited, would pass the above.
-    # A header saved as written is the rare outcome, as few as 1 example in 17,
+    # A header saved as written is the rare outcome, as few as 1 example in 16,
     # so its floor is lower than the others'.
     examples = sum(seen[outcome] for outcome in ("saved", "refused"))
     one_in = {"saved": 20, "refused": 20, "as written": 40, "edited": 20}
