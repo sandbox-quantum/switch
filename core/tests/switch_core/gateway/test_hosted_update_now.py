@@ -415,6 +415,7 @@ async def test_the_list_shows_the_versions_by_name_and_offers_update_to_the_owne
     app,
 ) -> None:  # type: ignore[no-untyped-def]
     assert await _version(app) == {
+        "held_back": False,
         "current": "0.2.9",
         "target": "0.3.0",
         "up_to_date": False,
@@ -1006,10 +1007,21 @@ async def test_a_box_that_doesnt_start_on_the_new_image_is_moved_back(app) -> No
     request = await _request(app)
     assert (request.state, request.error) == ("failed", "start_failed")
     assert (await _presses(app))[-1]["outcome"] == "failed"
-    # Try again is a new press.
-    await _box(app, image=OLD)
-    again = await _press(app)
-    assert again.status_code == 202
+    # This version didn't start here: Update now is hidden and a press is
+    # refused while it is the target; a newer one offers it again.
+    version = await _version(app)
+    assert (version["held_back"], version["can_update"]) == (True, False)
+    refused = await _press(app)
+    assert (refused.status_code, refused.json()["code"]) == (409, "held_back")
+    assert refused.json()["detail"] == (
+        "This version didn't start on your cloud device, so it's staying on 0.2.9. "
+        "It will update once a fixed version is out."
+    )
+    assert len(await _requests(app)) == 1
+    await _newer(app)
+    version = await _version(app)
+    assert (version["held_back"], version["can_update"]) == (False, True)
+    assert (await _press(app)).status_code == 202
     assert len(await _requests(app)) == 2
 
 

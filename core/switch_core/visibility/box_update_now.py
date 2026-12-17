@@ -419,6 +419,18 @@ async def busy_agents_on(
 # ── What the device list shows ──────────────────────────────────────────────
 
 
+async def _latest_request(
+    session: AsyncSession, machine_id: str
+) -> BoxUpdateRequest | None:
+    found: BoxUpdateRequest | None = await session.scalar(
+        select(BoxUpdateRequest)
+        .where(BoxUpdateRequest.machine_id == machine_id)
+        .order_by(BoxUpdateRequest.started_at.desc())
+        .limit(1)
+    )
+    return found
+
+
 async def active_request(
     session: AsyncSession, machine_id: str
 ) -> BoxUpdateRequest | None:
@@ -452,6 +464,30 @@ def _shown_request(
     ):
         return None
     return latest
+
+
+def held_back(latest: BoxUpdateRequest | None, rollout: Rollout) -> bool:
+    """Whether the box's last update didn't start on the rollout's current
+    target and was moved back (`start_failed`): that version isn't offered
+    again (pressing would fail the same way) until a new target comes out.
+    The operator holds the box off it too (`Rollout.press_held`)."""
+    return (
+        latest is not None
+        and latest.state == "failed"
+        and latest.error == "start_failed"
+        and rollout.target is not None
+        and latest.target_image == rollout.target
+    )
+
+
+def held_back_text(names: Mapping[str, str], current: str | None) -> str:
+    on = (None if current is None else named_release(names, current)) or (
+        "an older version"
+    )
+    return (
+        f"This version didn't start on your cloud device, so it's staying on {on}. "
+        "It will update once a fixed version is out."
+    )
 
 
 def _ready_on_wake(machine: CloudMachine, request: BoxUpdateRequest) -> bool:
@@ -604,6 +640,7 @@ def _owner_version(
             if current is None
             else named_release(rollout.names, current),
             "target": named_release(rollout.names, request.target_image),
+            "held_back": False,
             "up_to_date": False,
             "on_hold": False,
             "update_available": False,
@@ -611,8 +648,10 @@ def _owner_version(
             "busy_agents": 0,
             "update": request_view(request, rollout.names),
         }
-    available = behind and rollout.open
+    held = held_back(facts.latest, rollout)
+    available = behind and rollout.open and not held
     return {
+        "held_back": held,
         "current": None if current is None else named_release(rollout.names, current),
         "target": named_release(rollout.names, rollout.target)
         if behind and rollout.target is not None
@@ -854,6 +893,16 @@ async def press(
             user_id,
             mode,
             PressRefused(409, "not_available", NOT_AVAILABLE),
+        )
+    latest = await _latest_request(session, machine.id)
+    if held_back(latest, rollout):
+        raise await _refuse(
+            session,
+            key,
+            machine,
+            user_id,
+            mode,
+            PressRefused(409, "held_back", held_back_text(rollout.names, current)),
         )
     if seen_target is not None and seen_target != named_release(
         rollout.names, rollout.target
