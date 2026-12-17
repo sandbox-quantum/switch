@@ -119,6 +119,7 @@ from switch_core.clients.mentions import mention_regex, mentionable_text
 from switch_core.clients.workspace_consumer import RelayFailed
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.fingerprint import Fingerprint
+from switch_core.db.integrity import is_unique_violation
 from switch_core.db.models import (
     Agent,
     BridgeMessageMap,
@@ -6494,8 +6495,15 @@ class CollaborationCore:
         # Two people whose names sanitize alike (`ann.marie` and `ann-marie`)
         # would share that localpart: the one who comes second gets it with
         # their platform id's digest appended, the same in every process.
+        # Should that be held too, by a client standing for nobody, a random
+        # one: a second process minting the same person meets this one's
+        # external user and adopts it.
         digest = hashlib.blake2b(external_user_id.encode(), digest_size=4).hexdigest()
-        candidates = (localpart, f"{localpart}-{digest}")
+        candidates = (
+            localpart,
+            f"{localpart}-{digest}",
+            f"{localpart}-{uuid.uuid4().hex[:8]}",
+        )
 
         def whose(record: Client) -> ExternalUser:
             return ExternalUser(
@@ -6513,7 +6521,9 @@ class CollaborationCore:
                     localpart=localpart,
                     whose=whose,
                 )
-            except IntegrityError:
+            except IntegrityError as exc:
+                if not is_unique_violation(exc):
+                    raise
                 # Taken: this person, minted by another process between the
                 # read above and here (under this localpart or the other), or
                 # the localpart by someone else whose name sanitizes the same.
