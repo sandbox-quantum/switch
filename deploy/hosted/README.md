@@ -373,8 +373,9 @@ with no setting) within 2 days.
 
 A box behind on a critical update never starts on its old image. A message
 to one that's asleep and not yet moved holds its wake: Core asks the operator
-to move it first (the operator asks Core every 5 seconds, whatever it
-remembers itself), and wakes it as soon as it runs the new image. If it isn't moved within
+to move it first (the operator asks Core every 5 seconds while it knows of
+boxes behind on critical or a held wake, and at least every 25 seconds
+otherwise), and wakes it as soon as it runs the new image. If it isn't moved within
 2 minutes (the operator down, say), Core wakes it on the old image anyway and
 raises an alert, so nobody is left without their agents.
 

@@ -2212,8 +2212,11 @@ class BoxOperator:
 
     def _core_claim(self, report: dict) -> dict | None:
         """A claim, without the long wait while critical boxes are still to move (`Rollout.backlog`), so the next
-        chunk goes right after."""
-        if self._rollout.backlog:
+        chunk goes right after, or while boxes are behind on a critical update or Core holds a wake for a move, so
+        the 5-second passes and checks aren't held to the 25-second long-poll."""
+        if self._rollout.backlog or self._rollout.critical_left or self._move_first_pending:
+            # Boxes behind on a critical update, or a wake Core holds for a move: the next round (5-second passes,
+            # the held box moved) mustn't wait out the long-poll.
             return self._core.claim(report, wait=False)
         return self._core.claim(report)
 

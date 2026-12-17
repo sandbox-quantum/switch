@@ -1171,3 +1171,34 @@ def test_the_operator_asks_core_every_few_seconds_whatever_it_remembers() -> Non
         clock.now += CRITICAL_RECHECK_S
         op.run_once()
     assert len(op._core.health_asked) == asked + 3
+
+
+def test_while_boxes_are_behind_on_critical_or_wakes_are_held_claims_skip_the_long_wait() -> None:
+    """The claim's 25-second long-poll would hold the 5-second critical passes and held-wake moves back to every 25
+    seconds: while either may be pending, the claim answers at once (the loop then pauses 5 seconds)."""
+    waits: list[bool] = []
+
+    class Core(FakeCore):
+        def claim(self, report=None, wait=True):  # type: ignore[no-untyped-def]
+            waits.append(wait)
+            return super().claim(report)
+
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A}
+    rollout_kube = RolloutKube([BOX_A])
+    rollout_kube.sts[BOX_A]["spec"]["replicas"] = 1  # awake behind a critical update
+    op = BoxOperator(
+        Core(),
+        kube,
+        cfg(allowed_images=[OLD], rollout={"urgency": "critical"}),
+        clock=Clock(),
+        rollout_kube=rollout_kube,
+    )
+    op.run_once()
+    assert waits == [False]
+    calm = BoxOperator(
+        Core(), FakeKube(), cfg(allowed_images=[OLD]), clock=Clock(), rollout_kube=RolloutKube([])
+    )
+    waits.clear()
+    calm.run_once()
+    assert waits == [True]
