@@ -436,6 +436,11 @@ and DeepSeek Harness). The login is JSON, sealed like any other:
   a Bedrock API key (the bearer token), never IAM access keys. A Vertex AI
   login has no `key`: it carries `project` and `serviceAccount` (a service
   account key's JSON) instead.
+- A Bedrock login that names no model runs on its region's Claude inference
+  profile (`eu.`, `us.`, `apac.` or `global.`, from `defaultModel` in
+  `agent-providers/src/providers/default-models.ts`), for every CLI that takes
+  one: left to its own Bedrock default, a CLI picks a US-only model, which a
+  key made in another region is refused. The forms say which model that is.
 - On Switch Cloud the box's provider gateway holds the key, and a CLI is
   offered only the model providers it can be pointed at the gateway for, with
   no `baseUrl`. Which those are, per CLI, and box model logins (one model

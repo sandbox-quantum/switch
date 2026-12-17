@@ -1,5 +1,6 @@
 import {
   boxLoginMode,
+  defaultModel,
   type GoogleCredentials,
   MUSE_BASE_URL_ENV,
   type ModelKeyLogin,
@@ -407,7 +408,8 @@ function claudeBedrockPlan(login: GivenLogin): GatewayPlan | null {
       CLAUDE_CODE_SKIP_BEDROCK_AUTH: '1',
       AWS_REGION: parsed.region,
       ANTHROPIC_BEDROCK_BASE_URL: baseUrlWithToken(endpoint, token),
-      ...(parsed.model ? { ANTHROPIC_MODEL: parsed.model } : {}),
+      // Left to itself, Claude Code's Bedrock default is a US-only model.
+      ANTHROPIC_MODEL: parsed.model ?? defaultModel('amazon-bedrock', parsed.region),
     }),
     shape: JSON.stringify(['bedrock', parsed.region, parsed.model ?? '']),
   };

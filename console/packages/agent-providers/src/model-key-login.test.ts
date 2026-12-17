@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { bedrockLoginCredential } from './bedrock-login';
 import { DSH_LOGIN_ROUTE } from './deepseek-harness/login-route';
 import { applyHostedProvider } from './host/hosted-provider';
 import { hostedCredentialSchema, providerLoginEnvironment } from './host/provider-login';
@@ -9,10 +10,16 @@ import {
   parseModelKeyLogin,
 } from './model-key-login';
 import { PI_BASE_URL_ENV } from './pi/extension';
-import { PI_LOGIN_MODEL } from './pi/sign-in';
+import { PI_LOGIN_MODEL, PI_LOGIN_PROVIDER } from './pi/sign-in';
 import { defaultModel } from './providers/default-models';
 import { providerRuntime } from './providers/registry';
-import { CLINE_SUPPORT, GOOSE_SUPPORT, PI_SUPPORT, QWEN_SUPPORT } from './providers/support';
+import {
+  CLINE_SUPPORT,
+  claudeBedrockEnvironment,
+  GOOSE_SUPPORT,
+  PI_SUPPORT,
+  QWEN_SUPPORT,
+} from './providers/support';
 import { providerLoginSchema } from './sealed-login';
 
 /** A placeholder key: no real one is ever in a fixture. */
@@ -235,6 +242,7 @@ describe("each CLI's variables for a model provider key", () => {
       GOOGLE_CLOUD_API_KEY: '',
       ...Object.fromEntries(Object.values(PI_BASE_URL_ENV).map((name) => [name, ''])),
       [PI_LOGIN_MODEL]: 'openai/gpt-5.6',
+      [PI_LOGIN_PROVIDER]: 'openai',
     });
     expect(
       providerLoginEnvironment(
@@ -255,8 +263,58 @@ describe("each CLI's variables for a model provider key", () => {
       AWS_BEARER_TOKEN_BEDROCK: KEY,
       AWS_REGION: 'eu-central-1',
       ANTHROPIC_API_KEY: '',
-      [PI_LOGIN_MODEL]: '',
+      // Pi's own Bedrock default is a US-only model, which an EU key is refused.
+      [PI_LOGIN_MODEL]: 'amazon-bedrock/eu.anthropic.claude-sonnet-5',
     });
+    // Any other model provider with no model keeps Pi's own default.
+    expect(
+      providerLoginEnvironment('/root', given('pi', { provider: 'openai', key: KEY }))
+    ).toMatchObject({ [PI_LOGIN_MODEL]: '' });
+  });
+
+  it('a Bedrock login with no model runs on its region’s Claude inference profile', () => {
+    const box = (support: typeof GOOSE_SUPPORT, region: string, model?: string) =>
+      support.gatewayModelKeyEnvironment!({
+        provider: 'amazon-bedrock',
+        endpoint: 'http://127.0.0.1:41000',
+        token: 'gateway-token-placeholder',
+        region,
+        ...(model ? { model } : {}),
+      });
+    expect(box(PI_SUPPORT, 'eu-west-1')[PI_LOGIN_MODEL]).toBe(
+      'amazon-bedrock/eu.anthropic.claude-sonnet-5'
+    );
+    expect(box(PI_SUPPORT, 'us-east-2')[PI_LOGIN_MODEL]).toBe(
+      'amazon-bedrock/us.anthropic.claude-sonnet-5'
+    );
+    expect(box(PI_SUPPORT, 'eu-west-1', 'eu.anthropic.claude-opus-5')[PI_LOGIN_MODEL]).toBe(
+      'amazon-bedrock/eu.anthropic.claude-opus-5'
+    );
+    const cline = box(CLINE_SUPPORT, 'ap-northeast-1');
+    expect(cline.CLINE_MODEL).toBe('apac.anthropic.claude-sonnet-5');
+    expect(JSON.parse(cline.SWITCH_CLINE_PROVIDER_SETTINGS!)).toMatchObject({
+      model: 'apac.anthropic.claude-sonnet-5',
+    });
+    expect(
+      providerLoginEnvironment(
+        '/root',
+        given('cline', { provider: 'amazon-bedrock', key: KEY, region: 'eu-central-1' })
+      ).CLINE_MODEL
+    ).toBe('eu.anthropic.claude-sonnet-5');
+    expect(
+      claudeBedrockEnvironment(bedrockLoginCredential({ key: KEY, region: 'eu-west-3' }))
+    ).toMatchObject({
+      ANTHROPIC_MODEL: 'eu.anthropic.claude-sonnet-5',
+    });
+    expect(
+      claudeBedrockEnvironment(
+        bedrockLoginCredential({
+          key: KEY,
+          region: 'eu-west-3',
+          model: 'eu.anthropic.claude-opus-5',
+        })
+      )
+    ).toMatchObject({ ANTHROPIC_MODEL: 'eu.anthropic.claude-opus-5' });
   });
 
   it('Goose: its provider, the model, the key, an endpoint, and no keyring', () => {

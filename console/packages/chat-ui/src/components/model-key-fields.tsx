@@ -1,4 +1,5 @@
 import {
+  bedrockDefaultModel,
   type ModelKeySupport,
   type ModelProvider,
   modelKeyHint,
@@ -67,6 +68,18 @@ export function keyIsServiceAccount(provider: ModelProvider): boolean {
 const MODEL_PLACEHOLDERS: Partial<Record<ModelProvider, string>> = {
   'amazon-bedrock': 'eu.anthropic.claude-sonnet-5',
 };
+
+/**
+ * Under an empty Bedrock model field, the model used instead for the region
+ * typed: the CLI's own Bedrock default would be a US-only model.
+ */
+export function BedrockModelDefault({ model, region }: { model: string; region: string }) {
+  const fallback = model.trim() === '' ? bedrockDefaultModel(region) : null;
+  if (!fallback) return null;
+  return (
+    <span className="block text-[11px] text-foreground-muted">Left empty, {fallback} is used.</span>
+  );
+}
 
 /** Whether the form asks for an endpoint for `provider`'s key: where the CLI takes one, and the provider's API can stand in. */
 function showsEndpoint(support: ModelKeySupport, provider: ModelProvider): boolean {
@@ -160,6 +173,9 @@ export function ModelKeyDetails({
             onChange={(event) => onChange({ ...draft, model: event.target.value })}
             disabled={disabled}
           />
+          {draft.provider === 'amazon-bedrock' && support.model === 'optional' && (
+            <BedrockModelDefault model={draft.model} region={draft.region} />
+          )}
         </label>
       )}
       {region !== null && (

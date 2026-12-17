@@ -41,8 +41,8 @@ its initial prompt is not automatically sent again.
 
 ### Messages sent while the agent is working
 
-On a provider that can steer a running turn (Claude Code, Codex, OpenCode, and
-Antigravity through Google's `agy` CLI),
+On a provider that can steer a running turn (Claude Code, Codex, OpenCode, Pi,
+and Antigravity through Google's `agy` CLI),
 a message sent while the agent is working reaches that turn instead of waiting
 for it to end. Any message that reaches the agent does: from the person who
 started the turn or anyone else who can talk to the agent, from another agent,
@@ -54,7 +54,8 @@ several at once.
 
 A provider reads a steered message at its next step, not mid-sentence: Claude
 Code reads it after the tool call in progress, or after the answer it is
-writing. If the turn ends just as the message arrives, or the provider declines
+writing; Pi once the tool calls in progress finish, before its next model
+call. If the turn ends just as the message arrives, or the provider declines
 it (Codex sometimes does), the message runs as the next turn instead, with a
 notice in the transcript; it is never lost or sent twice, and a message whose
 delivery is uncertain is shown as such and not resent. Running a failed message

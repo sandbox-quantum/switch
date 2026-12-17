@@ -18,6 +18,7 @@ import {
   ProviderSessionError,
   type ProviderSessionStartInput,
   type RuntimeMode,
+  SteerNotSentError,
 } from '../adapter';
 import type { ProviderRuntimeEvent, ProviderRuntimeEventType } from '../events';
 import { FAKE_PI_SESSION_ID, FakePi, type FakePiRecord } from './fake-pi';
@@ -281,6 +282,43 @@ describe('starting a session', () => {
       }));
     await expect(start({ model: { id: 'mistral/no-such-model' } })).rejects.toThrow(
       'Model not found: mistral/no-such-model'
+    );
+  });
+
+  it('takes a model named without its provider as the given login’s, as the forms take one', async () => {
+    const env = {
+      HOME: home,
+      SWITCH_PI_LOGIN_MODEL: 'amazon-bedrock/eu.anthropic.claude-sonnet-5',
+      SWITCH_PI_LOGIN_PROVIDER: 'amazon-bedrock',
+    };
+    const { adapter, pi } = await start({ env, model: { id: 'eu.anthropic.claude-opus-5' } });
+    expect(pi.commands('set_model')[0]).toMatchObject({
+      provider: 'amazon-bedrock',
+      modelId: 'eu.anthropic.claude-opus-5',
+    });
+    // A model that names its provider is used as it is.
+    await adapter.setModel('s', { id: 'amazon-bedrock/eu.anthropic.claude-sonnet-5' });
+    expect(pi.commands('set_model').at(-1)).toMatchObject({
+      provider: 'amazon-bedrock',
+      modelId: 'eu.anthropic.claude-sonnet-5',
+    });
+    // And so on each turn that names one.
+    await adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't1',
+      text: 'go',
+      model: { id: 'eu.anthropic.claude-haiku-4-5-20251001-v1:0' },
+    });
+    await flush();
+    expect(pi.commands('set_model').at(-1)).toMatchObject({
+      provider: 'amazon-bedrock',
+      modelId: 'eu.anthropic.claude-haiku-4-5-20251001-v1:0',
+    });
+  });
+
+  it('still refuses a model without its provider where no login names one', async () => {
+    await expect(start({ model: { id: 'eu.anthropic.claude-opus-5' } })).rejects.toThrow(
+      'Pi names models provider/model; eu.anthropic.claude-opus-5 is not one.'
     );
   });
 
@@ -648,6 +686,103 @@ describe('a turn', () => {
     expect(eventsOf(events, 'turn.completed')).toMatchObject([
       { outcome: 'interrupted', message: 'Session stopped' },
     ]);
+  });
+});
+
+describe('a message sent while a turn runs', () => {
+  const steer = (adapter: ReturnType<typeof createPiAdapter>, text = 'also say hello to john') =>
+    adapter.sendTurn({ sessionId: 's', turnId: 't2', expectedTurnId: 't1', text });
+
+  it('joins the running turn through Pi’s steering queue, which ends once', async () => {
+    const { adapter, events, pi } = await startTurn();
+    expect(adapter.capabilities.steering).toBe(true);
+    expect(await steer(adapter)).toEqual({ turnId: 't2', steeredInto: 't1' });
+    expect(pi.commands('steer')).toMatchObject([{ message: 'also say hello to john' }]);
+    pi.readSteered();
+    pi.emitRecord({ type: 'agent_settled', aborted: false });
+    await flush();
+    expect(eventsOf(events, 'turn.started').map((event) => event.turnId)).toEqual(['t1']);
+    expect(eventsOf(events, 'turn.completed')).toMatchObject([
+      { turnId: 't1', outcome: 'completed' },
+    ]);
+    expect(pi.commands('prompt')).toHaveLength(1);
+    expect(pi.commands('clear_queue')).toEqual([]);
+  });
+
+  it('is not sent into another turn, or when none runs', async () => {
+    const { adapter, pi } = await start();
+    await expect(steer(adapter)).rejects.toBeInstanceOf(SteerNotSentError);
+    await adapter.sendTurn({ sessionId: 's', turnId: 't1', text: 'go' });
+    await flush();
+    await expect(
+      adapter.sendTurn({ sessionId: 's', turnId: 't2', expectedTurnId: 't0', text: 'late' })
+    ).rejects.toBeInstanceOf(SteerNotSentError);
+    expect(pi.commands('steer')).toEqual([]);
+  });
+
+  it('is not sent when Pi refuses it, so the host queues it', async () => {
+    prepare = (pi) =>
+      pi.answer('steer', () => ({ error: 'Extension commands are not allowed with steer' }));
+    const { adapter } = await startTurn();
+    await expect(steer(adapter)).rejects.toThrow(
+      new SteerNotSentError(
+        'Pi did not take the message: Extension commands are not allowed with steer'
+      )
+    );
+  });
+
+  it('runs in the same turn when Pi settles before reading it', async () => {
+    const { adapter, events, pi } = await startTurn();
+    await steer(adapter);
+    pi.emitRecord({ type: 'agent_settled', aborted: false });
+    await flush();
+    expect(pi.commands('clear_queue')).toHaveLength(1);
+    expect(pi.commands('prompt').map((record) => record.message)).toEqual([
+      'go',
+      'also say hello to john',
+    ]);
+    expect(eventsOf(events, 'turn.completed')).toEqual([]);
+    pi.emitRecord({ type: 'agent_settled', aborted: false });
+    await flush();
+    expect(eventsOf(events, 'turn.completed')).toMatchObject([
+      { turnId: 't1', outcome: 'completed' },
+    ]);
+  });
+
+  it('is dropped from Pi’s queue when the turn is interrupted, so the next turn never reads it', async () => {
+    const { adapter, events, pi } = await startTurn();
+    await steer(adapter);
+    await adapter.interruptTurn('s');
+    await flush();
+    expect(eventsOf(events, 'turn.completed')).toMatchObject([{ outcome: 'interrupted' }]);
+    expect(pi.commands('clear_queue')).toHaveLength(1);
+    expect(pi.steering).toEqual([]);
+    expect(pi.commands('prompt')).toHaveLength(1);
+  });
+
+  it('is taken back and refused when Pi settled as it arrived', async () => {
+    const { adapter, events, pi } = await startTurn();
+    pi.answer('steer', (command) => {
+      pi.emitRecord({ type: 'agent_settled', aborted: false });
+      pi.steering.push(String(command.message));
+      return { data: { disposition: 'queued' } };
+    });
+    await expect(steer(adapter)).rejects.toBeInstanceOf(SteerNotSentError);
+    expect(pi.steering).toEqual([]);
+    expect(eventsOf(events, 'turn.completed')).toMatchObject([
+      { turnId: 't1', outcome: 'completed' },
+    ]);
+  });
+
+  it('never answers a permission the turn is waiting on', async () => {
+    const { adapter, events, pi } = await startTurn();
+    askAbout(pi, 'd1', 'bash', { command: 'sleep 5' });
+    await flush();
+    await steer(adapter);
+    await flush();
+    expect(answers(pi)).toEqual([]);
+    expect(eventsOf(events, 'request.opened')).toHaveLength(1);
+    expect(eventsOf(events, 'request.resolved')).toEqual([]);
   });
 });
 
