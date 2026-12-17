@@ -473,6 +473,11 @@
   /* Green as text, for the same reason: upstream's green is 3.6:1 on the light
      card, under AA for the small text it is used in ("Enabled"). */
   --sw-success-text: color-mix(in oklab, var(--sw-success) 80%, var(--sw-foreground));
+  /* Amber as text, and as a warning's outline or bar (Update now's warnings, the
+     interrupted mark): the amber itself is about 2:1 on the light card, so it's
+     mixed toward the scheme's ink, as Console's darker amber is: 5:1 on white, and
+     a light amber on the dark card. */
+  --sw-warning-text: color-mix(in oklab, var(--sw-warning) 60%, var(--sw-foreground));
 }
 
 /* Gateway overrides of upstream values, the same in both schemes. Last in the
@@ -485,16 +490,4 @@
      distinguishable at a glance. */
   --sw-warning: oklch(0.769 0.188 70.08);
   --sw-warning-muted: color-mix(in oklch, var(--sw-warning) 15%, transparent);
-}
-
-/* Amber as text, and as a warning's outline or bar: the amber itself is
-   about 2:1 on the light card, so text and lines take Console's darker amber
-   (Radix amber 11, 4.6:1 on white), the same in both apps, and its light one
-   on the dark card. */
-:root,
-[data-mui-color-scheme="light"] {
-  --sw-warning-text: #ab6400;
-}
-[data-mui-color-scheme="dark"] {
-  --sw-warning-text: #ffca16;
 }
