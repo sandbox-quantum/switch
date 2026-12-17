@@ -337,6 +337,8 @@ def _owned(key: str, wanted: str) -> st.SearchStrategy[tuple[str, ...]]:
         (f"{key}:", *_LIST_AT_THE_MARGIN),
         (f"{key}: [a list,", "  carried over]"),
         (f"{key}: [a list,", "  carried over", "]"),
+        # Its text indented by its indicator, not by its first line.
+        (f"{key}: |2", "    deeper first", "  # a heading, not a comment"),
     ]
     return st.one_of(
         _as_wanted(key, wanted),
@@ -652,6 +654,9 @@ _EDITED = [
         ("description:", "  - |", "    a block", "    # not a comment"),
         ("description:", '  - "quoted and', '#carried over"'),
         ("description: [a list,", "  carried over", "]"),
+        ("description: |2", "    deeper first", "  # a heading"),
+        ("description: >2", "    deeper first", "  # a heading"),
+        ("description: |2-", "    deeper first", "  # a heading"),
     )
 ]
 

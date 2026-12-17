@@ -569,6 +569,11 @@ def _yaml_scalar(value: str) -> str:
     return value
 
 
+#: A block scalar's header, `|` or `>` with an optional chomping sign and an
+#: optional indentation digit, in either order.
+_BLOCK_INDENT_INDICATOR = re.compile(r"[|>][+-]?([1-9])?")
+
+
 def _value_end(lines: list[str], node: yaml.Node) -> int:
     """The line after the last one `node` holds, without the blank lines
     and comments that follow it.
@@ -579,12 +584,18 @@ def _value_end(lines: list[str], node: yaml.Node) -> int:
     where YAML says, even when its last line starts with `#`. A `|` or `>`
     value runs on to the next key; of the lines before that, a `#` line
     indented as deep as its text is its text, and one less deep is a
-    comment."""
+    comment. How deep its text is comes from an indentation indicator
+    (`|2`, `>-3`) where it has one, counted from the list or mapping it is
+    in, as YAML counts it, and otherwise from its first line of text."""
+    # The column of the list or mapping the value is in: the header's own
+    # keys are at the margin.
+    parent_column = 0
     while (
         isinstance(node, yaml.SequenceNode | yaml.MappingNode)
         and node.value
         and not node.flow_style
     ):
+        parent_column = node.start_mark.column
         last = node.value[-1]
         node = last[1] if isinstance(node, yaml.MappingNode) else last
     end_mark = node.end_mark
@@ -595,7 +606,13 @@ def _value_end(lines: list[str], node: yaml.Node) -> int:
     text = [line for line in lines[first:end] if line.strip()]
     if not text:
         return first
-    indent = len(text[0]) - len(text[0].lstrip())
+    indicator = _BLOCK_INDENT_INDICATOR.match(
+        lines[node.start_mark.line], node.start_mark.column
+    )
+    if indicator and indicator.group(1):
+        indent = parent_column + int(indicator.group(1))
+    else:
+        indent = len(text[0]) - len(text[0].lstrip())
     while end > first and (
         not lines[end - 1].strip()
         or (
