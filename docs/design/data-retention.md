@@ -380,8 +380,10 @@ shared claimant is a hint, not proof of a shared person.
      resumed; finishing the request empties it. Only the copy of the bridge
      in the erasure's process forgets them in memory. A copy in another
      process, such as the one holding the bridge, still has their deleted
-     client until they next write, when it finds the client gone and
-     provisions a new one, as a copy that starts later does from the outset;
+     client until it next meets them. When they write, it finds the client
+     gone and provisions a new one, as a copy that starts later does from
+     the outset. A member listing that passes over them as already known
+     only drops the deleted client, and makes no one nameless in its place;
    - deletes the stored files that only their messages carried, with the same
      staged-upload guard as the hourly sweep but no grace period, because
      these files are known to have been attached.

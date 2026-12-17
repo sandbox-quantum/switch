@@ -2181,7 +2181,9 @@ class CollaborationCore:
             added = 0
             for external_user_id, name in joining:
                 # An empty name is someone the adapter knew as a person from
-                # `known_people`; their identity exists, so no name is needed.
+                # `known_people`: their identity exists, so no name is needed,
+                # unless it was erased in another process, when it is dropped
+                # and not made again.
                 if not name and external_user_id not in self._human_actors:
                     continue
                 if name and await self._is_registered_agent(name):
@@ -5605,7 +5607,10 @@ class CollaborationCore:
             )
         human_actor = self._client_lifecycle.get(client_id)
         if human_actor is None:
-            if await self._human_actor_replaced(
+            if not external_username:
+                if await self._human_actor_dropped(external_user_id, client_id):
+                    return None
+            elif await self._human_actor_replaced(
                 external_user_id, external_username, client_id
             ):
                 return await self._ensure_human_in_room(
@@ -5630,7 +5635,10 @@ class CollaborationCore:
             else:
                 await self._room_service.ensure_client_in_room(room_id, client_id)
         except Exception:
-            if await self._human_actor_replaced(
+            if not external_username:
+                if await self._human_actor_dropped(external_user_id, client_id):
+                    return None
+            elif await self._human_actor_replaced(
                 external_user_id, external_username, client_id
             ):
                 return await self._ensure_human_in_room(
@@ -6942,6 +6950,24 @@ class CollaborationCore:
             != client_id
         )
 
+    async def _human_actor_dropped(self, external_user_id: str, client_id: str) -> bool:
+        """Whether the human actor this bridge had for a person, `client_id`,
+        is no longer theirs, asked with no name for them (a member listing
+        that skipped them as `known_people`). One whose row is gone, because
+        they were erased in another process, is dropped and nothing takes its
+        place, as there is no name to give one: they are provisioned afresh
+        when they write. False while its row stands."""
+        lock = self._human_actor_locks.setdefault(external_user_id, asyncio.Lock())
+        async with lock:
+            with tenant_scope(self._bridge_tenant_id):
+                if self._human_actors.get(external_user_id) != client_id:
+                    return True
+                async with self._session_factory() as session:
+                    if await self._client_store.get(session, client_id) is not None:
+                        return False
+                await self._drop_deleted_human_actor(external_user_id, client_id)
+                return True
+
     async def _drop_deleted_human_actor(
         self, external_user_id: str, client_id: str
     ) -> None:
@@ -6956,7 +6982,7 @@ class CollaborationCore:
             await self._client_lifecycle.stop(client_id)
         logger.info(
             "Human actor %s on bridge %s was deleted elsewhere (its person "
-            "was erased); provisioning them afresh",
+            "was erased); dropped it here",
             client_id,
             self._bridge_id,
         )

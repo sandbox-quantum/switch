@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Collection
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
-from switch_core.bridges.collaboration.models import InboundMessage
+from switch_core.bridges.collaboration.models import ChannelMembers, InboundMessage
 from switch_core.clients import workspace_consumer
 from switch_core.db.models import (
     TENANT_ZERO_ID,
@@ -1063,6 +1063,118 @@ class TestPeopleOnThePlatform:
             session_factory, bridge.room_id, client.transport_user_id
         ) == ["after"]
         assert holder.clients.get(erased_client) is None
+
+    @pytest.mark.parametrize("still_running", [True, False])
+    async def test_a_person_erased_through_the_quiet_process_is_not_made_again_by_a_member_listing(
+        self,
+        postgres_url: str,
+        session_factory: async_sessionmaker[AsyncSession],
+        processes: list[Process],
+        platform: Platform,
+        bridge: Bridge,
+        monkeypatch: pytest.MonkeyPatch,
+        still_running: bool,
+    ) -> None:
+        """The holder still remembers the erased person, so a member listing
+        names them without a name, as one does for someone already known.
+        That drops what the holder remembered and makes no one; their next
+        message provisions them afresh, with their name."""
+        holder, quiet = _holder(
+            await _boot_two(postgres_url, session_factory, processes),
+            bridge.bridge_id,
+        )
+        erased_client = await _erase_through(
+            quiet, session_factory, platform, bridge, user_id="U7"
+        )
+        held = holder.bridges.get(bridge.bridge_id)
+        assert held is not None and held._human_actors["U7"] == erased_client
+        if not still_running:
+            await holder.clients.stop(erased_client)
+        asked_knowing: list[set[str]] = []
+
+        async def list_channel_members(
+            channel_id: str, *, known_people: Collection[str] = ()
+        ) -> ChannelMembers:
+            known = set(known_people)
+            asked_knowing.append(known)
+            return ChannelMembers(
+                members={"U7": "" if "U7" in known else "u7"}, complete=False
+            )
+
+        monkeypatch.setattr(held.adapter, "list_channel_members", list_channel_members)
+
+        await held.sync_channel_members(CHANNEL)
+
+        async with session_factory() as session:
+            assert (
+                await session.scalars(
+                    select(ExternalUser).where(
+                        ExternalUser.bridge_id == bridge.bridge_id
+                    )
+                )
+            ).all() == []
+        assert asked_knowing == [{"U7"}]
+        assert "U7" not in held._human_actors
+        assert holder.clients.get(erased_client) is None
+
+        await platform.say(user_id="U7", text="after", ref="m2")
+
+        async with session_factory() as session:
+            person = (
+                await session.scalars(
+                    select(ExternalUser).where(
+                        ExternalUser.bridge_id == bridge.bridge_id
+                    )
+                )
+            ).one()
+            client = await session.get(Client, person.client_id)
+        assert person.external_username == "u7"
+        assert client is not None and client.display_name == "u7"
+        assert await _room_bodies(
+            session_factory, bridge.room_id, client.transport_user_id
+        ) == ["after"]
+
+    async def test_a_known_person_listed_without_a_name_stays_known(
+        self,
+        postgres_url: str,
+        session_factory: async_sessionmaker[AsyncSession],
+        processes: list[Process],
+        platform: Platform,
+        bridge: Bridge,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Someone filed but not running in the holder, listed without a name:
+        their identity still stands, so it is neither dropped nor made again."""
+        holder, _ = _holder(
+            await _boot_two(postgres_url, session_factory, processes),
+            bridge.bridge_id,
+        )
+        held = holder.bridges.get(bridge.bridge_id)
+        assert held is not None
+        filed = await held.ensure_external_user(
+            external_user_id="U8", external_username="u8"
+        )
+        await holder.clients.stop(filed.client_id)
+
+        async def list_channel_members(
+            channel_id: str, *, known_people: Collection[str] = ()
+        ) -> ChannelMembers:
+            return ChannelMembers(members={"U8": ""}, complete=False)
+
+        monkeypatch.setattr(held.adapter, "list_channel_members", list_channel_members)
+
+        await held.sync_channel_members(CHANNEL)
+
+        assert held._human_actors["U8"] == filed.client_id
+        async with session_factory() as session:
+            people = (
+                await session.scalars(
+                    select(ExternalUser.client_id).where(
+                        ExternalUser.bridge_id == bridge.bridge_id
+                    )
+                )
+            ).all()
+        assert people == [filed.client_id]
 
     async def test_a_person_erased_through_the_quiet_process_can_be_filed_again(
         self,

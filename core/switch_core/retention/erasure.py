@@ -247,7 +247,8 @@ class ErasureService:
         The copy of the bridge in this process forgets them in memory. A copy
         in another process (the one holding the bridge, say) still has their
         deleted client until they next write, when it finds the client gone
-        and provisions them afresh; one that starts later loads its people
+        and provisions them afresh (a member listing that passes over them
+        as known only drops it); one that starts later loads its people
         from the database, where they no longer are. What the platform side
         keeps (a linked device's contact) is forgotten whether or not the
         bridge runs here, and is left if that fails: the request's error,
