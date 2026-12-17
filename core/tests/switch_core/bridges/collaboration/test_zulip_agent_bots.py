@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import replace
 
 import pytest
@@ -15,6 +16,7 @@ from switch_core.bridges.collaboration.adapter import (
     AgentIdentityConflict,
     AgentPresentation,
     RequestCard,
+    RichContentFailed,
     RichContentWedged,
     TurnActivity,
 )
@@ -36,6 +38,7 @@ from switch_core.outbound import OutboundPolicy
 
 from .session_fixtures import _turn, open_request
 from .zulip_fakes import (
+    ADMIN,
     BOT_ID,
     CONFIG,
     OWNER_CONFIG,
@@ -771,11 +774,11 @@ async def test_an_owner_no_longer_allowed_is_found_at_the_next_sync(
     adapter, _ = await _holding(zulip)
     assert await adapter.sync_agent_identities([NOTES]) == []
     zulip.users[OWNER_ID]["role"] = 400
+    adapter.agent_bots_retry_seconds = 0.0
     failures = await adapter.sync_agent_identities([NOTES])
     attention = await adapter.attention()
     demoted = await adapter.send_message(str(ops), NOTES.name, "through the bot")
     zulip.users[OWNER_ID]["role"] = 200
-    adapter.agent_bots_retry_seconds = 0.0
     adapter.agent_dm_seconds = 0.01
     adapter.set_listening(False)
     adapter.set_listening(True)
@@ -788,6 +791,108 @@ async def test_an_owner_no_longer_allowed_is_found_at_the_next_sync(
     bot_id = zulip.agent_bot("Notes Helper")["user_id"]
     assert restored is not None
     assert zulip.messages[int(restored)]["sender_id"] == bot_id
+
+
+async def test_an_owner_key_revoked_leaves_every_agent_on_the_switch_bot(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    """The owner's key regenerated in Zulip refuses the owner: as the
+    attention says, every agent posts through the Switch bot, even where its
+    own bot's key still works."""
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _holding(zulip)
+    await adapter.sync_agent_identities([NOTES])
+    zulip.keys[OWNER_ID] = "regenerated"
+    failures = await adapter.sync_agent_identities([NOTES])
+    attention = await adapter.attention()
+    ref = await adapter.send_message(str(ops), NOTES.name, "through the bot")
+    await adapter.stop()
+    assert [name for name, _ in failures] == ["notes-helper"]
+    assert attention is not None and attention.startswith("Switch can't make")
+    assert ref is not None and zulip.messages[int(ref)]["sender_id"] == BOT_ID
+
+
+async def test_an_agent_whose_bot_zulip_failed_to_make_is_tried_again(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    """A bot Zulip failed to make for a moment is made at the next try,
+    without waiting for the bridge to restart or an agent to change."""
+    ops = zulip.add_stream("ops")
+    zulip.fail(
+        "POST",
+        "/api/v1/bots",
+        lambda: error("INTERNAL_SERVER_ERROR", "Server error", status=500),
+    )
+    adapter, _ = await _holding(zulip)
+    adapter.agent_bots_retry_seconds = 0.0
+    failures = await adapter.sync_agent_identities([NOTES])
+    adapter.agent_dm_seconds = 0.01
+    adapter.set_listening(False)
+    adapter.set_listening(True)
+    await until(lambda: NOTES.agent_id in adapter._kept_agent_bots)
+    ref = await adapter.send_message(str(ops), NOTES.name, "made after all")
+    await adapter.stop()
+    assert [name for name, _ in failures] == ["notes-helper"]
+    bot_id = zulip.agent_bot("Notes Helper")["user_id"]
+    assert ref is not None and zulip.messages[int(ref)]["sender_id"] == bot_id
+
+
+async def test_a_rate_limited_sync_is_tried_again_no_sooner_than_zulip_asked(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    zulip.fail("POST", "/api/v1/bots", lambda: rate_limited(120.0))
+    adapter, _ = await _holding(zulip)
+    adapter.agent_bots_retry_seconds = 0.0
+    failures = await adapter.sync_agent_identities([NOTES])
+    retry_at = adapter._agent_bots_retry_at
+    await adapter.stop()
+    assert [name for name, _ in failures] == ["notes-helper"]
+    assert retry_at is not None and retry_at - time.monotonic() > 100
+
+
+async def test_an_agent_made_while_a_sync_runs_keeps_its_bot(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    """The bots a sync deactivates are those kept for agents gone when it
+    began: an agent made part way through is no agent gone."""
+    adapter, _ = await _holding(zulip)
+    gate = asyncio.Event()
+    pictured = adapter.agent_icon_url
+
+    async def slowly(name: str) -> str | None:
+        if name == NOTES.name:
+            await gate.wait()
+        return await pictured(name)
+
+    adapter.agent_icon_url = slowly  # type: ignore[method-assign]
+    syncing = asyncio.create_task(adapter.sync_agent_identities([NOTES]))
+    await until(lambda: NOTES.agent_id in adapter._kept_agent_bots)
+    await adapter.create_agent_identity(DEPLOYER)
+    gate.set()
+    failures = await syncing
+    await adapter.stop()
+    assert failures == []
+    assert zulip.agent_bot("deployer")["is_active"]
+    assert DEPLOYER.agent_id in adapter._kept_agent_bots
+
+
+async def test_a_quiet_copy_asks_zulip_whether_names_must_be_unique(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    """A copy that doesn't hold the bridge hears no change to the
+    organization's settings, so it asks before checking a new name."""
+    zulip.realm["require_unique_names"] = True
+    zulip.add_user(13, "release manager")
+    holder, _ = await _holding(zulip)
+    await holder.sync_agent_identities([NOTES])
+    await holder.stop()
+    quiet, _ = await _quiet_copy(zulip)
+    await quiet.learn_agent_identities([NOTES])
+    with pytest.raises(AgentIdentityConflict):
+        await quiet.check_agent_identity_name(
+            NOTES.agent_id, NOTES.name, "Release Manager"
+        )
+    await quiet.stop()
 
 
 async def test_an_agents_bot_another_account_owns_is_not_taken_over(
@@ -1169,15 +1274,22 @@ async def test_a_rename_to_a_name_zulip_holds_is_refused_before_it_is_made(
     zulip: FakeZulip, icons: list[str]
 ) -> None:
     """Asked before a rename is written: refused where the agent's bot would
-    need a name another account holds, not where its bot shows the agent's
-    display name, which the rename leaves as it is."""
+    need a name another account holds, whether the name or the display name
+    it shows changes, not where its bot keeps the display name it has."""
     zulip.add_user(12, "scribe")
+    zulip.add_user(13, "Release Manager")
     adapter, _ = await _holding(zulip)
     await adapter.sync_agent_identities([NOTES, DEPLOYER])
     with pytest.raises(AgentIdentityConflict):
-        await adapter.check_agent_identity_name(DEPLOYER.agent_id, "scribe")
-    await adapter.check_agent_identity_name(DEPLOYER.agent_id, "releaser")
-    await adapter.check_agent_identity_name(NOTES.agent_id, "scribe")
+        await adapter.check_agent_identity_name(DEPLOYER.agent_id, "scribe", None)
+    with pytest.raises(AgentIdentityConflict):
+        await adapter.check_agent_identity_name(
+            NOTES.agent_id, "notes-helper", "Release Manager"
+        )
+    with pytest.raises(AgentIdentityConflict):
+        await adapter.check_agent_identity_name(DEPLOYER.agent_id, "releaser", "scribe")
+    await adapter.check_agent_identity_name(DEPLOYER.agent_id, "releaser", None)
+    await adapter.check_agent_identity_name(NOTES.agent_id, "scribe", "Notes Helper")
     await adapter.stop()
 
 
@@ -1213,12 +1325,75 @@ async def test_an_icon_zulip_wont_take_leaves_the_bot_as_it_is(
     assert "would not take the icon" in caplog.text
 
 
+async def test_a_bot_deactivated_in_zulip_is_brought_back_at_the_next_sync(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    """A bot Switch knows but the owner no longer has active is let go of
+    and taken up again, not posted as while Zulip refuses it."""
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _holding(zulip)
+    await adapter.sync_agent_identities([NOTES])
+    bot_id = zulip.agent_bot("Notes Helper")["user_id"]
+    zulip.users[bot_id]["is_active"] = False
+    failures = await adapter.sync_agent_identities([NOTES])
+    ref = await adapter.send_message(str(ops), NOTES.name, "back again")
+    await adapter.stop()
+    assert failures == []
+    assert zulip.users[bot_id]["is_active"]
+    assert ref is not None and zulip.messages[int(ref)]["sender_id"] == bot_id
+
+
+async def test_a_bot_handed_to_someone_else_is_no_longer_posted_as(
+    zulip: FakeZulip, icons: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    """A Zulip admin giving the agent's bot to another owner takes it from
+    Switch: the agent posts through the Switch bot, and the sync says
+    whose the bot is now, in the log once however often it tries again."""
+    ops = zulip.add_stream("ops")
+    zulip.add_user(12, "Someone Else")
+    adapter, _ = await _holding(zulip)
+    await adapter.sync_agent_identities([NOTES])
+    bot_id = zulip.agent_bot("Notes Helper")["user_id"]
+    zulip.users[bot_id]["bot_owner_id"] = 12
+    with caplog.at_level(logging.ERROR):
+        failures = await adapter.sync_agent_identities([NOTES])
+        await adapter.sync_agent_identities([NOTES])
+    ref = await adapter.send_message(str(ops), NOTES.name, "whose now")
+    await adapter.stop()
+    assert [(name, type(exc)) for name, exc in failures] == [
+        ("notes-helper", AgentBotElsewhere)
+    ]
+    assert ref is not None and zulip.messages[int(ref)]["sender_id"] == BOT_ID
+    said = [r for r in caplog.records if "belong to Someone Else" in r.getMessage()]
+    assert len(said) == 1
+
+
+async def test_deleting_an_agent_leaves_a_bot_someone_else_owns_active(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    """An owner who is an organization admin may deactivate any bot, so
+    Switch holds itself to the bots the owner owns: one a Zulip admin gave to
+    someone else stays theirs when its agent is deleted."""
+    zulip.add_user(12, "Someone Else")
+    zulip.users[OWNER_ID]["role"] = ADMIN
+    adapter, _ = await _holding(zulip)
+    await adapter.sync_agent_identities([NOTES])
+    bot_id = zulip.agent_bot("Notes Helper")["user_id"]
+    zulip.users[bot_id]["bot_owner_id"] = 12
+    await adapter.sync_agent_identities([NOTES])
+    await adapter.remove_agent_identity(NOTES)
+    await adapter.stop()
+    assert zulip.users[bot_id]["is_active"]
+    assert zulip.sent("DELETE", f"/api/v1/bots/{bot_id}") == []
+
+
 async def test_a_turn_whose_bot_zulip_no_longer_takes_is_said_to_be_stuck_once(
     zulip: FakeZulip, icons: list[str]
 ) -> None:
     """Only a message's author may edit it: a turn posted by a bot Zulip no
-    longer takes can't be redrawn, which is said once, and later redraws
-    ask nothing more of Zulip."""
+    longer takes is tried again once Switch looked for the agents' bots, and
+    is said to be stuck once that finds the bot gone. Later redraws ask
+    nothing more of Zulip."""
     ops = zulip.add_stream("ops")
     adapter, _ = await _holding(zulip)
     await adapter.sync_agent_identities([NOTES])
@@ -1228,6 +1403,11 @@ async def test_a_turn_whose_bot_zulip_no_longer_takes_is_said_to_be_stuck_once(
     )
     assert ref is not None
     zulip.users[bot_id]["is_active"] = False
+    with pytest.raises(RichContentFailed) as first:
+        await adapter.update_rich(
+            str(ops), NOTES.name, ref, TurnActivity([], _turn("completed")), None
+        )
+    assert not isinstance(first.value, RichContentWedged)
     with pytest.raises(RichContentWedged):
         await adapter.update_rich(
             str(ops), NOTES.name, ref, TurnActivity([], _turn("completed")), None
@@ -1240,3 +1420,41 @@ async def test_a_turn_whose_bot_zulip_no_longer_takes_is_said_to_be_stuck_once(
     assert [
         r for r in zulip.requests[asked:] if r.url.path == f"/api/v1/messages/{ref}"
     ] == []
+
+
+async def test_a_turn_a_restarted_copy_cant_place_yet_is_tried_again_not_stuck(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    """A copy that hasn't looked for the agents' bots yet, or may not look
+    again so soon, can't tell an agent's bot it doesn't know from one gone:
+    the redraw is refused to be tried again, and goes through as the bot once
+    the copy has looked."""
+    ops = zulip.add_stream("ops")
+    holder, _ = await _holding(zulip)
+    await holder.sync_agent_identities([NOTES])
+    ref = await holder.post_rich(
+        str(ops), NOTES.name, TurnActivity([], _turn("running")), None
+    )
+    await holder.stop()
+    assert ref is not None
+    bot_id = zulip.agent_bot("Notes Helper")["user_id"]
+    quiet, _ = await _quiet_copy(zulip)
+    with pytest.raises(RichContentFailed) as unknown:
+        await quiet.update_rich(
+            str(ops), NOTES.name, ref, TurnActivity([], _turn("running")), None
+        )
+    assert not isinstance(unknown.value, RichContentWedged)
+    quiet._relearned_at = time.monotonic()
+    quiet._known_agents = [NOTES]
+    with pytest.raises(RichContentFailed) as throttled:
+        await quiet.update_rich(
+            str(ops), NOTES.name, ref, TurnActivity([], _turn("running")), None
+        )
+    assert not isinstance(throttled.value, RichContentWedged)
+    await quiet.learn_agent_identities([NOTES])
+    await quiet.update_rich(
+        str(ops), NOTES.name, ref, TurnActivity([], _turn("completed")), None
+    )
+    await quiet.stop()
+    edits = [r for r in zulip.sent("PATCH", f"/api/v1/messages/{ref}")]
+    assert [zulip.caller_of(r) for r in edits] == [bot_id]

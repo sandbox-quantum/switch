@@ -252,9 +252,11 @@ class AgentBots:
     async def learn(self, agents: Sequence[AgentIdentity]) -> int:
         """Know the bots the owner made for `agents`, with their keys, making
         and changing none, and let go of those of agents no longer among
-        them. Returns how many of the owner's agent bots belong to none of
-        `agents`: they may be another Switch's that shares the owner, so
-        they are left as they are."""
+        them, and of those the owner no longer has active (deactivated, or
+        handed to someone else): `ensure` takes such a bot up again or says
+        whose it is. Returns how many of the owner's agent bots belong to
+        none of `agents`: they may be another Switch's that shares the
+        owner, so they are left as they are."""
         async with self._lock:
             answer = await call(self._owner, "GET", "/api/v1/bots")
             owned = {
@@ -265,8 +267,8 @@ class AgentBots:
             wanted = {short_name(agent.agent_id): agent for agent in agents}
             for agent_id in [
                 agent_id
-                for agent_id in self._bots
-                if short_name(agent_id) not in wanted
+                for agent_id, bot in self._bots.items()
+                if short_name(agent_id) not in wanted or bot.email.lower() not in owned
             ]:
                 await self._forget(agent_id)
             roster: Roster | None = None
@@ -364,8 +366,9 @@ class AgentBots:
         )
 
     async def retire(self, agent_id: str) -> None:
-        """Deactivate the agent's bot, known or not. Its posts stay, under its
-        name."""
+        """Deactivate the agent's bot, known or not, where the owner owns it:
+        one a Zulip admin gave to someone else is theirs, and an owner who is
+        an admin could deactivate it anyway. Its posts stay, under its name."""
         async with self._lock:
             bot = self._bots.get(agent_id)
             if bot is not None:
@@ -373,6 +376,16 @@ class AgentBots:
             else:
                 user = (await self._roster()).of_short_name(short_name(agent_id))
                 if user is None or not user.get("is_active", True):
+                    return
+                if self._owner_id is None:
+                    await self.owner_account()
+                if not user.get("is_bot") or user.get("bot_owner_id") != self._owner_id:
+                    logger.warning(
+                        "The Zulip bot of deleted agent %s (%s) isn't the agent "
+                        "bots owner's, so Switch leaves it active",
+                        agent_id,
+                        user["email"],
+                    )
                     return
                 user_id = int(user["user_id"])
             await call(self._owner, "DELETE", f"/api/v1/bots/{user_id}")

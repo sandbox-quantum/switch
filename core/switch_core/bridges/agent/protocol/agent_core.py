@@ -1513,13 +1513,13 @@ class AgentCore:
             if old_name != new_name:
                 await self._check_renamable(session, agent, new_name)
 
-        if old_name != new_name:
+        if old_name != new_name or old_display_name != new_display_name:
             for collaboration_core in self.collab_lifecycle.bridges_for_tenant(
                 tenant_id
             ):
                 try:
                     await collaboration_core.adapter.check_agent_identity_name(
-                        agent_id, new_name
+                        agent_id, new_name, new_display_name
                     )
                 except AgentIdentityConflict as exc:
                     raise AgentRenameRefused(str(exc)) from exc

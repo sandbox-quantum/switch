@@ -69,6 +69,7 @@ OWNER_CONFIG: dict[str, object] = {
     "owner_email": OWNER_EMAIL,
     "owner_api_key": OWNER_KEY,
 }
+ADMIN = 200
 _MEMBER = 400
 _GUEST = 600
 
@@ -841,7 +842,8 @@ class FakeZulip:
                     realm_name="Example Org",
                 )
             case ("GET", ["users", "me"]):
-                return ok(**self.users[caller])
+                me = self.users[caller]
+                return ok(**me, is_admin=me.get("role", _MEMBER) <= ADMIN)
             case ("GET", ["users", "me", "subscriptions"]):
                 # Unlike a register, this leaves archived channels out.
                 return ok(
@@ -1355,7 +1357,12 @@ class FakeZulip:
         bot = self.users.get(bot_id)
         if bot is None or not bot["is_bot"]:
             return error("BAD_REQUEST", "No such bot")
-        if bot.get("bot_owner_id") != caller:
+        # As Zulip's `access_bot_by_id`: a bot's owner, or an organization
+        # administrator.
+        if (
+            bot.get("bot_owner_id") != caller
+            and self.users[caller].get("role", _MEMBER) > ADMIN
+        ):
             return error("BAD_REQUEST", "Insufficient permission")
         return None
 

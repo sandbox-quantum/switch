@@ -3865,7 +3865,9 @@ class MattermostAdapter(PlatformAdapter):
         async with self._identity_locks.setdefault(agent.agent_id, asyncio.Lock()):
             await self._create_agent_identity(agent.name, agent.description)
 
-    async def check_agent_identity_name(self, agent_id: str, new_name: str) -> None:
+    async def check_agent_identity_name(
+        self, agent_id: str, new_name: str, new_display_name: str | None
+    ) -> None:
         if not self._admin_driver or not self._main_loop:
             return
         # The plural lookup answers an empty list for a free username, where

@@ -2833,9 +2833,12 @@ class PlatformAdapter(ABC):
         """Retire the agent's platform handle. Raises when the platform could
         not be told, so the caller can say the clean-up is outstanding."""
 
-    async def check_agent_identity_name(self, agent_id: str, new_name: str) -> None:
+    async def check_agent_identity_name(
+        self, agent_id: str, new_name: str, new_display_name: str | None
+    ) -> None:
         """Raise `AgentIdentityConflict` if this platform has something other
-        than agent ``agent_id`` holding the handle ``new_name`` would need.
+        than agent ``agent_id`` holding the handle ``new_name`` (or, where the
+        platform names the agent by it, ``new_display_name``) would need.
 
         Asked before a rename is written, so a clash refuses the rename instead
         of leaving the agent renamed in Switch and stranded on the platform.
