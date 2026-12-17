@@ -658,8 +658,9 @@ def _yaml_scalar(value: str) -> str:
 
 
 #: A block scalar's header, `|` or `>` with an optional chomping sign and an
-#: optional indentation digit, in either order.
-_BLOCK_INDENT_INDICATOR = re.compile(r"[|>][+-]?([1-9])?")
+#: optional indentation digit, in either order. YAML puts the node's start at
+#: its tag when it has one (`!!str |2`), so a tag before it is skipped.
+_BLOCK_INDENT_INDICATOR = re.compile(r"(?:![^\s]*[ \t]+)?[|>][+-]?([1-9])?")
 
 
 def _value_end(lines: list[str], node: yaml.Node) -> int:
