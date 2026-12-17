@@ -235,6 +235,7 @@ async def probe_object_client(
     payload = b"switch-skill-storage-probe"
     digest = hashlib.sha256(payload).hexdigest()
     created = False
+    deleted = False
     try:
         await client.put(key, payload, sha256_hex=digest, deadline=deadline)
         created = True
@@ -252,12 +253,20 @@ async def probe_object_client(
             )
         list_prefix = key.rsplit("/", 1)[0] + "/"
         await client.list(list_prefix, deadline=deadline)
+        failed = await client.delete_many([key], deadline=deadline)
+        if failed:
+            raise ObjectStorageMisconfiguredError(
+                f"Skill storage probe delete failed for {key!r} "
+                "(check s3:DeleteObject permission)."
+            )
+        deleted = True
     finally:
-        if created:
+        if created and not deleted:
             try:
                 await client.delete_many([key], deadline=deadline)
             except Exception:
-                # Best-effort cleanup; stale probe objects are swept by `sweep`.
+                # Best-effort cleanup when an earlier probe step failed; stale
+                # probe objects are swept by `sweep`.
                 pass
 
 

@@ -20,6 +20,7 @@ from __future__ import annotations
 import ast
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -31,15 +32,25 @@ CONFIG_PY = Path("core/switch_core/config.py")
 RELEASE = "rel"
 
 
-def render(settings: list[str]) -> subprocess.CompletedProcess[str]:
+def render(
+    settings: list[str],
+    *,
+    values_files: list[str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     args = ["helm", "template", RELEASE, CHART, "-f", BASE]
+    for values_file in values_files or []:
+        args += ["-f", values_file]
     for setting in settings:
         args += ["--set", setting]
     return subprocess.run(args, capture_output=True, text=True, check=False)
 
 
-def core_env_entries(settings: list[str]) -> dict[str, dict[str, Any]]:
-    result = render(settings)
+def core_env_entries(
+    settings: list[str],
+    *,
+    values_files: list[str] | None = None,
+) -> dict[str, dict[str, Any]]:
+    result = render(settings, values_files=values_files)
     if result.returncode != 0:
         raise AssertionError(f"render failed: {result.stderr.strip()}")
     for document in yaml.safe_load_all(result.stdout):
@@ -215,6 +226,41 @@ def check_credentials_secret_with_irsa_annotation_is_refused() -> None:
     )
 
 
+def check_cache_max_bytes_large_yaml_int_from_values_file() -> None:
+    """YAML integers >= 1e6 decode as float64 in Helm; -f must still render a plain integer."""
+    with tempfile.NamedTemporaryFile(
+        mode="w", suffix=".yaml", encoding="utf-8", delete=True
+    ) as tmp:
+        yaml.safe_dump(
+            {
+                "switchCore": {
+                    "skills": {
+                        "storage": {
+                            "mode": "s3",
+                            "s3": {
+                                "bucket": "example-skills-bucket",
+                                "cacheMaxBytes": 67108864,
+                            },
+                        }
+                    }
+                }
+            },
+            tmp,
+        )
+        tmp.flush()
+        env = core_env_entries([], values_files=[tmp.name])
+    assert env["SKILL_S3_CACHE_MAX_BYTES"]["value"] == "67108864", env
+
+    refused(
+        [
+            "switchCore.skills.storage.mode=s3",
+            "switchCore.skills.storage.s3.bucket=example-skills-bucket",
+            "switchCore.skills.storage.s3.cacheMaxBytes=-1",
+        ],
+        "must be at least 0",
+    )
+
+
 CHECKS = [
     check_default_emits_no_skill_storage_env,
     check_s3_mode_renders_all_settings,
@@ -226,6 +272,7 @@ CHECKS = [
     check_bad_prefixes_are_refused,
     check_invalid_addressing_style_is_refused,
     check_credentials_secret_with_irsa_annotation_is_refused,
+    check_cache_max_bytes_large_yaml_int_from_values_file,
 ]
 
 

@@ -8,7 +8,7 @@ import os
 import subprocess
 import sys
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -836,3 +836,39 @@ async def test_resave_repairs_missing_s3_object_even_with_warm_cache(
     )
     async with session_factory() as session:
         assert await cold_store.get_blob(session, digest) == payload
+
+
+async def test_probe_object_client_fails_when_delete_denied_or_returns_failed() -> None:
+    """`probe_object_client` must fail when `s3:DeleteObject` raises or returns
+    item-level failed keys, and must only call `delete_many` once on success."""
+
+    class _ReturnFailedDeleteClient(InMemoryObjectClient):
+        async def delete_many(
+            self, keys: Sequence[str], *, deadline: float | None = None
+        ) -> list[str]:
+            del deadline
+            return list(keys)
+
+    class _RaisingDeleteClient(InMemoryObjectClient):
+        async def delete_many(
+            self, keys: Sequence[str], *, deadline: float | None = None
+        ) -> list[str]:
+            del keys, deadline
+            raise ObjectStorageMisconfiguredError("AccessDenied on DeleteObjects")
+
+    with pytest.raises(ObjectStorageMisconfiguredError, match="s3:DeleteObject"):
+        await probe_object_client(_ReturnFailedDeleteClient(), "probe-prefix")
+
+    with pytest.raises(ObjectStorageMisconfiguredError, match="AccessDenied"):
+        await probe_object_client(_RaisingDeleteClient(), "probe-prefix")
+
+    delete_calls = 0
+
+    def _count_delete(_keys: list[str]) -> None:
+        nonlocal delete_calls
+        delete_calls += 1
+
+    ok_client = InMemoryObjectClient(on_delete=_count_delete)
+    await probe_object_client(ok_client, "probe-prefix")
+    assert delete_calls == 1
+    assert ok_client.objects == {}

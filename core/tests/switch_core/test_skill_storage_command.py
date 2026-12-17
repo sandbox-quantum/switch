@@ -39,6 +39,7 @@ from switch_core.skill_object_client import (
 )
 from switch_core.skill_storage import reset_skill_blob_store, set_skill_blob_store
 from switch_core.skill_storage_admin import (
+    _parser,
     _run_command,
     migrate_blobs,
     status_report,
@@ -874,3 +875,119 @@ async def test_delete_worker_migrate_and_sweep_disable_idle_in_transaction_timeo
         )
     finally:
         event.remove(sync_engine, "before_cursor_execute", _on_execute)
+
+
+async def test_sweep_records_failed_deletes_and_exits_nonzero(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """When `delete_many` returns failed keys across any of sweep's 4 delete
+    paths, those keys are counted in `failed_deletes` (not `deleted_*`), recorded
+    in the audit event, and the CLI exits non-zero."""
+    tid = require_tenant_id()
+    gone_tid = str(uuid.uuid4())
+    db_payload = b"# DB leftover\n"
+    db_digest = hashlib.sha256(db_payload).hexdigest()
+    orphan_digest = hashlib.sha256(b"orphan").hexdigest()
+    gone_digest = hashlib.sha256(b"gone").hexdigest()
+
+    with tenant_scope(tid):
+        async with session_factory() as session:
+            session.add(
+                SkillBlob(
+                    tenant_id=tid,
+                    content_sha256=db_digest,
+                    storage="db",
+                    data=db_payload,
+                    size_bytes=len(db_payload),
+                )
+            )
+            await session.commit()
+
+    class _FailingDeleteClient(InMemoryObjectClient):
+        async def delete_many(
+            self, keys: Any, *, deadline: float | None = None
+        ) -> list[str]:
+            del deadline
+            return list(keys)
+
+    client = _FailingDeleteClient()
+    old_ts = datetime.now(UTC) - timedelta(hours=2)
+    stale_probe = "sf/.probe/stale-token"
+    orphan_key = build_skill_object_key("sf", tid, orphan_digest)
+    db_leftover_key = build_skill_object_key("sf", tid, db_digest)
+    gone_key = build_skill_object_key("sf", gone_tid, gone_digest)
+    client.objects[stale_probe] = (b"probe", old_ts)
+    client.objects[orphan_key] = (b"orphan", old_ts)
+    client.objects[db_leftover_key] = (db_payload, old_ts)
+    client.objects[gone_key] = (b"gone", old_ts)
+
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def _fake_db(_cfg: Any, *, restricted: bool) -> Any:
+        assert restricted is True
+        yield session_factory
+
+    monkeypatch.setattr("switch_core.skill_storage_admin.database", _fake_db)
+    set_skill_blob_store(
+        DefaultSkillBlobStore(
+            write_mode="s3",
+            object_client=client,
+            key_prefix="sf",
+            cache_max_bytes=0,
+        )
+    )
+    try:
+        cfg = SwitchConfig(
+            db_host="127.0.0.1",
+            db_port="5432",
+            db_user="switch_app",
+            db_password="pw",
+            db_name="switch",
+            id_server_name="switch.local",
+            agent_registration_token="token",
+            secret_keys="k1:" + "x" * 40,
+            controller_token_secret="c" * 40,
+            gateway_admin_email="admin@example.com",
+            gateway_admin_password="pw",
+            skill_storage="s3",
+            skill_s3_bucket="sweep-fail-bucket",
+            skill_s3_prefix="sf",
+        )
+        args = _parser().parse_args(["sweep", "--execute"])
+        rc = await _run_command(cfg, args)
+        assert rc == 1
+        out = json.loads(capsys.readouterr().out)
+        assert out["deleted_stale_probes"] == 0
+        assert out["deleted_orphans"] == 0
+        assert out["deleted_db_leftovers"] == 0
+        assert out["deleted_unknown_workspace_objects"] == 0
+        assert sorted(out["failed_deletes"]) == sorted(
+            [stale_probe, orphan_key, db_leftover_key, gone_key]
+        )
+
+        with no_tenant():
+            async with session_factory() as session:
+                ev = (
+                    (
+                        await session.execute(
+                            select(ServerAuditEvent).where(
+                                ServerAuditEvent.action
+                                == ServerAuditAction.SKILL_STORAGE_SWEPT,
+                                ServerAuditEvent.target_id == "sf",
+                            )
+                        )
+                    )
+                    .scalars()
+                    .one()
+                )
+                assert ev is not None
+                assert ev.details["deleted_stale_probes"] == 0
+                assert ev.details["deleted_orphans"] == 0
+                assert ev.details["deleted_db_leftovers"] == 0
+                assert ev.details["deleted_unknown_workspace_objects"] == 0
+                assert ev.details["failed_deletes"] == 4
+    finally:
+        reset_skill_blob_store()

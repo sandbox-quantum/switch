@@ -120,6 +120,7 @@ class SweepReport:
     deleted_db_leftovers: list[str] = field(default_factory=list)
     deleted_unknown_workspace_objects: list[str] = field(default_factory=list)
     deleted_stale_probes: list[str] = field(default_factory=list)
+    failed_deletes: list[str] = field(default_factory=list)
     kept_fresh_probes: list[str] = field(default_factory=list)
     unrecognized_keys: list[str] = field(default_factory=list)
 
@@ -526,8 +527,13 @@ async def sweep_objects(
                     and current_time - obj.last_modified > _PROBE_MAX_AGE
                 ):
                     if execute:
-                        await client.delete_many([obj.key], deadline=None)
-                    report.deleted_stale_probes.append(obj.key)
+                        failed = await client.delete_many([obj.key], deadline=None)
+                        if failed:
+                            report.failed_deletes.extend(failed)
+                        else:
+                            report.deleted_stale_probes.append(obj.key)
+                    else:
+                        report.deleted_stale_probes.append(obj.key)
                 else:
                     report.kept_fresh_probes.append(obj.key)
             elif kind == "blob" and tid is not None and digest is not None:
@@ -588,13 +594,23 @@ async def sweep_objects(
                                     == _FOREIGN_KEY_VIOLATION
                                 ):
                                     await session.rollback()
-                                    await client.delete_many([key], deadline=None)
-                                    report.deleted_unknown_workspace_objects.append(key)
+                                    failed = await client.delete_many(
+                                        [key], deadline=None
+                                    )
+                                    if failed:
+                                        report.failed_deletes.extend(failed)
+                                    else:
+                                        report.deleted_unknown_workspace_objects.append(
+                                            key
+                                        )
                                     continue
                                 raise
                             if inserted is not None:
-                                await client.delete_many([key], deadline=None)
-                                report.deleted_orphans.append(key)
+                                failed = await client.delete_many([key], deadline=None)
+                                if failed:
+                                    report.failed_deletes.extend(failed)
+                                else:
+                                    report.deleted_orphans.append(key)
                         finally:
                             await session.rollback()
                     elif row == "db":
@@ -614,8 +630,11 @@ async def sweep_objects(
                                 )
                             ).scalar_one_or_none()
                             if locked_storage == "db":
-                                await client.delete_many([key], deadline=None)
-                                report.deleted_db_leftovers.append(key)
+                                failed = await client.delete_many([key], deadline=None)
+                                if failed:
+                                    report.failed_deletes.extend(failed)
+                                else:
+                                    report.deleted_db_leftovers.append(key)
                         finally:
                             await session.rollback()
     except BaseException as exc:
@@ -640,6 +659,7 @@ async def sweep_objects(
                                 report.deleted_unknown_workspace_objects
                             ),
                             "deleted_stale_probes": len(report.deleted_stale_probes),
+                            "failed_deletes": len(report.failed_deletes),
                             "unrecognized_keys": len(report.unrecognized_keys),
                             **({"error": error_msg} if error_msg is not None else {}),
                             PLATFORM_OPERATOR_COMMAND: True,
@@ -864,13 +884,14 @@ async def _run_command(config: SwitchConfig, args: argparse.Namespace) -> int:
                                 sw_report.deleted_unknown_workspace_objects
                             ),
                             "deleted_stale_probes": len(sw_report.deleted_stale_probes),
+                            "failed_deletes": sw_report.failed_deletes,
                             "kept_fresh_probes": len(sw_report.kept_fresh_probes),
                             "unrecognized_keys": sw_report.unrecognized_keys,
                         },
                         indent=2,
                     )
                 )
-                return 0
+                return 1 if sw_report.failed_deletes else 0
     except ObjectStorageError as exc:
         print_refusal(CommandRefused(str(exc)))
         return 1

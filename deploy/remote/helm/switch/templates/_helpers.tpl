@@ -1322,10 +1322,7 @@ the default chart render stays unchanged.
 {{- end -}}
 {{- $cacheMaxBytesStr := "" -}}
 {{- if and (not (kindIs "invalid" $cacheMaxBytes)) (ne (toString $cacheMaxBytes) "") -}}
-{{- $cacheMaxBytesStr = toString $cacheMaxBytes -}}
-{{- if not (regexMatch "^[0-9]+$" $cacheMaxBytesStr) -}}
-{{- fail (printf "switchCore.skills.storage.s3.cacheMaxBytes must be a non-negative integer. Got %q." $cacheMaxBytesStr) -}}
-{{- end -}}
+{{- $cacheMaxBytesStr = include "switch.skillLimitInt" (dict "name" "switchCore.skills.storage.s3.cacheMaxBytes" "value" $cacheMaxBytes "min" 0) -}}
 {{- end -}}
 {{- $saAnnotations := (.Values.switchCore.serviceAccount | default dict).annotations | default dict -}}
 {{- if and $credentialsSecret (index $saAnnotations "eks.amazonaws.com/role-arn") -}}
