@@ -14,14 +14,24 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.addressing import owner_only_policy
+from switch_core.bridges.agent.agent_change_requests import apply_change_request
+from switch_core.bridges.agent.operations import skills as agent_skills_module
 from switch_core.bridges.agent.operations.callctx import CallContext, call_context
 from switch_core.bridges.agent.operations.context import init_operations_protocol
-from switch_core.bridges.agent.operations.skills import save_skill
+from switch_core.bridges.agent.operations.skills import (
+    attach_skill,
+    detach_skill,
+    save_skill,
+)
+from switch_core.clients.agent_admin import ChangeRequest
 from switch_core.db.models import Skill, TenantMember, User, require_tenant_id
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.gateway import skills as skills_module
+from switch_core.skills_service import skill_attach_digest
+from switch_core.telemetry.attribution import attributed
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import TelemetryRecord
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
@@ -67,6 +77,8 @@ class _EmittedCase:
     expected: dict[str, Any]
     secrets: list[str]
     expect_age_days: bool = False
+    expect_agent_ref: bool = False
+    expect_agent_attribution: bool = False
 
 
 def _serialise_records(records: list[TelemetryRecord]) -> str:
@@ -306,6 +318,212 @@ async def _door_agent_save_update(
     )
 
 
+async def _door_gateway_attach(
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+) -> _EmittedCase:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-gw-att")
+        grace = await _add_member(session, "grace-gw-att")
+        grace_agent = await add_agent(
+            session, name="grace-gw-att-agent", owner_id=grace.id
+        )
+        grace_agent.metadata_ = {"known_agent_type": "codex"}
+        skill = await _seed_skill(session, ada, read_visibility="public")
+        await session.commit()
+
+    sink.sent.clear()
+    async with _gateway_client(sf, user_ref=[grace]) as client:
+        resp = await client.post(f"/gateway/agents/{grace_agent.id}/skills/{skill.id}")
+        assert resp.status_code == 201, resp.text
+
+    return _EmittedCase(
+        event="skill_attached",
+        expected={
+            "known_agent_type": "codex",
+            "attached_by_kind": "user",
+            "skill_owner": "other",
+        },
+        secrets=[
+            _SEED_SLUG,
+            _SEED_TITLE,
+            skill.id,
+            grace_agent.id,
+            ada.id,
+            grace.id,
+        ],
+        expect_agent_ref=True,
+    )
+
+
+async def _door_agent_attach(
+    sf: async_sessionmaker[AsyncSession],
+    telemetry: TelemetryService,
+    sink: RecordingSink,
+) -> _EmittedCase:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-ag-att")
+        agent = await add_agent(session, name="ada-ag-att-agent", owner_id=ada.id)
+        agent.addressing_policy = owner_only_policy([]).model_dump()
+        agent.metadata_ = {"known_agent_type": "claude-code"}
+        skill = await _seed_skill(session, ada, read_visibility="private")
+        await session.commit()
+
+    init_operations_protocol(_SkillToolProtocol(sf, telemetry))  # type: ignore[arg-type]
+    sink.sent.clear()
+    with call_context(CallContext(agent_id=agent.id, session_key=None, session=None)):
+        res = await attach_skill(name=_SEED_SLUG)
+    assert res["attached"] is True
+
+    return _EmittedCase(
+        event="skill_attached",
+        expected={
+            "known_agent_type": "claude-code",
+            "attached_by_kind": "agent",
+            "skill_owner": "self",
+        },
+        secrets=[_SEED_SLUG, _SEED_TITLE, skill.id, agent.id, ada.id],
+        expect_agent_ref=True,
+    )
+
+
+async def _door_held_attach(
+    sf: async_sessionmaker[AsyncSession],
+    telemetry: TelemetryService,
+    sink: RecordingSink,
+) -> _EmittedCase:
+    extra_files = {"references/guide.md": "steps\n"}
+    async with sf() as session:
+        ada = await _add_member(session, "ada-held-att")
+        grace = await _add_member(session, "grace-held-att")
+        grace_agent = await add_agent(
+            session, name="grace-held-att-agent", owner_id=grace.id
+        )
+        grace_agent.metadata_ = {"known_agent_type": "codex"}
+        skill = await _seed_skill(
+            session, ada, read_visibility="public", files=extra_files
+        )
+        tenant_id = require_tenant_id()
+        await session.commit()
+
+    digest = skill_attach_digest(
+        slug=skill.slug,
+        title=skill.title,
+        description=skill.description,
+        content=_SEED_CONTENT,
+        files=extra_files,
+    )
+    req = ChangeRequest(
+        requested_by_id=grace_agent.id,
+        requested_by=grace_agent.name,
+        requested_by_label=grace_agent.name,
+        owner_id=grace.id,
+        owner_name=grace.name,
+        agent_name=grace_agent.name,
+        agent_id=grace_agent.id,
+        asks_to=f"attach skill to {grace_agent.name}",
+        fields=("skills",),
+        summary=("attach skill",),
+        before={},
+        action={
+            "kind": "skill_attach",
+            "tenant_id": tenant_id,
+            "agent_id": grace_agent.id,
+            "skill_id": skill.id,
+            "attach_digest": digest,
+            "files": sorted(extra_files.keys()),
+            "actor_agent_name": grace_agent.name,
+        },
+    )
+
+    protocol = _SkillToolProtocol(sf, telemetry)
+    sink.sent.clear()
+    # Bind a different attribution beforehand so the test fails if
+    # `_apply_skill_attach` omits its `attributed("agent", person=None)` wrap.
+    with attributed("web", person=ada.id):
+        await apply_change_request(protocol, req)  # type: ignore[arg-type]
+
+    return _EmittedCase(
+        event="skill_attached",
+        expected={
+            "known_agent_type": "codex",
+            "attached_by_kind": "agent",
+            "skill_owner": "other",
+        },
+        secrets=[
+            _SEED_SLUG,
+            _SEED_TITLE,
+            skill.id,
+            grace_agent.id,
+            ada.id,
+            grace.id,
+        ],
+        expect_agent_ref=True,
+        expect_agent_attribution=True,
+    )
+
+
+async def _door_gateway_detach(
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+) -> _EmittedCase:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-gw-det")
+        agent = await add_agent(session, name="ada-gw-det-agent", owner_id=ada.id)
+        agent.metadata_ = {"known_agent_type": "codex"}
+        skill = await _seed_skill(session, ada)
+        await _STORE.attach_to_agent(session, agent.id, skill.id)
+        await session.commit()
+
+    sink.sent.clear()
+    async with _gateway_client(sf, user_ref=[ada]) as client:
+        resp = await client.delete(f"/gateway/agents/{agent.id}/skills/{skill.id}")
+        assert resp.status_code == 204, resp.text
+
+    return _EmittedCase(
+        event="skill_detached",
+        expected={
+            "known_agent_type": "codex",
+            "detached_by_kind": "user",
+        },
+        secrets=[_SEED_SLUG, _SEED_TITLE, skill.id, agent.id, ada.id],
+        expect_agent_ref=True,
+    )
+
+
+async def _door_agent_detach(
+    sf: async_sessionmaker[AsyncSession],
+    telemetry: TelemetryService,
+    sink: RecordingSink,
+) -> _EmittedCase:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-ag-det")
+        agent = await add_agent(session, name="ada-ag-det-agent", owner_id=ada.id)
+        agent.addressing_policy = owner_only_policy([]).model_dump()
+        agent.metadata_ = {"known_agent_type": "claude-code"}
+        skill = await _seed_skill(session, ada)
+        await _STORE.attach_to_agent(session, agent.id, skill.id)
+        await session.commit()
+
+    init_operations_protocol(_SkillToolProtocol(sf, telemetry))  # type: ignore[arg-type]
+    sink.sent.clear()
+    with call_context(CallContext(agent_id=agent.id, session_key=None, session=None)):
+        res = await detach_skill(name=_SEED_SLUG)
+    assert res["attached"] is False
+
+    return _EmittedCase(
+        event="skill_detached",
+        expected={
+            "known_agent_type": "claude-code",
+            "detached_by_kind": "agent",
+        },
+        secrets=[_SEED_SLUG, _SEED_TITLE, skill.id, agent.id, ada.id],
+        expect_agent_ref=True,
+    )
+
+
 async def _door_skill_deleted(
     sf: async_sessionmaker[AsyncSession],
     _telemetry: TelemetryService,
@@ -510,6 +728,11 @@ _SUCCESS_DOORS: list[
     ("gateway_patch", _door_gateway_patch),
     ("gateway_reimport", _door_gateway_reimport),
     ("agent_save_update", _door_agent_save_update),
+    ("gateway_attach", _door_gateway_attach),
+    ("agent_attach", _door_agent_attach),
+    ("held_attach", _door_held_attach),
+    ("gateway_detach", _door_gateway_detach),
+    ("agent_detach", _door_agent_detach),
     ("gateway_delete", _door_skill_deleted),
     ("gateway_share", _door_skill_shared),
     ("gateway_unshare", _door_skill_unshared),
@@ -547,7 +770,13 @@ async def test_each_door_emits_expected_skill_event(
     if case.expect_age_days:
         age = props.pop("age_days")
         assert isinstance(age, float) and age >= 0.0
+    if case.expect_agent_ref:
+        ref = props.pop("agent_ref")
+        assert isinstance(ref, str) and len(ref) == 32
     assert props == case.expected
+    if case.expect_agent_attribution:
+        assert record.properties["source"] == "agent"
+        assert record.identity == {}
 
     serialised = _serialise_records(records)
     for secret in case.secrets:
@@ -557,8 +786,128 @@ async def test_each_door_emits_expected_skill_event(
 # ── Nothing-sent table: refused or unchanged actions ─────────────────────────
 
 
+async def _noop_attach_unreadable_skill(
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+    _monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-unread")
+        grace = await _add_member(session, "grace-unread")
+        grace_agent = await add_agent(
+            session, name="grace-unread-agent", owner_id=grace.id
+        )
+        skill = await _seed_skill(session, ada, read_visibility="private")
+        await session.commit()
+
+    sink.sent.clear()
+    async with _gateway_client(sf, user_ref=[grace]) as client:
+        resp = await client.post(f"/gateway/agents/{grace_agent.id}/skills/{skill.id}")
+        assert resp.status_code == 404
+
+
+async def _noop_attach_already_attached(
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+    _monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-reatt")
+        agent = await add_agent(session, name="ada-reatt-agent", owner_id=ada.id)
+        skill = await _seed_skill(session, ada)
+        await _STORE.attach_to_agent(session, agent.id, skill.id)
+        await session.commit()
+
+    sink.sent.clear()
+    async with _gateway_client(sf, user_ref=[ada]) as client:
+        resp = await client.post(f"/gateway/agents/{agent.id}/skills/{skill.id}")
+        assert resp.status_code == 201
+
+
+async def _noop_detach_not_attached(
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+    _monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-redet")
+        agent = await add_agent(session, name="ada-redet-agent", owner_id=ada.id)
+        skill = await _seed_skill(session, ada)
+        await session.commit()
+
+    sink.sent.clear()
+    async with _gateway_client(sf, user_ref=[ada]) as client:
+        resp = await client.delete(f"/gateway/agents/{agent.id}/skills/{skill.id}")
+        assert resp.status_code == 204
+
+
+async def _noop_agent_attach_held_for_owner(
+    sf: async_sessionmaker[AsyncSession],
+    telemetry: TelemetryService,
+    sink: RecordingSink,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-hold-noop")
+        grace = await _add_member(session, "grace-hold-noop")
+        grace_agent = await add_agent(
+            session, name="grace-hold-noop-agent", owner_id=grace.id
+        )
+        grace_agent.addressing_policy = owner_only_policy([]).model_dump()
+        skill = await _seed_skill(
+            session,
+            ada,
+            read_visibility="public",
+            files={"references/guide.md": "steps\n"},
+        )
+        await session.commit()
+
+    async def _fake_room() -> str:
+        return "room-1"
+
+    async def _fake_hold(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {"status": "pending_approval"}
+
+    monkeypatch.setattr(agent_skills_module, "require_connected_room", _fake_room)
+    monkeypatch.setattr(agent_skills_module, "hold_skill_attach", _fake_hold)
+    init_operations_protocol(_SkillToolProtocol(sf, telemetry))  # type: ignore[arg-type]
+    sink.sent.clear()
+    with call_context(
+        CallContext(agent_id=grace_agent.id, session_key=None, session=None)
+    ):
+        res = await attach_skill(skill_id=skill.id)
+    assert res["held"] is True
+    assert res["attached"] is False
+
+
+async def _noop_agent_tool_refused_non_owner(
+    sf: async_sessionmaker[AsyncSession],
+    telemetry: TelemetryService,
+    sink: RecordingSink,
+    _monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-non-owner")
+        # Default addressing_policy allows others, so without an owner turn
+        # `save_skill` refuses with PermissionError.
+        agent = await add_agent(session, name="ada-non-owner-agent", owner_id=ada.id)
+        await session.commit()
+
+    init_operations_protocol(_SkillToolProtocol(sf, telemetry))  # type: ignore[arg-type]
+    sink.sent.clear()
+    with call_context(CallContext(agent_id=agent.id, session_key=None, session=None)):
+        with pytest.raises(PermissionError):
+            await save_skill(name=_SEED_SLUG, content="# Refused\n")
+
+
 async def _noop_create_slug_taken(
-    sf: async_sessionmaker[AsyncSession], sink: RecordingSink
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+    _monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async with sf() as session:
         ada = await _add_member(session, "ada-dup-slug")
@@ -575,7 +924,10 @@ async def _noop_create_slug_taken(
 
 
 async def _noop_import_preview(
-    sf: async_sessionmaker[AsyncSession], sink: RecordingSink
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+    _monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async with sf() as session:
         ada = await _add_member(session, "ada-imp-prev")
@@ -598,7 +950,10 @@ async def _noop_import_preview(
 
 
 async def _noop_reimport_preview(
-    sf: async_sessionmaker[AsyncSession], sink: RecordingSink
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+    _monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async with sf() as session:
         ada = await _add_member(session, "ada-reimp-prev")
@@ -617,7 +972,10 @@ async def _noop_reimport_preview(
 
 
 async def _noop_patch_no_change(
-    sf: async_sessionmaker[AsyncSession], sink: RecordingSink
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+    _monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async with sf() as session:
         ada = await _add_member(session, "ada-patch-noop")
@@ -634,7 +992,10 @@ async def _noop_patch_no_change(
 
 
 async def _noop_share_while_sharing_off(
-    sf: async_sessionmaker[AsyncSession], sink: RecordingSink
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+    _monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async with sf() as session:
         ada = await _add_member(session, "ada-off")
@@ -649,7 +1010,10 @@ async def _noop_share_while_sharing_off(
 
 
 async def _noop_share_kept_copy(
-    sf: async_sessionmaker[AsyncSession], sink: RecordingSink
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+    _monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async with sf() as session:
         ada = await _add_member(session, "ada-kc-share")
@@ -671,7 +1035,10 @@ async def _noop_share_kept_copy(
 
 
 async def _noop_delete_kept_copy_in_use(
-    sf: async_sessionmaker[AsyncSession], sink: RecordingSink
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+    _monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async with sf() as session:
         ada = await _add_member(session, "ada-kc-del")
@@ -693,7 +1060,10 @@ async def _noop_delete_kept_copy_in_use(
 
 
 async def _noop_share_already_shared(
-    sf: async_sessionmaker[AsyncSession], sink: RecordingSink
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+    _monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async with sf() as session:
         ada = await _add_member(session, "ada-reshare")
@@ -707,7 +1077,10 @@ async def _noop_share_already_shared(
 
 
 async def _noop_unshare_private(
-    sf: async_sessionmaker[AsyncSession], sink: RecordingSink
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+    _monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async with sf() as session:
         ada = await _add_member(session, "ada-reunshare")
@@ -721,7 +1094,10 @@ async def _noop_unshare_private(
 
 
 async def _noop_sharing_setting_unchanged(
-    sf: async_sessionmaker[AsyncSession], sink: RecordingSink
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+    _monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async with sf() as session:
         admin = await _add_member(session, "admin-same", role="admin")
@@ -739,13 +1115,26 @@ async def _noop_sharing_setting_unchanged(
 _NOTHING_SENT_CASES: list[
     tuple[
         str,
-        Callable[[async_sessionmaker[AsyncSession], RecordingSink], Awaitable[None]],
+        Callable[
+            [
+                async_sessionmaker[AsyncSession],
+                TelemetryService,
+                RecordingSink,
+                pytest.MonkeyPatch,
+            ],
+            Awaitable[None],
+        ],
     ]
 ] = [
     ("create_slug_taken", _noop_create_slug_taken),
     ("import_preview", _noop_import_preview),
     ("reimport_preview", _noop_reimport_preview),
     ("patch_no_change", _noop_patch_no_change),
+    ("attach_unreadable_skill", _noop_attach_unreadable_skill),
+    ("attach_already_attached", _noop_attach_already_attached),
+    ("detach_not_attached", _noop_detach_not_attached),
+    ("agent_attach_held_for_owner", _noop_agent_attach_held_for_owner),
+    ("agent_tool_refused_non_owner", _noop_agent_tool_refused_non_owner),
     ("share_while_sharing_off", _noop_share_while_sharing_off),
     ("share_kept_copy", _noop_share_kept_copy),
     ("delete_kept_copy_in_use", _noop_delete_kept_copy_in_use),
@@ -763,7 +1152,13 @@ _NOTHING_SENT_CASES: list[
 async def test_refused_or_unchanged_emits_nothing(
     case_name: str,
     run_case: Callable[
-        [async_sessionmaker[AsyncSession], RecordingSink], Awaitable[None]
+        [
+            async_sessionmaker[AsyncSession],
+            TelemetryService,
+            RecordingSink,
+            pytest.MonkeyPatch,
+        ],
+        Awaitable[None],
     ],
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
@@ -771,8 +1166,102 @@ async def test_refused_or_unchanged_emits_nothing(
     telemetry, sink = recording_telemetry()
     monkeypatch.setattr(skills_module, "current_telemetry", lambda: telemetry)
 
-    await run_case(session_factory, sink)
+    await run_case(session_factory, telemetry, sink, monkeypatch)
 
     assert _skill_records(sink) == [], (
         f"{case_name}: unexpected {[r.name for r in sink.sent]}"
     )
+
+
+# ── Rollback and consent ─────────────────────────────────────────────────────
+
+
+async def test_gateway_attach_rollback_emits_nothing(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    telemetry, sink = recording_telemetry()
+    monkeypatch.setattr(skills_module, "current_telemetry", lambda: telemetry)
+
+    async with session_factory() as session:
+        ada = await _add_member(session, "ada-rb-gw")
+        agent = await add_agent(session, name="ada-rb-gw-agent", owner_id=ada.id)
+        skill = await _seed_skill(session, ada)
+        await session.commit()
+
+    async def _fail_notify(*_args: Any, **_kwargs: Any) -> dict[str, int]:
+        raise RuntimeError("notify failed before commit")
+
+    monkeypatch.setattr(skills_module, "_notify_agent_skills_changed", _fail_notify)
+    sink.sent.clear()
+    async with _gateway_client(session_factory, user_ref=[ada]) as client:
+        with pytest.raises(RuntimeError, match="notify failed before commit"):
+            await client.post(f"/gateway/agents/{agent.id}/skills/{skill.id}")
+
+    assert _skill_records(sink) == []
+
+
+async def test_agent_attach_rollback_emits_nothing(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    telemetry, sink = recording_telemetry()
+
+    async with session_factory() as session:
+        ada = await _add_member(session, "ada-rb-ag")
+        agent = await add_agent(session, name="ada-rb-ag-agent", owner_id=ada.id)
+        agent.addressing_policy = owner_only_policy([]).model_dump()
+        await _seed_skill(session, ada)
+        await session.commit()
+
+    async def _fail_notify(*_args: Any, **_kwargs: Any) -> dict[str, int]:
+        raise RuntimeError("notify failed before commit")
+
+    monkeypatch.setattr(
+        agent_skills_module, "notify_agent_skills_changed", _fail_notify
+    )
+    init_operations_protocol(_SkillToolProtocol(session_factory, telemetry))  # type: ignore[arg-type]
+    sink.sent.clear()
+    with call_context(CallContext(agent_id=agent.id, session_key=None, session=None)):
+        with pytest.raises(RuntimeError, match="notify failed before commit"):
+            await attach_skill(name=_SEED_SLUG)
+
+    assert _skill_records(sink) == []
+
+
+async def test_disabled_telemetry_emits_nothing(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sink = RecordingSink()
+    disabled = TelemetryService(
+        sink=sink,
+        enabled=False,
+        client_id="deployment-uuid",
+        version="1.0.0",
+        telemetry_environment="prod",
+        telemetry_internal=False,
+        deployment_kind="switch_cloud",
+        pseudonyms=Pseudonyms(bytes(32)),
+    )
+    monkeypatch.setattr(skills_module, "current_telemetry", lambda: disabled)
+
+    async with session_factory() as session:
+        ada = await _add_member(session, "ada-no-consent")
+        agent = await add_agent(session, name="ada-no-consent-agent", owner_id=ada.id)
+        agent.addressing_policy = owner_only_policy([]).model_dump()
+        await session.commit()
+
+    async with _gateway_client(session_factory, user_ref=[ada]) as client:
+        resp = await client.post(
+            "/gateway/skills",
+            json={"slug": "no-consent-gw", "content": "# Private\n"},
+        )
+        assert resp.status_code == 201
+
+    init_operations_protocol(_SkillToolProtocol(session_factory, disabled))  # type: ignore[arg-type]
+    with call_context(CallContext(agent_id=agent.id, session_key=None, session=None)):
+        saved = await save_skill(name="no-consent-agent", content="# Private\n")
+    assert saved["created"] is True
+
+    assert sink.sent == []

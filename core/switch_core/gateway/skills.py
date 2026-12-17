@@ -85,6 +85,7 @@ from switch_core.skills_service import (
     SkillAttachLimitError,
     SkillNotReadable,
     attach_skill_for_user,
+    remove_skill_from_agent,
     store_new_skill,
     store_skill_changes,
 )
@@ -2297,6 +2298,8 @@ async def attach_skill_to_agent(
                 user_id=user.id,
                 agent_id=agent_id,
                 skill_id=skill_id,
+                attached_by_kind="user",
+                telemetry=current_telemetry(),
                 store=store,
                 definition_store=_definition_store,
             )
@@ -2347,10 +2350,17 @@ async def detach_skill_from_agent(
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
 ) -> Response:
-    await _require_owned_agent(session, agent_store, agent_id, user)
+    agent = await _require_owned_agent(session, agent_store, agent_id, user)
     try:
         # Detaching a kept copy from its last agent deletes the copy.
-        removed = await store.detach_from_agent(session, agent_id, skill_id)
+        removed = await remove_skill_from_agent(
+            session,
+            agent,
+            skill_id,
+            detached_by_kind="user",
+            telemetry=current_telemetry(),
+            store=store,
+        )
         revisions = (
             await _notify_agent_skills_changed(session, [agent_id]) if removed else {}
         )

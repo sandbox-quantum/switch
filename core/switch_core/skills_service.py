@@ -40,7 +40,12 @@ from switch_core.skill_validation import (
     is_executable_skill_file,
 )
 from switch_core.telemetry.service import TelemetryService
-from switch_core.telemetry.skills import report_skill_created, report_skill_updated
+from switch_core.telemetry.skills import (
+    report_skill_attached,
+    report_skill_created,
+    report_skill_detached,
+    report_skill_updated,
+)
 
 _SKILL_STORE = SkillStore()
 _DEFINITION_STORE = AgentDefinitionStore()
@@ -296,6 +301,8 @@ async def attach_skill_for_user(
     user_id: str,
     agent_id: str,
     skill_id: str,
+    attached_by_kind: Literal["user", "agent"],
+    telemetry: TelemetryService | None,
     store: SkillStore = _SKILL_STORE,
     definition_store: AgentDefinitionStore = _DEFINITION_STORE,
     hold_shared_extra_files: bool = False,
@@ -393,4 +400,33 @@ async def attach_skill_for_user(
         store=store,
         definition_store=definition_store,
     )
+    if added:
+        report_skill_attached(
+            session,
+            telemetry,
+            agent=locked_agent,
+            skill=locked_skill,
+            attached_by_kind=attached_by_kind,
+        )
     return locked_skill, added
+
+
+async def remove_skill_from_agent(
+    session: AsyncSession,
+    agent: Agent,
+    skill_id: str,
+    *,
+    detached_by_kind: Literal["user", "agent"],
+    telemetry: TelemetryService | None,
+    store: SkillStore = _SKILL_STORE,
+) -> bool:
+    """Detach `skill_id` from `agent` and schedule `skill_detached` on commit."""
+    removed = await store.detach_from_agent(session, agent.id, skill_id)
+    if removed:
+        report_skill_detached(
+            session,
+            telemetry,
+            agent=agent,
+            detached_by_kind=detached_by_kind,
+        )
+    return removed
