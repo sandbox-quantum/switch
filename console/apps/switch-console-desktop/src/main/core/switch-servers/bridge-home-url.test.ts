@@ -26,6 +26,7 @@ function bridge(overrides: Partial<RemoteBridge>): RemoteBridge {
     receivesWebhooks: false,
     webhookUrl: null,
     commands: {},
+    keepsRoomsOnDelete: false,
     ...overrides,
   };
 }

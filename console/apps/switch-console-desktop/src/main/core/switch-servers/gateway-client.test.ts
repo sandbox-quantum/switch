@@ -618,6 +618,7 @@ describe('room creation', () => {
         receivesWebhooks: false,
         webhookUrl: null,
         commands: {},
+        keepsRoomsOnDelete: false,
       },
       {
         id: 'b2',
@@ -646,6 +647,7 @@ describe('room creation', () => {
         receivesWebhooks: false,
         webhookUrl: null,
         commands: {},
+        keepsRoomsOnDelete: false,
       },
     ]);
   });
@@ -1475,7 +1477,10 @@ describe('deleteBridge', () => {
   it('DELETEs the bridge and reports it deleted', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ ok: true }) as never);
 
-    await expect(deleteBridge(SERVER, 'b1')).resolves.toEqual({ kind: 'deleted' });
+    await expect(deleteBridge(SERVER, 'b1')).resolves.toEqual({
+      kind: 'deleted',
+      leftBehind: null,
+    });
 
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, { method: string }];
     expect(url).toBe('https://switch.example.com/gateway/collaborations/b1');

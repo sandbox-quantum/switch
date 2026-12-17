@@ -21,7 +21,8 @@ export function describeError(error: unknown, fallback: string): string {
  * What to call when a link dialog closed while a linked phone's connection was
  * still starting: `read` then runs every few seconds for about a minute, so
  * the connection shows up without a reload. Calling it again starts the minute
- * over; it stops when the page goes away.
+ * over; it stops when the page goes away, and a call after that (a dialog
+ * going away with the page, whose cleanup runs after the page's) does nothing.
  */
 export function useRereadWhileStarting(read: () => void): () => void {
   const latest = useRef(read);
@@ -29,8 +30,16 @@ export function useRereadWhileStarting(read: () => void): () => void {
     latest.current = read;
   });
   const stop = useRef<(() => void) | null>(null);
-  useEffect(() => () => stop.current?.(), []);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      stop.current?.();
+    };
+  }, []);
   return useCallback(() => {
+    if (!alive.current) return;
     stop.current?.();
     stop.current = rereadWhileStarting(() => latest.current());
   }, []);

@@ -877,6 +877,13 @@ export type RemoteBridge = {
    * Empty on a server predating the field.
    */
   commands: Record<string, string>;
+  /**
+   * Whether deleting it keeps its rooms in Switch, no longer linked to the
+   * platform, with their messages up to then deleted 30 days later, rather
+   * than deleting them: a Signal connection made by an earlier release.
+   * False on a server predating the field, which deleted them.
+   */
+  keepsRoomsOnDelete: boolean;
 };
 
 /**
@@ -1067,12 +1074,16 @@ export type DeleteBridgeParams = {
  * — the gateway deletes the rooms first — so this is not the inverse of
  * attaching one, and a caller must have said so before asking.
  *
+ * `leftBehind` is what disconnecting left that the server can't remove, in
+ * its words for the admin (an account on a daemon whose app is turned off
+ * here), or null when nothing is.
+ *
  * `not-found` is its own case rather than a success: a bridge that is already
  * absent is usually another operator's deletion, and reporting it as done hides
  * a mistyped id just as effectively.
  */
 export type DeleteBridgeResult =
-  | { kind: 'deleted' }
+  | { kind: 'deleted'; leftBehind: string | null }
   | { kind: 'unauthenticated' }
   | { kind: 'forbidden' }
   | { kind: 'not-found' }

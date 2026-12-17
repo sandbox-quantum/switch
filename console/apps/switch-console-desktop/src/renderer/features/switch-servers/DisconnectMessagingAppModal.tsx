@@ -25,6 +25,8 @@ type DisconnectMessagingAppModalArgs = {
   bridgeId: string;
   bridgeDisplayName: string;
   bridgeType: string;
+  /** `RemoteBridge.keepsRoomsOnDelete`. */
+  keepsRoomsOnDelete: boolean;
 };
 
 type Props = BaseModalProps<void> & DisconnectMessagingAppModalArgs;
@@ -47,6 +49,7 @@ export const DisconnectMessagingAppModal = observer(function DisconnectMessaging
   bridgeId,
   workspaceId,
   bridgeType,
+  keepsRoomsOnDelete,
   onSuccess,
   onClose,
 }: Props) {
@@ -72,10 +75,14 @@ export const DisconnectMessagingAppModal = observer(function DisconnectMessaging
     bridgeDisplayName,
     bridgeType,
     installState,
+    keepsRoomsOnDelete,
   });
   const [confirmText, setConfirmText] = useState('');
   const [isDeleting, setIsDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // What the disconnect left that the server can't remove, said before the
+  // dialog closes: nothing else tells the admin.
+  const [leftBehind, setLeftBehind] = useState<string | null>(null);
 
   const typeConfirmed = confirmText.trim() === bridgeDisplayName.trim();
 
@@ -90,12 +97,37 @@ export const DisconnectMessagingAppModal = observer(function DisconnectMessaging
         setIsDeleting(false);
         return;
       }
+      if (result.leftBehind !== null) {
+        setLeftBehind(result.leftBehind);
+        return;
+      }
       onSuccess();
     } catch (cause) {
       setError(failureText(cause, 'Could not disconnect the messaging app.'));
       setIsDeleting(false);
     }
   }, [typeConfirmed, workspaceId, bridgeId, onSuccess]);
+
+  if (leftBehind !== null) {
+    return (
+      <>
+        <DialogHeader showCloseButton={false}>
+          <div className="flex items-center gap-2">
+            <TriangleAlert className="size-4 text-amber-500" />
+            <DialogTitle>Disconnected “{bridgeDisplayName}”</DialogTitle>
+          </div>
+        </DialogHeader>
+        <DialogContentArea className="space-y-3 pt-0">
+          <p className="text-sm text-foreground" role="alert">
+            {leftBehind}
+          </p>
+        </DialogContentArea>
+        <DialogFooter>
+          <Button onClick={() => onSuccess()}>Done</Button>
+        </DialogFooter>
+      </>
+    );
+  }
 
   return (
     <>

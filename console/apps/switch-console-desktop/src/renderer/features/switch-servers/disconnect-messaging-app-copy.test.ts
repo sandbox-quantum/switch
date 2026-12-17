@@ -7,6 +7,7 @@ describe('disconnectMessagingAppParagraphs', () => {
       bridgeDisplayName: 'Acme',
       bridgeType: 'slack',
       installState: 'not-installed',
+      keepsRoomsOnDelete: false,
     }).join(' ');
     expect(text).toContain('deletes every Switch room');
   });
@@ -16,6 +17,7 @@ describe('disconnectMessagingAppParagraphs', () => {
       bridgeDisplayName: 'Acme',
       bridgeType: 'slack',
       installState: 'installed',
+      keepsRoomsOnDelete: false,
     }).join(' ');
     expect(text).toContain('not deleted');
     expect(text).not.toContain('deletes every Switch room');
@@ -26,6 +28,7 @@ describe('disconnectMessagingAppParagraphs', () => {
       bridgeDisplayName: 'Contoso',
       bridgeType: 'teams',
       installState: 'installed',
+      keepsRoomsOnDelete: false,
     }).join(' ');
     expect(text).toContain('leaves every team');
     expect(text).toContain('Microsoft Entra admin center');
@@ -37,6 +40,7 @@ describe('disconnectMessagingAppParagraphs', () => {
         bridgeDisplayName: 'Acme',
         bridgeType: 'teams',
         installState,
+        keepsRoomsOnDelete: false,
       }).join(' ');
       expect(text).toContain('deletes every Switch room');
     }
@@ -47,6 +51,7 @@ describe('disconnectMessagingAppParagraphs', () => {
       bridgeDisplayName: 'Telegram',
       bridgeType: 'telegram',
       installState: 'installed',
+      keepsRoomsOnDelete: false,
     }).join(' ');
 
     expect(text).toContain('Every chat connected through Telegram is disconnected');
@@ -60,6 +65,7 @@ describe('disconnectMessagingAppParagraphs', () => {
       bridgeDisplayName: '+15550100',
       bridgeType: 'signal',
       installState: 'installed',
+      keepsRoomsOnDelete: false,
     }).join(' ');
 
     expect(text).toContain('deletes its copy of the +15550100 account');
@@ -73,10 +79,27 @@ describe('disconnectMessagingAppParagraphs', () => {
       bridgeDisplayName: 'Signal',
       bridgeType: 'signal',
       installState: 'not-installed',
+      keepsRoomsOnDelete: false,
     }).join(' ');
 
     expect(text).toContain('deletes every Switch room');
     expect(text).toContain('stays on your signal-cli daemon');
     expect(text).toContain('Settings → Linked devices');
+  });
+
+  it('says a connection the server says keeps its rooms keeps them, however it goes', () => {
+    for (const installState of [null, 'unknown', 'not-installed'] as const) {
+      const text = disconnectMessagingAppParagraphs({
+        bridgeDisplayName: '+15550100',
+        bridgeType: 'signal',
+        installState,
+        keepsRoomsOnDelete: true,
+      }).join(' ');
+
+      expect(text).toContain('Its Switch rooms stay in Switch');
+      expect(text).toContain('deleted 30 days later');
+      expect(text).not.toContain('deletes every Switch room');
+      expect(text).toContain('stays on your signal-cli daemon');
+    }
   });
 });

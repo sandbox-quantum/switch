@@ -90,6 +90,7 @@ function bridge(patch: Partial<RemoteBridge> = {}): RemoteBridge {
     receivesWebhooks: false,
     webhookUrl: null,
     commands: {},
+    keepsRoomsOnDelete: false,
     ...patch,
   };
 }

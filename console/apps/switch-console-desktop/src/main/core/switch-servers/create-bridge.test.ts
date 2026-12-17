@@ -110,6 +110,7 @@ describe('createBridgeOnServer', () => {
         receivesWebhooks: false,
         webhookUrl: null,
         commands: {},
+        keepsRoomsOnDelete: false,
       },
     });
   });

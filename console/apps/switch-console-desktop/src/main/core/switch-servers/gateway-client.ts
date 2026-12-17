@@ -2713,6 +2713,8 @@ type BridgeJson = {
   webhook_url?: string | null;
   // Absent on a server predating it; Console then spells commands itself.
   commands?: Record<string, string>;
+  // Absent on a server predating it, which deleted every bridge's rooms.
+  keeps_rooms_on_delete?: boolean;
 };
 
 /** The button the server offers for an attention, or none for one this build does not know. */
@@ -2746,6 +2748,7 @@ function mapBridge(b: BridgeJson): RemoteBridge {
     receivesWebhooks: b.receives_webhooks ?? false,
     webhookUrl: b.webhook_url ?? null,
     commands: b.commands ?? {},
+    keepsRoomsOnDelete: b.keeps_rooms_on_delete ?? false,
   };
 }
 
@@ -3177,7 +3180,7 @@ export async function deleteBridge(
       authenticated: true,
       method: 'DELETE',
     });
-    return { kind: 'deleted' };
+    return { kind: 'deleted', leftBehind: null };
   } catch (cause) {
     if (cause instanceof GatewayError) {
       if (cause.kind === 'unauthorized') return { kind: 'unauthenticated' };
@@ -3404,11 +3407,15 @@ export async function fetchMessagingAppInstalls(
 export async function deleteMessagingAppInstall(
   server: SwitchServer,
   installId: string
-): Promise<void> {
-  await gatewayFetch(server, `/messaging-apps/installs/${encodeURIComponent(installId)}`, {
-    authenticated: true,
-    method: 'DELETE',
-  });
+): Promise<{ leftBehind: string | null }> {
+  const res = await gatewayFetch(
+    server,
+    `/messaging-apps/installs/${encodeURIComponent(installId)}`,
+    { authenticated: true, method: 'DELETE' }
+  );
+  // Absent on a server predating it.
+  const json = (await res.json()) as { left_behind?: string | null };
+  return { leftBehind: json.left_behind ?? null };
 }
 
 /** The gateway `IdentityClaimant` wire shape. `verified` is absent from a

@@ -19,6 +19,14 @@ export const LINK_POLL_INTERVAL_MS = 3000;
  */
 export const LINK_SETUP_STALL_MS = 60_000;
 
+/**
+ * How long after its code stops working a link that ended (expired, or
+ * cancelled elsewhere) is still read: the daemon waits on a phone that scanned
+ * the code for longer than the code lasts, and if the phone finishes, Switch
+ * removes what it linked and says on the link to remove it from the phone.
+ */
+export const LINK_LATE_FINISH_MS = 45_000;
+
 /** What linking a device needs from the app showing it: how it reaches the server and reads failures. */
 export type DeviceLinkHost = {
   /** Keeps one workspace's lookups apart from another's. */
@@ -69,6 +77,15 @@ function settled(link: DeviceLink | undefined, target: DeviceLinkTarget): boolea
     case 'official':
       return link.bridgeId !== null && link.confirmation?.confirmed === true;
   }
+}
+
+/** Whether a link that ended may yet say the phone finished linking as it ended (`LINK_LATE_FINISH_MS`). */
+function mayEndLate(link: DeviceLink | undefined, deadline: number): boolean {
+  return (
+    (link?.status === 'expired' || link?.status === 'cancelled') &&
+    link.error === null &&
+    Date.now() < deadline + LINK_LATE_FINISH_MS
+  );
 }
 
 /** Whether `link` is what `onLinked` is called for. */
@@ -222,6 +239,7 @@ export function LinkDevicePanel({
   const [cancelling, setCancelling] = useState(false);
   const [cancelProblem, setCancelProblem] = useState<string | null>(null);
   const started = phase.kind === 'showing' ? phase.started : null;
+  const deadline = phase.kind === 'showing' ? phase.deadline : 0;
   const linkId = started?.id ?? null;
 
   const query = useQuery({
@@ -232,7 +250,9 @@ export function LinkDevicePanel({
         : host.readLink(platform, linkId),
     enabled: linkId !== null,
     refetchInterval: (q) =>
-      linkId !== null && !settled(q.state.data, target) ? LINK_POLL_INTERVAL_MS : false,
+      linkId !== null && (!settled(q.state.data, target) || mayEndLate(q.state.data, deadline))
+        ? LINK_POLL_INTERVAL_MS
+        : false,
     retry: false,
     gcTime: 0,
   });
@@ -439,13 +459,21 @@ export function LinkDevicePanel({
     );
   }
 
+  // Set on a link that ended as the phone finished, once Switch removed what
+  // the phone linked: what the phone still shows has to be removed there.
+  const endedError = status === 'expired' || status === 'cancelled' ? (link?.error ?? null) : null;
+
   if (status === 'waiting_for_scan' || status === 'expired') {
     return withStatus(
-      'Code expired.',
+      endedError === null ? 'Code expired.' : `Code expired: ${endedError}`,
       <div className="flex flex-col gap-3">
-        <p className="text-sm">
-          The code expired before the phone linked. Each code works once, for a short time.
-        </p>
+        {endedError === null ? (
+          <p className="text-sm">
+            The code expired before the phone linked. Each code works once, for a short time.
+          </p>
+        ) : (
+          <p className="text-sm text-destructive">{endedError}</p>
+        )}
         <p className="text-xs text-foreground-muted">
           {label} keeps listening for an expired code for a little while, so a new one can take a
           moment.
@@ -463,7 +491,7 @@ export function LinkDevicePanel({
   if (status === 'failed' || status === 'cancelled' || link === undefined) {
     const ended =
       status === 'cancelled'
-        ? cancelledText(target)
+        ? (endedError ?? cancelledText(target))
         : (link?.error ?? `Linking ${label} did not finish.`);
     return withStatus(
       status === 'cancelled' ? 'Link cancelled.' : `Linking failed: ${ended}`,
