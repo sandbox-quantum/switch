@@ -882,6 +882,8 @@ class KubeApi:
     def last_template_image(self, namespace: str) -> str | None:
         """The box image in the pod template `scale` last read for this box,
         without another call."""
+        if not NAMESPACE_RE.fullmatch(namespace):
+            raise ValueError("not a user box namespace")
         return self._template_images.get(namespace)
 
     def set_replicas(self, namespace: str, replicas: int) -> None:
@@ -1208,7 +1210,7 @@ class CoreApi:
         start_steps: dict[str, float] | None = None,
     ) -> None:
         self._call(
-            f"/machines/{machine_id}/observation",
+            f"/machines/{UUID(machine_id)}/observation",
             {
                 # Only when reported: a Core without the fields refuses unknown ones.
                 **({"evictions": evictions} if evictions is not None else {}),

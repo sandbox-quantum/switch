@@ -624,6 +624,8 @@ def test_scale_and_set_replicas_name_a_user_box_namespace_only():
             api.scale(namespace)
         with pytest.raises(ValueError, match="not a user box namespace"):
             api.set_replicas(namespace, 1)
+        with pytest.raises(ValueError, match="not a user box namespace"):
+            api.last_template_image(namespace)
     assert seen == [
         ("GET", "/apis/apps/v1/namespaces/agents-user-b/statefulsets/box/scale", None),
         ("GET", "/apis/apps/v1/namespaces/agents-user-b/statefulsets/box", None),
