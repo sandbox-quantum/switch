@@ -1848,8 +1848,11 @@ def _status_tasks(
 
 
 def _task_details(item: Item) -> str | None:
-    """What a call reported, as the card under its line shows it."""
-    return plain_text(item.text) if item.text else None
+    """What opens under a task's line: what main's status names the call by
+    (its command, the file it edits, or its tool), then anything it reported.
+    Hosts send no output for calls today, so it is usually the first alone."""
+    parts = [plain_text(item.title) if item.title else "", plain_text(item.text)]
+    return "\n".join(part for part in parts if part.strip()) or None
 
 
 def _task_line(task: _Task) -> str:
