@@ -1723,7 +1723,7 @@ def _now_title(items: list[Item], turn: TurnUpsert, awaiting: str | None) -> str
 
 
 # The most tasks the status lists one by one; the rest are counted.
-_TASKS_SHOWN = 10
+_TASKS_SHOWN = 5
 # The last card, holding the turn's own clock and counts.
 _TURN_CARD = "switch-turn"
 
@@ -1936,7 +1936,7 @@ def _now_cards(
     *,
     tasks: int,
 ) -> list[dict[str, Any]]:
-    """What the expanded status shows: one card per task, the first ten of
+    """What the expanded status shows: one card per task, the first five of
     them, then a count of those left out, then the turn's own card
     (`_turn_card`), which counts `tasks`."""
     shown_active = active[:_TASKS_SHOWN]
