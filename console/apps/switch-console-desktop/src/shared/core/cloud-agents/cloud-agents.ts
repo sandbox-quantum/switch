@@ -13,6 +13,7 @@ export const cloudVersionSchema = z.object({
   target: z.string().nullable(),
   up_to_date: z.boolean().optional(),
   on_hold: z.boolean().optional(),
+  held_back: z.boolean().optional(),
   update_available: z.boolean(),
   can_update: z.boolean(),
   busy_agents: z.number().int().nonnegative(),

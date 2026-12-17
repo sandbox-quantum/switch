@@ -126,6 +126,27 @@ describe('the version line', () => {
   });
 });
 
+describe('a version that did not start here', () => {
+  it('says so in place of Update now, until a new version is out', () => {
+    show(
+      updating(
+        'failed',
+        { held_back: true, update_available: false, can_update: false },
+        { error: 'start_failed' }
+      )
+    );
+    expect(section()).toHaveTextContent(
+      "This version didn't start on your cloud device, so it's staying on 0.3.0. It will update once a fixed version is out."
+    );
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('offers Update now again for a newer version', () => {
+    show(version({ held_back: false, target: '0.5.0' }));
+    expect(button('Update now')).toBeEnabled();
+  });
+});
+
 describe('the confirm dialogs', () => {
   it('when idle: one Update now, focused, no warning about stopping replies', async () => {
     const { start, onChanged } = show(version());

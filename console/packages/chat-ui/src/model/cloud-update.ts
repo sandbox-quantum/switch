@@ -62,6 +62,11 @@ export type CloudVersion = {
   up_to_date?: boolean;
   /** The rollout is paused or stopped. Absent from a server that predates it. */
   on_hold?: boolean;
+  /**
+   * The target didn't start on this device and it was moved back: not offered
+   * again until a new version is out. Absent from a server that predates it.
+   */
+  held_back?: boolean;
   update_available: boolean;
   /** Whether the person looking may update it now. */
   can_update: boolean;
@@ -88,6 +93,7 @@ export type CloudUpdateRequest = {
 export type CloudUpdateRefusal =
   | 'not_owner'
   | 'not_available'
+  | 'held_back'
   | 'target_changed'
   | 'in_progress'
   | 'limit'
@@ -115,6 +121,7 @@ const REFUSALS: Record<string, CloudUpdateRefusal> = {
   // Someone else's cloud device, answered as one that isn't there.
   not_found: 'not_owner',
   not_available: 'not_available',
+  held_back: 'held_back',
   target_changed: 'target_changed',
   in_progress: 'in_progress',
   limit: 'limit',
@@ -157,6 +164,8 @@ export function refusalCode(body: unknown): string | null {
 export const REFUSAL_TEXT: Record<CloudUpdateRefusal, string | null> = {
   not_owner: 'Only the person who owns this cloud device can update it.',
   not_available: "There's no update to install right now.",
+  held_back:
+    "This version didn't start on your cloud device. It will update once a fixed version is out.",
   target_changed: null,
   in_progress: 'An update is already in progress.',
   limit: 'Too many update requests. Try again in a minute.',
@@ -273,6 +282,7 @@ export type UpdateView =
   | { kind: 'current' }
   | { kind: 'version' }
   | { kind: 'on-hold' }
+  | { kind: 'held-back' }
   | { kind: 'available'; canUpdate: boolean }
   | { kind: 'asleep'; canUpdate: boolean }
   | { kind: 'asleep-moving' }
@@ -294,6 +304,9 @@ export function updateView(
 ): UpdateView {
   const update = version.update;
   const offered = version.update_available;
+  // That version didn't start here: said in place of the failed card, until a new one is out.
+  if (version.held_back && update?.state !== 'waiting' && update?.state !== 'restarting')
+    return { kind: 'held-back' };
   const canUpdate = offered && version.can_update;
   if (update) {
     switch (update.state) {

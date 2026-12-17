@@ -163,6 +163,17 @@ export function CloudUpdateSection({
     case 'version':
       body = versionLine(null);
       break;
+    case 'held-back':
+      body = (
+        <>
+          {versionLine(null)}
+          <p role="status" className="text-[13px] text-foreground">
+            This version didn't start on your cloud device, so it's staying on{' '}
+            {releaseName(current)}. It will update once a fixed version is out.
+          </p>
+        </>
+      );
+      break;
     case 'on-hold':
       body = versionLine('An update is on hold');
       break;
