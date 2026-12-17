@@ -228,6 +228,88 @@ async def test_one_switch_deleted_is_missing_from_then_on(
     assert (await _rows(rls_harness, daemon))["aci-1"].missing_since is None
 
 
+async def test_deleted_after_a_listing_left_it_out_it_is_missing_from_the_deletion(
+    rls_harness: RLSHarness,
+) -> None:
+    """The daemon had left it out before Switch deleted it: it is forgotten
+    `forget_missing_after` from the deletion, not from that first miss."""
+    daemon = _daemon()
+    store = MessagingDaemonStore()
+    async with rls_harness.restricted() as session:
+        await store.record_linked(session, daemon=daemon, aci="aci-1")
+        await session.commit()
+    missed = await _now(rls_harness)
+    assert await _note(rls_harness, daemon, set(), missed) == {"aci-1"}
+
+    async with rls_harness.restricted() as session:
+        await store.note_deleted(session, daemon=daemon, aci="aci-1")
+        await session.commit()
+    deleted_at = (await _rows(rls_harness, daemon))["aci-1"].missing_since
+    assert deleted_at is not None and deleted_at > missed
+
+    await _note(rls_harness, daemon, set(), missed + _FORGET)
+    assert set(await _rows(rls_harness, daemon)) == {"aci-1"}
+    await _note(rls_harness, daemon, set(), deleted_at + _FORGET)
+    assert await _rows(rls_harness, daemon) == {}
+
+
+async def test_one_switch_ended_and_the_daemon_could_not_delete_is_kept_until_it_is(
+    rls_harness: RLSHarness,
+) -> None:
+    """The daemon could not load it to delete it, so its files may still be
+    on the volume: kept however long listings leave it out, as one a link
+    of Switch's made, for the sweep to delete once a listing names it.
+    Deleted then, it is forgotten as any other."""
+    daemon = _daemon()
+    store = MessagingDaemonStore()
+    async with rls_harness.restricted() as session:
+        await store.record_linked(session, daemon=daemon, aci="aci-1")
+        await session.commit()
+    missed = await _now(rls_harness)
+    assert await _note(rls_harness, daemon, set(), missed) == {"aci-1"}
+    async with rls_harness.restricted() as session:
+        await store.mark_delete_on_sight(session, daemon=daemon, aci="aci-1")
+        await session.commit()
+
+    assert await _note(rls_harness, daemon, set(), missed + 10 * _FORGET) == (
+        frozenset()
+    )
+    async with rls_harness.restricted() as session:
+        assert set(await store.linked(session, daemon=daemon)) == {"aci-1"}
+
+    await _note(rls_harness, daemon, {"aci-1"}, missed + 11 * _FORGET)
+    async with rls_harness.restricted() as session:
+        await store.note_deleted(session, daemon=daemon, aci="aci-1")
+        await session.commit()
+    row = (await _rows(rls_harness, daemon))["aci-1"]
+    assert row.delete_on_sight_since is None
+    assert row.missing_since is not None
+    await _note(rls_harness, daemon, set(), row.missing_since + _FORGET)
+    assert await _rows(rls_harness, daemon) == {}
+
+
+async def test_one_marked_with_nothing_known_of_it_is_recorded_as_switchs(
+    rls_harness: RLSHarness,
+) -> None:
+    """Listings had left it out long enough that it was forgotten before
+    Switch ended it. Linked again, the files are the new link's, and the
+    mark goes."""
+    daemon = _daemon()
+    store = MessagingDaemonStore()
+    async with rls_harness.restricted() as session:
+        await store.mark_delete_on_sight(session, daemon=daemon, aci="aci-1")
+        await session.commit()
+        assert set(await store.linked(session, daemon=daemon)) == {"aci-1"}
+    later = await _now(rls_harness) + 10 * _FORGET
+    assert await _note(rls_harness, daemon, set(), later) == frozenset()
+    assert set(await _rows(rls_harness, daemon)) == {"aci-1"}
+
+    async with rls_harness.restricted() as session:
+        await store.record_linked(session, daemon=daemon, aci="aci-1")
+        await session.commit()
+    assert (await _rows(rls_harness, daemon))["aci-1"].delete_on_sight_since is None
+
+
 async def test_one_a_link_recorded_after_the_listing_was_asked_for_is_kept(
     rls_harness: RLSHarness,
 ) -> None:

@@ -534,7 +534,7 @@ class MessagingAppInstaller(ABC):
         """
         return None
 
-    async def release(self, *, external_workspace_id: str) -> None:
+    async def release(self, *, external_workspace_id: str) -> str | None:
         """Take the app out of a workspace whose install is being disconnected.
 
         The counterpart of `revoke` for a platform with no per-install token,
@@ -547,7 +547,8 @@ class MessagingAppInstaller(ABC):
         must be safe to run twice. A no-op where there is nothing on
         the platform to undo. Best effort: raise `MessagingInstallError` to
         say what was left behind, and the disconnect is refused so it can be
-        tried again.
+        tried again. What it left that need not refuse the disconnect, in
+        words for whoever ended the install, it returns; None when nothing.
         """
         return None
 

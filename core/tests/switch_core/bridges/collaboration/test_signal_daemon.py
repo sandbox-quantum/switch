@@ -139,7 +139,7 @@ async def test_accounts_are_listed_with_and_without_numbers(
 async def test_delete_local_account_data_ignores_registration(
     fake: FakeSignalCli,
 ) -> None:
-    await fake.daemon().delete_local_account_data(ACI)
+    assert await fake.daemon().delete_local_account_data(ACI) == "deleted"
     assert fake.calls[-1] == (
         "deleteLocalAccountData",
         {"ignoreRegistered": True, "account": ACI},
@@ -153,7 +153,7 @@ async def test_deleting_an_account_the_daemon_lacks_succeeds(
     """signal-cli makes an empty account to delete, so asking again after
     the account went is no error."""
     gone = "11111111-2222-4333-8444-555555555555"
-    await fake.daemon().delete_local_account_data(gone)
+    assert await fake.daemon().delete_local_account_data(gone) == "deleted"
     assert fake.answered("deleteLocalAccountData") == [
         ({"ignoreRegistered": True, "account": gone}, {})
     ]
@@ -163,17 +163,20 @@ async def test_deleting_an_account_the_daemon_lacks_succeeds(
 async def test_no_such_account_is_believed_only_once_the_list_agrees(
     fake: FakeSignalCli, still_listed: bool
 ) -> None:
+    """Not listed, the daemon doesn't hold the account loaded, and says
+    nothing was deleted: signal-cli 0.14.11 answers -32602 when it could not
+    load the account's files, which are then still on its volume."""
     account = ACI if still_listed else "11111111-2222-4333-8444-555555555555"
     fake.answer(
         "deleteLocalAccountData",
-        error=(-32602, "Specified account does not exist", None),
+        error=(-32602, "Failed to load the given account", None),
     )
     if still_listed:
         with pytest.raises(SignalDaemonError) as raised:
             await fake.daemon().delete_local_account_data(account)
         assert raised.value.code == -32602
     else:
-        await fake.daemon().delete_local_account_data(account)
+        assert await fake.daemon().delete_local_account_data(account) == "not_held"
     assert [name for name, _ in fake.calls] == [
         "deleteLocalAccountData",
         "listAccounts",

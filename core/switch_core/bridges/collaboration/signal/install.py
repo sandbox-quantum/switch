@@ -214,14 +214,20 @@ class SignalInstaller(MessagingAppInstaller):
             )
         return normalize_aci(account)
 
-    async def release(self, *, external_workspace_id: str) -> None:
+    async def release(self, *, external_workspace_id: str) -> str | None:
         """Delete the daemon's copy of the account: its keys, sessions and
         messages, and note that Switch deleted it, so the upkeep does not
         take the daemon leaving it out for a fault. Already gone counts as
-        done. Any other failure leaves the keys on the daemon and refuses the
-        disconnect, to be tried again."""
+        done. A daemon that could not load the account, and does not hold
+        it, deletes nothing: the disconnect goes ahead, the account is
+        marked for the upkeep to delete once the daemon lists it again, and
+        the operator is warned and the admin told. Any other failure leaves
+        the keys on the daemon and refuses the disconnect, to be tried
+        again."""
         try:
-            await self._daemon.delete_local_account_data(external_workspace_id)
+            deletion = await self._daemon.delete_local_account_data(
+                external_workspace_id
+            )
         except SignalDaemonError as exc:
             raise MessagingInstallError(
                 f"The server's Signal daemon would not delete account "
@@ -234,6 +240,29 @@ class SignalInstaller(MessagingAppInstaller):
                 f"account {external_workspace_id} ({exc!r}). Its keys are still "
                 "on the daemon; disconnect again to retry."
             ) from exc
+        if deletion == "not_held":
+            async with self._session_factory() as session:
+                await self._daemon_accounts.mark_delete_on_sight(
+                    session, daemon=SERVER_DAEMON, aci=external_workspace_id
+                )
+                await session.commit()
+            logger.warning(
+                "The server's Signal daemon deleted nothing of Signal account %s "
+                "as its install ended: it could not load the account and does "
+                "not hold it, so the account's keys may still be on its volume. "
+                "Switch deletes it once the daemon lists it again, however long "
+                "that takes. To delete it sooner, see the Signal docs' operator "
+                "runbook, 'An account missing from the daemon'.",
+                external_workspace_id,
+            )
+            return (
+                "The server's Signal daemon couldn't load this account to "
+                "delete it, so Switch's copy of the account may still be on the "
+                "daemon. Switch deletes it once the daemon loads the account "
+                "again. The server's operator is warned in Switch's log and can "
+                "delete it sooner. Remove Switch under Linked devices on the "
+                "phone too."
+            )
         async with self._session_factory() as session:
             await self._daemon_accounts.note_deleted(
                 session, daemon=SERVER_DAEMON, aci=external_workspace_id
@@ -243,6 +272,7 @@ class SignalInstaller(MessagingAppInstaller):
             "Deleted Signal account %s from the server's daemon",
             external_workspace_id,
         )
+        return None
 
     def shared_connection(self) -> SignalDaemon:
         return self._daemon

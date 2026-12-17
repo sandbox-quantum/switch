@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import re
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -21,15 +22,18 @@ from switch_core.bridges.collaboration.install_service import (
     MessagingInstallService,
 )
 from switch_core.bridges.collaboration.signal import daemon as daemon_module
+from switch_core.bridges.collaboration.signal import install as signal_install_module
 from switch_core.bridges.collaboration.signal.adapter import (
     SignalAdapter,
     SignalConnectionConfig,
 )
 from switch_core.bridges.collaboration.signal.install import SignalInstaller
 from switch_core.config import SwitchConfig
+from switch_core.db.models import MessagingDaemonAccount
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.messaging_event_store import MessagingEventReceiptStore
 from switch_core.db.stores.messaging_install_store import MessagingInstallStore
+from switch_core.db.stores.messaging_link_lease_store import SERVER_DAEMON
 from switch_core.gateway.collaborations import check_signal_daemon
 from switch_core.gateway.schemas import SignalDaemonCheck
 from switch_core.outbound import OutboundPolicy
@@ -39,10 +43,23 @@ from tests.conftest import RLSHarness
 from .signal_fakes import FakeSignalCli
 from .signal_world import ACI_A, ACI_B, KEYRING, NUMBER_A, PRIVATE, World, make_world
 
+_SIGNAL_DOCS = (
+    Path(__file__).resolve().parents[5] / "docs/messaging-platforms/signal.md"
+)
+
+#: What signal-cli 0.14.11 answers `deleteLocalAccountData` for an account
+#: whose files it could not load.
+_COULD_NOT_LOAD = (-32602, "Failed to load the given account", None)
+
 
 @pytest.fixture
 def fake() -> FakeSignalCli:
     return FakeSignalCli()
+
+
+async def _daemon_row(world: World, aci: str) -> MessagingDaemonAccount | None:
+    async with world.factory() as session:
+        return await session.get(MessagingDaemonAccount, (SERVER_DAEMON, aci))
 
 
 def installer(fake: FakeSignalCli) -> SignalInstaller:
@@ -59,11 +76,12 @@ class TestRelease:
     ) -> None:
         world = await make_world(rls_harness, fake)
         fake.add_account(ACI_A, NUMBER_A)
-        await world.installer.release(external_workspace_id=ACI_A)
+        assert await world.installer.release(external_workspace_id=ACI_A) is None
         assert fake.sent("deleteLocalAccountData") == [
             {"ignoreRegistered": True, "account": ACI_A}
         ]
         assert ACI_A not in fake.accounts
+        assert await _daemon_row(world, ACI_A) is None, "nothing left to delete"
 
     async def test_releasing_twice_is_done_once(
         self, rls_harness: RLSHarness, fake: FakeSignalCli
@@ -75,6 +93,36 @@ class TestRelease:
         await app.release(external_workspace_id=ACI_A)
         assert ACI_A not in fake.accounts
         assert ACI_B in fake.accounts, "never another account in its place"
+
+    async def test_one_the_daemon_could_not_load_is_left_to_delete_on_sight(
+        self,
+        rls_harness: RLSHarness,
+        fake: FakeSignalCli,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """signal-cli could not load the account to delete it, and doesn't
+        hold it: nothing was deleted. The disconnect goes ahead and says so,
+        the operator is warned by ACI alone, and the account is kept for the
+        upkeep to delete once the daemon lists it again."""
+        world = await make_world(rls_harness, fake)
+        fake.answer("deleteLocalAccountData", error=_COULD_NOT_LOAD)
+        caplog.set_level(logging.WARNING, logger=signal_install_module.__name__)
+
+        left = await world.installer.release(external_workspace_id=ACI_A)
+
+        assert left is not None and "may still be on the daemon" in left
+        row = await _daemon_row(world, ACI_A)
+        assert row is not None and row.delete_on_sight_since is not None
+        assert row.linked_at is not None, "Switch's, for the sweep"
+        [warning] = [
+            record.getMessage()
+            for record in caplog.records
+            if record.levelno == logging.WARNING and ACI_A in record.getMessage()
+        ]
+        assert NUMBER_A not in warning
+        step = re.search(r"'(An account missing from the daemon)'", warning)
+        assert step, warning
+        assert f"\n### {step[1]}\n" in _SIGNAL_DOCS.read_text()
 
     async def test_a_refusal_keeps_the_disconnect_from_succeeding(
         self, fake: FakeSignalCli
@@ -246,8 +294,33 @@ class TestDisconnecting:
             tenant_id=world.tenant_a, install_id=install.id
         )
 
-        assert ended.status == "disconnected"
+        assert ended.install.status == "disconnected"
+        assert ended.left_behind is None
         assert ACI_A not in fake.accounts
+        assert world.lifecycle.removed == [install.bridge_id]
+
+    async def test_disconnecting_one_the_daemon_could_not_load_says_so(
+        self, rls_harness: RLSHarness, fake: FakeSignalCli
+    ) -> None:
+        """The install ends, since the account is deleted once the daemon
+        lists it again, but the admin isn't told it was deleted."""
+        world = await make_world(rls_harness, fake)
+        fake.next_link = (ACI_A, NUMBER_A)
+        await world.links.start(
+            tenant_id=world.tenant_a, user_id=world.admin_a, target=None
+        )
+        await world.settle()
+        (install,) = await world.active_installs(world.tenant_a)
+        service = _service(world, _registered(world))
+        fake.accounts.pop(ACI_A)
+        fake.answer("deleteLocalAccountData", error=_COULD_NOT_LOAD)
+
+        ended = await service.disconnect(
+            tenant_id=world.tenant_a, install_id=install.id
+        )
+
+        assert ended.install.status == "disconnected"
+        assert "may still be on the daemon" in (ended.left_behind or "")
         assert world.lifecycle.removed == [install.bridge_id]
 
     async def test_with_the_app_turned_off_it_ends_and_says_what_stays(
@@ -273,11 +346,11 @@ class TestDisconnecting:
                 tenant_id=world.tenant_a, install_id=install.id
             )
 
-        assert ended.status == "disconnected"
+        assert ended.install.status == "disconnected"
         assert world.lifecycle.removed == [install.bridge_id]
         assert ACI_A in fake.accounts
         assert fake.sent("deleteLocalAccountData") == []
-        assert "was not deleted" in (service.left_behind("signal") or "")
+        assert "was not deleted" in (ended.left_behind or "")
         assert any(
             "without its app" in record.getMessage() for record in caplog.records
         )
@@ -295,7 +368,10 @@ class TestDisconnecting:
 
         with pytest.raises(MessagingInstallError, match="no slack app"):
             await service.disconnect(tenant_id=world.tenant_a, install_id=install_id)
-        assert service.left_behind("slack") is None
+        assert (
+            install_service_module.left_behind(MessagingInstallerRegistry(), "slack")
+            is None
+        )
         assert (await world.install_row(world.tenant_a, install_id)).status == (
             "active"
         )

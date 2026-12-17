@@ -77,6 +77,17 @@ class _Installer:
         self.released.append(external_workspace_id)
 
 
+class _LinkInstaller(_Installer):
+    """A platform installed by link whose daemon couldn't delete the account."""
+
+    platform = "signal"
+    installs_by_link = True
+
+    async def release(self, *, external_workspace_id: str) -> str | None:
+        self.released.append(external_workspace_id)
+        return "Switch's copy of the account may still be on the daemon."
+
+
 class _Broker:
     def __init__(self) -> None:
         self.removed: list[str] = []
@@ -349,6 +360,29 @@ async def test_a_linked_install_whose_app_is_off_ends_and_says_what_stays(
     assert warning.startswith(f"signal aci-{workspace} in workspace {workspace}: ")
     assert "was not deleted" in warning
     assert await _count(session_factory, Tenant, Tenant.id == workspace) == 0
+
+
+async def test_what_releasing_a_linked_install_left_is_said(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The daemon couldn't delete the account: the install still ends, and
+    the purge says what may stay."""
+    organization_id, (workspace,) = await _organization(session_factory, 1)
+    alice = await _person(session_factory, "alice", [workspace], organization_id)
+    await _signal_install(session_factory, workspace, alice)
+    purge, _, _ = _purge(session_factory)
+    linked = _LinkInstaller()
+    purge.installers.register(linked)  # type: ignore[arg-type]
+
+    outcome = await purge.run(await purge.plan(organization_id), "TICKET-9")
+
+    assert outcome.finished
+    assert linked.released == [f"aci-{workspace}"]
+    (warning,) = outcome.warnings
+    assert warning == (
+        f"signal aci-{workspace} in workspace {workspace}: Switch's copy of the "
+        "account may still be on the daemon."
+    )
 
 
 async def test_another_platform_without_its_app_still_refuses_a_reset(

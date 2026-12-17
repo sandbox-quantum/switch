@@ -185,8 +185,8 @@ class InstalledApp(BaseModel):
 
 class DisconnectedApp(InstalledApp):
     """An install just disconnected, and what disconnecting it left that
-    this server can't remove, in words for the admin; None when nothing is
-    (`MessagingInstallService.left_behind`)."""
+    Switch has not removed, in words for the admin; None when nothing is
+    (`MessagingInstallService.disconnect`)."""
 
     left_behind: str | None
 
@@ -675,7 +675,7 @@ async def disconnect_install(
     if refusal is not None:
         raise HTTPException(status_code=403, detail=refusal)
     try:
-        ended = await installs.disconnect(
+        disconnected = await installs.disconnect(
             tenant_id=require_tenant_id(), install_id=install_id
         )
     except MessagingInstallNotFound as missing:
@@ -685,6 +685,7 @@ async def disconnect_install(
         # upstream's answer rather than a fault here — and it is retryable,
         # which the operator needs to be told rather than left to guess.
         raise HTTPException(status_code=502, detail=str(failure)) from failure
+    ended = disconnected.install
 
     await record_audit_event(
         session,
@@ -708,6 +709,4 @@ async def disconnect_install(
         can_disconnect=_disconnect_refusal(installs, ended.platform, None, principal)
         is None,
     )
-    return DisconnectedApp(
-        **shown.model_dump(), left_behind=installs.left_behind(ended.platform)
-    )
+    return DisconnectedApp(**shown.model_dump(), left_behind=disconnected.left_behind)
