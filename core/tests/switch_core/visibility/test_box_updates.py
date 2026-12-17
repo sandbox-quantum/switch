@@ -858,7 +858,7 @@ async def test_an_operator_that_named_its_movable_boxes_then_went_quiet_holds_ev
     pending = StoredPendingUpdates(session_factory, _target("critical"), MOVABLE_KEY)
     caplog.set_level("INFO")
     found = await pending.read(later)
-    assert found == Pending(_target("critical"), [], True)
+    assert found == Pending(_target("critical"), [], True, silent=True)
     result = await sweep_box_updates(
         session_factory, pending, _Turns(), _Notices(), later
     )
@@ -1795,3 +1795,28 @@ async def test_a_sweep_keeps_the_target_once_not_once_per_box(
         session_factory, _Pending(_target(), boxes), _Turns(), _Notices(), at
     )
     assert len(result.stopped) == 5 and len(writes) == 1
+
+
+async def test_a_short_operator_silence_pauses_stops_but_keeps_every_box_s_clock(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The operator quiet past `OPERATOR_FRESH` (a restart, a blip): nothing is stopped meanwhile, but each box's
+    turn and notice stand. Only a real hold (paused, stopped) or a resume starts them again."""
+    machine_id = await _box(session_factory)
+    await _reports(session_factory, machine_id, T0)
+    await _operator(session_factory, T0, "b" * 12, movable=[_namespace(machine_id)])
+    pending = StoredPendingUpdates(session_factory, _target("high"), MOVABLE_KEY)
+    told = T0 + timedelta(hours=3)
+    await _operator(session_factory, told, "b" * 12, movable=[_namespace(machine_id)])
+    await sweep_box_updates(session_factory, pending, _Turns(BUSY), _Notices(), told)
+    async with session_factory() as session:
+        before = await update_record(session, machine_id, TARGET_IMAGE)
+    assert before is not None and before.movable_at == told
+    quiet = told + timedelta(minutes=10)  # no report for 10 minutes
+    result = await sweep_box_updates(
+        session_factory, pending, _Turns(BUSY), _Notices(), quiet
+    )
+    assert result.stopped == []
+    async with session_factory() as session:
+        after = await update_record(session, machine_id, TARGET_IMAGE)
+    assert after is not None and after.movable_at == told

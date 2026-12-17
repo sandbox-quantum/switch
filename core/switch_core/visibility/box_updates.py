@@ -558,6 +558,9 @@ class Pending:
     target: UpdateTarget | None
     boxes: list[PendingBox]
     held: bool
+    # The operator is only quiet (`OPERATOR_FRESH`), not holding: stops wait,
+    # but each box's turn and notice stand.
+    silent: bool = False
 
 
 class PendingUpdates(Protocol):
@@ -757,7 +760,7 @@ class StoredPendingUpdates:
         if reported.silent:
             # Nothing stopped: no box is known to be movable. Wakes still owed
             # for the target still go.
-            return Pending(target, [], True)
+            return Pending(target, [], True, silent=True)
         if target is None:
             return Pending(None, [], False)
         with no_tenant():
@@ -1053,7 +1056,7 @@ async def sweep_box_updates(
         "deadline": limits.deadline,
         "critical": float("inf") if limits.critical is None else limits.critical,
     }
-    if found.held:
+    if found.held and not found.silent:
         # Nothing is stopped while the operator holds its rollout: it wouldn't
         # move them. Nor does the hold use up anyone's time: each box's turn
         # and notice start again once it goes on.
