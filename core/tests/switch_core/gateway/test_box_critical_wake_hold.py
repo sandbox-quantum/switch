@@ -192,3 +192,32 @@ async def test_the_old_image_alert_clears_once_the_box_is_deleted(
     )
     async with harness.session_factory() as session:
         assert await open_alerts(session, (Condition.BOX_WOKEN_ON_OLD_IMAGE,)) == []
+
+
+async def test_no_old_image_alert_for_a_box_that_wasn_t_woken(
+    harness: Harness,
+    reported: RecordingSink,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from switch_core.db.stores.hosted_machine_store import (
+        CloudMachineConflict,
+        CloudMachineStore,
+    )
+
+    machine_id, controller_id = await _asleep_box(harness)
+    now = datetime.now(UTC)
+    await _message(harness, controller_id, now)
+
+    def refuse(self, machine, now):  # type: ignore[no-untyped-def]
+        raise CloudMachineConflict("refused")
+
+    monkeypatch.setattr(CloudMachineStore, "start", refuse)
+    caplog.set_level("ERROR")
+    assert (
+        await release_held_wakes(harness.session_factory, now + CRITICAL_WAKE_HOLD)
+        == []
+    )
+    async with harness.session_factory() as session:
+        assert await open_alerts(session, (Condition.BOX_WOKEN_ON_OLD_IMAGE,)) == []
+    assert "woken on its old image" not in caplog.text

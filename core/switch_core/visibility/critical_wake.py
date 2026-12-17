@@ -77,12 +77,11 @@ async def hold_for_critical(
     return True
 
 
-def _expired(machine: CloudMachine) -> None:
-    machine.wake_held_at = None
+def _expired(machine_id: str) -> None:
     logger.error(
         "Box update ALERT: a box behind on a critical update wasn't moved within"
         " the hold; woken on its old image: machine=%s",
-        machine.id,
+        machine_id,
     )
 
 
@@ -121,22 +120,28 @@ async def release_held_wakes(
                     running = ((machine.heartbeat or {}).get(BOX_KEY) or {}).get(
                         "image"
                     )
+                    expired = False
                     if behind_on_critical(await seen_targets(session), running):
                         if now - machine.wake_held_at < CRITICAL_WAKE_HOLD:
                             await session.commit()
                             continue
-                        _expired(machine)
-                        machine.woken_old_at = now
-                        late.append((machine.id, machine.box_generation or 0))
+                        expired = True
                     machine.wake_held_at = None
                     try:
                         store.start(machine, now)
                     except CloudMachineConflict:
                         await session.commit()
                         continue
+                    if expired:
+                        machine.woken_old_at = now
+                    generation = machine.box_generation or 0
                     record_machine_event(session, "woken", "message", machine.backend)
                     await session.commit()
                     woken.append(machine_id)
+                    # Said, and alerted, only once the box was really woken.
+                    if expired:
+                        _expired(machine_id)
+                        late.append((machine_id, generation))
         except Exception as exc:
             logger.error(
                 "Held box wake failed for machine %s (%s)",
