@@ -1736,7 +1736,6 @@ class _Task:
     title: str
     state: str | None
     active: bool
-    failed: bool = False
     seconds: float | None = None
     background: bool = False
 
@@ -1841,7 +1840,6 @@ def _status_tasks(
             _step_label(item, done=True),
             state,
             active=False,
-            failed=outcome == "failed",
         )
         done.append(((rank.get(item.item_id, -1), position[item.item_id]), task))
     done.sort(key=lambda pair: pair[0], reverse=True)
