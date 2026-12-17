@@ -710,6 +710,14 @@ async def attach_skill(name: str, agent_name: str | None = None) -> dict[str, An
         target = await _resolve_target_agent(session, caller, owner_id, agent_name)
 
         skill = await _SKILL_STORE.get_by_owner_slug(session, owner_id, slug)
+        # A kept copy is someone else's content: hidden while sharing is off,
+        # as the attach route hides it.
+        if (
+            skill is not None
+            and skill.is_kept_copy
+            and not await _SKILL_STORE.sharing_on(session)
+        ):
+            skill = None
         if skill is None:
             raise ValueError(f"Skill {slug!r} not found in your owner's Library.")
 

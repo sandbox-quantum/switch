@@ -1027,6 +1027,18 @@ async def test_tools_follow_skill_sharing(
         # On the agent that has it already, attaching it again changes nothing.
         again = await attach_skill(name=kept["name"])
         assert (again["agent_id"], again["already_attached"]) == (mgr.id, True)
+        # While sharing is off the copy is hidden: not found, on that agent or
+        # another, rather than "already attached" with its id.
+        await set_sharing(False)
+        with pytest.raises(ValueError, match="not found"):
+            await attach_skill(name=kept["name"])
+        enable_agent_management(object())  # type: ignore[arg-type]
+        try:
+            with pytest.raises(ValueError, match="not found"):
+                await attach_skill(name=kept["name"], agent_name=peer.name)
+        finally:
+            disable_agent_management()
+        await set_sharing(True)
         enable_agent_management(object())  # type: ignore[arg-type]
         try:
             with pytest.raises(ValueError, match="Duplicate it"):
