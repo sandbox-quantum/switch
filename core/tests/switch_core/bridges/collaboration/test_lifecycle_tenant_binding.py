@@ -16,7 +16,9 @@ nothing at all, because there is nothing left for it to bind.
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
+from collections.abc import Callable
 from typing import Any, ClassVar
 from unittest.mock import MagicMock
 
@@ -30,7 +32,9 @@ from switch_core.bridges.collaboration.lifecycle_service import (
     CollaborationBridgeLifecycleService,
 )
 from switch_core.bridges.collaboration.models import BridgeConnectionConfig
+from switch_core.bridges.collaboration.signal import daemon as signal_daemon_module
 from switch_core.bridges.collaboration.signal.adapter import (
+    AccountHolder,
     SignalAdapter,
     SignalConnectionConfig,
 )
@@ -670,8 +674,17 @@ SIGNAL_ACCOUNT = "0b6c1a52-1d3c-4f0e-9a51-6f1b2a3c4d5e"
 SIGNAL_PERSON = "aaaaaaaa-1111-4111-8111-111111111111"
 
 
+SHARED_SIGNAL_CONFIG: dict[str, object] = {
+    "event_delivery": "shared",
+    "account": SIGNAL_ACCOUNT,
+    "number": None,
+}
+
+
 async def _signal_bridge(
-    session_factory: async_sessionmaker[AsyncSession], tenant_id: str
+    session_factory: async_sessionmaker[AsyncSession],
+    tenant_id: str,
+    connection_config: dict[str, object],
 ) -> str:
     async with session_factory() as session:
         await _make_tenant(session, tenant_id)
@@ -689,15 +702,28 @@ async def _signal_bridge(
             display_name="Signal",
             client_id=client.id,
             status="active",
-            connection_config={
-                "event_delivery": "shared",
-                "account": SIGNAL_ACCOUNT,
-                "number": None,
-            },
+            connection_config=connection_config,
         )
         session.add(bridge)
         await session.commit()
         return bridge.id
+
+
+def _attach_as_installer(
+    fake: FakeSignalCli, holder: AccountHolder
+) -> Callable[[PlatformAdapter], None]:
+    """The installer's bridge-starting listener (`attach_if_shared`), on
+    `fake`, with `holder` holding every account."""
+
+    async def holder_of(tenant_id: str, account: str, bridge_id: str) -> AccountHolder:
+        return holder
+
+    def attach(adapter: PlatformAdapter) -> None:
+        if isinstance(adapter, SignalAdapter) and adapter.on_server_daemon:
+            adapter.attach_shared_connection(fake.daemon())
+            adapter.set_install_check(holder_of)
+
+    return attach
 
 
 @pytest.mark.no_ambient_tenant
@@ -709,17 +735,12 @@ async def test_forget_human_reaches_the_platform_of_a_bridge_not_running_here(
     forgotten anyway, through an adapter built from the bridge's row and
     handed what a starting bridge is handed."""
     tenant_id = f"tenant-{uuid.uuid4().hex[:8]}"
-    bridge_id = await _signal_bridge(session_factory, tenant_id)
+    bridge_id = await _signal_bridge(session_factory, tenant_id, SHARED_SIGNAL_CONFIG)
     fake = FakeSignalCli()
     fake.add_account(SIGNAL_ACCOUNT, None)
     svc = _service(session_factory)
     svc.register_adapter("signal", SignalAdapter, SignalConnectionConfig)
-
-    def attach(adapter: PlatformAdapter) -> None:
-        if isinstance(adapter, SignalAdapter) and adapter.on_server_daemon:
-            adapter.attach_shared_connection(fake.daemon())
-
-    svc.add_bridge_starting_listener(attach)
+    svc.add_bridge_starting_listener(_attach_as_installer(fake, "this_connection"))
 
     with tenant_scope(tenant_id):
         await svc.forget_human(bridge_id, SIGNAL_PERSON, "@u:test")
@@ -730,13 +751,75 @@ async def test_forget_human_reaches_the_platform_of_a_bridge_not_running_here(
 
 
 @pytest.mark.no_ambient_tenant
+@pytest.mark.parametrize("holder", ["nobody", "another_connection"])
+async def test_forget_human_leaves_an_account_the_bridge_no_longer_holds(
+    session_factory: async_sessionmaker[AsyncSession], holder: AccountHolder
+) -> None:
+    """A bridge left over after its install ended, whose account was then
+    deleted from the daemon or linked again into another workspace under
+    the same ACI: erasing one of its people touches nothing on the account,
+    which is no longer this workspace's, and is done."""
+    tenant_id = f"tenant-{uuid.uuid4().hex[:8]}"
+    bridge_id = await _signal_bridge(session_factory, tenant_id, SHARED_SIGNAL_CONFIG)
+    fake = FakeSignalCli()
+    fake.add_account(SIGNAL_ACCOUNT, None)
+    svc = _service(session_factory)
+    svc.register_adapter("signal", SignalAdapter, SignalConnectionConfig)
+    svc.add_bridge_starting_listener(_attach_as_installer(fake, holder))
+
+    with tenant_scope(tenant_id):
+        await svc.forget_human(bridge_id, SIGNAL_PERSON, "@u:test")
+
+    assert fake.sent("removeContact") == []
+
+
+@pytest.mark.no_ambient_tenant
+async def test_forget_human_on_a_signal_connection_from_an_earlier_release(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An earlier release's Signal connection keyed people by phone number,
+    on a daemon that was someone's own phone. Erasing one of them reaches
+    no daemon and is done, and the number is in no log at any level."""
+    phone = "+15551234567"
+    tenant_id = f"tenant-{uuid.uuid4().hex[:8]}"
+    bridge_id = await _signal_bridge(
+        session_factory,
+        tenant_id,
+        {
+            "daemon_url": "http://127.0.0.1:8080",
+            "account": "+15550100001",
+            "allowed_senders": phone,
+            "default_agent": "helper",
+        },
+    )
+    fake = FakeSignalCli()
+    monkeypatch.setattr(
+        signal_daemon_module,
+        "guarded_async_client",
+        lambda policy, **kwargs: fake.client(**kwargs),
+    )
+    svc = _service(session_factory)
+    svc.register_adapter("signal", SignalAdapter, SignalConnectionConfig)
+    svc.add_bridge_starting_listener(_attach_as_installer(fake, "this_connection"))
+
+    with tenant_scope(tenant_id), caplog.at_level(logging.DEBUG):
+        await svc.forget_human(bridge_id, phone, "@u:test")
+        await svc.forget_human(bridge_id, SIGNAL_PERSON, "@u:test")
+
+    assert fake.calls == []
+    assert phone.lstrip("+") not in caplog.text
+
+
+@pytest.mark.no_ambient_tenant
 async def test_forget_human_fails_loudly_when_the_platform_cannot_be_reached(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """A process with no official Signal app of its own cannot reach the
     account: the erasure is told, never left to think it was done."""
     tenant_id = f"tenant-{uuid.uuid4().hex[:8]}"
-    bridge_id = await _signal_bridge(session_factory, tenant_id)
+    bridge_id = await _signal_bridge(session_factory, tenant_id, SHARED_SIGNAL_CONFIG)
     svc = _service(session_factory)
     svc.register_adapter("signal", SignalAdapter, SignalConnectionConfig)
 

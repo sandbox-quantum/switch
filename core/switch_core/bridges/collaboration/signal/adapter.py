@@ -195,6 +195,10 @@ CONFIRMATION_DEADLINE = timedelta(hours=24)
 #: account linked again is trusted before asking again.
 RELINK_CHECK_SECONDS = 30.0
 
+#: How long a shared connection trusts the last answer to who holds its
+#: account (`_account_holder`) before a send asks again.
+HOLDER_CHECK_SECONDS = 60.0
+
 _COMMAND = re.compile(r"^!([A-Za-z][\w-]*)(?:\s+(.*))?$", re.DOTALL)
 #: signal-cli's attachment ids: random letters and digits, and an extension.
 _ATTACHMENT_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}(\.[A-Za-z0-9]{1,16})?$")
@@ -403,6 +407,9 @@ class SignalAdapter(PlatformAdapter):
         self._install_check: (
             Callable[[str, str, str], Awaitable[AccountHolder]] | None
         ) = None
+        # The last answer to that, and when it was given.
+        self._holder: AccountHolder | None = None
+        self._holder_at: float | None = None
         self._relink_needed = False
         self._relink_asked_at: float | None = None
         # Each person's handle by ACI, and back, for mentions both ways.
@@ -714,9 +721,24 @@ class SignalAdapter(PlatformAdapter):
         self._require_install_check()
         assert self._install_check is not None
         assert self._tenant_id is not None and self._bridge_id is not None
-        return await self._install_check(
+        holder = await self._install_check(
             self._tenant_id, self._aci or self._config.account, self._bridge_id
         )
+        self._holder = holder
+        self._holder_at = time.monotonic()
+        return holder
+
+    async def _recent_holder(self) -> AccountHolder:
+        """Who holds the account, as last asked (by `_until_installed`, a
+        send, `withdraw` or `forget_person`) within `HOLDER_CHECK_SECONDS`,
+        or asked now."""
+        if (
+            self._holder is not None
+            and self._holder_at is not None
+            and time.monotonic() - self._holder_at < HOLDER_CHECK_SECONDS
+        ):
+            return self._holder
+        return await self._account_holder()
 
     @property
     def on_server_daemon(self) -> bool:
@@ -907,11 +929,26 @@ class SignalAdapter(PlatformAdapter):
         daemon keeps them. Needs no start: an erasure asks a copy that never
         started where the bridge isn't running, and an own connection's
         daemon is then reached for this call alone. Raises when the account
-        can't be reached, so the erasure says so."""
+        can't be reached, so the erasure says so.
+
+        A connection from an earlier release forgets nothing: it never runs,
+        its people are known by phone number, and the account it used was
+        someone's own phone, which Switch keeps no one on. A shared
+        connection leaves the account alone once no install holds it (the
+        disconnect deleted it, and nothing is left there) or another
+        connection's does (what is on it is that connection's now)."""
+        if self._config.pre_v5:
+            logger.warning(
+                "Signal bridge %s was set up by an earlier release and is "
+                "paused, so a person erased from it is not forgotten on its "
+                "daemon",
+                self._bridge_id,
+            )
+            return
         recipient = normalize_aci(external_user_id)
         if recipient is None:
             raise ValueError(
-                f"Signal people are known by their ACI, not {external_user_id!r}"
+                "Signal people are known by their ACI, and this identity is not one"
             )
         self._handles.pop(recipient, None)
         for handle in [h for h, aci in self._people.items() if aci == recipient]:
@@ -920,6 +957,25 @@ class SignalAdapter(PlatformAdapter):
         if self._contacts is not None:
             self._contacts.pop(recipient, None)
         if self._daemon is not None:
+            if self._config.shared:
+                holder = await self._account_holder()
+                if holder == "another_connection":
+                    logger.warning(
+                        "Did not forget a person on Signal account %s for bridge "
+                        "%s: another connection's install holds the account now",
+                        self._aci or self._config.account,
+                        self._bridge_id,
+                    )
+                    return
+                if holder == "nobody":
+                    logger.info(
+                        "No install holds Signal account %s of bridge %s, so "
+                        "it is off the server's daemon and nothing about the "
+                        "person is left there to forget",
+                        self._aci or self._config.account,
+                        self._bridge_id,
+                    )
+                    return
             await self._find_lost_account(every=0.0)
             if self._aci is None and not self._config.shared:
                 raise BridgeOperationError(
@@ -2398,10 +2454,12 @@ class SignalAdapter(PlatformAdapter):
     ) -> object:
         """A call on the account (`SignalAccountSession.call`). Nothing is
         sent to anyone from an account its phone hasn't confirmed
-        (`_refuse_unconfirmed_send`)."""
+        (`_refuse_unconfirmed_send`), nor from a shared one this connection
+        no longer holds (`_refuse_send_not_held`)."""
         await self._find_lost_account(every=RELINK_CHECK_SECONDS)
         if method in _SENDS:
             self._refuse_unconfirmed_send()
+            await self._refuse_send_not_held()
         try:
             result = await self._account_session().call(
                 method, params, answer_limit=answer_limit
@@ -2437,6 +2495,35 @@ class SignalAdapter(PlatformAdapter):
             reason=(
                 "this Signal account is waiting to be confirmed from its phone, "
                 "and Switch sends nothing from it until then."
+            ),
+            channel_reachable=False,
+            kind="bounded",
+            gone=False,
+        )
+
+    async def _refuse_send_not_held(self) -> None:
+        """Refuse to send from a shared connection's account unless its own
+        install holds it (`_recent_holder`): a connection left over after
+        its install ended would otherwise send from the account once it is
+        linked again into another workspace, as that workspace. Bounded and
+        not gone, as `_refuse_unconfirmed_send`. One with no account to send
+        from is refused by `_account_session`."""
+        if not self._config.shared or self._session is None:
+            return
+        holder = await self._recent_holder()
+        if holder == "this_connection":
+            return
+        raise SignalRefused(
+            f"Bridge {self._bridge_id} no longer holds Signal account {self._aci}: "
+            + (
+                "no install holds it"
+                if holder == "nobody"
+                else "another connection's install holds it"
+            ),
+            reason=(
+                "this connection's Signal account was disconnected, or another "
+                "workspace now holds it, so Switch sends nothing from it here. "
+                "Delete this connection under Messaging apps."
             ),
             channel_reachable=False,
             kind="bounded",

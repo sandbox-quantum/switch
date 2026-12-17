@@ -373,6 +373,12 @@ Disconnect the connection in Switch Console or the dashboard.
 Either way the phone still lists Switch as a linked device. Remove **Switch**
 under **Signal → Settings → Linked devices** on the phone.
 
+If removing an official-app connection fails after its account was deleted,
+the connection left behind reads nothing, sends nothing and forgets no one
+on that account, even once the same phone is linked again into another
+workspace. It says Signal was disconnected; delete it under **Messaging
+apps**.
+
 If the server's operator has turned the official app off, its connections
 are paused and say so. You can still disconnect one under **Installed
 apps**, but Switch can't reach the daemon that held the account, so the

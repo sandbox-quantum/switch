@@ -272,6 +272,22 @@ async def connect(
     return b
 
 
+def _attach_as_installer(
+    adapter: SignalAdapter, fake: FakeSignalCli, *, holder: AccountHolder
+) -> None:
+    """What the installer's bridge-starting listener hands a connection on
+    the official app (`attach_if_shared`), with `holder` holding its account,
+    as an erasure's copy built from the row is handed it."""
+
+    async def holder_of(tenant_id: str, account: str, bridge_id: str) -> AccountHolder:
+        return holder
+
+    adapter.set_tenant_id(TENANT)
+    adapter.set_bridge_id(BRIDGE)
+    adapter.attach_shared_connection(fake.daemon())
+    adapter.set_install_check(holder_of)
+
+
 @pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch) -> FakeSignalCli:
     """The daemon, with the account on it. An own connection's guarded
@@ -2722,11 +2738,85 @@ class TestPeopleAndChannels:
         )
         adapter.set_outbound_policy(OutboundPolicy.parse("signal-cli.test"))
         if config == "shared":
-            adapter.attach_shared_connection(fake.daemon())
+            _attach_as_installer(adapter, fake, holder="this_connection")
         await adapter.forget_person(ALICE)
         assert fake.sent("removeContact") == [
             {"recipient": ALICE, "forget": True, "account": account}
         ]
+
+    @pytest.mark.parametrize("holder", ["nobody", "another_connection"])
+    @pytest.mark.parametrize("started", [True, False])
+    async def test_an_account_this_connection_no_longer_holds_is_left_alone(
+        self,
+        running: Open,
+        fake: FakeSignalCli,
+        caplog: pytest.LogCaptureFixture,
+        holder: AccountHolder,
+        started: bool,
+    ) -> None:
+        """A connection left over after its install ended, running or built
+        from its row for the erasure, while the account is gone from the
+        daemon, or linked again under the same ACI into another workspace:
+        nothing of that workspace's is touched, and the erasure is done,
+        since what is on the account is no longer this connection's."""
+        if started:
+            adapter: SignalAdapter = (
+                await running(config=shared_config(), holder=holder)
+            ).adapter
+        else:
+            adapter = SignalAdapter(
+                config=SignalConnectionConfig.model_validate(shared_config())
+            )
+            _attach_as_installer(adapter, fake, holder=holder)
+        handle = adapter._remember(ALICE, "Alice")
+        with caplog.at_level(logging.DEBUG):
+            await adapter.forget_person(ALICE)
+        assert fake.sent("removeContact") == []
+        assert ALICE not in adapter._handles and handle not in adapter._people
+        assert ALICE not in caplog.text
+        if holder == "another_connection":
+            assert f"for bridge {BRIDGE}: another connection's install" in (caplog.text)
+
+    @pytest.mark.parametrize("started", [True, False])
+    async def test_a_connection_from_an_earlier_release_forgets_no_one(
+        self,
+        running: Open,
+        fake: FakeSignalCli,
+        caplog: pytest.LogCaptureFixture,
+        started: bool,
+    ) -> None:
+        """Its people are known by phone number, and its daemon was someone's
+        own phone, which it no longer runs on: the erasure is done, and the
+        number is in no log and no error."""
+        legacy = {
+            "daemon_url": DAEMON_URL,
+            "account": NUMBER,
+            "allowed_senders": [ALICE_NUMBER],
+            "default_agent": "helper",
+        }
+        if started:
+            adapter: SignalAdapter = (await running(config=legacy)).adapter
+        else:
+            adapter = SignalAdapter(
+                config=SignalConnectionConfig.model_validate(legacy)
+            )
+            adapter.set_outbound_policy(OutboundPolicy.parse("signal-cli.test"))
+        assert adapter._config.pre_v5
+        with caplog.at_level(logging.DEBUG):
+            await adapter.forget_person(ALICE_NUMBER)
+            await adapter.forget_person(ALICE)
+        assert fake.calls == []
+        assert ALICE_NUMBER.lstrip("+") not in caplog.text
+        assert "set up by an earlier release" in caplog.text
+
+    async def test_a_phone_number_is_refused_without_being_repeated(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        with pytest.raises(ValueError) as refused:
+            await b.adapter.forget_person(ALICE_NUMBER)
+        assert ALICE_NUMBER not in str(refused.value)
+        assert ALICE_NUMBER.lstrip("+") not in str(refused.value)
 
     async def test_without_the_servers_daemon_forgetting_them_fails_loudly(
         self, fake: FakeSignalCli
@@ -2908,6 +2998,72 @@ class TestHealth:
         b.holder = "this_connection"
         await until(lambda: fake.connected(ACCOUNT))
         assert "no longer reads" not in (await b.adapter.attention() or "")
+
+    @pytest.mark.parametrize("holder", ["nobody", "another_connection"])
+    @pytest.mark.parametrize("listening", [True, False])
+    async def test_a_connection_that_lost_its_install_sends_nothing(
+        self,
+        running: Open,
+        fake: FakeSignalCli,
+        holder: AccountHolder,
+        listening: bool,
+    ) -> None:
+        """Nor does it send, in any copy: an agent's reply in one of its
+        rooms would go out from the account as the workspace that holds it
+        now. The room is told, and stays linked."""
+        b = await running(config=shared_config(), holder=holder, listening=listening)
+        for send in (
+            lambda: b.adapter.send_message(ALICE, "helper", "hi from workspace 1"),
+            lambda: b.adapter.admin_message(GROUP_CHANNEL, "a notice"),
+        ):
+            with pytest.raises(SignalRefused) as refused:
+                await send()
+            assert SignalAdapter.classify_refusal(refused.value) == "bounded"
+            assert not SignalAdapter.refused_as_gone(refused.value)
+            assert "another workspace now holds it" in refused.value.reason
+            assert "Delete this connection" in refused.value.reason
+        with pytest.raises(ActivityMarkRefused):
+            await b.adapter.mark_activity(
+                ALICE, f"5:{ALICE}", agent_name="helper", mark="working", on=True
+            )
+        await asyncio.sleep(0.05)
+        assert [name for name, _ in fake.calls if name in adapter_module._SENDS] == []
+
+    async def test_a_send_asks_who_holds_the_account_at_most_every_minute(
+        self, running: Open, fake: FakeSignalCli, clock: Clock
+    ) -> None:
+        """Sends go out while this connection's install holds the account,
+        on what was last asked: a send reads nothing for it within
+        `HOLDER_CHECK_SECONDS`, and sees a change once that has passed."""
+        b = await running(config=shared_config(), listening=False)
+        await b.adapter.send_message(ALICE, "helper", "one")
+        asked = len(b.holder_asked)
+        assert asked == 1
+        b.holder = "another_connection"
+        await b.adapter.send_message(ALICE, "helper", "two")
+        assert len(b.holder_asked) == asked
+        clock.ahead += adapter_module.HOLDER_CHECK_SECONDS
+        with pytest.raises(SignalRefused):
+            await b.adapter.send_message(ALICE, "helper", "three")
+        b.holder = "this_connection"
+        with pytest.raises(SignalRefused):
+            await b.adapter.send_message(ALICE, "helper", "four")
+        clock.ahead += adapter_module.HOLDER_CHECK_SECONDS
+        await b.adapter.send_message(ALICE, "helper", "five")
+        sent = [str(p["message"]) for p in fake.sent("send")]
+        assert [t.rsplit(" ", 1)[-1] for t in sent] == ["one", "two", "five"]
+
+    async def test_a_send_trusts_what_the_stream_was_last_told(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        """The listening copy asked before it opened the stream; its first
+        send asks nothing more."""
+        b = await running(config=shared_config())
+        asked = len(b.holder_asked)
+        assert asked >= 1
+        await b.adapter.send_message(ALICE, "helper", "hi")
+        assert len(b.holder_asked) == asked
+        assert len(fake.sent("send")) == 1
 
 
 class TestNumberless:
