@@ -36,6 +36,7 @@ import {
   GuardrailsSettingsPage,
 } from '../pages/admin-pages';
 import { ApiKeysSettingsPage } from '../pages/api-keys-page';
+import { LocalAppsSettingsPage } from '../pages/local-apps-page';
 import { MessagingAppsSettingsPage } from '../pages/messaging-apps-page';
 import { settingsServer } from '../pages/settings-server';
 import { SystemStatusSettingsPage } from '../pages/system-status-page';
@@ -92,6 +93,7 @@ const TAB_CONTENT: Record<SettingsPageTab, () => React.ReactNode> = {
   preferences: () => <PreferencesSettingsPage />,
   'messaging-apps': () => <MessagingAppsSettingsPage />,
   'clis-models': () => <AgentsSettingsPage />,
+  'local-apps': () => <LocalAppsSettingsPage />,
   connectors: () => <ConnectorsSettingsPage />,
   'decision-routing': () => <DecisionRoutingSettingsPage />,
   guardrails: () => <GuardrailsSettingsPage />,

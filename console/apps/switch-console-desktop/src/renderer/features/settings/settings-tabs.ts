@@ -14,6 +14,7 @@ export type SettingsPageTab =
   | 'preferences'
   | 'messaging-apps'
   | 'clis-models'
+  | 'local-apps'
   | 'connectors'
   | 'decision-routing'
   | 'guardrails'
@@ -36,6 +37,7 @@ export const SETTINGS_TABS: readonly SettingsPageTab[] = [
   'preferences',
   'messaging-apps',
   'clis-models',
+  'local-apps',
   'connectors',
   'decision-routing',
   'guardrails',
@@ -94,6 +96,7 @@ export function settingsSections(audience: SettingsAudience): SettingsItem[][] {
     { id: 'preferences', label: 'Preferences' },
     ...(audience.hasServer ? [{ id: 'messaging-apps' as const, label: 'Messaging apps' }] : []),
     { id: 'clis-models', label: 'AI providers' },
+    { id: 'local-apps', label: 'Local apps' },
     ...(audience.workspaceAdmin && audience.serviceConnections
       ? [{ id: 'connectors' as const, label: 'Connectors' }]
       : []),

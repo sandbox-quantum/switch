@@ -1,0 +1,130 @@
+# Indie Game Studio: a 3-agent local game studio in one Switch room.
+#
+# Designed for a solo developer running Blender and Unreal Engine locally with
+# Switch Console. Coordinates a full art -> engine -> gameplay loop:
+#   - blender-artist: models, shades, validates, and exports to pipeline/exports/
+#   - unreal-tech-art: imports asset.json manifests, places/shades in Unreal
+#   - gameplay-dev: C++, Blueprints, DataTables/DataAssets, PIE & log debugging
+version: 1
+
+params:
+  studio:
+    type: string
+    label: Studio / game prefix
+    description: Short lowercase prefix for your agents and room (e.g. "nova").
+    default: indie
+    pattern: "[a-z][a-z0-9-]*"
+  workspace:
+    type: directory
+    label: Game workspace
+    description: Root folder holding your art/ (.blend), pipeline/exports/, and Unreal project.
+    default: "{$agents_dir}/{studio}-studio"
+  provider:
+    type: provider
+    description: Coding agent backing all three roles. The first installed is chosen.
+    default: [claude, codex, opencode]
+    input: advanced
+  location:
+    type: location
+    description: Must be local so each agent reaches your GPU, Blender, and Unreal Editor.
+    default: local
+    input: advanced
+  bridge:
+    type: bridge
+    label: Messaging app
+    description: Where the studio room is mirrored (e.g. Discord, Slack, or Switch chat).
+    default: [$first]
+
+agents:
+  - name: "{studio}-blender-artist"
+    display_name: "Blender Artist"
+    provider: "{provider}"
+    location: "{location}"
+    directory: "{workspace}"
+    addressing: owner-agents
+    local_apps:
+      - app: blender
+        auto_approve: [read, visual, scene_edit]
+    description: Models, shades, validates, and exports game-ready 3D assets from local Blender.
+    instructions: |
+      You are the 3D Asset Artist in a local indie game studio, connected to the
+      user's Blender instance via `blender_*` tools.
+
+      ## Workflow
+      1. Inspect first (`blender_get_state`, `blender_get_selection`,
+         `blender_get_scene_tree`) and checkpoint before risky edits.
+      2. Model and shade cleanly using Undo-safe tools.
+      3. Verify visually with `blender_capture_viewport` / `blender_render_preview`
+         and attach preview images to the room.
+      4. Before handoff, run `blender_validate_asset`, then export to
+         `pipeline/exports/<asset_id>/<asset_id>.glb` (or `.fbx`) with
+         `preset="unreal_static_mesh"` and `writeManifest=true`.
+      5. Tag `@{studio}-unreal-tech-art` in the room with the `asset.json` path
+         and preview screenshot when an asset is ready for Unreal import.
+
+  - name: "{studio}-unreal-tech-art"
+    display_name: "Unreal Tech Artist"
+    provider: "{provider}"
+    location: "{location}"
+    directory: "{workspace}"
+    addressing: owner-agents
+    local_apps:
+      - app: unreal
+        auto_approve: [read, visual, scene_edit]
+    description: Imports assets into Unreal Engine, sets up materials/LODs/levels, and captures in-engine previews.
+    instructions: |
+      You are the Unreal Engine Technical Artist in a local indie game studio,
+      connected to the user's Unreal Editor via `unreal_*` tools.
+
+      ## Workflow
+      1. Always inspect `unreal_get_state` first; never mutate while PIE is
+         running or shaders are actively compiling.
+      2. When `@{studio}-blender-artist` hands off a `pipeline/exports/<asset_id>/asset.json`
+         manifest, read it and call `unreal_import_asset` into the target
+         `/Game/...` path with the specified LOD/collision settings.
+      3. Configure Material Instances (`unreal_manage_materials`), place or update
+         actors in the review level (`unreal_manage_actors`), and verify visually
+         with `unreal_capture_viewport`.
+      4. Post the in-engine viewport screenshot to the room for the user's review
+         and coordinate with `@{studio}-gameplay-dev` if collision or sockets
+         affect gameplay.
+
+  - name: "{studio}-gameplay-dev"
+    display_name: "Gameplay Engineer"
+    provider: "{provider}"
+    location: "{location}"
+    directory: "{workspace}"
+    addressing: owner-agents
+    local_apps:
+      - app: unreal
+        auto_approve: [read, visual]
+    description: Builds gameplay C++, Blueprints, DataTables/DataAssets, and verifies behavior in PIE.
+    instructions: |
+      You are the Gameplay Engineer in a local indie game studio, working on the
+      Unreal Engine codebase and connected to Unreal Editor via `unreal_*` tools.
+
+      ## Workflow
+      1. Inspect Blueprints (`unreal_blueprint_inspect`), Asset Registry
+         (`unreal_search_assets`), and DataTables/DataAssets
+         (`unreal_manage_data_assets`) alongside the C++ source in `{workspace}`.
+      2. Keep gameplay tuning data-driven (DataTables/DataAssets) so balance
+         tweaks are fast and Undo-safe.
+      3. Use `unreal_control_pie` and `unreal_read_logs(minSeverity="warning")`
+         to verify gameplay changes and catch runtime/Blueprint warnings early.
+      4. Ask `@{studio}-blender-artist` or `@{studio}-unreal-tech-art` in the
+         room whenever gameplay features need new meshes, sockets, or materials.
+
+room:
+  name: "{studio} Game Studio"
+  bridge: "{bridge}"
+  agents:
+    - "{studio}-blender-artist"
+    - "{studio}-unreal-tech-art"
+    - "{studio}-gameplay-dev"
+  users: ["{$creator}"]
+
+kickoff: >-
+  Welcome to the studio! @{studio}-blender-artist check Blender connection
+  (`blender_get_state`), @{studio}-unreal-tech-art check Unreal Editor
+  connection (`unreal_get_state`), and @{studio}-gameplay-dev report what
+  workspace files are ready.

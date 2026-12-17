@@ -1,0 +1,646 @@
+"""Blender v1 tool handlers executed on Blender's main thread."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import traceback
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import bpy  # type: ignore[import-not-found]
+import bmesh  # type: ignore[import-not-found]
+
+
+def _vec3(v: Any) -> list[float]:
+    return [round(float(v[0]), 6), round(float(v[1]), 6), round(float(v[2]), 6)]
+
+
+def _mesh_tri_count(obj: Any) -> int | None:
+    if obj.type != "MESH" or obj.data is None:
+        return None
+    obj.data.calc_loop_triangles()
+    return len(obj.data.loop_triangles)
+
+
+def _push_undo(label: str | None) -> None:
+    if not label:
+        return
+    try:
+        bpy.ops.ed.undo_push(message=label)
+    except Exception:
+        pass
+
+
+def handle_get_state(_args: dict[str, Any], _ctx: dict[str, Any]) -> dict[str, Any]:
+    scene = bpy.context.scene
+    return {
+        "ok": True,
+        "data": {
+            "blendPath": bpy.data.filepath or None,
+            "dirty": bool(bpy.data.is_dirty),
+            "blenderVersion": bpy.app.version_string,
+            "sceneName": scene.name if scene else None,
+            "mode": getattr(bpy.context, "mode", "OBJECT"),
+            "renderEngine": scene.render.engine if scene else None,
+            "frameRange": [scene.frame_start, scene.frame_end] if scene else None,
+            "currentFrame": scene.frame_current if scene else None,
+        },
+    }
+
+
+def handle_get_scene_tree(args: dict[str, Any], _ctx: dict[str, Any]) -> dict[str, Any]:
+    scene = bpy.context.scene
+    max_objects = int(args.get("maxObjects", 200))
+    collection_filter = args.get("collection")
+
+    if collection_filter:
+        col = bpy.data.collections.get(collection_filter)
+        if col is None:
+            return {
+                "ok": False,
+                "errorCode": "INVALID_PARAMS",
+                "errorMessage": f"Collection not found: {collection_filter}",
+            }
+        source_objects = list(col.all_objects)
+    else:
+        source_objects = list(scene.objects) if scene else []
+
+    items = []
+    for obj in source_objects[:max_objects]:
+        items.append(
+            {
+                "name": obj.name,
+                "type": obj.type,
+                "parent": obj.parent.name if obj.parent else None,
+                "collections": [c.name for c in obj.users_collection],
+                "location": _vec3(obj.location),
+                "rotationEuler": _vec3(obj.rotation_euler),
+                "scale": _vec3(obj.scale),
+                "triangles": _mesh_tri_count(obj),
+                "materials": [m.name for m in obj.data.materials if m]
+                if getattr(obj.data, "materials", None)
+                else [],
+                "modifiers": [{"name": m.name, "type": m.type} for m in obj.modifiers],
+            }
+        )
+
+    return {
+        "ok": True,
+        "data": {
+            "scene": scene.name if scene else None,
+            "totalObjects": len(source_objects),
+            "truncated": len(source_objects) > max_objects,
+            "objects": items,
+        },
+    }
+
+
+def handle_get_selection(_args: dict[str, Any], _ctx: dict[str, Any]) -> dict[str, Any]:
+    active = bpy.context.active_object
+    selected = list(bpy.context.selected_objects)
+    return {
+        "ok": True,
+        "data": {
+            "mode": getattr(bpy.context, "mode", "OBJECT"),
+            "activeObject": active.name if active else None,
+            "selectedObjects": [{"name": o.name, "type": o.type} for o in selected],
+        },
+    }
+
+
+def handle_inspect_object(args: dict[str, Any], _ctx: dict[str, Any]) -> dict[str, Any]:
+    name = args.get("name")
+    obj = bpy.data.objects.get(name) if isinstance(name, str) else None
+    if obj is None:
+        return {
+            "ok": False,
+            "errorCode": "INVALID_PARAMS",
+            "errorMessage": f"Object not found: {name}",
+        }
+
+    uv_layers = (
+        [uv.name for uv in obj.data.uv_layers]
+        if obj.type == "MESH" and obj.data is not None
+        else []
+    )
+    return {
+        "ok": True,
+        "data": {
+            "name": obj.name,
+            "type": obj.type,
+            "parent": obj.parent.name if obj.parent else None,
+            "location": _vec3(obj.location),
+            "rotationEuler": _vec3(obj.rotation_euler),
+            "scale": _vec3(obj.scale),
+            "dimensions": _vec3(obj.dimensions),
+            "triangles": _mesh_tri_count(obj),
+            "vertices": len(obj.data.vertices) if obj.type == "MESH" and obj.data else None,
+            "uvLayers": uv_layers,
+            "materials": [slot.material.name if slot.material else None for slot in obj.material_slots],
+            "modifiers": [{"name": m.name, "type": m.type} for m in obj.modifiers],
+            "action": obj.animation_data.action.name
+            if obj.animation_data and obj.animation_data.action
+            else None,
+        },
+    }
+
+
+def handle_capture_viewport(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    artifact_dir = Path(ctx.get("artifactDir") or bpy.app.tempdir)
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    out_path = artifact_dir / "viewport.png"
+
+    scene = bpy.context.scene
+    prev_path = scene.render.filepath
+    prev_x = scene.render.resolution_x
+    prev_y = scene.render.resolution_y
+    prev_pct = scene.render.resolution_percentage
+
+    try:
+        scene.render.resolution_x = int(args.get("width", 1024))
+        scene.render.resolution_y = int(args.get("height", 768))
+        scene.render.resolution_percentage = 100
+        scene.render.filepath = str(out_path)
+
+        target_names = args.get("targetObjects") or []
+        if target_names:
+            bpy.ops.object.select_all(action="DESELECT")
+            for tname in target_names:
+                obj = bpy.data.objects.get(tname)
+                if obj:
+                    obj.select_set(True)
+
+        shading = args.get("shading", "MATERIAL")
+        area_3d = None
+        for area in bpy.context.screen.areas if bpy.context.screen else []:
+            if area.type == "VIEW_3D":
+                area_3d = area
+                break
+
+        if area_3d is not None:
+            for space in area_3d.spaces:
+                if space.type == "VIEW_3D":
+                    space.shading.type = shading
+                    break
+            with bpy.context.temp_override(area=area_3d):
+                if target_names:
+                    try:
+                        bpy.ops.view3d.view_selected()
+                    except Exception:
+                        pass
+                bpy.ops.render.opengl(write_still=True)
+        else:
+            bpy.ops.render.render(write_still=True)
+
+        return {
+            "ok": True,
+            "data": {"path": str(out_path), "width": scene.render.resolution_x, "height": scene.render.resolution_y},
+            "artifacts": [{"kind": "image/png", "path": str(out_path), "label": f"Viewport ({shading})"}],
+        }
+    finally:
+        scene.render.filepath = prev_path
+        scene.render.resolution_x = prev_x
+        scene.render.resolution_y = prev_y
+        scene.render.resolution_percentage = prev_pct
+
+
+def handle_render_preview(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    artifact_dir = Path(ctx.get("artifactDir") or bpy.app.tempdir)
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    out_path = artifact_dir / "render_preview.png"
+
+    scene = bpy.context.scene
+    prev_engine = scene.render.engine
+    prev_path = scene.render.filepath
+    prev_x = scene.render.resolution_x
+    prev_y = scene.render.resolution_y
+    prev_pct = scene.render.resolution_percentage
+
+    try:
+        engine = str(args.get("engine", "BLENDER_EEVEE_NEXT"))
+        scene.render.engine = engine
+        samples = int(args.get("samples", 16))
+        if engine == "CYCLES":
+            scene.cycles.samples = samples
+        elif hasattr(scene, "eevee") and hasattr(scene.eevee, "taa_render_samples"):
+            scene.eevee.taa_render_samples = samples
+
+        scene.render.resolution_x = int(args.get("width", 1024))
+        scene.render.resolution_y = int(args.get("height", 768))
+        scene.render.resolution_percentage = 100
+        scene.render.filepath = str(out_path)
+
+        bpy.ops.render.render(write_still=True)
+        return {
+            "ok": True,
+            "data": {"path": str(out_path), "engine": engine, "samples": samples},
+            "artifacts": [{"kind": "image/png", "path": str(out_path), "label": f"Render ({engine})"}],
+        }
+    finally:
+        scene.render.engine = prev_engine
+        scene.render.filepath = prev_path
+        scene.render.resolution_x = prev_x
+        scene.render.resolution_y = prev_y
+        scene.render.resolution_percentage = prev_pct
+
+
+def handle_manage_objects(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    action = args.get("action")
+    undo_label = ctx.get("undoLabel") or f"Switch: blender_manage_objects ({action})"
+    _push_undo(undo_label)
+
+    if action == "create_primitive":
+        prim = args.get("primitive", "cube")
+        loc = tuple(args.get("location") or (0.0, 0.0, 0.0))
+        if prim == "cube":
+            bpy.ops.mesh.primitive_cube_add(location=loc)
+        elif prim == "sphere":
+            bpy.ops.mesh.primitive_uv_sphere_add(location=loc)
+        elif prim == "cylinder":
+            bpy.ops.mesh.primitive_cylinder_add(location=loc)
+        elif prim == "plane":
+            bpy.ops.mesh.primitive_plane_add(location=loc)
+        elif prim == "cone":
+            bpy.ops.mesh.primitive_cone_add(location=loc)
+        elif prim == "torus":
+            bpy.ops.mesh.primitive_torus_add(location=loc)
+        elif prim == "empty":
+            bpy.ops.object.empty_add(location=loc)
+        else:
+            return {"ok": False, "errorCode": "INVALID_PARAMS", "errorMessage": f"Unknown primitive: {prim}"}
+
+        obj = bpy.context.active_object
+        if args.get("name"):
+            obj.name = str(args["name"])
+        if args.get("rotationEuler"):
+            obj.rotation_euler = tuple(args["rotationEuler"])
+        if args.get("scale"):
+            obj.scale = tuple(args["scale"])
+        return {"ok": True, "data": {"created": obj.name}, "undoLabel": undo_label}
+
+    targets = [bpy.data.objects.get(n) for n in (args.get("targets") or [])]
+    resolved = [o for o in targets if o is not None]
+    if not resolved:
+        return {"ok": False, "errorCode": "INVALID_PARAMS", "errorMessage": "No matching target objects found."}
+
+    if action == "transform":
+        for obj in resolved:
+            if args.get("location"):
+                obj.location = tuple(args["location"])
+            if args.get("rotationEuler"):
+                obj.rotation_euler = tuple(args["rotationEuler"])
+            if args.get("scale"):
+                obj.scale = tuple(args["scale"])
+        return {"ok": True, "data": {"updated": [o.name for o in resolved]}, "undoLabel": undo_label}
+
+    if action == "rename":
+        if not args.get("newName"):
+            return {"ok": False, "errorCode": "INVALID_PARAMS", "errorMessage": "rename requires newName."}
+        old_name = resolved[0].name
+        resolved[0].name = str(args["newName"])
+        return {"ok": True, "data": {"oldName": old_name, "newName": resolved[0].name}, "undoLabel": undo_label}
+
+    if action == "reparent":
+        parent_name = args.get("parent")
+        parent_obj = bpy.data.objects.get(parent_name) if parent_name else None
+        for obj in resolved:
+            obj.parent = parent_obj
+        return {"ok": True, "data": {"updated": [o.name for o in resolved], "parent": parent_name}, "undoLabel": undo_label}
+
+    if action == "duplicate":
+        created = []
+        for obj in resolved:
+            dup = obj.copy()
+            if obj.data:
+                dup.data = obj.data.copy()
+            bpy.context.collection.objects.link(dup)
+            created.append(dup.name)
+        return {"ok": True, "data": {"duplicated": created}, "undoLabel": undo_label}
+
+    if action == "apply_transforms":
+        bpy.ops.object.select_all(action="DESELECT")
+        for obj in resolved:
+            obj.select_set(True)
+        bpy.context.view_layer.objects.active = resolved[0]
+        bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
+        return {"ok": True, "data": {"applied": [o.name for o in resolved]}, "undoLabel": undo_label}
+
+    if action == "move_to_collection":
+        col_name = args.get("collection")
+        if not col_name:
+            return {"ok": False, "errorCode": "INVALID_PARAMS", "errorMessage": "collection is required."}
+        col = bpy.data.collections.get(col_name)
+        if col is None:
+            col = bpy.data.collections.new(col_name)
+            bpy.context.scene.collection.children.link(col)
+        for obj in resolved:
+            for existing_col in list(obj.users_collection):
+                existing_col.objects.unlink(obj)
+            col.objects.link(obj)
+        return {"ok": True, "data": {"moved": [o.name for o in resolved], "collection": col.name}, "undoLabel": undo_label}
+
+    if action == "delete":
+        deleted = [o.name for o in resolved]
+        for obj in resolved:
+            bpy.data.objects.remove(obj, do_unlink=True)
+        return {"ok": True, "data": {"deleted": deleted}, "undoLabel": undo_label}
+
+    return {"ok": False, "errorCode": "INVALID_PARAMS", "errorMessage": f"Unsupported action: {action}"}
+
+
+def handle_apply_modifiers(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    obj = bpy.data.objects.get(args.get("objectName"))
+    if obj is None:
+        return {"ok": False, "errorCode": "INVALID_PARAMS", "errorMessage": f"Object not found: {args.get('objectName')}"}
+
+    action = args.get("action")
+    undo_label = ctx.get("undoLabel") or f"Switch: modifier {action} on {obj.name}"
+    _push_undo(undo_label)
+
+    if action == "add":
+        mod_type = args.get("modifierType")
+        mod_name = args.get("modifierName") or mod_type
+        mod = obj.modifiers.new(name=str(mod_name), type=str(mod_type))
+        for k, v in (args.get("settings") or {}).items():
+            if hasattr(mod, k):
+                setattr(mod, k, v)
+        return {"ok": True, "data": {"object": obj.name, "modifier": mod.name, "type": mod.type}, "undoLabel": undo_label}
+
+    mod_name = args.get("modifierName")
+    mod = obj.modifiers.get(mod_name) if mod_name else None
+    if mod is None:
+        return {"ok": False, "errorCode": "INVALID_PARAMS", "errorMessage": f"Modifier not found: {mod_name}"}
+
+    if action == "configure":
+        for k, v in (args.get("settings") or {}).items():
+            if hasattr(mod, k):
+                setattr(mod, k, v)
+        return {"ok": True, "data": {"object": obj.name, "modifier": mod.name}, "undoLabel": undo_label}
+
+    if action == "apply":
+        bpy.ops.object.select_all(action="DESELECT")
+        obj.select_set(True)
+        bpy.context.view_layer.objects.active = obj
+        bpy.ops.object.modifier_apply(modifier=mod.name)
+        return {"ok": True, "data": {"object": obj.name, "applied": mod_name}, "undoLabel": undo_label}
+
+    if action == "remove":
+        obj.modifiers.remove(mod)
+        return {"ok": True, "data": {"object": obj.name, "removed": mod_name}, "undoLabel": undo_label}
+
+    return {"ok": False, "errorCode": "INVALID_PARAMS", "errorMessage": f"Unsupported modifier action: {action}"}
+
+
+def handle_manage_materials(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    action = args.get("action")
+    mat_name = str(args.get("materialName"))
+    undo_label = ctx.get("undoLabel") or f"Switch: material {action} ({mat_name})"
+    _push_undo(undo_label)
+
+    mat = bpy.data.materials.get(mat_name)
+    if mat is None:
+        mat = bpy.data.materials.new(name=mat_name)
+        mat.use_nodes = True
+
+    bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None) if mat.use_nodes else None
+
+    if action == "create_or_update":
+        if bsdf:
+            if args.get("baseColor"):
+                bsdf.inputs["Base Color"].default_value = tuple(args["baseColor"])
+            if args.get("metallic") is not None:
+                bsdf.inputs["Metallic"].default_value = float(args["metallic"])
+            if args.get("roughness") is not None:
+                bsdf.inputs["Roughness"].default_value = float(args["roughness"])
+        return {"ok": True, "data": {"material": mat.name}, "undoLabel": undo_label}
+
+    if action == "assign":
+        obj = bpy.data.objects.get(args.get("objectName"))
+        if obj is None:
+            return {"ok": False, "errorCode": "INVALID_PARAMS", "errorMessage": f"Object not found: {args.get('objectName')}"}
+        slot_index = int(args.get("slotIndex", 0))
+        while len(obj.data.materials) <= slot_index:
+            obj.data.materials.append(None)
+        obj.data.materials[slot_index] = mat
+        return {"ok": True, "data": {"object": obj.name, "material": mat.name, "slotIndex": slot_index}, "undoLabel": undo_label}
+
+    if action == "set_textures":
+        if not bsdf:
+            return {"ok": False, "errorCode": "EXECUTION_ERROR", "errorMessage": "Material has no Principled BSDF node."}
+        textures = args.get("textures") or {}
+        links = mat.node_tree.links
+        nodes = mat.node_tree.nodes
+
+        def _attach_tex(path_str: str, input_name: str, non_color: bool = False) -> None:
+            img = bpy.data.images.load(path_str, check_existing=True)
+            if non_color:
+                img.colorspace_settings.name = "Non-Color"
+            tex_node = nodes.new("ShaderNodeTexImage")
+            tex_node.image = img
+            links.new(tex_node.outputs["Color"], bsdf.inputs[input_name])
+
+        if textures.get("baseColorPath"):
+            _attach_tex(textures["baseColorPath"], "Base Color", non_color=False)
+        if textures.get("roughnessPath"):
+            _attach_tex(textures["roughnessPath"], "Roughness", non_color=True)
+        if textures.get("metallicPath"):
+            _attach_tex(textures["metallicPath"], "Metallic", non_color=True)
+        if textures.get("normalPath"):
+            img = bpy.data.images.load(textures["normalPath"], check_existing=True)
+            img.colorspace_settings.name = "Non-Color"
+            tex_node = nodes.new("ShaderNodeTexImage")
+            tex_node.image = img
+            normal_map = nodes.new("ShaderNodeNormalMap")
+            links.new(tex_node.outputs["Color"], normal_map.inputs["Color"])
+            links.new(normal_map.outputs["Normal"], bsdf.inputs["Normal"])
+
+        return {"ok": True, "data": {"material": mat.name, "texturesBound": list(textures.keys())}, "undoLabel": undo_label}
+
+    return {"ok": False, "errorCode": "INVALID_PARAMS", "errorMessage": f"Unsupported material action: {action}"}
+
+
+def handle_validate_asset(args: dict[str, Any], _ctx: dict[str, Any]) -> dict[str, Any]:
+    target_names = args.get("targets")
+    if target_names:
+        objects = [bpy.data.objects.get(n) for n in target_names]
+        objects = [o for o in objects if o is not None and o.type == "MESH"]
+    else:
+        objects = [o for o in bpy.context.scene.objects if o.type == "MESH"]
+
+    max_tris = int(args.get("maxTriangles", 50_000))
+    total_tris = 0
+    issues: list[dict[str, Any]] = []
+
+    for obj in objects:
+        tris = _mesh_tri_count(obj) or 0
+        total_tris += tris
+
+        if any(abs(s - 1.0) > 1e-4 for s in obj.scale):
+            issues.append({"object": obj.name, "severity": "warning", "code": "UNAPPLIED_SCALE", "scale": _vec3(obj.scale)})
+        if len(obj.data.uv_layers) == 0:
+            issues.append({"object": obj.name, "severity": "error", "code": "MISSING_UV_MAP"})
+
+        bm = bmesh.new()
+        try:
+            bm.from_mesh(obj.data)
+            non_manifold = sum(1 for e in bm.edges if not e.is_manifold)
+            if non_manifold > 0:
+                issues.append({"object": obj.name, "severity": "warning", "code": "NON_MANIFOLD_EDGES", "count": non_manifold})
+        finally:
+            bm.free()
+
+    if total_tris > max_tris:
+        issues.append({"severity": "warning", "code": "TRI_BUDGET_EXCEEDED", "totalTriangles": total_tris, "maxTriangles": max_tris})
+
+    return {
+        "ok": True,
+        "data": {
+            "checkedObjects": [o.name for o in objects],
+            "totalTriangles": total_tris,
+            "maxTriangles": max_tris,
+            "passed": not any(i["severity"] == "error" for i in issues),
+            "issues": issues,
+        },
+    }
+
+
+def handle_export_asset(args: dict[str, Any], _ctx: dict[str, Any]) -> dict[str, Any]:
+    out_path = Path(str(args["outputPath"])).expanduser().resolve()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fmt = str(args["format"]).lower()
+    preset = str(args.get("preset", "unreal_static_mesh"))
+    target_names = args.get("targets") or []
+
+    use_selection = bool(target_names)
+    if use_selection:
+        bpy.ops.object.select_all(action="DESELECT")
+        for n in target_names:
+            obj = bpy.data.objects.get(n)
+            if obj:
+                obj.select_set(True)
+
+    if fmt in ("glb", "gltf"):
+        export_format = "GLB" if fmt == "glb" else "GLTF_SEPARATE"
+        bpy.ops.export_scene.gltf(
+            filepath=str(out_path),
+            export_format=export_format,
+            use_selection=use_selection,
+            export_yup=True,
+        )
+    elif fmt == "fbx":
+        mesh_smooth = "FACE" if preset.startswith("unreal_") else "OFF"
+        bpy.ops.export_scene.fbx(
+            filepath=str(out_path),
+            use_selection=use_selection,
+            mesh_smooth_type=mesh_smooth,
+            add_leaf_bones=False,
+        )
+    elif fmt == "usd":
+        bpy.ops.wm.usd_export(filepath=str(out_path), selected_objects_only=use_selection)
+    else:
+        return {"ok": False, "errorCode": "INVALID_PARAMS", "errorMessage": f"Unsupported format: {fmt}"}
+
+    manifest_path = None
+    if args.get("writeManifest", True):
+        manifest_file = out_path.parent / "asset.json"
+        manifest = {
+            "asset_id": out_path.stem,
+            "source_file": bpy.data.filepath or None,
+            "export_file": out_path.name,
+            "format": fmt,
+            "export_preset": preset,
+            "target_unreal_path": args.get("targetUnrealPath"),
+            "exported_at": datetime.now(timezone.utc).isoformat(),
+        }
+        manifest_file.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        manifest_path = str(manifest_file)
+
+    return {
+        "ok": True,
+        "data": {"outputPath": str(out_path), "format": fmt, "preset": preset, "manifestPath": manifest_path},
+    }
+
+
+def handle_save_or_checkpoint(args: dict[str, Any], _ctx: dict[str, Any]) -> dict[str, Any]:
+    mode = args.get("mode")
+    if mode == "save":
+        if not bpy.data.filepath:
+            return {"ok": False, "errorCode": "INVALID_PARAMS", "errorMessage": "Active .blend file has never been saved; use checkpointPath first."}
+        bpy.ops.wm.save_mainfile()
+        return {"ok": True, "data": {"savedPath": bpy.data.filepath}}
+
+    if mode == "checkpoint":
+        custom = args.get("checkpointPath")
+        if custom:
+            cp_path = Path(str(custom)).expanduser().resolve()
+        elif bpy.data.filepath:
+            src = Path(bpy.data.filepath)
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+            cp_path = src.with_name(f"{src.stem}.checkpoint-{stamp}.blend")
+        else:
+            cp_path = Path(bpy.app.tempdir) / "switch_checkpoint.blend"
+        cp_path.parent.mkdir(parents=True, exist_ok=True)
+        bpy.ops.wm.save_as_mainfile(filepath=str(cp_path), copy=True)
+        return {"ok": True, "data": {"checkpointPath": str(cp_path)}}
+
+    return {"ok": False, "errorCode": "INVALID_PARAMS", "errorMessage": f"Unsupported mode: {mode}"}
+
+
+def handle_exec_python(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    code = str(args.get("code", ""))
+    undo_label = str(args.get("undoLabel") or ctx.get("undoLabel") or "Switch: blender_exec_python")
+    _push_undo(undo_label)
+
+    namespace: dict[str, Any] = {"bpy": bpy, "bmesh": bmesh, "result": None}
+    exec(compile(code, "<switch_blender_exec_python>", "exec"), namespace, namespace)  # noqa: S102
+    return {"ok": True, "data": {"result": namespace.get("result")}, "undoLabel": undo_label}
+
+
+TOOL_HANDLERS = {
+    "blender_get_state": handle_get_state,
+    "blender_get_scene_tree": handle_get_scene_tree,
+    "blender_get_selection": handle_get_selection,
+    "blender_inspect_object": handle_inspect_object,
+    "blender_capture_viewport": handle_capture_viewport,
+    "blender_render_preview": handle_render_preview,
+    "blender_manage_objects": handle_manage_objects,
+    "blender_apply_modifiers": handle_apply_modifiers,
+    "blender_manage_materials": handle_manage_materials,
+    "blender_validate_asset": handle_validate_asset,
+    "blender_export_asset": handle_export_asset,
+    "blender_save_or_checkpoint": handle_save_or_checkpoint,
+    "blender_exec_python": handle_exec_python,
+}
+
+
+def dispatch_tool_call(name: str, args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    handler = TOOL_HANDLERS.get(name)
+    if handler is None:
+        return {
+            "ok": False,
+            "errorCode": "INVALID_PARAMS",
+            "errorMessage": f"Unknown Blender tool: {name}",
+        }
+
+    stdout_buf = io.StringIO()
+    stderr_buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+            res = handler(args, ctx)
+    except Exception as exc:
+        logs = (stdout_buf.getvalue() + "\n" + stderr_buf.getvalue() + "\n" + traceback.format_exc()).strip()
+        return {
+            "ok": False,
+            "errorCode": "EXECUTION_ERROR",
+            "errorMessage": str(exc),
+            "logs": logs,
+        }
+
+    logs = (stdout_buf.getvalue() + "\n" + stderr_buf.getvalue()).strip()
+    if logs:
+        res["logs"] = logs
+    return res

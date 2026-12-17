@@ -368,7 +368,9 @@ export async function prepareSharedConfig(
   const started: ProviderSessionStartInput = {
     ...input,
     attachmentRoot: join(root, 'attachments'),
-    connectorMcpServers: Object.keys(vendors),
+    connectorMcpServers: Array.from(
+      new Set([...(input.connectorMcpServers ?? []), ...Object.keys(vendors)])
+    ),
     ...(pluginDirs ? { pluginDirs } : {}),
     ...(skillsDir ? { skillsDir } : {}),
     ...(nativeSkillsDir ? { nativeSkillsDir } : {}),

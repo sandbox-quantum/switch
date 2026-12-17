@@ -1,0 +1,167 @@
+"""Switch Bridge addon for Blender 4.x.
+
+Reverse-connects to Switch Console's Local Tool Broker over loopback WebSocket
+and executes incoming tool calls safely on Blender's main thread.
+"""
+
+from __future__ import annotations
+
+import os
+import queue
+import uuid
+from pathlib import Path
+from typing import Any
+
+import bpy  # type: ignore[import-not-found]
+from bpy.app.handlers import persistent  # type: ignore[import-not-found]
+
+from . import tools
+from .ws_client import BrokerConnectionWorker
+
+bl_info = {
+    "name": "Switch Console Bridge",
+    "author": "Switch",
+    "version": (0, 1, 0),
+    "blender": (4, 0, 0),
+    "location": "View3D > Sidebar > Switch",
+    "description": "Connects Blender to Switch Console for AI agent orchestration.",
+    "category": "System",
+}
+
+PLUGIN_VERSION = "0.1.0"
+PROTOCOL_VERSION = 1
+
+_INSTANCE_ID = f"blender-{os.getpid()}-{uuid.uuid4().hex[:6]}"
+_WORK_QUEUE: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue()
+_WORKER: BrokerConnectionWorker | None = None
+_TIMER_REGISTERED = False
+
+
+def _build_registration() -> dict[str, Any]:
+    filepath = bpy.data.filepath or None
+    return {
+        "instanceId": _INSTANCE_ID,
+        "app": "blender",
+        "appVersion": ".".join(str(x) for x in bpy.app.version),
+        "pluginVersion": PLUGIN_VERSION,
+        "protocolVersion": PROTOCOL_VERSION,
+        "pid": os.getpid(),
+        "mode": "headless" if bpy.app.background else "gui",
+        "projectPath": filepath,
+        "projectName": Path(filepath).name if filepath else None,
+        "capabilities": [
+            "viewport_capture",
+            "render_preview",
+            "undo_transactions",
+            "python_exec",
+        ],
+    }
+
+
+def _enqueue_tool_call(request_id: str, params: dict[str, Any]) -> None:
+    _WORK_QUEUE.put((request_id, params))
+
+
+def _drain_work_queue() -> float | None:
+    if _WORKER is None:
+        return None
+    while True:
+        try:
+            request_id, params = _WORK_QUEUE.get_nowait()
+        except queue.Empty:
+            break
+        tool_name = str(params.get("name", ""))
+        args = params.get("args") or {}
+        result = tools.dispatch_tool_call(tool_name, args, params)
+        _WORKER.send_tool_result(request_id, result)
+    return 0.05
+
+
+@persistent
+def _on_file_changed(_dummy: Any = None) -> None:
+    if _WORKER is None or not _WORKER.connected:
+        return
+    filepath = bpy.data.filepath or None
+    _WORKER.send_state_changed(
+        {
+            "instanceId": _INSTANCE_ID,
+            "projectPath": filepath,
+            "projectName": Path(filepath).name if filepath else None,
+            "dirty": bool(bpy.data.is_dirty),
+        }
+    )
+
+
+def _start_bridge() -> None:
+    global _WORKER, _TIMER_REGISTERED
+    if _WORKER is None:
+        _WORKER = BrokerConnectionWorker(
+            build_registration=_build_registration,
+            on_tool_call=_enqueue_tool_call,
+        )
+    _WORKER.start()
+    if not _TIMER_REGISTERED:
+        bpy.app.timers.register(_drain_work_queue, persistent=True)
+        _TIMER_REGISTERED = True
+
+
+def _stop_bridge() -> None:
+    global _WORKER, _TIMER_REGISTERED
+    if _TIMER_REGISTERED:
+        try:
+            bpy.app.timers.unregister(_drain_work_queue)
+        except Exception:
+            pass
+        _TIMER_REGISTERED = False
+    if _WORKER is not None:
+        _WORKER.stop()
+        _WORKER = None
+
+
+class SWITCH_OT_reconnect(bpy.types.Operator):
+    bl_idname = "switch_bridge.reconnect"
+    bl_label = "Reconnect to Switch Console"
+
+    def execute(self, _context: Any) -> set[str]:
+        _stop_bridge()
+        _start_bridge()
+        return {"FINISHED"}
+
+
+class VIEW3D_PT_switch_bridge(bpy.types.Panel):
+    bl_label = "Switch Bridge"
+    bl_idname = "VIEW3D_PT_switch_bridge"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Switch"
+
+    def draw(self, _context: Any) -> None:
+        layout = self.layout
+        connected = _WORKER.connected if _WORKER else False
+        status = _WORKER.status_text if _WORKER else "Stopped"
+        layout.label(text=f"Status: {status}", icon="LINKED" if connected else "UNLINKED")
+        layout.label(text=f"Instance: {_INSTANCE_ID}")
+        layout.operator("switch_bridge.reconnect", icon="FILE_REFRESH")
+
+
+_CLASSES = (SWITCH_OT_reconnect, VIEW3D_PT_switch_bridge)
+
+
+def register() -> None:
+    for cls in _CLASSES:
+        bpy.utils.register_class(cls)
+    if _on_file_changed not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(_on_file_changed)
+    if _on_file_changed not in bpy.app.handlers.save_post:
+        bpy.app.handlers.save_post.append(_on_file_changed)
+    _start_bridge()
+
+
+def unregister() -> None:
+    _stop_bridge()
+    if _on_file_changed in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_on_file_changed)
+    if _on_file_changed in bpy.app.handlers.save_post:
+        bpy.app.handlers.save_post.remove(_on_file_changed)
+    for cls in reversed(_CLASSES):
+        bpy.utils.unregister_class(cls)
