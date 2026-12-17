@@ -338,3 +338,22 @@ async def test_core_asks_the_operator_to_move_a_held_box_first(provisioner_app) 
     )
     answer = await _ask(app, [])
     assert answer.json()["move_first"] == [mine]
+
+
+def test_a_controller_that_reported_at_this_revision_before_the_scaler_saw_it_running_counts() -> (
+    None
+):
+    """As the ready check does: a box's controller nearly always reports before the scaler sees the box running,
+    so a report at the machine's current revision counts though it's older than `running_observed_at`."""
+    early = _machine(reported=STARTED - timedelta(seconds=20))
+    early.revision = 4
+    early.heartbeat["controllers"]["w"]["revision"] = 4  # type: ignore[index]
+    assert runs_healthy(early, SHORT, NOW)
+    early.heartbeat["controllers"]["w"]["revision"] = 3  # type: ignore[index]
+    assert not runs_healthy(early, SHORT, NOW)
+
+
+def test_a_box_never_seen_running_isn_t_healthy() -> None:
+    unseen = _machine()
+    unseen.running_observed_at = None
+    assert not runs_healthy(unseen, SHORT, NOW)

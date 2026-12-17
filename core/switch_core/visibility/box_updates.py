@@ -349,9 +349,10 @@ async def wake_after_update(
 
 def runs_healthy(machine: CloudMachine, short: str, now: datetime) -> bool:
     """Whether a box runs the image whose short digest is `short` (12 hex
-    characters) and is healthy on it: ready, every controller on it
-    reporting (`FRESH_HEARTBEAT`) and reported since the box was last seen
-    starting, and no container restart since then. Ready containers alone
+    characters) and is healthy on it: ready and seen running, every
+    controller on it reporting (`FRESH_HEARTBEAT`) and reported for this start
+    (since it was seen running, or at its current revision, as the ready
+    check counts it), and no container restart since then. Ready containers alone
     can be a crash loop between restarts; this is the box doing its work."""
     facts = (machine.heartbeat or {}).get(BOX_KEY) or {}
     image = facts.get("image")
@@ -363,17 +364,21 @@ def runs_healthy(machine: CloudMachine, short: str, now: datetime) -> bool:
     ):
         return False
     reports = controller_reports(machine).values()
-    if not reports:
-        return False
     since = machine.running_observed_at
+    if not reports or since is None:
+        return False
     try:
         for report in reports:
             at = datetime.fromisoformat(report["at"])
-            if now - at > FRESH_HEARTBEAT or (since is not None and at < since):
+            # As the ready check counts a report (`workspace_reported`): since
+            # the box was seen running, or at its current revision, as a
+            # controller nearly always reports before the scaler sees it.
+            this_start = at >= since or report.get("revision") == machine.revision
+            if now - at > FRESH_HEARTBEAT or not this_start:
                 return False
         restarts = facts.get("restart_times") or []
         for value in restarts if isinstance(restarts, list) else []:
-            if since is None or datetime.fromisoformat(value) >= since:
+            if datetime.fromisoformat(value) >= since:
                 return False
     except (KeyError, TypeError, ValueError):
         return False
