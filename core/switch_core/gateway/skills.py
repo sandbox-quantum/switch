@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import sys
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
@@ -31,9 +32,15 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
+from switch_core.db.stores.skill_blob_store import (
+    SkillBlobConflictError,
+    SkillBlobStorageUnavailableError,
+    skill_storage_deadline_override,
+)
 from switch_core.db.stores.skill_store import (
     KeptCopyNotAttachable,
     SkillBundle,
+    SkillFilesMissingError,
     SkillStore,
     SkillUsage,
     built_in_skill_names,
@@ -89,6 +96,7 @@ from switch_core.skills_service import (
 )
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 _skill_store = SkillStore()
 _definition_store = AgentDefinitionStore()
 _user_store = UserStore()
@@ -96,6 +104,28 @@ _user_store = UserStore()
 
 def get_skill_store() -> SkillStore:
     return _skill_store
+
+
+async def _raise_blob_conflict(session: AsyncSession, exc: Exception) -> NoReturn:
+    await session.rollback()
+    raise HTTPException(
+        status_code=409,
+        detail="This skill is being updated by another request. Try again.",
+    ) from exc
+
+
+async def _raise_files_missing(session: AsyncSession, exc: Exception) -> NoReturn:
+    await session.rollback()
+    raise HTTPException(
+        status_code=409,
+        detail={
+            "code": "skill_files_missing",
+            "message": (
+                "Some of this skill's files are missing from storage. "
+                "Ask your operator to run switch-skill-storage verify."
+            ),
+        },
+    ) from exc
 
 
 _ISOLATED_SKILLS_FEATURE = "skills.isolated"
@@ -429,7 +459,15 @@ async def _summaries_for(
     shown = await _describe_skills(session, store, skills, viewer)
     file_counts = await store.file_counts(session, ids)
     with_scripts = await store.skills_with_scripts(session, ids)
-    contents = await store.main_contents(session, ids)
+    try:
+        with skill_storage_deadline_override(2.0):
+            contents = await store.main_contents(session, ids)
+    except SkillBlobStorageUnavailableError as exc:
+        logger.warning(
+            "Skill storage unavailable while listing skills; omitting delivery warnings: %s",
+            exc,
+        )
+        contents = {}
     warnings = await asyncio.gather(
         *(_delivery_warning_for(s, contents.get(s.id)) for s in skills)
     )
@@ -586,7 +624,10 @@ async def _require_readable_bundle(
     skill = await store.get(session, skill_id, for_update=for_update)
     if skill is None or not can_read_skill(skill, user.id, sharing_on=sharing_on):
         raise _skill_not_found()
-    return await store.load_bundle(session, skill)
+    try:
+        return await store.load_bundle(session, skill)
+    except SkillFilesMissingError as exc:
+        await _raise_files_missing(session, exc)
 
 
 _ADMIN_REQUIRED = "Workspace admin access required"
@@ -607,7 +648,10 @@ async def _require_viewable_bundle(
     if skill is None:
         raise _skill_not_found()
     if can_read_skill(skill, user.id, sharing_on=sharing_on):
-        return await store.load_bundle(session, skill), False
+        try:
+            return await store.load_bundle(session, skill), False
+        except SkillFilesMissingError as exc:
+            await _raise_files_missing(session, exc)
     if sharing_on or not can_view_skill(
         skill,
         user.id,
@@ -615,7 +659,10 @@ async def _require_viewable_bundle(
         is_admin=await _user_store.administers(session, user),
     ):
         raise _skill_not_found()
-    return await store.load_bundle(session, skill), True
+    try:
+        return await store.load_bundle(session, skill), True
+    except SkillFilesMissingError as exc:
+        await _raise_files_missing(session, exc)
 
 
 async def _require_owned_skill(
@@ -643,7 +690,10 @@ async def _require_owned_bundle(
     skill = await _require_owned_skill(
         session, store, skill_id, user, for_update=for_update
     )
-    return await store.load_bundle(session, skill)
+    try:
+        return await store.load_bundle(session, skill)
+    except SkillFilesMissingError as exc:
+        await _raise_files_missing(session, exc)
 
 
 async def _require_owned_agent(
@@ -1278,6 +1328,8 @@ async def import_skill(
         )
         await session.commit()
         await session.refresh(created.skill)
+    except SkillBlobConflictError as exc:
+        await _raise_blob_conflict(session, exc)
     except IntegrityError as exc:
         await session.rollback()
         if is_duplicate_slug_error(exc):
@@ -1488,11 +1540,15 @@ async def reimport_skill(
         await session.commit()
     except HTTPException:
         raise
+    except SkillFilesMissingError as exc:
+        await _raise_files_missing(session, exc)
     except ValueError as exc:
         await session.rollback()
         if "Skill not found" in str(exc):
             raise _skill_not_found() from exc
         raise
+    except SkillBlobConflictError as exc:
+        await _raise_blob_conflict(session, exc)
     except IntegrityError as exc:
         await session.rollback()
         raise HTTPException(
@@ -1598,6 +1654,8 @@ async def create_skill(
         )
         await session.commit()
         await session.refresh(created.skill)
+    except SkillBlobConflictError as exc:
+        await _raise_blob_conflict(session, exc)
     except IntegrityError as exc:
         await session.rollback()
         if is_duplicate_slug_error(exc):
@@ -1627,8 +1685,14 @@ async def get_skill(
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
 ) -> SkillDetail:
-    bundle, hidden = await _require_viewable_bundle(session, store, skill_id, user)
-    return await _detail_for(session, store, bundle, user, hidden=hidden)
+    try:
+        bundle, hidden = await _require_viewable_bundle(session, store, skill_id, user)
+        return await _detail_for(session, store, bundle, user, hidden=hidden)
+    except SkillBlobStorageUnavailableError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Skill storage is temporarily unavailable. Try again.",
+        ) from exc
 
 
 @router.post("/skills/{skill_id}/share", response_model=SkillDetail)
@@ -1787,6 +1851,10 @@ async def duplicate_skill(
         await session.refresh(created.skill)
     except HTTPException:
         raise
+    except SkillFilesMissingError as exc:
+        await _raise_files_missing(session, exc)
+    except SkillBlobConflictError as exc:
+        await _raise_blob_conflict(session, exc)
     except DBAPIError as exc:
         await session.rollback()
         if _is_concurrent_write_error(exc):
@@ -2052,11 +2120,15 @@ async def update_skill(
         await session.commit()
     except HTTPException:
         raise
+    except SkillFilesMissingError as exc:
+        await _raise_files_missing(session, exc)
     except ValueError as exc:
         await session.rollback()
         if "Skill not found" in str(exc):
             raise _skill_not_found() from exc
         raise
+    except SkillBlobConflictError as exc:
+        await _raise_blob_conflict(session, exc)
     except IntegrityError as exc:
         await session.rollback()
         if is_duplicate_slug_error(exc):

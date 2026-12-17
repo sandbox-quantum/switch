@@ -136,11 +136,12 @@ export type EmbeddedControllerDeps = {
   /** Provider checks made ahead of the controller, for it to take, or null when there are none. */
   providerSeed: () => string | null;
   /**
-   * Whether the server takes logins given to this computer: its
+   * Whether the server seals anything to this computer: its
    * `additional_agent_providers` flag, which the key form and giving this
-   * computer a login come with. Off, the controller is launched as before
-   * them, keeping no key, so Switch is told of none and offers no login for
-   * this computer.
+   * computer a login come with, or agent secrets, which it keeps from
+   * gateway-api revision 20. Otherwise the controller is launched as before
+   * them, keeping no key, so Switch is told of none and offers nothing
+   * sealed for this computer.
    */
   sealsGivenLogins: (serverId: string) => Promise<boolean>;
 };

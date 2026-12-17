@@ -10,6 +10,8 @@ import {
   type ToolResult,
 } from '@sandboxaq/switch-agent-runtime/hosted';
 import { z } from 'zod';
+import { secretInstantNow } from '../sealed-secret';
+import { deliverAgentSecrets, type SecretLeases, type SecretOpener } from './agent-secrets';
 import type { HeldReplies } from './box/held-replies';
 import type { HubTickets } from './box/watcher-box';
 import type { PlacementMap, SessionPlacements } from './placements';
@@ -91,8 +93,14 @@ export function sessionToolAnswerer(deps: {
    * recorded by Switch on `connect_to_room` (`AgentEventStream`).
    */
   placementsNameCallRooms: () => boolean;
-  /** The service tokens handed out in this process, added to as more are. */
+  /** The service tokens and secrets handed out in this process, added to as more are. */
   redactions: Redactions;
+  /** Opens the agent's secrets with this machine's key; null where this process holds none. */
+  openSecret: SecretOpener | null;
+  /** What each running session was delivered, held until the watcher's next recheck. */
+  secretLeases: SecretLeases;
+  /** Checks the agent's secret grants now, delivering any added into its running sessions. */
+  recheckSecrets: () => Promise<void>;
 }): AskHandler {
   const services = new AgentServiceTokens({
     endpoint: deps.identity,
@@ -325,6 +333,16 @@ export function sessionToolAnswerer(deps: {
 
   return async (caller, ask) => {
     if (ask.type === 'service-token') return services.answer(ask.service, ask.rejected);
+    if (ask.type === 'agent-secrets')
+      return deliverAgentSecrets({
+        endpoint: deps.identity,
+        sessionId: caller.sessionId,
+        openSecret: deps.openSecret,
+        redactions: deps.redactions,
+        leases: deps.secretLeases,
+        now: secretInstantNow,
+        fetch,
+      });
     if (ask.type === 'tools') return (await tools(true)).tools();
     if (ask.type === 'room-reply') return roomReply(caller, await toolsFor('post_message'), ask);
     if (ask.type === 'room-instructions')
@@ -332,6 +350,8 @@ export function sessionToolAnswerer(deps: {
     const catalog = await toolsFor(ask.name);
     const args = deps.redactions.value(ask.arguments);
     if (ask.name === 'connect_to_room') return connect(caller, catalog, args);
+    // An agent told its request was granted lists its secrets: the one granted is in its folder by the answer.
+    if (ask.name === 'list_my_secrets') await deps.recheckSecrets();
     if (deps.box && deps.box.heldTools.has(ask.name) && catalog.has(ask.name))
       return deps.box.heldPost(
         { placements: deps.placements, context },

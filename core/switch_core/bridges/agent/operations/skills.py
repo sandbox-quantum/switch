@@ -40,9 +40,15 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
+from switch_core.db.stores.skill_blob_store import (
+    SkillBlobConflictError,
+    SkillBlobStorageUnavailableError,
+    consume_storage_omissions,
+)
 from switch_core.db.stores.skill_store import (
     SKILL_MAIN_PATH,
     KeptCopyNotAttachable,
+    SkillFilesMissingError,
     SkillStore,
 )
 from switch_core.db.stores.user_store import UserStore
@@ -357,17 +363,23 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
         )
         # Library skills only when the deployment has skills on; a template's
         # own skills (switch-buddy's) are read either way.
-        bundles = (
-            (
-                await _SKILL_STORE.list_bundles_for_agents(
-                    session,
-                    [agent_id],
-                    sharing_on=await _SKILL_STORE.sharing_on(session),
-                )
-            ).get(agent_id, [])
-            if flag_on
-            else []
-        )
+        sharing_on = await _SKILL_STORE.sharing_on(session) if flag_on else False
+        try:
+            bundles = (
+                (
+                    await _SKILL_STORE.list_bundles_for_agents(
+                        session,
+                        [agent_id],
+                        sharing_on=sharing_on,
+                    )
+                ).get(agent_id, [])
+                if flag_on
+                else []
+            )
+        except SkillBlobStorageUnavailableError as exc:
+            raise RuntimeError(
+                "Skill storage is temporarily unavailable. Please try again."
+            ) from exc
         wire_attached: list[dict[str, Any]] = []
         for b in bundles:
             try:
@@ -418,6 +430,16 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
                 "path": target_path,
                 "content": extra_files[target_path],
             }
+
+        if flag_on and consume_storage_omissions(session):
+            attached = await _SKILL_STORE.list_agent_skills(
+                session, agent_id, sharing_on=sharing_on
+            )
+            if any(s.slug == slug for s in attached):
+                raise RuntimeError(
+                    f"Some of skill {slug!r}'s files are unavailable in storage. "
+                    "Ask your operator to run switch-skill-storage verify."
+                )
 
         if not flag_on:
             # Only to say why: every attachment, whatever sharing hides.
@@ -493,13 +515,18 @@ async def list_skills(
             if def_row is not None and isinstance(def_row.definition, dict)
             else []
         )
-        bundles = (
-            await _SKILL_STORE.list_bundles_for_agents(
-                session,
-                [agent_id],
-                sharing_on=sharing_on,
-            )
-        ).get(agent_id, [])
+        try:
+            bundles = (
+                await _SKILL_STORE.list_bundles_for_agents(
+                    session,
+                    [agent_id],
+                    sharing_on=sharing_on,
+                )
+            ).get(agent_id, [])
+        except SkillBlobStorageUnavailableError as exc:
+            raise RuntimeError(
+                "Skill storage is temporarily unavailable. Please try again."
+            ) from exc
 
         include_mine = scope in ("mine", "all")
         include_shared = scope in ("shared", "all")
@@ -717,11 +744,21 @@ async def save_skill(
             other_agents = [a for a in attached_now if a.id != agent_id]
             if other_agents:
                 await _require_management_permission()
-        existing_bundle = (
-            await _SKILL_STORE.get_bundle(session, existing.id)
-            if existing is not None
-            else None
-        )
+        try:
+            existing_bundle = (
+                await _SKILL_STORE.get_bundle(session, existing.id)
+                if existing is not None
+                else None
+            )
+        except SkillFilesMissingError as exc:
+            raise RuntimeError(
+                f"Some of skill {slug!r}'s files are unavailable in storage. "
+                "Ask your operator to run switch-skill-storage verify."
+            ) from exc
+        except SkillBlobStorageUnavailableError as exc:
+            raise RuntimeError(
+                "Skill storage is temporarily unavailable. Please try again."
+            ) from exc
         existing_id = existing.id if existing is not None else None
         existing_title = existing.title if existing is not None else None
         existing_desc = existing.description if existing is not None else ""
@@ -771,14 +808,23 @@ async def save_skill(
         affected_agent_ids: list[str] = list(existing_attached_ids)
         revisions: dict[str, int] = {}
         if existing_id is not None:
-            saved = await _SKILL_STORE.update_fields(
-                session,
-                existing_id,
-                title=effective_title,
-                description=effective_desc,
-                content=canonical_content,
-                files=effective_files if files is not None else None,
-            )
+            try:
+                saved = await _SKILL_STORE.update_fields(
+                    session,
+                    existing_id,
+                    title=effective_title,
+                    description=effective_desc,
+                    content=canonical_content,
+                    files=effective_files if files is not None else None,
+                )
+            except SkillBlobStorageUnavailableError as exc:
+                raise RuntimeError(
+                    "Skill storage is temporarily unavailable. Please try again."
+                ) from exc
+            except SkillBlobConflictError as exc:
+                raise ValueError(
+                    f"Skill {slug!r} changed concurrently; try again."
+                ) from exc
             attached_agents = await _SKILL_STORE.list_skill_agents(
                 session, saved.skill.id
             )
@@ -807,6 +853,14 @@ async def save_skill(
                         f"Skill {slug!r} was created concurrently; try again."
                     ) from exc
                 raise
+            except SkillBlobStorageUnavailableError as exc:
+                raise RuntimeError(
+                    "Skill storage is temporarily unavailable. Please try again."
+                ) from exc
+            except SkillBlobConflictError as exc:
+                raise ValueError(
+                    f"Skill {slug!r} changed concurrently; try again."
+                ) from exc
             created_new = True
 
         await record_audit_event(

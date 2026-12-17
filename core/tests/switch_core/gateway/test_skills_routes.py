@@ -29,6 +29,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
+from switch_core.db.stores.skill_blob_store import DefaultSkillBlobStore
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.skills import (
@@ -50,6 +51,8 @@ from switch_core.management.schemas import (
     stored_definition,
 )
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, SkillLimits, set_skill_limits
+from switch_core.skill_object_client import InMemoryObjectClient
+from switch_core.skill_storage import reset_skill_blob_store, set_skill_blob_store
 from switch_core.skill_validation import (
     MAX_SKILL_DESCRIPTION_CHARS,
     render_skill_markdown,
@@ -67,6 +70,25 @@ MAX_SKILLS = DEFAULT_SKILL_LIMITS.max_skills_per_agent
 _SKILL_STORE = SkillStore()
 _AGENT_STORE = AgentStore()
 _USER_STORE = UserStore()
+
+
+@pytest.fixture(autouse=True, params=["database", "s3"])
+def _skill_storage_mode(request: pytest.FixtureRequest) -> Any:
+    if request.param == "s3":
+        set_skill_blob_store(
+            DefaultSkillBlobStore(
+                write_mode="s3",
+                object_client=InMemoryObjectClient(),
+                key_prefix="test-skills",
+                cache_max_bytes=4 * 1024 * 1024,
+            )
+        )
+    else:
+        reset_skill_blob_store()
+    try:
+        yield request.param
+    finally:
+        reset_skill_blob_store()
 
 
 class TestSkillValidation:
@@ -711,7 +733,7 @@ class TestSkillsCRUDAndAttachments:
             await session.execute(
                 update(SkillBlob)
                 .where(SkillBlob.content_sha256 == sha)
-                .values(data=b"\xff\xfe\x00invalid")
+                .values(storage="db", data=b"\xff\xfe\x00invalid")
             )
             await session.flush()
 

@@ -1025,6 +1025,7 @@ async def test_a_resumed_purge_erases_at_trust_what_deleted_workspaces_left(
     assert not plan.resuming
     assert plan.trust_sessions == rooms
     assert plan.workos_users == {"user_carol": carol}
+    assert plan.purged_workspace_ids == sorted(workspaces)
 
     assert await execute(purge, elsewhere, plan, "TICKET-9") == 0
     assert trust.deleted == rooms
