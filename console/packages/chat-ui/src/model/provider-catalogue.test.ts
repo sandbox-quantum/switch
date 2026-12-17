@@ -275,6 +275,16 @@ describe('modelKeyOn', () => {
 });
 
 describe('loginHint', () => {
+  it('says where each Vertex AI login is read from', () => {
+    expect(loginHint('claude', 'Claude Code', 'vertex', 'key')).toContain('roles/aiplatform.user');
+    expect(loginHint('claude', 'Claude Code', 'vertex', 'this-computer')).toContain(
+      'made on this computer'
+    );
+    const file = loginHint('claude', 'Claude Code', 'vertex', 'sign-in-file');
+    expect(file).toContain('application_default_credentials.json');
+    expect(file).toContain('%APPDATA%\\gcloud');
+  });
+
   it("asks Codex for an OpenAI API key, by OpenAI's name", () => {
     expect(loginHint('codex', 'Codex', 'api-key', 'key')).toBe('Paste an OpenAI API key.');
     expect(loginHint('cursor', 'Cursor CLI', 'api-key', 'key')).toBe('Paste a Cursor CLI API key.');

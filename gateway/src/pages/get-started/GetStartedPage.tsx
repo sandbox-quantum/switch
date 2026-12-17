@@ -49,7 +49,12 @@ import { BuddyNamesTaken, BuddyTemplateRefused } from "@switch-console/chat-ui/m
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { type ProviderLogin, signInFileCredential } from "@switch-console/chat-ui/model/seal-login";
 import {
+  googleCredentialsAs,
+  ownSignInWarning,
   VERTEX_DEFAULT_REGION,
+  VERTEX_SOURCES,
+  type VertexSource,
+  vertexFrom,
   vertexLoginCredential,
 } from "@switch-console/chat-ui/model/vertex-login";
 import { Button } from "@switch-console/chat-ui/primitives/button";
@@ -62,8 +67,9 @@ import {
   SelectValue,
 } from "@switch-console/chat-ui/primitives/select";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
+import { Textarea } from "@switch-console/chat-ui/primitives/textarea";
 import { QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
-import { ChevronLeft, CircleAlert } from "lucide-react";
+import { ChevronLeft, CircleAlert, TriangleAlert } from "lucide-react";
 import { type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { fetchAuthConfig } from "../../data/api";
@@ -1373,6 +1379,7 @@ function LoginForm({
   const [kind, setKind] = useState(kinds[0]!.value);
   const shown = kinds.find((each) => each.value === kind) ?? kinds[0]!;
   const [credential, setCredential] = useState("");
+  const [vertexSource, setVertexSource] = useState<VertexSource>("key");
   const [project, setProject] = useState("");
   const [typedRegion, setRegion] = useState(VERTEX_DEFAULT_REGION);
   const region = vertexRegion ? vertexRegion.region : typedRegion;
@@ -1381,6 +1388,8 @@ function LoginForm({
   const picker = useRef<HTMLInputElement>(null);
   const browser = shown.value === "browser";
   const vertex = shown.value === "vertex";
+  const ownSignIn = vertex && vertexSource === "own";
+  const googleName = ownSignIn ? "Google sign-in" : "Service account key";
   const signInFile = shown.value === "auth-json";
   const typed = shown.value === "setup-token" || shown.value === "api-key" ? shown.value : null;
   const modelKeyed = shown.value === "model-key" && modelKey !== null;
@@ -1390,7 +1399,7 @@ function LoginForm({
     : modelKeyed
     ? credential.trim() !== "" && draft !== null && modelKeyDraftReady(modelKey, draft)
     : vertex
-    ? file !== null && project.trim() !== "" && region.trim() !== ""
+    ? credential.trim() !== "" && project.trim() !== "" && region.trim() !== ""
     : signInFile
       ? file !== null
       : credential.trim() !== "";
@@ -1404,14 +1413,7 @@ function LoginForm({
     try {
       onStart(
         vertex
-          ? {
-              kind: "vertex",
-              credential: vertexLoginCredential({
-                project,
-                region,
-                googleCredentials: file?.text ?? "",
-              }),
-            }
+          ? { kind: "vertex", credential: vertexCredential() }
           : signInFile
             ? { kind: "auth-json", credential: signInFileCredential(file?.text ?? "") }
             : modelKeyed && draft
@@ -1424,6 +1426,26 @@ function LoginForm({
     }
   };
 
+  const vertexCredential = () => {
+    const given = vertexLoginCredential({ project, region, googleCredentials: credential });
+    googleCredentialsAs(credential, vertexSource);
+    return given;
+  };
+
+  const chooseKind = (next: LoginKindOption["value"]) => {
+    setKind(next);
+    setCredential("");
+    setFile(null);
+    setError(null);
+  };
+
+  const chooseVertexSource = (next: VertexSource) => {
+    setVertexSource(next);
+    setCredential("");
+    setFile(null);
+    setError(null);
+  };
+
   const filePicker = (
     <div className="flex items-center gap-2">
       <Button variant="outline" autoFocus={signInFile} onClick={() => picker.current?.click()}>
@@ -1434,13 +1456,16 @@ function LoginForm({
         hidden
         type="file"
         accept="application/json,.json"
-        aria-label={vertex ? "Google credential file" : `${name} sign-in file`}
+        aria-label={vertex ? `${googleName} file` : `${name} sign-in file`}
         onChange={(event) => {
           const picked = event.target.files?.[0];
           event.target.value = "";
           if (!picked) return;
           void picked.text().then(
-            (text) => setFile({ name: picked.name, text }),
+            (text) => {
+              setFile({ name: picked.name, text });
+              if (vertex) setCredential(text);
+            },
             () => {
               onUnusable(shown.value);
               setError(`${picked.name} could not be read.`);
@@ -1457,10 +1482,19 @@ function LoginForm({
       {kinds.length > 1 && (
         <SegmentedControl
           value={shown.value}
-          onChange={setKind}
+          onChange={chooseKind}
           ariaLabel="How it signs in"
           className="self-start"
           options={kinds}
+        />
+      )}
+      {vertex && (
+        <SegmentedControl
+          value={vertexSource}
+          onChange={chooseVertexSource}
+          ariaLabel="Google credential"
+          className="self-start"
+          options={VERTEX_SOURCES}
         />
       )}
       {isOpenCodeKey(provider, shown.value) ? (
@@ -1471,11 +1505,15 @@ function LoginForm({
             text={
               browser
                 ? `Sign in with your ${account} account`
-                : vertex
-                ? `${name} signs in to Google Vertex AI. Pick the JSON key of a service account that can use only Vertex AI (roles/aiplatform.user), or the sign-in \`gcloud auth application-default login\` writes.`
-                : loginHint(provider, name, shown.value, "key", modelKey?.baseUrl === true)
+                : loginHint(provider, name, shown.value, vertexFrom(vertexSource, false), modelKey?.baseUrl === true)
             }
           />
+        </p>
+      )}
+      {ownSignIn && (
+        <p className="flex items-start gap-2 text-xs" role="note">
+          <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+          {ownSignInWarning("the device")}
         </p>
       )}
       {browser ? null : vertex ? (
@@ -1504,6 +1542,18 @@ function LoginForm({
             </label>
           </div>
           {vertexRegion && <p className="text-xs text-foreground-muted">{vertexRegion.why}</p>}
+          <Textarea
+            aria-label={googleName}
+            autoComplete="off"
+            spellCheck={false}
+            placeholder={ownSignIn ? '{"type": "authorized_user", …}' : '{"type": "service_account", …}'}
+            className="max-h-32 font-mono text-xs [-webkit-text-security:disc]"
+            value={credential}
+            onChange={(event) => {
+              setCredential(event.target.value);
+              setFile(null);
+            }}
+          />
           {filePicker}
         </>
       ) : signInFile ? (

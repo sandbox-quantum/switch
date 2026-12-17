@@ -1,4 +1,5 @@
 import type { ModelKeySupport, ModelProvider } from './model-key-login';
+import type { VertexFrom } from './vertex-login';
 
 /**
  * The AI providers an app offers, as one list both apps draw from: which
@@ -419,13 +420,15 @@ export function loginHint(
   provider: string,
   name: string,
   kind: LoginKind,
-  vertexFrom: 'key' | 'this-computer',
+  vertexFrom: VertexFrom,
   endpoint = false
 ): string {
   if (kind === 'vertex')
     return vertexFrom === 'key'
       ? `${name} signs in to Google Vertex AI with a service account key. Make one for a service account that can use only Vertex AI (roles/aiplatform.user), and paste its JSON or pick its file.`
-      : `${name} signs in to Google Vertex AI as you, with the sign-in \`gcloud auth application-default login\` made on this computer.`;
+      : vertexFrom === 'this-computer'
+        ? `${name} signs in to Google Vertex AI as you, with the sign-in \`gcloud auth application-default login\` made on this computer.`
+        : `${name} signs in to Google Vertex AI as you, with the sign-in \`gcloud auth application-default login\` makes. Paste or pick the file it writes: application_default_credentials.json, in ~/.config/gcloud (%APPDATA%\\gcloud on Windows).`;
   if (kind === 'bedrock')
     return `${name} signs in to Amazon Bedrock with a Bedrock API key, made in the Bedrock console, and the AWS region it was made in. The model is optional: a Claude model or inference profile id available there.`;
   if (kind === 'browser')

@@ -5,7 +5,15 @@ import { bedrockLoginCredential } from '../model/bedrock-login';
 import { type ModelKeySupport, modelKeyLoginCredential } from '../model/model-key-login';
 import { type LoginKind, type LoginKindOption, loginHint } from '../model/provider-catalogue';
 import { signInFileCredential } from '../model/seal-login';
-import { VERTEX_DEFAULT_REGION, vertexLoginCredential } from '../model/vertex-login';
+import {
+  googleCredentialsAs,
+  ownSignInWarning,
+  VERTEX_DEFAULT_REGION,
+  VERTEX_SOURCES,
+  type VertexSource,
+  vertexFrom,
+  vertexLoginCredential,
+} from '../model/vertex-login';
 import { Button } from '../primitives/button';
 import { Input } from '../primitives/input';
 import { SegmentedControl } from '../primitives/segmented-control';
@@ -23,13 +31,6 @@ import { isOpenCodeKey, OpenCodeKeySteps } from './opencode-key-steps';
 
 /** What switch-buddy's provider is given: a login pasted or picked, or a browser sign-in on the machine. */
 export type BuddyLogin = MachineLoginInput | 'browser';
-
-type VertexSource = 'key' | 'this-computer';
-
-const VERTEX_SOURCES: { value: VertexSource; label: string }[] = [
-  { value: 'key', label: 'Service account key (recommended)' },
-  { value: 'this-computer', label: "This computer's Google sign-in" },
-];
 
 /** The largest file read as a key or sign-in file. */
 const FILE_LIMIT = 16384;
@@ -85,7 +86,7 @@ export function BuddyLoginForm({
   modelKey?: ModelKeySupport | null;
   /** The one region a Vertex AI login may name here, and why (`fixedVertexRegion`); null where any may. */
   vertexRegion: { region: string; why: string } | null;
-  /** The app runs on a computer whose own Google sign-in it can send (Console), not in a browser. */
+  /** The app runs on a computer whose own Google sign-in it reads and sends (Console); in a browser that sign-in's file is given instead. */
   thisComputer: boolean;
   /** What becomes of a login pasted or picked (`sealedLoginNote`). */
   sealedNote: string;
@@ -105,17 +106,21 @@ export function BuddyLoginForm({
   const picker = useRef<HTMLInputElement>(null);
   const value = shown.value;
   const browser = value === 'browser';
-  const vertexKey = value === 'vertex' && vertexSource === 'key';
+  // A Vertex AI login's Google credential given in the form, rather than read from this computer.
+  const googleJson =
+    value === 'vertex' && vertexFrom(vertexSource, thisComputer) !== 'this-computer';
+  const ownSignIn = value === 'vertex' && vertexSource === 'own';
+  const jsonName = ownSignIn ? 'Google sign-in' : 'Service account key';
   const modelKeyed = value === 'model-key' && modelKey !== null;
   const [draft, setDraft] = useState<ModelKeyDraft | null>(() =>
     modelKey ? modelKeyDraft(modelKey) : null
   );
   const [bedrock, setBedrock] = useState({ region: '', model: '' });
-  // Pasted or picked as JSON: a Vertex AI login's service account key.
+  // Pasted or picked as JSON: a Vertex AI login's Google credential, or a box model login's service account key.
   const serviceAccountKey =
-    vertexKey || (modelKeyed && draft !== null && keyIsServiceAccount(draft.provider));
+    googleJson || (modelKeyed && draft !== null && keyIsServiceAccount(draft.provider));
   const needsCredential =
-    vertexKey ||
+    googleJson ||
     value === 'setup-token' ||
     value === 'api-key' ||
     value === 'model-key' ||
@@ -142,10 +147,11 @@ export function BuddyLoginForm({
     if (browser) return 'browser';
     if (value === 'this-computer') return { source: 'this-computer' };
     if (value === 'vertex') {
-      if (vertexSource === 'this-computer')
+      if (!googleJson)
         return { source: 'vertex', project, region, credentials: { from: 'this-computer' } };
       // Checked as the machine will check it, so a mistake is said here.
       vertexLoginCredential({ project, region, googleCredentials: credential });
+      googleCredentialsAs(credential, vertexSource);
       return {
         source: 'vertex',
         project: project.trim(),
@@ -188,7 +194,7 @@ export function BuddyLoginForm({
     try {
       if (picked.size > FILE_LIMIT)
         throw new Error(
-          `${picked.name} is too large to be a ${value === 'auth-json' ? 'sign-in file' : 'service account key'}.`
+          `${picked.name} is too large to be a ${value === 'auth-json' ? 'sign-in file' : ownSignIn ? 'Google sign-in' : 'service account key'}.`
         );
       const text = await picked.text();
       setCredential(value === 'auth-json' ? signInFileCredential(text) : text);
@@ -209,7 +215,7 @@ export function BuddyLoginForm({
         type="file"
         hidden
         accept="application/json,.json"
-        aria-label={value === 'auth-json' ? `${name} sign-in file` : 'Service account key file'}
+        aria-label={value === 'auth-json' ? `${name} sign-in file` : `${jsonName} file`}
         onChange={(event) => {
           void pick(event.target.files?.[0]);
           event.target.value = '';
@@ -230,7 +236,7 @@ export function BuddyLoginForm({
           options={kinds}
         />
       )}
-      {value === 'vertex' && thisComputer && (
+      {value === 'vertex' && (
         <SegmentedControl
           value={vertexSource}
           onChange={(next) => {
@@ -252,16 +258,21 @@ export function BuddyLoginForm({
             `Sign in with your ${account} account`
           ) : (
             <WithCode
-              text={loginHint(provider, name, value, vertexSource, modelKey?.baseUrl === true)}
+              text={loginHint(
+                provider,
+                name,
+                value,
+                vertexFrom(vertexSource, thisComputer),
+                modelKey?.baseUrl === true
+              )}
             />
           )}
         </p>
       )}
-      {value === 'vertex' && vertexSource === 'this-computer' && (
+      {ownSignIn && (
         <p className="flex items-start gap-2 text-xs" role="note">
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
-          This gives the machine all of your Google Cloud access, and agents there run any command
-          they choose. A key for a Vertex-only service account gives it only Vertex AI.
+          {ownSignInWarning('the machine')}
         </p>
       )}
       {value === 'vertex' && (
@@ -292,10 +303,12 @@ export function BuddyLoginForm({
       {serviceAccountKey && (
         <>
           <Textarea
-            aria-label="Service account key"
+            aria-label={jsonName}
             autoComplete="off"
             spellCheck={false}
-            placeholder='{"type": "service_account", …}'
+            placeholder={
+              ownSignIn ? '{"type": "authorized_user", …}' : '{"type": "service_account", …}'
+            }
             className="max-h-32 font-mono text-xs [-webkit-text-security:disc]"
             value={credential}
             onChange={(event) => {

@@ -1030,6 +1030,57 @@ describe("AIProvidersPage: Claude Code's Amazon Bedrock login", () => {
     expect(JSON.stringify(given?.body)).not.toContain("bedrock-key-not-real");
   });
 
+  it("offers Claude Code's Vertex AI login both ways, and gives the person's own Google sign-in, saying what it gives", async () => {
+    signedInAs("member", ALL_OFF);
+    const calls = answer({
+      "GET /management/controllers": [
+        200,
+        [
+          device("laptop", [report("claude", { auth: "missing" })], {
+            public_key: await sealingKey(),
+            browser_sign_in: false,
+          }),
+        ],
+      ],
+      "GET /management/providers": [200, withBedrock()],
+      "GET /hosted-machines": [200, { available: false, machines: [] }],
+      "PUT /management/controllers/laptop/provider-logins/claude": [200, { operation: { id: "op32" } }],
+      "GET /management/operations": [200, [{ id: "op32", state: "succeeded", result: { outcome: "ok" } }]],
+    });
+    renderPage();
+
+    await waitFor(() => fireEvent.click(within(providerRow("Claude Code")).getByRole("button", { name: /^Sign in$/ })), {
+      timeout: 5000,
+    });
+    const form = screen.getByRole("group", { name: "" });
+    fireEvent.click(within(form).getByLabelText("Vertex AI", { selector: "button" }));
+    const sources = within(form).getByRole("group", { name: "Google credential" });
+    expect(within(sources).getAllByRole("button").map((each) => each.textContent)).toEqual([
+      "Service account key (recommended)",
+      "Your Google Cloud sign-in",
+    ]);
+    fireEvent.click(within(sources).getByRole("button", { name: "Your Google Cloud sign-in" }));
+    expect(within(form).getByText(/This gives laptop all of your Google Cloud access/)).toBeTruthy();
+    expect(within(form).getByText(/application_default_credentials\.json/)).toBeTruthy();
+    fireEvent.change(within(form).getByLabelText("Google sign-in"), {
+      target: {
+        value: JSON.stringify({
+          type: "authorized_user",
+          client_id: "a",
+          client_secret: "b",
+          refresh_token: "google-token-not-real",
+        }),
+      },
+    });
+    fireEvent.change(within(form).getByLabelText("Google Cloud project"), { target: { value: "acme-ai" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Sign in" }));
+
+    expect(await screen.findByText(/Claude Code signs in on/)).toBeTruthy();
+    const given = calls.find((call) => call.method === "PUT");
+    expect(given).toBeTruthy();
+    expect(JSON.stringify(given?.body)).not.toContain("google-token-not-real");
+  });
+
   it("is not offered with the flag off", async () => {
     signedInAs("member", ALL_OFF);
     answer({

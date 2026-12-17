@@ -36,7 +36,8 @@ const PI: ProviderChoice = { ...CLAUDE, id: 'pi', name: 'Pi', tag: 'Coming soon'
 function renderChoice(
   failure: { provider: string; reason: string } | null = null,
   alert: string | null = null,
-  choices: ProviderChoice[] = [CLAUDE, CODEX, PI]
+  choices: ProviderChoice[] = [CLAUDE, CODEX, PI],
+  thisComputer = true
 ) {
   const onStart = vi.fn();
   const onUnusable = vi.fn();
@@ -48,7 +49,7 @@ function renderChoice(
       choices={choices}
       icon={(id) => <span data-icon={id} />}
       deviceName="Switch Cloud"
-      thisComputer
+      thisComputer={thisComputer}
       sealedNote="Sealed here."
       failure={failure}
       onPicked={() => {}}
@@ -141,6 +142,73 @@ describe('BuddyProviderChoice', () => {
     expect(onStart).not.toHaveBeenCalled();
     expect(onUnusable).toHaveBeenCalledWith('claude', 'vertex');
     expect(screen.getByRole('alert').textContent).toContain('The Google credential is not JSON.');
+  });
+
+  it('offers both Vertex AI logins, and reads the person’s own sign-in from this computer, saying what it gives', () => {
+    const { onStart } = renderChoice(null, null, [
+      { ...CLAUDE, logins: [{ value: 'vertex', label: 'Vertex AI' }] },
+    ]);
+    fireEvent.click(card('Claude Code'));
+    expect(
+      screen.getByLabelText('Service account key (recommended)').getAttribute('aria-pressed')
+    ).toBe('true');
+    expect(screen.queryByRole('note')).toBeNull();
+    fireEvent.click(screen.getByLabelText('Your Google Cloud sign-in'));
+    expect(screen.getByRole('note').textContent).toContain(
+      'This gives the machine all of your Google Cloud access'
+    );
+    expect(screen.getByText(/made on this computer/)).toBeTruthy();
+    expect(screen.queryByLabelText('Google sign-in')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Google Cloud project'), {
+      target: { value: 'my-gcp-project' },
+    });
+    fireEvent.click(screen.getByText('Start with Claude Code'));
+    expect(onStart).toHaveBeenCalledWith('claude', {
+      source: 'vertex',
+      project: 'my-gcp-project',
+      region: 'global',
+      credentials: { from: 'this-computer' },
+    });
+  });
+
+  it('takes the person’s own sign-in in a browser as the file gcloud writes, and refuses a key given as one', () => {
+    const signIn = JSON.stringify({
+      type: 'authorized_user',
+      client_id: 'a',
+      client_secret: 'b',
+      refresh_token: 'c',
+    });
+    const { onStart, onUnusable } = renderChoice(
+      null,
+      null,
+      [{ ...CLAUDE, logins: [{ value: 'vertex', label: 'Vertex AI' }] }],
+      false
+    );
+    fireEvent.click(card('Claude Code'));
+    fireEvent.click(screen.getByLabelText('Your Google Cloud sign-in'));
+    expect(screen.getByText(/application_default_credentials\.json/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Google Cloud project'), {
+      target: { value: 'my-gcp-project' },
+    });
+    fireEvent.change(screen.getByLabelText('Google sign-in'), {
+      target: {
+        value: JSON.stringify({ type: 'service_account', client_email: 'a@b', private_key: 'x' }),
+      },
+    });
+    fireEvent.click(screen.getByText('Start with Claude Code'));
+    expect(onUnusable).toHaveBeenCalledWith('claude', 'vertex');
+    expect(screen.getByRole('alert').textContent).toContain(
+      'Choose Service account key to give it.'
+    );
+
+    fireEvent.change(screen.getByLabelText('Google sign-in'), { target: { value: signIn } });
+    fireEvent.click(screen.getByText('Start with Claude Code'));
+    expect(onStart).toHaveBeenCalledWith('claude', {
+      source: 'vertex',
+      project: 'my-gcp-project',
+      region: 'global',
+      credentials: { from: 'key', json: signIn },
+    });
   });
 
   it('opens on the provider a login failed for, with why', () => {

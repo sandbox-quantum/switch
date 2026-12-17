@@ -17,6 +17,19 @@ import {
 
 const KEY = ['machines-of', 'server-1'] as const;
 
+const SERVICE_ACCOUNT_KEY = JSON.stringify({
+  type: 'service_account',
+  client_email: 'vertex@acme-ai.iam.gserviceaccount.com',
+  private_key: 'not-a-real-key',
+});
+
+const GOOGLE_SIGN_IN = JSON.stringify({
+  type: 'authorized_user',
+  client_id: 'client',
+  client_secret: 'not-a-real-secret',
+  refresh_token: 'not-a-real-token',
+});
+
 const ONLINE: MachineProvidersAccess = { kind: 'online' };
 
 afterEach(cleanup);
@@ -732,21 +745,32 @@ describe('GiveMachineLogin', () => {
     expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
   });
 
-  it('offers a browser only a service account key for Vertex AI, and sends it with the project and region', async () => {
+  it('offers a browser both Vertex AI logins, recommends a service account key, and sends a pasted one with the project and region', async () => {
     const props = form();
     renderWith(<GiveMachineLogin {...props} />);
     await userEvent.click(screen.getByLabelText('Vertex AI'));
-    expect(screen.queryByText("This computer's Google sign-in")).toBeNull();
+    const sources = screen.getByRole('group', { name: 'Google credential' });
+    expect(
+      within(sources)
+        .getAllByRole('button')
+        .map((each) => each.textContent)
+    ).toEqual(['Service account key (recommended)', 'Your Google Cloud sign-in']);
+    expect(screen.getByLabelText('Service account key (recommended)')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    expect(screen.getByText(/roles\/aiplatform\.user/)).toBeInTheDocument();
+    expect(screen.queryByText(/all of your Google Cloud access/)).toBeNull();
 
     await userEvent.click(screen.getByLabelText('Service account key'));
-    await userEvent.paste('{"type":"service_account"}');
+    await userEvent.paste(SERVICE_ACCOUNT_KEY);
     await userEvent.type(screen.getByLabelText('Google Cloud project'), 'acme-ai');
     await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     expect(props.give).toHaveBeenCalledWith({
       source: 'vertex',
       project: 'acme-ai',
       region: 'global',
-      credentials: { from: 'key', json: '{"type":"service_account"}' },
+      credentials: { from: 'key', json: SERVICE_ACCOUNT_KEY },
     });
   });
 
@@ -763,21 +787,83 @@ describe('GiveMachineLogin', () => {
     expect(screen.getByText('Only at europe-west4 here.')).toBeInTheDocument();
 
     await userEvent.click(screen.getByLabelText('Service account key'));
-    await userEvent.paste('{"type":"service_account"}');
+    await userEvent.paste(SERVICE_ACCOUNT_KEY);
     await userEvent.type(screen.getByLabelText('Google Cloud project'), 'acme-ai');
     await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     expect(props.give).toHaveBeenCalledWith({
       source: 'vertex',
       project: 'acme-ai',
       region: 'europe-west4',
-      credentials: { from: 'key', json: '{"type":"service_account"}' },
+      credentials: { from: 'key', json: SERVICE_ACCOUNT_KEY },
     });
   });
 
-  it('offers this computer’s Google sign-in where the app can send it', async () => {
-    renderWith(<GiveMachineLogin {...form({ thisComputer: true })} />);
+  it('takes the person’s own Google sign-in in a browser as the file gcloud writes, warns what it gives, and sends it', async () => {
+    const props = form();
+    renderWith(<GiveMachineLogin {...props} />);
     await userEvent.click(screen.getByLabelText('Vertex AI'));
-    expect(screen.getByLabelText("This computer's Google sign-in")).toBeInTheDocument();
+    await userEvent.click(screen.getByLabelText('Your Google Cloud sign-in'));
+
+    expect(screen.getByRole('note')).toHaveTextContent(
+      'This gives laptop all of your Google Cloud access'
+    );
+    expect(screen.getByText(/application_default_credentials\.json/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Service account key')).toBeNull();
+    expect(screen.getByLabelText('Google sign-in file')).toBeInTheDocument();
+    await userEvent.click(screen.getByLabelText('Google sign-in'));
+    await userEvent.paste(GOOGLE_SIGN_IN);
+    await userEvent.type(screen.getByLabelText('Google Cloud project'), 'acme-ai');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(props.give).toHaveBeenCalledWith({
+      source: 'vertex',
+      project: 'acme-ai',
+      region: 'global',
+      credentials: { from: 'key', json: GOOGLE_SIGN_IN },
+    });
+  });
+
+  it('refuses a Google sign-in given as a service account key, and a key given as a sign-in, saying which to choose', async () => {
+    const props = form();
+    renderWith(<GiveMachineLogin {...props} />);
+    await userEvent.click(screen.getByLabelText('Vertex AI'));
+    await userEvent.type(screen.getByLabelText('Google Cloud project'), 'acme-ai');
+
+    await userEvent.click(screen.getByLabelText('Service account key'));
+    await userEvent.paste(GOOGLE_SIGN_IN);
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Choose Your Google Cloud sign-in to give it.'
+    );
+
+    await userEvent.click(screen.getByLabelText('Your Google Cloud sign-in'));
+    await userEvent.click(screen.getByLabelText('Google sign-in'));
+    await userEvent.paste(SERVICE_ACCOUNT_KEY);
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Choose Service account key to give it.'
+    );
+    expect(props.give).not.toHaveBeenCalled();
+  });
+
+  it('reads the person’s own Google sign-in from this computer where the app can', async () => {
+    const props = form({ thisComputer: true });
+    renderWith(<GiveMachineLogin {...props} />);
+    await userEvent.click(screen.getByLabelText('Vertex AI'));
+    await userEvent.click(screen.getByLabelText('Your Google Cloud sign-in'));
+
+    expect(screen.getByText(/made on this computer/)).toBeInTheDocument();
+    expect(screen.getByRole('note')).toHaveTextContent(
+      'This gives laptop all of your Google Cloud access'
+    );
+    expect(screen.queryByLabelText('Google sign-in')).toBeNull();
+    await userEvent.type(screen.getByLabelText('Google Cloud project'), 'acme-ai');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(props.give).toHaveBeenCalledWith({
+      source: 'vertex',
+      project: 'acme-ai',
+      region: 'global',
+      credentials: { from: 'this-computer' },
+    });
   });
 
   it('shows a login the app refused, and one the machine could not sign in with', async () => {

@@ -146,6 +146,13 @@ version of their own to them without also giving them a release of their own.
   `switch-box-v` releases for pilot and production are unchanged.
 
 #### Changed
+- **Every Vertex AI login form offers both ways to sign in**: a service
+  account key, which it recommends, or your own Google Cloud sign-in. In the
+  dashboard (AI providers and Get started) your own sign-in is the file
+  `gcloud auth application-default login` writes, pasted or picked, with the
+  warning that it gives the device all of your Google Cloud access. Each form
+  refuses a sign-in given as a key, or a key given as a sign-in, and says
+  which to choose. Get started takes a pasted key too, not only a file.
 - **Beta connectors are gated behind `beta_connectors`.** Stripe, Marketo,
   Snowflake, Grafana, and LaunchDarkly are offered only when `beta_connectors`
   is in `FEATURE_FLAGS_ENABLED`; without it they show as Coming soon, and
@@ -7392,6 +7399,10 @@ version of their own to them without also giving them a release of their own.
   in.
 
 #### Changed
+- **The Vertex AI login form names its two ways the same everywhere**:
+  "Service account key (recommended)" or "Your Google Cloud sign-in", read
+  from this computer, switch-buddy's setup included. It refuses a sign-in
+  given as a key, or a key given as a sign-in, and says which to choose.
 - **The note before Google's unverified-app warning names the link to
   choose, not where it sits**, matching Google's current page, where "Go to …
   (unsafe)" is no longer under Advanced.
