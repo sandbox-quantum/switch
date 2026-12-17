@@ -265,8 +265,8 @@ properties:
       hold of it as written; what holds there is in
       `tests/switch_core/management/test_shared_skill_delivery.py` and the
       sharing tests named under `skills.private-to-owner`, and the header the
-      server writes is `skills.others-get-server-header`, held as well by the
-      `frontmatter_for_others` tests and
+      server writes is `skills.others-get-server-header`. That delivery's
+      render keeps a run of dashes escaped when it fills in a description is
       `test_delivery_keeps_the_dashes_escaped_when_it_fills_in_a_description`
       in `tests/switch_core/test_skill_import.py`. Also not claimed:
       that a controller is told to fetch its assignment after a change
