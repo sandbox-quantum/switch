@@ -899,6 +899,12 @@ async def update_agent_display_name(
         display_name = normalise_display_name(req.display_name)
     except InvalidDisplayName as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # Not held across the check, which asks every bridge.
+    await session.commit()
+    try:
+        await protocol.check_display_name(agent_id, display_name)
+    except AgentRenameRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     await agent_store.update(session, agent_id, display_name=display_name)
     await session.commit()

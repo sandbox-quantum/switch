@@ -16,6 +16,7 @@ from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.agent_display_name import MAX_DISPLAY_NAME_LENGTH
+from switch_core.bridges.agent.protocol.agent_core import AgentRenameRefused
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.gateway.agents import update_agent_display_name
 from switch_core.gateway.schemas import UpdateAgentDisplayNameRequest
@@ -27,7 +28,11 @@ from tests.switch_core.gateway.agent_route_harness import (
 
 
 class _NoBridgeProtocol:
-    """Stands in for AgentCore: these routes only tell it the agent changed."""
+    """Stands in for AgentCore: these routes only ask it whether the platforms
+    take the name, and tell it the agent changed."""
+
+    async def check_display_name(self, agent_id: str, display_name: str | None) -> None:
+        return None
 
     async def update_bridge_identities(self, agent_id: str) -> list[str]:
         return []
@@ -42,9 +47,19 @@ class _RecordingProtocol:
     def __init__(self) -> None:
         self.updated: list[str] = []
 
+    async def check_display_name(self, agent_id: str, display_name: str | None) -> None:
+        return None
+
     async def update_bridge_identities(self, agent_id: str) -> list[str]:
         self.updated.append(agent_id)
         return []
+
+
+class _RefusingProtocol(_RecordingProtocol):
+    """A messaging app that keeps the name for another account."""
+
+    async def check_display_name(self, agent_id: str, display_name: str | None) -> None:
+        raise AgentRenameRefused(f"Zulip already has an account named {display_name!r}")
 
 
 _AGENT_STORE = AgentStore()
@@ -55,6 +70,34 @@ _CHATS: Any = SimpleNamespace(agent_changed=AsyncMock())
 
 
 class TestUpdateAgentDisplayName:
+    async def test_a_name_a_messaging_app_refuses_changes_nothing(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        protocol = _RefusingProtocol()
+        async with session_factory() as session:
+            owner = await add_user(session, name="owner")
+            agent = await add_agent(session, name="switchdev", owner_id=owner.id)
+
+            with pytest.raises(HTTPException) as refused:
+                await update_agent_display_name(
+                    agent.id,
+                    UpdateAgentDisplayNameRequest(display_name="Ops"),
+                    session,
+                    _AGENT_STORE,
+                    protocol,  # type: ignore[arg-type]
+                    owner,
+                    await is_admin(session, owner),
+                    _CHATS,
+                )
+
+            assert refused.value.status_code == 400
+            assert "'Ops'" in str(refused.value.detail)
+            stored = await _AGENT_STORE.get(session, agent.id)
+            assert stored is not None
+            await session.refresh(stored)
+            assert stored.display_name is None
+            assert protocol.updated == []
+
     async def test_owner_can_set_a_display_name(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:

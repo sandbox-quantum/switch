@@ -1514,16 +1514,39 @@ class AgentCore:
                 await self._check_renamable(session, agent, new_name)
 
         if old_name != new_name or old_display_name != new_display_name:
-            for collaboration_core in self.collab_lifecycle.bridges_for_tenant(
-                tenant_id
-            ):
-                try:
-                    await collaboration_core.adapter.check_agent_identity_name(
-                        agent_id, new_name, new_display_name
-                    )
-                except AgentIdentityConflict as exc:
-                    raise AgentRenameRefused(str(exc)) from exc
+            await self._check_platform_names(
+                tenant_id, agent_id, new_name, new_display_name
+            )
         return tenant_id, new_display_name, old_name, old_display_name
+
+    async def check_display_name(self, agent_id: str, display_name: str | None) -> None:
+        """Raise `AgentRenameRefused` when a platform that names the agent
+        after its display name has another account holding the name
+        `display_name` (already normalised) would give it. Checked as a rename
+        is, so the change is refused before it is written rather than leaving
+        the agent on the platform's shared bot."""
+        tenant_id = current_tenant_id()
+        if tenant_id is None:
+            raise RuntimeError("check_display_name requires a bound tenant")
+        async with self.session_factory() as session:
+            agent = await self.agent_store.get(session, agent_id)
+        if agent is None:
+            raise ValueError(f"Agent not found: {agent_id}")
+        if agent.display_name != display_name:
+            await self._check_platform_names(
+                tenant_id, agent_id, agent.name, display_name
+            )
+
+    async def _check_platform_names(
+        self, tenant_id: str, agent_id: str, name: str, display_name: str | None
+    ) -> None:
+        for collaboration_core in self.collab_lifecycle.bridges_for_tenant(tenant_id):
+            try:
+                await collaboration_core.adapter.check_agent_identity_name(
+                    agent_id, name, display_name
+                )
+            except AgentIdentityConflict as exc:
+                raise AgentRenameRefused(str(exc)) from exc
 
     async def request_agent_deletion(
         self, *, caller_agent_id: str, target_agent_id: str, room_id: str
