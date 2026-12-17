@@ -38,11 +38,7 @@ def _fresh_group_directory() -> Any:
 
 
 def _run(coro: Any) -> Any:
-    loop = asyncio.new_event_loop()
-    try:
-        return loop.run_until_complete(coro)
-    finally:
-        loop.close()
+    return asyncio.run(coro)
 
 
 class FakeResponse(dict):
@@ -164,6 +160,13 @@ def _adapter(
     adapter.set_tenant_id(tenant_id)
     if bridge_id is not None:
         adapter.set_bridge_id(bridge_id)
+        stored = frozenset({bridge_id})
+
+        async def tenant_bridges() -> frozenset[str]:
+            return stored
+
+        adapter.set_tenant_bridges_reader(tenant_bridges)
+    adapter.set_hold_check(lambda: True)
     client = FakeWebClient(groups)
     adapter._web_client = client  # type: ignore[assignment]
     return adapter, client

@@ -363,8 +363,8 @@ version of their own to them without also giving them a release of their own.
   it did not make.** Two connections saved with the same workspace, such as
   one Slack Enterprise org id, could not have either one's token or settings
   changed, so the move to one org-wide Slack app stalled at its first step.
-  An edit that keeps the connection's workspace now goes ahead and the
-  duplicate is logged. Moving a connection onto a workspace another one holds
+  An edit that keeps the connection's workspace, and any other setting only
+  one connection may hold, now goes ahead and the duplicate is logged. Moving a connection onto a workspace another one holds
   is still refused, and so is any duplicate in another Switch workspace.
 - **Slack suggests each agent once after you delete an old connection.**
   Slack's `@` menu shows user groups from every workspace in an Enterprise
@@ -377,7 +377,8 @@ version of their own to them without also giving them a release of their own.
   its own group for that agent, and only if the connection that made it is
   gone. Its own groups for deleted agents go too, in every workspace. Groups
   that can't be traced to one of your agents and connections are counted in
-  the log and left alone.
+  the log and left alone. A workspace or group Slack refuses doesn't stop the
+  rest, and is tried again ten minutes later.
 - **One stuck box removal no longer holds up every other.** The box operator
   lets go of a removal that hasn't moved on for 15 minutes and logs
   `Box operator ALERT: removal of <namespace> stuck: <reason>`, naming the
