@@ -785,6 +785,30 @@ describe('a message sent while a turn runs', () => {
     expect(completed).not.toHaveProperty('unreadSteered');
   });
 
+  it('keeps a late-read message’s images when Pi rewrote its text', async () => {
+    const { adapter, pi } = await startTurn();
+    const image = join(work, 'shot.png');
+    await writeFile(image, Buffer.from([137, 80, 78, 71]));
+    // Pi expands a skill command into its own words in the queue.
+    pi.answer('steer', () => {
+      pi.steering.push('Expanded skill instructions');
+      return { data: { disposition: 'queued' } };
+    });
+    await adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't2',
+      expectedTurnId: 't1',
+      text: '/skill:review',
+      attachments: [{ path: image, mimeType: 'image/png' }],
+    });
+    pi.emitRecord({ type: 'agent_settled', aborted: false });
+    await flush();
+    expect(pi.commands('prompt').at(-1)).toMatchObject({
+      message: 'Expanded skill instructions',
+      images: [{ type: 'image', data: 'iVBORw==', mimeType: 'image/png' }],
+    });
+  });
+
   it('is taken back and refused when Pi settled as it arrived', async () => {
     const { adapter, events, pi } = await startTurn();
     pi.answer('steer', (command) => {

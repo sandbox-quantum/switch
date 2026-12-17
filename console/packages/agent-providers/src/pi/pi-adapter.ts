@@ -759,11 +759,13 @@ export class PiAdapter implements ProviderAdapter {
       this.settled(state, aborted);
       return;
     }
-    // Pi's words for them, as it expanded skill commands and prompt templates.
+    // Pi's words for them, as it expanded skill commands and prompt templates,
+    // so they are matched to what was sent by position, not by text: Pi's
+    // queue holds the newest of them, oldest first, as `unread` does.
     const content: PiInput = {
       message: cleared.join('\n\n'),
       images: unread
-        .filter((each) => cleared.includes(each.message))
+        .slice(Math.max(0, unread.length - cleared.length))
         .flatMap((each) => each.images),
     };
     try {
