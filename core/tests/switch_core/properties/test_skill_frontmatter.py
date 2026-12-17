@@ -538,9 +538,6 @@ def _files_with_a_header(draw: st.DrawFn) -> _Save:
         about = (draw(_NAMES), draw(plainly), draw(st.booleans()))
         entries = draw(_ordinary_headers(about))
     name, description, header_may_describe = about
-    # A gap that ends the header is not kept by an edit; none is written.
-    while entries and entries[-1][1] == ("",):
-        entries.pop()
 
     newline = draw(st.sampled_from(["\n", "\n", "\r\n"]))
     lines = [line for _, written in entries for line in written]
@@ -761,6 +758,21 @@ def test_a_skill_saved_with_its_description_cleared_is_delivered(
     assert get_skill_delivery_warning_cached(name, "", saved) is None
     lines, _ = _split(saved)
     assert lines == stored
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_a_value_that_keeps_its_last_blank_line_keeps_it_through_an_edit(
+    newline: str,
+) -> None:
+    """A `|+` value keeps the blank lines after its text. At the end of the
+    header, the last of them is the header's own last line, and an edit
+    writing the description once dropped it."""
+    header = ["name: notes", "notes: |+", "  kept", ""]
+    content = "---" + newline + newline.join(header) + newline + "---" + newline
+    saved = _saved(_Save("notes", "new", False, content + "# Hi" + newline))
+    assert saved is not None
+    lines, _ = _split(saved)
+    assert lines == ["name: notes", "description: new", *header[1:]]
 
 
 def test_clearing_the_description_of_a_header_without_one_changes_nothing() -> None:

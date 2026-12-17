@@ -804,6 +804,10 @@ def render_skill_markdown(
                 return f"---{nl}{raw_header}{nl}---{nl}{nl}{body}"
             return f"---{nl}{raw_header}{nl}---{nl}"
         header_lines = raw_header.splitlines() if raw_header else []
+        # `splitlines` drops a line break that ends the header, and with it a
+        # blank last line, which a `|+` value there holds as its own.
+        if raw_header.endswith(("\n", "\r")):
+            header_lines.append("")
         header_lines = _set_frontmatter_key_in_place(header_lines, "name", slug)
         header_lines = _set_frontmatter_key_in_place(
             header_lines, "description", effective_desc
