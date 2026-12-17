@@ -729,10 +729,10 @@ def test_a_cluster_that_refuses_the_progress_key_still_gets_the_moves_saved(capl
     kube.boxes = {"m-a": BOX_A}
     write = kube.write_rollout_state
 
-    def refusing(state, resource_version, progress):  # type: ignore[no-untyped-def]
+    def refusing(state, resource_version, progress, press_held=None):  # type: ignore[no-untyped-def]
         if progress is not None:
             raise HTTPError("/configmaps", 422, "refused", {}, None)  # type: ignore[arg-type]
-        return write(state, resource_version, progress)
+        return write(state, resource_version, progress, press_held)
 
     kube.write_rollout_state = refusing  # type: ignore[method-assign]
     caplog.set_level("WARNING")

@@ -227,6 +227,28 @@ class Rollout:
     # The boxes the last pass would have moved had they been asleep (not saved): Core only puts those to sleep for
     # the update, so a box waiting its turn isn't stopped and woken again on its old image.
     movable: frozenset[str] = frozenset()
+    # Whether the last pass that completed found the canaries proven on this target (never with none configured), and
+    # the rollout neither paused nor stopped (not saved): only then does the operator move a box at its owner's press
+    # (`update`). Not saved: a restarted operator's first pass, run before its first claim, finds it again (saving
+    # it would change the saved progress's shape, which an older operator refuses whole).
+    canaries_passed: bool = False
+    # Since when canaries are configured but none has proven this target, and whether that's been raised (not saved:
+    # a restarted operator counts again from its start, so an alert may come later, never falsely).
+    canaries_unproven_since: float | None = None
+    canaries_alerted: bool = False
+    # Boxes a press moved back because they didn't start on this target: known-bad for it, so the rollout leaves them
+    # on their old image (never moved to it again, never watched, never a reason to stop) until the target changes.
+    # Saved beside the progress, in a key of its own an older operator never reads (`box_operator.PRESS_HELD_DATA`).
+    press_held: set[str] = field(default_factory=set)
+    # Boxes their owner had moved to this target (an `update` action): Core watches those starts, so the rollout's
+    # own check of wakes leaves them out, and a press never stops the fleet's rollout.
+    pressed: set[str] = field(default_factory=set)
+
+
+#: How long canaries may be configured with none proving the target before the operator pages: a canary box deleted
+#: or never woken leaves every owner's Update unavailable (it is offered only once a canary proves the target), and
+#: a day is longer than any canary owner normally goes without a message, so it never pages for a slow one.
+CANARY_ALERT_S = 24 * 3600.0
 
 
 def _images(sts: dict) -> list[Any]:
@@ -314,7 +336,8 @@ def _check_wakes(
             if _ready(sts):
                 state.seen_well.add(ns)
             continue
-        if ns in state.failed:
+        if ns in state.failed or ns in state.pressed:
+            state.checks.pop(ns, None)
             continue
         if _asleep(sts):
             state.proven.discard(ns)
@@ -502,11 +525,15 @@ def rollout_pass(
     if settings.paused:
         state.movable = frozenset()
         logger.info("Box image rollout paused.")
+        state.canaries_passed = False
         return state
     if state.stopped is not None:
         state.movable = frozenset()
+        state.canaries_passed = False
         return state
-    namespaces = sorted(set(boxes))
+    namespaces = sorted(set(boxes) - state.press_held)
+    for held in state.press_held:
+        state.moved.pop(held, None)
     current: dict[str, dict] = {}
     unreadable: set[str] = set()
     last_error = ""
@@ -552,6 +579,7 @@ def rollout_pass(
         state.stopped = failed
         state.held = True
         state.movable = frozenset()
+        state.canaries_passed = False
         logger.error(
             "Box operator ALERT: a box didn't come ready on its new image; rollout stopped: namespace=%s"
             " reason=%s failures=%d checked=%d boxes=%s (set a new rollout.resume to carry on)",
@@ -562,6 +590,12 @@ def rollout_pass(
             ",".join(sorted(state.counted)[:MAX_NAMED_FAILURES]),
         )
         return state
+    # Only a canary that has run the target proves it: with none configured (or none present) nothing is proven, so
+    # an owner's press is never taken even though the rollout itself goes ahead.
+    state.canaries_passed = any(ns in current for ns in settings.canary) and not _canary_unproven(
+        state, settings, current
+    )
+    _watch_canaries(state, settings, now, sum(ns in current for ns in settings.canary))
     state.blocked = None
     pending = {
         ns: sts
@@ -619,6 +653,42 @@ def rollout_pass(
         at = max(waiting, key=STAGES.index, default=None)
     state.stage = at or ("done" if current else "idle")
     return state
+
+
+def _watch_canaries(state: Rollout, settings: RolloutSettings, now: float, present: int) -> None:
+    """Page, once, when canaries are configured and none has proven the target for `CANARY_ALERT_S`."""
+    if state.canaries_passed or not settings.canary:
+        state.canaries_unproven_since = None
+        state.canaries_alerted = False
+        return
+    if state.canaries_unproven_since is None:
+        state.canaries_unproven_since = now
+    if not state.canaries_alerted and now - state.canaries_unproven_since > CANARY_ALERT_S:
+        state.canaries_alerted = True
+        logger.error(
+            "Box operator ALERT: no canary box has proven the update target for a day, so owners can't update their "
+            "cloud devices: canaries present=%d of %d",
+            present,
+            len(settings.canary),
+        )
+
+
+def note_moved_back(state: Rollout, namespace: str) -> None:
+    """A box Core moved back to its previous image because it didn't start on the target after its owner's press.
+
+    The automatic rollout goes on: one press failing, perhaps for the cluster's own reasons (no room, a slow pull),
+    says too little about the image to stop every other box's update. It is raised to the team instead (this ALERT
+    line pages, and Core raises its own alert for the box), and the rollout's own watch of the boxes it moves still
+    stops it if the image doesn't come ready for them. A press's box is never in that watch: it isn't the rollout's
+    move, and the rollout leaves it on its old image (`press_held`) until the target changes."""
+    state.moved.pop(namespace, None)
+    state.checks.pop(namespace, None)
+    state.press_held.add(namespace)
+    logger.error(
+        "Box operator ALERT: a box didn't start on its new image at its owner's press and was moved back: "
+        "namespace=%s",
+        namespace,
+    )
 
 
 def _note_missing_canaries(

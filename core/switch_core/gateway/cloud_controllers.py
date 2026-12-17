@@ -37,6 +37,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.standing import stands_in
+from switch_core.db.stores.box_update_request_store import hold_wake
 from switch_core.db.stores.hosted_machine_store import (
     FROM_POOL_KEY,
     CloudMachineStore,
@@ -1321,11 +1322,15 @@ async def wake_controller_machine(
     # A box stopped as `turned_off` for another workspace (its only one then,
     # since joined by this one) wakes for this one: that workspace's controller
     # stays revoked and refused, so only this workspace's agents come back.
-    if idle_sleeping(machine) and await hold_for_critical(session, machine, now):
+    if idle_sleeping(machine) and await hold_wake(session, machine.id, now):
+        # Its owner's update is moving it: woken once moved, never on the
+        # image it's leaving (`box_update_now`).
+        pass
+    elif idle_sleeping(machine) and await hold_for_critical(session, machine, now):
         # Behind on a critical update: moved first, never started on the old
         # image; the hosted sweep wakes it (`critical_wake`).
-        return machine
-    if idle_sleeping(machine) or machine.stop_reason == "turned_off":
+        pass
+    elif idle_sleeping(machine) or machine.stop_reason == "turned_off":
         store.start(machine, now)
         note_start_click(machine, now)
         with as_person(machine.owner_id, on_behalf=True):

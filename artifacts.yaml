@@ -315,12 +315,18 @@ contracts:
     # It also adds `destructive_mode` and `allowed_destructive_tools` to
     # `GrantBody` for 3-tier Read / Write / Destructive connector grants.
     #
+    # Revision 19 adds an owner updating their cloud device now
+    # (`MachineUpdateRequest`: `mode`, `seen_busy`, `keep_waiting`, `target`).
+    # A new route: a server without it answers 404, and the apps then show the
+    # version without the button; `accepts` is unchanged, so an older Switch
+    # Console is never refused.
+    #
     # A strict request body changing is the change most easily missed, so
     # core/tests/switch_core/gateway/test_gateway_api_revision.py fails until
     # it is recorded against a raised `speaks`.
     artifacts:
-      switch-core: { speaks: 18, accepts: 2 }
-      switch-console: { speaks: 18, accepts: 1 }
+      switch-core: { speaks: 19, accepts: 2 }
+      switch-console: { speaks: 19, accepts: 1 }
 
   stack-compose:
     description: >-

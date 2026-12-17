@@ -270,6 +270,10 @@ EXCLUDED_TABLES: dict[str, str] = {
         "When a person's hosted box was told of and stopped for an image "
         "update: global, as cloud_machines is, and operational."
     ),
+    "box_update_requests": (
+        "When a person pressed Update on their hosted box and how it went: "
+        "global, as cloud_machines is, and operational."
+    ),
     "box_update_targets": (
         "The box image updates Core has seen (a digest, an urgency, two "
         "times): global and operational, nothing of a person or workspace."

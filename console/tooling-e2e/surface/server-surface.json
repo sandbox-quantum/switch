@@ -1699,6 +1699,13 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/hosted-machines/{machine_id}/update",
+      "auth": "session",
+      "flags": [
+        "box_cluster"
+      ]
+    },
+    {
       "route": "POST /gateway/hosted-network/report",
       "auth": "none",
       "flags": [

@@ -118,11 +118,15 @@ class RecordingImages(BoxImageKubeApi):
 
 class RecordingOperatorKube(OperatorKube):
     def write_rollout_state(
-        self, state: str, resource_version: str | None, progress: str | None
+        self,
+        state: str,
+        resource_version: str | None,
+        progress: str | None,
+        press_held: str | None = None,
     ) -> str:
         try:
             version: str = super().write_rollout_state(
-                state, resource_version, progress
+                state, resource_version, progress, press_held
             )
         except BoxMapConflict:
             note("the operators' saved progress conflicts")

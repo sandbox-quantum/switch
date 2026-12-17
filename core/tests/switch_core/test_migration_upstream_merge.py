@@ -151,6 +151,7 @@ _AFTER_SEVENTEENTH = (
     "8c41e7a2d5f3",  # trust agent inventory
     "eae2e4bde917",  # skills sharing: read_visibility and kept copies
     "b7c3e9d14a62",  # skills sharing: admin switch and removal notices
+    "b8d4f2a6c913",  # box_update_requests
     "0aeb97186e99",  # hosted_operator_reports.rollout_movable_seen_at
     "100f586ab197",  # box_update_records.movable_at
     "5c1e7a9d2b40",  # box update rollout generation

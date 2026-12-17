@@ -1,6 +1,7 @@
 """Operator alerts for hosted agents.
 
-Seven conditions raise an alert, each with ids only:
+Each condition below raises an alert, with ids only (the box conditions of
+an owner's update, A17 and A18, are described with `Condition`):
 
 - A1 a box pushed off its machine;
 - A2 a box restarting 3 or more times in an hour;
@@ -114,6 +115,15 @@ class Condition(StrEnum):
     # target is the machine's keyed id.
     V1_LEFTOVERS_WAITING = "v1_leftovers_waiting"  # A15
     V1_LEFTOVERS_OVERDUE = "v1_leftovers_overdue"  # A16
+    # A box its owner updated (`box_update_now`) didn't start on the new
+    # version and was moved back (A17), or didn't start on its old one either
+    # (A18). Raised by that update's sweep only, and cleared when a later
+    # update of the box finishes. Its target is the box's keyed id.
+    BOX_UPDATE_MOVED_BACK = "box_update_moved_back"  # A17
+    BOX_UPDATE_STUCK = "box_update_stuck"  # A18
+    # An owner's update whose move didn't happen (`update_failed`) or can't be
+    # confirmed (`move_unconfirmed`): the device is fine, so a warning.
+    BOX_UPDATE_NOT_MOVED = "box_update_not_moved"  # A19
     # A box behind on a critical box image update was woken on its old image:
     # its wake was held for the box operator to move it first, and it wasn't
     # moved in time. Raised and cleared by the box update sweep only
@@ -149,6 +159,9 @@ SEVERITY: Mapping[Condition, str] = {
     Condition.BOX_MAP_NEAR_CEILING: "warning",
     Condition.V1_LEFTOVERS_WAITING: "warning",
     Condition.V1_LEFTOVERS_OVERDUE: "critical",
+    Condition.BOX_UPDATE_MOVED_BACK: "critical",
+    Condition.BOX_UPDATE_STUCK: "critical",
+    Condition.BOX_UPDATE_NOT_MOVED: "warning",
     Condition.BOX_WOKEN_ON_OLD_IMAGE: "critical",
 }
 
@@ -169,6 +182,9 @@ TARGET_OF: Mapping[Condition, TargetType] = {
     Condition.BOX_MAP_NEAR_CEILING: TargetType.CAP,
     Condition.V1_LEFTOVERS_WAITING: TargetType.CLOUD_MACHINE,
     Condition.V1_LEFTOVERS_OVERDUE: TargetType.CLOUD_MACHINE,
+    Condition.BOX_UPDATE_MOVED_BACK: TargetType.BOX,
+    Condition.BOX_UPDATE_STUCK: TargetType.BOX,
+    Condition.BOX_UPDATE_NOT_MOVED: TargetType.BOX,
     Condition.BOX_WOKEN_ON_OLD_IMAGE: TargetType.BOX,
 }
 
@@ -624,6 +640,12 @@ def alert_title(condition: Condition, target_id: str, figure: float | None) -> s
             return f"A deleted account's v1 copy on machine {t} has waited over a day to be destroyed"
         case Condition.V1_LEFTOVERS_OVERDUE:
             return f"A deleted account's v1 copy on machine {t} is past its 7 days"
+        case Condition.BOX_UPDATE_MOVED_BACK:
+            return f"Box {t} didn't start on its new version after its owner's update and was moved back"
+        case Condition.BOX_UPDATE_NOT_MOVED:
+            return f"Box {t} wasn't moved to its new version at its owner's update"
+        case Condition.BOX_UPDATE_STUCK:
+            return f"Box {t} didn't start on its new version or its old one after its owner's update"
         case Condition.BOX_WOKEN_ON_OLD_IMAGE:
             return f"Box {t} woke on its old image: a critical update didn't reach it in time"
         case Condition.TURN_OFF_FAILED:
@@ -652,6 +674,9 @@ DETAIL: Mapping[Condition, str] = {
     Condition.BOX_MAP_NEAR_CEILING: "New boxes are refused at the ceiling. Check that removals are going through, or raise the operator's ceiling.",
     Condition.V1_LEFTOVERS_WAITING: "Destroy its v1 VM, disk and snapshot with the migration clean-up, then record it (switch-hosted-migration leftovers-destroyed).",
     Condition.V1_LEFTOVERS_OVERDUE: "The person was told their copy goes within 7 days. Destroy it now, then record it (switch-hosted-migration leftovers-destroyed).",
+    Condition.BOX_UPDATE_MOVED_BACK: "Its agents run on the old version again. The new version may not start for others either: check the box's logs before more owners update.",
+    Condition.BOX_UPDATE_NOT_MOVED: "It runs where it was. Check the box operator's logs for why the move was refused or not answered; the owner can try again.",
+    Condition.BOX_UPDATE_STUCK: "The owner's agents are down and they were told we're looking at it. Check the box's StatefulSet and logs, and move it to a version that starts.",
     Condition.BOX_WOKEN_ON_OLD_IMAGE: "Its wake was held 2 minutes for the box operator to move it, and it wasn't moved. Check the operator's logs; the box moves at its next sleep, and the alert clears then.",
 }
 

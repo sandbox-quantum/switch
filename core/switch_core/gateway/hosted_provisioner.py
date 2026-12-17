@@ -30,7 +30,14 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi import Path as PathParam
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -65,6 +72,11 @@ from switch_core.visibility.box_removal import (
     record_removal_gone,
     removal_verdict,
     unjustified_entries,
+)
+from switch_core.visibility.box_update_now import (
+    claim_update,
+    is_update_action,
+    record_update_result,
 )
 from switch_core.visibility.box_updates import (
     box_health,
@@ -116,6 +128,24 @@ class ProvisionClaim(BaseModel):
     # name: the operator never derives either.
     box_keyed_id: str
     namespace: str
+    # For an `update` action only (`box_update_now`): `forward` to the
+    # operator's own rollout target, or `back` to `image_digest`, the box's
+    # previous image, which the operator must still allow. Absent on every
+    # other kind, so their answer is as it was.
+    direction: Literal["forward", "back"] | None = None
+    image_digest: str | None = None
+    # `forward` only: the version the owner pressed for (`sha256:` and 12 hex
+    # characters). The operator moves the box to it only while it is its
+    # target, or an image it still allows.
+    target_image: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _without_update_fields(self, handler: SerializerFunctionWrapHandler) -> dict:
+        dumped: dict = handler(self)
+        if self.kind != "update":
+            for name in ("direction", "image_digest", "target_image"):
+                dumped.pop(name, None)
+        return dumped
 
 
 _NAMESPACE_RE = r"^agents-(user|box)-k[0-9]{1,3}-[0-9a-f]{16}$"
@@ -211,6 +241,28 @@ class ClaimRequest(BaseModel):
     rollout_movable: list[Annotated[str, Field(max_length=63)]] | None = Field(
         default=None, max_length=20_000
     )
+    # Whether its rollout's canaries have run the target (or it has none):
+    # an owner's Update is offered only then (`box_update_now`). Optional:
+    # an operator from before doesn't say, and then Update is never offered.
+    rollout_canaries_passed: bool | None = None
+    # Whether its rollout has canary boxes configured at all. Update is never
+    # offered without them, even when the rollout itself goes ahead without
+    # canaries. Optional: an operator from before doesn't say, and then
+    # Update is never offered.
+    rollout_canaries_configured: bool | None = None
+    # How many boxes a press moved back the operator holds off its target
+    # (they didn't start on it), for the dashboards. Optional, as the others.
+    rollout_press_held: int | None = Field(default=None, ge=0, le=20_000)
+    # The release name of each image it may run, by its full digest
+    # (`sha256:` and 64 hex characters), as its configuration names them, for
+    # the device list. Optional: unnamed images show a short digest.
+    image_names: (
+        dict[
+            Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")],
+            Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$")],
+        ]
+        | None
+    ) = Field(default=None, max_length=32)
 
 
 def _stored_rollout(report: ClaimRequest) -> dict | None:
@@ -221,6 +273,14 @@ def _stored_rollout(report: ClaimRequest) -> dict | None:
     stored = report.rollout.model_dump()
     if report.rollout_movable is not None:
         stored["movable"] = sorted(set(report.rollout_movable))
+    if report.rollout_canaries_passed is not None:
+        stored["canaries_passed"] = report.rollout_canaries_passed
+    if report.rollout_canaries_configured is not None:
+        stored["canaries_configured"] = report.rollout_canaries_configured
+    if report.rollout_press_held is not None:
+        stored["press_held"] = report.rollout_press_held
+    if report.image_names is not None:
+        stored["image_names"] = dict(sorted(report.image_names.items()))
     return stored
 
 
@@ -459,6 +519,12 @@ async def _claim_once(
         row = await hosted_pool_store.get(session, pool_box_id)
         return row is None or row.state != "requested"
 
+    # An owner's update first: its box is asleep with a message perhaps held
+    # (at most 2 minutes) and a 10-minute limit on the move, so a burst of new
+    # boxes must never starve it. It is one quick write, and rare.
+    update_action = await _claim_update(session, capabilities)
+    if update_action is not None:
+        return update_action
     for attempt in range(2):
         try:
             claimed = await claim_provision(
@@ -491,6 +557,34 @@ async def _claim_once(
     )
 
 
+async def _claim_update(
+    session: AsyncSession, capabilities: frozenset[str]
+) -> ProvisionClaim | None:
+    """An owner's `update` action (`box_update_now`), for an operator that
+    can carry one out, once no provision is waiting."""
+    key = process_keyed_id_key()
+    if "update" not in capabilities or key is None or not box_cluster_on():
+        return None
+    claimed = await claim_update(session, key, datetime.now(UTC))
+    await session.commit()
+    if claimed is None:
+        return None
+    return ProvisionClaim(
+        action_id=claimed.action_id,
+        machine_id=claimed.machine_id,
+        user_keyed_id=None,
+        size=None,
+        lease_seconds=claimed.lease_seconds,
+        claim_token=claimed.claim_token,
+        kind="update",
+        box_keyed_id=claimed.box_keyed_id,
+        namespace=claimed.namespace,
+        direction=claimed.direction,
+        image_digest=claimed.image_digest,
+        target_image=claimed.target_image,
+    )
+
+
 @router.post("/actions/{action_id}/result", status_code=204)
 async def result(
     action_id: Annotated[str, PathParam(pattern=r"^[A-Za-z0-9-]{1,64}$")],
@@ -499,6 +593,29 @@ async def result(
     factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
     config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> Response:
+    key = process_keyed_id_key()
+    if key is not None and await is_update_action(session, action_id):
+        try:
+            await record_update_result(
+                session,
+                key,
+                action_id=action_id,
+                result=body.result,
+                namespace=body.namespace,
+                failed_at=body.failed_at,
+                claim_token=body.claim_token,
+                now=datetime.now(UTC),
+            )
+        except ProvisionRefused as refused:
+            await session.rollback()
+            raise refusal(
+                "provisioner_result",
+                _refusal_reason(refused.status),
+                refused.status,
+                str(refused),
+            ) from None
+        await session.commit()
+        return Response(status_code=204)
     try:
         owned = await record_provision_result(
             session,

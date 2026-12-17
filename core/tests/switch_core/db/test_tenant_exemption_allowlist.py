@@ -491,6 +491,13 @@ _RAW_SESSION_FACTORY_MODULES = {
     # the store's `workspaces_on`; the owner notice reads the person and
     # workspace in its own module.
     "switch_core.visibility.box_updates",
+    # An owner's update of their box: its unbound sessions touch only
+    # `box_update_requests` (each press and where it has got to),
+    # `server_audit_events` (who pressed, how it ended), `hosted_migrations`
+    # and `cloud_machines` (sleeping and waking the box), all tables with no
+    # tenant and no policy (`GLOBAL_TABLES`). The box's turns are read and
+    # interrupted on a session with its workspace bound (`tenant_session`).
+    "switch_core.visibility.box_update_now",
     # Holding and releasing the wake of a box behind on a critical update:
     # unbound sessions on `cloud_machines` (the held wake), `box_update_targets`
     # (the updates seen) and `server_audit_events` (its alert), all global.
