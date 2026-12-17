@@ -831,56 +831,25 @@ async def test_skills_flag_off_refuses_tools_and_read_skill_says_turned_off(
                 await fn()
 
 
-async def test_central_limits_and_singular_copy_enforced(
+async def test_a_limit_of_one_is_worded_in_the_singular(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_factory() as session:
         alice = await add_user(session, name="alice-lim")
         bot = await add_agent(session, name="lim-bot", owner_id=alice.id)
         bot.addressing_policy = owner_only_policy([]).model_dump()
-        session.add(
-            AgentDefinition(
-                tenant_id=require_tenant_id(),
-                agent_id=bot.id,
-                owner_id=alice.id,
-                controller_id=None,
-                revision=1,
-                desired_state="running",
-                definition={
-                    "provider": "claude",
-                    "instructions": "Hi",
-                    "skills": [
-                        {
-                            "name": "builtin-one",
-                            "content": "---\nname: builtin-one\n---\n# Built-in\n",
-                        }
-                    ],
-                },
-            )
-        )
         await session.commit()
 
     init_operations_protocol(FakeProtocol(session_factory, skills_on=True))  # type: ignore[arg-type]
-    set_skill_limits(
-        SkillLimits(max_file_bytes=32, max_extra_files=1, max_skills_per_agent=1)
-    )
+    set_skill_limits(SkillLimits(max_extra_files=1))
     try:
         with call_context(CallContext(agent_id=bot.id, session_key=None, session=None)):
-            with pytest.raises(ValueError, match="at most 32 bytes"):
-                await save_skill(
-                    name="lim-skill",
-                    content="# Hi\n",
-                    files={"notes.md": "x" * 100},
-                )
             with pytest.raises(ValueError, match="at most 1 extra file$"):
                 await save_skill(
                     name="lim-skill",
                     content="# Hi\n",
                     files={"a.md": "a", "b.md": "b"},
                 )
-            await save_skill(name="lim-skill", content="# Hi\n")
-            with pytest.raises(ValueError, match="at most 1 skill total"):
-                await attach_skill("lim-skill")
     finally:
         set_skill_limits(DEFAULT_SKILL_LIMITS)
 

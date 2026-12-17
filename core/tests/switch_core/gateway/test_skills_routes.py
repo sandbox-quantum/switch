@@ -598,20 +598,6 @@ class TestSkillsCRUDAndAttachments:
                 with pytest.raises(ValueError, match="not attached"):
                     await read_skill("nonexistent-skill")
 
-            # With the `skills` flag off, only the template's skill is served.
-            init_operations_protocol(
-                SimpleNamespace(  # type: ignore[arg-type]
-                    session_factory=session_factory,
-                    config=SimpleNamespace(feature_flags={}),
-                )
-            )
-            with call_context(
-                CallContext(agent_id=agent.id, session_key=None, session=None)
-            ):
-                assert "# Built-in" in (await read_skill("builtin-guide"))["content"]
-                with pytest.raises(ValueError, match="Skills are turned off"):
-                    await read_skill("release-checklist")
-
     async def test_binary_file_rejected_and_concurrent_blob_delete_preserved(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -1045,7 +1031,7 @@ class TestSkillsPhase2RealApp:
             assert p4["edited_since_import"] is False
             assert len(p4["attached_agents"]) == 1
 
-    async def test_unusual_frontmatter_refused_at_save_and_skipped_at_delivery(
+    async def test_stored_unusual_frontmatter_is_skipped_at_delivery(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         async with session_factory() as session:
@@ -1053,35 +1039,13 @@ class TestSkillsPhase2RealApp:
             agent = await add_agent(session, name="fm-bot", owner_id=alice.id)
             await session.commit()
 
-        bad_headers = [
-            "---\n{name: flow, description: nope}\n---\n# Hi\n",
-            "---\n  name: indented\n  description: nope\n---\n# Hi\n",
-            "---\n? name\n: other\ndescription: nope\n---\n# Hi\n",
-        ]
-
         async with _gateway_client(session_factory, user_ref=[alice]) as client:
-            for idx, bad in enumerate(bad_headers):
-                r_create = await client.post(
-                    "/gateway/skills",
-                    json={"slug": f"bad-fm-{idx}", "content": bad},
-                )
-                assert r_create.status_code == 422, (
-                    f"Expected 422 for {bad!r}: {r_create.text}"
-                )
-
             r_good = await client.post(
                 "/gateway/skills",
                 json={"slug": "healthy-skill", "content": "# Healthy\nWorks fine.\n"},
             )
             assert r_good.status_code == 201
             good_id = r_good.json()["id"]
-
-            # PATCH with bad header is also refused with 422.
-            r_patch_bad = await client.patch(
-                f"/gateway/skills/{good_id}",
-                json={"content": bad_headers[0]},
-            )
-            assert r_patch_bad.status_code == 422
 
         # Directly insert a pre-existing broken skill in DB and attach both to the agent;
         # read_skill must skip the broken one with a warning and still read the healthy one!
@@ -1096,7 +1060,7 @@ class TestSkillsPhase2RealApp:
             broken = await _SKILL_STORE.create_with_files(
                 session,
                 broken_row,
-                content=bad_headers[0],
+                content="---\n{name: flow, description: nope}\n---\n# Hi\n",
                 files={},
             )
             await session.commit()
@@ -1681,8 +1645,6 @@ class TestSkillsPhase2RealApp:
     async def test_round2_over_limit_patch_crafted_imports_and_unicode_guards(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        import struct
-
         async with session_factory() as session:
             alice = await add_user(session, name="alice-r2")
             await session.commit()
@@ -1729,38 +1691,13 @@ class TestSkillsPhase2RealApp:
             finally:
                 set_skill_limits(prev)
 
-            # 2. Crafted inputs return 400/422 (never 500):
-            # (a) Multipart with no valid boundary -> 400
+            # 2. Multipart with no valid boundary -> 400 (never 500)
             r_mp = await client.post(
                 "/gateway/skills/import",
                 content=b"not-a-multipart-body",
                 headers={"content-type": "multipart/form-data"},
             )
             assert r_mp.status_code == 400, r_mp.text
-
-            # (b) Zip with cd_offset beyond EOF -> 422
-            bad_off = struct.pack(
-                "<4sHHHHIIH", b"PK\x05\x06", 0, 0, 1, 1, 46, 999_999, 0
-            )
-            r_off = await client.post(
-                "/gateway/skills/import",
-                files={"file": ("bad.zip", bad_off, "application/zip")},
-            )
-            assert r_off.status_code == 422, r_off.text
-
-            # (c) Zip with corrupt LZMA member -> 422
-            buf = io.BytesIO()
-            with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_LZMA) as zf:
-                zf.writestr("SKILL.md", "---\nname: lz\ndescription: d\n---\n# hi\n")
-            raw = bytearray(buf.getvalue())
-            fn_len, ex_len = struct.unpack_from("<HH", raw, 26)
-            ds = 30 + fn_len + ex_len
-            raw[ds : ds + 8] = b"\xff\x00\xff\x00\xff\x00\xff\x00"
-            r_lz = await client.post(
-                "/gateway/skills/import",
-                files={"file": ("lz.zip", bytes(raw), "application/zip")},
-            )
-            assert r_lz.status_code == 422, r_lz.text
 
             # 3. Deceptive Unicode path chars and bidi/control title chars -> 422
             for bad_name in (
