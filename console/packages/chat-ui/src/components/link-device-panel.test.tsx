@@ -683,6 +683,81 @@ describe('LinkDevicePanel', () => {
     expect(host.cancelLink).toHaveBeenCalledTimes(1);
   });
 
+  describe('when the phone finishes as the code is cancelled', () => {
+    const target: DeviceLinkTarget = {
+      kind: 'own-daemon',
+      daemon: { daemonUrl: 'https://signal.example.com', daemonSecret: null },
+    };
+    const account = { number: '+15550199', aci: 'aci-new' };
+
+    it('stays on a link the phone finished before the cancel, and hands back its account', async () => {
+      let current = link({});
+      const host = fakeHost({
+        readLink: vi.fn(async () => current),
+        // The server answers a cancel of a link that already ended as it
+        // answers any other.
+        cancelLink: vi.fn(async () => {
+          current = link({ status: 'linked', account });
+        }),
+      });
+      const onCancel = vi.fn();
+      const { onLinked } = show(host, { target, onDone: null, onCancel });
+      await start();
+      await screen.findByRole('img');
+
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' })));
+
+      expect(await screen.findByText('Linked +15550199.')).toBeTruthy();
+      expect(onLinked).toHaveBeenCalledTimes(1);
+      expect(onLinked).toHaveBeenCalledWith(expect.objectContaining({ account }));
+      expect(onCancel).not.toHaveBeenCalled();
+    });
+
+    it('goes back to the start once the cancel ended the link first', async () => {
+      let current = link({});
+      const host = fakeHost({
+        readLink: vi.fn(async () => current),
+        cancelLink: vi.fn(async () => {
+          current = link({ status: 'cancelled' });
+        }),
+      });
+      const onCancel = vi.fn();
+      const { onLinked } = show(host, { target, onDone: null, onCancel });
+      await start();
+      await screen.findByRole('img');
+
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' })));
+
+      expect(onCancel).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('button', { name: 'Start' })).toBeTruthy();
+      expect(onLinked).not.toHaveBeenCalled();
+    });
+
+    it('stays on the link and says so when it cannot be read back after the cancel', async () => {
+      let cancelled = false;
+      const host = fakeHost({
+        readLink: vi.fn(async () => {
+          if (cancelled) throw new Error('gateway unreachable');
+          return link({});
+        }),
+        cancelLink: vi.fn(async () => {
+          cancelled = true;
+        }),
+      });
+      const onCancel = vi.fn();
+      show(host, { target, onDone: null, onCancel });
+      await start();
+      await screen.findByRole('img');
+
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' })));
+
+      expect(onCancel).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert').textContent).toBe(
+        'Cancelled the code, but could not check whether the phone had already linked it; still checking. (gateway unreachable)'
+      );
+    });
+  });
+
   it('keeps the code on screen and says why when it could not be cancelled', async () => {
     const host = fakeHost({
       cancelLink: vi.fn(async () => {

@@ -208,6 +208,19 @@ _Outcome = Literal["linked", "expired", "failed"]
 #: link made replaced that workspace's copy and is not theirs to read.
 _Discard = Literal["keep", "unless_held", "replaced"]
 
+#: Why a link that linked the phone was refused, for the server's log, which
+#: never gets the admin's sentence: that can name the account's number.
+_Refusal = Literal[
+    "held_by_another_workspace",
+    "workspace_has_another_account",
+    "never_confirmed",
+    "restart_failed",
+    "creator_gone",
+    "bridge_not_registered",
+    "install_not_pointed",
+    "another_account",
+]
+
 _TAKEN = (
     "That Signal account is already connected to another Switch workspace on "
     "this server."
@@ -245,11 +258,12 @@ class _Link:
 
 class _NotInstalled(Exception):
     """A link that linked the phone and could not become what it was for, in
-    words for the workspace's admin. `discard` says what becomes of the
-    account it made."""
+    words for the workspace's admin. `reason` says why for the log, and
+    `discard` what becomes of the account it made."""
 
-    def __init__(self, message: str, *, discard: _Discard) -> None:
+    def __init__(self, message: str, *, reason: _Refusal, discard: _Discard) -> None:
         super().__init__(message)
+        self.reason = reason
         self.discard = discard
 
 
@@ -920,13 +934,16 @@ class SignalLinks:
             self._session_factory, PLATFORM, account.aci
         )
         if holder is not None and holder != link.tenant_id:
-            raise _NotInstalled(_TAKEN, discard="replaced")
+            raise _NotInstalled(
+                _TAKEN, reason="held_by_another_workspace", discard="replaced"
+            )
         async with tenant_session(self._session_factory, link.tenant_id) as session:
             live = await self._installs.list_active(session, platform=PLATFORM)
         if live and live[0].external_workspace_id != account.aci:
             raise _NotInstalled(
                 "This workspace's Signal connection uses a different account. "
                 "Disconnect Signal first to switch accounts.",
+                reason="workspace_has_another_account",
                 discard="unless_held",
             )
 
@@ -949,10 +966,10 @@ class SignalLinks:
                 await self._flows.explain_unlinked(session, link.id, error=error)
             await session.commit()
         logger.warning(
-            "Signal link %s linked account %s and was refused: %s",
+            "Signal link %s linked account %s and was refused (%s)",
             link.id,
             account.aci,
-            redact_numbers(error),
+            refused.reason,
         )
         if goes:
             await self._delete(link, account)
@@ -985,6 +1002,7 @@ class SignalLinks:
             raise _NotInstalled(
                 "The admin who started this link no longer has an account, so "
                 "Switch can't record who connected Signal. Start again.",
+                reason="creator_gone",
                 discard="unless_held" if install_id is None else "keep",
             )
         # Run to the end even when this process stops meanwhile: stopped
@@ -1052,6 +1070,7 @@ class SignalLinks:
                 "This Signal connection was never confirmed from its phone, so "
                 "linking it again won't help. Disconnect Signal and connect it "
                 "again to start over.",
+                reason="never_confirmed",
                 discard="unless_held",
             )
 
@@ -1068,6 +1087,7 @@ class SignalLinks:
             raise _NotInstalled(
                 "Switch linked the account again, but the connection could not "
                 f"restart to use it ({exc}). Restart it, or try again.",
+                reason="restart_failed",
                 discard="keep",
             ) from exc
         async with tenant_session(self._session_factory, link.tenant_id) as session:
@@ -1091,12 +1111,15 @@ class SignalLinks:
                     user_id=created_by,
                 )
             except MessagingInstallClaimedError as exc:
-                raise _NotInstalled(_TAKEN, discard="replaced") from exc
+                raise _NotInstalled(
+                    _TAKEN, reason="held_by_another_workspace", discard="replaced"
+                ) from exc
             except IntegrityError as exc:
                 raise _NotInstalled(
                     "This workspace connected a different Signal account while "
                     "this one was linking. Disconnect Signal first to switch "
                     "accounts.",
+                    reason="workspace_has_another_account",
                     discard="unless_held",
                 ) from exc
             install_id = install.id
@@ -1133,6 +1156,7 @@ class SignalLinks:
             raise _NotInstalled(
                 f"Switch linked the phone but could not set up the connection "
                 f"({exc}). Try again.",
+                reason="bridge_not_registered",
                 discard="unless_held",
             ) from exc
         try:
@@ -1148,6 +1172,7 @@ class SignalLinks:
             raise _NotInstalled(
                 f"Switch linked the phone but could not finish setting up the "
                 f"connection ({exc}). Try again.",
+                reason="install_not_pointed",
                 discard="unless_held",
             ) from exc
         return bridge.id
@@ -1344,6 +1369,7 @@ def _refuse_other_account(relink: _Relink, account: SignalAccount) -> None:
         f"{relink.account}. Switch left {linked} on your daemon; remove it "
         f"there if you don't need it, and link again from the phone that holds "
         f"{relink.account}.",
+        reason="another_account",
         discard="keep",
     )
 
