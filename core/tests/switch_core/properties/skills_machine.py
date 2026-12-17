@@ -26,6 +26,13 @@ skill, or an old copy.
 
 The calls are made on a connection that row-level security does not bind, so
 what holds here holds by the code's own filters.
+
+The bytes of a skill's files are kept in the database or in S3, and a run of
+the search draws which before it makes its first skill. S3 is the store the
+server uses, over an object client that keeps the objects in memory and
+without its delete worker: so a run shows that what was saved is what is read
+and delivered, not that a delete leaves an object another skill still needs.
+The walks written out by hand keep their files in the database.
 """
 
 from __future__ import annotations
@@ -83,9 +90,12 @@ from switch_core.db.stores.agent_controller_store import AgentControllerStore
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.db.stores.skill_blob_store import DefaultSkillBlobStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.management.service import ManagementService
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, set_skill_limits
+from switch_core.skill_object_client import InMemoryObjectClient
+from switch_core.skill_storage import reset_skill_blob_store, set_skill_blob_store
 from switch_core.skills_service import SkillAttachLimitError, set_skills_change_notifier
 from switch_core.tenant_context import tenant_scope
 from tests.conftest import empty_the_database
@@ -257,8 +267,12 @@ def _archive(entries: dict[str, str]) -> bytes:
 
 # ── What the search is there to reach ────────────────────────────────────────
 
+#: Where a run keeps the bytes of its skills' files.
+FILES_KEPT_IN = ("the database", "S3")
+
 COVERAGE: Counter[str] = Counter()
 SHOULD_REACH = (
+    "a run with its files in S3",
     "a foreign read refused",
     "a cross-workspace write refused",
     "a cross-workspace tool call refused",
@@ -445,7 +459,23 @@ class SkillsMachine(RuleBasedStateMachine):
     def teardown(self) -> None:
         self._release()
 
+    def keep_files_in(self, where: str) -> None:
+        """Before a run's first skill is made: the store its files go to."""
+        if where == "S3":
+            set_skill_blob_store(
+                DefaultSkillBlobStore(
+                    write_mode="s3",
+                    object_client=InMemoryObjectClient(),
+                    key_prefix="machine",
+                    cache_max_bytes=4 * 1024 * 1024,
+                )
+            )
+            self._count("a run with its files in S3")
+        else:
+            reset_skill_blob_store()
+
     def _release(self) -> None:
+        reset_skill_blob_store()
         set_skill_limits(DEFAULT_SKILL_LIMITS)
         set_skills_change_notifier(None)
         disable_agent_management()
@@ -606,11 +636,13 @@ class SkillsMachine(RuleBasedStateMachine):
 
     # ── A run starts with something to reach for ─────────────────────────────
 
-    @initialize(target=made)
-    def some_skills_to_start_with(self) -> Any:
+    @initialize(target=made, files_kept_in=st.sampled_from(FILES_KEPT_IN))
+    def some_skills_to_start_with(self, files_kept_in: str) -> Any:
         """Alice's `notes` in the first workspace, worn by her first agent;
         Bob's `notes` beside it; and Alice's `plans` in the second. Coverage
-        measures what the search reaches, not this."""
+        measures what the search reaches, not this, apart from where the run
+        keeps its files."""
+        self.keep_files_in(files_kept_in)
         self.counting = False
         alices = self.create(ALICE, NAMES[0])
         self.attach(ALICE, alices, "alice-one")
