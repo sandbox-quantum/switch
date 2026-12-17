@@ -3,8 +3,10 @@
 
 The search first, then walks written out by hand: each is a sequence the
 search reaches seldom at the pull-request profile, taken step by step through
-the machine's own rules, so every answer is the model's and every door is read
-after every step.
+the machine's own rules, so every answer is the model's. The search reads every
+door after every step that changed something. A walk compares the tables with
+the model after every step, and reads every door where it says so and once at
+its end.
 """
 
 from __future__ import annotations
@@ -50,17 +52,30 @@ def test_skills_stay_their_owners_and_are_delivered_as_attached(
 
 @contextmanager
 def a_world(url: str) -> Iterator[SkillsMachine]:
-    """The machine's two workspaces with no skill in them yet."""
+    """The machine's two workspaces with no skill in them yet. Every door is
+    read when the walk is over."""
     machine = machine_on(url)()
     # What the search reached is the search's to say.
     machine.counting = False
     try:
         yield machine
+        machine.every_door_agrees_with_the_model()
     finally:
         machine.teardown()
 
 
 def _then(machine: SkillsMachine, rule: Callable[..., Any], *given: Any) -> Any:
+    """One step: the rule, then the tables. The doors are not read here: a
+    skill's text is read through them, so a walk reads them itself before it
+    writes over or deletes what a step wrote."""
+    result = rule(*given)
+    machine.the_rows_agree_with_the_model()
+    return result
+
+
+def _then_every_door(
+    machine: SkillsMachine, rule: Callable[..., Any], *given: Any
+) -> Any:
     """One step as the search takes it: the rule, then every door."""
     result = rule(*given)
     machine.every_door_agrees_with_the_model()
@@ -127,8 +142,10 @@ def test_a_deleted_skill_comes_off_every_agent_that_wore_it(
             _then(world, world.attach, ALICE, notes, agent)
         _then(world, world.attach, ALICE, plans, "alice-two")
         # Changed while worn: both agents are delivered the new text.
-        _then(world, world.edit, ALICE, notes, "body")
-        _then(world, world.reimport, ALICE, notes, True, True, ("steps/first.md",))
+        _then_every_door(world, world.edit, ALICE, notes, "body")
+        _then_every_door(
+            world, world.reimport, ALICE, notes, True, True, ("steps/first.md",)
+        )
         assert world.reached["a delivery after an edit"] == 4
 
         _then(world, world.delete, ALICE, notes)
@@ -207,7 +224,9 @@ def test_the_same_name_in_both_workspaces_is_two_skills(postgres_schema: str) ->
         # Saved by name from each, only that one changes; what each of the
         # others is delivered stays as it was.
         for agent in ("alice-far", "alice-one", "bob-one", "dana-one"):
-            _then(world, world.agent_saves, agent, "notes", True, ("notes.md",))
+            _then_every_door(
+                world, world.agent_saves, agent, "notes", True, ("notes.md",)
+            )
         assert sorted(world.skills) == sorted({near, far, bobs, danas})
         # The administrator's own list is hers alone, and so is what she can
         # open.
@@ -252,7 +271,7 @@ def test_an_agent_acts_on_its_owners_other_agent_only_with_leave(
         _then(world, world.agent_saves, "alice-two", "plans")
         # What only it wears, it may change; and the agent with leave may
         # change what the other wears.
-        _then(world, world.agent_saves, "alice-two", "notes")
+        _then_every_door(world, world.agent_saves, "alice-two", "notes")
         _then(world, world.agent_saves, "alice-one", "notes")
         assert world.worn == {("alice-two", notes), ("alice-one", plans)}
 
@@ -323,4 +342,3 @@ def test_an_agent_in_another_workspace_is_not_found(postgres_schema: str) -> Non
             what: (answer.status_code, answer.text) for what, answer in answers.items()
         } == dict.fromkeys(answers, (404, '{"detail":"Agent not found"}'))
         assert world.worn == {("alice-one", notes)}
-        world.every_door_agrees_with_the_model()

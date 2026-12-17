@@ -212,15 +212,18 @@ properties:
       as `skills.private-to-owner`. Every body, description and file a call
       writes carries a token no other has, so a door that shows a token the
       model does not put there shows someone else's skill or an old copy.
-      After every step that changed anything in the model, every door is
-      read and compared with it: each person's list in each workspace they
-      are in, each agent's page as its owner sees it, each agent's
-      `list_skills`, and each controller's assignment, read with the real
-      `ManagementService.assignment` on a service holding only the stores
-      that read uses. After a step that changed nothing the doors are not
-      read again; the rows they read are compared instead. The limit is
-      lowered to two skills an agent so that three names reach it. Three
-      rules here are held twice, once by the code and once by the database:
+      In the search, after every step that changed anything in the model,
+      every door is read and compared with it: each person's list in each
+      workspace they are in, each agent's page as its owner sees it, each
+      agent's `list_skills`, and each controller's assignment, read with the
+      real `ManagementService.assignment` on a service holding only the
+      stores that read uses. After a step that changed nothing the doors are
+      not read again; the rows they read are compared instead. A fixed walk
+      compares the rows after every step and reads the doors before it
+      writes over or deletes what a step wrote, and once at its end. The
+      limit is lowered to two skills an agent so that three names reach it.
+      Three rules here are held twice, once by the code and once by the
+      database:
       a name is unique to its owner in a workspace (the routes look the name
       up, and the table has a unique key), and an attachment goes when its
       skill or its agent does (the stores delete it, and both foreign keys

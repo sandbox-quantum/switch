@@ -340,6 +340,8 @@ class SkillsMachine(RuleBasedStateMachine):
         self._tokens = itertools.count(1)
         self._model_when_last_read: Any = None
         self._rows_when_last_read: Rows | None = None
+        #: The model has changed since the doors were last read.
+        self._doors_are_behind = False
         #: What this run reached, for a fixed scenario to say it went where it
         #: was written to go; `COVERAGE` is the search's, over every run.
         self.reached: Counter[str] = Counter()
@@ -1133,6 +1135,19 @@ class SkillsMachine(RuleBasedStateMachine):
         After one that changed nothing, no row may have changed either, and
         then the doors, which read those rows and were read when they were
         last written, are not read a second time."""
+        self.the_rows_agree_with_the_model()
+        if not self._doors_are_behind:
+            return
+        self._each_persons_list_is_theirs()
+        self._each_agent_wears_what_the_model_says()
+        self.run(self._each_controller_is_handed_what_the_model_says())
+        self._doors_are_behind = False
+
+    def the_rows_agree_with_the_model(self) -> None:
+        """The tables alone, without the doors: they hold what the model
+        holds, and a step that changed nothing in the model changed no row.
+        The search does not stop here; a walk written out does, between the
+        places where it reads the doors."""
         rows = self.run(self._the_rows())
         self._the_rows_are_the_models(rows)
         model = (
@@ -1145,10 +1160,8 @@ class SkillsMachine(RuleBasedStateMachine):
                 "a call that should have changed nothing changed a row"
             )
             return
-        self._each_persons_list_is_theirs()
-        self._each_agent_wears_what_the_model_says()
-        self.run(self._each_controller_is_handed_what_the_model_says())
         self._model_when_last_read, self._rows_when_last_read = model, rows
+        self._doors_are_behind = True
 
     async def _the_rows(self) -> Rows:
         """Every skill, every file of one, every attachment and every agent,
