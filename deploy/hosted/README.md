@@ -263,35 +263,39 @@ first read after a restart included. It has no readiness probe.
 
 ## The egress login shards
 
-By default (`SWITCH_EGRESS_LAYOUT` unset, or `auto`) the egress generator
-writes the `shared` layout: every box's login reaches exactly what it did with
-`per-box`, through one set of rules per kind of box, so `squid-boxes` stays
-small. It needs nothing new in the cluster. Once squid says it reads the login
-shards (below), it moves to `sharded` by itself. Naming a layout keeps it to
-exactly that one.
+There's no setting for how the egress generator lays out squid's files. It
+writes the `shared` layout: every box's login reaches exactly what it would
+with rules of its own, through one set of rules per kind of box, so
+`squid-boxes` stays small. That needs nothing new in the cluster.
 
-In the `sharded` layout, the egress generator puts every box's
-proxy login hash, and the group rules its logins join, in 32 Secrets in
-`egress-proxy`, `squid-passwd-0` to `squid-passwd-31` (`egress_lists.py`). A
-new box's hash goes only there, so squid must read them, or a new box reaches
-nothing. The generator writes them only once squid has said it does:
+Once squid says it reads the 32 login shards, the generator moves to
+`sharded` by itself. Each box's proxy login hash and the group rules its
+logins join then go in 32 Secrets in `egress-proxy`, `squid-passwd-0` to
+`squid-passwd-31` (`egress_lists.py`). A new box's hash goes only there, so
+squid must read them first:
 
 - the cluster makes all 32 Secrets and mounts them into squid's
   `/etc/squid/passwd` folder, beside `squid-passwd`;
 - once squid has loaded them (their hash lines with `squid-passwd`'s, their
   `rules-<n>.conf` after the boxes' files), squid's wrapper writes the
-  ConfigMap `squid-reads` in `egress-proxy` with `login-shards: "32"`, and
-  takes it away if it stops reading them;
+  ConfigMap `squid-reads` in `egress-proxy` with `login-shards: "32"`;
 - the generator's account needs `get` on `squid-reads`, and `get` and `patch`
   on each shard (the contract's `rbac.json` lists every name).
 
-Until `squid-reads` says 32, the generator writes the shared layout instead,
-with every hash line in `squid-passwd`. With `sharded` named, it also logs
-`Egress ALERT: the sharded layout, but squid hasn't said it reads the 32 login
-shards`; by default that's the usual case and isn't an alert. If the shards
-already hold logins by then, it writes nothing at all, with the same alert:
-it never cuts a box off and never keeps a removed one. Put `squid-reads`
-right, or move off the layout with `unsharding`.
+If the shards hold logins and `squid-reads` stops saying 32 (or goes), the
+generator writes nothing and logs `Egress ALERT: the login shards hold logins
+… but squid doesn't say it reads them`. A new box would reach nothing in
+`sharded`, and in `shared` a removed box's line in a shard would stay live.
+Put `squid-reads` back to fix it.
+
+**The way back from `sharded`**, without a setting:
+
+1. Keep the shards mounted, and have squid's wrapper set `squid-reads` to
+   `login-shards: "0"`.
+2. The generator moves every login back into `squid-passwd`, changing none,
+   and empties the shards. It logs `the unsharding layout`, then `the shared
+   layout (squid is leaving the login shards, and they're empty)`.
+3. Only then unmount the shards and delete `squid-reads`.
 
 ## Operator commands
 

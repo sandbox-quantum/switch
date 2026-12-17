@@ -527,9 +527,10 @@ def test_the_loop_rereads_the_files_and_a_refused_file_changes_nothing(caplog):
     passes = iter([False, False, True])
     from switch_hosted_controller.egress_lists import run
 
+    kube.squid_reads_data = None  # squid reads no login shards: the shared layout
     run(kube, load, PROXY, stop=lambda: next(passes), sleep=lambda s: None)
     writes = len(kube.writes)
-    assert writes > 0 and "ada.conf" in kube.files
+    assert writes > 0 and "_groups.conf" in kube.files
     assert "refused, nothing changed" in caplog.text
 
 
@@ -920,8 +921,8 @@ def test_main_uses_the_fresh_token_client_and_reads_through_the_api(tmp_path, mo
     monkeypatch.setattr(workers_main.ssl, "create_default_context", lambda cafile=None: object())
     seen = {}
 
-    def fake_run(kube, load, proxy, stop, load_rules, layout):
-        seen["kube"], seen["proxy"], seen["layout"] = kube, proxy, layout
+    def fake_run(kube, load, proxy, stop, load_rules):  # no layout: it follows what squid reads
+        seen["kube"], seen["proxy"] = kube, proxy
 
     monkeypatch.setattr(egress_lists, "run", fake_run)
     monkeypatch.setattr(egress_lists.signal, "signal", lambda *a: None)
@@ -929,11 +930,7 @@ def test_main_uses_the_fresh_token_client_and_reads_through_the_api(tmp_path, mo
     assert egress_lists.main(env, sa_dir=tmp_path) == 0
     assert isinstance(seen["kube"]._call.__self__, workers_main.InClusterKubeApi)
     assert seen["proxy"] == "squid.egress-proxy.svc:3128"
-    assert seen["layout"] == "auto"  # shared, then sharded once squid reads the shards
-    for layout in ("shared", "sharded", "unsharding", "per-box"):
-        assert egress_lists.main({**env, "SWITCH_EGRESS_LAYOUT": layout}, sa_dir=tmp_path) == 0
-        assert seen["layout"] == layout
-    assert egress_lists.main({**env, "SWITCH_EGRESS_LAYOUT": "grouped"}, sa_dir=tmp_path) == 2
+    assert not hasattr(egress_lists, "ENV_LAYOUT") and not hasattr(egress_lists, "layout_from_env")
 
 
 def test_the_fresh_token_client_rereads_a_rotated_token(tmp_path, monkeypatch):
@@ -1029,9 +1026,12 @@ def test_set_login_sends_each_old_key_as_null_beside_the_two_urls():
 
 
 class NoShards:
-    """A cluster that never had the sharded layout: no login shard to read."""
+    """A cluster that never had the sharded layout: no login shard to read, and squid says nothing of them."""
 
     def passwd_shard_or_none(self, n):
+        return None
+
+    def squid_reads(self):
         return None
 
 
@@ -1192,9 +1192,7 @@ def test_main_reads_the_open_setting_and_refuses_a_bad_one(tmp_path, monkeypatch
     (tmp_path / "token").write_text("t1")
     (tmp_path / "ca.crt").write_text("x")
     monkeypatch.setattr(workers_main.ssl, "create_default_context", lambda cafile=None: object())
-    monkeypatch.setattr(
-        egress_lists, "run", lambda kube, load, proxy, stop, load_rules, layout: None
-    )
+    monkeypatch.setattr(egress_lists, "run", lambda kube, load, proxy, stop, load_rules: None)
     monkeypatch.setattr(egress_lists.signal, "signal", lambda *a: None)
     env = {"KUBERNETES_SERVICE_HOST": "10.100.0.1", "SWITCH_EGRESS_OPEN": "maybe"}
     assert egress_lists.main(env, sa_dir=tmp_path) == 2
