@@ -1263,9 +1263,9 @@ identical archive. None carries a skill's name, files, content or id. Changes
 that follow from an owner leaving, an agent being deleted or transferred, or
 kept copies being made, rejoined and cleaned up are not reported; as a result,
 created minus deleted is not the number of live skills, and attaches minus
-detaches is not the number of live attachments. An agent's own save, attach or detach is the deployment's, with
-`source` = `agent` and no person, and so is an attach the agent asked for and
-its owner approved.
+detaches is not the number of live attachments. An agent's own save, attach or
+detach is the deployment's, with `source` = `agent` and no person, and so is an
+attach the agent asked for and its owner approved.
 
 | Event | Properties |
 |---|---|
