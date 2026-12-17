@@ -1305,3 +1305,20 @@ def test_a_canary_whose_read_fails_keeps_the_gate_shut():
     state = rollout_pass(kube, kube.sts, settings(), Rollout(), 0)
     assert kube.updated == []
     assert state.movable == frozenset() and not state.canaries_passed
+
+
+def test_a_ready_box_core_says_is_unhealthy_that_goes_back_to_sleep_fails():
+    """Ready containers but a controller that never connects: Core stops it before `ready_within_s`. Back asleep
+    without ever being proven, it fails rather than being dropped."""
+    kube = Kube({ns(1): OLD, ns(2): OLD})
+    s = settings(soak_s=60, ready_within_s=900)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    kube.wake(ns(1))
+    state = rollout_pass(kube, kube.sts, s, state, 60)
+    for now in range(120, 600, 60):
+        state = rollout_pass(
+            kube, kube.sts, s, state, now, _health([ns(1)], not_healthy=[ns(1)], at=now)
+        )
+    kube.sts[ns(1)]["spec"]["replicas"] = 0  # Core gave up on it
+    state = rollout_pass(kube, kube.sts, s, state, 660)
+    assert ns(1) in state.failed and state.stopped == ns(1)

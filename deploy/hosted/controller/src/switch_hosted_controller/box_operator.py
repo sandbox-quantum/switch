@@ -882,6 +882,7 @@ def progress_to_json(state: Rollout, now: float, wall: float) -> str:
                     "was_ready": c.was_ready,
                     "ran_before": c.ran_before,
                     "owner": c.owner,
+                    "core_unhealthy": c.core_unhealthy,
                 }
                 for ns, c in checks
             },
@@ -1022,6 +1023,7 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
             ready_since=at(entry.get("ready_age_s")),
             ran_before=entry.get("ran_before"),
             owner=entry.get("owner"),
+            core_unhealthy=entry.get("core_unhealthy") is True,
         )
     woke: dict[str, tuple[float | None, bool]] = {}
     for ns, entry in moved_raw.items():

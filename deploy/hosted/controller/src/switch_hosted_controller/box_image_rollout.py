@@ -154,6 +154,8 @@ class Check:
     ran_before: bool | None = None
     # Its owner's keyed id, as Core said: None until it has.
     owner: str | None = None
+    # Core said it wasn't healthy (its controller not connected, a restart) while it was being checked.
+    core_unhealthy: bool = False
 
 
 @dataclass
@@ -324,8 +326,8 @@ def _check_wakes(
     break and Core, where it says, has it healthy (`Health`): ready containers alone can be a crash loop between
     restarts. A readiness that breaks starts the soak again. It fails if it isn't ready within `ready_within_s` of
     the wake (a pass seeing it awake), or isn't proven by `soak_s` after that. One that goes back to sleep after
-    `ASLEEP_FAILURE_AFTER_S` awake without coming ready fails too (Core stopped it as failed); one asleep sooner is
-    checked again at its next wake. Each box fails at most once per target. The box that stops the rollout, or
+    `ASLEEP_FAILURE_AFTER_S` awake without coming ready, or ready but last said unhealthy by Core, fails too (Core
+    stopped it as failed); one asleep sooner is checked again at its next wake. Each box fails at most once per target. The box that stops the rollout, or
     None."""
     first = not state.baseline_done
     state.baseline_done = True
@@ -347,7 +349,7 @@ def _check_wakes(
             check = state.checks.pop(ns, None)
             if (
                 check is not None
-                and not check.was_ready
+                and (not check.was_ready or check.core_unhealthy)
                 and check.last_awake - check.awake_since >= ASLEEP_FAILURE_AFTER_S
             ):
                 if _fail(ns, "back asleep without coming ready", check, settings, state):
@@ -383,6 +385,10 @@ def _check_wakes(
         if health is not None and now - health.at <= HEALTH_FRESH_S and ns in health.owners:
             check.owner = health.owners[ns]
         says = _core_says(ns, health, now)
+        if says == "not_healthy":
+            check.core_unhealthy = True
+        elif says == "healthy":
+            check.core_unhealthy = False
         needs_core = ns in settings.canary and settings.canary_needs_core
         soaking = False
         if _ready(sts):
