@@ -91,11 +91,14 @@ version of their own to them without also giving them a release of their own.
   it couldn't join, a channel whose posting rules leave it out, a bot
   deactivated in Zulip) the agent speaks through the Switch bot with its name
   in bold, as everywhere without an owner. Bot names follow Zulip's own rules,
-  unique names included, and renaming an agent, with or without a new
-  display name, to a name Zulip keeps for another account is refused up
-  front. A quote of an agent's post names it
-  without addressing it, and a direct message to an agent's bot is answered
-  with where the agent listens.
+  unique names included, and giving an agent a name or display name Zulip
+  keeps for another account is refused up front, wherever it is changed: a
+  rename, the agent page, `update_agent_detail`, or a template's new
+  revision, which keeps the old display name until a later one. Turning
+  agent bots off asks nothing of Zulip, so it works while the Switch bot's
+  key is refused. A quote of an agent's post names it without addressing it,
+  and a direct message to an agent's bot is answered with where the agent
+  listens.
 - **A connection on a platform the server no longer offers is listed with
   that as its attention**, so it can be seen and deleted, instead of the
   messaging apps list failing. Its start is refused once, naming the feature

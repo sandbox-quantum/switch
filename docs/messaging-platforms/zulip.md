@@ -174,8 +174,9 @@ account of the person you name as the agent bots owner.
   Zulip keeps for another account (one an active account has exactly, or,
   where the organization requires unique names, one any account has in any
   case) is refused: that agent keeps posting through the Switch bot, and the
-  connection's log names the clash. Renaming an agent to such a name is
-  refused before it happens.
+  connection's log names the clash. Renaming an agent, or changing its
+  display name, to such a name is refused before it happens; a template's
+  new revision that would do it leaves the display name as it is.
 - **Each bot's picture** is its agent's icon, set again when the icon changes.
 - **Renaming an agent** renames its bot. **Deleting one** deactivates its bot,
   at once or, if it couldn't then, the next time Switch brings the bots in
@@ -196,7 +197,8 @@ account of the person you name as the agent bots owner.
 - **A bot deactivated in Zulip is brought back** the next time Switch brings
   the bots in line, as when it restarts or an agent changes. To have agents
   stop posting as bots of their own, turn agent bots off on the connection
-  instead.
+  instead. That asks nothing of Zulip, so it works even while Zulip refuses
+  the Switch bot's key.
 - **A direct message to an agent's bot** is answered with where the agent
   listens: a channel Switch is in, or a direct message with the Switch bot.
 - **If the owner's account can't act** (its key was regenerated, it was made
