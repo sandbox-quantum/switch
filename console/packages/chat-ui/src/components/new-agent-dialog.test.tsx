@@ -229,8 +229,8 @@ describe('NewAgentDialog', () => {
     expect(screen.getByText('Give laptop a antigravity login')).toBeTruthy();
   });
 
-  it('says on Switch Cloud that a provider kept off it runs on your own computer, offering no login', () => {
-    const offCloud = (id: string) => (id === 'kiro' ? 'Runs on your own computer' : null);
+  it('leaves a provider kept off Switch Cloud out on Switch Cloud', () => {
+    const keptOffCloud = (id: string) => id === 'kiro' || id === 'hermes';
     show(
       hostWith({
         devices: [
@@ -246,21 +246,21 @@ describe('NewAgentDialog', () => {
           ...providers,
           { id: 'goose', name: 'Goose', fields: [] },
           { id: 'kiro', name: 'Kiro', fields: [] },
+          { id: 'hermes', name: 'Hermes Agent', fields: [] },
         ],
         loginOffered: () => true,
-        offCloud,
+        keptOffCloud,
       })
     );
-    // Not reported yet, but no Switch Cloud device will ever run it.
-    const kiro = screen.getByRole('button', { name: /^Kiro/ });
-    expect(kiro.textContent).toContain('Runs on your own computer');
-    expect(kiro.hasAttribute('disabled')).toBe(true);
-    expect(screen.queryByRole('button', { name: 'Sign in with Kiro on Switch Cloud' })).toBeNull();
+    // Not reported yet, but no Switch Cloud device will ever run them.
+    expect(screen.queryByRole('button', { name: /^Kiro/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Hermes/ })).toBeNull();
+    expect(screen.queryByText(/own computer/)).toBeNull();
     // One still to come there keeps its own words.
     expect(screen.getByRole('button', { name: /^Goose/ }).textContent).toContain('Coming soon');
   });
 
-  it('keeps a provider kept off Switch Cloud pickable on a person’s own computer', () => {
+  it('keeps a provider kept off Switch Cloud on a person’s own computer', () => {
     show(
       hostWith({
         devices: [
@@ -270,12 +270,11 @@ describe('NewAgentDialog', () => {
           },
         ],
         providers: [{ id: 'kiro', name: 'Kiro', fields: [] }],
-        offCloud: () => 'Runs on your own computer',
+        keptOffCloud: () => true,
       })
     );
     const kiro = screen.getByRole('button', { name: /^Kiro/ });
     expect(kiro.textContent).toContain('Not installed on laptop');
-    expect(kiro.textContent).not.toContain('Runs on your own computer');
   });
 
   it('says a provider left out of a settled report is not available, offering no login for it', () => {

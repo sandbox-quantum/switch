@@ -255,18 +255,12 @@ export function providerLoginKinds(
 }
 
 /**
- * What a Switch Cloud card says, in place of "Coming soon", of a provider no
- * box runs and none is planned to for now: Kiro, and DeepSeek Harness while
- * it is a 0.x preview, which stay on people's own computers.
+ * Whether no Switch Cloud box runs the provider (Kiro, Hermes, Mistral Vibe,
+ * DeepSeek Harness while it is a 0.x preview…), so Switch Cloud's setup cards
+ * and New agent leave it out rather than show a card that can't be picked.
  */
-const OFF_CLOUD: Record<string, string> = {
-  kiro: 'Runs on your own computer',
-  'deepseek-harness': 'Runs on your own computer',
-};
-
-/** The Switch Cloud card's words for a provider kept off Switch Cloud (`OFF_CLOUD`); else null. */
-export function offCloudTag(provider: ProviderSupport): string | null {
-  return provider.cloud === null ? (OFF_CLOUD[provider.id] ?? null) : null;
+export function keptOffCloud(provider: ProviderSupport): boolean {
+  return provider.cloud === null;
 }
 
 /**
