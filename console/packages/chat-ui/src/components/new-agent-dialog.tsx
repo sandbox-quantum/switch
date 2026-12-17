@@ -167,7 +167,8 @@ export type NewAgentHost = {
   /** Who a device reports to, after "last reported to". */
   reportedTo: string;
   formRules: Pick<NewAgentFormDeps, 'namePattern' | 'slugify'>;
-  permissionsFor: (providerId: string | null) => NewAgentFormDeps['permissions'];
+  /** A new agent's permissions on `providerId`, placed on a Switch Cloud machine when `cloud`. */
+  permissionsFor: (providerId: string | null, cloud: boolean) => NewAgentFormDeps['permissions'];
   initialPolicy: () => AddressingPolicy | null;
   thirdPartyAvatarsEnabled: boolean | null;
   iconPicker: (form: NewAgentFormState) => ReactNode;
@@ -342,16 +343,16 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
   /** Created, but its settings could not all be set. */
   const [incomplete, setIncomplete] = useState<{ agentId: string; message: string } | null>(null);
 
+  const devices = host.devices;
+  const device = devices?.find((candidate) => candidate.id === deviceId) ?? null;
+
   const form = useNewAgentForm({
     ...host.formRules,
     providerId,
-    permissions: host.permissionsFor(providerId),
+    permissions: host.permissionsFor(providerId, device?.cloud ?? false),
     initialPolicy: host.initialPolicy,
     thirdPartyAvatarsEnabled: host.thirdPartyAvatarsEnabled,
   });
-
-  const devices = host.devices;
-  const device = devices?.find((candidate) => candidate.id === deviceId) ?? null;
   const word = host.machineWord;
 
   // The first device that can take an agent, once they are listed.

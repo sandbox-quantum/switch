@@ -280,13 +280,13 @@ function NewAgent({
     takenWhere: "here",
     reportedTo: "Switch",
     formRules: { namePattern: AGENT_NAME_PATTERN, slugify: slugifyAgentName },
-    permissionsFor: (provider) => {
+    permissionsFor: (provider, cloud) => {
       if (provider === null) return NO_PROVIDER_PERMISSIONS;
       const info = providers.data?.find((each) => each.id === provider);
       const supportsAutoMode = providerHasAutoMode(info);
       const unreviewed = providerAutoModeUnreviewed(info);
       return {
-        autoApprove: providerNewAgentAutoApprove(info),
+        autoApprove: providerNewAgentAutoApprove(info, cloud),
         autoMode: supportsAutoMode && !unreviewed,
         supportsAutoMode,
         unreviewedAutoMode: unreviewed ? providerName(provider) : null,

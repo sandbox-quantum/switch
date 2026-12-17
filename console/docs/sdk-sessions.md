@@ -481,7 +481,9 @@ and can let a risky command through. Their owners can still turn auto mode on,
 and the switch says what that means. Pi, Kiro, Cline, DeepSeek Harness and
 Hermes have no review for auto mode to turn on (`supportsAutoMode` false), so auto mode is
 not offered and their agents start with both off; Cursor, which has no auto
-mode either, starts with bypass on (`newAgentAutoApprove`).
+mode either, starts with bypass on (`newAgentAutoApprove`), and so does a Pi
+agent placed on a Switch Cloud machine, where it works in the box's own
+workspace (`newAgentAutoApproveOnCloud`).
 Agents that existed before auto mode keep the behaviour they had: auto mode
 reads as off for them until someone turns it on.
 

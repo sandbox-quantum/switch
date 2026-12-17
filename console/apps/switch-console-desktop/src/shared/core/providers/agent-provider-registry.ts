@@ -60,6 +60,12 @@ export type AgentProviderDefinition = {
    */
   newAgentAutoApprove: boolean;
   /**
+   * Whether a new agent on this provider placed on a Switch Cloud machine
+   * starts with bypass permissions on: only Pi, which has no review of its
+   * own. Read it through `newAgentPermissions`.
+   */
+  newAgentAutoApproveOnCloud: boolean;
+  /**
    * What Switch can do for it beyond running it, from its runtime: the logins
    * a machine can be given, its browser sign-in, Switch Cloud and sending this
    * computer's sign-in. Read it through `providerSupport`.

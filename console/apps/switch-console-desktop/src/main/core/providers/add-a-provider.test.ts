@@ -75,6 +75,7 @@ describe('a provider added as a plugin and a runtime', () => {
       supportsAutoMode: true,
       newAgentAutoMode: true,
       newAgentAutoApprove: false,
+      newAgentAutoApproveOnCloud: false,
       // It opts into none of the logins, sign-ins or Switch Cloud until it says so.
       support: {
         id: 'dummy',
