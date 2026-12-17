@@ -22,7 +22,6 @@ from switch_core.bridges.collaboration.adapter import (
     RichContentThrottled,
     TurnActivity,
 )
-from switch_core.bridges.collaboration.session.renderers import every
 from switch_core.db.models import (
     Agent,
     AgentSessionActivityItem,
@@ -1116,15 +1115,13 @@ def test_the_clock_stops_earning_redraws_where_the_platform_says_so():
     """Discord limits edits to older messages, so past its horizon a running
     turn is redrawn only when it changes."""
     view = SimpleNamespace(
-        turn=SimpleNamespace(status="running", plan=None, background=None),
-        items=[],
-        in_background=False,
+        turn=SimpleNamespace(status="running", background=None), items=[]
     )
     state = partial(
         status_state,
         interrupt_turn_id=None,
         clock_redraws=True,
-        clock_schedule=every(10.0),
+        clock_seconds=10.0,
         clock_until=3600.0,
         closed_by_platform=False,
         awaiting=None,

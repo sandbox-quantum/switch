@@ -43,7 +43,7 @@ from switch_core.sessions.contract import (
 )
 
 from .session_fixtures import TURN, _item, _items, _turn, open_request
-from .test_slack_status_line import _listed, _remarks
+from .test_slack_status_line import _listed
 
 # What a whole streamed message may weigh, measured against a real workspace
 # and documented by Slack nowhere. A hundred cards — the two fifty-card pages a
@@ -76,14 +76,14 @@ def _plan(items: list[Item]) -> dict[str, Any]:
 
 
 def _turn_cards(block: dict[str, Any]) -> list[dict[str, Any]]:
-    """A plan block's cards without the session card that closes it.
+    """A plan block's cards without the turn's own card that closes it.
 
-    The session card is the last row by design, so a test about what the turn
+    The turn's card is the last row by design, so a test about what the turn
     drew has to say which cards it means — otherwise every one of them is also
-    a test of where the session card sits.
+    a test of where the turn's card sits.
     """
     tasks = block["tasks"]
-    assert tasks[-1]["task_id"] == "switch-session"
+    assert tasks[-1]["task_id"] == "switch-turn"
     return list(tasks[:-1])
 
 
@@ -676,9 +676,9 @@ async def test_a_turn_activity_card_is_unaffected_by_the_request_card_change() -
 
 
 async def test_the_one_message_leads_with_the_step_it_is_on_and_its_clock() -> None:
-    """It stands in for the pair it replaced, so its header has to do both
-    jobs: what it is doing right now — in the agent's own words, never the
-    tool's name — and how long the turn has run."""
+    """Its header says what the agent is doing right now, in its own words
+    and never the tool's name, and how many other tasks are at work; the last
+    card says how long the turn has run."""
     items = await _items()
     earlier = _item(
         itemId="earlier",
@@ -699,25 +699,23 @@ async def test_the_one_message_leads_with_the_step_it_is_on_and_its_clock() -> N
 
     plan = drawn.blocks[0]
     assert plan["type"] == "plan"
-    assert plan["title"] == "Check the retry settings · 2m 15s"
-    assert _listed(plan["tasks"][0])[0] == "Check the retry settings"
+    assert plan["title"] == "Check the retry settings · 2 more"
+    assert _listed(plan["tasks"][0])[0] == "Find the retry callers"
+    assert plan["tasks"][-1]["title"].startswith("2m · ")
 
 
 async def test_a_turn_with_nothing_to_plan_yet_still_shows_it_is_working() -> None:
     """The message this replaced spun a card from the moment the turn opened.
 
-    A plan block with no tasks says nothing, and the section is never empty:
-    the session card is in it before the turn has done anything, which is what
+    A plan block with no tasks says nothing, and the plan is never empty: the
+    turn's own card is in it before the turn has done anything, which is what
     lets one shape serve a turn at both ends of its life.
     """
     running = render_activity_plan([], _turn(), elapsed_seconds=3)
     ended = render_activity_plan([], _turn("completed"))
 
     assert running.blocks[0]["type"] == "plan"
-    assert [task["status"] for task in running.blocks[0]["tasks"]] == [
-        "in_progress",
-        "in_progress",
-    ]
+    assert [task["status"] for task in running.blocks[0]["tasks"]] == ["in_progress"]
     assert [task["status"] for task in ended.blocks[0]["tasks"]] == ["complete"]
 
 
@@ -781,7 +779,7 @@ async def test_the_worst_streamed_message_is_one_slack_would_accept() -> None:
     """
     drawn = render_activity_stream(_worst_turn(), _worst_running(), elapsed_seconds=90)
 
-    assert [len(block["tasks"]) for block in drawn.blocks] == [4]
+    assert [len(block["tasks"]) for block in drawn.blocks] == [3]
     assert _streamed_bytes(drawn) < ACCEPTED_BYTES
 
 
@@ -791,17 +789,16 @@ async def test_the_worst_ordinary_post_is_one_slack_would_accept() -> None:
     measurement."""
     drawn = render_activity_plan(_worst_turn(), _worst_running(), elapsed_seconds=90)
 
-    assert len(drawn.blocks[0]["tasks"]) == 4
+    assert len(drawn.blocks[0]["tasks"]) == 3
     assert len(json.dumps(drawn.blocks).encode()) < POST_ACCEPTED_BYTES
 
 
 async def test_running_steps_are_listed_by_description_and_never_by_command() -> None:
     drawn = render_activity_plan(_worst_turn()[:2], _turn("running"))
 
-    now, _ = drawn.blocks[0]["tasks"]
-    assert now["title"] == "Running 2 tool calls"
-    assert [line[0] for line in _listed(now)] == ["字", "字"]
-    assert _remarks(now) == []
+    other, _ = drawn.blocks[0]["tasks"]
+    assert drawn.blocks[0]["title"].startswith("字")
+    assert other["title"].startswith("字")
     assert "漢" not in json.dumps(drawn.blocks, ensure_ascii=False)
 
 
@@ -834,11 +831,8 @@ async def test_a_long_turn_heading_never_names_the_tool_it_is_running() -> None:
     )
 
     [plan] = [block for block in drawn.blocks if block["type"] == "plan"]
-    assert plan["title"] == "Find callers · 10s"
-    assert [task["title"] for task in _turn_cards(plan)] == [
-        "Running a tool call",
-        "Done: 44 tool calls",
-    ]
+    assert plan["title"] == "Find callers"
+    assert [task["title"] for task in _turn_cards(plan)] == ["44 completed tasks"]
 
 
 async def test_activity_shows_how_messages_were_delivered() -> None:
@@ -884,7 +878,7 @@ def test_activity_cards_identify_each_steered_message() -> None:
         render_activity_stream(items, _turn()),
     ):
         [plan] = drawn.blocks
-        assert plan["tasks"][-1]["title"] == "Got 3 messages"
+        assert plan["tasks"][-1]["title"] == "Replying to 3 messages"
         assert "Original prompt" not in json.dumps(drawn.blocks)
 
     mention = _item(kind="user-message", delivery="steered", text="<!here>")

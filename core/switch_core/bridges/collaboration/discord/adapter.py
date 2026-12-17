@@ -108,10 +108,8 @@ from switch_core.bridges.collaboration.session.renderers import (
     INTERRUPT_QUEUED_NOTE,
     OPTION_PRESS_PREFIX,
     PICKS_ACTION,
-    ClockSchedule,
     Control,
     Drawn,
-    every,
     numbered_label,
     offered_controls,
     offered_picks,
@@ -1059,7 +1057,7 @@ class DiscordAdapter(PlatformAdapter):
     # channel; Discord limits edits to messages older than that, so past it
     # the line shows a timestamp the client keeps current instead.
     redraws_for_elapsed_time: ClassVar[bool] = True
-    clock_schedule: ClassVar[ClockSchedule] = every(3.0)
+    clock_redraw_seconds: ClassVar[float] = 3.0
     clock_redraws_for_seconds: ClassVar[float | None] = _WRITTEN_CLOCK_SECONDS
 
     # A cleared attention post would otherwise stay as a second status line.

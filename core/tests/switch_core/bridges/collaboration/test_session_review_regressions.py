@@ -28,23 +28,19 @@ from switch_core.sessions.contract import (
 
 from .session_fixtures import _item, _turn
 from .test_session_questions_cards import FORM, _requests
-from .test_slack_status_line import _listed, _remarks
+from .test_slack_status_line import _listed
 
 
 @pytest.mark.parametrize(
-    ("status", "title", "counted"),
+    ("status", "title", "turn_card"),
     [
-        ("running", "Thinking · 1m 30s", "60 tool calls"),
-        ("completed", "Worked for 1m 30s", "Switch session"),
+        ("running", "Thinking", "1m · 60 tasks"),
+        ("completed", "Worked for 1m 30s", "Took 1m · 60 tasks"),
     ],
 )
-def test_a_long_turn_draws_where_it_stands_and_counts_every_call(
-    status, title, counted
-):
-    """A turn's finished calls fold into one done card that counts every call
-    and lists only the newest, saying inside it how many it left out. The
-    header says nothing of lines left out: a running turn's session card counts
-    every call it made."""
+def test_a_long_turn_counts_every_call_and_lists_the_newest(status, title, turn_card):
+    """A turn's finished calls fold into one card that counts every call and
+    lists only the newest, saying how many older ones it left out."""
     items = [
         _item(itemId=f"step-{i}", title=f"cmd {i}", description=f"Step {i}")
         for i in range(60)
@@ -53,26 +49,20 @@ def test_a_long_turn_draws_where_it_stands_and_counts_every_call(
     plan = render_activity_plan(items, _turn(status), elapsed_seconds=90).blocks[0]
 
     assert title in plan["title"]
-    assert "not shown" not in plan["title"]
-    assert [task["task_id"] for task in plan["tasks"]][-2:] == [
-        "switch-done",
-        "switch-session",
+    done, turn = plan["tasks"]
+    assert done["title"] == "60 completed tasks"
+    assert _listed(done) == [
+        *(f"Step {i} · OK" for i in range(59, 29, -1)),
+        "30 earlier not shown",
     ]
-    assert plan["tasks"][-1]["title"] == counted
-    done = plan["tasks"][-2]
-    assert done["title"] == "Done: 60 tool calls"
-    listing, remark = done["details"]["elements"]
-    assert [line["elements"][0]["text"] for line in listing["elements"]] == [
-        f"Step {i}" for i in range(59, 29, -1)
-    ]
-    assert remark["elements"][0]["text"] == "30 more not shown"
+    assert turn["title"] == turn_card
 
 
 @pytest.mark.parametrize("render", [render_activity_plan, render_activity_stream])
-def test_sixty_open_calls_list_only_the_newest_on_the_now_card(render):
-    """Calls open at once are listed on the now card rather than drawn as
-    cards of their own, so sixty of them are one card listing the newest and
-    saying how many it left out."""
+def test_sixty_open_calls_are_one_card_listing_the_newest(render):
+    """Calls open at once are listed in one card rather than drawn as cards of
+    their own: the newest leads the status, and the card lists the next ones
+    and says how many it left out."""
     items = [
         _item(
             itemId=f"step-{i}",
@@ -85,11 +75,17 @@ def test_sixty_open_calls_list_only_the_newest_on_the_now_card(render):
 
     plan = render(items, _turn("running"), elapsed_seconds=90).blocks[0]
 
-    now, session = plan["tasks"]
-    assert (now["title"], now["status"]) == ("Running 60 tool calls", "in_progress")
-    assert _listed(now) == [f"Step {i}" for i in range(59, 29, -1)]
-    assert _remarks(now) == ["30 more not shown"]
-    assert session["title"] == "60 tool calls"
+    assert plan["title"] == "Step 59 · 59 more"
+    running, turn = plan["tasks"]
+    assert (running["title"], running["status"]) == (
+        "59 more running tasks",
+        "in_progress",
+    )
+    assert _listed(running) == [
+        *(f"Step {i}" for i in range(58, 28, -1)),
+        "29 earlier not shown",
+    ]
+    assert turn["title"] == "1m · 60 tasks"
 
 
 def test_a_finished_plan_counts_the_steps_it_ran_not_the_ones_it_shows():

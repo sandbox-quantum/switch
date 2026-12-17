@@ -16,10 +16,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
-from switch_core.bridges.collaboration.session.renderers import (
-    ClockSchedule,
-    clock_reading,
-)
 from switch_core.bridges.collaboration.session.renderers.subagents import (
     background_work,
 )
@@ -185,15 +181,16 @@ def status_state(
     elapsed_seconds: float | None,
     interrupt_turn_id: str | None,
     clock_redraws: bool,
-    clock_schedule: ClockSchedule,
+    clock_seconds: float,
     clock_until: float | None,
     closed_by_platform: bool,
     awaiting: str | None,
 ) -> str:
     """What the turn's message is showing, so an unchanged redraw can be skipped.
 
-    The turn's state and its tools count, and so does its background work. The clock counts only where the
-    platform redraws for it, and then as often as `clock_schedule` moves it, until
+    The turn's state, its tools and its background work count. The clock
+    counts only where the platform redraws for it, and then in steps of
+    `clock_seconds`, until
     `clock_until` (if any): past that the clock is one value for the rest of
     the turn, so it no longer earns a redraw of its own. What the agent is saying does not: prose is
     revised on every token, and it goes out with the next change to either,
@@ -208,7 +205,7 @@ def status_state(
         if clock_until is not None and elapsed_seconds >= clock_until:
             clock = "late"
         else:
-            clock = str(clock_reading(elapsed_seconds, clock_schedule))
+            clock = str(int(elapsed_seconds // clock_seconds))
     tools = ",".join(
         f"{item.item_id}:{item.revision}"
         for item in view.items

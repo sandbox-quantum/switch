@@ -74,10 +74,6 @@ from switch_core.bridges.collaboration.adapter import (
     TurnActivity,
     refused_as_gone,
 )
-from switch_core.bridges.collaboration.session.renderers import (
-    ClockSchedule,
-    until_the_clock_moves,
-)
 from switch_core.db.models import (
     Agent,
     AgentSessionActivityItem,
@@ -1440,7 +1436,7 @@ class AgentSessionActivityPublisher:
             elapsed_seconds=elapsed,
             interrupt_turn_id=interrupt_turn_id,
             clock_redraws=self._adapter.redraws_for_elapsed_time,
-            clock_schedule=self._adapter.clock_schedule,
+            clock_seconds=self._adapter.clock_redraw_seconds,
             clock_until=self._adapter.clock_redraws_for_seconds,
             closed_by_platform=drawn.platform_closes_at is not None
             and drawn.platform_closes_at <= datetime.now(UTC),
@@ -1613,7 +1609,7 @@ class AgentSessionActivityPublisher:
             elapsed_seconds=elapsed,
             interrupt_turn_id=interrupt_turn_id,
             clock_redraws=self._adapter.redraws_for_elapsed_time,
-            clock_schedule=self._adapter.clock_schedule,
+            clock_seconds=self._adapter.clock_redraw_seconds,
             clock_until=self._adapter.clock_redraws_for_seconds,
             closed_by_platform=False,
             awaiting=awaiting,
@@ -1742,7 +1738,9 @@ class AgentSessionActivityPublisher:
             if until is not None and elapsed is not None and elapsed >= until
             else now
             + timedelta(
-                seconds=_until_the_clock_moves(elapsed, self._adapter.clock_schedule)
+                seconds=_until_the_clock_moves(
+                    elapsed, self._adapter.clock_redraw_seconds
+                )
             )
         )
         closes_at = drawn.platform_closes_at
@@ -2713,13 +2711,14 @@ class AgentSessionActivityPublisher:
         )
 
 
-def _until_the_clock_moves(elapsed: float | None, schedule: ClockSchedule) -> float:
-    """Seconds until a running turn's clock shows another reading.
+def _until_the_clock_moves(elapsed: float | None, step: float) -> float:
+    """Seconds until a running turn's clock moves on by another `step`.
 
-    A queued turn shows no clock, and is looked at again after the clock's
-    first step.
+    A queued turn shows no clock, and is looked at again after the same while.
     """
-    return until_the_clock_moves(elapsed or 0.0, schedule)
+    if elapsed is None:
+        return step
+    return step - elapsed % step
 
 
 def _ended(view: TurnView) -> str | None:

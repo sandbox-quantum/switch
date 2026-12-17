@@ -253,10 +253,6 @@ STREAM_SLOTS = (
     "switch-steps-bottom",
 )
 
-# The first card of every section. The same id in both sections is deliberate
-# and Slack takes it.
-_SESSION_CARD = "switch-session"
-
 # Slack's three task states against the contract's four. `declined` is not an
 # error — the call did what it was told, and what it was told was no — but
 # Slack has nowhere else to put it, so the status says only that the step is
@@ -1320,42 +1316,19 @@ def render_activity_plan(
     awaiting: str | None = None,
     step_seconds: dict[str, float] | None = None,
 ) -> SlackMessage:
-    """A turn's activity as one plan block: the header, and the steps behind it.
+    """A turn's status as one plan block, for a top-level post, where Slack
+    does not stream.
 
-    What a stream draws, drawn as an ordinary message instead, for a thread a
-    stream could not be opened in. The two have to agree — a reader should not
-    be able to tell which transport carried their turn — so both take their
-    header from `_activity_title` and settle their cards the same way.
-
-    What the agent said goes in here too, interleaved with the calls in the
-    order the session produced it. The plan is the only part of this message a
-    reader opens rather than is shown, so it is the only place prose can go
-    without putting it in the channel: nothing else here is collapsed. Prose
-    reaches a Slack channel no other way — an agent's console narration is not
-    posted to the room unless the agent posts it — so without this the turn's
-    reasoning is simply not available to a reader who wants it.
-
-    One section and no more, which is the one place this path cannot follow the
-    streamed one: `chat.postMessage` refuses a message holding two plan blocks
-    outright, where a stream accepts any number of them. So a long turn shows
-    its newest section and says in the header what it dropped, rather than the
-    previous section a streamed turn keeps.
-
-    A turn that has neither called nor said anything still draws the section,
-    because the session card in it is a card — this one message stands in for
-    both of the two it replaced, and the second of those was a status line that
-    appeared before the turn had done anything.
+    The header says what the agent is doing (`_status`); the cards count the
+    other tasks at work and those done, each opening to the list of them, and
+    end with the turn's own clock and counts. No commands, outputs or prose
+    are shown. A stream draws the same block (`render_activity_stream`), so a
+    reader cannot tell which transport carried their turn.
     """
-    header, cards = _status(
-        items, turn, finished_order, elapsed_seconds, awaiting, step_seconds or {}
-    )
-    title = _truncate(header, _MAX_PLAN_TITLE)
-    blocks: list[dict[str, Any]] = [
-        {
-            "type": "plan",
-            "title": title,
-            "tasks": cards,
-        }
+    blocks = [
+        _status_plan(
+            items, turn, finished_order, elapsed_seconds, awaiting, step_seconds
+        )
     ]
     _fit_details(blocks, _MAX_POST_BYTES)
     # After the fit, and never part of it: the control is a fixed few hundred
@@ -1365,7 +1338,7 @@ def render_activity_plan(
     control = _interrupt_block(interrupt_turn_id, turn, STREAM_SLOTS[len(blocks)])
     if control is not None:
         blocks.append(control)
-    return SlackMessage(text=escape_mrkdwn(title), blocks=blocks)
+    return SlackMessage(text=escape_mrkdwn(blocks[0]["title"]), blocks=blocks)
 
 
 @dataclass
@@ -1403,42 +1376,23 @@ def render_activity_stream(
     awaiting: str | None = None,
     step_seconds: dict[str, float] | None = None,
 ) -> StreamedActivity:
-    """The same turn as `render_activity_plan`, shaped for `chat.appendStream`.
+    """The same turn as `render_activity_plan`, shaped for `chat.appendStream`:
+    the plan block in the first slot, addressed by `block_id` and replaced
+    whole on every append, then the stop control.
 
-    Sections and nothing else. A stream can carry its own plan, addressed with
-    chunks, and that is what used to hold the status line — but a plan that
-    grows cannot take a card back, so it could never hold the steps, and it
-    cost the message a line of its own above them. The whole turn is drawn
-    instead in ordinary `plan` blocks carried inside the stream, addressed by
-    `block_id` and replaced whole, which can hold a different fifty than they
-    held a minute ago.
-
-    So the message collapses to the heading of its newest section: where the
-    turn got to and how long it has been there, on the section a reader would
-    open to watch it carry on. A settled section above it is headed by the range
-    it holds, which is what makes it legible as history rather than as a second
-    thing to read.
-
-    Measured before it was built: a stream with no plan chunks at all still
-    draws its blocks, and the title of a plan with no cards in it draws nothing
-    — so there is no invisible header left behind by dropping it.
+    A stream adopted after a restart may still hold blocks an earlier release
+    drew in the other slots; the adapter writes over those.
     """
-    header, cards = _status(
-        items, turn, finished_order, elapsed_seconds, awaiting, step_seconds or {}
-    )
-    title = _truncate(header, _MAX_PLAN_TITLE)
-    blocks: list[dict[str, Any]] = [
+    blocks = [
         {
-            "type": "plan",
             "block_id": STREAM_SLOTS[0],
-            "title": title,
-            "tasks": cards,
+            **_status_plan(
+                items, turn, finished_order, elapsed_seconds, awaiting, step_seconds
+            ),
         }
     ]
     _fit_details(blocks, _MAX_STREAM_BYTES)
-    # Read off the last section before the control is appended: the title is the
-    # heading of the newest plan block, and the control has no title at all.
-    title = blocks[-1]["title"]
+    title = blocks[0]["title"]
     slot = STREAM_SLOTS[len(blocks)]
     control = _interrupt_block(interrupt_turn_id, turn, slot)
     if control is None:
@@ -1447,6 +1401,21 @@ def render_activity_stream(
         )
     blocks.append(control)
     return StreamedActivity(title=title, blocks=blocks, spent_control=None)
+
+
+def _status_plan(
+    items: list[Item],
+    turn: TurnUpsert,
+    finished_order: tuple[str, ...],
+    elapsed_seconds: float | None,
+    awaiting: str | None,
+    step_seconds: dict[str, float] | None,
+) -> dict[str, Any]:
+    """The plan block holding a turn's status: `_status`'s header and cards."""
+    header, cards = _status(
+        items, turn, finished_order, elapsed_seconds, awaiting, step_seconds or {}
+    )
+    return {"type": "plan", "title": _truncate(header, _MAX_PLAN_TITLE), "tasks": cards}
 
 
 def _spent_control(block_id: str) -> dict[str, Any]:
@@ -1464,9 +1433,7 @@ def _spent_control(block_id: str) -> dict[str, Any]:
     problem and simply stops drawing the control, so this is the streamed path's
     alone.
 
-    Only ever the slot the sections stop at. A control the turn has since grown
-    past is already gone: the section that took its place wrote over it, which
-    is how the control moves down at all.
+    Only ever the slot after the plan, where the control was drawn.
     """
     return {"type": "divider", "block_id": block_id}
 
@@ -1690,8 +1657,8 @@ def _outcome(item: Item, *, ended: bool) -> str | None:
 
 
 def _open_items(items: list[Item], turn: TurnUpsert) -> list[Item]:
-    """The calls still open while the turn runs, less a subagent that is the
-    background card's."""
+    """The calls still open while the turn runs, less a subagent the host
+    lists as background work, which is shown as that work."""
     if turn.status != "running":
         return []
     in_background = {
@@ -1719,7 +1686,7 @@ def _now_title(items: list[Item], turn: TurnUpsert, awaiting: str | None) -> str
             if awaiting == "approval"
             else "Waiting for an answer"
         )
-    open_items = _open_items(items, turn)
+    open_items = [item for item in _open_items(items, turn) if not _routine(item, None)]
     if len(open_items) == 1:
         [item] = open_items
         if is_subagent(item):
@@ -1758,8 +1725,6 @@ class _Task:
     task_id: str
     title: str
     state: str | None
-    active: bool
-    seconds: float | None = None
     background: bool = False
 
 
@@ -1813,7 +1778,6 @@ def _status_tasks(
         starter = started_by.get(what)
         if starter is not None:
             starters.add(starter.item_id)
-        if starter is not None:
             title = _step_label(starter, done=False)
         elif kind == "subagent":
             title = f"Running a sub-agent: {what or 'untitled'}"
@@ -1824,8 +1788,6 @@ def _status_tasks(
             job_id,
             title,
             _waiting_state(seconds),
-            active=True,
-            seconds=seconds,
             background=True,
         )
         active.append((position.get(starter.item_id, -1) if starter else -1, task))
@@ -1837,8 +1799,6 @@ def _status_tasks(
             item.item_id,
             _step_label(item, done=False),
             _minutes(seconds),
-            active=True,
-            seconds=seconds,
         )
         active.append((position[item.item_id], task))
     active.sort(key=lambda pair: pair[0], reverse=True)
@@ -1870,7 +1830,6 @@ def _status_tasks(
             item.item_id,
             _step_label(item, done=True),
             state,
-            active=False,
         )
         done.append(((rank.get(item.item_id, -1), position[item.item_id]), task))
     done.sort(key=lambda pair: pair[0], reverse=True)
@@ -2063,7 +2022,7 @@ def _described(items: list[Item], turn: TurnUpsert) -> str | None:
     open. A call that has finished names nothing: what follows it is the
     agent's next move, not that call."""
     for item in reversed(_open_items(items, turn)):
-        if is_subagent(item):
+        if is_subagent(item) or _routine(item, None):
             continue
         described = " ".join((item.description or "").split())
         if described:

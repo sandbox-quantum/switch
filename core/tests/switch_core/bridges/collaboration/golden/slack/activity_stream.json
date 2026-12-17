@@ -22,16 +22,11 @@
               "tasks": [
                 {
                   "status": "in_progress",
-                  "task_id": "switch-now",
-                  "title": "Running a tool call"
-                },
-                {
-                  "status": "in_progress",
-                  "task_id": "switch-session",
-                  "title": "1 tool call"
+                  "task_id": "switch-turn",
+                  "title": "Started less than a minute ago · 1 task"
                 }
               ],
-              "title": "Running a tool call · 0s",
+              "title": "Running a tool call",
               "type": "plan"
             }
           ],
@@ -73,34 +68,14 @@
               "block_id": "switch-steps-top",
               "tasks": [
                 {
-                  "details": {
-                    "elements": [
-                      {
-                        "elements": [
-                          {
-                            "elements": [
-                              {
-                                "text": "Ran a tool call",
-                                "type": "text"
-                              }
-                            ],
-                            "type": "rich_text_section"
-                          }
-                        ],
-                        "style": "bullet",
-                        "type": "rich_text_list"
-                      }
-                    ],
-                    "type": "rich_text"
-                  },
                   "status": "complete",
                   "task_id": "switch-done",
-                  "title": "Done: 1 tool call"
+                  "title": "Ran a tool call · OK"
                 },
                 {
                   "status": "complete",
-                  "task_id": "switch-session",
-                  "title": "Switch session"
+                  "task_id": "switch-turn",
+                  "title": "Took less than a minute · 1 task"
                 }
               ],
               "title": "Worked for 9s. 1 tool call.",

@@ -69,13 +69,6 @@ def background_work(items: list[Item], turn: TurnUpsert) -> list[str]:
     return [what for _, what in background_jobs(items, turn)]
 
 
-def background_is_working(items: list[Item], turn: TurnUpsert) -> bool:
-    """Whether any of the background work is an agent at work, rather than a
-    shell or a task that may only be waiting on something outside it. Only an
-    agent's time is worth a clock."""
-    return any(kind == "subagent" for kind, _ in background_jobs(items, turn))
-
-
 def subagent_state(item: Item) -> str:
     """How a subagent stands, in the words the card shows.
 

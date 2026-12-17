@@ -56,7 +56,7 @@ from switch_core.bridges.collaboration.session.form import (
     posted_form,
     resolve_text_answer,
 )
-from switch_core.bridges.collaboration.session.renderers import PICKS_ACTION, clock_step
+from switch_core.bridges.collaboration.session.renderers import PICKS_ACTION
 from switch_core.bridges.collaboration.session.text import parse_text_answer
 from switch_core.deeplinks import parse_console_link_path
 from switch_core.sessions.contract import (
@@ -657,7 +657,7 @@ class TestWorkingCard:
     ) -> None:
         assert GoogleChatAdapter.redraws_for_elapsed_time is True
         # One edit a turn every few seconds, under a write a second a space.
-        assert clock_step(0, GoogleChatAdapter.clock_schedule) >= 3.0
+        assert GoogleChatAdapter.clock_redraw_seconds >= 3.0
         assert GoogleChatAdapter.removes_finished_status is True
         assert GoogleChatAdapter.keeps_stopped_status is True
 

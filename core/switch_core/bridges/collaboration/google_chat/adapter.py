@@ -83,10 +83,6 @@ from switch_core.bridges.collaboration.models import (
     error_kind_for_status,
     readable_size,
 )
-from switch_core.bridges.collaboration.session.renderers import (
-    ClockSchedule,
-    every,
-)
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.deeplinks import ConsoleLink
@@ -270,7 +266,7 @@ class GoogleChatAdapter(PlatformAdapter):
     #: not as stuck. One edit every five seconds a turn, where Google allows
     #: a space about one write a second between every card and every answer.
     redraws_for_elapsed_time: ClassVar[bool] = True
-    clock_schedule: ClassVar[ClockSchedule] = every(5.0)
+    clock_redraw_seconds: ClassVar[float] = 5.0
     #: A finished turn's card is deleted: the answer is in the space, and the
     #: card would only sit beside it. One that failed or was stopped stays,
     #: saying what did not happen. An app cannot react on Google Chat, so

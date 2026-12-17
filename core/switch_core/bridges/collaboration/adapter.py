@@ -64,10 +64,8 @@ from switch_core.bridges.collaboration.models import (
 from switch_core.bridges.collaboration.session.renderers import (
     MARKDOWN,
     RUNNING_CLOCK_SECONDS,
-    ClockSchedule,
     Markup,
     RequestReference,
-    every,
 )
 from switch_core.bridges.collaboration.session.renderers.neutral import (
     request_record,
@@ -753,10 +751,10 @@ class PlatformAdapter(ABC):
 
     #: How often a running turn's clock moves, where `redraws_for_elapsed_time`.
     #:
-    #: A minute where the status shows whole minutes; seconds would sit still
-    #: between redraws. Shorter where the status shows seconds and is watched
-    #: for them.
-    clock_schedule: ClassVar[ClockSchedule] = every(RUNNING_CLOCK_SECONDS)
+    #: A minute where the status shows whole minutes (Slack); seconds would sit
+    #: still between redraws. Shorter where the status shows seconds and is
+    #: watched for them.
+    clock_redraw_seconds: ClassVar[float] = RUNNING_CLOCK_SECONDS
 
     #: How long into a turn its clock alone still earns a redraw, or None for
     #: as long as the turn runs.

@@ -15,7 +15,6 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.bridges.collaboration.session.renderers import every
 from switch_core.delivery.recipient import AgentRecipient
 from switch_core.gateway.agents import update_mid_turn_delivery
 from switch_core.gateway.schemas import UpdateAgentMidTurnDeliveryRequest
@@ -98,7 +97,7 @@ async def test_the_owner_sets_the_column(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_steered_item_triggers_activity_card_redraw() -> None:
     from switch_core.session_activity.bridge_turns import status_state
 
-    turn = SimpleNamespace(status="running", plan=None, background=None)
+    turn = SimpleNamespace(status="running", background=None)
     item = SimpleNamespace(
         kind="user-message",
         delivery="steered",
@@ -111,7 +110,7 @@ def test_steered_item_triggers_activity_card_redraw() -> None:
         elapsed_seconds=None,
         interrupt_turn_id=None,
         clock_redraws=False,
-        clock_schedule=every(60.0),
+        clock_seconds=60.0,
         clock_until=None,
         closed_by_platform=False,
         awaiting=None,

@@ -6,42 +6,17 @@
           "block_id": "switch-request:tok-plan",
           "tasks": [
             {
-              "status": "in_progress",
-              "task_id": "switch-now",
-              "title": "Running a tool call"
-            },
-            {
-              "details": {
-                "elements": [
-                  {
-                    "elements": [
-                      {
-                        "elements": [
-                          {
-                            "text": "Ran a tool call",
-                            "type": "text"
-                          }
-                        ],
-                        "type": "rich_text_section"
-                      }
-                    ],
-                    "style": "bullet",
-                    "type": "rich_text_list"
-                  }
-                ],
-                "type": "rich_text"
-              },
               "status": "complete",
               "task_id": "switch-done",
-              "title": "Done: 1 tool call"
+              "title": "Ran a tool call · OK"
             },
             {
               "status": "in_progress",
-              "task_id": "switch-session",
-              "title": "2 tool calls"
+              "task_id": "switch-turn",
+              "title": "Started less than a minute ago · 2 tasks"
             }
           ],
-          "title": "Running a tool call · 5s",
+          "title": "Running a tool call",
           "type": "plan"
         },
         {
@@ -69,7 +44,7 @@
         },
         "event_type": "switch_publication"
       },
-      "text": "Running a tool call · 5s",
+      "text": "Running a tool call",
       "thread_ts": null,
       "unfurl_links": false,
       "unfurl_media": false,
@@ -89,38 +64,23 @@
                   {
                     "elements": [
                       {
-                        "elements": [
-                          {
-                            "text": "Ran a tool call",
-                            "type": "text"
-                          }
-                        ],
-                        "type": "rich_text_section"
-                      },
-                      {
-                        "elements": [
-                          {
-                            "text": "Ran a tool call",
-                            "type": "text"
-                          }
-                        ],
-                        "type": "rich_text_section"
+                        "text": "Ran a tool call · OK\nRan a tool call · OK",
+                        "type": "text"
                       }
                     ],
-                    "style": "bullet",
-                    "type": "rich_text_list"
+                    "type": "rich_text_section"
                   }
                 ],
                 "type": "rich_text"
               },
               "status": "complete",
               "task_id": "switch-done",
-              "title": "Done: 2 tool calls"
+              "title": "2 completed tasks"
             },
             {
               "status": "complete",
-              "task_id": "switch-session",
-              "title": "Switch session"
+              "task_id": "switch-turn",
+              "title": "Took less than a minute · 2 tasks"
             }
           ],
           "title": "Worked for 42s. 2 tool calls.",
