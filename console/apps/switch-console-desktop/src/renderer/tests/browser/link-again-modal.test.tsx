@@ -37,13 +37,14 @@ const onClose = vi.fn();
 
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
+let queryClient: QueryClient | null = null;
 
 beforeEach(() => {
   onSuccess.mockReset();
   onClose.mockReset();
   beginMessagingAppLink.mockReset().mockResolvedValue({
     kind: 'started',
-    link: { id: 'l-1', qrSvg: QR, expiresAt: new Date(Date.now() + 90_000).toISOString() },
+    link: { id: 'l-1', qrSvg: QR, secondsLeft: 90 },
   });
   readMessagingAppLink.mockReset().mockResolvedValue({
     id: 'l-1',
@@ -68,6 +69,7 @@ async function render(): Promise<HTMLElement> {
   document.body.appendChild(container);
   root = createRoot(container);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  queryClient = client;
   await act(async () =>
     root!.render(
       <QueryClientProvider client={client}>
@@ -112,5 +114,18 @@ describe('LinkAgainModal', () => {
     expect(el.textContent).not.toContain('Note to Self');
     await act(async () => button(el, 'Done').click());
     expect(onSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the connection list again however it closes, not only from Done', async () => {
+    const el = await render();
+    await act(async () => button(el, 'Show a code').click());
+    await vi.waitFor(() => expect(el.textContent).toContain('Linked +15550199 again.'));
+    const invalidate = vi.spyOn(queryClient!, 'invalidateQueries');
+
+    await act(async () => root!.unmount());
+    root = null;
+
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['remote-bridges', 'ws-1'] });
   });
 });

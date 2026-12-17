@@ -93,7 +93,7 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d=
 function started(id: string, secondsLeft = 90) {
   return {
     kind: "started",
-    link: { id, qrSvg: QR, expiresAt: new Date(Date.now() + secondsLeft * 1000).toISOString() },
+    link: { id, qrSvg: QR, secondsLeft },
   };
 }
 
@@ -344,7 +344,9 @@ describe("linking Signal from the phone", () => {
     api.fetchInstallablePlatforms.mockResolvedValue(offered([], ["signal"]));
     const code = started("l-1", 83);
     api.beginMessagingAppLink.mockResolvedValue(code);
-    api.fetchMessagingAppLink.mockResolvedValue(link({ expiresAt: code.link.expiresAt }));
+    api.fetchMessagingAppLink.mockResolvedValue(
+      link({ expiresAt: new Date(Date.now() + code.link.secondsLeft * 1000).toISOString() }),
+    );
     const { onClose } = renderDialog("signal");
 
     fireEvent.click(await screen.findByRole("button", { name: "Connect Signal" }));

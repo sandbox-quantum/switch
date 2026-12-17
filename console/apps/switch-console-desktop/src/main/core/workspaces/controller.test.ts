@@ -406,7 +406,7 @@ describe('linking a phone as a messaging app', () => {
   const OWN_TARGET = { kind: 'own-daemon', daemon: OWN } as const;
 
   it('starts a link on the workspace’s server, against its own daemon or the server’s', async () => {
-    const started = { kind: 'started', link: { id: 'l-1', qrSvg: '<svg/>', expiresAt: 'later' } };
+    const started = { kind: 'started', link: { id: 'l-1', qrSvg: '<svg/>', secondsLeft: 90 } };
     beginMessagingAppLink.mockResolvedValue(started);
 
     await expect(

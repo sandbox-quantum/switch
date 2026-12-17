@@ -48,7 +48,6 @@ export const ConnectMessagingAppModal = observer(function ConnectMessagingAppMod
   onSuccess,
   onClose,
 }: Props) {
-  useOnUnmount(onClosed);
   const { setCloseGuard } = useModalContext();
 
   const serverId = overrideServerId ?? switchServersStore.activeServerId ?? '';
@@ -57,6 +56,13 @@ export const ConnectMessagingAppModal = observer(function ConnectMessagingAppMod
   const isAdmin = workspaceId !== null && mayConnectMessagingApp(workspaceId);
 
   const queryClient = useQueryClient();
+  // A linked phone makes its connection at the scan, and the dialog may be
+  // closed before Done (it says so), so the bridge list is read again however
+  // the dialog goes away.
+  useOnUnmount(() => {
+    void queryClient.invalidateQueries({ queryKey: ['remote-bridges', workspaceId] });
+    onClosed();
+  });
   // Every way of adding an app ends here, whoever opened the dialog: the
   // bridge list is re-read wherever it is shown (the server page, the
   // room-creation picker and the link step share the query key), and the

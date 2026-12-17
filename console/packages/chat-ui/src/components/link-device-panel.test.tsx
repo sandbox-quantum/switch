@@ -17,8 +17,8 @@ function inSeconds(seconds: number): string {
   return new Date(Date.now() + seconds * 1000).toISOString();
 }
 
-function started(id: string, expiresAt = inSeconds(90)): DeviceLinkStart {
-  return { kind: 'started', link: { id, qrSvg: QR, expiresAt } };
+function started(id: string, secondsLeft = 90): DeviceLinkStart {
+  return { kind: 'started', link: { id, qrSvg: QR, secondsLeft } };
 }
 
 function link(overrides: Partial<DeviceLink>): DeviceLink {
@@ -97,7 +97,7 @@ async function start() {
 describe('LinkDevicePanel', () => {
   it('shows the code as an image, the dedicated-number warning, where to scan and its expiry', async () => {
     const host = fakeHost({
-      beginLink: vi.fn(async () => started('l-1', inSeconds(83))),
+      beginLink: vi.fn(async () => started('l-1', 83)),
       readLink: vi.fn(async () => link({ expiresAt: inSeconds(83) })),
     });
     const { onShown } = show(host);
@@ -214,10 +214,9 @@ describe('LinkDevicePanel', () => {
   });
 
   it('says so when the countdown runs out before the server does', async () => {
-    const past = inSeconds(-5);
     const host = fakeHost({
-      beginLink: vi.fn(async () => started('l-1', past)),
-      readLink: vi.fn(async () => link({ expiresAt: past })),
+      beginLink: vi.fn(async () => started('l-1', 0)),
+      readLink: vi.fn(async () => link({ expiresAt: inSeconds(-5) })),
     });
     const { unmount } = show(host);
     await start();
@@ -226,6 +225,25 @@ describe('LinkDevicePanel', () => {
     unmount();
     // A lapsed code has nothing left to cancel.
     expect(host.cancelLink).not.toHaveBeenCalled();
+  });
+
+  it('counts down from when the code arrived, whatever this machine’s clock says', async () => {
+    // This machine's clock is two minutes fast: by it, the server's expiry
+    // has passed already. The server said the code has 90 seconds left.
+    const host = fakeHost({
+      beginLink: vi.fn(async () => started('l-1', 90)),
+      readLink: vi.fn(async () => link({ expiresAt: inSeconds(-30) })),
+    });
+    const { unmount } = show(host);
+    await start();
+
+    expect(await screen.findByRole('img', { name: 'QR code that links Signal' })).toBeTruthy();
+    await waitFor(() => expect(host.readLink).toHaveBeenCalled());
+    expect(screen.getByText(/works once and expires in 1:[23]\d/)).toBeTruthy();
+    expect(screen.queryByText(/The code expired/)).toBeNull();
+    unmount();
+    // Still waiting for its scan, so closing cancels it.
+    expect(host.cancelLink).toHaveBeenCalledWith('signal', 'l-1');
   });
 
   it('says why linking failed, in the server’s words, and offers to try again', async () => {
@@ -241,13 +259,27 @@ describe('LinkDevicePanel', () => {
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
 
-  it('says a link cancelled elsewhere no longer works', async () => {
-    const host = fakeHost({ readLink: vi.fn(async () => link({ status: 'cancelled' })) });
-    show(host);
-    await start();
+  it.each([
+    [{ kind: 'official' } as const, /remove Switch from its linked devices/],
+    [
+      {
+        kind: 'own-daemon',
+        daemon: { daemonUrl: 'https://signal.example.com', daemonSecret: null },
+      } as const,
+      /your daemon may still have added the account/,
+    ],
+  ])(
+    'says a cancelled link may still have been scanned, and what that leaves (%o)',
+    async (target, leaves) => {
+      const host = fakeHost({ readLink: vi.fn(async () => link({ status: 'cancelled' })) });
+      show(host, { target });
+      await start();
 
-    expect(await screen.findByText(/This link was cancelled/)).toBeTruthy();
-  });
+      expect(await screen.findByText(/This link was cancelled/)).toBeTruthy();
+      expect(screen.getByText(leaves)).toBeTruthy();
+      expect(screen.queryByText(/no longer works/)).toBeNull();
+    }
+  );
 
   it('says another link is under way, and holds the button until the server’s wait is over', async () => {
     const host = fakeHost({
@@ -353,9 +385,13 @@ describe('LinkDevicePanel', () => {
   });
 
   it.each([
-    [{ kind: 'official' } as const, /Linked. Starting the connection/],
-    [{ kind: 'own-connection', bridgeId: 'b-own' } as const, /Linked. Restarting the connection/],
-  ])('says so when the connection takes too long to start (%o)', async (target, waiting) => {
+    [{ kind: 'official' } as const, /Linked. Starting the connection/, /restart it from there/],
+    [
+      { kind: 'own-connection', bridgeId: 'b-own' } as const,
+      /Linked. Restarting the connection/,
+      /restart the connection under Messaging apps/,
+    ],
+  ])('says so when the connection takes too long to start (%o)', async (target, waiting, next) => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       const host = fakeHost({ readLink: vi.fn(async () => link({ status: 'linked' })) });
@@ -368,7 +404,12 @@ describe('LinkDevicePanel', () => {
         vi.advanceTimersByTime(LINK_SETUP_STALL_MS);
       });
 
-      expect(screen.getByText(/taking longer than it should/)).toBeTruthy();
+      const note = screen.getByText(/taking longer than it should/, { selector: 'p:not([role])' });
+      // The phone has linked, so a new code from it would be refused.
+      expect(note.textContent).toMatch(/already linked, so don’t scan a new code/);
+      expect(note.textContent).toMatch(next);
+      expect(note.textContent).not.toMatch(/try again/);
+      expect(screen.getByRole('status').textContent).toMatch(/taking longer than it should/);
     } finally {
       vi.useRealTimers();
     }
@@ -482,4 +523,119 @@ describe('LinkDevicePanel', () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('button', { name: 'Start' })).toBeTruthy();
   });
+
+  it('goes back to the start only once the server has cancelled the code', async () => {
+    let cancelled: () => void = () => {};
+    const host = fakeHost({
+      cancelLink: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            cancelled = resolve;
+          })
+      ),
+    });
+    const onCancel = vi.fn();
+    const { unmount } = show(host, { onCancel });
+    await start();
+    await screen.findByRole('img');
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' })));
+    // The guide's own Cancel unmounts the panel: it must wait for the answer.
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(screen.getByText('Cancelling the code…')).toBeTruthy();
+
+    await act(async () => cancelled());
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    unmount();
+    // Cancelled once, not again on the way out.
+    expect(host.cancelLink).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the code on screen and says why when it could not be cancelled', async () => {
+    const host = fakeHost({
+      cancelLink: vi.fn(async () => {
+        throw new Error('gateway unreachable');
+      }),
+    });
+    const onCancel = vi.fn();
+    const { unmount } = show(host, { onCancel });
+    await start();
+    await screen.findByRole('img');
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' })));
+
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toBe(
+      'Could not cancel the code; it stops working at its expiry regardless. (gateway unreachable)'
+    );
+    expect(screen.getByRole('img', { name: 'QR code that links Signal' })).toBeTruthy();
+    unmount();
+    // Still waiting for its scan, so leaving tries once more.
+    expect(host.cancelLink).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the countdowns out of what a screen reader announces', async () => {
+    const host = fakeHost();
+    show(host, { onCancel: vi.fn() });
+    await start();
+    await screen.findByRole('img');
+
+    const countdownLine = screen.getByText(/works once and expires in/);
+    expect(countdownLine.closest('[aria-live], [role="status"], [role="alert"]')).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe('A code to scan is on screen.');
+  });
+
+  it('announces why a new code can’t be made, but not its ticking wait', async () => {
+    const host = fakeHost({
+      beginLink: vi.fn(async () => ({
+        kind: 'busy' as const,
+        message: 'The Signal daemon is linking another workspace.',
+        retryAfterSeconds: 42,
+      })),
+    });
+    show(host);
+    await start();
+
+    expect(screen.getByRole('alert').textContent).toBe(
+      'The Signal daemon is linking another workspace.'
+    );
+    expect(
+      screen.getByText(/You can get a new code in/).closest('[aria-live], [role="alert"]')
+    ).toBeNull();
+  });
+
+  it('announces the scan landing with the code to send, then the confirmation', async () => {
+    const host = fakeHost({
+      readLink: vi
+        .fn<DeviceLinkHost['readLink']>()
+        .mockResolvedValueOnce(
+          link({
+            status: 'linked',
+            bridgeId: 'b-1',
+            confirmation: { code: '482913', confirmed: false },
+          })
+        )
+        .mockResolvedValue(
+          link({
+            status: 'linked',
+            bridgeId: 'b-1',
+            confirmation: { code: '482913', confirmed: true },
+          })
+        ),
+    });
+    show(host);
+    await start();
+    const status = screen.getByRole('status');
+
+    await screen.findByText(/One more step/);
+    // The same region, so the change is announced rather than a new one appearing.
+    expect(screen.getByRole('status')).toBe(status);
+    expect(status.textContent).toBe(
+      'Phone linked. Confirm it from the phone with the code 482913.'
+    );
+
+    await screen.findByRole('button', { name: 'Done' }, { timeout: LINK_POLL_INTERVAL_MS + 2000 });
+    expect(screen.getByRole('status')).toBe(status);
+    expect(status.textContent).toBe('Confirmed. Signal is connected.');
+  }, 10_000);
 });

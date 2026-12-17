@@ -91,6 +91,7 @@ async function render(
           fields={FIELDS}
           setField={setField}
           setInput={setInput}
+          unavailable={() => {}}
         />
       </QueryClientProvider>
     )

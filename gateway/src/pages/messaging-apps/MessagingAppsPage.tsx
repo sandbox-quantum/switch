@@ -237,10 +237,15 @@ export default function MessagingAppsPage() {
         />
       </Box>
 
+      {/* Read again however the dialog closes: a linked phone makes its
+          connection at the scan, and the dialog may be closed before Done. */}
       <RegisterMessagingAppDialog
         open={registerOpen}
         initialType=""
-        onClose={() => setRegisterOpen(false)}
+        onClose={() => {
+          setRegisterOpen(false);
+          refreshAll();
+        }}
         onSuccess={(app) => void connected(app)}
       />
     </Box>
@@ -665,14 +670,25 @@ function ConnectedApps({
       <AddToChatDialog bridge={installTarget} onClose={() => setInstallTarget(null)} />
       <TeamsPlacementDialog bridge={teamsTarget} onClose={() => setTeamsTarget(null)} onChanged={onChanged} />
 
+      {/* Like adding an app, linking again is read back however its dialog closes. */}
       <RegisterMessagingAppDialog
         open={linkAgainTarget !== null}
         initialType={linkAgainTarget?.bridge_type ?? ""}
-        onClose={() => setLinkAgainTarget(null)}
+        onClose={() => {
+          setLinkAgainTarget(null);
+          onChanged();
+        }}
         onSuccess={onChanged}
       />
 
-      <LinkAgainDialog app={relinkTarget} onClose={() => setRelinkTarget(null)} onLinked={onChanged} />
+      <LinkAgainDialog
+        app={relinkTarget}
+        onClose={() => {
+          setRelinkTarget(null);
+          onChanged();
+        }}
+        onLinked={onChanged}
+      />
 
       <ConfirmDialog
         open={deleteTarget !== null}

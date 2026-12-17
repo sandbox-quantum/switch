@@ -236,8 +236,12 @@ export type DeviceLinkTarget =
 
 export type DeviceLinkStatus = 'waiting_for_scan' | 'linked' | 'failed' | 'expired' | 'cancelled';
 
-/** A link just started: the code to scan, and when it stops working. */
-export type DeviceLinkStarted = { id: string; qrSvg: string; expiresAt: string };
+/**
+ * A link just started: the code to scan, and how many seconds it had left
+ * when the server answered, by the server's own clock. A countdown runs from
+ * when the answer arrived, so it never depends on this machine's clock.
+ */
+export type DeviceLinkStarted = { id: string; qrSvg: string; secondsLeft: number };
 
 /** Starting a link, or the server's reason it would not start one. */
 export type DeviceLinkStart =

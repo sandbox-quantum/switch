@@ -6,6 +6,7 @@ import type {
   DeviceLinkTarget,
   SignalDaemonChecked,
 } from '../contracts/switch-servers';
+import { secondsUntil } from '../model/device-link';
 
 /**
  * The wire shapes of linking a device (`/gateway/messaging-apps/{platform}/links`)
@@ -53,10 +54,36 @@ export function deviceLinkBody(target: DeviceLinkTarget): Record<string, unknown
   }
 }
 
-/** The 201 that starts a link. Throws on a body that is not one. */
-export function deviceLinkStartedFromJson(json: unknown): DeviceLinkStarted {
+/**
+ * The 201 that starts a link, with the `Date` header it came with. Throws on
+ * a body that is not one.
+ *
+ * How long the code has left is read against the server's `Date`, not this
+ * machine's clock: a clock running two minutes fast would otherwise read
+ * every code as expired before it is shown. The header has whole seconds, so
+ * a second is taken off to stay early. Without a `Date` it falls back to this
+ * machine's clock, and says so.
+ */
+export function deviceLinkStartedFromJson(
+  json: unknown,
+  serverDate: string | null
+): DeviceLinkStarted {
   const body = startedJson.parse(json);
-  return { id: body.id, qrSvg: body.qr_svg, expiresAt: body.expires_at };
+  const expiresAt = Date.parse(body.expires_at);
+  if (Number.isNaN(expiresAt)) {
+    throw new Error(`The server gave a link an expiry that is not a time: ${body.expires_at}`);
+  }
+  const serverNow = Date.parse(serverDate ?? '');
+  let secondsLeft: number;
+  if (Number.isNaN(serverNow)) {
+    console.warn(
+      'The server sent no Date with a new link, so its countdown follows this machine’s clock'
+    );
+    secondsLeft = secondsUntil(body.expires_at, Date.now());
+  } else {
+    secondsLeft = Math.max(0, Math.floor((expiresAt - serverNow) / 1000) - 1);
+  }
+  return { id: body.id, qrSvg: body.qr_svg, secondsLeft };
 }
 
 /** A link's state. Throws on a body that is not one, a status it does not know included. */

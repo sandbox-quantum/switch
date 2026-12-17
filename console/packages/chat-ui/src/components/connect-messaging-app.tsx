@@ -117,6 +117,8 @@ export type OwnAppGuideProps = {
   fields: readonly BridgeConfigField[];
   setField: (key: string, value: string | null) => void;
   setInput: (key: string, value: string | null) => void;
+  /** The server predates the guide: ask for the platform's own fields instead. */
+  unavailable: () => void;
 };
 
 /**
@@ -291,17 +293,23 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
   const types = useMemo(() => typesQuery.data ?? [], [typesQuery.data]);
   const selectedType = types.find((t) => t.key === typeKey) ?? null;
   const addressMissing = selectedType && publicAddressMissing(selectedType, host.serverUnreachable);
-  const guided = isGuidedPlatform(selectedType?.key) && hasWorkspace;
+  // A platform whose guide the server predates (its check route is missing)
+  // is asked for its own fields, as before there was a guide.
+  const [guideMissing, setGuideMissing] = useState<string | null>(null);
+  const guidedKey =
+    isGuidedPlatform(selectedType?.key) && selectedType.key !== guideMissing
+      ? selectedType.key
+      : null;
+  const guided = guidedKey !== null && hasWorkspace;
   // The guide asks for its tokens as required, whatever the schema says.
   const formFields = connectFormFields(
     selectedType?.key ?? '',
     selectedType?.fields ?? [],
-    isGuidedPlatform(selectedType?.key) ? GUIDE_REQUIRED_FIELDS[selectedType.key] : []
+    guidedKey !== null ? GUIDE_REQUIRED_FIELDS[guidedKey] : []
   );
   // What the guide fills in or asks for itself is not asked for again below it.
-  const guideFields = isGuidedPlatform(selectedType?.key)
-    ? [...GUIDE_FILLED_FIELDS[selectedType.key], ...GUIDE_ASKED_FIELDS[selectedType.key]]
-    : [];
+  const guideFields =
+    guidedKey !== null ? [...GUIDE_FILLED_FIELDS[guidedKey], ...GUIDE_ASKED_FIELDS[guidedKey]] : [];
   const visibleFields = formFields.filter((field) => !guideFields.includes(field.key));
   const setGuideField = useCallback((key: string, value: string | null) => {
     setConfig((prev) => {
@@ -351,9 +359,7 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
   // Only what the person can type is named: a field the guide fills in itself is reported by the guide.
   const missingMessage = missingFieldsMessage(
     formFields.filter(
-      (field) =>
-        !isGuidedPlatform(selectedType?.key) ||
-        !GUIDE_FILLED_FIELDS[selectedType.key].includes(field.key)
+      (field) => guidedKey === null || !GUIDE_FILLED_FIELDS[guidedKey].includes(field.key)
     ),
     config
   );
@@ -626,14 +632,22 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
                   </Field>
 
                   {guided &&
-                    isGuidedPlatform(selectedType.key) &&
+                    guidedKey !== null &&
                     host.renderOwnAppGuide({
-                      platform: selectedType.key,
+                      platform: guidedKey,
                       config,
                       fields: formFields,
                       setField: setGuideField,
                       setInput: setGuideInput,
+                      unavailable: () => setGuideMissing(guidedKey),
                     })}
+
+                  {guideMissing === selectedType.key && (
+                    <p role="note" className="text-xs text-foreground-muted">
+                      {capitalized(words.thisServer)} runs an older version that can’t check{' '}
+                      {platformLabel(selectedType.key)} details, so enter them below.
+                    </p>
+                  )}
 
                   {/* What a "bot token" is, and where to get one, lives in the
                   platform's setup guide: linked where the question arises. The

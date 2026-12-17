@@ -20,8 +20,11 @@ const LINK_NEW = 'link-new';
 
 /** What the app showing the guide provides: how it reaches the server, and links. */
 export type SignalGuideHost = DeviceLinkHost & {
-  /** `POST /collaborations/setup/signal/check`. A refusal throws with the server's sentence. */
-  checkDaemon: (daemon: OwnDaemon) => Promise<SignalDaemonChecked>;
+  /**
+   * `POST /collaborations/setup/signal/check`. A refusal throws with the
+   * server's sentence; null from a server that predates the check.
+   */
+  checkDaemon: (daemon: OwnDaemon) => Promise<SignalDaemonChecked | null>;
   docsUrl: string;
   openExternal: (url: string, failureTitle: string) => Promise<boolean>;
 };
@@ -34,6 +37,8 @@ export type SignalOwnAppGuideProps = {
   setField: (key: string, value: string | null) => void;
   /** Set, or clear with null, a field the person types into the guide. */
   setInput: (key: string, value: string | null) => void;
+  /** The server predates this guide, so the form should ask for the platform's own fields instead. */
+  unavailable: () => void;
 };
 
 type Check =
@@ -60,6 +65,7 @@ export function SignalOwnAppGuide({
   fields,
   setField,
   setInput,
+  unavailable,
 }: SignalOwnAppGuideProps & { host: SignalGuideHost }) {
   const daemonUrl = text(config, 'daemon_url');
   const daemonSecret = text(config, 'daemon_secret');
@@ -95,6 +101,11 @@ export function SignalOwnAppGuide({
     setField('account', null);
     try {
       const found = await host.checkDaemon(daemon);
+      if (found === null) {
+        setCheck({ kind: 'idle' });
+        unavailable();
+        return;
+      }
       setCheck({ kind: 'checked', daemon, found });
     } catch (cause) {
       setCheck({
@@ -111,7 +122,14 @@ export function SignalOwnAppGuide({
 
   const field = (key: string) => fields.find((f) => f.key === key);
   const checked = check.kind === 'checked' && !stale ? check : null;
-  const accounts = checked === null ? [] : [...checked.found.accounts, ...linked];
+  // A phone linked here is on the daemon's own list once it is checked again.
+  const accounts =
+    checked === null
+      ? []
+      : [
+          ...checked.found.accounts,
+          ...linked.filter((each) => !checked.found.accounts.some((a) => a.aci === each.aci)),
+        ];
   const account = text(config, 'account');
 
   return (

@@ -821,12 +821,15 @@ export const workspacesController = createRPCController({
       cancelMessagingAppLink(server, params.platform, params.linkId)
     ),
 
-  /** Whether a workspace's own signal-cli daemon answers, and its accounts. Do not log the secret. */
+  /**
+   * Whether a workspace's own signal-cli daemon answers, and its accounts;
+   * null from a server that predates the check. Do not log the secret.
+   */
   checkSignalDaemon: (params: {
     workspaceId: string;
     daemonUrl: string;
     daemonSecret: string | null;
-  }): Promise<SignalDaemonChecked> =>
+  }): Promise<SignalDaemonChecked | null> =>
     withReachableWorkspaceSession(params.workspaceId, (server) =>
       checkSignalDaemon(server, { daemonUrl: params.daemonUrl, daemonSecret: params.daemonSecret })
     ),
