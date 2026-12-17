@@ -106,10 +106,9 @@ and wakes the subscribers for that room; each client then reads the rows after
 its own cursor, 200 at a time. The notification is a wake-up, never the
 payload. Membership changes reach every
 process through a `NOTIFY` trigger on `client_rooms` and the signal bus
-(`signals.py`, `transport/membership_signals.py`); presence still travels over
-an in-process bus (`transport/ephemeral.py`), so with more than one replica a
-presence update (an agent going busy, say) reaches only the clients on the
-replica that announced it. Names such as
+(`signals.py`, `transport/membership_signals.py`); presence (`transport/ephemeral.py`)
+fans out locally and across replicas over the same signal bus
+(`ephemeral.event`), drained in per-room order. Names such as
 the `matrix_room_id` / `matrix_user_id` columns and wire fields, the
 `@localpart:server` id shape and `m.room.message` content types are kept as
 stable identifiers and wire shapes, not as a sign that Matrix is in use. In
@@ -182,10 +181,15 @@ function's:
 3. **A unit test**: for pure logic (parsing, mapping, formatting, error
    classification), or as a quick regression pin beside one of the above.
 
-This is a preference, not a rule. A one-line fix with an obvious unit test
-does not need a state machine. But a fix for a race, a lost or duplicated
-message, a cross-tenant read or a stale cache should come with a check that
-would have found it.
+**Default-on rule for stateful and distributed paths:** When a change touches
+`delivery/`, `transport/`, `signals`, `ownership`/leases,
+`bridges/collaboration/`, `session_activity/`, `retention`, `authz`/tenancy, or
+`deploy/hosted/`, check `properties/catalog/` first and add or extend a
+property, state machine, or fast-lane scenario — or state explicitly in the PR
+why a unit test suffices. A fix for a race, a lost or duplicated message, a
+cross-tenant read, or a stale cache must come with a check that would have found
+it. Pure single-function logic (parsing, formatting, error mapping) can still
+use a unit test.
 
 A new checker counts only once it has been seen to fail: plant the bug it is
 meant to catch, see it fail, and revert. Say what you planted in the PR.

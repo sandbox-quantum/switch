@@ -73,5 +73,16 @@ export const mattermostRoundtrip: FastScenario = {
       `the agent's reply never appeared as bot ${bot.username}; channel said: ` +
         outbound.transcript.map((post) => `${post.user_id}: ${post.message}`).join(' | ')
     ).not.toBeNull();
+
+    // ── no echo loop: the bridged reply must not re-enter the agent stream ──
+    const echo = await switchClient.waitForNotification(
+      agent,
+      (event) => eventText(event).includes(`ack ${marker}`),
+      3_000
+    );
+    expect(
+      echo.match,
+      `outbound bridged reply echoed back to agent stream: ${JSON.stringify(echo.match)}`
+    ).toBeNull();
   },
 };

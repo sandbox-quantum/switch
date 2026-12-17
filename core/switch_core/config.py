@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 import ssl
@@ -25,6 +26,7 @@ from switch_core.bridges.collaboration.inbound_limits import (
     DEFAULT_DOWNLOADS_AT_ONCE,
     DEFAULT_FILES_PER_MESSAGE,
 )
+from switch_core.bridges.collaboration.slack.api_base import is_loopback_host
 from switch_core.decision.routing import RoutingMode
 from switch_core.feature_flags import (
     ALWAYS_ON_FEATURE_FLAGS,
@@ -38,6 +40,10 @@ from switch_core.feature_flags import (
 from switch_core.keys import Keyring
 from switch_core.outbound import OutboundPolicy
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, SkillLimits
+from switch_core.skill_storage import (
+    DEFAULT_SKILL_S3_CACHE_MAX_BYTES,
+    SkillStorageSettings,
+)
 
 DeploymentKind = Literal["switch_cloud", "managed_by_console", "self_hosted"]
 
@@ -538,7 +544,8 @@ class SwitchConfig(BaseSettings):
     # reported target is rolled out as `low`.
     hosted_box_update: HostedBoxUpdate | None = None
     # How long a record of each service token Core issued is kept: which agent,
-    # on whose connection, through which controller, with what reach.
+    # on whose connection, through which controller, with what reach. Records
+    # of agent secrets delivered into sessions are kept as long.
     service_token_retention_days: int = Field(default=30, ge=1)
     hosted_controller_config_path: str | None = None
     # Visibility. The keyed-id key: a file only Core's user can
@@ -1280,6 +1287,38 @@ class SwitchConfig(BaseSettings):
         self.skill_limits.validate(
             request_max_bytes=self.request_max_bytes if check_request_cap else None
         )
+        return self
+
+    # Optional S3 storage for skill file bytes (`skill_storage.py`).
+    skill_storage: Literal["database", "s3"] = "database"
+    skill_s3_bucket: str | None = None
+    skill_s3_prefix: str = ""
+    skill_s3_region: str | None = None
+    skill_s3_endpoint_url: str | None = None
+    skill_s3_allow_insecure_endpoint: bool = False
+    skill_s3_addressing_style: Literal["auto", "path", "virtual"] = "auto"
+    skill_s3_kms_key_id: str | None = None
+    skill_s3_cache_max_bytes: int = Field(
+        default=DEFAULT_SKILL_S3_CACHE_MAX_BYTES, ge=0
+    )
+
+    @property
+    def skill_storage_settings(self) -> SkillStorageSettings:
+        return SkillStorageSettings(
+            storage=self.skill_storage,
+            bucket=(self.skill_s3_bucket or "").strip() or None,
+            prefix=(self.skill_s3_prefix or "").strip(),
+            region=(self.skill_s3_region or "").strip() or None,
+            endpoint_url=(self.skill_s3_endpoint_url or "").strip() or None,
+            allow_insecure_endpoint=self.skill_s3_allow_insecure_endpoint,
+            addressing_style=self.skill_s3_addressing_style,
+            kms_key_id=(self.skill_s3_kms_key_id or "").strip() or None,
+            cache_max_bytes=self.skill_s3_cache_max_bytes,
+        )
+
+    @model_validator(mode="after")
+    def _validate_skill_storage(self) -> "SwitchConfig":
+        self.skill_storage_settings.validate()
         return self
 
     @property
@@ -2406,11 +2445,19 @@ class SwitchConfig(BaseSettings):
                     f"got {self.messaging_public_url!r}."
                 )
             if parts.scheme != "https":
-                raise ValueError(
-                    "MESSAGING_PUBLIC_URL must be https. Slack refuses to "
-                    "register an http redirect or event URL, so an http origin "
-                    f"cannot work, got {self.messaging_public_url!r}."
-                )
+                host = parts.hostname or ""
+                if parts.scheme == "http" and is_loopback_host(host):
+                    logging.getLogger(__name__).warning(
+                        "MESSAGING_PUBLIC_URL is plain HTTP on loopback (%s); "
+                        "intended only for local E2E simulators.",
+                        self.messaging_public_url,
+                    )
+                else:
+                    raise ValueError(
+                        "MESSAGING_PUBLIC_URL must be https. Slack refuses to "
+                        "register an http redirect or event URL, so an http origin "
+                        f"cannot work, got {self.messaging_public_url!r}."
+                    )
         return self
 
     @model_validator(mode="after")

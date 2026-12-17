@@ -117,7 +117,10 @@ const TURN_STATE_HEADINGS: readonly [TurnState, string][] = [
 
 /** The state a turn status card reports, or null when the post is not one. */
 export function turnStateOf(post: MattermostPost): TurnState | null {
-  const heading = /^\*\*([^*]+)\*\*/.exec(post.message.trimStart())?.[1] ?? '';
+  // Mattermost bridge posts may carry a leading `**<agent-name>:** ` label
+  // before the bold status heading (e.g. `**agent:** **Working…**`).
+  const body = post.message.trimStart().replace(/^\*\*[^*]+:\*\*\s*/, '');
+  const heading = /^\*\*([^*]+)\*\*/.exec(body)?.[1] ?? '';
   return TURN_STATE_HEADINGS.find(([, text]) => heading.startsWith(text))?.[0] ?? null;
 }
 

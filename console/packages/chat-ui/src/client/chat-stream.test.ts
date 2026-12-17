@@ -43,6 +43,7 @@ function message(roomId: string, seq: number): ChatMessage {
     kickoff: null,
     agentChange: null,
     agentChangeSettled: null,
+    secretRequest: null,
     ui: null,
     uiAnswer: null,
     uiPress: null,
@@ -298,6 +299,11 @@ describe('ChatStream', () => {
     stream.stop();
   });
 
+  /**
+   * Once signed out, the chat event stream closes and does not retry.
+   *
+   * @property chats.streams-close-on-sign-out
+   */
   it('goes offline and stops retrying once signed out', async () => {
     const h = harness([[]], true);
     const stream = new ChatStream(h.deps);

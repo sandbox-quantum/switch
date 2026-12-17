@@ -118,4 +118,5 @@ async def test_the_organization_list_reads_every_cloud_device_at_once(
 
     assert (len(few_rows["devices"]), len(many_rows["devices"])) == (1, 4)
     assert all(row["cloud_rest"] is not None for row in many_rows["devices"])
+    assert all("cloud_version" in row for row in many_rows["devices"])
     assert few == many, statement_counts.last(f"GET {DEVICES}").statements

@@ -495,7 +495,7 @@ async def _serve(
     await activity_listener.start()
     activity = AgentSessionActivityService(session_factory, None)
     invites = InviteBus()
-    ephemeral = EphemeralBus()
+    ephemeral = EphemeralBus.local_only()
 
     resource_service = ResourceService(
         reference_store=session_env.reference_store,

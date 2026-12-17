@@ -23,6 +23,8 @@ from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
     AGENT_CHANGE_KEY,
     AGENT_CHANGE_SETTLED_KEY,
+    SECRET_REQUEST_KEY,
+    SECRET_REQUEST_STATE_KEY,
     platform_on_behalf_of,
     platform_replies_in_channel,
 )
@@ -183,6 +185,18 @@ class ChatAgentChangeSettled(CamelModel):
     expires_at: int | None
 
 
+class ChatSecretRequest(CamelModel):
+    """On Switch's notice that an agent asked its owner for a secret, and on
+    the one telling the agent the answer: which request, which agent (None on
+    a notice from before Switch said), `asked` or how it was answered, and,
+    asked, when it lapses. Never the name or the purpose."""
+
+    request_id: str
+    agent_id: str | None
+    state: Literal["asked", "granted", "declined"]
+    expires_at: str | None
+
+
 class ChatCardAnswer(CamelModel):
     """Who answered an agent's card, and the label of the button they pressed."""
 
@@ -228,6 +242,7 @@ class ChatMessage(CamelModel):
     kickoff: ChatKickoff | None = None
     agent_change: ChatAgentChange | None = None
     agent_change_settled: ChatAgentChangeSettled | None = None
+    secret_request: ChatSecretRequest | None = None
     # On an agent's message carrying a card: its spec, validated again
     # (`parse_ui_spec`), and once a press answered it, who and with what.
     ui: dict[str, Any] | None = None
@@ -588,6 +603,7 @@ async def chat_messages(
                 agent_change_settled=(
                     _agent_change_settled(message) if kind == "system" else None
                 ),
+                secret_request=(_secret_request(message) if kind == "system" else None),
                 ui=cards.get(message.id) if kind == "agent" else None,
                 ui_answer=answers.get(message.id) if kind == "agent" else None,
                 ui_press=_card_press(message) if kind == "human" else None,
@@ -718,6 +734,34 @@ def _agent_change_settled(message: Message) -> ChatAgentChangeSettled | None:
         return None
     return ChatAgentChangeSettled(
         notice_id=notice_id, state=state, text=text, expires_at=expires_at
+    )
+
+
+def _secret_request(message: Message) -> ChatSecretRequest | None:
+    content = message.content or {}
+    if ADMIN_MARKER not in content:
+        return None
+    state = content.get(SECRET_REQUEST_STATE_KEY)
+    if isinstance(state, dict):
+        request_id, agent_id = state.get("request_id"), state.get("agent_id")
+        said, expires_at = state.get("state"), state.get("expires_at")
+        if (
+            isinstance(request_id, str)
+            and isinstance(agent_id, str)
+            and said in ("asked", "granted", "declined")
+            and (expires_at is None or isinstance(expires_at, str))
+        ):
+            return ChatSecretRequest(
+                request_id=request_id,
+                agent_id=agent_id,
+                state=said,
+                expires_at=expires_at,
+            )
+    asking = content.get(SECRET_REQUEST_KEY)
+    if not isinstance(asking, str) or not asking:
+        return None
+    return ChatSecretRequest(
+        request_id=asking, agent_id=None, state="asked", expires_at=None
     )
 
 

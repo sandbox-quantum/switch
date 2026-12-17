@@ -15,7 +15,7 @@ added afterwards has to bring its own. The DDL is a verbatim copy of
 Expand only: a release from before this revision never reads the table.
 
 Revision ID: b7e2d4c1a9f3
-Revises: 8c41e7a2d5f3
+Revises: a4d8e2f19c3b
 Create Date: 2026-12-16 00:00:00.000000
 
 """
@@ -26,7 +26,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "b7e2d4c1a9f3"
-down_revision: str | None = "8c41e7a2d5f3"
+down_revision: str | None = "a4d8e2f19c3b"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True

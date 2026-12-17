@@ -1,4 +1,6 @@
 import { createContext, type ComponentType, type ReactNode, useContext } from 'react';
+import type { RequestAsker } from './components/chat-approval-card';
+import type { SecretRequestAnswer } from './components/secret-request-card';
 import type { ChatAgent, ChatAttachment, ChatCommand, ChatSummary } from './contracts/chats';
 import type { AgentActivities } from './stores/chat-activity-store';
 import type { ChatsStore } from './stores/chats-store';
@@ -18,6 +20,21 @@ export type AgentAvatarProps = {
   iconUrl: string | null;
   serverId: string;
   size: number;
+};
+
+/**
+ * Switch's notice that an agent the viewer owns asked for a secret, drawn by
+ * an app that can answer one (`SecretRequestCard`).
+ */
+export type AnswerSecretRequestProps = {
+  serverId: string;
+  agentId: string;
+  requestId: string;
+  askedAt: string;
+  expiresAt: string | null;
+  /** How Switch's answer in the chat says it ended; null while none does. */
+  answer: SecretRequestAnswer | null;
+  asker: RequestAsker;
 };
 
 /**
@@ -88,6 +105,8 @@ export type ChatHost = {
   rename: (chat: { roomId: string; currentName: string }) => Promise<string | null>;
   /** Reconnect the chat feed after it went offline. */
   reconnectFeed: (serverId: string) => Promise<void>;
+  /** Answers an agent's secret request in the chat; absent where the app cannot seal one. */
+  AnswerSecretRequest?: ComponentType<AnswerSecretRequestProps>;
   /** Restart an agent's session: only for local sessions the app can reach. */
   restartSession?: (sessionId: string) => Promise<void>;
   /** Navigate after a chat is removed: home, or to an agent's page. */

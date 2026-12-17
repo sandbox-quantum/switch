@@ -2015,6 +2015,7 @@ describe('StatusCollector', () => {
         version: '0.1.0',
         updatedBy: 'self',
         supervised: false,
+        deliversSecrets: false,
         now: () => NOW,
         meminfo: async () => null,
       });
@@ -2073,6 +2074,7 @@ describe('StatusCollector', () => {
         version: '0.1.0',
         updatedBy: 'self',
         supervised: false,
+        deliversSecrets: false,
         now: () => NOW,
         meminfo,
       });
@@ -2123,6 +2125,7 @@ describe('StatusCollector', () => {
         version: '0.1.0',
         updatedBy: 'self',
         supervised: false,
+        deliversSecrets: false,
         now: () => NOW,
         cpuPercent,
       });
@@ -2166,6 +2169,7 @@ describe('StatusCollector', () => {
         version: '0.1.0',
         updatedBy: 'self',
         supervised,
+        deliversSecrets: false,
         now: () => NOW,
       }).collect({ revision: 1, agents: [] });
       expect(statusReportSchema.safeParse({ ...report, seq: 1 }).success).toBe(true);
@@ -2217,6 +2221,7 @@ describe('StatusCollector', () => {
       version: '0.1.0',
       updatedBy: 'self',
       supervised: false,
+      deliversSecrets: false,
       now: () => clock,
     });
     store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
@@ -2332,6 +2337,7 @@ describe('StatusCollector', () => {
       version: '0.1.0',
       updatedBy: 'self',
       supervised: false,
+      deliversSecrets: false,
       now: () => clock,
     });
     store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
@@ -2517,6 +2523,7 @@ describe('StatusCollector', () => {
       version: '0.1.0',
       updatedBy: 'self',
       supervised: false,
+      deliversSecrets: false,
       now: () => NOW,
     });
     store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
@@ -2834,6 +2841,7 @@ describe('a resting agent', () => {
         version: '0.1.0',
         updatedBy: 'self',
         supervised: false,
+        deliversSecrets: false,
         now: () => NOW,
       });
       store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
