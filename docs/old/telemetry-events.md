@@ -1257,7 +1257,9 @@ its time or its room.
 
 Server-side lifecycle events for Library skills. Sent once the change is
 committed, never for one that was refused or rolled back, and only when
-something changed. None carries a skill's name, files, content or id. Changes
+something changed — with two exceptions that always send `skill_updated`: an
+agent's `save_skill` on an existing skill, and a confirmed reimport even of an
+identical archive. None carries a skill's name, files, content or id. Changes
 that follow from an owner leaving or an agent being deleted or transferred are
 not reported. An agent's own save, attach or detach is the deployment's, with
 `source` = `agent` and no person, and so is an attach the agent asked for and
