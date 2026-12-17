@@ -1222,3 +1222,64 @@ def test_a_box_written_since_the_list_began_is_read_by_name_even_with_no_report_
     clock.now += 10
     workers.run_round()
     assert _reports(core, 4)[-1] == "stopping" and box["spec"]["replicas"] == 0
+
+
+# ---- in the background, the next list begins just before the pass that wants it ----
+
+
+class Planned:
+    """The lister's timer, run by hand: each planned LIST and how far ahead."""
+
+    def __init__(self) -> None:
+        self.jobs: list[tuple[float, Any]] = []
+
+    def __call__(self, delay: float, job: Any) -> None:
+        self.jobs.append((delay, job))
+
+
+def test_an_update_pass_a_minute_apart_gets_a_list_seconds_old_not_one_from_the_pass_before():
+    """The operator's update pass reads every minute with the list in the background. Without planning, each pass got
+    the list begun at the pass before it (a minute old), so a box that changed was seen a pass late. The next LIST now
+    begins just before the next pass (by the last LIST's duration and a margin), and the pass never waits for it."""
+    clock = Clock()
+    server = ApiServer({ns(0): sts(ns(0), 0, 0)})
+    planned = Planned()
+    reader = BoxLister(
+        server.open_list, clock, every_s=60, stale_s=180, background=True, schedule=planned
+    )
+    assert reader.read() is not None  # the first pass waits for the first list
+    first = reader.listed_at
+    ((delay, job),) = planned.jobs
+    lead = box_listing.PREFETCH_MIN_LEAD_S
+    assert delay == pytest.approx(60 - lead)
+    planned.jobs.clear()
+    server.box(ns(0))["spec"]["replicas"] = 1  # changes after the first list
+    clock.now += delay
+    job()  # the planned list begins, ahead of the pass
+    reader.wait(5)
+    clock.now += lead
+    server.calls.clear()
+    listed = reader.read()  # the next pass, a minute on
+    assert listed is not None and listed[ns(0)]["spec"]["replicas"] == 1
+    assert reader.listed_at == pytest.approx(first + 60 - lead)  # seconds old, not a minute
+    assert server.count("list") == 0  # nothing more listed for this pass, and nothing waited on
+    assert len(planned.jobs) == 1  # the one after it planned
+
+
+def test_the_planned_list_waits_while_the_list_backs_off_or_is_refused():
+    clock = Clock()
+    server = ApiServer({ns(0): sts(ns(0), 0, 0)})
+    planned = Planned()
+    reader = BoxLister(
+        server.open_list, clock, every_s=60, stale_s=600, background=True, schedule=planned
+    )
+    reader.read()
+    server.list_fails = [http_error(500)]
+    clock.now += 60
+    reader.read()  # due: a list begins in the background, and fails
+    reader.wait(5)
+    server.calls.clear()
+    for _, job in planned.jobs:
+        job()  # within the back-off: no list
+    reader.wait(5)
+    assert server.count("list") == 0

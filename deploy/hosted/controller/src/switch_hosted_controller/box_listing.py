@@ -12,7 +12,9 @@ call per box, 10,000 calls a pass at that many boxes. With the cluster's `list` 
   in, and each box keeps only what the passes read: its replicas, ready replicas and each container's name and image.
   Boxes in the same state on the same images share one frozen object, so a snapshot of 50,000 boxes is a few MB.
 - **On its own timer.** A snapshot is used for `every_s` before the next LIST (the scaler's rounds run every 10 s and
-  list once a minute; the update pass, every minute, lists each pass).
+  list once a minute; the update pass, every minute, lists each pass). In the background, the next LIST is begun just
+  before the read that will want it (by the last LIST's duration and a margin), so a pass gets a list seconds old,
+  not one begun at the pass before it, and still never waits for it.
 - **Backing off, never N GETs.** A LIST that fails (a 429, a 5xx, a timeout, a reply out of shape) is asked again
   after 30 s, doubling to 10 minutes. Meanwhile the last snapshot is used while it is younger than `stale_s`; past
   that, `read` raises `ListUnavailable` and the pass waits, rather than reading thousands of boxes one by one from an
@@ -66,6 +68,11 @@ ALERT_AFTER_S = 600
 #: restart runs on it rather than being skipped (a LIST of 50,000 boxes takes several seconds). Past it, the pass
 #: waits for the next, as before: never a read per box.
 FIRST_WAIT_S = 30.0
+#: In the background, the next LIST is begun this far ahead of the read that will next want one (the last LIST's
+#: duration and a half, and this margin, at least `PREFETCH_MIN_LEAD_S`), so that read gets a list seconds old rather
+#: than one begun at the read before it.
+PREFETCH_MARGIN_S = 3.0
+PREFETCH_MIN_LEAD_S = 5.0
 #: How much of the reply is read at a time.
 CHUNK = 64 * 1024
 
@@ -270,6 +277,7 @@ class BoxLister:
         timeout: float = PAGE_TIMEOUT_S,
         background: bool = False,
         first_wait_s: float = FIRST_WAIT_S,
+        schedule: Callable[[float, Callable[[], None]], None] | None = None,
     ):
         self._open = open_list
         self._clock = clock
@@ -279,6 +287,12 @@ class BoxLister:
         self._background = background
         self._first_wait_s = first_wait_s
         self._served = False  # whether any `read` has been answered yet
+        # In the background: when to begin the next LIST ahead of the read that wants it (`_plan_next`).
+        self._schedule = schedule if schedule is not None else _timer
+        self._last_read: float | None = None
+        self._gap: float | None = None  # between the last two reads
+        self._duration = 0.0  # of the last LIST
+        self._planned = False
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._refused_at: float | None = None
@@ -310,7 +324,41 @@ class BoxLister:
             # The first pass since starting: worth a few seconds' wait for the first LIST, not a skipped pass.
             self.wait(self._first_wait_s)
         self._served = True
+        if self._background and self._every_s > 0:
+            self._plan_next(now)
         return self._serve(now)
+
+    def _plan_next(self, now: float) -> None:
+        """Begin the next LIST just before the read that will want it: reads come about every `_gap` apart, and the
+        snapshot is due again `every_s` after its LIST began. Without this, a read in the background gets the list
+        begun at the read before it (a minute old, for a pass a minute apart)."""
+        if self._last_read is not None and now > self._last_read:
+            self._gap = now - self._last_read
+        self._last_read = now
+        if self._planned:
+            return
+        with self._lock:
+            base = self._read_at if self._snapshot is not None else now
+        gap = self._gap or self._every_s
+        due = base + self._every_s
+        reads = max(1, -(-(due - now) // gap))  # the first read at or after the snapshot is due
+        lead = max(PREFETCH_MIN_LEAD_S, self._duration * 1.5 + PREFETCH_MARGIN_S)
+        self._planned = True
+        self._schedule(max(0.0, reads * gap - lead), self._prefetch)
+
+    def _prefetch(self) -> None:
+        """The planned LIST, begun now unless one is running, the LIST is refused or it's backing off."""
+        self._planned = False
+        now = self._clock()
+        with self._lock:
+            if self._refused_at is not None and now - self._refused_at < RETRY_REFUSED_S:
+                return
+            if now < self._retry_at or (self._thread is not None and self._thread.is_alive()):
+                return
+            self._thread = threading.Thread(
+                target=self._refresh, args=(now,), name="box-list", daemon=True
+            )
+            self._thread.start()
 
     @property
     def listed_at(self) -> float | None:
@@ -339,6 +387,7 @@ class BoxLister:
         """One LIST, its outcome kept for `_serve`. Never raises."""
         try:
             snapshot = self._list()
+            self._duration = max(0.0, self._clock() - started)
         except HTTPError as error:
             if error.code in (401, 403):
                 with self._lock:
@@ -434,6 +483,12 @@ class BoxLister:
                 if error.code != 410 or attempt == 2 or not token:
                     raise
         raise AssertionError("unreachable")
+
+
+def _timer(delay: float, job: Callable[[], None]) -> None:
+    timer = threading.Timer(delay, job)
+    timer.daemon = True
+    timer.start()
 
 
 def _retry_after(error: HTTPError) -> float | None:
