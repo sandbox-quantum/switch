@@ -740,6 +740,13 @@ def _top_level_entries(lines: list[str]) -> list[tuple[str | None, int, int]]:
     return entries
 
 
+def _has_top_level_key(raw_header: str, key: str) -> bool:
+    """Whether a header `_compose_and_verify_frontmatter` accepted has `key`
+    at the top, whatever its value."""
+    lines = raw_header.splitlines()
+    return any(found == key for found, _, _ in _top_level_entries(lines))
+
+
 def _set_frontmatter_key_in_place(lines: list[str], key: str, value: str) -> list[str]:
     """Replace a top-level YAML key in-place, preserving comments and key order."""
     formatted = f"{key}: {_yaml_scalar(value)}"
@@ -776,13 +783,20 @@ def render_skill_markdown(
         else:
             effective_desc = description.strip()
         # Fast path: header already has canonical `name` and `description`.
-        # Only for a description that is text: one that is not (a list, a
-        # number, nothing at all) reads as empty here, and a save that clears
-        # the description still has to write over it.
+        # A description that is not text (a list, a number, nothing at all)
+        # reads as empty here, and a save that clears the description still
+        # has to write over it. A header with no `description` key at all
+        # already says nothing, so a save that clears it leaves it as it is.
         if (
             scalars.get("name") == slug
-            and "description" in scalars
             and existing_desc == effective_desc
+            and (
+                "description" in scalars
+                or (
+                    not effective_desc
+                    and not _has_top_level_key(raw_header, "description")
+                )
+            )
         ):
             body = content[match.end() :].lstrip("\r\n")
             if body:

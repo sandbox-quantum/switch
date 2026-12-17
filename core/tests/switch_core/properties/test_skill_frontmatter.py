@@ -730,24 +730,48 @@ def test_a_saved_skill_is_delivered_and_keeps_what_the_save_does_not_own() -> No
 
 
 @pytest.mark.parametrize(
-    ("name", "header"),
+    ("name", "header", "stored"),
     [
         # Over a description that is a list at the margin: the save replaces
         # the whole list.
-        pytest.param("notes", "name: notes\ndescription:\n- a\n- b", id="over-a-list"),
-        # A name YAML would read as a date with no such day: the edit quotes it.
-        pytest.param("2001-02-30", 'name: "2001-02-30"', id="a-name-yaml-cannot-read"),
+        pytest.param(
+            "notes",
+            "name: notes\ndescription:\n- a\n- b",
+            ["name: notes", 'description: ""'],
+            id="over-a-list",
+        ),
+        # A name YAML would read as a date with no such day, in a header with
+        # no description: the save leaves it as it is, and delivery quotes the
+        # name when it writes a description in.
+        pytest.param(
+            "2001-02-30",
+            'name: "2001-02-30"',
+            ['name: "2001-02-30"'],
+            id="a-name-yaml-cannot-read",
+        ),
     ],
 )
 def test_a_skill_saved_with_its_description_cleared_is_delivered(
-    name: str, header: str
+    name: str, header: str, stored: list[str]
 ) -> None:
     saved = _saved(_Save(name, "", False, f"---\n{header}\n---\n# Hi\n"))
     assert saved is not None
     assert get_skill_delivery_warning_cached(name, "", saved) is None
     lines, _ = _split(saved)
-    assert 'description: ""' in lines
-    assert not any(line.startswith("- ") for line in lines)
+    assert lines == stored
+
+
+def test_clearing_the_description_of_a_header_without_one_changes_nothing() -> None:
+    """A header with no `description` line already says nothing, so a save
+    that clears the description stores the file as it was, even when it is
+    within a line of the size limits."""
+    limits = get_skill_limits()
+    near_the_file_limit = "---\nname: notes\n---\n\n"
+    near_the_file_limit += "x" * (limits.max_skill_bytes - len(near_the_file_limit) - 5)
+    filler = "y" * (limits.max_frontmatter_bytes - len("name: notes\nfiller: ") - 5)
+    near_the_header_limit = f"---\nname: notes\nfiller: {filler}\n---\n\n# Hi\n"
+    for content in (near_the_file_limit, near_the_header_limit):
+        assert _saved(_Save("notes", "", False, content)) == content
 
 
 # Another key's value carried over to the margin, with a line there that
