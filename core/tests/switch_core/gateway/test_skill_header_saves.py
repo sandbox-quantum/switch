@@ -57,8 +57,12 @@ async def test_clearing_a_description_written_as_a_list_saves_a_header_that_deli
 
     assert cleared.status_code == 200, cleared.text
     assert cleared.json()["delivery_warning"] is None
+    assert cleared.json()["content"] == (
+        '---\nname: listed\ndescription: ""\n---\n\n# Steps\n'
+    )
     assert again.status_code == 201, again.text
     assert again.json()["delivery_warning"] is None
+    assert "- a" not in again.json()["content"]
 
 
 async def test_a_save_leaves_another_keys_value_that_reads_like_the_description(

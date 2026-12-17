@@ -736,6 +736,9 @@ def test_a_skill_saved_with_its_description_cleared_is_delivered(
     saved = _saved(_Save(name, "", False, f"---\n{header}\n---\n# Hi\n"))
     assert saved is not None
     assert get_skill_delivery_warning_cached(name, "", saved) is None
+    lines, _ = _split(saved)
+    assert 'description: ""' in lines
+    assert not any(line.startswith("- ") for line in lines)
 
 
 # Another key's value carried over to the margin, with a line there that

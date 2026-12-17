@@ -671,7 +671,14 @@ def render_skill_markdown(
         else:
             effective_desc = description.strip()
         # Fast path: header already has canonical `name` and `description`.
-        if scalars.get("name") == slug and existing_desc == effective_desc:
+        # Only for a description that is text: one that is not (a list, a
+        # number, nothing at all) reads as empty here, and a save that clears
+        # the description still has to write over it.
+        if (
+            scalars.get("name") == slug
+            and "description" in scalars
+            and existing_desc == effective_desc
+        ):
             body = content[match.end() :].lstrip("\r\n")
             if body:
                 return f"---{nl}{raw_header}{nl}---{nl}{nl}{body}"
