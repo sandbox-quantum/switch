@@ -8,10 +8,12 @@ import {
   offersTryAgain,
   REFUSAL_TEXT,
   refusalCode,
-  releaseName,
+  updateAvailableText,
   updateRefusal,
   updateUnderway,
   updateView,
+  upToDateText,
+  versionName,
 } from './cloud-update';
 
 function version(extra: Partial<CloudVersion> = {}): CloudVersion {
@@ -208,9 +210,50 @@ it('words why an update did not finish, claiming nothing it does not know', () =
   expect(offersTryAgain('stayed_busy')).toBe(true);
 });
 
-it('names a release Switch has no name for', () => {
-  expect(releaseName('0.3.0')).toBe('0.3.0');
-  expect(releaseName(null)).toBe('an older version');
+describe('a version by name, or without one', () => {
+  it('says Up to date beside a name, and Latest in place of none', () => {
+    expect(upToDateText('0.4.0')).toBe('Up to date');
+    expect(upToDateText(null)).toBe('Latest');
+  });
+
+  it('names the update on offer only where Switch has a name for it', () => {
+    expect(updateAvailableText('0.4.0')).toBe('Update available (0.4.0)');
+    expect(updateAvailableText(null)).toBe('Update available');
+  });
+
+  it('gives the Software card a name, else how it stands, never "an older version"', () => {
+    // Named, latest and behind.
+    expect(versionName(version({ current: '0.4.0', target: null, up_to_date: true }))).toBe(
+      '0.4.0'
+    );
+    expect(versionName(version())).toBe('0.3.0');
+    // No name, latest and behind (with and without a target name).
+    expect(
+      versionName(
+        version({ current: null, target: null, up_to_date: true, update_available: false })
+      )
+    ).toBe('Latest');
+    expect(versionName(version({ current: null }))).toBe('Update available');
+    expect(versionName(version({ current: null, target: null }))).toBe('Update available');
+    // The list says neither.
+    expect(
+      versionName(
+        version({ current: null, target: null, up_to_date: false, update_available: false })
+      )
+    ).toBe('Unknown');
+  });
+
+  it('says a failed update left a nameless version as it was', () => {
+    expect(failedText('back', null)).toBe(
+      "The update didn't finish. Your cloud device is back on its previous version and your agents are running."
+    );
+    expect(failedText('unchanged', null)).toBe(
+      "The update didn't finish. Nothing changed: your cloud device is still on the same version."
+    );
+    expect(failedText('unchanged_asleep', null)).toBe(
+      "The update didn't finish. Nothing changed: your cloud device is still on the same version and wakes on it next time."
+    );
+  });
 });
 
 it('reads the list every 3 seconds only while an update is under way', () => {

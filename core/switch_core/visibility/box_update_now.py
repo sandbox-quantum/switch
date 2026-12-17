@@ -299,7 +299,7 @@ async def release_names(session: AsyncSession) -> Mapping[str, str]:
 
 def named_release(names: Mapping[str, str], digest: str) -> str | None:
     """A digest's release name, as the operator named it; None for one it
-    gave no name (shown as "an older version", never a digest)."""
+    gave no name (never shown as a digest: the apps say how it stands)."""
     for full, name in names.items():
         if full.startswith(digest) or digest.startswith(full):
             return name
@@ -482,7 +482,7 @@ def held_back(latest: BoxUpdateRequest | None, rollout: Rollout) -> bool:
 
 def held_back_text(names: Mapping[str, str], current: str | None) -> str:
     on = (None if current is None else named_release(names, current)) or (
-        "an older version"
+        "its current version"
     )
     return (
         f"This version didn't start on your cloud device, so it's staying on {on}. "
@@ -682,7 +682,7 @@ async def version_view(
     hold; whether an update is offered and whether the viewer may press it
     (only its owner); how many of its agents are busy; and the update under
     way, or lately finished. `current` is None for a digest the operator
-    gave no release name: "an older version"."""
+    gave no release name: the apps then say "Latest" or "Update available"."""
     rollout = await read_rollout(session, now)
     facts = await _box_facts(session, {machine.id: (machine, workspace)}, now)
     return _version(machine, rollout, facts[machine.id], viewer_id, now)

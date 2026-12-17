@@ -116,16 +116,17 @@ def update_now_ended_text(
     finish, by its fixed `error`: the same as the device card says, never
     more than is known. `version` is the release it runs, None when Switch
     has no name for it."""
-    on = version or "an older version"
+    back_on = version or "its previous version"
+    still_on = version or "the same version"
     Device = f"Your cloud device in {workspace}"
     device = f"your cloud device in {workspace}"
     match error:
         case "start_failed":
-            line = f"The update didn't finish. {Device} is back on {on} and your agents are running. {_WHERE}"
+            line = f"The update didn't finish. {Device} is back on {back_on} and your agents are running. {_WHERE}"
         case "update_failed" if was_asleep:
-            line = f"The update didn't finish. Nothing changed: {device} is still on {on} and wakes on it next time. {_WHERE}"
+            line = f"The update didn't finish. Nothing changed: {device} is still on {still_on} and wakes on it next time. {_WHERE}"
         case "update_failed":
-            line = f"The update didn't finish. Nothing changed: {device} is still on {on}. {_WHERE}"
+            line = f"The update didn't finish. Nothing changed: {device} is still on {still_on}. {_WHERE}"
         case "not_available":
             line = f"The update didn't start. Nothing changed on {device}. {_WHERE}"
         case "stopped":
