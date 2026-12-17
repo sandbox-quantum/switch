@@ -135,17 +135,18 @@ properties:
       skill tools rest on it; and the half hour is tried at 31 minutes, not
       at its edge.
   - id: skills.private-to-owner
-    title: A skill is its owner's alone, in the workspace it was made in
+    title: A skill nobody has shared is its owner's alone, in the workspace it was made in
     statement: >
-      A skill can be listed, read, changed, deleted, replaced by an import,
-      attached and detached only by its owner, acting in the workspace it was
-      made in; an agent's skills can be listed and changed only by the
-      agent's owner; and an agent's skill tools reach only its own owner's
-      skills and agents in its own workspace. A workspace administrator is
-      nobody's owner but her own. A call that is refused changes nothing, and
-      a name one person has taken in one workspace is free to everyone else
-      and to the same person in another. The caller is taken to be a member
-      of the workspace they act in.
+      In a workspace where nobody has shared a skill: a skill can be listed,
+      read, changed, deleted, replaced by an import, attached and detached
+      only by its owner, acting in the workspace it was made in; an agent's
+      skills can be listed and changed only by the agent's owner; and an
+      agent's skill tools reach only its own owner's skills and agents in its
+      own workspace. A workspace administrator is nobody's owner but her own.
+      A call that is refused changes nothing, and a name one person has taken
+      in one workspace is free to everyone else and to the same person in
+      another. The caller is taken to be a member of the workspace they act
+      in.
     kind: safety
     formality: semi-formal
     levels: [code]
@@ -182,16 +183,31 @@ properties:
       as the statement has it: the detach route does not look the skill up,
       so an owner detaching someone else's skill from their own agent is
       answered 204; nothing is removed, because an agent never wears a skill
-      that is not its owner's. Not claimed: that the caller is a member of
-      the workspace is the role matrix's check
-      (`test_role_matrix.py`), and here everyone acts only where they are a
-      member; row-level security is not exercised; and the tools are called
-      as the front doors call them, not through the HTTP or MCP door.
+      that is not its owner's. Not claimed: sharing. No call in the machine
+      shares a skill or sets the workspace's sharing switch, so every skill
+      in it is private and none is a copy kept of a shared one, and the
+      statement says nothing of a workspace where a skill has been shared.
+      Who may list, read, duplicate and attach a shared skill, what its
+      owner alone may do, an administrator's removal, kept copies and the
+      switch are held by scenario tests instead:
+      `test_skills_sharing_routes.py`, `test_skills_sharing_setting.py`,
+      `test_skills_admin_remove.py` and `test_skills_sharing_races.py` in
+      `tests/switch_core/gateway/`,
+      `test_skill_sharing_store.py` in `tests/switch_core/db/stores/`,
+      `test_leaving_with_shared_skills.py` in `tests/switch_core/accounts/`,
+      and the sharing tests in
+      `tests/switch_core/bridges/agent/test_skill_tools.py`. Also not
+      claimed: that the caller is a member of the workspace is the role
+      matrix's check (`test_role_matrix.py`), and here everyone acts only
+      where they are a member; row-level security is not exercised; and the
+      tools are called as the front doors call them, not through the HTTP or
+      MCP door.
   - id: skills.delivered-as-attached
-    title: An agent is delivered the skills attached to it, as they are now
+    title: Where nothing is shared, an agent is delivered the skills attached to it, as they are now
     statement: >
-      What an agent's controller is handed, what the agent's own `list_skills`
-      and `read_skill` show, and what its page in the gateway lists are the
+      In a workspace where nobody has shared a skill: what an agent's
+      controller is handed, what the agent's own `list_skills` and
+      `read_skill` show, and what its page in the gateway lists are the
       skills attached to it and no others, each under its current name with
       its current text and files. A skill is attached only to an agent of its
       owner's in its own workspace, and to no agent beyond the limit. A
@@ -230,8 +246,14 @@ properties:
       cascade). With the database's half alone taken out, the machine still
       passes, so it does not show the unique key or either cascade is
       there; the tests that assert those stay for that. With both halves of
-      a rule taken out it fails. Not claimed: that a
-      controller is told to fetch its assignment after a change (the
-      notifier here is a stand-in); skills a template carries, which no
+      a rule taken out it fails. Not claimed: sharing, which the machine
+      does not drive. A shared skill is attached to other people's agents,
+      reaches them under a header the server writes, and stays with them as
+      a kept copy when it is unshared or deleted, so this statement does not
+      hold of it as written; what holds there is in
+      `tests/switch_core/management/test_shared_skill_delivery.py` and the
+      sharing tests named under `skills.private-to-owner`. Also not claimed:
+      that a controller is told to fetch its assignment after a change
+      (the notifier here is a stand-in); skills a template carries, which no
       agent here has; and a controller without isolated skills, which is
       delivered none.
