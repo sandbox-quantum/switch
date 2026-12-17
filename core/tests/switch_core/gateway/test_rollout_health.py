@@ -390,3 +390,25 @@ async def test_no_namespaces_asked_about_reads_no_box() -> None:
             raise AssertionError("read the fleet for nothing")
 
     assert await box_namespaces(NoReads(), KEY, frozenset()) == {}  # type: ignore[arg-type]
+
+
+def test_a_wake_is_held_only_for_a_box_known_to_be_behind_a_critical_target() -> None:
+    """No hold for a box whose image isn't known (nothing to move it from), one on an image Core hasn't kept yet
+    (a newer one, say), or one on the target after a roll back to an earlier image."""
+    from switch_core.db.stores.box_update_store import SeenTarget
+    from switch_core.visibility.critical_wake import behind_on_critical
+
+    u0 = SeenTarget("sha256:" + "0" * 12, "img@sha256:" + "0" * 64, "low", NOW)
+    u1 = SeenTarget("sha256:" + "1" * 12, "img@sha256:" + "1" * 64, "low", NOW)
+    u2 = SeenTarget("sha256:" + "2" * 12, "img@sha256:" + "2" * 64, "critical", NOW)
+    seen = [u0, u1, u2]
+    on = lambda t: "sha256:" + t.digest[7] * 64  # noqa: E731
+    assert behind_on_critical(seen, on(u0), u2.digest)
+    assert not behind_on_critical(seen, on(u2), u2.digest)
+    assert not behind_on_critical(seen, None, u2.digest)
+    assert not behind_on_critical(
+        seen, "sha256:" + "9" * 64, u2.digest
+    )  # an image Core hasn't kept
+    # Rolled back to U1 after the critical U2: a box on U1 (or U0) isn't behind a critical target.
+    assert not behind_on_critical(seen, on(u1), u1.digest)
+    assert not behind_on_critical(seen, on(u0), u1.digest)

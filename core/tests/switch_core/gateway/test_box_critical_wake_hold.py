@@ -67,6 +67,15 @@ async def _asleep_box(harness: Harness) -> tuple[str, str]:
     )
     now = datetime.now(UTC)
     async with harness.session_factory() as session:
+        # The image the box runs, an earlier update Core kept, then the critical one.
+        await record_target(
+            session,
+            image=f"registry.example/box@{OLD}",
+            severity="low",
+            published_at=now - timedelta(days=7),
+            source="config",
+            now=now - timedelta(days=7),
+        )
         await record_target(
             session,
             image=CRITICAL,

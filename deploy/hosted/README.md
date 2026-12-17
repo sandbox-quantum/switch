@@ -377,7 +377,9 @@ to move it first (the operator asks Core every 5 seconds while it knows of
 boxes behind on critical or a held wake, and at least every 25 seconds
 otherwise), and wakes it as soon as it runs the new image. If it isn't moved within
 2 minutes (the operator down, say), Core wakes it on the old image anyway and
-raises an alert, so nobody is left without their agents.
+raises an alert, so nobody is left without their agents. Only a box known to
+be behind (it runs an update Core kept, older than a critical one up to the
+current target) is held; one whose image Core doesn't know wakes as usual.
 
 When an update is published on top of another, every box goes to the newest
 image, at the highest urgency among the updates it hasn't received yet: a box

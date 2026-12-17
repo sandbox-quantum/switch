@@ -1641,6 +1641,15 @@ async def _critical_published(session_factory) -> None:  # type: ignore[no-untyp
     from switch_core.db.stores.box_update_store import record_target
 
     async with session_factory() as session:
+        # The image the boxes run, an earlier update Core kept, then the critical one.
+        await record_target(
+            session,
+            image=f"registry.example/box@{A_DIGEST}",
+            severity="low",
+            published_at=T0 - timedelta(days=7),
+            source="config",
+            now=T0 - timedelta(days=7),
+        )
         await record_target(
             session,
             image=U1_IMAGE,

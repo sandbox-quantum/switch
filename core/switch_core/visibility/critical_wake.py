@@ -24,6 +24,7 @@ from switch_core.db.stores.hosted_machine_store import (
     CloudMachineStore,
     idle_sleeping,
 )
+from switch_core.db.stores.hosted_pool_store import operator
 from switch_core.observability.hosted import record_machine_event
 from switch_core.tenant_context import no_tenant
 from switch_core.visibility.alerts import Condition, Verdict, apply_alert, open_alerts
@@ -39,16 +40,38 @@ logger = logging.getLogger(__name__)
 CRITICAL_WAKE_HOLD = timedelta(minutes=2)
 
 
-def behind_on_critical(seen: list[SeenTarget], running: str | None) -> bool:
-    """Whether a box running `running` hasn't received a critical update Core
-    has seen (`seen`, oldest first): one after the latest it runs, or any if
-    it runs none of them (or isn't known)."""
-    on = -1
-    if isinstance(running, str):
-        on = max(
-            (i for i, t in enumerate(seen) if running.startswith(t.digest)), default=-1
-        )
-    return any(t.severity == "critical" for t in seen[on + 1 :])
+def behind_on_critical(
+    seen: list[SeenTarget], running: str | None, target: str | None
+) -> bool:
+    """Whether a box running `running` is known to be behind a critical update
+    Core has seen (`seen`, oldest first), up to and including the current
+    target (`target`, its short digest; the newest seen when None): it runs
+    one of those updates, and a critical one comes after it. A box whose image
+    isn't known, or isn't one Core kept (a newer one, say), isn't held: there's
+    nothing known to move it from. After a roll back to an earlier target,
+    updates seen after it don't count."""
+    if not isinstance(running, str):
+        return False
+    upto = len(seen)
+    if target is not None:
+        at = next((i for i, t in enumerate(seen) if t.digest == target), None)
+        if at is not None:
+            upto = at + 1
+    window = seen[:upto]
+    on = max(
+        (i for i, t in enumerate(window) if running.startswith(t.digest)), default=None
+    )
+    if on is None:
+        return False
+    return any(t.severity == "critical" for t in window[on + 1 :])
+
+
+async def current_target(session: AsyncSession) -> str | None:
+    """The operator's target as it last reported it (`sha256:` and 12 hex
+    characters), or None."""
+    report = await operator(session)
+    short = ((report.rollout if report is not None else None) or {}).get("image")
+    return f"sha256:{short}" if isinstance(short, str) else None
 
 
 async def hold_for_critical(
@@ -62,7 +85,9 @@ async def hold_for_critical(
     if not idle_sleeping(machine):
         return False
     running = ((machine.heartbeat or {}).get(BOX_KEY) or {}).get("image")
-    if not behind_on_critical(await seen_targets(session), running):
+    if not behind_on_critical(
+        await seen_targets(session), running, await current_target(session)
+    ):
         machine.wake_held_at = None
         return False
     if machine.wake_held_at is None:
@@ -121,7 +146,11 @@ async def release_held_wakes(
                         "image"
                     )
                     expired = False
-                    if behind_on_critical(await seen_targets(session), running):
+                    if behind_on_critical(
+                        await seen_targets(session),
+                        running,
+                        await current_target(session),
+                    ):
                         if now - machine.wake_held_at < CRITICAL_WAKE_HOLD:
                             await session.commit()
                             continue
@@ -185,6 +214,7 @@ async def _alerts(
                 await session.commit()
                 return
             seen = await seen_targets(session)
+            target = await current_target(session)
             machines = (
                 await session.execute(
                     select(
@@ -204,7 +234,7 @@ async def _alerts(
     for alert in open_now:
         if alert.target_id in by_box:
             running = ((by_box[alert.target_id] or {}).get(BOX_KEY) or {}).get("image")
-            if behind_on_critical(seen, running):
+            if behind_on_critical(seen, running, target):
                 continue
         try:
             await apply_alert(
