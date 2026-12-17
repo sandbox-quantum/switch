@@ -30,6 +30,7 @@ from switch_core.bridges.collaboration.signal.daemon import (
     USER_ERROR,
     SignalDaemonError,
     SignalDaemonUnavailable,
+    redact_numbers,
 )
 
 SUCCESS = "SUCCESS"
@@ -48,18 +49,12 @@ TRANSIENT_RETRY_AFTER = 30.0
 #: only a send that gets through takes the connection's attention down.
 CAPTCHA_RETRY_AFTER = 300.0
 
-_PHONE_NUMBER = re.compile(r"\+?\d[\d\s().-]{5,}\d")
 _NOT_A_MEMBER = re.compile(r"is not a member in group", re.IGNORECASE)
 _GROUP_NOT_FOUND = re.compile(r"group not found", re.IGNORECASE)
 _NOT_ALLOWED = re.compile(r"not allowed to send message to group", re.IGNORECASE)
 _NOT_REGISTERED = re.compile(r"is not registered", re.IGNORECASE)
 #: signal-cli could not read a file's data address (`AttachmentHelper`).
 _INVALID_DATA_URI = re.compile(r"Invalid data URI", re.IGNORECASE)
-
-
-def redact_numbers(text: str) -> str:
-    """`text` with anything that looks like a phone number taken out."""
-    return _PHONE_NUMBER.sub("[number]", text)
 
 
 @dataclass(frozen=True)

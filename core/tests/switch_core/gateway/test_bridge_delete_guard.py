@@ -301,6 +301,12 @@ async def test_a_bridge_serving_several_installs_is_refused_for_all_of_them(
         ("discord", "remove it in Discord", "token"),
         ("teams", "out of every team", "token"),
         ("telegram", "then delete the messaging app here", "token"),
+        (
+            "signal",
+            "menu under Messaging apps on the dashboard, or Disconnect app… on "
+            "Console's Messaging apps card",
+            "Installed apps",
+        ),
     ],
 )
 def test_the_refusal_says_what_disconnecting_does_on_each_platform(

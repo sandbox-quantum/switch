@@ -1005,6 +1005,26 @@ class TestInbound:
         assert sum("can't take calls" in t for t in texts) == 1
         assert len(texts) == 2
 
+    async def test_a_quiet_reply_signal_cli_refused_logs_no_number(
+        self, running: Open, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """signal-cli names a recipient by number in some errors: the
+        warning that a reply didn't go out says what it said without it."""
+        b = await running()
+        b.fake.answer(
+            "send",
+            error=(
+                -32603,
+                f"Failed to send message: Untrusted identity: {ALICE_NUMBER}",
+                None,
+            ),
+        )
+        with caplog.at_level(logging.DEBUG):
+            b.fake.deliver(ACCOUNT, b.fake.message(ALICE, "one", expiresInSeconds=3600))
+            await until(lambda: "Could not reply in Signal chat" in caplog.text)
+        assert "Untrusted identity: [number]" in caplog.text
+        assert ALICE_NUMBER.lstrip("+") not in caplog.text
+
     async def test_a_disappearing_chat_is_told_once(self, running: Open) -> None:
         b = await running()
         b.fake.deliver(ACCOUNT, b.fake.message(ALICE, "one", expiresInSeconds=3600))
@@ -3178,6 +3198,33 @@ class TestHealth:
             await _attention(row, _OneBridge(quiet.adapter)) or ""  # type: ignore[arg-type]
         )
         assert quiet.saved == []
+
+    async def test_an_install_back_whose_save_failed_is_saved_as_the_stream_reads(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        """The stream opens without waiting on that save, and nothing asks
+        who holds the account again until it reconnects, which can be days:
+        until it is saved, quiet copies tell the admin a working connection
+        was disconnected."""
+        b = await running(config=shared_config(), holder="nobody")
+        await until(lambda: b.adapter.adapter_state.get("install_missing") is True)
+        refused: list[dict[str, object]] = []
+
+        async def refuse_the_first_clear(state: dict[str, object]) -> None:
+            if state.get("install_missing") is False and not refused:
+                refused.append(state)
+                raise RuntimeError("the database is away")
+            b.saved.append(state)
+
+        b.adapter.set_adapter_state_persister(refuse_the_first_clear)
+        b.holder = "this_connection"
+        await until(lambda: fake.connected(ACCOUNT))
+        assert refused
+
+        fake.deliver(ACCOUNT, fake.message(ALICE, "hello"))
+        await until(lambda: b.messages)
+        assert b.adapter.adapter_state.get("install_missing") is False
+        assert b.saved[-1].get("install_missing") is False
 
 
 class TestNumberless:

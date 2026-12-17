@@ -1493,7 +1493,9 @@ class SignalAdapter(PlatformAdapter):
     async def _stream_open(self) -> None:
         """The stream carried an event, or stayed open long enough to count
         as open (`stream_settles_seconds`): only the stream itself says it
-        works."""
+        works. On the official app it opened only once this connection's
+        install held the account (`_until_installed`), which is stored again
+        here for a save of it that failed."""
         self._stream_opened = True
         self._stream_failures = 0
         if self._stream_trouble is not None:
@@ -1502,6 +1504,8 @@ class SignalAdapter(PlatformAdapter):
                 self._logged_account(),
             )
         await self._set_stream_trouble(None)
+        if self._config.shared:
+            await self._save_install_missing(False)
 
     async def _set_stream_trouble(self, trouble: str | None) -> None:
         if trouble != self._stream_trouble:
@@ -1632,7 +1636,9 @@ class SignalAdapter(PlatformAdapter):
         """Store whether this connection's install no longer holds its
         account, when it isn't what is stored already, for quiet copies to
         say (`attention`). Only while the bridge is surely held. A save that
-        fails is logged, and made again at the next ask."""
+        fails is logged, and made again at the next ask, or, for one that
+        found the install back, as the stream carries an event or settles
+        (`_stream_open`)."""
         if (
             bool(self.adapter_state.get("install_missing")) == missing
             or not self.still_holds()

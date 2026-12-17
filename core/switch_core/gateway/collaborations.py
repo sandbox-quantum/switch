@@ -277,10 +277,11 @@ def _installed_refusal(installs: list[MessagingInstall]) -> str:
     if platform == "signal":
         return (
             f"This messaging app was created by linking {where} to the "
-            f"official Signal app. Disconnect {them} under Installed apps "
-            "instead: that deletes Switch's copy of the account and removes "
-            "this messaging app. Then remove Switch under Linked devices on "
-            "the phone."
+            f"official Signal app. Disconnect {them} instead (Disconnect… in "
+            "this messaging app's menu under Messaging apps on the dashboard, "
+            "or Disconnect app… on Console's Messaging apps card): that "
+            "deletes Switch's copy of the account and removes this messaging "
+            "app. Then remove Switch under Linked devices on the phone."
         )
     if platform == "slack":
         effect = "revokes Switch's token at Slack and removes this messaging app"
