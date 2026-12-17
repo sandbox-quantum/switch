@@ -1090,6 +1090,13 @@ async def sweep_box_updates(
             decided: dict[str, Any] = {}
 
             async def decide(machine: CloudMachine, box: PendingBox = box) -> bool:
+                if (
+                    machine.woken_old_at is not None
+                    and now - machine.woken_old_at < CUT_IN
+                ):
+                    # Woken on its old image when a held wake ran out: its
+                    # message gets its reply before the box is stopped again.
+                    return False
                 if not await pending.still_pending(machine, target, now):
                     return False
                 fresh_generation = await rollout_generation(session_factory, target)

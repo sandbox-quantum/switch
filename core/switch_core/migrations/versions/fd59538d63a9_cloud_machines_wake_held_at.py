@@ -3,7 +3,8 @@
 A nullable `wake_held_at` column on `cloud_machines`: when Core held a wake of
 an asleep box behind on a critical box image update, so the operator moves it
 first and it never starts on the old image. Core wakes it once it runs the
-new image, or after `CRITICAL_WAKE_HOLD` anyway, with an alert.
+new image, or after `CRITICAL_WAKE_HOLD` anyway, with an alert. `woken_old_at` records that last case, so the update sweep
+doesn't put the box straight back to sleep before its reply can start.
 
 Expand only: a release from before this revision never reads the column.
 
@@ -30,7 +31,12 @@ def upgrade() -> None:
         "cloud_machines",
         sa.Column("wake_held_at", sa.DateTime(timezone=True), nullable=True),
     )
+    op.add_column(
+        "cloud_machines",
+        sa.Column("woken_old_at", sa.DateTime(timezone=True), nullable=True),
+    )
 
 
 def downgrade() -> None:
+    op.drop_column("cloud_machines", "woken_old_at")
     op.drop_column("cloud_machines", "wake_held_at")

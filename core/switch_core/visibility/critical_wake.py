@@ -126,6 +126,7 @@ async def release_held_wakes(
                             await session.commit()
                             continue
                         _expired(machine)
+                        machine.woken_old_at = now
                         late.append((machine.id, machine.box_generation or 0))
                     machine.wake_held_at = None
                     try:

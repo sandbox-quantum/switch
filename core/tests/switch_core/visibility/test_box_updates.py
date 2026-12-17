@@ -1727,3 +1727,37 @@ async def test_a_box_not_behind_on_critical_wakes_as_usual(
     await _critical_published(session_factory)
     on_it = await _asleep_on(session_factory, digest_of(U1_IMAGE))
     assert not await _hold(session_factory, on_it, T0 + timedelta(minutes=1))
+
+
+async def test_a_box_woken_on_its_old_image_after_the_hold_isn_t_stopped_again_at_once(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The hold ran out with a critical target current: the box wakes on its old image for its message, and the same
+    sweep (or the next) mustn't put it straight back to sleep before its reply can start. It's stopped as any box
+    behind on critical once it has had `CUT_IN` up."""
+    from switch_core.visibility.critical_wake import CRITICAL_WAKE_HOLD
+
+    await _critical_published(session_factory)
+    machine_id = await _asleep_on(session_factory, A_DIGEST)
+    at = T0 + timedelta(minutes=1)
+    assert await _hold(session_factory, machine_id, at)
+    async with session_factory() as session:
+        machine = await session.get(CloudMachine, machine_id)
+        box = PendingBox(machine_id, machine.owner_id, TENANT_ZERO_ID, False, A_DIGEST)
+    target = UpdateTarget(U1_IMAGE, "critical", T0)
+    pending = _Pending(target, [box])
+    late = at + CRITICAL_WAKE_HOLD
+    woken = await sweep_box_updates(
+        session_factory, pending, _Turns(), _Notices(), late
+    )
+    assert woken.woken == [machine_id] and woken.stopped == []
+    again = await sweep_box_updates(
+        session_factory, pending, _Turns(), _Notices(), late + timedelta(seconds=15)
+    )
+    assert again.stopped == []
+    assert await _state(session_factory, machine_id) == ("running", None)
+    await _reports(session_factory, machine_id, late + CUT_IN, image=A_DIGEST)
+    later = await sweep_box_updates(
+        session_factory, pending, _Turns(), _Notices(), late + CUT_IN
+    )
+    assert later.stopped == [machine_id]

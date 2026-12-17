@@ -937,6 +937,10 @@ class CloudMachine(Base):
     #: image update, so it's moved first and never starts on the old image
     #: (`visibility.box_updates.hold_for_critical`). Null: no wake held.
     wake_held_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When a held wake ran out and the box was woken on its old image anyway:
+    #: the update sweep leaves it awake for `CUT_IN` from then, so the message
+    #: that woke it gets its reply before the box is stopped for the update.
+    woken_old_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # When its owner last claimed it, new or brought back (`claim`): the
     # onboarding grace runs from here while it has no agents yet.
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
