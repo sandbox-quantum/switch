@@ -2201,7 +2201,6 @@ async def list_agent_skills(
     agent_id: str,
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
-    agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
 ) -> list[SkillSummary]:
     await _require_owned_agent(session, agent_id, user)
@@ -2278,7 +2277,6 @@ async def detach_skill_from_agent(
     skill_id: str,
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
-    agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
 ) -> Response:
     await _require_owned_agent(session, agent_id, user)

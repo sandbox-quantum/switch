@@ -321,8 +321,11 @@ def test_someone_elses_skill_arrives_under_a_header_the_server_wrote() -> None:
     @given(sent=_files())
     def check(sent: _Sent) -> None:
         _check(sent)
-        seen.update(sent.kinds)
-        seen["files"] += 1
+        # Only what the generator made is counted: a pinned file is there on
+        # every run, so it says nothing about the generator.
+        if sent not in _PINNED:
+            seen.update(sent.kinds)
+            seen["files"] += 1
 
     for sent in reversed(_PINNED):
         check = example(sent=sent)(check)
@@ -338,4 +341,5 @@ def test_someone_elses_skill_arrives_under_a_header_the_server_wrote() -> None:
         "no description on the row",
         "the header's description",
     ):
-        assert seen[kind] >= seen["files"] // 100, f"too few with {kind}: {dict(seen)}"
+        floor = max(1, seen["files"] // 100)
+        assert seen[kind] >= floor, f"too few with {kind}: {dict(seen)}"

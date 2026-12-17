@@ -71,6 +71,28 @@ class TestSkillValidation:
             with pytest.raises(ValidationError):
                 SkillCreateRequest(slug=bad, content="# hi")
 
+    def test_a_new_skill_is_held_to_the_file_count_and_total_size_limits(self) -> None:
+        set_skill_limits(SkillLimits(max_total_bytes=100, max_extra_files=2))
+        try:
+            # At both limits it is taken: 2 files, and 4 + 48 + 48 bytes.
+            SkillCreateRequest(
+                slug="fits", content="# hi", files={"a.md": "x" * 48, "b.md": "y" * 48}
+            )
+            with pytest.raises(ValidationError, match="at most 2 extra files"):
+                SkillCreateRequest(
+                    slug="too-many",
+                    content="# hi",
+                    files={"a.md": "1", "b.md": "2", "c.md": "3"},
+                )
+            with pytest.raises(ValidationError, match="at most 100 bytes"):
+                SkillCreateRequest(
+                    slug="too-big",
+                    content="# hi",
+                    files={"a.md": "x" * 48, "b.md": "y" * 49},
+                )
+        finally:
+            set_skill_limits(DEFAULT_SKILL_LIMITS)
+
 
 class TestSkillsCRUDAndAttachments:
     @pytest.mark.usefixtures("skill_storage_mode")
