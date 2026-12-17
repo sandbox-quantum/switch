@@ -79,16 +79,21 @@ version of their own to them without also giving them a release of their own.
   read whatever the Switch bot reads; checked at setup) makes a bot for
   each agent with that account, renames it with the agent and deactivates it
   when the agent is deleted, at the next sync if Switch was down; it never
-  stores the bots' keys, never takes over a bot someone else owns, and holds
-  the owner to the same rule at every sync. The agent's bot posts, edits,
+  stores the bots' keys, never takes over or deactivates a bot someone else
+  owns, and holds the owner to the same rule at every sync. An owner set
+  later who is an organization admin is given the bots made with the earlier
+  owner; with anyone else the connection says an admin has to move them. A
+  bot deactivated in Zulip is brought back at the next sync, and a sync that
+  left an agent without its bot is tried again every five minutes. The agent's bot posts, edits,
   uploads and votes; the Switch bot adds the 👀 for every agent, since Zulip
   lets only the account that added a reaction remove it. Direct messages stay
   with the Switch bot, and where an agent's bot can't post (a private channel
   it couldn't join, a channel whose posting rules leave it out, a bot
   deactivated in Zulip) the agent speaks through the Switch bot with its name
   in bold, as everywhere without an owner. Bot names follow Zulip's own rules,
-  unique names included, and renaming an agent to a name Zulip keeps for
-  another account is refused up front. A quote of an agent's post names it
+  unique names included, and renaming an agent, with or without a new
+  display name, to a name Zulip keeps for another account is refused up
+  front. A quote of an agent's post names it
   without addressing it, and a direct message to an agent's bot is answered
   with where the agent listens.
 - **A connection on a platform the server no longer offers is listed with
@@ -7446,7 +7451,8 @@ version of their own to them without also giving them a release of their own.
 - **Connect your own Zulip bot with a guided form:** the organization's
   address (checked for its name and version), then the bot's zuliprc pasted
   or dropped (read in the browser, never stored) or its email and key typed,
-  then Check, which shows the bot, its owner and how progress will show.
+  then a check that runs by itself and shows the bot, its owner and how
+  progress will show.
   Also in the dashboard. Zulip channels open at their https address.
 - **Zulip setup can give each agent a bot of its own:** an optional step after
   the bot's check takes the zuliprc of the Switch bot's owner or an
@@ -7454,7 +7460,9 @@ version of their own to them without also giving them a release of their own.
   given until it checks out or is removed.
 - **Agent bots… on a Zulip connection** in Messaging apps, also in the
   dashboard: give the zuliprc of the account that makes the agents' bots (a
-  new one, or the same with a new key), or turn agent bots off.
+  new one, or the same with a new key), or turn agent bots off. It says that
+  a new owner who is an organization admin is given the bots already made,
+  and that otherwise a Zulip admin has to move them.
 - **The Switch skill tells agents how to work in Zulip:** answer with the
   message's `thread_id`, or its `message_id` when it came without one, since
   a post with neither starts a new topic; name a person by their full name,

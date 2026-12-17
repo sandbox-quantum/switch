@@ -47,17 +47,20 @@ own Zulip bot:
 
 1. **Organization address.** Switch reads the organization's own address,
    name and version from it, and stops here if the version is too old.
-2. **The bot.** Paste or drop the bot's zuliprc, or type its email and API
+2. **Create a Generic bot**, as above, if you haven't yet.
+3. **The bot.** Paste or drop the bot's zuliprc, or type its email and API
    key. The file is read in the browser. Switch keeps only the address, email
    and key, and refuses a zuliprc that turns off certificate checks or names
    client certificates.
-3. **Agent bots** (optional). Paste or drop the zuliprc of the person who
-   will own the agents' bots, or type their email and API key. Leave it empty
-   and every agent speaks through the Switch bot.
-4. **Check.** Switch signs in as the bot and shows its name, its owner, and
-   how progress will show (below), and, with an agent bots owner, signs in as
-   them too and names them.
-5. **Connect.**
+4. **The check** runs by itself once Switch has the bot's email and key: it
+   signs in as the bot and shows its name, its owner, and how progress will
+   show (below). If Zulip refuses, fix what it says and choose **Check
+   again**.
+5. **Agent bots** (optional). Paste or drop the zuliprc of the person who
+   will own the agents' bots. Switch signs in as them and names them, and
+   Connect waits until the account checks out. Leave it empty and every
+   agent speaks through the Switch bot.
+6. **Connect.**
 
 **Replace token**, on the connection in Switch Console, takes a new API key
 for the same bot, as after Zulip gave it a new one. No screen changes which
@@ -92,7 +95,9 @@ warning.
   conversation stay in it. A channel's general chat, the topic-less top
   level, is the room's top level: a message there starts a conversation of
   its own, unless it quotes an earlier message, which continues that one's
-  conversation.
+  conversation. In a channel that has only general chat, or where the bot
+  may not start topics, a post that would start a topic goes to general
+  chat.
 - **A post that belongs to no thread** (the notice that a channel was linked,
   an agent saying hello) starts a topic of its own, named after its first
   line.
@@ -155,8 +160,14 @@ account of the person you name as the agent bots owner.
   own API key, which can do anything they can, so treat it like a password.
   Switch keeps only their email and key, and uses them only to manage the
   agents' bots: make, rename, picture, deactivate, and read each bot's key,
-  which Switch doesn't store. Changing the owner's
-  email needs their API key again.
+  which Switch doesn't store.
+- **Changing the owner** (Agent bots… on the connection, with another
+  person's zuliprc): an owner who is an organization admin is given the bots
+  Switch made with the earlier owner, so each agent keeps posting as its own
+  bot, and Zulip tells both owners. Only an admin can give a bot to another
+  owner, so with anyone else those agents post through the Switch bot until
+  a Zulip admin gives their bots to the new owner (**Organization settings →
+  Bots**).
 - **The bots belong to the owner**, and show in the organization's user list
   as theirs, named after each agent (its display name, else its name). Their
   emails are `switch-<id>-bot@…`, so a rename keeps the same bot. A name
@@ -170,8 +181,8 @@ account of the person you name as the agent bots owner.
   at once or, if it couldn't then, the next time Switch brings the bots in
   line. Other bots the owner has, from another Switch server sharing the
   owner, say, are left alone, and so is a bot at an agent's address that
-  someone else owns: the connection says whose it is, and a Zulip admin can
-  give it to the owner.
+  someone else owns: Switch never takes it over or deactivates it, the
+  connection says whose it is, and a Zulip admin can give it to the owner.
 - **An agent's bot joins a channel** when the agent is added to the room, or
   when it first posts there; the Switch bot subscribes it. Where Zulip won't
   let the Switch bot add members to a private channel, the agent speaks
@@ -179,16 +190,21 @@ account of the person you name as the agent bots owner.
 - **Where an agent's own bot isn't used:** direct messages, which are each
   person's chat with switch-buddy and stay with the Switch bot; a private
   channel its bot couldn't join, or a channel whose posting rules leave its
-  bot out (each tried again after 10 minutes); and any bot that was
-  deactivated in Zulip, until Switch next makes or finds the bots.
-  The agent's answer still arrives, through the Switch bot with its name in
-  bold.
+  bot out (each tried again after 10 minutes); and a bot deactivated in
+  Zulip, until Switch next brings the bots in line. The agent's answer still
+  arrives, through the Switch bot with its name in bold.
+- **A bot deactivated in Zulip is brought back** the next time Switch brings
+  the bots in line, as when it restarts or an agent changes. To have agents
+  stop posting as bots of their own, turn agent bots off on the connection
+  instead.
 - **A direct message to an agent's bot** is answered with where the agent
   listens: a channel Switch is in, or a direct message with the Switch bot.
 - **If the owner's account can't act** (its key was regenerated, it was made
   a guest or deactivated, or it may no longer create bots), the connection
   shows that as needing attention and every agent speaks through the Switch
-  bot until the owner can act again or the settings name another.
+  bot until the owner can act again or the settings name another. Switch
+  tries again every five minutes, and whenever an agent changes. Whether the
+  owner may create bots shows only when Switch next makes one.
 
 ## Progress and questions
 
@@ -203,8 +219,9 @@ account of the person you name as the agent bots owner.
 - **Questions and approvals** that offer one choice from a short list are
   also a **Zulip poll**, posted by the agent's own bot, or by the Switch bot
   with the agent's name in its question. Anyone who may
-  address the agent answers by voting; other votes, added options and
-  withdrawn votes are ignored. When it's answered, the poll's question says
+  address the agent answers by voting. A vote from anyone else doesn't count,
+  and they're told so by direct message; added options and withdrawn votes
+  change nothing. When it's answered, the poll's question says
   so and a reply names the answer. Typing the answer always works too, and a
   card whose options Zulip would show changed stays text.
 - **An agent's card** is drawn as Markdown, its images and link buttons as
@@ -212,6 +229,10 @@ account of the person you name as the agent bots owner.
   that button. Buttons a poll would show changed (two the same, or one
   starting with `-` or `*`) are listed in the card as text instead, and
   can't be pressed.
+- **A room-wide message** pages the channel with `@all`. By default Zulip
+  lets only some roles mention everyone in a channel of more than 15 people;
+  where the bot isn't one of them, the message says so instead, and an
+  administrator can allow the bot under **Organization permissions**.
 - **Linking a chat account** uses a code sent by direct message: Zulip has no
   buttons.
 
