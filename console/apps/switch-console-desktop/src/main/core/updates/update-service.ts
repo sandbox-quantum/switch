@@ -8,13 +8,7 @@ import { resolveAppVersion } from '@main/core/app/utils';
 import { trackEvent } from '@main/core/telemetry/telemetry-service';
 import { events } from '@main/lib/events';
 import { log } from '@main/lib/logger';
-import {
-  IS_CANARY,
-  PRODUCT_NAME,
-  RELEASE_REPO_NAME,
-  RELEASE_REPO_OWNER,
-  UPDATE_CHANNEL,
-} from '@shared/app-identity';
+import { IS_CANARY, PRODUCT_NAME, UPDATE_CHANNEL } from '@shared/app-identity';
 import type { UpdateTrigger } from '@shared/core/telemetry/reporting';
 import {
   updateAvailableEvent,
@@ -28,7 +22,6 @@ import {
   updateProgressEvent,
 } from '@shared/events/updateEvents';
 import { switchConsoleReleaseApiUrl, switchConsoleReleaseUrl } from '@shared/urls';
-import { resolveCanaryFeedUrl } from './canary-feed';
 import {
   FAKE_UPDATE_VERSION_ENV_VAR,
   FakeUpdateDriver,
@@ -40,6 +33,7 @@ import {
 import { isTranslocated } from './install-preflight';
 import { manualDownloadUrl } from './manual-download';
 import { type PendingHandover, pendingInstall } from './pending-install';
+import { resolveFeedUrl } from './release-feed';
 import { formatUpdaterError, sanitizeUpdaterLogArgs, updaterErrorCode } from './utils';
 
 const { autoUpdater } = _electronUpdater;
@@ -465,23 +459,17 @@ class UpdateService implements IInitializable, IDisposable {
 
     if (this.fake) return this.fake.check();
 
-    if (IS_CANARY) {
-      let url: string;
-      try {
-        url = await resolveCanaryFeedUrl();
-      } catch (error) {
-        // The updater never runs, so its error listener cannot report this.
-        this.signals.failed(error);
-        throw error;
-      }
-      autoUpdater.setFeedURL({ provider: 'generic', url, channel: 'canary' });
-    } else {
-      autoUpdater.setFeedURL({
-        provider: 'github',
-        owner: RELEASE_REPO_OWNER,
-        repo: RELEASE_REPO_NAME,
-      });
+    let url: string;
+    try {
+      url = await resolveFeedUrl(IS_CANARY);
+    } catch (error) {
+      // The updater never runs, so its error listener cannot report this.
+      this.signals.failed(error);
+      throw error;
     }
+    autoUpdater.setFeedURL(
+      IS_CANARY ? { provider: 'generic', url, channel: 'canary' } : { provider: 'generic', url }
+    );
 
     log.info('Checking for updates...', {
       channel: UPDATE_CHANNEL,

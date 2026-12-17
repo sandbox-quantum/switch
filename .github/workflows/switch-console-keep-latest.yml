@@ -1,0 +1,62 @@
+# Keeps the newest stable Switch Console release marked Latest on GitHub.
+#
+# This repo publishes the releases of every Switch component, and GitHub has
+# one Latest. Switch Console builds up to 0.42.0 update from whichever release
+# holds it (electron-updater's GitHub provider reads `/releases/latest`), and
+# the README's download links point at `/releases/latest/download/...`. A core
+# `switch-v*` release is published with the mark by default and carries no
+# installers or `latest*.yml`, so every installed Console then fails its update
+# check with a 404 on `latest-mac.yml` until the next Console release.
+#
+# Newer builds look up their own release, but installed copies keep reading
+# Latest. So whenever a release is published or edited and Latest is not a
+# stable Switch Console release, this hands the mark back to the newest one.
+# An edit made here with GITHUB_TOKEN triggers no workflow, so it cannot loop.
+
+on:
+  release:
+    types: [published, released, edited]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: switch-console-keep-latest
+  cancel-in-progress: false
+
+jobs:
+  keep-latest:
+    name: Keep Switch Console as Latest
+    runs-on: ubuntu-latest
+    steps:
+      - name: Hand Latest back to the newest stable Switch Console release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          echo "Latest is $latest"
+          if [[ "$latest" =~ ^switch-console-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Latest is already a stable Switch Console release."
+            exit 0
+          fi
+
+          console="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 500 \
+            --exclude-drafts --exclude-pre-releases \
+            --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | test("^switch-console-v[0-9]+\\.[0-9]+\\.[0-9]+$"))]
+                  | sort_by(.createdAt) | last | .tagName // empty')"
+          if [ -z "$console" ]; then
+            echo "::error::$latest is Latest and no published stable Switch Console release was found to hand the mark back to. Installed Switch Console apps cannot update until one is."
+            exit 1
+          fi
+
+          echo "Marking $console Latest in place of $latest"
+          gh release edit "$console" --repo "$GITHUB_REPOSITORY" --latest
+          now="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          if [ "$now" != "$console" ]; then
+            echo "::error::Marked $console Latest, but GitHub still reports $now."
+            exit 1
+          fi
+          echo "::notice::$latest had taken Latest; handed it back to $console so installed Switch Console apps keep updating."
