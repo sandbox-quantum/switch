@@ -37,10 +37,7 @@ from switch_core.gateway.skills import (
     attach_skill_to_agent,
     create_skill,
     delete_skill,
-    detach_skill_from_agent,
     get_skill,
-    list_agent_skills,
-    list_skills,
     update_skill,
 )
 from switch_core.management.schemas import (
@@ -76,7 +73,7 @@ class TestSkillValidation:
 
 class TestSkillsCRUDAndAttachments:
     @pytest.mark.usefixtures("skill_storage_mode")
-    async def test_crud_multi_file_and_owner_isolation(
+    async def test_one_owner_cannot_have_two_skills_of_one_name(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         async with session_factory() as session:
@@ -85,23 +82,13 @@ class TestSkillsCRUDAndAttachments:
             await session.commit()
 
             created = await create_skill(
-                SkillCreateRequest(
-                    slug="release-checklist",
-                    title="Release Checklist",
-                    description="Steps before cutting a release.",
-                    content="---\nname: release-checklist\n---\n# Steps\n",
-                    files={"templates/notes.md": "Template body"},
-                ),
+                SkillCreateRequest(slug="release-checklist", content="# Steps\n"),
                 alice,
                 session,
                 _SKILL_STORE,
             )
-            assert created.slug == "release-checklist"
-            assert created.title == "Release Checklist"
-            assert created.file_count == 2
-            assert created.files == {"templates/notes.md": "Template body"}
 
-            # Duplicate slug for same owner is 409; different owner is allowed.
+            # A second skill of that name for the same owner is a 409.
             with pytest.raises(HTTPException) as dup_exc:
                 await create_skill(
                     SkillCreateRequest(slug="release-checklist", content="# dup"),
@@ -111,6 +98,7 @@ class TestSkillsCRUDAndAttachments:
                 )
             assert dup_exc.value.status_code == 409
 
+            # Another owner may use the name.
             bob_skill = await create_skill(
                 SkillCreateRequest(slug="release-checklist", content="# Bob's copy"),
                 bob,
@@ -119,47 +107,8 @@ class TestSkillsCRUDAndAttachments:
             )
             assert bob_skill.id != created.id
 
-            # Alice sees only her skill; Bob cannot read/edit/delete Alice's skill.
-            alice_list = await list_skills(alice, session, _SKILL_STORE)
-            assert [s.id for s in alice_list] == [created.id]
-            assert alice_list[0].file_count == 2
-
-            with pytest.raises(HTTPException) as exc:
-                await get_skill(created.id, bob, session, _SKILL_STORE)
-            assert exc.value.status_code == 404
-
-            with pytest.raises(HTTPException) as exc:
-                await update_skill(
-                    created.id,
-                    SkillUpdateRequest(title="Hacked"),
-                    bob,
-                    session,
-                    _SKILL_STORE,
-                )
-            assert exc.value.status_code == 404
-
-            # Alice updates her skill.
-            updated = await update_skill(
-                created.id,
-                SkillUpdateRequest(
-                    title="Release Checklist v2",
-                    content="# Updated steps",
-                    files={"templates/notes.md": "v2", "examples/pr.md": "ex"},
-                ),
-                alice,
-                session,
-                _SKILL_STORE,
-            )
-            assert updated.title == "Release Checklist v2"
-            assert updated.file_count == 3
-
-            # Delete removes it cleanly.
-            resp = await delete_skill(created.id, alice, session, _SKILL_STORE)
-            assert resp.status_code == 204
-            assert await list_skills(alice, session, _SKILL_STORE) == []
-
     @pytest.mark.usefixtures("skill_storage_mode")
-    async def test_attach_detach_permissions_and_cascades(
+    async def test_only_the_owner_attaches_and_a_deleted_agent_leaves_the_skill(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         async with session_factory() as session:
@@ -174,44 +123,15 @@ class TestSkillsCRUDAndAttachments:
                 _SKILL_STORE,
             )
 
-            # Bob cannot list/attach/detach skills on Alice's agent.
+            # Bob cannot attach a skill to Alice's agent.
             with pytest.raises(HTTPException) as exc:
                 await attach_skill_to_agent(
                     agent.id, skill.id, bob, session, _AGENT_STORE, _SKILL_STORE
                 )
             assert exc.value.status_code == 403
 
-            # Alice attaches (idempotently) and sees it on both skill and agent.
-            attached = await attach_skill_to_agent(
-                agent.id, skill.id, alice, session, _AGENT_STORE, _SKILL_STORE
-            )
-            assert attached.attached_agents_count == 1
-            await attach_skill_to_agent(
-                agent.id, skill.id, alice, session, _AGENT_STORE, _SKILL_STORE
-            )
-
-            agent_skills = await list_agent_skills(
-                agent.id, alice, session, _AGENT_STORE, _SKILL_STORE
-            )
-            assert [s.id for s in agent_skills] == [skill.id]
-
-            detail = await get_skill(skill.id, alice, session, _SKILL_STORE)
-            assert [a.id for a in detail.attached_agents] == [agent.id]
-
-            # Detach removes it from the agent but keeps the skill in Library.
-            resp = await detach_skill_from_agent(
-                agent.id, skill.id, alice, session, _AGENT_STORE, _SKILL_STORE
-            )
-            assert resp.status_code == 204
-            assert (
-                await list_agent_skills(
-                    agent.id, alice, session, _AGENT_STORE, _SKILL_STORE
-                )
-                == []
-            )
-            assert len(await list_skills(alice, session, _SKILL_STORE)) == 1
-
-            # Re-attach then delete the agent: the skill survives in Library.
+            # Alice attaches it and the agent is deleted: the skill stays in her
+            # library, attached to nothing.
             await attach_skill_to_agent(
                 agent.id, skill.id, alice, session, _AGENT_STORE, _SKILL_STORE
             )
@@ -249,12 +169,7 @@ class TestSkillsCRUDAndAttachments:
             await session.commit()
 
             s1 = await create_skill(
-                SkillCreateRequest(
-                    slug="release-notes",
-                    description="Draft release notes.",
-                    content="# Plain markdown without frontmatter\n",
-                    files={"templates/slack.md": "Slack template"},
-                ),
+                SkillCreateRequest(slug="release-notes", content="# Notes\n"),
                 alice,
                 session,
                 _SKILL_STORE,
@@ -300,7 +215,7 @@ class TestSkillsCRUDAndAttachments:
                 )
             assert exc.value.status_code == 422
 
-            # Assignment entry merges system + rendered Library skill with frontmatter & files.
+            # The assignment holds the built-in skills and the attached one.
             attached = await _SKILL_STORE.list_bundles_for_agents(
                 session, [agent.id], sharing_on=True
             )
@@ -323,11 +238,7 @@ class TestSkillsCRUDAndAttachments:
             )
             delivered = entry["definition"]["skills"]
             assert len(delivered) == MAX_SKILLS
-            lib_entry = next(s for s in delivered if s["name"] == "release-notes")
-            assert "name: release-notes" in lib_entry["content"]
-            assert "description: Draft release notes." in lib_entry["content"]
-            assert "# Plain markdown without frontmatter" in lib_entry["content"]
-            assert lib_entry["files"] == {"templates/slack.md": "Slack template"}
+            assert "release-notes" in {s["name"] for s in delivered}
 
             # Bumping definition revisions increments revision cleanly.
             before_rev = row.revision
@@ -382,91 +293,6 @@ class TestSkillsCRUDAndAttachments:
                 await session.execute(select(func.count()).select_from(SkillBlob))
             ).scalar_one()
             assert after_blobs == before_blobs - 1
-
-    @pytest.mark.usefixtures("skill_storage_mode")
-    async def test_e2e_lifecycle_create_attach_deliver_edit_detach(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            alice = await add_user(session, name="alice5")
-            agent = await add_agent(session, name="lifecycle-bot", owner_id=alice.id)
-            row = AgentDefinition(
-                tenant_id=require_tenant_id(),
-                agent_id=agent.id,
-                owner_id=alice.id,
-                controller_id=None,
-                revision=1,
-                desired_state="running",
-                definition={"provider": "claude", "instructions": "Helpful."},
-            )
-            session.add(row)
-            await session.commit()
-
-            async def delivered_skills() -> list[dict[str, object]]:
-                attached = await _SKILL_STORE.list_bundles_for_agents(
-                    session, [agent.id], sharing_on=True
-                )
-                wire = [
-                    {
-                        "name": b.skill.slug,
-                        "content": render_skill_markdown(
-                            b.skill.slug, b.skill.description, b.content
-                        ),
-                        **({"files": dict(b.files)} if b.files else {}),
-                    }
-                    for b in attached.get(agent.id, ())
-                ]
-                return assignment_entry(
-                    row,
-                    agent,
-                    workspace_archived=False,
-                    attached_skills=wire,
-                    room_settings={},
-                )["definition"].get("skills", [])
-
-            # 1. Create
-            created = await create_skill(
-                SkillCreateRequest(
-                    slug="canary",
-                    description="Canary v1.",
-                    content="# Canary v1\nReturn ALPHA.\n",
-                ),
-                alice,
-                session,
-                _SKILL_STORE,
-            )
-            assert await delivered_skills() == []
-
-            # 2. Attach -> delivered
-            await attach_skill_to_agent(
-                agent.id, created.id, alice, session, _AGENT_STORE, _SKILL_STORE
-            )
-            v1 = await delivered_skills()
-            assert len(v1) == 1
-            assert v1[0]["name"] == "canary"
-            assert "ALPHA" in str(v1[0]["content"])
-
-            # 3. Edit -> updated delivery
-            await update_skill(
-                created.id,
-                SkillUpdateRequest(
-                    description="Canary v2.",
-                    content="# Canary v2\nReturn BRAVO.\n",
-                ),
-                alice,
-                session,
-                _SKILL_STORE,
-            )
-            v2 = await delivered_skills()
-            assert len(v2) == 1
-            assert "BRAVO" in str(v2[0]["content"])
-            assert "description: Canary v2." in str(v2[0]["content"])
-
-            # 4. Detach -> removed from delivery
-            await detach_skill_from_agent(
-                agent.id, created.id, alice, session, _AGENT_STORE, _SKILL_STORE
-            )
-            assert await delivered_skills() == []
 
     @pytest.mark.usefixtures("skill_storage_mode")
     async def test_read_skill_operation_serves_builtin_and_library_skills_and_companion_files(

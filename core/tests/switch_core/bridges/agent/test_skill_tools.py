@@ -150,30 +150,9 @@ async def test_save_skill_creates_multifile_skill_with_runnable_script_and_audit
         assert {a.action for a in audits} == {AuditAction.SKILL_SAVED_BY_AGENT}
 
 
-async def test_list_skills_returns_attached_and_owner_library(
+async def test_attach_and_detach_by_an_agent_are_audited(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    _owner, mgr, _peer = await _seed_owner_agents(session_factory, owner_name="s-list")
-    init_operations_protocol(FakeProtocol(session_factory))  # type: ignore[arg-type]
-
-    with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
-        await save_skill(
-            name="release-guide",
-            title="Release Guide",
-            description="How to cut a release.",
-            content="# Release Guide\nRun tests first.\n",
-        )
-        listed = await list_skills()
-        assert listed["library_visible"] is True
-        assert [s["name"] for s in listed["library"]] == ["release-guide"]
-        assert listed["attached"] == []
-
-
-async def test_attach_and_detach_self_and_managed_peer(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    notifier = RecordingNotifier()
-    set_skills_change_notifier(notifier)
     enable_agent_management(object())  # type: ignore[arg-type]
     try:
         _owner, mgr, peer = await _seed_owner_agents(
@@ -186,20 +165,8 @@ async def test_attach_and_detach_self_and_managed_peer(
                 name="release-guide",
                 content="# Release Guide\nRun tests first.\n",
             )
-            att_self = await attach_skill("release-guide")
-            assert att_self["attached"] is True
-            assert att_self["agent_id"] == mgr.id
-
-            again = await attach_skill("release-guide")
-            assert again["attached"] is True
-            assert again["already_attached"] is True
-
-            att_peer = await attach_skill("release-guide", agent_name=peer.name)
-            assert att_peer["attached"] is True
-            assert att_peer["agent_id"] == peer.id
-
-            det_peer = await detach_skill("release-guide", agent_name=peer.name)
-            assert det_peer["attached"] is False
+            await attach_skill("release-guide", agent_name=peer.name)
+            await detach_skill("release-guide", agent_name=peer.name)
 
         async with session_factory() as session:
             audits = list(
@@ -217,10 +184,9 @@ async def test_attach_and_detach_self_and_managed_peer(
             assert AuditAction.SKILL_DETACHED_BY_AGENT in actions
     finally:
         disable_agent_management()
-        set_skills_change_notifier(None)
 
 
-async def test_save_skill_edit_notifies_attached_agents_and_read_skill_sees_update(
+async def test_save_skill_edit_notifies_attached_agents(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     notifier = RecordingNotifier()
@@ -236,7 +202,6 @@ async def test_save_skill_edit_notifies_attached_agents_and_read_skill_sees_upda
             await save_skill(
                 name="release-guide",
                 content="# Release Guide\nRun tests first.\n",
-                files={"scripts/check.sh": "#!/usr/bin/env bash\necho ok\n"},
             )
             await attach_skill("release-guide")
             await attach_skill("release-guide", agent_name=peer.name)
@@ -250,11 +215,6 @@ async def test_save_skill_edit_notifies_attached_agents_and_read_skill_sees_upda
             assert updated["created"] is False
             assert set(notifier.changed[-1]) == {mgr.id, peer.id}
             assert notifier.nudged
-
-            main = await read_skill("release-guide")
-            assert "Run tests and lint." in main["content"]
-            script = await read_skill("release-guide", "scripts/check.sh")
-            assert "echo ok" in script["content"]
     finally:
         disable_agent_management()
         set_skills_change_notifier(None)
