@@ -1227,3 +1227,17 @@ def test_with_unreadable_progress_nothing_moves_even_at_core_s_request() -> None
         clock.now += CRITICAL_RECHECK_S
     assert op._rollout_held and rollout_kube.written == []
     assert op._core.__dict__.get("health_asked", []) == []
+
+
+def test_an_operator_that_lost_its_count_carries_on_from_core_s() -> None:
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A}
+    op = operator(kube, RolloutKube([BOX_A]), Clock(), rollout={})
+    op._core.health = lambda report: {
+        "image": report["image"],
+        "healthy": [],
+        "not_healthy": [],
+        "generation": 3,
+    }
+    op.run_once()
+    assert op._rollout.generation == 3

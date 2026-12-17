@@ -98,10 +98,14 @@ async def record_notified(
         stop_at=stop_at,
         generation=generation,
     )
-    earlier = func.coalesce(BoxUpdateRow.generation, 0) != generation
+    # A row from an earlier generation takes the notice; one from a later
+    # generation (written by a Core process ahead of this one) is never taken
+    # back.
+    earlier = func.coalesce(BoxUpdateRow.generation, 0) < generation
     takes = BoxUpdateRow.notified_at.is_(None) | earlier
     if stale_before is not None:
         takes = takes | (BoxUpdateRow.notified_at < stale_before)
+    takes = takes & (func.coalesce(BoxUpdateRow.generation, 0) <= generation)
     inserted = await session.scalar(
         statement.on_conflict_do_update(
             index_elements=["machine_id", "image"],
@@ -140,7 +144,7 @@ async def record_movable(
         movable_at=now,
         generation=generation,
     )
-    earlier = func.coalesce(BoxUpdateRow.generation, 0) != generation
+    earlier = func.coalesce(BoxUpdateRow.generation, 0) < generation
     movable_at = await session.scalar(
         statement.on_conflict_do_update(
             index_elements=["machine_id", "image"],
@@ -152,8 +156,17 @@ async def record_movable(
                 "stop_at": case((earlier, None), else_=BoxUpdateRow.stop_at),
                 "generation": generation,
             },
+            # Never back to an earlier generation (a Core process behind this
+            # row's writer): its turn stands as written.
+            where=func.coalesce(BoxUpdateRow.generation, 0) <= generation,
         ).returning(BoxUpdateRow.movable_at)
     )
+    if movable_at is None:
+        movable_at = await session.scalar(
+            select(BoxUpdateRow.movable_at).where(
+                BoxUpdateRow.machine_id == machine_id, BoxUpdateRow.image == image
+            )
+        )
     if movable_at is None:
         raise RuntimeError("the box update record wasn't written")
     return movable_at

@@ -360,3 +360,23 @@ def test_a_box_never_seen_running_isn_t_healthy() -> None:
     unseen = _machine()
     unseen.running_observed_at = None
     assert not runs_healthy(unseen, SHORT, NOW)
+
+
+async def test_core_answers_the_count_it_keeps_when_an_operator_sends_a_lower_one(
+    provisioner_app,  # noqa: F811
+) -> None:
+    from switch_core.db.stores.hosted_pool_store import record_operator
+
+    app = provisioner_app
+    async with app.factory() as session:
+        await record_operator(
+            session, template_revision=None, capabilities=[], now=datetime.now(UTC)
+        )
+        await session.commit()
+    for sent, answered in ((3, 3), (1, 3)):
+        answer = await app.client.post(
+            "/hosted-provisioner/rollout/health",
+            json={"image": SHORT, "check": [], "generation": sent},
+            headers=_bearer(PROVISIONER),
+        )
+        assert answer.json()["generation"] == answered

@@ -2945,7 +2945,12 @@ class BoxOperator:
                 held[:MAX_HEALTH_ASKED],
                 now,
             )
-        if answer.get("generation") == self._rollout.generation:
+        kept = answer.get("generation")
+        if isinstance(kept, int) and not isinstance(kept, bool) and kept > self._rollout.generation:
+            # Core kept a later count for this target (this operator lost its own): carry on from it.
+            self._rollout.generation = kept
+            generation = (self._config.image, kept)
+        if kept == self._rollout.generation:
             self._generation_told = generation
         if canaries:
             self._canaries_checked_for = self._config.image

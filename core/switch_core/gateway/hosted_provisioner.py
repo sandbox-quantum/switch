@@ -428,8 +428,9 @@ async def rollout_health(
     if key is None:
         return RolloutHealthAnswer(image=body.image, healthy=[], not_healthy=[])
     now = datetime.now(UTC)
+    kept: int | None = body.generation
     if body.generation is not None:
-        await hosted_pool_store.record_rollout_generation(
+        kept = await hosted_pool_store.record_rollout_generation(
             session, body.image, body.generation
         )
     if body.urgency is not None:
@@ -465,7 +466,7 @@ async def rollout_health(
         never_ran=health.never_ran,
         owners=health.owners,
         customer_canaries=customers,
-        generation=body.generation,
+        generation=kept if kept is not None else body.generation,
         move_first=first,
     )
 
