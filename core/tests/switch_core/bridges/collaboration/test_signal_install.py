@@ -55,19 +55,22 @@ def installer(fake: FakeSignalCli) -> SignalInstaller:
 
 class TestRelease:
     async def test_it_deletes_the_daemons_copy_even_while_registered(
-        self, fake: FakeSignalCli
+        self, rls_harness: RLSHarness, fake: FakeSignalCli
     ) -> None:
+        world = await make_world(rls_harness, fake)
         fake.add_account(ACI_A, NUMBER_A)
-        await installer(fake).release(external_workspace_id=ACI_A)
+        await world.installer.release(external_workspace_id=ACI_A)
         assert fake.sent("deleteLocalAccountData") == [
             {"ignoreRegistered": True, "account": ACI_A}
         ]
         assert ACI_A not in fake.accounts
 
-    async def test_releasing_twice_is_done_once(self, fake: FakeSignalCli) -> None:
+    async def test_releasing_twice_is_done_once(
+        self, rls_harness: RLSHarness, fake: FakeSignalCli
+    ) -> None:
         fake.add_account(ACI_A, NUMBER_A)
         fake.add_account(ACI_B, None)
-        app = installer(fake)
+        app = (await make_world(rls_harness, fake)).installer
         await app.release(external_workspace_id=ACI_A)
         await app.release(external_workspace_id=ACI_A)
         assert ACI_A not in fake.accounts

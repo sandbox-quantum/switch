@@ -48,6 +48,7 @@ from switch_core.db.models import (
     MessagingDaemonUpkeep,
 )
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.messaging_install_store import INSTALL_DISCONNECTED
 from switch_core.db.stores.messaging_link_lease_store import UPKEEP_HOLDER
 from switch_core.observability.catalogue import (
     SIGNAL_ACCOUNTS_DELETED,
@@ -342,6 +343,61 @@ class TestHealth:
         assert sorted((install.tenant_id, install.aci) for install in installs) == (
             sorted([(world.tenant_a, ACI_A), (world.tenant_b, ACI_B)])
         )
+
+
+class TestAccountsSwitchDeleted:
+    """An account Switch deleted from the daemon, that no workspace holds
+    after: the daemon leaving it out is what Switch asked for, so nobody is
+    told to look into it. What is known of it is kept as long as of any
+    account the daemon leaves out, should the daemon have held it unloaded,
+    so that the deletion found nothing."""
+
+    async def _linked(self, world: World, aci: str) -> None:
+        world.fake.add_account(aci, NUMBER_A)
+        async with world.factory() as session:
+            await world.daemon_accounts.record_linked(session, daemon="server", aci=aci)
+            await session.commit()
+
+    async def test_on_disconnect(self, world: World) -> None:
+        await self._linked(world, ACI_A)
+        install_id = await world.install(world.tenant_a, ACI_A, user_id=world.admin_a)
+        await world.upkeep.run_once()
+
+        await world.installer.release(external_workspace_id=ACI_A)
+        async with tenant_session(world.factory, world.tenant_a) as session:
+            await world.installs.end(
+                session, install_id=install_id, status=INSTALL_DISCONNECTED
+            )
+            await session.commit()
+
+        assert deleted(world.fake) == [ACI_A]
+        assert (await world.upkeep.run_once()).left_out == []
+        assert ACI_A in await linked_by_switch(world)
+
+    async def test_once_a_link_it_stopped_waiting_on_made_it(
+        self, world: World
+    ) -> None:
+        world.fake.link_gate = asyncio.Event()
+        world.fake.next_link = (ACI_A, NUMBER_A)
+        started = await world.links.start(
+            tenant_id=world.tenant_a, user_id=world.admin_a, target=None
+        )
+        await world.fake.finishing.wait()
+        await world.links.cancel(tenant_id=world.tenant_a, flow_id=started.id)
+        world.fake.link_gate.set()
+        await world.settle()
+
+        assert deleted(world.fake) == [ACI_A]
+        assert (await world.upkeep.run_once()).left_out == []
+        assert ACI_A in await linked_by_switch(world)
+
+    async def test_by_the_sweep(self, world: World) -> None:
+        await self._linked(world, ACI_A)
+        await date_record(world, ACI_A, timedelta(hours=2))
+        assert (await world.upkeep.run_once()).deleted_abandoned == [ACI_A]
+
+        assert (await world.upkeep.run_once()).left_out == []
+        assert ACI_A in await linked_by_switch(world)
 
 
 class TestAbandonedLinks:

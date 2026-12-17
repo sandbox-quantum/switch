@@ -50,7 +50,9 @@ from switch_core.bridges.collaboration.signal.daemon import (
 from switch_core.db.models import CollaborationBridge, MessagingInstall
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
+from switch_core.db.stores.messaging_daemon_store import MessagingDaemonStore
 from switch_core.db.stores.messaging_install_store import MessagingInstallStore
+from switch_core.db.stores.messaging_link_lease_store import SERVER_DAEMON
 from switch_core.db.tenant_lookup import tenant_of_messaging_install
 
 logger = logging.getLogger(__name__)
@@ -152,6 +154,7 @@ class SignalInstaller(MessagingAppInstaller):
         self._session_factory = session_factory
         self._installs = installs
         self._bridges = CollaborationBridgeStore()
+        self._daemon_accounts = MessagingDaemonStore()
 
     @property
     def daemon(self) -> SignalDaemon:
@@ -213,8 +216,10 @@ class SignalInstaller(MessagingAppInstaller):
 
     async def release(self, *, external_workspace_id: str) -> None:
         """Delete the daemon's copy of the account: its keys, sessions and
-        messages. Already gone counts as done. Any other failure leaves the
-        keys on the daemon and refuses the disconnect, to be tried again."""
+        messages, and note that Switch deleted it, so the upkeep does not
+        take the daemon leaving it out for a fault. Already gone counts as
+        done. Any other failure leaves the keys on the daemon and refuses the
+        disconnect, to be tried again."""
         try:
             await self._daemon.delete_local_account_data(external_workspace_id)
         except SignalDaemonError as exc:
@@ -229,6 +234,11 @@ class SignalInstaller(MessagingAppInstaller):
                 f"account {external_workspace_id} ({exc!r}). Its keys are still "
                 "on the daemon; disconnect again to retry."
             ) from exc
+        async with self._session_factory() as session:
+            await self._daemon_accounts.note_deleted(
+                session, daemon=SERVER_DAEMON, aci=external_workspace_id
+            )
+            await session.commit()
         logger.info(
             "Deleted Signal account %s from the server's daemon",
             external_workspace_id,

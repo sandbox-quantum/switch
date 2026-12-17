@@ -199,6 +199,35 @@ async def test_listed_or_linked_again_it_is_no_longer_missing(
     )
 
 
+async def test_one_switch_deleted_is_missing_from_then_on(
+    rls_harness: RLSHarness,
+) -> None:
+    """No listing leaving it out is news, and one asked for before the
+    deletion, which still named it, does not bring it back. One asked for
+    after that names it does: the daemon held it unloaded, so the deletion
+    found nothing."""
+    daemon = _daemon()
+    store = MessagingDaemonStore()
+    before = await _now(rls_harness)
+    await _note(rls_harness, daemon, {"aci-1"}, before)
+    async with rls_harness.restricted() as session:
+        await store.record_linked(session, daemon=daemon, aci="aci-1")
+        await store.note_deleted(session, daemon=daemon, aci="aci-1")
+        await session.commit()
+    deleted_at = (await _rows(rls_harness, daemon))["aci-1"].missing_since
+    assert deleted_at is not None
+
+    await _note(rls_harness, daemon, {"aci-1"}, before)
+    assert (await _rows(rls_harness, daemon))["aci-1"].missing_since == deleted_at
+    assert await _note(rls_harness, daemon, set(), await _now(rls_harness)) == (
+        frozenset()
+    )
+    assert (await _rows(rls_harness, daemon))["aci-1"].missing_since == deleted_at
+
+    await _note(rls_harness, daemon, {"aci-1"}, await _now(rls_harness))
+    assert (await _rows(rls_harness, daemon))["aci-1"].missing_since is None
+
+
 async def test_one_a_link_recorded_after_the_listing_was_asked_for_is_kept(
     rls_harness: RLSHarness,
 ) -> None:

@@ -516,11 +516,12 @@ logs an error naming the account's ACI and the workspace. If it is still
 missing on the next check, a few minutes later, the workspace is asked to
 link again.
 
-An account no workspace has installed gets a warning instead, naming its ACI,
-on the first check that misses it. Switch keeps what it knows of an account
-the daemon leaves out for three days. If the account failed to load, restart
-the daemon within that time: after it, Switch no longer deletes an account
-its own links left behind when the daemon loads it again.
+An account no workspace has installed, and that Switch didn't delete, gets a
+warning instead, naming its ACI, on the first check that misses it. Switch
+keeps what it knows of an account the daemon leaves out for three days. If
+the account failed to load, restart the daemon within that time: after it,
+Switch no longer deletes an account its own links left behind when the
+daemon loads it again.
 
 The daemon's log won't show that ACI. `--scrub-log` masks numbers and ids to
 their last two digits or characters, and signal-cli names an account by its

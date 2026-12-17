@@ -33,7 +33,9 @@ Each pass:
    nor forgotten. One no workspace installed is the operator's when it
    first goes (step 2 tells them of installed ones): a warning naming it,
    since the record that a link of Switch's made it is what lets step 4
-   delete it once it is back.
+   delete it once it is back. Not one Switch deleted (a disconnect, a link
+   it stopped waiting on, steps 4 and 5), which counts as missing from then
+   on.
 4. **Deletes what Switch linked and nothing uses**, holding the daemon's link
    lease throughout, so no link starts while it decides and deletes, and
    under the security model's rules:
@@ -856,6 +858,11 @@ class SignalUpkeep:
                     candidate.reason,
                 )
                 continue
+            async with self._session_factory() as session:
+                await self._accounts.note_deleted(
+                    session, daemon=SERVER_DAEMON, aci=candidate.aci
+                )
+                await session.commit()
             if candidate.holder is not None:
                 await self._remember(
                     candidate.holder,

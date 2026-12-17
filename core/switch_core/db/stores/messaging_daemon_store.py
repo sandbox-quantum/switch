@@ -187,6 +187,24 @@ class MessagingDaemonStore:
             )
         )
 
+    async def note_deleted(
+        self, session: AsyncSession, *, daemon: str, aci: str
+    ) -> None:
+        """Note that Switch deleted the account from the daemon, now: no
+        listing that leaves it out is news from here on, and it is forgotten
+        as one missing since now. Should the daemon have held it unloaded, so
+        that the deletion found nothing, a listing asked for later that
+        names it brings it back."""
+        await session.execute(
+            update(MessagingDaemonAccount)
+            .where(
+                MessagingDaemonAccount.daemon == daemon,
+                MessagingDaemonAccount.aci == aci,
+                MessagingDaemonAccount.missing_since.is_(None),
+            )
+            .values(missing_since=func.now())
+        )
+
     async def linked(
         self, session: AsyncSession, *, daemon: str
     ) -> dict[str, datetime]:

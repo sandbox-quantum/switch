@@ -3212,7 +3212,8 @@ class MessagingDaemonAccount(Base):
     once the workspace is gone.
 
     A row goes only once the account has been missing from every listing
-    since `missing_since` for a while (`KEPT_MISSING` in
+    since `missing_since`, when a listing first left it out or Switch
+    deleted it, for a while (`KEPT_MISSING` in
     `bridges/collaboration/signal/upkeep.py`): a daemon leaves out an account
     that failed its check as it started, and lists it again once restarted:
     back, it has not just shown up, and is still known to be Switch's if a

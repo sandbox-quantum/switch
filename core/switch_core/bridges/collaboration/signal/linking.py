@@ -1283,6 +1283,11 @@ class SignalLinks:
                 link.id,
             )
             return
+        async with self._session_factory() as session:
+            await self._daemon_accounts.note_deleted(
+                session, daemon=SERVER_DAEMON, aci=account.aci
+            )
+            await session.commit()
         logger.info("Deleted Signal account %s that link %s made", account.aci, link.id)
 
     async def _release(self, lease: str, flow_id: str) -> None:
