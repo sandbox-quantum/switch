@@ -277,8 +277,8 @@ class MessagingLinkFlowStore:
         self, session: AsyncSession, flow_id: str, *, error: str
     ) -> MessagingLinkFlow | None:
         """Say why on a flow cancelled or expired while the phone was linking,
-        once Switch has deleted the account it made; None unless it ended so
-        and recorded that account."""
+        when Switch deletes the account it made; None unless it ended so and
+        recorded that account."""
         explained: MessagingLinkFlow | None = await session.scalar(
             update(MessagingLinkFlow)
             .where(

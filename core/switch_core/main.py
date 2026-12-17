@@ -720,6 +720,19 @@ async def _drain_telemetry(
             logger.warning("Telemetry HTTP client did not close.", exc_info=True)
 
 
+def _offers_installs(
+    installers: MessagingInstallerRegistry,
+    lifecycle: CollaborationBridgeLifecycleService,
+) -> bool:
+    """Whether this server lists and ends messaging installs: wherever it has
+    an app to install with, and also where a platform installed by link is
+    offered without its app, since an install linked while the app ran is
+    still listed and disconnected."""
+    return bool(installers.platforms()) or any(
+        lifecycle.adapter_class(platform) is not None for platform in LINKED_PLATFORMS
+    )
+
+
 def _signal_upkeep(
     *,
     links: SignalLinks | None,
@@ -1557,13 +1570,8 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         installers.register(signal_installer)
 
     register_platforms(collab_lifecycle, config.feature_flags)
-    # Also where a platform installed by link is offered without its app: an
-    # install linked while the app ran is still listed and disconnected.
     install_service: MessagingInstallService | None = None
-    if installers.platforms() or any(
-        collab_lifecycle.adapter_class(platform) is not None
-        for platform in LINKED_PLATFORMS
-    ):
+    if _offers_installs(installers, collab_lifecycle):
         install_service = MessagingInstallService(
             session_factory=session_factory,
             store=MessagingInstallStore(),

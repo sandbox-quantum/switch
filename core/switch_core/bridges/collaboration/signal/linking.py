@@ -189,9 +189,10 @@ _RATE_LIMITED = "Device linking rate limited"
 #: (<exception>)`.
 _WRAPPED = re.compile(r"^Link request error: (?P<reason>.*?)(?: \(\w+\))?$")
 _QUOTED = re.compile(r'"[^"]*"')
-#: A bare absolute path, as Java's file errors give one (`<file>: <reason>`),
-#: but not the path of a URL.
-_PATH = re.compile(r"(?<![\w.:/])/[^\s:\"'()]+")
+#: An absolute path, as Java's file errors give one (`<file>: <reason>`) or a
+#: JDBC or file URL holds one (`jdbc:sqlite:<file>`, `file:<file>`,
+#: `file://<file>`), but not the `//` of a URL or the path after its host.
+_PATH = re.compile(r"(?<![\w./])/(?!/)[^\s:\"'()]+|(?<=://)/[^\s:\"'()]+")
 
 #: How long after a link's code was made its daemon may still be waiting on
 #: the phone, and so still holds its lease: `finishLink` starts as the flow
@@ -944,8 +945,8 @@ class SignalLinks:
         async with tenant_session(self._session_factory, link.tenant_id) as session:
             if linked:
                 await self._flows.fail_unbridged(session, link.id, error=error)
-            else:
-                await self._flows.fail(session, link.id, error=error)
+            elif await self._flows.fail(session, link.id, error=error) is None and goes:
+                await self._flows.explain_unlinked(session, link.id, error=error)
             await session.commit()
         logger.warning(
             "Signal link %s linked account %s and was refused: %s",
