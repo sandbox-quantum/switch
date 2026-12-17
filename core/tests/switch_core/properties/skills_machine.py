@@ -1162,6 +1162,9 @@ class SkillsMachine(RuleBasedStateMachine):
                         Skill.owner_id,
                         Skill.slug,
                         Skill.description,
+                        # Not the model's: no call here sends a title. It is
+                        # read so that a refused call may not change one.
+                        Skill.title,
                     )
                 )
                 files = await session.execute(
@@ -1193,7 +1196,7 @@ class SkillsMachine(RuleBasedStateMachine):
         attachments went with it and nobody else's did, an agent wears only
         its owner's skills in its own workspace, and no more than the limit."""
         held = sorted(self.skills.values(), key=lambda skill: skill.id)
-        assert rows.skills == tuple(
+        assert tuple(row[:5] for row in rows.skills) == tuple(
             (
                 skill.id,
                 self.workspaces[skill.workspace],
