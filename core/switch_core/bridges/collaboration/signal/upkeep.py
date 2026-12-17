@@ -26,7 +26,11 @@ Each pass:
    5) is not missing: it is gone on purpose. An unreachable daemon is the
    operator's alone.
 3. **Notes the listing**: an account not on the last listing showed up
-   between the two, which is what traces it to a link (step 4).
+   between the two, which is what traces it to a link (step 4). An account
+   gone from it is forgotten, except that the record of one a link of
+   Switch's made is kept for `LINKED_KEPT_MISSING`: an account that failed
+   its check as the daemon started is still on the volume, and back once
+   the daemon restarts.
 4. **Deletes what Switch linked and nothing uses**, holding the daemon's link
    lease throughout, so no link starts while it decides and deletes, and
    under the security model's rules:
@@ -162,6 +166,10 @@ TRACEABLE_GAP = timedelta(minutes=15)
 #: How long an account that showed up is tried against the links: the link
 #: the phone finished may still be waiting when it shows up.
 ATTRIBUTE_FOR = timedelta(minutes=15)
+
+#: How long the record that a link of Switch's made an account is kept while
+#: no listing names the account: as long as an ended link is.
+LINKED_KEPT_MISSING = ENDED_FLOW_RETENTION
 
 #: How long a pass holds the daemon's link lease while it deletes.
 SWEEP_LEASE_TTL = timedelta(minutes=2)
@@ -446,9 +454,13 @@ class SignalUpkeep:
                 logger.error(
                     "The server's Signal daemon does not have account %s, which "
                     "workspace %s installed. It may have failed its check as the "
-                    "daemon started: check the daemon's log, and restart it. The "
-                    "workspace is told to link it again if it is still missing "
-                    "on the next check.",
+                    "daemon started: restart the daemon. Its log won't show this "
+                    "ACI, since it masks numbers and ids to their last two "
+                    "characters (--scrub-log) and names an account by its number: "
+                    "find the ACI in the daemon's data/accounts.json for the "
+                    "number to look for (the Signal docs' operator runbook, "
+                    "'An account missing from the daemon'). The workspace is told "
+                    "to link it again if it is still missing on the next check.",
                     install.aci,
                     install.tenant_id,
                 )
@@ -503,6 +515,7 @@ class SignalUpkeep:
                 accounts=frozenset(account.aci for account in listing.accounts),
                 listed_at=listed_at,
                 traceable_within=TRACEABLE_GAP,
+                forget_linked_after=LINKED_KEPT_MISSING,
             )
             await session.commit()
 

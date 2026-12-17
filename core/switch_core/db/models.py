@@ -3211,9 +3211,12 @@ class MessagingDaemonAccount(Base):
     from the link's flow and its workspace, so the sweep can still delete it
     once the workspace is gone.
 
-    A row goes once the daemon no longer lists the account. Deployment-wide
-    (`db/rls_ddl.py`, GLOBAL_TABLES): the daemon's accounts are every
-    workspace's, and the sweep must see them all.
+    A row goes once the daemon no longer lists the account. One with
+    `linked_at` goes only once the account has been missing from every
+    listing since `missing_since` for a while: a daemon leaves out an account
+    that failed its check as it started, and lists it again once restarted.
+    Deployment-wide (`db/rls_ddl.py`, GLOBAL_TABLES): the daemon's accounts
+    are every workspace's, and the sweep must see them all.
     """
 
     __tablename__ = "messaging_daemon_accounts"
@@ -3227,6 +3230,9 @@ class MessagingDaemonAccount(Base):
         DateTime(timezone=True), nullable=True
     )
     linked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    missing_since: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
 

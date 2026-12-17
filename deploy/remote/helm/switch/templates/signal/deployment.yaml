@@ -60,7 +60,8 @@ spec:
           # /healthz needs no token and is answered by signal-cli itself, so
           # it passes only once signal-cli has loaded every account and is
           # listening, and fails while it has stopped answering. Loading
-          # takes longer the more accounts it holds, so it gets five minutes
+          # takes longer the more accounts it holds, so it gets
+          # signal.startupProbe.failureThreshold tries, five seconds apart,
           # before liveness counts.
           startupProbe:
             httpGet:
@@ -68,7 +69,7 @@ spec:
               port: http
             periodSeconds: 5
             timeoutSeconds: 5
-            failureThreshold: 60
+            failureThreshold: {{ $s.startupProbe.failureThreshold }}
           readinessProbe:
             httpGet:
               path: /healthz

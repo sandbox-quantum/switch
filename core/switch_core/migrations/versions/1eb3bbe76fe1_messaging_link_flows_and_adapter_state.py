@@ -177,6 +177,7 @@ def upgrade() -> None:
         sa.Column("listed_since", sa.DateTime(timezone=True), nullable=True),
         sa.Column("appeared_after", sa.DateTime(timezone=True), nullable=True),
         sa.Column("linked_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("missing_since", sa.DateTime(timezone=True), nullable=True),
         sa.PrimaryKeyConstraint("daemon", "aci"),
     )
 

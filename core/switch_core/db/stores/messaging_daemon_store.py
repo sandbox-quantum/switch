@@ -6,7 +6,8 @@ on one process at a time, and the process can change, so what one pass
 needs from the last is here rather than in memory: when the daemon was last
 listed, when each account on it first showed up, and which a link of
 Switch's made. That last is also what lets the sweep delete an account a
-link left behind after the link's flow, or its whole workspace, is gone.
+link left behind after the link's flow, or its whole workspace, is gone, so
+it outlives a listing or two that leave the account out.
 
 Both tables are deployment-wide (`db/rls_ddl.py`, GLOBAL_TABLES): the session
 needs no workspace bound. Times are the database's, so every process agrees
@@ -38,6 +39,7 @@ class MessagingDaemonStore:
         accounts: frozenset[str],
         listed_at: datetime,
         traceable_within: timedelta,
+        forget_linked_after: timedelta,
     ) -> None:
         """Note the daemon listing `accounts`, asked for at `listed_at` by the
         database's clock (`now`, read before asking).
@@ -45,9 +47,13 @@ class MessagingDaemonStore:
         An account not seen before showed up since the last listing: noted
         as appearing after it, unless there was none or it is further back
         than `traceable_within`, when nothing can be said of when it came.
-        An account no longer listed is forgotten, with what was known of it,
-        unless a link recorded it after `listed_at`: that one the listing
-        was too early to see.
+        An account no longer listed is forgotten, with what was known of it.
+        One a link of Switch's made is only noted as missing, and forgotten
+        once no listing has named it for `forget_linked_after`: a daemon
+        leaves out an account that failed its check as it started, whose
+        files are still on its volume. Listed again, it is no longer
+        missing. One a link recorded after `listed_at` the listing was too
+        early to see, and is neither.
 
         Takes the daemon's row for update first, so two processes noting at
         once take turns.
@@ -90,11 +96,33 @@ class MessagingDaemonStore:
                 )
             )
         await session.execute(
+            update(MessagingDaemonAccount)
+            .where(
+                MessagingDaemonAccount.daemon == daemon,
+                MessagingDaemonAccount.aci.in_(sorted(accounts)),
+                MessagingDaemonAccount.missing_since.is_not(None),
+            )
+            .values(missing_since=None)
+        )
+        await session.execute(
+            update(MessagingDaemonAccount)
+            .where(
+                MessagingDaemonAccount.daemon == daemon,
+                MessagingDaemonAccount.aci.not_in(sorted(accounts)),
+                MessagingDaemonAccount.linked_at < listed_at,
+                MessagingDaemonAccount.missing_since.is_(None),
+            )
+            .values(missing_since=listed_at)
+        )
+        await session.execute(
             delete(MessagingDaemonAccount).where(
                 MessagingDaemonAccount.daemon == daemon,
                 MessagingDaemonAccount.aci.not_in(sorted(accounts)),
                 MessagingDaemonAccount.linked_at.is_(None)
-                | (MessagingDaemonAccount.linked_at < listed_at),
+                | (
+                    MessagingDaemonAccount.missing_since
+                    <= listed_at - forget_linked_after
+                ),
             )
         )
         await session.execute(
@@ -146,7 +174,11 @@ class MessagingDaemonStore:
         await session.execute(
             recorded.on_conflict_do_update(
                 index_elements=["daemon", "aci"],
-                set_={"linked_at": func.now(), "appeared_after": None},
+                set_={
+                    "linked_at": func.now(),
+                    "appeared_after": None,
+                    "missing_since": None,
+                },
             )
         )
 
@@ -154,7 +186,7 @@ class MessagingDaemonStore:
         self, session: AsyncSession, *, daemon: str
     ) -> dict[str, datetime]:
         """Every account on the daemon a link of Switch's made, by ACI, with
-        when it was last recorded."""
+        when it was last recorded: missing from its listings lately or not."""
         rows = await session.execute(
             select(MessagingDaemonAccount.aci, MessagingDaemonAccount.linked_at).where(
                 MessagingDaemonAccount.daemon == daemon,

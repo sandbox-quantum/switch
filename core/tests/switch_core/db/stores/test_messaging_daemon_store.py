@@ -1,6 +1,7 @@
 """What Switch keeps about a shared daemon apart from any workspace: when
-each account on it showed up, which a link of Switch's made, and a sweep
-waiting for it. Read and written on the restricted role with no workspace
+each account on it showed up, which a link of Switch's made (kept through
+listings that leave the account out for a while), and a sweep waiting for
+it. Read and written on the restricted role with no workspace
 bound, as the deployment-wide tables they are."""
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from tests.conftest import RLSHarness
 pytestmark = pytest.mark.no_ambient_tenant
 
 _GAP = timedelta(minutes=15)
+_FORGET = timedelta(days=3)
 
 
 def _daemon() -> str:
@@ -39,6 +41,7 @@ async def _note(
             accounts=frozenset(accounts),
             listed_at=listed_at,
             traceable_within=_GAP,
+            forget_linked_after=_FORGET,
         )
         await session.commit()
 
@@ -88,15 +91,62 @@ async def test_an_account_gone_from_the_daemon_is_forgotten(
     rls_harness: RLSHarness,
 ) -> None:
     daemon = _daemon()
-    store = MessagingDaemonStore()
-    await _note(rls_harness, daemon, {"aci-1", "aci-2"}, await _now(rls_harness))
-    async with rls_harness.restricted() as session:
-        await store.record_linked(session, daemon=daemon, aci="aci-2")
-        await session.commit()
+    await _note(rls_harness, daemon, {"aci-1"}, await _now(rls_harness))
 
     await _note(rls_harness, daemon, set(), await _now(rls_harness))
 
     assert await _rows(rls_harness, daemon) == {}
+
+
+async def test_one_a_link_made_outlives_listings_that_leave_it_out_for_a_while(
+    rls_harness: RLSHarness,
+) -> None:
+    """A daemon leaves out an account that failed its check as it started,
+    whose files are still on its volume: the record that Switch made it is
+    what lets the sweep delete it once it is listed again."""
+    daemon = _daemon()
+    store = MessagingDaemonStore()
+    await _note(rls_harness, daemon, {"aci-1"}, await _now(rls_harness))
+    async with rls_harness.restricted() as session:
+        await store.record_linked(session, daemon=daemon, aci="aci-1")
+        await session.commit()
+
+    missed = await _now(rls_harness)
+    await _note(rls_harness, daemon, set(), missed)
+    assert (await _rows(rls_harness, daemon))["aci-1"].missing_since == missed
+    await _note(rls_harness, daemon, set(), missed + _FORGET - timedelta(minutes=1))
+    assert (await _rows(rls_harness, daemon))["aci-1"].missing_since == missed
+    async with rls_harness.restricted() as session:
+        assert set(await store.linked(session, daemon=daemon)) == {"aci-1"}
+
+    await _note(rls_harness, daemon, set(), missed + _FORGET)
+    assert await _rows(rls_harness, daemon) == {}
+
+
+async def test_listed_or_linked_again_it_is_no_longer_missing(
+    rls_harness: RLSHarness,
+) -> None:
+    daemon = _daemon()
+    store = MessagingDaemonStore()
+    await _note(rls_harness, daemon, {"aci-1", "aci-2"}, await _now(rls_harness))
+    async with rls_harness.restricted() as session:
+        await store.record_linked(session, daemon=daemon, aci="aci-1")
+        await store.record_linked(session, daemon=daemon, aci="aci-2")
+        await session.commit()
+    missed = await _now(rls_harness)
+    await _note(rls_harness, daemon, set(), missed)
+
+    await _note(rls_harness, daemon, {"aci-1"}, await _now(rls_harness))
+    async with rls_harness.restricted() as session:
+        await store.record_linked(session, daemon=daemon, aci="aci-2")
+        await session.commit()
+
+    rows = await _rows(rls_harness, daemon)
+    assert (rows["aci-1"].missing_since, rows["aci-2"].missing_since) == (None, None)
+    await _note(rls_harness, daemon, {"aci-1"}, missed + _FORGET)
+    assert set(await _rows(rls_harness, daemon)) == {"aci-1", "aci-2"}, (
+        "linked again, aci-2 counts as missing only from this listing on"
+    )
 
 
 async def test_one_a_link_recorded_after_the_listing_was_asked_for_is_kept(

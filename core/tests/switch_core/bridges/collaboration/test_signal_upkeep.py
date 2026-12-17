@@ -18,8 +18,11 @@ is still unconfirmed.
 from __future__ import annotations
 
 import asyncio
+import logging
+import re
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from sqlalchemy import select, update
@@ -55,6 +58,10 @@ from tests.conftest import RLSHarness
 
 from .signal_fakes import FakeSignalCli
 from .signal_world import ACI_A, ACI_B, ACI_C, ACI_D, NUMBER_A, World, make_world
+
+_SIGNAL_DOCS = (
+    Path(__file__).resolve().parents[5] / "docs/messaging-platforms/signal.md"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -179,6 +186,27 @@ class TestHealth:
         assert row.platform_data.get(ACCOUNT_MISSING_SINCE) is None
         assert row.platform_data.get(RELINK_NEEDED_SINCE) is None
         assert not await world.installer.relink_needed(world.tenant_a, ACI_A)
+
+    async def test_the_operator_is_told_how_to_find_it_in_the_daemons_log(
+        self, world: World, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The daemon's log masks numbers and ids, so the ACI can't be
+        searched for there: the error says so and names the runbook step
+        that matches the two."""
+        await world.install(world.tenant_a, ACI_A, user_id=world.admin_a)
+        caplog.set_level(logging.ERROR, logger=upkeep_module.__name__)
+
+        await world.upkeep.run_once()
+
+        [error] = [
+            record.getMessage()
+            for record in caplog.records
+            if record.levelno == logging.ERROR and ACI_A in record.getMessage()
+        ]
+        assert "--scrub-log" in error
+        step = re.search(r"'(An account missing from the daemon)'", error)
+        assert step, error
+        assert f"\n### {step[1]}\n" in _SIGNAL_DOCS.read_text()
 
     async def test_an_account_on_the_daemon_is_left_as_it_is(
         self, world: World
@@ -945,6 +973,30 @@ class TestAWorkspaceDeleted:
         assert ACI_A in world.fake.accounts, "not before the grace"
 
         await date_record(world, ACI_A, timedelta(hours=2))
+        assert (await world.upkeep.run_once()).deleted_abandoned == [ACI_A]
+
+    async def test_and_after_a_listing_that_left_it_out(self, world: World) -> None:
+        """It failed its check as the daemon started, so one listing left it
+        out, and it came back when the daemon was restarted."""
+        world.fake.link_gate = asyncio.Event()
+        world.fake.next_link = (ACI_A, NUMBER_A)
+        started = await world.links.start(
+            tenant_id=world.tenant_a, user_id=world.admin_a, target=None
+        )
+        await world.fake.finishing.wait()
+        await world.links.cancel(tenant_id=world.tenant_a, flow_id=started.id)
+        world.fake.answer(
+            "deleteLocalAccountData", error=(-1, "Failed to delete account", None)
+        )
+        world.fake.link_gate.set()
+        await world.settle()
+        await self._delete(world, world.tenant_a, world.admin_a)
+
+        account = world.fake.accounts.pop(ACI_A)
+        await world.upkeep.run_once()
+        world.fake.accounts[ACI_A] = account
+        await date_record(world, ACI_A, timedelta(hours=2))
+
         assert (await world.upkeep.run_once()).deleted_abandoned == [ACI_A]
 
     async def test_a_link_finishing_after_it_went_deletes_what_it_made(

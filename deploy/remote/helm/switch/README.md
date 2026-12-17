@@ -556,7 +556,7 @@ Signal is offered only with the `signal_messaging` feature flag in
 `switchCore.featureFlags.enabled` as well. The chart doesn't add it: without
 it the daemon runs, and no workspace sees Signal at all, neither the official
 app nor a daemon of its own. That lets you start the daemon before you offer
-Signal.
+Signal; switch-core logs a warning at startup until you do.
 
 - **The image.** signal-cli's JVM build, unmodified, runs on a Java 25
   runtime (Eclipse Temurin) on 127.0.0.1 inside the pod, and Caddy in front
@@ -587,7 +587,8 @@ Signal.
   every account and is listening. Loading takes longer the more accounts it
   holds, so the startup probe allows five minutes before the liveness probe
   counts; after that, a daemon that stops answering for a minute is
-  restarted.
+  restarted. A daemon with many accounts may need longer: raise
+  `signal.startupProbe.failureThreshold` (60 tries, 5 seconds apart).
 - **The volume** (`signal.persistence`, 5Gi) holds every linked account's
   keys, sessions and contacts, and downloaded attachments, which are deleted an
   hour after download. It carries `helm.sh/resource-policy: keep`, so

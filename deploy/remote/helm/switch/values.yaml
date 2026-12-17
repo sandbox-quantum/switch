@@ -1467,6 +1467,13 @@ signal:
       cpu: "100m"
     limits:
       memory: "1Gi"
+  # signal-cli answers the probes only once it has loaded every account,
+  # checking each with Signal, so a daemon holding many accounts starts
+  # slowly. The startup probe tries every 5 seconds, this many times (60 is
+  # five minutes), before the pod is restarted; raise it if the pod is
+  # restarted while it is still loading.
+  startupProbe:
+    failureThreshold: 60
   # The data volume (/var/lib/signal-cli): every linked account's keys,
   # sessions and contacts, and attachments for the hour before they are
   # pruned. Kept when the release is uninstalled (helm.sh/resource-policy:
