@@ -218,6 +218,9 @@ _STREAM_TTL_SECONDS = 300.0
 # Zulip's limits on a channel's name and description (`Stream`).
 _CHANNEL_NAME_LIMIT = 60
 _CHANNEL_DESCRIPTION_LIMIT = 1024
+
+# The connection settings that name the agent bots owner.
+_OWNER_KEYS = frozenset({"owner_email", "owner_api_key"})
 # How long after the bot made a channel its subscription to it is taken for
 # `create_channel`'s, wherever that ran: the bot makes channels nowhere else.
 _SELF_MADE_SECONDS = 600.0
@@ -748,6 +751,21 @@ class ZulipAdapter(PlatformAdapter):
         if another_owner and not (isinstance(owner_key, str) and owner_key.strip()):
             return OWNER_KEY_NEEDED
         return None
+
+    @classmethod
+    def edit_needs_platform_check(
+        cls, current: Mapping[str, object], edited: Mapping[str, object]
+    ) -> bool:
+        """False for an edit that only turns agent bots off: it sends Zulip
+        nothing and needs nothing from it, and asking would refuse it while
+        the Switch bot's key no longer works, the very time someone may want
+        the bots off."""
+        changed = {
+            key for key in {*current, *edited} if current.get(key) != edited.get(key)
+        }
+        return not changed or not all(
+            key in _OWNER_KEYS and edited.get(key) is None for key in changed
+        )
 
     @classmethod
     def classify_failure(cls, exc: BaseException) -> FailureReason | None:

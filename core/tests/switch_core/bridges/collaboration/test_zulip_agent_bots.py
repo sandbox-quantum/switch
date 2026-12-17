@@ -8,8 +8,10 @@ import asyncio
 import logging
 import time
 from dataclasses import replace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.collaboration.adapter import (
     AgentIdentity,
@@ -34,9 +36,13 @@ from switch_core.bridges.collaboration.zulip.agent_bots import (
     bot_name,
 )
 from switch_core.bridges.collaboration.zulip.client import ZulipError
+from switch_core.bridges.collaboration.zulip.config import ZulipConnectionConfig
 from switch_core.outbound import OutboundPolicy
+from switch_core.tenant_context import tenant_scope
 
 from .session_fixtures import _turn, open_request
+from .test_bridge_workspace_claims import _tenant
+from .test_platform_token_checks import _service
 from .zulip_fakes import (
     ADMIN,
     BOT_ID,
@@ -727,6 +733,61 @@ def test_another_owner_needs_its_key_again() -> None:
         is None
     )
     assert ZulipAdapter.edit_needs_credentials(CONFIG, {"owner_email": None}) is None
+
+
+def test_only_turning_agent_bots_off_needs_nothing_from_zulip() -> None:
+    off = {**OWNER_CONFIG, "owner_email": None, "owner_api_key": None}
+    assert not ZulipAdapter.edit_needs_platform_check(OWNER_CONFIG, off)
+    assert ZulipAdapter.edit_needs_platform_check(OWNER_CONFIG, dict(OWNER_CONFIG))
+    assert ZulipAdapter.edit_needs_platform_check(CONFIG, off)
+    assert ZulipAdapter.edit_needs_platform_check(CONFIG, dict(OWNER_CONFIG))
+    assert ZulipAdapter.edit_needs_platform_check(
+        OWNER_CONFIG, {**off, "api_key": "another-key"}
+    )
+    assert ZulipAdapter.edit_needs_platform_check(
+        OWNER_CONFIG, {**OWNER_CONFIG, "owner_api_key": "another-owner-key"}
+    )
+
+
+async def test_agent_bots_turn_off_while_zulip_refuses_the_switch_bot(
+    zulip: FakeZulip,
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Switch bot whose key was regenerated is the time someone wants the
+    agents off their own bots; anything more is still checked."""
+    zulip.keys[BOT_ID] = "regenerated-key"
+    config = MagicMock()
+    config.outbound_policy.check_url = AsyncMock()
+    service = _service(session_factory, config)
+    service.register_adapter("zulip", ZulipAdapter, ZulipConnectionConfig)
+    off = {**OWNER_CONFIG, "owner_email": None, "owner_api_key": None}
+
+    with tenant_scope(await _tenant(session_factory)):
+        await service.check_edited_connection_config(
+            bridge_id="the-edited-bridge",
+            bridge_type="zulip",
+            current=OWNER_CONFIG,
+            connection_config=off,
+        )
+        assert zulip.requests == []
+
+        with pytest.raises(BridgeCredentialError) as turned_on:
+            await service.check_edited_connection_config(
+                bridge_id="the-edited-bridge",
+                bridge_type="zulip",
+                current=CONFIG,
+                connection_config=dict(OWNER_CONFIG),
+            )
+        assert str(turned_on.value) == setup.WRONG_KEY
+        with pytest.raises(BridgeCredentialError) as another_key:
+            await service.check_edited_connection_config(
+                bridge_id="the-edited-bridge",
+                bridge_type="zulip",
+                current=OWNER_CONFIG,
+                connection_config={**off, "api_key": "another-key"},
+            )
+        assert str(another_key.value) == setup.WRONG_KEY
 
 
 async def test_no_request_carries_a_bots_key_in_its_form(

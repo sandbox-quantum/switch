@@ -971,6 +971,7 @@ class CollaborationBridgeLifecycleService:
         *,
         bridge_id: str,
         bridge_type: str,
+        current: Mapping[str, object],
         connection_config: dict[str, object],
     ) -> None:
         """Hold an edited config to what registration holds a new one to.
@@ -979,9 +980,11 @@ class CollaborationBridgeLifecycleService:
         bridge claims, or the credentials proving it — so it is checked the
         same way before it is stored: valid for the type, no claim another
         bridge holds, a URL Switch may reach, and credentials the platform
-        accepts. The URL is checked first because checking the credentials
-        sends them to it. Raises `ValidationError`, `BridgeClaimConflict`,
-        `BridgeStartRefused` or `BridgeCredentialError`.
+        accepts, unless the adapter says the edit from `current` needs no
+        platform check (`PlatformAdapter.edit_needs_platform_check`). The URL
+        is checked first because checking the credentials sends them to it.
+        Raises `ValidationError`, `BridgeClaimConflict`, `BridgeStartRefused`
+        or `BridgeCredentialError`.
         """
         self.validate_connection_config(bridge_type, connection_config)
         await self.reject_claim_conflict(
@@ -992,7 +995,9 @@ class CollaborationBridgeLifecycleService:
         except OutboundURLRefused as exc:
             raise BridgeStartRefused(f"Bridge {bridge_id}: {exc}") from exc
         adapter_cls = self._adapter_registry.get(bridge_type)
-        if adapter_cls is not None:
+        if adapter_cls is not None and adapter_cls.edit_needs_platform_check(
+            current, connection_config
+        ):
             await adapter_cls.verify_credentials(
                 connection_config, outbound_policy=self._config.outbound_policy
             )

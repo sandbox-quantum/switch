@@ -1410,6 +1410,20 @@ class PlatformAdapter(ABC):
         return None
 
     @classmethod
+    def edit_needs_platform_check(
+        cls, current: Mapping[str, object], edited: Mapping[str, object]
+    ) -> bool:
+        """Whether the edited settings (`edited`, the stored ones with the
+        edit applied) must be accepted by the platform before they are stored.
+
+        True by default, since an edit can change anything the platform
+        accepted. An adapter answers False for an edit that only takes away
+        something it would otherwise check, so a connection whose credentials
+        the platform no longer accepts can still be turned down.
+        """
+        return True
+
+    @classmethod
     def claimed_workspace(cls, connection_config: dict[str, object]) -> str | None:
         """Name the platform workspace this bridge connects, if it has one.
 

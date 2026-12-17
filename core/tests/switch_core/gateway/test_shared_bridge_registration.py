@@ -51,6 +51,7 @@ class _Lifecycle:
         self.registered: list[dict[str, object]] = []
         self.checked: list[dict[str, Any]] = []
         self.edits_checked: list[dict[str, Any]] = []
+        self.configs_checked: list[dict[str, Any]] = []
         self.restarted: list[str] = []
 
     def editable_config_keys(
@@ -105,6 +106,7 @@ class _Lifecycle:
         self.registered.append(kwargs)
 
     async def check_edited_connection_config(self, **kwargs: Any) -> None:
+        self.configs_checked.append(kwargs)
         if self.claimed:
             raise BridgeClaimConflict("Discord server 999 is already claimed")
 
@@ -341,6 +343,9 @@ async def test_the_running_bridge_is_asked_about_the_edit_as_it_would_be(
     assert checked["bridge_id"] == bridge_id
     assert checked["current"] == _TEAMS_SHARED
     assert checked["connection_config"] == {**_TEAMS_SHARED, "team_id": "team-9"}
+    [config_checked] = lifecycle.configs_checked
+    assert config_checked["current"] == _TEAMS_SHARED
+    assert config_checked["connection_config"] == {**_TEAMS_SHARED, "team_id": "team-9"}
 
 
 @pytest.mark.parametrize(
