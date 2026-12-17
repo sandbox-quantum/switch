@@ -32,6 +32,7 @@ from switch_core.bridges.collaboration.google_chat.adapter import (
     GoogleChatAdapter,
     GoogleChatConnectionConfig,
 )
+from switch_core.bridges.collaboration.install import WebhookRequest
 from switch_core.bridges.collaboration.matrix.adapter import (
     MatrixAdapter,
     MatrixConnectionConfig,
@@ -57,6 +58,21 @@ from switch_core.bridges.collaboration.teams.adapter import (
 from switch_core.bridges.collaboration.telegram.adapter import (
     TelegramAdapter,
     TelegramConnectionConfig,
+)
+from switch_core.bridges.collaboration.webex.adapter import (
+    WebexAdapter,
+    WebexConnectionConfig,
+)
+from switch_core.bridges.collaboration.webex.client import WebexId
+from switch_core.bridges.collaboration.whatsapp.adapter import (
+    SIGNATURE_HEADER as WA_SIGNATURE_HEADER,
+)
+from switch_core.bridges.collaboration.whatsapp.adapter import (
+    WhatsAppAdapter,
+    WhatsAppConnectionConfig,
+)
+from switch_core.bridges.collaboration.whatsapp.adapter import (
+    sign as wa_sign,
 )
 from switch_core.bridges.collaboration.zulip import adapter as zulip_module
 from switch_core.bridges.collaboration.zulip.adapter import (
@@ -1542,6 +1558,328 @@ async def _signal_harness(monkeypatch: pytest.MonkeyPatch) -> AdapterContractHar
     )
 
 
+# ── Webex harness ────────────────────────────────────────────────────────────
+
+
+async def _webex_harness(monkeypatch: pytest.MonkeyPatch) -> AdapterContractHarness:
+    bot_uuid = "b0b0b0b0-0000-4000-8000-000000000001"
+    ada_uuid = "ada0ada0-0000-4000-8000-000000000002"
+    room_uuid = "f00df00d-0000-4000-8000-000000000003"
+    bot_id = WebexId("us", "PEOPLE", bot_uuid).encode()
+    ada_id = WebexId("us", "PEOPLE", ada_uuid).encode()
+    room_id = WebexId("us", "ROOM", room_uuid).encode()
+
+    store: dict[str, dict[str, Any]] = {}
+    sent_paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/v1")
+        sent_paths.append(path)
+        if path == "/people/me":
+            return httpx.Response(
+                200,
+                json={
+                    "id": bot_id,
+                    "type": "bot",
+                    "displayName": "Switch",
+                    "emails": ["switch@webex.bot"],
+                },
+            )
+        if path == f"/rooms/{room_id}":
+            return httpx.Response(
+                200, json={"id": room_id, "title": "Payments", "type": "group"}
+            )
+        if path.startswith("/messages/") and request.method == "GET":
+            msg = store.get(path.split("/", 2)[2])
+            return (
+                httpx.Response(200, json=msg)
+                if msg is not None
+                else httpx.Response(404, json={"message": "not found"})
+            )
+        return httpx.Response(404, json={"message": f"unexpected {path}"})
+
+    adapter = WebexAdapter(
+        config=WebexConnectionConfig(bot_token="placeholder-webex-token"),
+        http=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    every_sender_an_agent(adapter)
+    adapter.set_listening(False)
+
+    messages: list[InboundMessage] = []
+    commands: list[InboundCommand] = []
+
+    async def on_message(msg: InboundMessage) -> None:
+        messages.append(msg)
+
+    async def on_command(cmd: InboundCommand) -> None:
+        commands.append(cmd)
+
+    async def ignore(_: Any) -> None:
+        return None
+
+    await adapter.start(on_message, on_command, ignore, ignore, ignore)
+
+    def add_message(uuid: str, **fields: Any) -> str:
+        msg_id = WebexId("us", "MESSAGE", uuid).encode()
+        store[msg_id] = {
+            "id": msg_id,
+            "roomId": room_id,
+            "roomType": "group",
+            "personId": ada_id,
+            "personEmail": "ada@example.com",
+            "created": "2026-12-01T00:00:00Z",
+            **fields,
+        }
+        return msg_id
+
+    def post(uuid: str, *, actor_uuid: str = ada_uuid) -> dict[str, Any]:
+        return {
+            "id": uuid,
+            "verb": "post",
+            "actor": {"id": actor_uuid},
+            "target": {"id": room_uuid},
+        }
+
+    top_uuid = "aaaa0000-0000-4000-8000-000000000001"
+    reply_uuid = "aaaa0000-0000-4000-8000-000000000002"
+    root_msg_id = WebexId("us", "MESSAGE", top_uuid).encode()
+    reply_msg_id = WebexId("us", "MESSAGE", reply_uuid).encode()
+    cmd_uuid_1 = "aaaa0000-0000-4000-8000-000000000021"
+    cmd_msg_id_1 = WebexId("us", "MESSAGE", cmd_uuid_1).encode()
+
+    async def send_top_level(text: str) -> None:
+        add_message(top_uuid, text=text)
+        await adapter._on_activity(post(top_uuid))
+
+    async def send_reply(text: str) -> None:
+        add_message(reply_uuid, text=text, parentId=root_msg_id)
+        await adapter._on_activity(post(reply_uuid))
+
+    async def send_self_mention(body: str) -> None:
+        uuid = "aaaa0000-0000-4000-8000-000000000010"
+        add_message(
+            uuid,
+            html=f'<p><spark-mention data-object-type="person" data-object-id="{bot_id}">Switch</spark-mention> {body}</p>',
+            text=f"Switch {body}",
+        )
+        await adapter._on_activity(post(uuid))
+
+    async def send_other_mention(body: str) -> None:
+        uuid = "aaaa0000-0000-4000-8000-000000000011"
+        add_message(
+            uuid,
+            html=f'<p><spark-mention data-object-type="person" data-object-id="{bot_id}">Switch</spark-mention> @coder {body}</p>',
+        )
+        await adapter._on_activity(post(uuid))
+
+    cmd_index = 20
+
+    async def send_command(text: str) -> None:
+        nonlocal cmd_index
+        cmd_index += 1
+        uuid = f"aaaa0000-0000-4000-8000-{cmd_index:012d}"
+        add_message(uuid, text=text)
+        await adapter._on_activity(post(uuid))
+
+    async def send_own_bot() -> None:
+        sent_paths.clear()
+        await adapter._on_activity(
+            post("aaaa0000-0000-4000-8000-000000000013", actor_uuid=bot_uuid)
+        )
+        assert not any(p.startswith("/messages/") for p in sent_paths)
+
+    async def send_duplicate() -> None:
+        uuid = "aaaa0000-0000-4000-8000-000000000014"
+        add_message(uuid, text="once")
+        await adapter._on_activity(post(uuid))
+        await adapter._on_activity(post(uuid))
+
+    return AdapterContractHarness(
+        name="webex",
+        adapter=adapter,
+        messages=messages,
+        commands=commands,
+        channel_id=room_id,
+        channel_type="channel_private",
+        channel_name="Payments",
+        sender_id=ada_id,
+        sender_name="ada",
+        expected_self_mention_token="switch",
+        expected_top_level_ref=root_msg_id,
+        expected_reply_ref=reply_msg_id,
+        expected_reply_root_id=root_msg_id,
+        expected_command_channel_id=room_id,
+        expected_command_ref=cmd_msg_id_1,
+        send_top_level=send_top_level,
+        send_reply=send_reply,
+        send_self_mention=send_self_mention,
+        send_other_mention=send_other_mention,
+        send_command=send_command,
+        send_own_bot=send_own_bot,
+        send_duplicate=send_duplicate,
+        expected_self_mention_content="please help",
+        cleanup=adapter.stop,
+    )
+
+
+# ── WhatsApp harness ─────────────────────────────────────────────────────────
+
+
+async def _whatsapp_harness(
+    monkeypatch: pytest.MonkeyPatch,
+) -> AdapterContractHarness:
+    business_number = "15550783881"
+    phone_number_id = "106540352242922"
+    person = "16505551234"
+    person_id = "US.13491208655302741918"
+    app_secret = "placeholder-wa-secret"
+    receipts: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path.endswith("/messages"):
+            body = json.loads(request.content)
+            if body.get("status") == "read":
+                receipts.append(body)
+                return httpx.Response(200, json={"success": True})
+        return httpx.Response(200, json={"success": True})
+
+    real_client = httpx.AsyncClient
+
+    def make_client(**kwargs: Any) -> httpx.AsyncClient:
+        kwargs.setdefault("transport", httpx.MockTransport(handler))
+        return real_client(**kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", make_client)
+
+    adapter = WhatsAppAdapter(
+        config=WhatsAppConnectionConfig.model_validate(
+            {
+                "access_token": "placeholder-wa-token",
+                "app_id": "1234567890123456",
+                "phone_number_id": phone_number_id,
+                "app_secret": app_secret,
+                "verify_token": "placeholder-verify-token",
+            }
+        )
+    )
+    every_sender_an_agent(adapter)
+    adapter.set_webhook_url("https://switch.example/messaging/bridges/b-1/events")
+
+    messages: list[InboundMessage] = []
+    commands: list[InboundCommand] = []
+
+    async def on_message(msg: InboundMessage) -> None:
+        messages.append(msg)
+
+    async def on_command(cmd: InboundCommand) -> None:
+        commands.append(cmd)
+
+    async def ignore(_: Any) -> None:
+        return None
+
+    await adapter.start(on_message, on_command, ignore, ignore, ignore)
+
+    async def deliver(
+        wamid: str, body_text: str, *, sender: str = person, **extra: Any
+    ) -> None:
+        payload = {
+            "object": "whatsapp_business_account",
+            "entry": [
+                {
+                    "id": "102290129340398",
+                    "changes": [
+                        {
+                            "field": "messages",
+                            "value": {
+                                "messaging_product": "whatsapp",
+                                "metadata": {
+                                    "display_phone_number": business_number,
+                                    "phone_number_id": phone_number_id,
+                                },
+                                "contacts": [
+                                    {
+                                        "profile": {"name": "Ada Lovelace"},
+                                        "wa_id": sender,
+                                        "user_id": person_id,
+                                    }
+                                ],
+                                "messages": [
+                                    {
+                                        "from": sender,
+                                        "from_user_id": person_id,
+                                        "timestamp": "1761700000",
+                                        "id": wamid,
+                                        "type": "text",
+                                        "text": {"body": body_text},
+                                        **extra,
+                                    }
+                                ],
+                            },
+                        }
+                    ],
+                }
+            ],
+        }
+        raw = json.dumps(payload).encode()
+        req = WebhookRequest(
+            method="POST",
+            headers={WA_SIGNATURE_HEADER: wa_sign(app_secret, raw)},
+            query={},
+            body=raw,
+        )
+        await adapter.verify_webhook(req)
+        event = adapter.parse_webhook(req)
+        await adapter.dispatch_event(
+            envelope_type=event.envelope_type, payload=event.payload
+        )
+
+    async def send_top_level(text: str) -> None:
+        await deliver("wamid.in1", text)
+
+    async def send_reply(text: str) -> None:
+        await deliver(
+            "wamid.in2", text, context={"from": business_number, "id": "wamid.out7"}
+        )
+
+    next_cmd = 7
+
+    async def send_command(text: str) -> None:
+        nonlocal next_cmd
+        next_cmd += 1
+        await deliver(f"wamid.in{next_cmd}", text)
+        assert receipts == []
+
+    async def send_own_bot() -> None:
+        await deliver("wamid.echo", "our own words", sender=business_number)
+
+    return AdapterContractHarness(
+        name="whatsapp",
+        adapter=adapter,
+        messages=messages,
+        commands=commands,
+        channel_id=person_id,
+        channel_type="lobby",
+        channel_name="Ada Lovelace",
+        sender_id=person_id,
+        sender_name=f"AdaLovelace_{person_id}",
+        expected_self_mention_token=None,
+        expected_top_level_ref="wamid.in1",
+        expected_reply_ref="wamid.in2",
+        expected_reply_root_id="wamid.out7",
+        expected_command_channel_id=person_id,
+        expected_command_ref="wamid.in8",
+        send_top_level=send_top_level,
+        send_reply=send_reply,
+        send_self_mention=None,
+        send_other_mention=None,
+        send_command=send_command,
+        send_own_bot=send_own_bot,
+        send_duplicate=None,
+        expected_command_channel_type="lobby",
+        cleanup=adapter.stop,
+    )
+
+
 _SYNC_FACTORIES: dict[str, Callable[[], AdapterContractHarness]] = {
     "slack": _slack_harness,
     "discord": _discord_harness,
@@ -1557,14 +1895,20 @@ _ASYNC_FACTORIES: dict[
     "rocketchat": _rocketchat_harness,
     "zulip": _zulip_harness,
     "signal": _signal_harness,
+    "webex": _webex_harness,
+    "whatsapp": _whatsapp_harness,
 }
 
 _ALL_ADAPTERS: list[str] = [*_SYNC_FACTORIES, *_ASYNC_FACTORIES]
-_SELF_MENTION_ADAPTERS: list[str] = [n for n in _ALL_ADAPTERS if n != "signal"]
+_SELF_MENTION_ADAPTERS: list[str] = [
+    n for n in _ALL_ADAPTERS if n not in {"signal", "whatsapp"}
+]
 _OWN_BOT_ADAPTERS: list[str] = [
     n for n in _ALL_ADAPTERS if n not in {"teams", "signal"}
 ]
-_DEDUPE_ADAPTERS: list[str] = [n for n in _ALL_ADAPTERS if n not in {"zulip", "signal"}]
+_DEDUPE_ADAPTERS: list[str] = [
+    n for n in _ALL_ADAPTERS if n not in {"zulip", "signal", "whatsapp"}
+]
 
 
 async def _build_harness(
@@ -1742,6 +2086,22 @@ def _translation_adapter(name: str) -> PlatformAdapter:
                     "daemon_url": "http://localhost:8080",
                     "account": "+15550000001",
                     "allowed_senders": "+919812345678",
+                }
+            )
+        )
+    if name == "webex":
+        return WebexAdapter(
+            config=WebexConnectionConfig(bot_token="placeholder-webex-token")
+        )
+    if name == "whatsapp":
+        return WhatsAppAdapter(
+            config=WhatsAppConnectionConfig.model_validate(
+                {
+                    "access_token": "placeholder-wa-token",
+                    "app_id": "1234567890123456",
+                    "phone_number_id": "106540352242922",
+                    "app_secret": "placeholder-wa-secret",
+                    "verify_token": "placeholder-verify-token",
                 }
             )
         )

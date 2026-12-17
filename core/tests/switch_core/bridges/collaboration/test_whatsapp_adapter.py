@@ -853,19 +853,6 @@ class TestInboundMessages:
         # whose message reaches no agent, never sees blue ticks.
         assert graph.receipts() == []
 
-    async def test_a_quote_reply_carries_the_quoted_message_as_its_root(
-        self, adapter: WhatsAppAdapter, heard: Heard
-    ) -> None:
-        await deliver(
-            adapter,
-            text(
-                "wamid.in2",
-                "A1 approve",
-                context={"from": BUSINESS_NUMBER, "id": "wamid.out7"},
-            ),
-        )
-        assert heard.messages[0].root_id == "wamid.out7"
-
     async def test_a_photo_is_handed_over_to_download_once_admitted(
         self, adapter: WhatsAppAdapter, heard: Heard, graph: FakeGraph
     ) -> None:
@@ -1078,19 +1065,6 @@ class TestInboundMessages:
             ),
         )
         assert "does not deliver to businesses" in heard.messages[0].content
-
-    async def test_a_bang_command_is_a_command(
-        self, adapter: WhatsAppAdapter, heard: Heard, graph: FakeGraph
-    ) -> None:
-        await deliver(adapter, text("wamid.in8", "!invite-agent reviewer"))
-
-        assert heard.messages == []
-        (command,) = heard.commands
-        assert (command.command, command.args) == ("invite-agent", "reviewer")
-        assert command.channel_id == PERSON_ID
-        assert command.channel_type == "lobby"
-        assert command.message_ref == "wamid.in8"
-        assert graph.receipts() == []
 
     async def test_opening_the_chat_is_answered_as_start(
         self, adapter: WhatsAppAdapter, heard: Heard, graph: FakeGraph
@@ -1421,14 +1395,6 @@ class TestInboundMessages:
         await deliver(adapter, payload)
 
         assert order == ["message wamid.in9", "refused wamid.out2"]
-
-    async def test_the_business_numbers_own_message_is_ignored(
-        self, adapter: WhatsAppAdapter, heard: Heard
-    ) -> None:
-        await deliver(
-            adapter, text("wamid.echo", "our own words", sender=BUSINESS_NUMBER)
-        )
-        assert heard.messages == []
 
     async def test_a_group_message_is_ignored(
         self, adapter: WhatsAppAdapter, heard: Heard
