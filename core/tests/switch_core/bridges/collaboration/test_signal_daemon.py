@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 
+import httpx
 import pytest
 
 from switch_core.bridges.collaboration.signal import daemon as daemon_module
@@ -15,13 +16,14 @@ from switch_core.bridges.collaboration.signal.daemon import (
     SignalDaemonError,
     SignalDaemonUnauthorized,
     SignalHostRefused,
+    SignalStreamSilent,
     daemon_origin,
     is_server_daemon,
     normalize_aci,
 )
 from switch_core.outbound import OutboundPolicy, OutboundURLRefused
 
-from .signal_fakes import DAEMON_SECRET, DAEMON_URL, FakeSignalCli
+from .signal_fakes import DAEMON_SECRET, DAEMON_URL, FakeSignalCli, served_over_http
 
 ACI = "0b6c1a52-1d3c-4f0e-9a51-6f1b2a3c4d5e"
 OTHER = "9f8e7d6c-5b4a-4321-8fed-cba987654321"
@@ -287,6 +289,51 @@ async def test_a_stream_for_an_unknown_account_fails(fake: FakeSignalCli) -> Non
         ):
             pass
     assert raised.value.code == 400
+
+
+async def test_a_stream_answered_then_silent_is_told_from_one_never_answered(
+    fake: FakeSignalCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over a real connection: a stream answered and then sent nothing, not
+    even keepalives, as a proxy that buffers it leaves it, is
+    `SignalStreamSilent`; one whose answer never came is a plain read
+    timeout."""
+    monkeypatch.setattr(daemon_module, "STREAM_READ_TIMEOUT", 0.2)
+    released = asyncio.Event()
+
+    async def never_answer(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        await released.wait()
+        writer.close()
+
+    hung = await asyncio.start_server(never_answer, "127.0.0.1", 0)
+    hung_url = f"http://127.0.0.1:{hung.sockets[0].getsockname()[1]}"
+    try:
+        async with served_over_http(fake) as url:
+            with pytest.raises(SignalStreamSilent):
+                await _read_stream_of(url, fake)
+        with pytest.raises(httpx.ReadTimeout) as never_answered:
+            await _read_stream_of(hung_url, fake)
+        assert not isinstance(never_answered.value, SignalStreamSilent)
+    finally:
+        released.set()
+        hung.close()
+        await hung.wait_closed()
+
+
+async def _read_stream_of(url: str, fake: FakeSignalCli) -> None:
+    daemon = SignalDaemon(
+        http=httpx.AsyncClient(),
+        streams=httpx.AsyncClient(),
+        url=url,
+        secret=fake.secret,
+    )
+    try:
+        async for _ in daemon.events(ACI, None):
+            pass
+    finally:
+        await daemon.aclose()
 
 
 async def test_keepalives_and_junk_are_skipped() -> None:

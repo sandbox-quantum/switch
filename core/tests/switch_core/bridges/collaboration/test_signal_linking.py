@@ -1222,17 +1222,21 @@ class TestLinkingAnOwnConnectionAgain:
         )
 
     async def test_another_account_is_refused_and_left_on_the_daemon(
-        self, world: World, own: FakeSignalCli
+        self, world: World, own: FakeSignalCli, caplog: pytest.LogCaptureFixture
     ) -> None:
         bridge_id = await self._bridge(world, own, world.tenant_a)
         own.next_link = (ACI_B, NUMBER_B)
 
-        started = await world.links.start(
-            tenant_id=world.tenant_a,
-            user_id=world.admin_a,
-            target=OwnConnection(bridge_id=bridge_id),
-        )
-        await world.settle()
+        with caplog.at_level(logging.DEBUG, logger=linking_module.__name__):
+            started = await world.links.start(
+                tenant_id=world.tenant_a,
+                user_id=world.admin_a,
+                target=OwnConnection(bridge_id=bridge_id),
+            )
+            await world.settle()
+        (refused,) = [r for r in caplog.records if "was refused" in r.getMessage()]
+        assert ACI_B in refused.getMessage()
+        assert NUMBER_A not in caplog.text and NUMBER_B not in caplog.text
 
         view = await world.links.read(tenant_id=world.tenant_a, flow_id=started.id)
         assert view.status == "failed"

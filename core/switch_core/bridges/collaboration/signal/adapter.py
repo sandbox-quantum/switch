@@ -133,6 +133,7 @@ from switch_core.bridges.collaboration.signal.daemon import (
     SignalDaemonUnauthorized,
     SignalEvent,
     SignalHostRefused,
+    SignalStreamSilent,
     normalize_aci,
 )
 from switch_core.bridges.collaboration.signal.formatting import (
@@ -638,6 +639,8 @@ class SignalAdapter(PlatformAdapter):
     async def attention(self) -> str | None:
         self._look_for_account_soon()
         notes = dict(self._attentions)
+        if not self._listening and self.adapter_state.get("install_missing") is True:
+            notes["not_installed"] = _NOT_INSTALLED
         stream = self._stream_note()
         if stream is not None:
             notes["stream"] = stream
@@ -768,7 +771,7 @@ class SignalAdapter(PlatformAdapter):
         except Exception:
             logger.exception(
                 "Could not read whether Signal account %s has to be linked again",
-                self._aci or self._config.account,
+                self._logged_account(),
             )
             return self._relink_needed
         self._relink_asked_at = now
@@ -832,10 +835,12 @@ class SignalAdapter(PlatformAdapter):
                     "This Signal connection uses this server's official Signal "
                     "app, which is not turned on here, so it is paused. Ask the "
                     "server's operator to set SIGNAL_DAEMON_URL and "
-                    "SIGNAL_DAEMON_SECRET, or disconnect it under Installed "
-                    "apps and connect your own signal-cli instead. With the app "
-                    "off, disconnecting can't delete Switch's copy of the "
-                    "account from the daemon that held it: the operator has to."
+                    "SIGNAL_DAEMON_SECRET, or disconnect it (Disconnect… in its "
+                    "menu under Messaging apps on the dashboard, or Disconnect "
+                    "app… on Console's Messaging apps card) and connect your "
+                    "own signal-cli instead. With the app off, disconnecting "
+                    "can't delete Switch's copy of the account from the daemon "
+                    "that held it: the operator has to."
                 )
                 logger.error(
                     "Signal connection on the official app is paused: this "
@@ -861,7 +866,7 @@ class SignalAdapter(PlatformAdapter):
             logger.warning(
                 "Could not find Signal account %s on its daemon as the "
                 "connection started (%r); trying again",
-                self._config.account,
+                self._logged_account(),
                 exc,
             )
         if not self._listening:
@@ -879,7 +884,7 @@ class SignalAdapter(PlatformAdapter):
         logger.error(
             "The Signal event stream for %s stopped; nothing sent to the account "
             "reaches Switch until the connection is restarted",
-            self._aci or self._config.account,
+            self._logged_account(),
             exc_info=task.exception(),
         )
         self._stream_trouble = "stopped"
@@ -1017,7 +1022,7 @@ class SignalAdapter(PlatformAdapter):
                 "The server's Signal daemon would not list its accounts (%s); "
                 "going on with account %s as configured",
                 exc,
-                self._config.account,
+                self._logged_account(),
             )
             self._use_account(self._config.account, self._config.number)
             return True
@@ -1029,7 +1034,7 @@ class SignalAdapter(PlatformAdapter):
                 logger.error(
                     "The server's Signal daemon does not have account %s; its "
                     "operator is told by the health check",
-                    self._config.account,
+                    self._logged_account(),
                 )
                 self._use_account(self._config.account, self._config.number)
                 return True
@@ -1073,9 +1078,9 @@ class SignalAdapter(PlatformAdapter):
         resolved = normalize_aci(aci) or aci
         if self._aci is not None and resolved != self._aci:
             logger.warning(
-                "Signal account %s is now %s on the daemon, not %s; nothing is "
-                "relayed until its phone confirms it",
-                self._config.account,
+                "The Signal account bridge %s names is now %s on the daemon, not "
+                "%s; nothing is relayed until its phone confirms it",
+                self._bridge_id,
                 resolved,
                 self._aci,
             )
@@ -1128,13 +1133,13 @@ class SignalAdapter(PlatformAdapter):
         except (SignalDaemonError, httpx.HTTPError, OutboundURLRefused) as exc:
             logger.warning(
                 "Could not look for Signal account %s on its daemon: %r",
-                self._config.account,
+                self._logged_account(),
                 exc,
             )
         except Exception:
             logger.exception(
                 "Looking for Signal account %s on its daemon failed",
-                self._config.account,
+                self._logged_account(),
             )
 
     async def _account_missing(self) -> None:
@@ -1144,7 +1149,7 @@ class SignalAdapter(PlatformAdapter):
             logger.error(
                 "The server's Signal daemon says account %s does not exist; its "
                 "operator is told by the health check",
-                self._aci or self._config.account,
+                self._logged_account(),
             )
             return
         self._attentions["link_again"] = (
@@ -1154,7 +1159,7 @@ class SignalAdapter(PlatformAdapter):
             "Settings → Linked devices), then restart this connection."
         )
         logger.warning(
-            "Own signal-cli daemon no longer has account %s", self._config.account
+            "Own signal-cli daemon no longer has account %s", self._logged_account()
         )
         await self._daemon_answered(has_account=False)
 
@@ -1175,7 +1180,7 @@ class SignalAdapter(PlatformAdapter):
         stale = (
             {"unauthorized", "host_refused"}
             if has_account
-            else {"unauthorized", "host_refused", "unreachable"}
+            else {"unauthorized", "host_refused", "unreachable", "silent"}
         )
         stored = self.adapter_state.get("stream_trouble")
         if self._stream_trouble in stale or (
@@ -1184,10 +1189,20 @@ class SignalAdapter(PlatformAdapter):
             logger.info(
                 "Own signal-cli daemon answered for account %s; its stream is no "
                 "longer said to be %s",
-                self._config.account,
+                self._logged_account(),
                 self._stream_trouble or stored,
             )
             await self._set_stream_trouble(None)
+
+    def _logged_account(self) -> str:
+        """The account as the log names it: by its ACI, never by its phone
+        number. An own connection entered by its number that hasn't found
+        its ACI yet is named by its bridge."""
+        if self._aci is not None:
+            return self._aci
+        return normalize_aci(self._config.account) or (
+            f"{redact_numbers(self._config.account)} of bridge {self._bridge_id}"
+        )
 
     # ── The confirmation ─────────────────────────────────────────────────────
 
@@ -1320,7 +1335,7 @@ class SignalAdapter(PlatformAdapter):
         bridge (`_until_held`). What keeps it from opening is said on the
         connection (`_stream_failed`) until it opens again."""
         carried = self.adapter_state.get("stream_trouble")
-        if carried in ("unauthorized", "host_refused", "unreachable"):
+        if carried in ("unauthorized", "host_refused", "unreachable", "silent"):
             self._stream_trouble = carried
         await self._save_stream_trouble()
         backoff = self.first_backoff_seconds
@@ -1369,7 +1384,7 @@ class SignalAdapter(PlatformAdapter):
                     await self._account_missing()
                 else:
                     await self._stream_failed(exc)
-            except httpx.ReadTimeout as exc:
+            except SignalStreamSilent as exc:
                 logger.warning(
                     "Signal event stream for %s sent nothing, not even a "
                     "keepalive, for %.0f s; taking it for dead and opening it again",
@@ -1462,14 +1477,18 @@ class SignalAdapter(PlatformAdapter):
     async def _stream_failed(self, exc: Exception) -> None:
         """A try to open or read the stream failed. A refused secret or Host
         is said at once; anything else once it has failed
-        `stream_failures_before_attention` times running."""
+        `stream_failures_before_attention` times running, as the last
+        failure has it: a stream that was answered and then sent nothing
+        (`SignalStreamSilent`) is not a daemon Switch can't reach."""
         self._stream_failures += 1
         if isinstance(exc, SignalDaemonUnauthorized):
             await self._set_stream_trouble("unauthorized")
         elif isinstance(exc, SignalHostRefused):
             await self._set_stream_trouble("host_refused")
         elif self._stream_failures >= self.stream_failures_before_attention:
-            await self._set_stream_trouble("unreachable")
+            await self._set_stream_trouble(
+                "silent" if isinstance(exc, SignalStreamSilent) else "unreachable"
+            )
 
     async def _stream_open(self) -> None:
         """The stream carried an event, or stayed open long enough to count
@@ -1480,7 +1499,7 @@ class SignalAdapter(PlatformAdapter):
         if self._stream_trouble is not None:
             logger.info(
                 "The Signal event stream for %s is open again",
-                self._aci or self._config.account,
+                self._logged_account(),
             )
         await self._set_stream_trouble(None)
 
@@ -1491,7 +1510,7 @@ class SignalAdapter(PlatformAdapter):
                 logger.error(
                     "The Signal event stream for %s can't be opened (%s); nothing "
                     "sent to the account reaches Switch until it is. Trying again",
-                    self._aci or self._config.account,
+                    self._logged_account(),
                     trouble,
                 )
         await self._save_stream_trouble()
@@ -1512,7 +1531,7 @@ class SignalAdapter(PlatformAdapter):
         except Exception:
             logger.exception(
                 "Could not save the Signal event stream's state for %s",
-                self._aci or self._config.account,
+                self._logged_account(),
             )
 
     def _stream_note(self) -> str | None:
@@ -1556,7 +1575,7 @@ class SignalAdapter(PlatformAdapter):
         logger.warning(
             "Not opening the Signal event stream for %s until this process "
             "surely holds the bridge again",
-            self._aci or self._config.account,
+            self._logged_account(),
         )
         wait = self.first_backoff_seconds
         while not self.still_holds():
@@ -1565,7 +1584,7 @@ class SignalAdapter(PlatformAdapter):
         logger.info(
             "This process surely holds the bridge again; opening the Signal event "
             "stream for %s",
-            self._aci or self._config.account,
+            self._logged_account(),
         )
 
     async def _until_installed(self) -> None:
@@ -1588,28 +1607,45 @@ class SignalAdapter(PlatformAdapter):
                     "Could not read whether bridge %s still holds Signal account "
                     "%s; not opening its stream until it can",
                     self._bridge_id,
-                    self._aci or self._config.account,
+                    self._logged_account(),
                 )
             else:
                 if holder == "this_connection":
                     self._attentions.pop("not_installed", None)
+                    await self._save_install_missing(False)
                     return
                 if "not_installed" not in self._attentions:
                     logger.warning(
                         "Not reading Signal account %s for bridge %s: %s",
-                        self._aci or self._config.account,
+                        self._logged_account(),
                         self._bridge_id,
                         "no install holds it"
                         if holder == "nobody"
                         else "another connection's install holds it",
                     )
-                self._attentions["not_installed"] = (
-                    "Signal was disconnected from this connection, so Switch no "
-                    "longer reads its account. Delete this connection under "
-                    "Messaging apps."
-                )
+                self._attentions["not_installed"] = _NOT_INSTALLED
+                await self._save_install_missing(True)
             await asyncio.sleep(wait)
             wait = min(wait * 2, self.max_backoff_seconds)
+
+    async def _save_install_missing(self, missing: bool) -> None:
+        """Store whether this connection's install no longer holds its
+        account, when it isn't what is stored already, for quiet copies to
+        say (`attention`). Only while the bridge is surely held. A save that
+        fails is logged, and made again at the next ask."""
+        if (
+            bool(self.adapter_state.get("install_missing")) == missing
+            or not self.still_holds()
+        ):
+            return
+        try:
+            await self._save_state(install_missing=missing)
+        except Exception:
+            logger.exception(
+                "Could not save whether bridge %s still holds Signal account %s",
+                self._bridge_id,
+                self._logged_account(),
+            )
 
     def _stored_position(self) -> str | None:
         position = self.adapter_state.get("last_event_id")
@@ -3498,6 +3534,12 @@ _STREAM_NOTES = {
         "Signal account aren't reaching Switch. Check that the daemon is "
         "running and that Switch can reach its address. Switch keeps trying."
     ),
+    "silent": (
+        "Your signal-cli daemon's event stream sends nothing, not even "
+        "keepalives, so messages sent to this Signal account aren't reaching "
+        "Switch. A proxy in front of the daemon may be buffering it: turn "
+        "buffering off for /api/v1/events. Switch keeps trying."
+    ),
     "stopped": (
         "Switch stopped reading this Signal account after an unexpected "
         "error, so messages sent to it aren't reaching Switch. Restart this "
@@ -3519,6 +3561,13 @@ _LINK_AGAIN_OFFICIAL = (
     "the phone (Signal → Settings → Linked devices), or the server lost its "
     "copy. Link it again from its phone. Messages sent to it meanwhile don't "
     "reach Switch."
+)
+
+#: A connection on the official app whose install no longer holds its
+#: account (`_until_installed`), as the connection says it.
+_NOT_INSTALLED = (
+    "Signal was disconnected from this connection, so Switch no longer reads "
+    "its account. Delete this connection under Messaging apps."
 )
 
 

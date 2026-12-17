@@ -207,6 +207,13 @@ class SignalAnswerTooLarge(SignalAnswerUnreadable):
     rest of it was not read."""
 
 
+class SignalStreamSilent(httpx.ReadTimeout):
+    """An event stream was answered, then sent nothing, keepalives
+    included, for `STREAM_READ_TIMEOUT`: as one a proxy in front of the
+    daemon buffers. A stream whose answer never came is a plain
+    `httpx.ReadTimeout`."""
+
+
 @dataclass(frozen=True)
 class SignalEvent:
     """One event off an account's stream."""
@@ -450,7 +457,7 @@ class SignalDaemon:
         """`account`'s events, from after `last_event_id` where signal-cli
         still has them, until the stream ends. Always for one account: a
         stream opened without one would carry every account's. Raises
-        `httpx.ReadTimeout` once it sends nothing, keepalives included, for
+        `SignalStreamSilent` once it sends nothing, keepalives included, for
         `STREAM_READ_TIMEOUT`."""
         if not account:
             raise ValueError("A Signal event stream is for one account")
@@ -474,10 +481,13 @@ class SignalDaemon:
                     None,
                 )
             _refuse_encoded(response, "events")
-            async for event in _read_events(
-                _sse_lines(response.aiter_bytes(), EVENT_LIMIT), EVENT_LIMIT
-            ):
-                yield event
+            try:
+                async for event in _read_events(
+                    _sse_lines(response.aiter_bytes(), EVENT_LIMIT), EVENT_LIMIT
+                ):
+                    yield event
+            except httpx.ReadTimeout as exc:
+                raise SignalStreamSilent(str(exc)) from exc
 
     async def version(self) -> str:
         result = await self.call(

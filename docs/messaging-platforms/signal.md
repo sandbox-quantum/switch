@@ -116,6 +116,7 @@ Use either:
   ```bash
   export SIGNAL_CLI_TOKEN="$(openssl rand -hex 32)"   # keep it: it is the daemon secret
   docker run -d --name switch-signal --platform linux/amd64 \
+    --restart unless-stopped \
     -e SIGNAL_CLI_TOKEN \
     --read-only --tmpfs /tmp:exec \
     -v switch-signal-data:/var/lib/signal-cli \
@@ -125,7 +126,9 @@ Use either:
 
   The token must be 32 or more letters, digits and `. _ ~ + / -`. `/tmp` must
   allow executables (see [the runbook](#operator-runbook-the-official-app)).
-  The volume holds the account's keys.
+  The volume holds the account's keys. The container exits when signal-cli
+  or its proxy stops (running out of memory included), so that `--restart
+  unless-stopped` starts it again rather than leaving it down.
 - **Your own signal-cli**, version **0.14.11 or later**, running its HTTP
   daemon in **multi-account mode**: `signal-cli daemon --http …`, without
   `-a`. A daemon started for one account has no account list and can't link
@@ -380,10 +383,11 @@ workspace. It says Signal was disconnected; delete it under **Messaging
 apps**.
 
 If the server's operator has turned the official app off, its connections
-are paused and say so. You can still disconnect one under **Installed
-apps**, but Switch can't reach the daemon that held the account, so the
-account stays there: Switch says so when you disconnect, and the operator
-deletes it on the daemon.
+are paused and say so. You can still disconnect one (**Disconnect…** in its
+menu under **Messaging apps** on the dashboard, or **Disconnect app…** on
+Console's **Messaging apps** card), but Switch can't reach the daemon that
+held the account, so the account stays there: Switch says so when you
+disconnect, and the operator deletes it on the daemon.
 
 ## Keep it running
 
