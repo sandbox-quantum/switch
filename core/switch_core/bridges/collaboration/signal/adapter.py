@@ -501,12 +501,12 @@ class SignalAdapter(PlatformAdapter):
             if kind in self._attentions
         ]
         awaited = self._awaited_confirmation()
-        if awaited is not None:
+        overdue = self._confirmation_overdue(awaited)
+        if awaited is not None and overdue is None:
             found.append(
                 f"Confirm this Signal account from its phone: send "
                 f"{awaited['code']} to Note to Self in Signal."
             )
-        overdue = self._confirmation_overdue(awaited)
         if (
             "link_again" not in self._attentions
             and overdue is None
@@ -831,8 +831,8 @@ class SignalAdapter(PlatformAdapter):
             return None
         return (
             "This Signal account wasn't confirmed from its phone within a day, "
-            "so Switch will delete its copy of the account. Disconnect Signal "
-            "and connect it again to start over."
+            "so Switch has deleted its copy of the account, or soon will. "
+            "Disconnect Signal and connect it again to start over."
         )
 
     async def _confirm_if_code(self, sent: Mapping[str, object]) -> None:

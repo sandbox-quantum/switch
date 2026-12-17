@@ -1,0 +1,155 @@
+"""What Switch keeps about a shared daemon apart from any workspace: when
+each account on it showed up, which a link of Switch's made, and a sweep
+waiting for it. Read and written on the restricted role with no workspace
+bound, as the deployment-wide tables they are."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timedelta
+
+import pytest
+from sqlalchemy import select
+
+from switch_core.db.models import MessagingDaemonAccount
+from switch_core.db.stores.messaging_daemon_store import MessagingDaemonStore
+from tests.conftest import RLSHarness
+
+pytestmark = pytest.mark.no_ambient_tenant
+
+_GAP = timedelta(minutes=15)
+
+
+def _daemon() -> str:
+    return f"https://daemon-{uuid.uuid4().hex[:8]}.example.test"
+
+
+async def _now(harness: RLSHarness) -> datetime:
+    async with harness.restricted() as session:
+        return await MessagingDaemonStore().now(session)
+
+
+async def _note(
+    harness: RLSHarness, daemon: str, accounts: set[str], listed_at: datetime
+) -> None:
+    async with harness.restricted() as session:
+        await MessagingDaemonStore().note_listing(
+            session,
+            daemon=daemon,
+            accounts=frozenset(accounts),
+            listed_at=listed_at,
+            traceable_within=_GAP,
+        )
+        await session.commit()
+
+
+async def _rows(harness: RLSHarness, daemon: str) -> dict[str, MessagingDaemonAccount]:
+    async with harness.restricted() as session:
+        rows = await session.scalars(
+            select(MessagingDaemonAccount).where(
+                MessagingDaemonAccount.daemon == daemon
+            )
+        )
+        return {row.aci: row for row in rows}
+
+
+async def test_an_account_shows_up_between_two_listings(
+    rls_harness: RLSHarness,
+) -> None:
+    daemon = _daemon()
+    first = await _now(rls_harness)
+    await _note(rls_harness, daemon, {"aci-old"}, first)
+    second = await _now(rls_harness)
+    await _note(rls_harness, daemon, {"aci-old", "aci-new"}, second)
+
+    rows = await _rows(rls_harness, daemon)
+    assert rows["aci-old"].appeared_after is None, "there at the first listing"
+    assert rows["aci-old"].listed_since == first
+    assert (rows["aci-new"].appeared_after, rows["aci-new"].listed_since) == (
+        first,
+        second,
+    )
+    async with rls_harness.restricted() as session:
+        appeared = await MessagingDaemonStore().appeared(
+            session, daemon=daemon, within=timedelta(minutes=5)
+        )
+    assert [row.aci for row in appeared] == ["aci-new"]
+
+
+async def test_listings_too_far_apart_trace_nothing(rls_harness: RLSHarness) -> None:
+    daemon = _daemon()
+    now = await _now(rls_harness)
+    await _note(rls_harness, daemon, set(), now - _GAP - timedelta(minutes=1))
+    await _note(rls_harness, daemon, {"aci-new"}, now)
+    assert (await _rows(rls_harness, daemon))["aci-new"].appeared_after is None
+
+
+async def test_an_account_gone_from_the_daemon_is_forgotten(
+    rls_harness: RLSHarness,
+) -> None:
+    daemon = _daemon()
+    store = MessagingDaemonStore()
+    await _note(rls_harness, daemon, {"aci-1", "aci-2"}, await _now(rls_harness))
+    async with rls_harness.restricted() as session:
+        await store.record_linked(session, daemon=daemon, aci="aci-2")
+        await session.commit()
+
+    await _note(rls_harness, daemon, set(), await _now(rls_harness))
+
+    assert await _rows(rls_harness, daemon) == {}
+
+
+async def test_one_a_link_recorded_after_the_listing_was_asked_for_is_kept(
+    rls_harness: RLSHarness,
+) -> None:
+    """The listing was asked for before the link made its account, so it
+    could not name it: noting it must not forget that Switch made it."""
+    daemon = _daemon()
+    store = MessagingDaemonStore()
+    listed_at = await _now(rls_harness)
+    async with rls_harness.restricted() as session:
+        await store.record_linked(session, daemon=daemon, aci="aci-new")
+        await session.commit()
+
+    await _note(rls_harness, daemon, set(), listed_at)
+
+    async with rls_harness.restricted() as session:
+        assert set(await store.linked(session, daemon=daemon)) == {"aci-new"}
+
+
+async def test_a_recorded_or_given_up_account_is_not_traced(
+    rls_harness: RLSHarness,
+) -> None:
+    daemon = _daemon()
+    store = MessagingDaemonStore()
+    await _note(rls_harness, daemon, set(), await _now(rls_harness))
+    await _note(
+        rls_harness, daemon, {"aci-1", "aci-2", "aci-3"}, await _now(rls_harness)
+    )
+    async with rls_harness.restricted() as session:
+        await store.record_linked(session, daemon=daemon, aci="aci-1")
+        await store.give_up_tracing(session, daemon=daemon, aci="aci-2")
+        await session.commit()
+        appeared = await store.appeared(
+            session, daemon=daemon, within=timedelta(minutes=5)
+        )
+    assert [row.aci for row in appeared] == ["aci-3"]
+
+
+async def test_a_waiting_sweep_holds_links_off_until_it_starts(
+    rls_harness: RLSHarness,
+) -> None:
+    daemon = _daemon()
+    store = MessagingDaemonStore()
+    async with rls_harness.restricted() as session:
+        assert await store.sweep_wanted_for(session, daemon) is None
+        await store.want_sweep(session, daemon=daemon, wait=timedelta(minutes=2))
+        await session.commit()
+        waits = await store.sweep_wanted_for(session, daemon)
+        assert waits is not None and timedelta(0) < waits <= timedelta(minutes=2)
+        await store.sweep_started(session, daemon=daemon)
+        await session.commit()
+        assert await store.sweep_wanted_for(session, daemon) is None
+        await store.want_sweep(session, daemon=daemon, wait=timedelta(seconds=-1))
+        await session.commit()
+        assert await store.sweep_wanted_for(session, daemon) is None, "lapsed"

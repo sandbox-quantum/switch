@@ -726,9 +726,11 @@ class TestPruning:
                 theirs
             ]
 
-    async def test_links_that_ended_with_no_account_are_found_across_workspaces(
+    async def test_official_links_with_no_account_are_found_across_workspaces(
         self, rls_harness: RLSHarness
     ) -> None:
+        """Ended or still waiting: a waiting one may yet be the link an
+        account came from."""
         fixture = await _two_tenants(rls_harness.owner)
         store = MessagingLinkFlowStore(TEST_KEYRING)
         a = await self._ended(store, rls_harness, fixture, aci=None, days=0)
@@ -737,16 +739,17 @@ class TestPruning:
         )
         await self._ended(store, rls_harness, fixture, aci="aci-1", days=0)
         await self._ended(store, rls_harness, fixture, aci=None, own=True, days=0)
-        await _start(store, rls_harness.restricted, fixture.tenant_a, fixture.user_id)
+        waiting = await _start(
+            store, rls_harness.restricted, fixture.tenant_a, fixture.user_id
+        )
 
-        found = await store.ended_without_account_across_workspaces(
+        found = await store.without_account_across_workspaces(
             rls_harness.restricted, platform="signal", since=timedelta(minutes=10)
         )
 
-        assert {flow.id for flow in found} >= {a, b}
         mine = {
             flow.id
             for flow in found
             if flow.tenant_id in (fixture.tenant_a, fixture.tenant_b)
         }
-        assert mine == {a, b}
+        assert mine == {a, b, waiting.id}

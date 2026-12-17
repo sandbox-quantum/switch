@@ -2,13 +2,17 @@
 security and a signal-cli daemon faked over HTTP.
 
 The health check tells the operator first and the workspace second, and
-never ends an install. The sweep deletes only accounts a link of Switch's
-made that nothing uses: never one any workspace installed, never one a link
-is busy with or ended recently, never while a link holds the daemon or may
-start beside it, never on a partial answer from the daemon or the database,
-and never many at once. An account a phone made after Switch stopped
-waiting is traced to the one link it can have come from. An unconfirmed
-account is deleted only for the connection its install belongs to.
+never ends an install, nor counts an account the upkeep deleted on purpose.
+The sweep deletes only accounts a link of Switch's made that nothing uses,
+even once that link's workspace is gone: never one any workspace installed,
+never one a link is busy with or ended recently, never while a link holds
+the daemon or may start beside it (and links wait for it, not it for them),
+never on a partial answer from the daemon or the database, and only a few in
+a pass, the longest due first. An account a phone made after Switch stopped
+waiting is traced to the one link it can have come from, whichever process
+runs the upkeep, and never by guessing between links. An unconfirmed account
+is deleted only for the connection its install belongs to, and only while it
+is still unconfirmed.
 """
 
 from __future__ import annotations
@@ -18,16 +22,26 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import select, update
 
+from switch_core.accounts.workspace_deletion import delete_workspace
 from switch_core.bridges.collaboration.device_links import LinkBusy
+from switch_core.bridges.collaboration.signal import upkeep as upkeep_module
 from switch_core.bridges.collaboration.signal.install import (
     ACCOUNT_MISSING_SINCE,
     RELINK_NEEDED_SINCE,
+    UNCONFIRMED_DELETED_AT,
 )
 from switch_core.bridges.collaboration.signal.upkeep import (
     MAX_DELETIONS_PER_PASS,
     UNBRIDGED_ERROR,
+    SignalUpkeep,
     own_signal_upkeep,
+)
+from switch_core.db.models import (
+    CollaborationBridge,
+    MessagingDaemonAccount,
+    MessagingDaemonUpkeep,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.messaging_link_lease_store import UPKEEP_HOLDER
@@ -41,6 +55,12 @@ from tests.conftest import RLSHarness
 
 from .signal_fakes import FakeSignalCli
 from .signal_world import ACI_A, ACI_B, ACI_C, ACI_D, NUMBER_A, World, make_world
+
+
+@pytest.fixture(autouse=True)
+def _quick_sweep_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(upkeep_module, "SWEEP_WAIT", timedelta(seconds=0.3))
+    monkeypatch.setattr(upkeep_module, "SWEEP_POLL_SECONDS", 0.05)
 
 
 @pytest.fixture
@@ -63,6 +83,64 @@ def registry() -> Iterator[MetricsRegistry]:
 
 def deleted(fake: FakeSignalCli) -> list[str]:
     return [params["account"] for params in fake.sent("deleteLocalAccountData")]
+
+
+def another_process(world: World) -> SignalUpkeep:
+    """The upkeep on another process: the same database and daemon, and
+    nothing of this one's memory."""
+    return SignalUpkeep(
+        daemon=world.installer.daemon,
+        session_factory=world.factory,
+        installs=world.installs,
+        flows=world.flows,
+        leases=world.leases,
+        accounts=world.daemon_accounts,
+    )
+
+
+async def linked_by_switch(world: World) -> dict[str, datetime]:
+    async with world.factory() as session:
+        return await world.daemon_accounts.linked(session, daemon="server")
+
+
+async def date_record(world: World, aci: str, ago: timedelta) -> None:
+    """Move when the daemon's accounts were recorded and listed back."""
+    async with world.harness.owner() as session:
+        await session.execute(
+            update(MessagingDaemonAccount)
+            .where(MessagingDaemonAccount.aci == aci)
+            .values(
+                linked_at=MessagingDaemonAccount.linked_at - ago,
+                listed_since=MessagingDaemonAccount.listed_since - ago,
+                appeared_after=MessagingDaemonAccount.appeared_after - ago,
+            )
+        )
+        await session.commit()
+
+
+async def date_last_listing(world: World, ago: timedelta) -> None:
+    async with world.harness.owner() as session:
+        await session.execute(
+            update(MessagingDaemonUpkeep).values(
+                listed_at=MessagingDaemonUpkeep.listed_at - ago
+            )
+        )
+        await session.commit()
+
+
+async def overdue_connection(
+    world: World, tenant_id: str, user_id: str, aci: str
+) -> str:
+    """An official connection whose phone never confirmed `aci`, a day and an
+    hour on, and its install; the account on the daemon. Its install's id."""
+    world.fake.add_account(aci, None)
+    bridge_id = await world.shared_bridge(
+        tenant_id,
+        aci,
+        issued_at=datetime.now(UTC) - timedelta(hours=25),
+        confirmed=False,
+    )
+    return await world.install(tenant_id, aci, user_id=user_id, bridge_id=bridge_id)
 
 
 def deletions(registry: MetricsRegistry) -> dict[str, float]:
@@ -138,6 +216,53 @@ class TestHealth:
         readings = {r.spec.name: r.value for r in world.upkeep.readings()}
         assert readings == {SIGNAL_DAEMON_REACHABLE.name: 0.0}
 
+    async def test_an_account_deleted_as_unconfirmed_is_not_missing(
+        self, world: World
+    ) -> None:
+        """The upkeep deleted it on purpose: no error telling the operator
+        to restart the daemon every workspace shares, no link again, and
+        the gauge stays at nought on every pass after."""
+        install_id = await overdue_connection(
+            world, world.tenant_a, world.admin_a, ACI_A
+        )
+        world.upkeep._running = True
+
+        assert (await world.upkeep.run_once()).deleted_unconfirmed == [ACI_A]
+        for _ in range(2):
+            done = await world.upkeep.run_once()
+            assert (done.missing, done.relink_needed) == ([], [])
+            readings = {r.spec.name: r.value for r in world.upkeep.readings()}
+            assert readings[SIGNAL_ACCOUNTS_MISSING.name] == 0.0
+
+        row = await world.install_row(world.tenant_a, install_id)
+        assert row.platform_data.get(UNCONFIRMED_DELETED_AT)
+        assert row.platform_data.get(ACCOUNT_MISSING_SINCE) is None
+        assert not await world.installer.relink_needed(world.tenant_a, ACI_A)
+
+    async def test_each_workspace_counts_only_its_own_installs(
+        self, world: World
+    ) -> None:
+        """On a connection row-level security does not narrow (the owner's),
+        each workspace read in turn hands back every workspace's installs:
+        each is still counted once, under its own workspace."""
+        await world.install(world.tenant_a, ACI_A, user_id=world.admin_a)
+        await world.install(world.tenant_b, ACI_B, user_id=world.admin_b)
+        upkeep = SignalUpkeep(
+            daemon=world.installer.daemon,
+            session_factory=world.harness.owner,
+            installs=world.installs,
+            flows=world.flows,
+            leases=world.leases,
+            accounts=world.daemon_accounts,
+        )
+
+        installs, complete = await upkeep._active_installs()
+
+        assert complete
+        assert sorted((install.tenant_id, install.aci) for install in installs) == (
+            sorted([(world.tenant_a, ACI_A), (world.tenant_b, ACI_B)])
+        )
+
 
 class TestAbandonedLinks:
     async def test_a_link_whose_process_stopped_is_ended(self, world: World) -> None:
@@ -175,12 +300,93 @@ class TestAbandonedLinks:
                 daemon="server",
                 flow_id="gone",
                 holder="dead-process",
+                tenant_id=None,
                 ttl=timedelta(seconds=-1),
             )
             await session.commit()
         done = await world.upkeep.run_once()
         assert done.lapsed_leases == ["server"]
         assert (await world.lease()) is None
+
+    async def test_a_link_whose_connection_was_since_disconnected_is_left_as_it_was(
+        self, world: World
+    ) -> None:
+        """Disconnecting deletes the connection, which clears the link's
+        `bridge_id`. The link still made it, and is not rewritten as one
+        whose process stopped while making it."""
+        world.fake.next_link = (ACI_A, NUMBER_A)
+        started = await world.links.start(
+            tenant_id=world.tenant_a, user_id=world.admin_a, target=None
+        )
+        await world.settle()
+        (install,) = await world.active_installs(world.tenant_a)
+        assert install.bridge_id is not None
+        async with tenant_session(world.factory, world.tenant_a) as session:
+            await world.installs.end(
+                session, install_id=install.id, status="disconnected"
+            )
+            await session.commit()
+        async with world.harness.owner() as session:
+            bridge = await session.get(CollaborationBridge, install.bridge_id)
+            await session.delete(bridge)
+            await session.commit()
+        await world.date_flow(started.id, timedelta(days=1))
+
+        done = await world.upkeep.run_once()
+
+        assert (done.failed_links, done.bridged_links) == ([], [])
+        flow = await world.flow(world.tenant_a, started.id)
+        assert (flow.status, flow.error, flow.bridge_id) == ("linked", None, None)
+
+
+class TestAServerWithoutADaemon:
+    """Own daemons only: no account sweep, but links still end and go."""
+
+    async def test_abandoned_links_are_ended_and_old_ones_pruned(
+        self, world: World
+    ) -> None:
+        upkeep = SignalUpkeep(
+            daemon=None,
+            session_factory=world.factory,
+            installs=world.installs,
+            flows=world.flows,
+            leases=world.leases,
+            accounts=world.daemon_accounts,
+        )
+        waiting = await world.ended_flow(
+            world.tenant_a,
+            None,
+            user_id=world.admin_a,
+            mode="own",
+            status="waiting_for_scan",
+            ago=timedelta(minutes=5),
+        )
+        await world.ended_flow(
+            world.tenant_b,
+            None,
+            user_id=world.admin_b,
+            mode="own",
+            ago=timedelta(days=4),
+        )
+        async with world.factory() as session:
+            assert await world.leases.try_acquire(
+                session,
+                daemon="http://127.0.0.1:8080",
+                flow_id=waiting,
+                holder="dead-process",
+                tenant_id=world.tenant_a,
+                ttl=timedelta(seconds=-1),
+            )
+            await session.commit()
+
+        done = await upkeep.run_once()
+
+        assert done.expired_links == [waiting]
+        assert done.lapsed_leases == ["http://127.0.0.1:8080"]
+        assert done.pruned_links == 1
+        assert not done.reachable and world.fake.calls == []
+        upkeep._running = True
+        assert list(upkeep.readings()) == []
 
 
 class TestDeletingAbandonedAccounts:
@@ -241,6 +447,7 @@ class TestDeletingAbandonedAccounts:
                 daemon="server",
                 flow_id="busy",
                 holder="process-2",
+                tenant_id=None,
                 ttl=timedelta(seconds=60),
             )
             await session.commit()
@@ -249,6 +456,10 @@ class TestDeletingAbandonedAccounts:
 
         assert done.daemon_busy
         assert deleted(world.fake) == []
+        async with world.factory() as session:
+            assert (
+                await world.daemon_accounts.sweep_wanted_for(session, "server") is None
+            )
 
     async def test_no_link_starts_while_the_pass_deletes(
         self, world: World, monkeypatch: pytest.MonkeyPatch
@@ -300,17 +511,28 @@ class TestDeletingAbandonedAccounts:
         await world.upkeep.run_once()
         assert deleted(world.fake) == []
 
-    async def test_never_more_than_a_few_in_one_pass(self, world: World) -> None:
-        many = [ACI_A, ACI_B, ACI_C, ACI_D]
-        assert len(many) > MAX_DELETIONS_PER_PASS
-        for aci in many:
+    async def test_more_due_than_one_pass_may_delete_go_over_several_passes(
+        self, world: World
+    ) -> None:
+        """A few a pass, unconfirmed ones counted too, the longest due first;
+        the rest on the next pass, never all of them refused for good."""
+        abandoned = [ACI_A, ACI_B, ACI_C]
+        for hours, aci in zip((5, 4, 3), abandoned, strict=True):
             world.fake.add_account(aci, None)
-            await world.ended_flow(world.tenant_a, aci, user_id=world.admin_a)
+            await world.ended_flow(
+                world.tenant_a, aci, user_id=world.admin_a, ago=timedelta(hours=hours)
+            )
+        # Due an hour ago: after the three above.
+        await overdue_connection(world, world.tenant_b, world.admin_b, ACI_D)
+        assert len(abandoned) + 1 > MAX_DELETIONS_PER_PASS
 
-        done = await world.upkeep.run_once()
+        first = await world.upkeep.run_once()
 
-        assert sorted(done.refused) == sorted(many)
-        assert deleted(world.fake) == []
+        assert first.deleted_abandoned == abandoned[:MAX_DELETIONS_PER_PASS]
+        assert first.deferred == [ACI_D]
+        second = await world.upkeep.run_once()
+        assert second.deleted_unconfirmed == [ACI_D]
+        assert sorted(deleted(world.fake)) == sorted([*abandoned, ACI_D])
 
     async def test_a_link_that_failed_to_delete_its_account_is_finished_later(
         self, world: World
@@ -437,6 +659,38 @@ class TestDeletingUnconfirmedAccounts:
         await world.upkeep.run_once()
         assert deleted(world.fake) == []
 
+    async def test_never_one_confirmed_while_the_pass_runs(
+        self, world: World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The phone sends its code after the pass read the connection and
+        before it deletes: the account is kept."""
+        await overdue_connection(world, world.tenant_a, world.admin_a, ACI_A)
+        real = upkeep_module.tenant_of_messaging_install
+
+        async def confirmed_meanwhile(*args: object) -> str | None:
+            async with world.harness.owner() as session:
+                bridge = (
+                    await session.scalars(
+                        select(CollaborationBridge).where(
+                            CollaborationBridge.type == "signal"
+                        )
+                    )
+                ).one()
+                stored = dict((bridge.adapter_state or {})["confirmation"])
+                stored["confirmed_at"] = datetime.now(UTC).isoformat()
+                bridge.adapter_state = {"confirmation": stored}
+                await session.commit()
+            return await real(*args)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(
+            upkeep_module, "tenant_of_messaging_install", confirmed_meanwhile
+        )
+
+        done = await world.upkeep.run_once()
+
+        assert done.deleted_unconfirmed == []
+        assert ACI_A in world.fake.accounts
+
 
 class TestLinksThatNamedNoConnection:
     """A crash between the phone finishing an official link and its
@@ -492,7 +746,7 @@ class TestAccountsALinkLeftBehind:
     process stopped; signal-cli kept the code) leaves an account no link
     recorded. It is traced to the one link that can have made it."""
 
-    async def test_it_is_recorded_on_that_link_and_deleted_after_the_grace(
+    async def test_it_is_recorded_as_switchs_and_deleted_after_the_grace(
         self, world: World
     ) -> None:
         await world.upkeep.run_once()
@@ -508,12 +762,85 @@ class TestAccountsALinkLeftBehind:
         done = await world.upkeep.run_once()
 
         assert done.attributed == [ACI_A]
+        assert ACI_A in await linked_by_switch(world)
         flow = await world.flow(world.tenant_a, flow_id)
-        assert (flow.account_aci, flow.account_number) == (ACI_A, NUMBER_A)
+        assert (flow.account_aci, flow.account_number) == (None, None), (
+            "nothing is written on a link its workspace never saw finish"
+        )
         assert deleted(world.fake) == [], "not before the grace"
 
-        await world.date_flow(flow_id, timedelta(hours=2))
+        await date_record(world, ACI_A, timedelta(hours=2))
         assert (await world.upkeep.run_once()).deleted_abandoned == [ACI_A]
+
+    async def test_after_the_upkeep_changes_hands(self, world: World) -> None:
+        """The process that ran the last pass stopped (a deploy, a crash) and
+        another runs the next: an account the phone finished in between is
+        still traced."""
+        await world.upkeep.run_once()
+        await world.ended_flow(
+            world.tenant_a,
+            None,
+            user_id=world.admin_a,
+            status="expired",
+            ago=timedelta(seconds=60),
+        )
+        world.fake.add_account(ACI_A, None)
+
+        done = await another_process(world).run_once()
+
+        assert done.attributed == [ACI_A]
+
+    async def test_not_while_a_link_that_could_have_made_it_still_waits(
+        self, world: World
+    ) -> None:
+        """Workspace B's link is still waiting when the account shows up, and
+        may be the one that made it: nothing is traced to workspace A's link,
+        then or once B's ends with no account of its own."""
+        await world.upkeep.run_once()
+        theirs = await world.ended_flow(
+            world.tenant_a,
+            None,
+            user_id=world.admin_a,
+            status="expired",
+            ago=timedelta(seconds=90),
+        )
+        waiting = await world.ended_flow(
+            world.tenant_b,
+            None,
+            user_id=world.admin_b,
+            status="waiting_for_scan",
+            ago=timedelta(seconds=30),
+        )
+        await world.keep_waiting(waiting)
+        world.fake.add_account(ACI_A, NUMBER_A)
+
+        assert (await world.upkeep.run_once()).attributed == []
+        async with tenant_session(world.factory, world.tenant_b) as session:
+            await world.flows.expire(session, waiting)
+            await session.commit()
+        assert (await world.upkeep.run_once()).attributed == []
+
+        assert ACI_A not in await linked_by_switch(world)
+        assert (await world.flow(world.tenant_a, theirs)).account_aci is None
+
+    async def test_not_one_that_showed_up_while_nobody_ran_the_upkeep(
+        self, world: World
+    ) -> None:
+        """The last listing is two days old: the account may have come at any
+        time since, so no one link can be said to have made it."""
+        await world.upkeep.run_once()
+        await date_last_listing(world, timedelta(days=2))
+        await world.ended_flow(
+            world.tenant_a,
+            None,
+            user_id=world.admin_a,
+            status="expired",
+            ago=timedelta(seconds=60),
+        )
+        world.fake.add_account(ACI_A, None)
+
+        assert (await world.upkeep.run_once()).attributed == []
+        assert (await world.upkeep.run_once()).attributed == []
 
     async def test_not_when_two_links_could_have_made_it(self, world: World) -> None:
         await world.upkeep.run_once()
@@ -539,7 +866,7 @@ class TestAccountsALinkLeftBehind:
         ]
         assert [flow.account_aci for flow in flows] == [None, None]
 
-    async def test_not_one_already_there_when_this_process_first_looked(
+    async def test_not_one_already_there_at_the_first_listing(
         self, world: World
     ) -> None:
         world.fake.add_account(ACI_A, None)
@@ -581,6 +908,119 @@ class TestAccountsALinkLeftBehind:
         world.fake.add_account(ACI_A, None)
 
         assert (await world.upkeep.run_once()).attributed == []
+
+
+class TestAWorkspaceDeleted:
+    """Deleting a workspace deletes its link flows. Switch's own record of
+    the accounts its links made on the daemon outlives them."""
+
+    async def _delete(self, world: World, tenant_id: str, owner: str) -> None:
+        async with tenant_session(world.factory, tenant_id) as session:
+            await delete_workspace(
+                session, tenant_id, owner, owner, members_block_deletion=False
+            )
+            await session.commit()
+
+    async def test_an_account_its_link_left_behind_is_still_deleted(
+        self, world: World
+    ) -> None:
+        """The phone finished a link that was cancelled, and deleting what it
+        made failed; then the workspace was deleted, its link with it."""
+        world.fake.link_gate = asyncio.Event()
+        world.fake.next_link = (ACI_A, NUMBER_A)
+        started = await world.links.start(
+            tenant_id=world.tenant_a, user_id=world.admin_a, target=None
+        )
+        await world.fake.finishing.wait()
+        await world.links.cancel(tenant_id=world.tenant_a, flow_id=started.id)
+        world.fake.answer(
+            "deleteLocalAccountData", error=(-1, "Failed to delete account", None)
+        )
+        world.fake.link_gate.set()
+        await world.settle()
+        assert ACI_A in world.fake.accounts
+
+        await self._delete(world, world.tenant_a, world.admin_a)
+        await world.upkeep.run_once()
+        assert ACI_A in world.fake.accounts, "not before the grace"
+
+        await date_record(world, ACI_A, timedelta(hours=2))
+        assert (await world.upkeep.run_once()).deleted_abandoned == [ACI_A]
+
+    async def test_a_link_finishing_after_it_went_deletes_what_it_made(
+        self, world: World
+    ) -> None:
+        world.fake.link_gate = asyncio.Event()
+        world.fake.next_link = (ACI_A, NUMBER_A)
+        await world.links.start(
+            tenant_id=world.tenant_a, user_id=world.admin_a, target=None
+        )
+        await world.fake.finishing.wait()
+
+        await self._delete(world, world.tenant_a, world.admin_a)
+        world.fake.link_gate.set()
+        await world.settle()
+
+        assert ACI_A not in world.fake.accounts
+        assert deleted(world.fake) == [ACI_A]
+        assert ACI_A in await linked_by_switch(world), (
+            "recorded first, for the sweep, had the deletion failed"
+        )
+
+
+async def until_a_sweep_waits(world: World) -> None:
+    for _ in range(250):
+        async with world.factory() as session:
+            if await world.daemon_accounts.sweep_wanted_for(session, "server"):
+                return
+        await asyncio.sleep(0.02)
+    raise AssertionError("the pass never waited for the daemon")
+
+
+class TestLinksWaitForTheSweep:
+    async def test_a_pass_waits_for_the_link_on_the_daemon_and_no_new_one_starts(
+        self, world: World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A link holds the daemon as the pass comes to delete: the pass
+        waits for it to let go, and a link started meanwhile is turned away
+        rather than taking the daemon first, so links cannot keep the sweep
+        off it for good."""
+        monkeypatch.setattr(upkeep_module, "SWEEP_WAIT", timedelta(seconds=10))
+        monkeypatch.setattr(upkeep_module, "SWEEP_POLL_SECONDS", 1.0)
+        world.fake.add_account(ACI_A, None)
+        await world.ended_flow(world.tenant_a, ACI_A, user_id=world.admin_a)
+        async with world.factory() as session:
+            assert await world.leases.try_acquire(
+                session,
+                daemon="server",
+                flow_id="busy",
+                holder="process-2",
+                tenant_id=world.tenant_b,
+                ttl=timedelta(seconds=60),
+            )
+            await session.commit()
+
+        sweeping = asyncio.create_task(world.upkeep.run_once())
+        await until_a_sweep_waits(world)
+        async with world.factory() as session:
+            assert await world.leases.release(
+                session, daemon="server", flow_id="busy", holder="process-2"
+            )
+            await session.commit()
+        with pytest.raises(LinkBusy, match="about to tidy up"):
+            await world.links.start(
+                tenant_id=world.tenant_b, user_id=world.admin_b, target=None
+            )
+
+        done = await asyncio.wait_for(sweeping, timeout=15)
+
+        assert done.daemon_busy
+        assert done.deleted_abandoned == [ACI_A]
+        assert world.fake.sent("startLink") == []
+        async with world.factory() as session:
+            assert (
+                await world.daemon_accounts.sweep_wanted_for(session, "server") is None
+            )
 
 
 class TestPruning:

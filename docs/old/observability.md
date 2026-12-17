@@ -485,14 +485,20 @@ the daemon answers it also reports `switch.signal.accounts.missing`, the
 installed accounts the daemon did not list. One missing at one check may be an
 account whose files failed to load as the daemon started: the log names it,
 and the daemon's own log says why. Still missing at the next check, its
-workspace is told to link it again. No other process reports either, so no
-reading means nobody runs the upkeep; read them with max.
+workspace is told to link it again. An account the upkeep deleted because its
+phone never confirmed it is not counted: it is gone on purpose. No other
+process reports either, so no reading means nobody runs the upkeep; read them
+with max. On a server with Signal but no daemon of its own, the upkeep still
+runs, to end links whose process stopped and prune old ones, and reports
+neither.
 
 `switch.signal.accounts.deleted` counts accounts the upkeep deleted from the
 daemon, by `reason`: `abandoned_link` for one a link made that never became an
 install, `unconfirmed` for one its phone never confirmed in time. It deletes at
-most a few in a pass, and a pass that would delete more deletes none and logs
-an error.
+most a few in a pass, the longest due first; with more due, it logs an error
+and leaves the rest to later passes. A pass that finds a link holding the
+daemon waits for it, holding new links off, and logs a warning if it gave up
+waiting.
 
 ## Data retention and erasure
 

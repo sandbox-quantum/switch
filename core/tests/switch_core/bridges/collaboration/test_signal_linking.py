@@ -39,10 +39,16 @@ from switch_core.bridges.collaboration.signal.install import (
 )
 from switch_core.bridges.collaboration.signal.linking import (
     OFFICIAL_LINKS_PER_HOUR,
+    OFFICIAL_LINKS_PER_PERSON_PER_HOUR,
     OWN_LINKS_PER_HOUR,
     SignalLinks,
 )
-from switch_core.db.models import AuditEvent, CollaborationBridge, MessagingLinkLease
+from switch_core.db.models import (
+    AuditEvent,
+    CollaborationBridge,
+    MessagingLinkLease,
+    TenantMember,
+)
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.messaging_link_flow_store import OwnDaemon
 from switch_core.db.stores.messaging_link_lease_store import UPKEEP_HOLDER
@@ -382,6 +388,61 @@ class TestTheHourlyCap:
             )
         with pytest.raises(LinkRateLimited, match="to your own daemon"):
             await link(world, world.tenant_a, world.admin_a, target=daemon)
+
+
+class TestOnePersonsCap:
+    """One person starting links to the server's app from several of their
+    workspaces is held to one cap across them, so nobody keeps the daemon
+    every workspace shares to themselves."""
+
+    async def _admin_of_both(self, world: World) -> None:
+        async with world.harness.owner() as session:
+            session.add(
+                TenantMember(
+                    tenant_id=world.tenant_b, user_id=world.admin_a, role="admin"
+                )
+            )
+            await session.commit()
+
+    async def test_links_from_all_their_workspaces_count(self, world: World) -> None:
+        await self._admin_of_both(world)
+        each = OFFICIAL_LINKS_PER_PERSON_PER_HOUR // 2
+        assert each < OFFICIAL_LINKS_PER_HOUR
+        for tenant_id in (world.tenant_a, world.tenant_b):
+            for _ in range(each):
+                await world.ended_flow(
+                    tenant_id,
+                    None,
+                    user_id=world.admin_a,
+                    status="cancelled",
+                    ago=timedelta(minutes=30),
+                )
+
+        with pytest.raises(
+            LinkRateLimited, match="as many as one person may"
+        ) as limited:
+            await link(world, world.tenant_b, world.admin_a)
+        assert 25 * 60 <= limited.value.retry_after_seconds <= 31 * 60
+        assert world.fake.sent("startLink") == []
+
+        # Another admin of that workspace is not held to it.
+        world.fake.next_link = (ACI_B, None)
+        await link(world, world.tenant_b, world.admin_b)
+        await world.settle()
+
+    async def test_links_to_their_own_daemons_do_not_count(self, world: World) -> None:
+        for _ in range(OFFICIAL_LINKS_PER_PERSON_PER_HOUR):
+            await world.ended_flow(
+                world.tenant_b,
+                None,
+                user_id=world.admin_b,
+                mode="own",
+                status="cancelled",
+                ago=timedelta(minutes=30),
+            )
+        world.fake.next_link = (ACI_B, None)
+        await link(world, world.tenant_b, world.admin_b)
+        await world.settle()
 
 
 class TestCancelling:
@@ -1041,6 +1102,31 @@ class TestNewCodeAfterCancelling:
         world.fake.link_gate.set()
         await world.settle()
 
+    async def test_a_start_in_this_workspace_is_not_called_another_workspaces(
+        self, world: World
+    ) -> None:
+        """Another admin of this workspace, or a retried request, took the
+        daemon a moment ago and its link is not recorded yet."""
+        async with world.factory() as session:
+            assert await world.leases.try_acquire(
+                session,
+                daemon="server",
+                flow_id="not-yet-recorded",
+                holder="process-2",
+                tenant_id=world.tenant_a,
+                ttl=timedelta(seconds=30),
+            )
+            await session.commit()
+
+        with pytest.raises(LinkBusy) as ours:
+            await link(world, world.tenant_a, world.admin_a)
+        assert str(ours.value) == (
+            "Someone in this workspace is starting a Signal link just now. "
+            "Try again in a moment."
+        )
+        with pytest.raises(LinkBusy, match="for another workspace"):
+            await link(world, world.tenant_b, world.admin_b)
+
     async def test_the_daemons_upkeep_holding_it_is_said_so(self, world: World) -> None:
         async with world.factory() as session:
             assert await world.leases.try_acquire(
@@ -1048,6 +1134,7 @@ class TestNewCodeAfterCancelling:
                 daemon="server",
                 flow_id="upkeep-pass",
                 holder=UPKEEP_HOLDER,
+                tenant_id=None,
                 ttl=timedelta(seconds=30),
             )
             await session.commit()

@@ -39,10 +39,12 @@ class MessagingLinkLeaseStore:
         daemon: str,
         flow_id: str,
         holder: str,
+        tenant_id: str | None,
         ttl: timedelta,
     ) -> bool:
-        """Take `daemon`'s lease for `flow_id` until `ttl` from now, when it is
-        free or its holder let it lapse; whether it was taken.
+        """Take `daemon`'s lease for `flow_id` of workspace `tenant_id` (none
+        for the daemon's upkeep) until `ttl` from now, when it is free or its
+        holder let it lapse; whether it was taken.
 
         Never waits on another link: a transaction taking the same daemon's
         lease right now, committed or not, makes this one answer False at
@@ -63,6 +65,7 @@ class MessagingLinkLeaseStore:
                 daemon=daemon,
                 flow_id=flow_id,
                 holder=holder,
+                flow_tenant_id=tenant_id,
                 expires_at=func.now() + ttl,
             )
             .on_conflict_do_update(
@@ -70,6 +73,7 @@ class MessagingLinkLeaseStore:
                 set_={
                     "flow_id": flow_id,
                     "holder": holder,
+                    "flow_tenant_id": tenant_id,
                     "expires_at": func.now() + ttl,
                 },
                 where=text("messaging_link_leases.expires_at <= now()"),

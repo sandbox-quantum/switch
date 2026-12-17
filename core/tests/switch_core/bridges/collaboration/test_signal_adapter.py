@@ -741,8 +741,12 @@ class TestConfirmation:
         }
         b = await running(config=shared_config(), state=state)
         attention = await b.adapter.attention() or ""
-        assert "send 654321 to Note to Self" in attention
-        assert "wasn't confirmed from its phone within a day" in attention
+        assert "Note to Self" not in attention, "the code no longer helps"
+        assert attention == (
+            "This Signal account wasn't confirmed from its phone within a day, "
+            "so Switch has deleted its copy of the account, or soon will. "
+            "Disconnect Signal and connect it again to start over."
+        )
 
     async def test_a_connection_from_an_earlier_release_stays_paused(
         self, running: Open, fake: FakeSignalCli

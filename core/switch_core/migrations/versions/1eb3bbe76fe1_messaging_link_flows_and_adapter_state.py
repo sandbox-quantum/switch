@@ -1,6 +1,6 @@
 """messaging link flows, link leases and adapter state: linking a Signal account
 
-Four additions, for messaging accounts Switch joins as a linked device of the
+Additions for messaging accounts Switch joins as a linked device of the
 phone that holds them (Signal), where there is no bot to install:
 
 - `collaboration_bridges.adapter_state`: what an adapter keeps between runs
@@ -11,8 +11,12 @@ phone that holds them (Signal), where there is no bot to install:
   the address its code shows and an own daemon's secret keyring-encrypted.
   A partial unique index allows one flow waiting per workspace and platform.
 - `messaging_link_leases`: which link holds each daemon now, one at a time.
-  Global, carrying no tenant and no policy (`db/rls_ddl.py`, GLOBAL_TABLES):
-  one daemon serves every workspace.
+  Global, carrying no policy (`db/rls_ddl.py`, GLOBAL_TABLES): one daemon
+  serves every workspace.
+- `messaging_daemon_upkeep` and `messaging_daemon_accounts`: what the shared
+  daemon's upkeep keeps between passes, whichever process runs it, and which
+  accounts on the daemon a link of Switch's made, kept apart from any
+  workspace. Global for the same reason.
 - A partial unique index on `messaging_installs`: one active Signal install
   per workspace.
 
@@ -45,6 +49,8 @@ expand_only: bool = True
 
 FLOWS = "messaging_link_flows"
 LEASES = "messaging_link_leases"
+UPKEEP = "messaging_daemon_upkeep"
+ACCOUNTS = "messaging_daemon_accounts"
 POLICY_NAME = "tenant_isolation"
 
 ENABLE_RLS = f'ALTER TABLE "{FLOWS}" ENABLE ROW LEVEL SECURITY'
@@ -98,6 +104,7 @@ def upgrade() -> None:
         sa.Column("account_aci", sa.Text(), nullable=True),
         sa.Column("account_number", sa.Text(), nullable=True),
         sa.Column("bridge_id", sa.Text(), nullable=True),
+        sa.Column("bridged_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("error", sa.Text(), nullable=True),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column(
@@ -152,12 +159,33 @@ def upgrade() -> None:
         sa.Column("daemon", sa.Text(), nullable=False),
         sa.Column("flow_id", sa.Text(), nullable=False),
         sa.Column("holder", sa.Text(), nullable=False),
+        sa.Column("flow_tenant_id", sa.Text(), nullable=True),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
         sa.PrimaryKeyConstraint("daemon"),
     )
 
+    op.create_table(
+        UPKEEP,
+        sa.Column("daemon", sa.Text(), nullable=False),
+        sa.Column("listed_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("sweep_wanted_until", sa.DateTime(timezone=True), nullable=True),
+        sa.PrimaryKeyConstraint("daemon"),
+    )
+
+    op.create_table(
+        ACCOUNTS,
+        sa.Column("daemon", sa.Text(), nullable=False),
+        sa.Column("aci", sa.Text(), nullable=False),
+        sa.Column("listed_since", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("appeared_after", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("linked_at", sa.DateTime(timezone=True), nullable=True),
+        sa.PrimaryKeyConstraint("daemon", "aci"),
+    )
+
 
 def downgrade() -> None:
+    op.drop_table(ACCOUNTS)
+    op.drop_table(UPKEEP)
     op.drop_table(LEASES)
     op.execute(DROP_POLICY)
     op.drop_index("uq_messaging_link_flows_one_pending", table_name=FLOWS)

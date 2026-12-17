@@ -54,6 +54,10 @@ PLATFORM = "signal"
 #: workspace was told to link it again. Both are cleared when it is back.
 ACCOUNT_MISSING_SINCE = "account_missing_since"
 RELINK_NEEDED_SINCE = "relink_needed_since"
+#: When the upkeep deleted the install's account because its phone never
+#: confirmed it in time. The connection stays, telling its admin to start
+#: over, and the health check no longer counts the account as missing.
+UNCONFIRMED_DELETED_AT = "unconfirmed_deleted_at"
 HEALTH_CLEARED: Mapping[str, object] = {
     ACCOUNT_MISSING_SINCE: None,
     RELINK_NEEDED_SINCE: None,

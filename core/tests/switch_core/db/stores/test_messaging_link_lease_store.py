@@ -31,7 +31,12 @@ async def _take(harness: RLSHarness, daemon: str, flow_id: str, holder: str) -> 
     store = MessagingLinkLeaseStore()
     async with harness.restricted() as session:
         taken = await store.try_acquire(
-            session, daemon=daemon, flow_id=flow_id, holder=holder, ttl=_TTL
+            session,
+            daemon=daemon,
+            flow_id=flow_id,
+            holder=holder,
+            tenant_id=None,
+            ttl=_TTL,
         )
         await session.commit()
         return taken
@@ -141,7 +146,12 @@ async def test_taking_does_not_wait_on_a_taker_not_yet_committed(
     first: AsyncSession = rls_harness.restricted()
     try:
         assert await store.try_acquire(
-            first, daemon=daemon, flow_id="flow-1", holder="process-a", ttl=_TTL
+            first,
+            daemon=daemon,
+            flow_id="flow-1",
+            holder="process-a",
+            tenant_id=None,
+            ttl=_TTL,
         )
         second_took = await asyncio.wait_for(
             _take(rls_harness, daemon, "flow-2", "process-b"), timeout=5
@@ -171,7 +181,12 @@ async def test_a_rolled_back_take_leaves_the_daemon_free(
     store = MessagingLinkLeaseStore()
     async with rls_harness.restricted() as session:
         assert await store.try_acquire(
-            session, daemon=daemon, flow_id="flow-1", holder="process-a", ttl=_TTL
+            session,
+            daemon=daemon,
+            flow_id="flow-1",
+            holder="process-a",
+            tenant_id=None,
+            ttl=_TTL,
         )
         await session.rollback()
 

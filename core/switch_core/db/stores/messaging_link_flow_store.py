@@ -8,7 +8,8 @@ one, exactly one does, and the other is told it lost. The address the code
 shows and an own daemon's address and secret are keyring-encrypted, and both
 are cleared as the flow ends. Ended flows are pruned after a few days
 (`prune_ended`), except an official link's whose account may still be on the
-server's daemon: that row is how the upkeep knows Switch made the account.
+server's daemon. Which accounts Switch's links made is also recorded for the
+whole server (`MessagingDaemonStore`), which outlives the flow's workspace.
 
 Every method but the `…_across_workspaces` ones runs on the caller's
 session, bound to the workspace, and leaves the commit to the caller.
@@ -18,7 +19,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from sqlalchemy import Interval, Update, delete, func, select, text, type_coerce, update
@@ -35,8 +36,6 @@ LINK_LINKED = "linked"
 LINK_FAILED = "failed"
 LINK_EXPIRED = "expired"
 LINK_CANCELLED = "cancelled"
-
-_ENDED_WITHOUT_LINKING = (LINK_FAILED, LINK_EXPIRED, LINK_CANCELLED)
 
 #: How long an ended flow is kept before `prune_ended` may delete it.
 ENDED_FLOW_RETENTION = timedelta(days=3)
@@ -286,8 +285,8 @@ class MessagingLinkFlowStore:
     async def set_bridge(
         self, session: AsyncSession, flow_id: str, bridge_id: str
     ) -> MessagingLinkFlow | None:
-        """Record the bridge a linked flow became; None unless the flow is
-        linked and holds no bridge yet."""
+        """Record the bridge a linked flow became, and when; None unless the
+        flow is linked and holds no bridge yet."""
         bridged: MessagingLinkFlow | None = await session.scalar(
             update(MessagingLinkFlow)
             .where(
@@ -296,7 +295,7 @@ class MessagingLinkFlowStore:
                 MessagingLinkFlow.status == LINK_LINKED,
                 MessagingLinkFlow.bridge_id.is_(None),
             )
-            .values(bridge_id=bridge_id, updated_at=func.now())
+            .values(bridge_id=bridge_id, bridged_at=func.now(), updated_at=func.now())
             .returning(MessagingLinkFlow)
             .execution_options(populate_existing=True)
         )
@@ -358,6 +357,30 @@ class MessagingLinkFlowStore:
             )
         )
         return remaining
+
+    async def started_by_since(
+        self,
+        session: AsyncSession,
+        *,
+        platform: str,
+        mode: LinkMode,
+        user_id: str,
+        since: timedelta,
+    ) -> list[datetime]:
+        """When each `mode` link of `platform` that `user_id` started in the
+        bound workspace in the last `since` was started, for a cap on one
+        person across their workspaces."""
+        return list(
+            await session.scalars(
+                select(MessagingLinkFlow.created_at).where(
+                    MessagingLinkFlow.tenant_id == require_tenant_id(),
+                    MessagingLinkFlow.platform == platform,
+                    MessagingLinkFlow.mode == mode,
+                    MessagingLinkFlow.created_by_user_id == user_id,
+                    MessagingLinkFlow.created_at > func.now() - since,
+                )
+            )
+        )
 
     async def count_started_since(
         self, session: AsyncSession, *, platform: str, mode: LinkMode, since: timedelta
@@ -423,9 +446,10 @@ class MessagingLinkFlowStore:
         *,
         platform: str,
     ) -> list[MessagingLinkFlow]:
-        """Every flow of `platform`, in every workspace, past its expiry and
-        holding no bridge: one still waiting, whose process is gone, and one
-        that ended, with an account it linked or none.
+        """Every flow of `platform`, in every workspace, past its expiry that
+        never became a bridge: one still waiting, whose process is gone, and
+        one that ended, with an account it linked or none. One whose bridge
+        was made and since deleted is not among them.
 
         Reads each workspace by binding it in turn (`all_tenant_ids`), never
         through a session with none bound: under row-level security that
@@ -443,6 +467,7 @@ class MessagingLinkFlowStore:
                             MessagingLinkFlow.platform == platform,
                             MessagingLinkFlow.expires_at <= func.now(),
                             MessagingLinkFlow.bridge_id.is_(None),
+                            MessagingLinkFlow.bridged_at.is_(None),
                         )
                         .order_by(MessagingLinkFlow.created_at)
                     )
@@ -476,7 +501,7 @@ class MessagingLinkFlowStore:
                 )
         return found
 
-    async def ended_without_account_across_workspaces(
+    async def without_account_across_workspaces(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         *,
@@ -484,10 +509,10 @@ class MessagingLinkFlowStore:
         since: timedelta,
     ) -> list[MessagingLinkFlow]:
         """Every official flow of `platform`, in every workspace, started in
-        the last `since`, that ended without recording an account: the links
-        a phone may still have finished after Switch stopped waiting. Read as
-        `expired_across_workspaces` is, each workspace bound in turn; each row
-        comes back detached."""
+        the last `since`, that has recorded no account, still waiting or
+        ended: the links a phone may have finished after Switch stopped
+        waiting, and those it may yet. Read as `expired_across_workspaces`
+        is, each workspace bound in turn; each row comes back detached."""
         found: list[MessagingLinkFlow] = []
         for tenant_id in sorted(await all_tenant_ids(session_factory)):
             async with tenant_session(session_factory, tenant_id) as session:
@@ -498,7 +523,6 @@ class MessagingLinkFlowStore:
                             MessagingLinkFlow.tenant_id == tenant_id,
                             MessagingLinkFlow.platform == platform,
                             MessagingLinkFlow.mode == "official",
-                            MessagingLinkFlow.status.in_(_ENDED_WITHOUT_LINKING),
                             MessagingLinkFlow.account_aci.is_(None),
                             MessagingLinkFlow.created_at > func.now() - since,
                         )

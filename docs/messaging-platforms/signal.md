@@ -60,7 +60,9 @@ Only workspace admins connect messaging apps.
    at a time, for every workspace on the server, and keeps waiting on a code
    for up to two minutes after it was made, even one you closed: until then
    Switch says how long before a new code can be made. A workspace can start
-   four links to the official app an hour.
+   four links to the official app an hour, and one person six across all
+   their workspaces. Now and then Switch tidies up the daemon, and new codes
+   wait a few minutes for it.
 3. Once the phone has scanned it, Switch shows a six-digit code. **On that same
    phone, send the code to Note to Self** in Signal. When it arrives the
    connection is confirmed and starts relaying.
@@ -69,9 +71,9 @@ Until the code arrives, the connection is **paused**: Switch drops every
 message sent to the account, and they are not delivered later. It remembers
 no one who wrote and sends no hellos. You can
 close the dialog meanwhile: the connection shows the code until it is
-confirmed. If the phone doesn't confirm within a day, the connection says
-Switch will delete its copy of the account; disconnect Signal and connect it
-again to start over.
+confirmed. If the phone doesn't confirm within a day, Switch deletes its
+copy of the account, and the connection says so and stops showing the code;
+disconnect Signal and connect it again to start over.
 
 The confirmation proves the phone itself agreed: a QR code could be
 forwarded to someone else, and a personal Signal linked by mistake would hand
