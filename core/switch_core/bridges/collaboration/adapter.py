@@ -2273,6 +2273,14 @@ class PlatformAdapter(ABC):
         """
         return thread_root_id or message_ref
 
+    def is_direct_chat(self, channel_id: str) -> bool:
+        """Whether `channel_id` is one person's direct chat with the app.
+        Asked only on a platform whose votes carry no token (a Signal poll,
+        `ApprovalAnswers`), which says; this base can't tell from an id."""
+        raise NotImplementedError(
+            f"{type(self).__name__} can't tell a direct chat from its id"
+        )
+
     def responder_label(self, channel_id: str, external_user_id: str) -> str | None:
         """How `post_request_outcome` names `external_user_id`, who answered
         a request from this platform, in `channel_id`. None names them by their

@@ -41,7 +41,7 @@ import itertools
 import json
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -187,6 +187,9 @@ class FakeSignalCli:
         #: one waits on the phone. `finishing` is set once it is waiting.
         self.link_gate: asyncio.Event | None = None
         self.finishing = asyncio.Event()
+        #: Each person's own Signal profile name by ACI, as their messages
+        #: set it (`message`): what `listContacts` gives as their profile.
+        self.profiles: dict[str, str | None] = {}
         self._answers: dict[str, list[dict[str, Any]]] = {}
         self._run = uuid.uuid4().hex[:8]
         self._seq = itertools.count(1)
@@ -263,11 +266,19 @@ class FakeSignalCli:
         account = self.accounts[aci]
         payload: dict[str, Any] = {"account": account.number or aci, **extra}
         if envelope is not None:
-            payload["envelope"] = envelope
+            payload["envelope"] = _named_as_signal_cli_names(account, envelope)
         if self.connected(aci):
             self._push(aci, payload)
         else:
             self._pending.setdefault(aci, []).append(payload)
+
+    def envelopes(self, aci: str) -> list[dict[str, Any]]:
+        """Every envelope written to `aci`'s stream, as signal-cli wrote it."""
+        return [
+            payload["envelope"]
+            for _, to, payload in self._buffer
+            if to == aci and "envelope" in payload
+        ]
 
     def deliver_raw(self, aci: str, payload: dict[str, Any]) -> None:
         """An event as signal-cli writes it, `account` and all, on `aci`'s
@@ -324,7 +335,11 @@ class FakeSignalCli:
         timestamp: int | None = None,
         **data: Any,
     ) -> dict[str, Any]:
-        """An envelope carrying a data message from `source`."""
+        """An envelope carrying a data message from `source`, whose own
+        profile name is `name`. Its `sourceName` is that name unless the
+        account the message is delivered to has a name for them from the
+        phone, as signal-cli's is (`deliver`)."""
+        self.profiles[source] = name
         ts = timestamp if timestamp is not None else self.timestamp()
         message: dict[str, Any] = {"timestamp": ts, "message": text, **data}
         if group_id is not None:
@@ -518,6 +533,34 @@ class FakeSignalCli:
             account = next(iter(self.accounts.values()))
         return self._account_method(account, method, params)
 
+    def _list_contacts(
+        self, account: FakeAccount, params: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        """signal-cli 0.14.11's `listContacts`: the account's contacts, or
+        only the `recipient`s among them, or with `allRecipients` every one
+        of those it has heard of; each with the profile it holds for them."""
+        listed = {str(c.get("uuid")): c for c in account.contacts}
+        wanted = params.get("recipient")
+        if not wanted:
+            found = list(account.contacts)
+        else:
+            found = [
+                listed.get(r) or {"number": None, "uuid": r, "name": ""}
+                for r in wanted
+                if r in listed or (params.get("allRecipients") and r in self.profiles)
+            ]
+        return [
+            c
+            if "profile" in c
+            else {
+                **c,
+                "profile": {"givenName": name, "familyName": None}
+                if (name := self.profiles.get(str(c.get("uuid"))))
+                else None,
+            }
+            for c in found
+        ]
+
     def _account_method(
         self, account: FakeAccount, method: str, params: dict[str, Any]
     ) -> Any:
@@ -587,7 +630,7 @@ class FakeSignalCli:
                 ]
             return {"timestamp": self.timestamp(), "results": []}
         if method == "listContacts":
-            return account.contacts
+            return self._list_contacts(account, params)
         if method == "listDevices":
             return [
                 {"id": d, "name": None, "createdTimestamp": 0, "lastSeenTimestamp": 0}
@@ -611,6 +654,27 @@ class FakeSignalCli:
         if method in ("removeContact", "getUserStatus"):
             return []
         raise _RpcError(-32601, "Method not implemented")
+
+
+def _phone_label(contact: Mapping[str, Any]) -> str | None:
+    """What signal-cli 0.14.11 names someone by before their profile name
+    (`getContactOrProfileName`): the nickname the phone gave them, then their
+    name in its address book."""
+    for keys in (("nickGivenName", "nickFamilyName"), ("givenName", "familyName")):
+        label = " ".join(str(contact[k]) for k in keys if contact.get(k))
+        if label:
+            return label
+    return contact.get("name") or None
+
+
+def _named_as_signal_cli_names(
+    account: FakeAccount, envelope: dict[str, Any]
+) -> dict[str, Any]:
+    source = envelope.get("sourceUuid")
+    for contact in account.contacts:
+        if contact.get("uuid") == source and (label := _phone_label(contact)):
+            return {**envelope, "sourceName": label}
+    return envelope
 
 
 def _share_profile(account: FakeAccount, recipients: list[str]) -> None:

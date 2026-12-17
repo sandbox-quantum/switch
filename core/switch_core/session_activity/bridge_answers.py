@@ -67,9 +67,11 @@ from switch_core.sessions.errors import SessionError
 logger = logging.getLogger(__name__)
 
 _NO_IDENTITY = "Switch does not know who this account belongs to"
-_UNKNOWN_POLL = (
-    "Switch no longer knows what that poll asked. If you were linking this "
-    "account, start again in Switch, or use the code it shows"
+_UNKNOWN_POLL = "Switch no longer knows what that poll asked"
+#: Said in a direct chat only, the one place a link prompt's poll is sent.
+_UNKNOWN_POLL_DIRECT = (
+    f"{_UNKNOWN_POLL}. If you were linking this account, start again in "
+    "Switch, or use the code it shows"
 )
 
 
@@ -146,12 +148,14 @@ class ApprovalAnswers:
         session_factory: async_sessionmaker[AsyncSession],
         identify: Callable[[InboundActor], Awaitable[str | None]],
         is_first_reply: Callable[[str, str, str], Awaitable[bool]],
+        is_direct_chat: Callable[[str], bool],
     ) -> None:
         self._bridge_id = bridge_id
         self._service = service
         self._sessions = session_factory
         self._identify = identify
         self._is_first_reply = is_first_reply
+        self._is_direct_chat = is_direct_chat
         self._posts = ApprovalRequestPostStore()
         self._approvals = ApprovalRequestStore()
         self._noticed: set[tuple[str, str, str]] = set()
@@ -213,7 +217,8 @@ class ApprovalAnswers:
         """A vote on one of the app's polls that names no card: the poll was
         a link prompt, whose token only the process that sent it held, or a
         card no longer kept. Nothing else will take it up, so the voter is
-        told it changed nothing rather than left waiting."""
+        told it changed nothing rather than left waiting; how to link again
+        only in a direct chat, where a link prompt is sent."""
         logger.warning(
             "A vote on poll %s in %s on bridge %s matches no card, and its token "
             "is no longer known (a restart, or another process sent it); "
@@ -222,7 +227,13 @@ class ApprovalAnswers:
             interaction.channel_id,
             self._bridge_id,
         )
-        return Refused(reason=_UNKNOWN_POLL, handle=None, card_ref=poll_ref)
+        return Refused(
+            reason=_UNKNOWN_POLL_DIRECT
+            if self._is_direct_chat(interaction.channel_id)
+            else _UNKNOWN_POLL,
+            handle=None,
+            card_ref=poll_ref,
+        )
 
     async def for_text(self, message: InboundMessage) -> Answered | Refused | None:
         if message.sender_is_app:

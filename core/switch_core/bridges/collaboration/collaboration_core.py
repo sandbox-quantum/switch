@@ -987,6 +987,7 @@ class CollaborationCore:
                 session_factory=session_factory,
                 identify=self._identify_actor,
                 is_first_reply=adapter.is_first_reply,
+                is_direct_chat=adapter.is_direct_chat,
             )
             if adapter.draws_session_activity
             else None
@@ -3639,7 +3640,7 @@ class CollaborationCore:
                     msg.channel_id,
                 )
             elif msg.channel_type != "lobby" and (
-                await self._private_notice_is_to_a_new_contact(msg.sender_id)
+                await self._sender_notice_is_to_a_new_contact(msg, message_type)
             ):
                 logger.info(
                     "The %s notice for %s goes in channel %s: they aren't a "
@@ -3700,6 +3701,26 @@ class CollaborationCore:
                 msg.channel_id,
                 exc_info=True,
             )
+
+    async def _sender_notice_is_to_a_new_contact(
+        self, msg: InboundMessage, message_type: AdminMessageType
+    ) -> bool:
+        """`_private_notice_is_to_a_new_contact` for `_post_sender_notice`,
+        taken as so when it can't be told (the database briefly out): the
+        notice then goes in the channel, with a warning, rather than taking
+        the message down with it."""
+        try:
+            return await self._private_notice_is_to_a_new_contact(msg.sender_id)
+        except Exception:
+            logger.warning(
+                "Could not tell whether %s is a linked member: posting the %s "
+                "notice in channel %s, where everyone in it sees it",
+                msg.sender_name,
+                message_type.value,
+                msg.channel_id,
+                exc_info=True,
+            )
+            return True
 
     async def _private_notice_is_to_a_new_contact(self, sender_id: str) -> bool:
         """Whether a notice to `sender_id` by direct message would be one
@@ -3973,7 +3994,7 @@ class CollaborationCore:
                 cmd.channel_id,
                 refused.state,
             )
-            await self._adapter.answer_command(cmd, _read_only_notice(refused))
+            await self._answer_channel_command(cmd, _read_only_notice(refused))
             return
         except TransportError as exc:
             logger.error(

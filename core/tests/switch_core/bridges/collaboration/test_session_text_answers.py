@@ -149,6 +149,10 @@ async def _never_first(channel_id: str, root_ref: str, ref: str) -> bool:
     raise AssertionError("A message that is not an answer read its thread.")
 
 
+def _never_a_vote(channel_id: str) -> bool:
+    raise AssertionError("A message that is not an answer was taken for a vote.")
+
+
 def _real_answers() -> ApprovalAnswers:
     return ApprovalAnswers(
         bridge_id="bridge-1",
@@ -156,6 +160,7 @@ def _real_answers() -> ApprovalAnswers:
         session_factory=_NoDatabase(),  # type: ignore[arg-type]
         identify=_nobody,
         is_first_reply=_never_first,
+        is_direct_chat=_never_a_vote,
     )
 
 

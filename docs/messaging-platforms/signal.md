@@ -253,10 +253,13 @@ the official app.
 - **Phone numbers are never shown.** People are known by their Signal account
   id (ACI). In rooms and to agents they appear under the name they gave
   themselves in Signal, never one the team's phone saved for them, with any
-  phone number in it left out, plus a short tag. Someone with no such name
-  appears as `signal_` and the tag, so two people of one name never share an
-  identity. The team's own number names the connection, for its admins, and
-  if that number changes the connection carries on under the new one.
+  phone number in it left out, plus a short tag, so two people of one name
+  never share an identity. Someone with no such name, or whose name Switch
+  can't read from signal-cli at the time, appears as `signal_` and the tag
+  until their name can be read. The team's own number names the connection,
+  for its admins, and if that number changes the connection carries on under
+  the new one, after a restart too, though its settings still show the old
+  one.
 
 ### Messages
 

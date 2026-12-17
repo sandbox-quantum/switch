@@ -77,7 +77,9 @@ class Identify:
         return self.mxid
 
 
-def _answers(service, session_factory, bridged, mxid, platform=None):
+def _answers(
+    service, session_factory, bridged, mxid, platform=None, direct_chats=frozenset()
+):
     platform = platform or RecordingPlatform()
     return ApprovalAnswers(
         bridge_id=bridged.bridge_id,
@@ -85,6 +87,7 @@ def _answers(service, session_factory, bridged, mxid, platform=None):
         session_factory=session_factory,
         identify=Identify(mxid),
         is_first_reply=platform.is_first_reply,
+        is_direct_chat=lambda channel_id: channel_id in direct_chats,
     )
 
 
@@ -714,19 +717,34 @@ async def test_a_vote_on_a_poll_that_names_no_card_is_refused_and_said(
 ):
     """A link prompt's poll, whose token only the process that sent it
     held, or a card no longer kept: nothing else takes the vote up, so the
-    voter is told it changed nothing rather than left waiting."""
-    answers = _answers(service, session_factory, bridged, people.owner)
+    voter is told it changed nothing rather than left waiting. Only in a
+    direct chat, where a link prompt is sent, are they told how to link
+    again."""
+    answers = _answers(
+        service, session_factory, bridged, people.owner, direct_chats={"D-voter"}
+    )
 
     with caplog.at_level(logging.WARNING):
         unknown = await answers.for_press(_vote(bridged, ["1"], "1700000000.0777"))
         elsewhere = await answers.for_press(
             _vote(bridged, ["1"], CARD_POST, channel_id="C-other")
         )
+        direct = await answers.for_press(
+            _vote(bridged, ["1"], "1700000000.0888", channel_id="D-voter")
+        )
 
-    for refused, post in ((unknown, "1700000000.0777"), (elsewhere, CARD_POST)):
+    for refused, post in (
+        (unknown, "1700000000.0777"),
+        (elsewhere, CARD_POST),
+        (direct, "1700000000.0888"),
+    ):
         assert isinstance(refused, Refused)
         assert (refused.handle, refused.card_ref) == (None, post)
-        assert "start again in Switch, or use the code" in refused.told()
+        assert "no longer knows what that poll asked" in refused.told()
+    assert isinstance(unknown, Refused) and isinstance(elsewhere, Refused)
+    assert isinstance(direct, Refused)
+    assert "linking" not in unknown.told() + elsewhere.told()
+    assert "start again in Switch, or use the code" in direct.told()
     assert "matches no card" in caplog.text
     # Taking a vote back sends no positions, and answers nothing.
     assert await answers.for_press(_vote(bridged, [], CARD_POST)) is None
