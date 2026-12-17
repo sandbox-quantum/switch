@@ -2179,12 +2179,14 @@ describe('StatusCollector', () => {
     expect(await features(true)).toEqual([
       'provider.login.browser',
       'skills.isolated',
+      'agent.room_settings',
       'controller.restart',
     ]);
     // Run by hand: it refuses a restart, so says it can't.
     expect(await features(false)).toEqual([
       'provider.login.browser',
       'skills.isolated',
+      'agent.room_settings',
       'controller.unsupervised',
     ]);
   });
@@ -2236,7 +2238,12 @@ describe('StatusCollector', () => {
       assignment_revision: 7,
       updated_by: 'self',
       started_at: '2026-01-01T12:00:00.000Z',
-      features: ['provider.login.browser', 'skills.isolated', 'controller.unsupervised'],
+      features: [
+        'provider.login.browser',
+        'skills.isolated',
+        'agent.room_settings',
+        'controller.unsupervised',
+      ],
     });
     expect(first.providers.map((p) => p.provider)).toEqual(['claude']);
     expect(first.tools).toEqual([
@@ -2355,6 +2362,7 @@ describe('StatusCollector', () => {
       features: [
         'provider.login.browser',
         'skills.isolated',
+        'agent.room_settings',
         'provider.model_logins',
         'controller.unsupervised',
       ],

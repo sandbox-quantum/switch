@@ -83,6 +83,8 @@ _FEATURE_RE = re.compile(CONTROLLER_FEATURE_PATTERN)
 # It runs a `provider.login` with `method: "browser"`.
 BROWSER_SIGN_IN_FEATURE = "provider.login.browser"
 ISOLATED_SKILLS_FEATURE = "skills.isolated"
+# It runs an agent with its settings for one room (`room_settings.py`).
+ROOM_SETTINGS_FEATURE = "agent.room_settings"
 # It takes box model logins (`providers/box_model_logins.py`).
 MODEL_LOGINS_FEATURE = "provider.model_logins"
 # It runs a `controller.restart`: something restarts it once it ends (Switch
@@ -1048,6 +1050,13 @@ def can_sign_in_through_a_browser(controller: AgentController) -> bool:
     status. Which providers it signs in that way is the client's list, as
     before."""
     return BROWSER_SIGN_IN_FEATURE in (controller.features or [])
+
+
+def applies_room_settings(controller: AgentController) -> bool:
+    """Whether the controller runs an agent with its settings for one room:
+    one that says so in its status. One from before them drops the settings
+    unread and runs the agent as it does everywhere."""
+    return ROOM_SETTINGS_FEATURE in (controller.features or [])
 
 
 def takes_model_logins(controller: AgentController) -> bool:

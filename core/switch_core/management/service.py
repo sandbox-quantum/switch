@@ -128,6 +128,7 @@ from switch_core.management.schemas import (
     CreateManagedAgentRequest,
     DefinitionV1,
     StatusReport,
+    applies_room_settings,
     assignment_entry,
     can_sign_in_through_a_browser,
     controller_release_view,
@@ -3321,6 +3322,31 @@ class ManagementService:
         when it runs there as defined."""
         return await self.rooms.get_agent_settings(session, room_id, agent_id)
 
+    async def check_machine_applies_room_settings(
+        self, session: AsyncSession, tenant_id: str, row: AgentDefinitionRow
+    ) -> None:
+        """Refuse settings for one room on a machine that would not apply
+        them: one whose controller is from before them drops them unread, so
+        the agent would go on as it does everywhere while Switch said
+        otherwise. A machine that has not reported yet is not known to be too
+        old, and an agent on no machine takes them when it is placed."""
+        if row.controller_id is None:
+            return
+        controller = await self.controllers.get(session, tenant_id, row.controller_id)
+        if (
+            controller is None
+            or controller.status is None
+            or applies_room_settings(controller)
+        ):
+            return
+        raise ManagementError(
+            409,
+            reason_codes.VALIDATION_ERROR,
+            f"The machine that runs this agent ({controller.name}) is on a "
+            "version of Switch from before settings for one room, and would "
+            "ignore them. Update that machine, then try again.",
+        )
+
     async def set_room_settings(
         self,
         session: AsyncSession,
@@ -3351,6 +3377,8 @@ class ManagementService:
         if agent_id not in await self.rooms.get_agent_ids(session, room_id):
             raise not_found("The agent's membership of that room")
         stored = settings.stored()
+        if stored is not None:
+            await self.check_machine_applies_room_settings(session, tenant_id, row)
         if await self.rooms.get_agent_settings(session, room_id, agent_id) == stored:
             return stored
         await self.rooms.set_agent_settings(session, room_id, agent_id, stored)
