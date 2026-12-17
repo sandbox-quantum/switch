@@ -1,7 +1,7 @@
 """`bridge.slack-one-suggestion-per-agent`: once a Slack connection has synced
-and cleared up, each of the tenant's agents has one Switch user group in
-the org that a connection which no longer exists made or this one keeps,
-and nothing it cannot prove is a leftover was switched off.
+and cleared up, each of the tenant's agents has one Switch user group in the
+org, apart from those connections that still exist keep and those naming no
+connection, and nothing it cannot prove is a leftover was switched off.
 
 Generated: the workspaces of an org (or the one workspace of an app installed
 in one), the groups in each (ours for the tenant's agents and for agents
@@ -131,13 +131,22 @@ def _check(
         assert mark not in live_marks - {mine}, (
             f"switched off {group_id}, made by a connection that still exists"
         )
+        assert mark, f"switched off {group_id}, which names no connection"
         if agent not in tenant_agents:
-            # This connection's own group for an agent that was deleted is
-            # retired by the sync, where it keeps them; nothing else of an
-            # agent that is not the tenant's is touched.
-            assert mark == mine and after[group_id][0] == home, (
+            # This connection's own group for an agent that was deleted goes,
+            # wherever it is; nothing else of an agent not the tenant's.
+            assert mark == mine, (
                 f"switched off {group_id}, which names an agent not the tenant's"
             )
+
+    for group_id, (team, group) in after.items():
+        marked = _marked(group)
+        if group.get("date_delete") or marked is None or marked[1] != mine:
+            continue
+        assert marked[0] in tenant_agents, (
+            f"{group_id} in {team} is this connection's group for an agent the "
+            "tenant no longer has, and is still on"
+        )
 
     for agent in tenant_agents:
         suggesting = [
@@ -146,6 +155,7 @@ def _check(
             if not g.get("date_delete")
             and (marked := _marked(g)) is not None
             and marked[0] == agent
+            and marked[1] is not None
             and marked[1] not in live_marks - {mine}
         ]
         assert len(suggesting) == 1, (
@@ -191,6 +201,7 @@ def test_each_agent_has_one_suggestion_and_only_leftovers_go(
             adapter.tenant_bridge_removed()
         await swept(adapter)
         _check(slack, before, org["tenant_agents"], stored, home)
+        await adapter.stop()
 
     with patch.object(slack_adapter, "_GROUP_SWEEP_PACE_SECONDS", 0.0):
         asyncio.run(scenario())

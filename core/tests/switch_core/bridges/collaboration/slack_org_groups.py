@@ -9,8 +9,9 @@ would give it.
 
 from __future__ import annotations
 
+import asyncio
 import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from typing import Any
 
 from slack_sdk.errors import SlackApiError
@@ -42,6 +43,10 @@ class OrgGroups:
         self.refuse: dict[str | None, str] = {}
         # Slack's error for disabling one group, by group id, used up once.
         self.disable_errors: dict[str, str] = {}
+        # Slack's error for every change to one group, by group id.
+        self.update_errors: dict[str, str] = {}
+        # Slack's error for creating a group, by handle.
+        self.create_errors: dict[str, str] = {}
         self._next = 0
 
     def enabled(self, team: str | None) -> list[dict[str, Any]]:
@@ -90,6 +95,10 @@ class OrgGroups:
     async def usergroups_create(self, **fields: Any) -> Response:
         team = fields.pop("team_id", None)
         self._check(team)
+        if fields["handle"] in self.create_errors:
+            raise SlackApiError(
+                "refused", Response({"error": self.create_errors[fields["handle"]]})
+            )
         self._next += 1
         group = {
             "id": f"SNEW{self._next:03d}",
@@ -103,6 +112,10 @@ class OrgGroups:
     async def usergroups_update(self, *, usergroup: str, **fields: Any) -> Response:
         team = fields.pop("team_id", None)
         self._check(team)
+        if usergroup in self.update_errors:
+            raise SlackApiError(
+                "refused", Response({"error": self.update_errors[usergroup]})
+            )
         self._held(team, usergroup).update(
             {key: value for key, value in fields.items() if value is not None}
         )
@@ -184,6 +197,18 @@ def org_adapter(
 
 
 async def swept(adapter: SlackAdapter) -> None:
-    """Wait for the background pass the adapter has running, if any."""
-    while adapter._group_sweep is not None and not adapter._group_sweep.done():
-        await adapter._group_sweep
+    """Wait until the adapter's background loop has run every pass asked of
+    it and is waiting for the next, if it was ever started."""
+    if adapter._group_sweep is None:
+        return
+    await asyncio.wait_for(adapter._group_sweep_idle.wait(), timeout=10)
+
+
+async def until(condition: Callable[[], object]) -> None:
+    """Wait for `condition`, failing rather than hanging after a while."""
+
+    async def poll() -> None:
+        while not condition():
+            await asyncio.sleep(0)
+
+    await asyncio.wait_for(poll(), timeout=10)

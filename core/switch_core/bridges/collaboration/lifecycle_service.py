@@ -419,6 +419,11 @@ class CollaborationBridgeLifecycleService:
         self._bridge_facts: dict[str, tuple[str, object]] = {}
         # Each started bridge's display name, so an alert can say which one died.
         self._bridge_names: dict[str, str] = {}
+        # The tenant of each bridge this process started or read the row of,
+        # so once its row is gone the tenant's other bridges can still be told
+        # (`_tell_tenant_bridge_removed`): a copy that crashed, or never got
+        # past its credential check, is not in `_bridges` to ask.
+        self._bridge_tenants: dict[str, str] = {}
         # Bridges the deployment's setup step registered rather than a person,
         # read off the row at start like `_bridge_facts`. Onboarding telemetry
         # leaves these out: a bundled connector coming up is a deployment
@@ -1407,6 +1412,7 @@ class CollaborationBridgeLifecycleService:
             )
             if tenant_id is None:
                 raise ValueError(f"Bridge not found: {bridge_id}")
+            self._bridge_tenants[bridge_id] = tenant_id
             async with tenant_session(self._session_factory, tenant_id) as session:
                 bridge = await self._bridge_store.get(session, bridge_id)
                 archived = await is_archived(session, tenant_id)
@@ -2475,11 +2481,14 @@ class CollaborationBridgeLifecycleService:
                     "Collaboration bridge %s was removed elsewhere; stopping it",
                     bridge_id,
                 )
-                running = self._bridges.get(bridge_id)
                 await self._owned.drop(bridge_id)
                 await self.stop(bridge_id)
-                if bridge is None and running is not None:
-                    self._tell_tenant_bridge_removed(running.tenant_id)
+            if bridge is None:
+                tenant_id = self._bridge_tenants.pop(bridge_id, None)
+                if tenant_id is not None:
+                    self._tell_tenant_bridge_removed(tenant_id)
+            else:
+                self._bridge_tenants[bridge_id] = bridge.tenant_id
             return
         if not self._owned.wants(bridge_id):
             # New here: which process holds it is settled first, so it starts
@@ -2742,6 +2751,7 @@ class CollaborationBridgeLifecycleService:
         # Bridge ids are fresh UUIDs, so a deployment that repeatedly connects
         # and removes connectors grows these without bound otherwise.
         self._bridge_facts.pop(bridge_id, None)
+        self._bridge_tenants.pop(bridge_id, None)
         self._preconfigured.discard(bridge_id)
         self._connect_failures.pop(bridge_id, None)
         self._connect_started.pop(bridge_id, None)

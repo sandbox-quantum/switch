@@ -159,31 +159,37 @@ properties:
     title: Slack suggests each agent once, and only leftovers are switched off
     statement: >
       Once a Slack connection has synced its agents and cleared up after
-      connections that were deleted, each of the workspace's agents has
-      exactly one Switch user group carrying its id in the Slack org, apart
-      from groups other connections that still exist keep, and that group is
-      in the workspace the connection keeps its groups in. Clearing up never
-      switches off a workspace's own group, a group without an agent id, a
-      group a connection that still exists made, or a group of an agent that
-      is not the workspace's.
+      connections and agents that were deleted, each of the workspace's agents
+      has exactly one Switch user group carrying its id in the Slack org,
+      apart from groups other connections that still exist keep and groups
+      naming no connection, and that group is in the workspace the connection
+      keeps its groups in. No group the connection made for an agent the
+      workspace no longer has is left on. Clearing up never switches off a
+      workspace's own group, a group without an agent id or connection, a
+      group a connection that still exists made, or another connection's
+      group of an agent that is not the workspace's.
     kind: safety
     formality: semi-formal
     levels: [code]
     owner: platform
     status: checked
     notes: >
-      `bridges/collaboration/slack/adapter.py` (`_sweep_agent_groups`, started
-      by the first `sync_agent_identities` and by `tenant_bridge_removed`,
-      which `lifecycle_service.py` calls on the tenant's bridges held in each
-      process once another is removed). Slack's `@` menu shows the groups of
-      every workspace in an Enterprise org side by side, so a group a deleted
+      `bridges/collaboration/slack/adapter.py` (`_sweep_agent_groups` and
+      `_left_behind`, run by `_run_group_sweeps` after the first
+      `sync_agent_identities`, hourly, and on `tenant_bridge_removed`, which
+      `lifecycle_service.py` calls on the tenant's bridges held in each
+      process once another's row is gone, from the tenant it recorded when it
+      started or read that bridge). Slack's `@` menu shows the groups of every
+      workspace in an Enterprise org side by side, so a group a deleted
       connection left is the agent shown twice. Checked by
       `test_slack_group_sweep.py` on generated orgs (one workspace, or three
       with a Home workspace), with groups of the workspace's agents and of
-      other agents, from this connection, from connections that still exist
-      and from deleted ones, without an agent id, a workspace's own, and some
-      already off; connections are then deleted and the check runs again.
-      Seen to fail with these planted: a connection that still exists losing
-      its groups, the agent's own group switched off, other agents' or
-      untagged groups switched off, only Home workspace cleared, and a
-      deletion not clearing up after itself.
+      other agents, from this connection, from connections that still exist,
+      from deleted ones and naming none, without an agent id, a workspace's
+      own, and some already off; connections are then deleted and the check
+      runs again. Seen to fail with these planted: a connection that still
+      exists losing its groups, the agent's own group switched off, groups
+      naming no connection, other agents' or untagged groups switched off,
+      this connection's groups of deleted agents left on outside Home
+      workspace, only Home workspace cleared, and a deletion not clearing up
+      after itself.

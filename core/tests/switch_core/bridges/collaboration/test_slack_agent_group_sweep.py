@@ -9,13 +9,15 @@ workspace it reaches, and touches nothing it cannot prove is a leftover.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from typing import Any
 
 import pytest
 
 from switch_core.bridges.collaboration.adapter import AgentIdentity
 from switch_core.bridges.collaboration.slack import adapter as slack_adapter
 
-from .slack_org_groups import OrgGroups, org_adapter, swept, tagged, untagged
+from .slack_org_groups import OrgGroups, org_adapter, swept, tagged, untagged, until
 
 DEV = "9f6a5d32-0000-4000-8000-000000000000"
 PROD = "2dcc0e7c-0000-4000-8000-000000000000"
@@ -26,9 +28,16 @@ ELSEWHERE = "33333333-3333-4333-8333-333333333333"
 
 
 @pytest.fixture(autouse=True)
-def _no_pacing(monkeypatch: pytest.MonkeyPatch) -> None:
+async def _no_pacing(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+    """No waiting between groups or before a retry; and the loop each test
+    started is stopped with it, as stopping the bridge would."""
     monkeypatch.setattr(slack_adapter, "_GROUP_SWEEP_PACE_SECONDS", 0.0)
     monkeypatch.setattr(slack_adapter, "_GROUP_SWEEP_RETRY_SECONDS", 0.0)
+    yield
+    for task in asyncio.all_tasks():
+        if task.get_name().startswith("slack-group-sweep-"):
+            task.cancel()
+            await asyncio.wait([task])
 
 
 def _agent(agent_id: str, name: str) -> AgentIdentity:
@@ -118,12 +127,12 @@ async def test_a_removal_before_the_first_sync_waits_for_it() -> None:
 async def test_a_removal_during_a_pass_is_seen_by_another() -> None:
     stored = {DEV, PROD}
     reads: list[frozenset[str]] = []
-    first_read_answered = asyncio.Event()
+    second_read_answered = asyncio.Event()
 
     async def read() -> frozenset[str]:
         reads.append(frozenset(stored))
-        if len(reads) == 1:
-            await first_read_answered.wait()
+        if len(reads) == 2:
+            await second_read_answered.wait()
         return reads[-1]
 
     slack = OrgGroups(
@@ -137,16 +146,16 @@ async def test_a_removal_during_a_pass_is_seen_by_another() -> None:
     )
     adapter.set_tenant_bridges_reader(read)
     await adapter.sync_agent_identities([AGENTS[0]])
-    while not reads:
-        await asyncio.sleep(0)
+    await until(lambda: len(reads) == 2)
 
-    # The first pass read Prod as still there; it is removed before it ends.
+    # The first pass has read T2's groups and Prod as still there; Prod is
+    # removed before that pass ends.
     stored.discard(PROD)
     adapter.tenant_bridge_removed()
-    first_read_answered.set()
+    second_read_answered.set()
     await swept(adapter)
 
-    assert reads == [frozenset({DEV, PROD}), frozenset({DEV})]
+    assert reads == [frozenset({DEV, PROD})] * 2 + [frozenset({DEV})] * 2
     assert slack.disabled == [("T2", "P1")]
 
 
@@ -199,7 +208,7 @@ async def test_untraceable_and_foreign_groups_are_left_alone_and_counted(
 
     assert slack.disabled == []
     summaries = [
-        r for r in caplog.records if "belong to no agent this connection" in r.message
+        r for r in caplog.records if "cannot be traced to an agent" in r.message
     ]
     assert [r.levelname for r in summaries] == ["INFO", "INFO"]
     assert "@old-agent" not in summaries[0].message
@@ -309,7 +318,7 @@ async def test_a_pass_that_fails_is_tried_again(
     )
 
     await adapter.sync_agent_identities([AGENTS[0]])
-    await swept(adapter)
+    await until(lambda: slack.disabled)
 
     assert slack.disabled == [("T2", "P1")]
     assert any(
@@ -339,6 +348,9 @@ async def test_a_process_that_no_longer_holds_the_bridge_stops() -> None:
     await swept(adapter)
 
     assert slack.disabled == []
+    # Only the sync's own listing of Home workspace: no other workspace is
+    # looked at once the hold is gone.
+    assert slack.listed == ["T1"]
 
 
 async def test_stopping_the_bridge_stops_the_pass(
@@ -358,12 +370,7 @@ async def test_stopping_the_bridge_stops_the_pass(
         slack, bridge_id=DEV, tenant_bridges={DEV}, teams=("T1", "T2"), home="T1"
     )
     await adapter.sync_agent_identities(AGENTS)
-
-    async def first_switched_off() -> None:
-        while not slack.disabled:
-            await asyncio.sleep(0)
-
-    await asyncio.wait_for(first_switched_off(), timeout=5)
+    await until(lambda: slack.disabled)
     sweep = adapter._group_sweep
 
     await adapter.stop()
@@ -388,3 +395,223 @@ async def test_without_a_way_to_read_the_connections_it_says_so(
         r.levelname == "WARNING" and "were not looked for" in r.message
         for r in caplog.records
     )
+
+
+async def test_a_group_naming_no_connection_is_left_alone() -> None:
+    # From before groups named the connection that made them: it may be a
+    # connection's that still exists.
+    slack = OrgGroups(
+        {
+            "T1": [tagged("S1", "ada", agent_id=ADA, bridge_id=DEV)],
+            "T2": [tagged("U1", "ada", agent_id=ADA, bridge_id=None)],
+        }
+    )
+    adapter = org_adapter(
+        slack, bridge_id=DEV, tenant_bridges={DEV}, teams=("T1", "T2"), home="T1"
+    )
+
+    await adapter.sync_agent_identities([AGENTS[0]])
+    await swept(adapter)
+
+    assert slack.disabled == []
+
+
+async def test_its_own_group_for_a_deleted_agent_outside_home_goes() -> None:
+    # Made for Bea when Home workspace was T2; Bea has since been deleted.
+    slack = OrgGroups(
+        {
+            "T1": [tagged("S1", "ada", agent_id=ADA, bridge_id=DEV)],
+            "T2": [tagged("S0", "bea", agent_id=BEA, bridge_id=DEV)],
+        }
+    )
+    adapter = org_adapter(
+        slack, bridge_id=DEV, tenant_bridges={DEV}, teams=("T1", "T2"), home="T1"
+    )
+
+    await adapter.sync_agent_identities([AGENTS[0]])
+    await swept(adapter)
+
+    assert slack.disabled == [("T2", "S0")]
+
+
+async def test_a_leftover_turned_back_on_goes_again_within_the_hour(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(slack_adapter, "_GROUP_SWEEP_EVERY_SECONDS", 0.01)
+    slack = OrgGroups(
+        {
+            "T1": [tagged("S1", "ada", agent_id=ADA, bridge_id=DEV)],
+            "T2": [tagged("P1", "ada", agent_id=ADA, bridge_id=PROD)],
+        }
+    )
+    adapter = org_adapter(
+        slack, bridge_id=DEV, tenant_bridges={DEV}, teams=("T1", "T2"), home="T1"
+    )
+    await adapter.sync_agent_identities([AGENTS[0]])
+    await swept(adapter)
+    assert slack.disabled == [("T2", "P1")]
+
+    # Someone turns it back on in Slack; the hourly pass comes round.
+    await slack.usergroups_enable(usergroup="P1", team_id="T2")
+    await until(lambda: len(slack.disabled) == 2)
+
+    assert slack.disabled == [("T2", "P1")] * 2
+
+
+async def test_stopping_the_bridge_while_it_is_cancelled_stays_cancelled() -> None:
+    """Stopping waits for the pass to unwind; a cancel of whatever is stopping
+    the bridge, meanwhile, is not lost."""
+    unwinding = asyncio.Event()
+    let_go = asyncio.Event()
+
+    async def read() -> frozenset[str]:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            unwinding.set()
+            await let_go.wait()
+            raise
+        return frozenset()
+
+    slack = OrgGroups({"T1": [tagged("S1", "ada", agent_id=ADA, bridge_id=DEV)]})
+    adapter = org_adapter(
+        slack, bridge_id=DEV, tenant_bridges={DEV}, teams=("T1",), home="T1"
+    )
+    adapter.set_tenant_bridges_reader(read)
+    await adapter.sync_agent_identities([AGENTS[0]])
+    await until(lambda: slack.listed == ["T1", "T1"])
+
+    stopping = asyncio.create_task(adapter.stop())
+    await unwinding.wait()
+    stopping.cancel()
+    let_go.set()
+    await asyncio.wait([stopping])
+
+    assert stopping.cancelled()
+
+
+async def test_an_unchanged_count_of_untraced_groups_is_said_at_debug(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The pass runs hourly; the same count every hour is not news."""
+    slack = OrgGroups(
+        {"T1": [tagged("S1", "ada", agent_id=ADA, bridge_id=DEV), untagged("L1", "x")]}
+    )
+    adapter = org_adapter(
+        slack, bridge_id=DEV, tenant_bridges={DEV}, teams=("T1",), home="T1"
+    )
+    await adapter.sync_agent_identities([AGENTS[0]])
+    await swept(adapter)
+
+    with caplog.at_level("DEBUG"):
+        adapter._request_group_sweep()
+        await swept(adapter)
+        slack.groups["T1"].append(untagged("L2", "y"))
+        adapter._request_group_sweep()
+        await swept(adapter)
+
+    levels = [
+        r.levelname
+        for r in caplog.records
+        if "cannot be traced to an agent" in r.message
+    ]
+    assert levels == ["DEBUG", "INFO"]
+
+
+async def test_a_connection_added_during_a_pass_keeps_its_groups() -> None:
+    """Its groups can turn up in a workspace the pass lists later than it
+    read which connections there are; it reads that after listing."""
+    added = "7d42df37-0000-4000-8000-000000000000"
+    stored = {DEV}
+    slack = OrgGroups(
+        {
+            "T1": [tagged("S1", "ada", agent_id=ADA, bridge_id=DEV)],
+            "T2": [],
+        }
+    )
+    listing = slack.usergroups_list
+
+    async def list_then_add(**kwargs: Any) -> Any:
+        listed = await listing(**kwargs)
+        if kwargs.get("team_id") == "T1" and added not in stored:
+            stored.add(added)
+            slack.groups["T2"].append(
+                tagged("N1", "ada", agent_id=ADA, bridge_id=added)
+            )
+        return listed
+
+    slack.usergroups_list = list_then_add  # type: ignore[method-assign]
+    adapter = org_adapter(
+        slack, bridge_id=DEV, tenant_bridges=stored, teams=("T1", "T2"), home="T1"
+    )
+    adapter._known_agents = {ADA: AGENTS[0]}
+    await adapter._load_agent_usergroups()
+
+    adapter._request_group_sweep()
+    await swept(adapter)
+
+    assert slack.disabled == []
+
+
+async def test_the_agents_group_stays_when_it_could_not_be_marked_as_this_ones() -> (
+    None
+):
+    """Ada's only group was a deleted connection's; Slack refused writing this
+    connection's mark on it, so it still reads as the deleted one's. It is
+    still the group she has."""
+    slack = OrgGroups({"T1": [tagged("G1", "ada", agent_id=ADA, bridge_id=GONE)]})
+    slack.update_errors["G1"] = "fatal_error"
+    adapter = org_adapter(
+        slack, bridge_id=DEV, tenant_bridges={DEV}, teams=("T1",), home="T1"
+    )
+
+    assert await adapter.sync_agent_identities([AGENTS[0]]) == []
+    await swept(adapter)
+
+    assert adapter._agent_group_by_agent[ADA] == "G1"
+    assert slack.disabled == []
+
+
+async def test_losing_the_bridge_partway_through_a_workspace_stops_there() -> None:
+    slack = OrgGroups(
+        {
+            "T1": [tagged("S1", "ada", agent_id=ADA, bridge_id=DEV)],
+            "T2": [
+                tagged("P1", "ada", agent_id=ADA, bridge_id=PROD),
+                tagged("P2", "bea", agent_id=BEA, bridge_id=PROD),
+            ],
+        }
+    )
+    adapter = org_adapter(
+        slack,
+        bridge_id=DEV,
+        tenant_bridges={DEV},
+        teams=("T1", "T2"),
+        home="T1",
+        holds=lambda: not slack.disabled,
+    )
+
+    await adapter.sync_agent_identities(AGENTS)
+    await swept(adapter)
+
+    assert len(slack.disabled) == 1
+
+
+async def test_its_own_group_elsewhere_stays_while_home_has_none_for_the_agent() -> (
+    None
+):
+    """Slack refused making Ada's group in Home, so the group this connection
+    made for her in another workspace is the only suggestion she has."""
+    slack = OrgGroups(
+        {"T1": [], "T2": [tagged("D2", "ada", agent_id=ADA, bridge_id=DEV)]}
+    )
+    slack.create_errors["ada"] = "fatal_error"
+    adapter = org_adapter(
+        slack, bridge_id=DEV, tenant_bridges={DEV}, teams=("T1", "T2"), home="T1"
+    )
+
+    await adapter.sync_agent_identities([AGENTS[0]])
+    await swept(adapter)
+
+    assert ADA not in adapter._agent_group_by_agent
+    assert slack.disabled == []

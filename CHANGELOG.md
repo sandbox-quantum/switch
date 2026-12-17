@@ -372,10 +372,12 @@ version of their own to them without also giving them a release of their own.
   Deleting a connection left its groups on, and nothing could turn them off
   once its app was uninstalled. The Slack connection that stays now turns
   them off in the background, in every workspace it's in, at Slack's pace
-  (about 20 a minute). It only turns off a group when it already keeps its
-  own group for that agent, and only if the connection that made it is gone.
-  Groups that can't be traced to one of your agents are counted in the log
-  and left alone.
+  (about 20 a minute): as soon as another connection is deleted, and every
+  hour. It only turns off another connection's group when it already keeps
+  its own group for that agent, and only if the connection that made it is
+  gone. Its own groups for deleted agents go too, in every workspace. Groups
+  that can't be traced to one of your agents and connections are counted in
+  the log and left alone.
 - **One stuck box removal no longer holds up every other.** The box operator
   lets go of a removal that hasn't moved on for 15 minutes and logs
   `Box operator ALERT: removal of <namespace> stuck: <reason>`, naming the
