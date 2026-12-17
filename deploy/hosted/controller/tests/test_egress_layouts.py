@@ -750,15 +750,29 @@ def test_the_probe_past_the_last_shard_takes_403_and_404_as_no():
     assert egress_lists.shards_beyond(api) is True
 
 
-def test_the_shard_check_reads_each_shard_by_name_and_takes_403_and_404_as_empty():
+def test_the_shard_check_reads_each_shard_by_name_and_takes_403_as_empty_only_where_shards_never_were():
     calls = {}
     for n in range(PASSWD_SHARDS):
         path = f"/api/v1/namespaces/egress-proxy/secrets/{passwd_shard_secret(n)}"
         calls[("GET", path)] = HTTPError("u", 403 if n % 2 else 404, "x", {}, None)
+    reads = "/api/v1/namespaces/egress-proxy/configmaps/squid-reads"
+    calls[("GET", reads)] = HTTPError("u", 404, "x", {}, None)
     api = EgressKubeApi(FakeCall(calls))
-    assert egress_lists.shards_left(api) == []
+    assert (
+        egress_lists.shards_left(api) == []
+    )  # no shard, no `squid-reads`: a cluster that never had them
+    with pytest.raises(egress_lists.ShardsUnreadable):
+        egress_lists.shards_left(api, sharded_known=True)
     path = f"/api/v1/namespaces/egress-proxy/secrets/{passwd_shard_secret(4)}"
     calls[("GET", path)] = {"data": {"passwd-4": base64.b64encode(b"box-a:$6$x$y\n").decode()}}
+    with pytest.raises(
+        egress_lists.ShardsUnreadable
+    ):  # a shard exists: the refused ones may hold logins
+        egress_lists.shards_left(EgressKubeApi(FakeCall(calls)))
+    for n in range(PASSWD_SHARDS):
+        if n % 2:
+            path = f"/api/v1/namespaces/egress-proxy/secrets/{passwd_shard_secret(n)}"
+            calls[("GET", path)] = HTTPError("u", 404, "x", {}, None)
     assert egress_lists.shards_left(EgressKubeApi(FakeCall(calls))) == [4]
 
 
@@ -1142,3 +1156,66 @@ def test_the_sharded_layout_switches_on_by_itself_once_squid_says_it_reads_the_s
     kube.writes.clear()
     _sharded_loop(kube, boxes, rounds=1)
     assert kube.writes == [] and "Egress ALERT: the login shards hold logins" in caplog.text
+
+
+# ---- a login shard egress may not read ----
+
+
+def test_once_sharded_has_run_a_shard_egress_may_not_read_holds_every_write(caplog):
+    """The sharded layout has run, then squid's word is gone and egress loses its read right on a shard that holds
+    a removed box's login. Taking that shard as empty would write `shared` and leave the line live for as long as
+    squid reads it: nothing is written, and it pages."""
+    boxes = every_kind_of_box(False, False)
+    kube = FakeKube(_logins(boxes))
+    _sharded_loop(kube, boxes, rounds=1)
+    gone = boxes[2]
+    held = gone.shard
+    for n, shard in enumerate(kube.shards):  # only the refused shard holds anything now
+        if n != held:
+            kube.shards[n] = {}
+    kube.squid_reads_data = None
+    kube.refused = {held}
+    kube.writes.clear()
+    _sharded_loop(kube, [b for b in boxes if b is not gone])
+    assert kube.writes == []
+    assert "Egress ALERT: the login shards hold logins or can't be read" in caplog.text
+    assert passwd_shard_secret(held) in caplog.text
+
+
+def test_a_shard_refused_where_squid_reads_is_there_holds_too(caplog):
+    """A fresh process that never saw the shards: `squid-reads` there at all (whatever it says) means this cluster has
+    had the shards, so a refused one is never taken as empty."""
+    boxes = every_kind_of_box(False, False)
+    kube = FakeKube(_logins(boxes))
+    kube.shards = [None] * PASSWD_SHARDS
+    kube.refused = {5}
+    kube.squid_reads_data = {"login-shards": "16"}
+    kube.writes.clear()
+    _sharded_loop(kube, boxes)
+    assert kube.writes == [] and "can't be read" in caplog.text
+
+
+def test_on_a_cluster_that_never_had_the_shards_a_refused_shard_is_empty_as_before(caplog):
+    boxes = every_kind_of_box(False, False)
+    kube = FakeKube(_logins(boxes))
+    kube.shards = [None] * PASSWD_SHARDS
+    kube.refused = set(range(PASSWD_SHARDS))  # no grant on them at all
+    kube.squid_reads_data = None
+    _sharded_loop(kube, boxes)
+    assert "_groups.conf" in kube.files and "Egress ALERT" not in caplog.text
+
+
+def test_the_api_tells_a_refused_shard_from_a_missing_one():
+    path = f"/api/v1/namespaces/egress-proxy/secrets/{passwd_shard_secret(3)}"
+    assert (
+        EgressKubeApi(
+            FakeCall({("GET", path): HTTPError("u", 403, "x", {}, None)})
+        ).passwd_shard_or_refused(3)
+        == "refused"
+    )
+    assert (
+        EgressKubeApi(
+            FakeCall({("GET", path): HTTPError("u", 404, "x", {}, None)})
+        ).passwd_shard_or_refused(3)
+        is None
+    )

@@ -288,6 +288,25 @@ generator writes nothing and logs `Egress ALERT: the login shards hold logins
 `sharded`, and in `shared` a removed box's line in a shard would stay live.
 Put `squid-reads` back to fix it.
 
+**Never remove the egress generator's `get` on the login shards** once the
+sharded layout has run. Where it has run (another shard exists, or
+`squid-reads` does), a shard it may not read (403) is treated as possibly
+holding logins: nothing is written, with the same alert. On a cluster that
+never had the shards, a 403 still means empty, as before. But a fresh process
+that can read none of the shards and finds no `squid-reads` can't tell the
+two cases apart.
+
+**AI provider hosts in a box's extras.** In the operator's egress settings,
+a box's `extras` may name any host, an AI provider's included. On a split
+box limited to its lists (not the open web), both of its logins may reach its
+extras, the agents' as well as the controller's. So an AI host put in extras
+is reachable by the agents directly, not only through the controller's
+gateway. On the open web, the agents' login is still refused the AI hosts. That's exactly what the
+per-box layout on main does, and the shared and sharded layouts keep it that
+way on purpose, so that changing layout never changes what any login
+reaches. To keep a box's agents off a provider's host, leave it out of the
+box's extras.
+
 **The way back from `sharded`**, without a setting:
 
 1. Keep the shards mounted, and have squid's wrapper set `squid-reads` to

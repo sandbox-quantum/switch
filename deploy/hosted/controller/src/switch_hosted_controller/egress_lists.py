@@ -1700,6 +1700,18 @@ class EgressKubeApi:
         data = cm.get("data") if isinstance(cm, dict) else None
         return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
 
+    def passwd_shard_or_refused(self, n: int) -> dict[str, str] | str | None:
+        """`squid-passwd-<n>`; None when it isn't there (404); `REFUSED` when this account may not read it (403), which
+        `shards_left` tells apart from missing. Any other error is raised."""
+        try:
+            return self._secret_data(self._ns, passwd_shard_secret(n))
+        except HTTPError as error:
+            if error.code == 404:
+                return None
+            if error.code == 403:
+                return REFUSED
+            raise
+
     def patch_passwd_shard(self, n: int, changes: dict[str, str | None]) -> None:
         data = {
             k: (None if v is None else base64.b64encode(v.encode()).decode())
@@ -1837,13 +1849,33 @@ def without_held(boxes: list[BoxEgress], held: set[str] | None) -> list[BoxEgres
 CHECK_S = 3.0  # how often the box map and settings are read (two `get`s by name)
 
 
-def shards_left(kube: EgressKube) -> list[int]:
-    """The login shards that still hold anything: a missing one, or one this account may not read, is empty."""
-    left = []
+class ShardsUnreadable(EgressConfigError):
+    """A login shard this account may not read (403) on a cluster where the sharded layout has been: it may hold
+    logins, so nothing is decided from it."""
+
+
+#: `passwd_shard_or_refused`'s answer for a shard this account may not read (403).
+REFUSED = "refused"
+
+
+def shards_left(kube: EgressKube, sharded_known: bool = False) -> list[int]:
+    """The login shards that still hold anything. A missing one (404) is empty. One this account may not read (403)
+    is empty only on a cluster that never had the sharded layout; where it has been (`sharded_known`: this process
+    saw the shards hold logins, or squid's word on them; or another shard exists, or `squid-reads` does), a refused
+    shard may hold logins, so it raises `ShardsUnreadable` and nothing is written."""
+    read = getattr(kube, "passwd_shard_or_refused", None)
+    left, refused, exists = [], [], False
     for n in range(PASSWD_SHARDS):
-        data = kube.passwd_shard_or_none(n)
-        if data and any(data.values()):
-            left.append(n)
+        data: object = read(n) if read is not None else kube.passwd_shard_or_none(n)
+        if data == REFUSED:
+            refused.append(n)
+            continue
+        if isinstance(data, dict):
+            exists = True
+            if any(data.values()):
+                left.append(n)
+    if refused and (sharded_known or exists or left or kube.squid_reads() is not None):
+        raise ShardsUnreadable(", ".join(passwd_shard_secret(n) for n in refused))
     return left
 
 
@@ -1869,7 +1901,7 @@ def sharded_proven(kube: EgressKube) -> bool:
     return squid_reads_shards(kube) == PASSWD_SHARDS
 
 
-def pass_layout(kube: EgressKube) -> tuple[str | None, str]:
+def pass_layout(kube: EgressKube, sharded_known: bool = False) -> tuple[str | None, str]:
     """The layout this pass writes, with why, or None to write nothing. There's no setting: it follows what squid's
     wrapper says in `squid-reads`.
 
@@ -1882,7 +1914,10 @@ def pass_layout(kube: EgressKube) -> tuple[str | None, str]:
     reads = squid_reads_shards(kube)
     if reads == PASSWD_SHARDS:
         return LAYOUT_SHARDED, "squid reads the login shards"
-    left = shards_left(kube)
+    try:
+        left = shards_left(kube, sharded_known)
+    except ShardsUnreadable as refused:
+        return None, f"{refused} unreadable"
     if reads == 0:
         if left:
             return LAYOUT_UNSHARDING, "squid is leaving the login shards; moving their logins back"
@@ -1917,6 +1952,8 @@ def run(
     beyond_logged: float | None = None
     held_logged: float | None = None
     said: str | None = None  # the layout last said
+    # Whether this process has seen the sharded layout in use: from then on a shard it may not read is never empty.
+    sharded_known = False
     # What each pass learned about the logins: the next reads and hashes only new, changed and due ones.
     cache = LoginCache(clock)
     while not stop():
@@ -1946,12 +1983,17 @@ def run(
                         sleep(check)
                         continue
                     beyond_logged = None
-                    layout, why = pass_layout(kube)
+                    layout, why = pass_layout(kube, sharded_known)
+                    sharded_known = sharded_known or layout in (
+                        None,
+                        LAYOUT_SHARDED,
+                        LAYOUT_UNSHARDING,
+                    )
                     if layout is None:
                         if held_logged is None or now - held_logged >= interval:
                             logger.error(
-                                "Egress ALERT: the login shards hold logins (%s) but squid doesn't say it reads them"
-                                " (%s); nothing written until it does, or says 0 to leave them.",
+                                "Egress ALERT: the login shards hold logins or can't be read (%s) and squid doesn't"
+                                " say it reads them (%s); nothing written until it does, or says 0 to leave them.",
                                 why,
                                 SQUID_READS_CONFIGMAP,
                             )
