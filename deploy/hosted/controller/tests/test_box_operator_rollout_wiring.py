@@ -1202,3 +1202,28 @@ def test_while_boxes_are_behind_on_critical_or_wakes_are_held_claims_skip_the_lo
     waits.clear()
     calm.run_once()
     assert waits == [True]
+
+
+def test_with_unreadable_progress_nothing_moves_even_at_core_s_request() -> None:
+    from switch_hosted_controller.box_operator import CRITICAL_RECHECK_S
+
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A}
+    kube.rollout_saved = ("not json", "7")
+    rollout_kube = RolloutKube([BOX_A])
+    clock = Clock()
+    op = operator(kube, rollout_kube, clock)
+    op._core.health = lambda report: {
+        "image": report["image"],
+        "healthy": [],
+        "not_healthy": [],
+        "move_first": [BOX_A],
+    }
+    op._rollout.image = (
+        TARGET  # as if a pass on this target had run before the progress turned unreadable
+    )
+    for _ in range(3):
+        op.run_once()
+        clock.now += CRITICAL_RECHECK_S
+    assert op._rollout_held and rollout_kube.written == []
+    assert op._core.__dict__.get("health_asked", []) == []

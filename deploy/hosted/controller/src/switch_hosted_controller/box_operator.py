@@ -2867,6 +2867,8 @@ class BoxOperator:
         the canaries asleep on the target while the gate holds (`Rollout.wake`): Core wakes only a box it put to
         sleep as idle, never one held (paused, suspended). Never raises: without an answer the pass goes on readiness
         and the soak alone, and a canary waits for a message to wake it."""
+        if self._rollout_held:
+            return  # unreadable progress: nothing moves, nothing asked, until someone clears it
         short = short_digest(self._config.image)
         ask = sorted(self._rollout.ask)[:MAX_HEALTH_ASKED]
         wake = sorted(self._rollout.wake)[:MAX_CANARY_BOXES]
