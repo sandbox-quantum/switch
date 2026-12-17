@@ -42,6 +42,7 @@ from email.message import Message
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError
+from urllib.parse import parse_qs
 
 from switch_hosted_controller.box_image_update import BoxImageKubeApi
 from switch_hosted_controller.box_names import BOX_KEYED_NAMESPACE_RE, BOX_NAMESPACE_RE
@@ -336,6 +337,8 @@ class FakeCluster:
                     for pv, ns in sorted(self.volumes.items())
                 ]
             }
+        if call.resource == "statefulsets" and call.verb == "list" and not call.namespace:
+            return self._statefulsets_everywhere(path)
         if call.subresource:
             return self._subresource(call, path, body)
         if call.verb == "get":
@@ -352,6 +355,30 @@ class FakeCluster:
         if call.verb == "delete":
             return self._delete(call, path)
         raise NotImplementedError(f"the fake cluster does not answer {method} {path}")
+
+    def _statefulsets_everywhere(self, path: str) -> dict[str, Any]:
+        """The box StatefulSet LIST across namespaces (`box_listing`), by its label selector, as an API server serving
+        it from its cache answers: every match in one reply, `limit` not honoured, no page token."""
+        query = parse_qs(path.partition("?")[2])
+        wanted = dict(
+            pair.split("=", 1)
+            for pair in ",".join(query.get("labelSelector", [])).split(",")
+            if "=" in pair
+        )
+        items = [
+            copy.deepcopy(obj)
+            for key, obj in sorted(self.objects.items())
+            if "/statefulsets/" in key
+            and all(
+                ((obj.get("metadata") or {}).get("labels") or {}).get(k) == v
+                for k, v in wanted.items()
+            )
+        ]
+        return {
+            "kind": "StatefulSetList",
+            "metadata": {"resourceVersion": str(self._version)},
+            "items": items,
+        }
 
     def _parse(self, account: str, method: str, path: str) -> Call:
         bare, _, query = path.partition("?")
