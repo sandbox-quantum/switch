@@ -137,13 +137,17 @@ class FakeKube:
         saved = self.__dict__.get("rollout_saved")
         return (None, None) if saved is None else saved
 
-    def write_rollout_state(self, state, resource_version):  # type: ignore[no-untyped-def]
+    def write_rollout_state(self, state, resource_version, press_held=None):  # type: ignore[no-untyped-def]
         current = self.__dict__.get("rollout_saved")
         if (current[1] if current else None) != resource_version:
             raise BoxMapConflict()
         version = str(int(resource_version or 0) + 1)
         self.rollout_saved = (state, version)
+        self.press_held_saved = press_held
         return version
+
+    def rollout_press_held(self):  # type: ignore[no-untyped-def]
+        return self.__dict__.get("press_held_saved")
 
     # The two add-only lists (`pool-map`, `box-owners`) and a namespace read, as the real client has them.
     def read_list(self, name):  # type: ignore[no-untyped-def]

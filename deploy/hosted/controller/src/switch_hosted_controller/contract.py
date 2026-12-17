@@ -822,7 +822,10 @@ def run_services() -> Cluster:
         _, version = kube.rollout_state()
         version = kube.write_rollout_state('{"image":""}', version)
         kube.rollout_state()
-        kube.write_rollout_state('{"image":""}', version)
+        kube.rollout_press_held()
+        kube.write_rollout_state(
+            '{"image":""}', version, '{"image":"","namespaces":["agents-box-k1-0000000000000000"]}'
+        )
 
     return cluster
 

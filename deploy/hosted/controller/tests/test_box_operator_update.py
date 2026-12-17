@@ -21,6 +21,7 @@ from switch_hosted_controller.box_operator import (
     CANARIES_KEY,
     MOVABLE_KEY,
     NAMES_KEY,
+    PRESS_HELD_KEY,
     UPDATE,
     UPDATE_FAILURES,
     ActionError,
@@ -36,6 +37,7 @@ MACHINE_B = "22222222-2222-4333-8444-555555555555"
 OLD_DIGEST = "sha256:" + "b" * 64
 TARGET_DIGEST = "sha256:" + "a" * 64
 OTHER = "registry.example/hosted-agents-box@sha256:" + "c" * 64
+OTHER_TARGET = "registry.example/hosted-agents-box@sha256:" + "e" * 64
 # A canary box already awake and ready on the target, so the canaries are proven unless a test says otherwise.
 CANARY = "agents-user-k1-cccccccccccccccc"
 MACHINE_C = "33333333-2222-4333-8444-555555555555"
@@ -588,3 +590,40 @@ def test_a_box_the_rollout_moved_then_pressed_never_stops_the_rollout():
     op._rollout_checked = None
     op.rollout_once()
     assert op._rollout.stopped is None
+
+
+def test_a_box_moved_back_at_a_press_is_left_alone_by_the_rollout_until_a_new_target():
+    """Found on a local cluster: the operator moved a box back after its owner's update didn't start, and the
+    automatic rollout moved it straight back onto the broken target, which then stopped the fleet. A box a press moved
+    back for target T is known-bad for T: the rollout leaves it on its old image, it never stops the rollout, presses
+    stay open, and a new target makes it eligible again."""
+    rollout_kube = RolloutKube([BOX_A, BOX_B])
+    rollout_kube.sts[BOX_A]["spec"]["template"]["spec"]["containers"][0]["image"] = TARGET
+    clock = Clock()
+    core = FakeCore([update_action(direction="back", image_digest=OLD_DIGEST)])
+    op = operator_with(core, rollout_kube, clock)
+    _open(op)
+    op._rollout_checked = clock.now
+    op.run_once()
+    assert rollout_kube.written[-1] == (BOX_A, OLD)
+    rollout_kube.written.clear()
+    for _ in range(3):
+        clock.now += 120
+        op._rollout_checked = None
+        op.rollout_once()
+    assert (BOX_A, TARGET) not in rollout_kube.written
+    assert op._rollout.stopped is None
+    assert op.report()[CANARIES_KEY] is True
+    assert op.report()[PRESS_HELD_KEY] == 1
+    # Saved with the progress, in a key an older operator never reads: a restarted operator keeps it.
+    fresh = operator_with(FakeCore(), rollout_kube, clock)
+    fresh._kube.rollout_saved = op._kube.rollout_saved  # type: ignore[attr-defined]
+    fresh._kube.press_held_saved = op._kube.press_held_saved  # type: ignore[attr-defined]
+    fresh._rollout_checked = None
+    fresh.rollout_once()
+    assert BOX_A in fresh._rollout.press_held
+    # A new target: eligible again.
+    op._config = cfg(allowed_images=[OLD, TARGET], image=OTHER_TARGET, rollout={"canary": [CANARY]})
+    op._rollout_checked = None
+    op.rollout_once()
+    assert BOX_A not in op._rollout.press_held

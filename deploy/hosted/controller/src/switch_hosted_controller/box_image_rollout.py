@@ -90,6 +90,10 @@ class Rollout:
     # a restarted operator counts again from its start, so an alert may come later, never falsely).
     canaries_unproven_since: float | None = None
     canaries_alerted: bool = False
+    # Boxes a press moved back because they didn't start on this target: known-bad for it, so the rollout leaves them
+    # on their old image (never moved to it again, never watched, never a reason to stop) until the target changes.
+    # Saved beside the progress, in a key of its own an older operator never reads (`box_operator.PRESS_HELD_DATA`).
+    press_held: set[str] = field(default_factory=set)
 
 
 #: How long canaries may be configured with none proving the target before the operator pages: a canary box deleted
@@ -156,7 +160,9 @@ def rollout_pass(
     if state.stopped is not None:
         state.canaries_passed = False
         return state
-    namespaces = sorted(set(boxes))
+    namespaces = sorted(set(boxes) - state.press_held)
+    for held in state.press_held:
+        state.moved.pop(held, None)
     current: dict[str, dict] = {}
     for namespace in namespaces:
         sts = kube.statefulset(namespace)
@@ -275,6 +281,7 @@ def note_moved_back(state: Rollout, namespace: str) -> None:
     stops it if the image doesn't come ready for them. A press's box is never in that watch: it isn't the rollout's
     move. (A rollout with a failure threshold, as `max(3, 2%)` failed wakes, would count this as one.)"""
     state.moved.pop(namespace, None)
+    state.press_held.add(namespace)
     logger.error(
         "Box operator ALERT: a box didn't start on its new image at its owner's press and was moved back: "
         "namespace=%s",

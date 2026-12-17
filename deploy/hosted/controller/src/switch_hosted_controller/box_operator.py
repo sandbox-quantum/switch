@@ -630,6 +630,8 @@ MOVABLE_KEY = "rollout_movable"
 CANARIES_KEY = "rollout_canaries_passed"
 # Whether any canary boxes are configured: Core never offers an owner's update without them.
 CANARIES_CONFIGURED_KEY = "rollout_canaries_configured"
+# How many boxes a press moved back are held off the target (`Rollout.press_held`), for Core's gauge.
+PRESS_HELD_KEY = "rollout_press_held"
 NAMES_KEY = "image_names"
 # This build moves an asleep box at its owner's press (an `update` action); listed only with an update pass.
 UPDATE_READY = True
@@ -668,6 +670,10 @@ ROLLOUT_RECHECK_S = 60.0
 # never on a box. It holds image digests, box namespaces and ages, nothing about a person.
 ROLLOUT_CONFIGMAP = "box-rollout"
 ROLLOUT_KEY = "state"
+# Beside it, the boxes a press moved back for the target (`Rollout.press_held`), as `{"image", "namespaces"}`: a key
+# of its own, so an older operator (which reads only `state`, and refuses any other shape there) never sees it. An
+# administrator clears a box by deleting it from this list (or the key); a new target clears them all.
+PRESS_HELD_DATA = "press_held"
 # The most boxes the saved progress names: well above any ceiling, so a corrupt one can't grow without bound.
 MAX_ROLLOUT_MOVED = 10_000
 
@@ -1711,8 +1717,11 @@ class OperatorKube(Protocol):
         str | None, str | None
     ]: ...  # the update pass's saved progress and its version, or (None, None)
     def write_rollout_state(
-        self, state: str, resource_version: str | None
+        self, state: str, resource_version: str | None, press_held: str | None = None
     ) -> str: ...  # made, or replaced at that version (BoxMapConflict on 409); the new version
+    def rollout_press_held(
+        self,
+    ) -> str | None: ...  # the boxes a press moved back, as saved, or None
 
 
 class Refused(Exception):
@@ -1832,6 +1841,7 @@ class BoxOperator:
                     report[MOVABLE_KEY] = sorted(self._rollout.movable)
                     report[CANARIES_KEY] = self._update_open()
                     report[CANARIES_CONFIGURED_KEY] = bool(self._config.rollout.canary)
+                    report[PRESS_HELD_KEY] = len(self._rollout.press_held)
                     names = self.image_names()
                     if names:
                         report[NAMES_KEY] = names
@@ -1873,7 +1883,14 @@ class BoxOperator:
             report = {
                 k: v
                 for k, v in report.items()
-                if k not in (MOVABLE_KEY, CANARIES_KEY, CANARIES_CONFIGURED_KEY, NAMES_KEY)
+                if k
+                not in (
+                    MOVABLE_KEY,
+                    CANARIES_KEY,
+                    CANARIES_CONFIGURED_KEY,
+                    PRESS_HELD_KEY,
+                    NAMES_KEY,
+                )
             }
             if "rollout" in report:
                 report["rollout"] = summary_for_older_core(report["rollout"])
@@ -2387,6 +2404,7 @@ class BoxOperator:
                 return  # unreadable progress: nothing moves until someone clears it
             boxes, _ = self._kube.box_map()
             live = sorted(set(live_boxes(boxes, self._removals()).values()))
+            self._read_press_held()
             settings = RolloutSettings(
                 image=self._config.image,
                 allowed=self._config.allowed_images,
@@ -2400,6 +2418,44 @@ class BoxOperator:
         except Exception as error:
             logger.warning("Box image update pass not run (%s).", type(error).__name__)
         self._save_rollout(now)
+
+    def _read_press_held(self) -> None:
+        """The boxes a press moved back, as saved (an administrator may have cleared some), for the current target
+        only: a list saved for another target is stale and dropped. A read that fails keeps what's held."""
+        try:
+            text = self._kube.rollout_press_held()
+        except Exception as error:
+            logger.warning("Boxes held off the update target not read (%s).", type(error).__name__)
+            return
+        if text is None:
+            if getattr(self, "_press_held_saved", None) is not None:
+                self._rollout.press_held = set()  # cleared by an administrator
+                self._press_held_saved = None
+            return
+        try:
+            raw = json.loads(text)
+            image, namespaces = raw["image"], raw["namespaces"]
+            if not isinstance(image, str) or not isinstance(namespaces, list):
+                raise ValueError
+            held = {
+                ns
+                for ns in namespaces
+                if isinstance(ns, str) and KNOWN_BOX_NAMESPACE_RE.fullmatch(ns)
+            }
+        except (ValueError, KeyError, TypeError):
+            logger.warning("Boxes held off the update target can't be read; keeping what's held.")
+            return
+        if image == self._config.image:  # saved for another target: stale, and dropped
+            self._rollout.press_held = held
+
+    def _press_held_text(self) -> str | None:
+        if not self._rollout.press_held:
+            return None
+        return json.dumps(
+            {"image": self._rollout.image, "namespaces": sorted(self._rollout.press_held)},
+            sort_keys=True,
+            separators=(",", ":"),
+        )
 
     def _load_rollout(self, now: float) -> None:
         """The progress a previous operator saved, read at the first pass. Progress that can't be read fails closed:
@@ -2442,12 +2498,23 @@ class BoxOperator:
         if not self._rollout_loaded or self._rollout_held:
             return  # held: the unreadable progress stays for someone to look at
         moved = {ns: (m.stage, m.ready) for ns, m in self._rollout.moved.items()}
-        shape = json.dumps([self._rollout.image, self._rollout.stopped, sorted(moved.items())])
+        shape = json.dumps(
+            [
+                self._rollout.image,
+                self._rollout.stopped,
+                sorted(moved.items()),
+                sorted(self._rollout.press_held),
+            ]
+        )
         if shape == getattr(self, "_rollout_shape", None):
             return
         text = rollout_to_json(self._rollout, now, self._wall())
         try:
-            self._rollout_version = self._kube.write_rollout_state(text, self._rollout_version)
+            held = self._press_held_text()
+            self._rollout_version = self._kube.write_rollout_state(
+                text, self._rollout_version, held
+            )
+            self._press_held_saved = held
             self._rollout_saved = text
             self._rollout_shape = shape
         except BoxMapConflict:
