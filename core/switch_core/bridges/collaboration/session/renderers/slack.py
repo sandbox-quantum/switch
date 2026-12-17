@@ -1722,8 +1722,8 @@ def _now_title(items: list[Item], turn: TurnUpsert, awaiting: str | None) -> str
     return "Thinking"
 
 
-# The most tasks the status lists one by one; the rest are counted.
-_TASKS_SHOWN = 5
+# The most tasks a card lists; the rest are counted.
+_MAX_LISTED = 30
 # The last card, holding the turn's own clock and counts.
 _TURN_CARD = "switch-turn"
 
@@ -1757,10 +1757,11 @@ def _status_tasks(
     """The turn's tasks: those still at work, newest first, then those done,
     the most recently finished first.
 
-    A task at work in the foreground shows how long it has run, in whole
-    minutes; one in the background says it is waiting. A finished one says
-    how it ended. A call that left work running in the background is listed
-    as that work until it ends, and as done from then on.
+    A task at work says how long it has run, in whole minutes once it has run
+    one, then "Working", or "Waiting" in the background. A finished one says
+    how it ended ("OK", "Failed", ...), then how long it took from 5s on. A
+    call that left work running in the background is listed as that work
+    until it ends, and as done from then on.
     """
     ended = turn.status in TURN_ENDED
     position = {item.item_id: index for index, item in enumerate(items)}
@@ -1796,7 +1797,7 @@ def _status_tasks(
         task = _Task(
             job_id,
             title,
-            "Waiting",
+            _running_state(seconds, "Waiting"),
             active=True,
             seconds=seconds,
             background=True,
@@ -1807,7 +1808,7 @@ def _status_tasks(
         task = _Task(
             item.item_id,
             _step_label(item, done=False),
-            _minutes(seconds),
+            _running_state(seconds, "Working"),
             active=True,
             seconds=seconds,
         )
@@ -1832,7 +1833,7 @@ def _status_tasks(
             continue
         outcome = _outcome(item, ended=ended)
         took = step_seconds.get(item.item_id)
-        state = outcome.capitalize() if outcome else "Done"
+        state = outcome.capitalize() if outcome else "OK"
         if took is not None and took >= 5:
             state += f" · {_took(took)}"
         task = _Task(
@@ -1847,17 +1848,16 @@ def _status_tasks(
     return [task for _, task in active], [task for _, task in done]
 
 
+def _running_state(seconds: float | None, word: str) -> str:
+    """`2m · Working`, or the word alone under a minute."""
+    minutes = _minutes(seconds)
+    return f"{minutes} · {word}" if minutes else word
+
+
 def _took(seconds: float) -> str:
     """How long a finished task took: `23s`, `1m23s`, `1m00s`."""
     minutes, secs = divmod(int(seconds), 60)
     return f"{minutes}m{secs:02d}s" if minutes else f"{secs}s"
-
-
-def _task_status(task: _Task) -> str:
-    """The glyph Slack draws for a task: background work waits (pending)."""
-    if task.background:
-        return "pending"
-    return "in_progress" if task.active else "complete"
 
 
 def _task_line(task: _Task) -> str:
@@ -1872,19 +1872,14 @@ def at_work(
     return len(active), any(not task.background for task in active)
 
 
-def _task_card(task: _Task) -> dict[str, Any]:
-    return {
-        "task_id": _task_id(task.task_id),
-        "title": _truncate(_task_line(task), _MAX_PLAN_TASK_TITLE),
-        "status": _task_status(task),
-    }
-
-
-def _hidden_tasks(tasks: list[_Task]) -> dict[str, Any]:
-    """The tasks a count stands for, one line each."""
-    return _rich_text(
-        "\n".join(_truncate(_task_line(task), _MAX_PLAN_TASK_DETAILS) for task in tasks)
-    )
+def _task_list(tasks: list[_Task]) -> dict[str, Any]:
+    """Tasks one per line, as a card's details, newest first; past
+    `_MAX_LISTED`, how many older ones are left out."""
+    shown = tasks[:_MAX_LISTED]
+    lines = [_truncate(_task_line(task), _MAX_PLAN_TASK_DETAILS) for task in shown]
+    if len(tasks) > len(shown):
+        lines.append(f"{len(tasks) - len(shown)} earlier not shown")
+    return _rich_text("\n".join(lines))
 
 
 def _status(
@@ -1897,12 +1892,10 @@ def _status(
 ) -> tuple[str, list[dict[str, Any]]]:
     """The status's header and its cards.
 
-    While any task is at work, the header names the most recent one, a
-    foreground task before one in the background: how long it has run in
-    whole minutes once it has run one, or that it is waiting if it is in the
-    background and has run a minute, then how many others are at work. That
-    task is then not repeated at the top of the list. With nothing at work the
-    header is what the agent is doing (`_activity_title`).
+    While any task is at work, the header is the most recent one's line, a
+    foreground task before one in the background, then how many others are
+    at work, which the first card lists. With nothing at work the header is
+    what the agent is doing (`_activity_title`).
     """
     active, done = _status_tasks(items, turn, finished_order, step_seconds)
     lead = next((task for task in active if not task.background), None) or next(
@@ -1915,15 +1908,10 @@ def _status(
         return header, _now_cards(
             items, turn, active, done, elapsed_seconds, tasks=len(active) + len(done)
         )
-    parts = [lead.title]
-    if lead.background:
-        if lead.seconds is not None and lead.seconds >= 60:
-            parts.append("Waiting")
-    elif minutes := _minutes(lead.seconds):
-        parts.append(minutes)
+    parts = [_task_line(lead)]
     if len(active) > 1:
         parts.append(f"{len(active) - 1} more")
-    listed = active[1:] if active[0] is lead else active
+    listed = [task for task in active if task is not lead]
     cards = _now_cards(
         items, turn, listed, done, elapsed_seconds, tasks=len(active) + len(done)
     )
@@ -1939,52 +1927,31 @@ def _now_cards(
     *,
     tasks: int,
 ) -> list[dict[str, Any]]:
-    """What the expanded status shows: one card per task, the first five of
-    them, then a count of those left out, then the turn's own card
-    (`_turn_card`), which counts `tasks`."""
-    shown_active = active[:_TASKS_SHOWN]
-    shown_done = done[: _TASKS_SHOWN - len(shown_active)]
-    cards = [_task_card(task) for task in [*shown_active, *shown_done]]
-    more_active = active[len(shown_active) :]
-    if more_active:
-        count = len(more_active)
-        oldest = max((task.seconds or 0.0 for task in more_active), default=0.0)
-        title = f"{count} more task{'' if count == 1 else 's'} running"
-        if minutes := _minutes(oldest):
-            title += f" · {minutes}"
+    """What the expanded status shows: the tasks at work that the header does
+    not name, then those done, each as one card opening to the list, then the
+    turn's own card (`_turn_card`), which counts `tasks`."""
+    cards: list[dict[str, Any]] = []
+    if active:
+        count = len(active)
         cards.append(
             {
-                "task_id": "switch-more-running",
-                "title": title,
-                "status": "pending"
-                if all(task.background for task in more_active)
-                else "in_progress",
-                "details": _hidden_tasks(more_active),
+                "task_id": "switch-running",
+                "title": f"{count} more running task{'' if count == 1 else 's'}",
+                "status": "in_progress",
+                "details": _task_list(active),
             }
         )
-    more_done = done[len(shown_done) :]
-    if more_done:
-        count = len(more_done)
-        failed = sum(1 for task in more_done if task.failed)
-        title = f"{count} more completed task{'' if count == 1 else 's'}"
-        if failed:
-            title += f" · {failed} failed"
+    if done:
+        count = len(done)
         cards.append(
             {
-                "task_id": "switch-more-done",
-                "title": title,
+                "task_id": "switch-done",
+                "title": f"{count} completed task{'' if count == 1 else 's'}",
                 "status": "complete",
-                "details": _hidden_tasks(more_done),
+                "details": _task_list(done),
             }
         )
-    cards.append(
-        _turn_card(
-            items,
-            turn,
-            elapsed_seconds,
-            tasks,
-        )
-    )
+    cards.append(_turn_card(items, turn, elapsed_seconds, tasks))
     return cards
 
 
@@ -1993,9 +1960,8 @@ def _turn_card(
 ) -> dict[str, Any]:
     """The last card: how long the turn has run, how many messages it is
     answering, the tokens written once it has run a minute, and how many
-    tasks it has. It spins while the turn runs, which keeps the status's own
-    glyph moving between two calls, and waits (pending) once the turn is over
-    but work it started goes on in the background."""
+    tasks it has. It spins while anything is still at work, which keeps the
+    status's own glyph moving between two calls."""
     live = _live(items, turn)
     if elapsed_seconds is None:
         clock = None
@@ -2019,11 +1985,7 @@ def _turn_card(
             " · ".join(part for part in parts if part) or "Switch session",
             _MAX_PLAN_TASK_TITLE,
         ),
-        "status": "complete"
-        if not live
-        else "pending"
-        if turn.status in TURN_ENDED
-        else "in_progress",
+        "status": "in_progress" if live else "complete",
     }
 
 
