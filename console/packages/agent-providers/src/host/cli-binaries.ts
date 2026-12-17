@@ -123,7 +123,7 @@ export function fetchFailure(error: unknown): string {
     const code = (error.cause as NodeJS.ErrnoException).code;
     text = `${error.message} (${code ? `${code}: ` : ''}${error.cause.message})`;
   } else text = error.message;
-  return text.replace(/\/\/[^\s/@]+@/g, '//');
+  return text.replace(/\/\/[^\s/?#]+@/g, '//');
 }
 
 async function download(

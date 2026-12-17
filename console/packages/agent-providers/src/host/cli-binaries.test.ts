@@ -164,6 +164,13 @@ describe('fetchFailure', () => {
       'fetch failed (connect to http://proxy.test:3128 refused)'
     );
   });
+
+  it('cuts a login whose password contains @ out of any URL the error names', () => {
+    const cause = new Error('connect to http://user:my@secret@proxy.test:3128 refused');
+    expect(fetchFailure(new TypeError('fetch failed', { cause }))).toBe(
+      'fetch failed (connect to http://proxy.test:3128 refused)'
+    );
+  });
 });
 
 describe('readCliToolStatuses', () => {
