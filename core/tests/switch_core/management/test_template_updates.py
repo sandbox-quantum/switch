@@ -18,13 +18,13 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import switch_core.official_templates as official_templates_package
-from switch_core.bridges.agent.operations import context as op_context
-from switch_core.bridges.agent.operations import template_status
-from switch_core.bridges.agent.operations.callctx import (
+from switch_core.bridges.agent.callctx import (
     CallContext,
     reset_call_context,
     set_call_context,
 )
+from switch_core.bridges.agent.operations import context as op_context
+from switch_core.bridges.agent.operations import template_status
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     Agent,

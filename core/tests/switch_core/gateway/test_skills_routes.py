@@ -19,7 +19,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.body_limit import BodyLimit
-from switch_core.bridges.agent.operations.callctx import CallContext, call_context
+from switch_core.bridges.agent.callctx import CallContext, call_context
 from switch_core.bridges.agent.operations.context import init_operations_protocol
 from switch_core.bridges.agent.operations.skills import read_skill
 from switch_core.db.models import (

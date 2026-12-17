@@ -20,13 +20,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.auth import BearerAuthMiddleware, ControllerPrincipal
-from switch_core.bridges.agent.operations import context as op_context
-from switch_core.bridges.agent.operations import registry
-from switch_core.bridges.agent.operations.callctx import (
+from switch_core.bridges.agent.callctx import (
     CallContext,
     CallerSession,
     call_context,
 )
+from switch_core.bridges.agent.operations import context as op_context
+from switch_core.bridges.agent.operations import registry
 from switch_core.bridges.agent.operations.definitions import connect_to_room
 from switch_core.bridges.agent.protocol.agent_connections import ClientDeclaration
 from switch_core.bridges.agent.protocol.controller_presence import Binding
