@@ -346,7 +346,9 @@ def test_a_controller_that_reported_at_this_revision_before_the_scaler_saw_it_ru
     """As the ready check does: a box's controller nearly always reports before the scaler sees the box running,
     so a report at the machine's current revision counts though it's older than `running_observed_at`."""
     early = _machine(reported=NOW - timedelta(seconds=80))
-    early.running_observed_at = NOW - timedelta(seconds=60)  # seen running after the report
+    early.running_observed_at = NOW - timedelta(
+        seconds=60
+    )  # seen running after the report
     early.revision = 4
     early.heartbeat["controllers"]["w"]["revision"] = 4  # type: ignore[index]
     assert runs_healthy(early, SHORT, NOW)

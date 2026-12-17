@@ -153,3 +153,22 @@ async def _box_keyed_id(harness: Harness, machine_id: str) -> str:
     assert key is not None
     machine = await _machine(harness.session_factory, machine_id)
     return box_keyed_id_at(key, machine_id, machine.box_generation or 0)
+
+
+def test_a_box_whose_wake_is_held_reads_as_starting_not_removed() -> None:
+    """A message to a box held for a critical update's move: the room is told it's starting (it is, once moved),
+    never that it was removed, including for a box whose pause or turn-off was just lifted."""
+    from switch_core.db.models import CloudMachine
+    from switch_core.delivery.recipient import CloudMachineState
+
+    held = CloudMachine(
+        state="stopped",
+        desired_state="stopped",
+        stop_reason="idle",
+        revision=3,
+        backend="box",
+        wake_held_at=datetime.now(UTC),
+    )
+    assert CloudMachineState.of(held).starting
+    held.wake_held_at = None
+    assert not CloudMachineState.of(held).starting
