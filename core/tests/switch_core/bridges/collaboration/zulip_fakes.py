@@ -373,6 +373,11 @@ class FakeZulip:
 
     # ── People acting ───────────────────────────────────────────────────────
 
+    def next_message_id(self, message_id: int) -> None:
+        """Number the next message `message_id`, and those after it on from
+        there."""
+        self._ids = itertools.count(message_id)
+
     def post(
         self,
         sender: int,
