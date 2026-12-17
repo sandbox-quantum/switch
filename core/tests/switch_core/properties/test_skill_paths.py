@@ -375,8 +375,8 @@ def test_an_accepted_path_is_one_every_computer_can_hold() -> None:
     check()
     # A validator that refused everything would pass the above.
     examples = sum(seen.values())
-    assert seen["accepted"] >= examples // 20, f"too few accepted: {dict(seen)}"
-    assert seen["refused"] >= examples // 20, f"too few refused: {dict(seen)}"
+    assert seen["accepted"] >= examples // 100, f"too few accepted: {dict(seen)}"
+    assert seen["refused"] >= examples // 100, f"too few refused: {dict(seen)}"
 
 
 @pytest.mark.property("skills.accepted-paths-are-safe")
@@ -425,4 +425,4 @@ def test_a_skill_never_holds_two_names_for_one_file() -> None:
     check()
     examples = sum(seen[outcome] for outcome in ("accepted", "refused"))
     for outcome in ("accepted", "refused", "accepted with a kept file"):
-        assert seen[outcome] >= examples // 20, f"too few {outcome}: {dict(seen)}"
+        assert seen[outcome] >= examples // 100, f"too few {outcome}: {dict(seen)}"

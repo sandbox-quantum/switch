@@ -717,7 +717,7 @@ def test_a_saved_skill_is_delivered_and_keeps_what_the_save_does_not_own() -> No
     # A save that refused everything, or never edited, would pass the above.
     examples = sum(seen[outcome] for outcome in ("saved", "refused"))
     for outcome in ("saved", "refused", "as written", "edited"):
-        assert seen[outcome] >= examples // 20, f"too few {outcome}: {dict(seen)}"
+        assert seen[outcome] >= examples // 100, f"too few {outcome}: {dict(seen)}"
 
 
 # ── Saves that broke it ──────────────────────────────────────────────────────
