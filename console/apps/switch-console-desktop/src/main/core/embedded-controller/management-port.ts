@@ -69,7 +69,7 @@ async function takesDeviceId(server: SwitchServer): Promise<boolean> {
 }
 
 /** The first gateway API revision that keeps agent secrets. */
-export const AGENT_SECRETS_REVISION = 19;
+export const AGENT_SECRETS_REVISION = 20;
 
 /**
  * Whether the server keeps agent secrets, which this computer's controller

@@ -1147,6 +1147,14 @@ class World:
             self._made["skill"] = created["id"]
         return str(self._made["skill"])
 
+    async def shared_skill(self) -> str:
+        """A skill of the owner's, shared with the workspace."""
+        if "shared_skill" not in self._made:
+            skill_id = await self.skill()
+            await self._as_owner("POST", f"/gateway/skills/{skill_id}/share")
+            self._made["shared_skill"] = skill_id
+        return str(self._made["shared_skill"])
+
     async def attached_skill(self) -> str:
         """A skill in the owner's library attached to the owner's agent."""
         if "attached_skill" not in self._made:

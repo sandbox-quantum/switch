@@ -149,6 +149,9 @@ _AFTER_SEVENTEENTH = (
     "d5f1c3a8e204",  # user_skills.imported_at
     "d9e4f1a2b3c4",  # service_grants.destructive_mode and allowed_destructive_tools
     "8c41e7a2d5f3",  # trust agent inventory
+    "eae2e4bde917",  # skills sharing: read_visibility and kept copies
+    "b7c3e9d14a62",  # skills sharing: admin switch and removal notices
+    "b8d4f2a6c913",  # box_update_requests
     "d4a7c2e9b815",  # agent_secrets, their grants and deliveries
     "f1c8a3d6b402",  # one pending secret request per agent and name
 )

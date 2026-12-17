@@ -33,7 +33,10 @@ import { useNavigate, useParams } from '@renderer/lib/layout/navigation-provider
 import { showModal } from '@renderer/lib/modal/modal-provider';
 import { EmptyState } from '@renderer/lib/ui/empty-state';
 import { isCloudMachine, type ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
-import { serverSupportsSkills } from '@shared/core/switch-servers/gateway-compatibility';
+import {
+  serverSupportsSkills,
+  serverSupportsSkillsSharing,
+} from '@shared/core/switch-servers/gateway-compatibility';
 import { AgentConnectionsTab, useAgentServiceGrants } from './agent-connections-tab';
 import { AgentProfile, managedAgentMachineLine } from './agent-profile';
 import { AgentProfileActions } from './agent-profile-actions';
@@ -332,6 +335,9 @@ export const AgentChats = observer(function AgentChats({ agent }: { agent: Manag
             agentName={managedAgentLabel(agent)}
             machine={agent.machine}
             controllerSupportsSkills={agent.controllerSupportsSkills}
+            sharing={serverSupportsSkillsSharing(
+              switchServersStore.statusFor(serverId)?.user?.server
+            )}
           />
         ) : section === 'connections' ? (
           <AgentConnectionsTab

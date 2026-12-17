@@ -424,3 +424,180 @@ def test_unique_lines_count_lines_only_one_file_runs() -> None:
         "tests/test_a.py": 2,
         "tests/test_b.py": 1,
     }
+
+
+def test_always_include_catches_mutants_missed_by_per_test_coverage(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    _small_project(project)
+    # Simulate an HTTP/contract suite that kills `18 -> 19` but is absent from
+    # the pre-recorded coverage file (e.g. an in-process ASGI client).
+    fallback = project / "tests" / "test_fallback.py"
+    fallback.write_text(
+        "from pkg.age import is_adult\n\ndef test_fallback():\n    assert is_adult(18)\n    assert not is_adult(17)\n"
+    )
+    cov_file = tmp_path / "baseline.coverage"
+    data = CoverageData(basename=str(cov_file))
+    age_path = str((project / "pkg" / "age.py").resolve())
+    data.set_context("tests/test_boundary.py::test_boundary|run")
+    data.add_lines({age_path: [2]})
+    data.set_context("tests/test_far_from_boundary.py::test_far|run")
+    data.add_lines({age_path: [2]})
+    data.write()
+
+    code, report = _run_tool(
+        project,
+        tmp_path / "without-always",
+        "--coverage",
+        str(cov_file),
+        "--old",
+        str(project / "tests"),
+        "--drop",
+        str(project / "tests" / "test_boundary.py"),
+        "--skip-unaffected",
+    )
+    assert code == 1, report
+    assert [f["description"] for f in report["parity_failures"]] == ["18 -> 19"]
+
+    code, report = _run_tool(
+        project,
+        tmp_path / "with-always",
+        "--coverage",
+        str(cov_file),
+        "--old",
+        str(project / "tests"),
+        "--drop",
+        str(project / "tests" / "test_boundary.py"),
+        "--always-include",
+        str(fallback),
+        "--skip-unaffected",
+    )
+    assert code == 0, report
+    assert report["parity_failures"] == []
+
+    # `--always-include` pointing at the whole tests directory must NOT re-run
+    # the dropped boundary test (its `--ignore`/`--deselect` still applies).
+    fallback.unlink()
+    code, report = _run_tool(
+        project,
+        tmp_path / "always-dir-excludes-drop",
+        "--coverage",
+        str(cov_file),
+        "--old",
+        str(project / "tests"),
+        "--drop",
+        str(project / "tests" / "test_boundary.py"),
+        "--always-include",
+        str(project / "tests"),
+        "--skip-unaffected",
+    )
+    assert code == 1, report
+    assert [f["description"] for f in report["parity_failures"]] == ["18 -> 19"]
+
+
+def test_render_groups_flaky_kills_for_fixed_scenario_triage() -> None:
+    report = {
+        "drop": True,
+        "scores": {
+            "old": {
+                "killed": 2,
+                "total": 2,
+                "no_tests": 0,
+                "unaffected": 0,
+                "percent": 100.0,
+            },
+            "new": {
+                "killed": 0,
+                "total": 2,
+                "no_tests": 0,
+                "unaffected": 0,
+                "percent": 0.0,
+            },
+        },
+        "mutants": [
+            {"old": {"status": "killed"}, "new": {"status": "flaky-kill"}},
+            {"old": {"status": "killed"}, "new": {"status": "survived"}},
+        ],
+        "parity_failures": [
+            {
+                "module": "core/switch_core/b.py",
+                "index": 1,
+                "line": 20,
+                "operator": "compare",
+                "description": "a >= b -> a < b",
+                "old": "killed",
+                "new": "flaky-kill",
+                "new_seeds": {"0": "killed", "1": "survived"},
+            },
+            {
+                "module": "core/switch_core/a.py",
+                "index": 0,
+                "line": 10,
+                "operator": "constant",
+                "description": "1 -> 2",
+                "old": "killed",
+                "new": "survived",
+                "new_seeds": {"0": "survived"},
+            },
+        ],
+        "errors": [],
+    }
+    rendered = mutation_parity._render(report)
+    assert "## Flaky kills to turn into fixed scenarios: 1" in rendered
+    assert "`0=killed, 1=survived`" in rendered
+
+
+def test_cleanup_leaked_containers_filters_by_run_label_and_checks_errors(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        if cmd[:2] == ["docker", "ps"]:
+            return subprocess.CompletedProcess(cmd, 0, "c-run-1\nc-run-2\n", "")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(mutation_parity.subprocess, "run", fake_run)
+    removed = mutation_parity._cleanup_leaked_containers("run123")
+    assert removed == 2
+    assert calls == [
+        ["docker", "ps", "-aq", "--filter", "label=switch.parity_run=run123"],
+        ["docker", "rm", "-f", "c-run-1", "c-run-2"],
+    ]
+
+    def fake_fail(
+        cmd: list[str], **_kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        if cmd[:2] == ["docker", "ps"]:
+            return subprocess.CompletedProcess(cmd, 0, "c-run-3\n", "")
+        return subprocess.CompletedProcess(cmd, 1, "", "permission denied")
+
+    monkeypatch.setattr(mutation_parity.subprocess, "run", fake_fail)
+    assert mutation_parity._cleanup_leaked_containers("run456") == 0
+    assert "docker rm exited 1" in capsys.readouterr().err
+
+
+def test_contains_skips_stale_deleted_files_and_functions(tmp_path: Path) -> None:
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_live.py").write_text(
+        "from other import test_imported\n"
+        "test_bound = lambda: None\n"
+        "def test_kept():\n    pass\n"
+        "def test_other_fn():\n    pass\n\n"
+        "class TestGroup:\n    def test_member(self):\n        pass\n"
+    )
+    sel = mutation_parity.Selection("new", tmp_path, [str(tests.resolve())], [], [], [])
+    assert sel.contains("tests/test_live.py::test_kept")
+    assert sel.contains("tests/test_live.py::test_kept[param-1]")
+    assert sel.contains("tests/test_live.py::test_kept[a::b]")
+    assert sel.contains("tests/test_live.py::test_bound")
+    assert sel.contains("tests/test_live.py::test_imported")
+    assert sel.contains("tests/test_live.py::TestGroup::test_member")
+    # Method name defined at module scope does NOT match inside TestGroup.
+    assert not sel.contains("tests/test_live.py::TestGroup::test_other_fn")
+    assert not sel.contains("tests/test_live.py::test_deleted")
+    assert not sel.contains("tests/test_deleted_file.py::test_anything")

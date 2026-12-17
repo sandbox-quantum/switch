@@ -148,6 +148,14 @@ class AuditAction(StrEnum):
     OWNERSHIP_TRANSFERRED = "ownership.transferred"
     ROOM_ADMIN_ADDED = "room_admin.added"
     ROOM_ADMIN_REMOVED = "room_admin.removed"
+    # A workspace admin turned "Members can share skills" on or off
+    # (`details.agents_resynced`: the agents told to fetch their skills again).
+    SKILL_SHARING_ENABLED = "skill_sharing.enabled"
+    SKILL_SHARING_DISABLED = "skill_sharing.disabled"
+    # A workspace admin removed a shared skill from the workspace, with every
+    # copy kept of it. The details name its files and their hashes, never the
+    # content.
+    SKILL_REMOVED_BY_ADMIN = "skill.removed_by_admin"
     RETENTION_POLICY_SET = "retention_policy.set"
     RETENTION_POLICY_CLEARED = "retention_policy.cleared"
     PERSON_ERASURE_REQUESTED = "person_erasure.requested"
@@ -371,6 +379,9 @@ class ServerAuditAction(StrEnum):
     # the deadline (`visibility/box_updates.py`). Machine, image and times only.
     HOSTED_BOX_UPDATE_NOTIFIED = "hosted.box_update_notified"
     HOSTED_BOX_UPDATE_STOPPED = "hosted.box_update_stopped"
+    # A box's owner pressed Update (`box_update_now`): who, the box's keyed id,
+    # the mode and what came of the press; and each update's outcome.
+    HOSTED_BOX_UPDATE_NOW = "hosted.box_update_now"
     # The operator destroyed those leftovers, and read each back as gone.
     HOSTED_MIGRATION_LEFTOVERS_DESTROYED = "hosted.migration_leftovers_destroyed"
     # The warm pool: a pool box given to its person (the claim), and one the

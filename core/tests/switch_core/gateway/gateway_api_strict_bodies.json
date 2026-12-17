@@ -1,5 +1,5 @@
 {
-  "revision": 19,
+  "revision": 20,
   "bodies": {
     "switch_core.agent_secrets.schemas.CreateSecretRequest": [
       "expires_at",
@@ -158,6 +158,12 @@
       "action",
       "revision"
     ],
+    "switch_core.gateway.hosted_machines.MachineUpdateRequest": [
+      "keep_waiting",
+      "mode",
+      "seen_busy",
+      "target"
+    ],
     "switch_core.gateway.organization_services.SettingBody": [
       "enabled",
       "locked"
@@ -288,6 +294,9 @@
       "files",
       "slug",
       "title"
+    ],
+    "switch_core.gateway.skills.SkillSharingSetting": [
+      "members_can_share_skills"
     ],
     "switch_core.gateway.skills.SkillUpdateRequest": [
       "content",

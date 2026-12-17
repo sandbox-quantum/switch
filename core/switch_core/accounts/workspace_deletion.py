@@ -99,6 +99,7 @@ WORKSPACE_TABLES: dict[str, Handling] = {
     "agent_user_skills": "deleted",
     "skill_blobs": "deleted",
     "skill_files": "deleted",
+    "skill_removal_notices": "deleted",
     "approval_request_posts": "deleted",
     "approval_requests": "deleted",
     "bridge_message_map": "deleted",

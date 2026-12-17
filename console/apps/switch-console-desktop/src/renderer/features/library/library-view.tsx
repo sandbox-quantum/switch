@@ -40,6 +40,7 @@ import { SearchInput } from '@renderer/lib/ui/search-input';
 import {
   serverSupportsSkills,
   serverSupportsSkillsImport,
+  serverSupportsSkillsSharing,
 } from '@shared/core/switch-servers/gateway-compatibility';
 import type { LibraryItem, LibraryKind } from '@shared/core/switch-servers/library';
 import { LibraryCard } from './library-card';
@@ -53,7 +54,7 @@ import {
 } from './library-model';
 import { libraryItemsKey } from './library-queries';
 import { ReferenceTypesPanel } from './reference-types';
-import { SkillsPanel } from './skills-panel';
+import { type SkillPageOrigin, SkillsPanel } from './skills-panel';
 
 function useViewParams() {
   return useParams('library').params;
@@ -88,7 +89,7 @@ const SCOPES = [
  * attach it to more.
  */
 const LibraryPanel = observer(function LibraryPanel() {
-  const { serverId, kind: initialKind, skillId } = useViewParams();
+  const { serverId, kind: initialKind, skillId, fromAgent } = useViewParams();
   const { navigate } = useNavigate();
   const showNew = useShowModal('newLibraryItemModal');
   const showDelete = useShowModal('deleteLibraryItemModal');
@@ -98,6 +99,8 @@ const LibraryPanel = observer(function LibraryPanel() {
   const skillsSupported = skillsFlag === true && serverSupportsSkills(serverDeclaration);
   const skillsImportSupported =
     skillsFlag === true && serverSupportsSkillsImport(serverDeclaration);
+  const skillsSharingSupported =
+    skillsFlag === true && serverSupportsSkillsSharing(serverDeclaration);
   const offeredKinds = skillsSupported ? KINDS : KINDS.filter((k) => k.value !== 'skills');
   const [tab, setTab] = useState<LibraryTab>(
     initialKind === 'skills' && !skillsSupported ? 'references' : (initialKind ?? 'references')
@@ -288,6 +291,10 @@ const LibraryPanel = observer(function LibraryPanel() {
               importNonce={skillImportNonce}
               resetNonce={skillResetNonce}
               supportsImport={skillsImportSupported}
+              sharing={skillsSharingSupported}
+              mineOnly={filter.mineOnly}
+              onMineOnlyChange={(mineOnly) => setFilter({ ...filter, mineOnly })}
+              fromAgent={fromAgent}
             />
           ) : onTypes ? (
             <ReferenceTypesPanel workspaceId={workspaceId} viewerId={viewer.id} filter={filter} />
@@ -355,6 +362,8 @@ export const libraryView = {
     serverId: string;
     kind?: LibraryTab;
     skillId?: string;
+    /** The agent a kept copy's page was opened from, to go back to. */
+    fromAgent?: SkillPageOrigin;
   }) => <>{children}</>,
   TitlebarSlot: LibraryTitlebar,
   MainPanel: LibraryPanel,
@@ -366,4 +375,9 @@ export const libraryView = {
     if (typeof serverId !== 'string') return homeRedirect();
     return { ok: true };
   },
-} satisfies ViewDefinition<{ serverId: string; kind?: LibraryTab; skillId?: string }>;
+} satisfies ViewDefinition<{
+  serverId: string;
+  kind?: LibraryTab;
+  skillId?: string;
+  fromAgent?: SkillPageOrigin;
+}>;

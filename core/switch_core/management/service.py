@@ -990,7 +990,9 @@ class ManagementService:
         archived = await is_archived(session, principal.tenant_id)
         attached_by_agent = (
             await SkillStore().list_bundles_for_agents(
-                session, [agent.id for _, agent in rows]
+                session,
+                [agent.id for _, agent in rows],
+                sharing_on=await SkillStore().sharing_on(session),
             )
             if supports_isolated_skills(controller)
             and skills_enabled(getattr(self.settings, "feature_flags", None) or {})

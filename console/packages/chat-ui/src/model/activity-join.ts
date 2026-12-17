@@ -1,5 +1,10 @@
 import { type ChatActivityItem, type ChatApproval, TURN_ITEM_ID } from '../contracts/activity';
-import { type ChatMessage, isSessionStartingNotice, turnEndNotice } from '../contracts/chats';
+import {
+  type ChatMessage,
+  DEVICE_UPDATE_REASON,
+  isSessionStartingNotice,
+  turnEndNotice,
+} from '../contracts/chats';
 import { isControlAck } from './stop-rows';
 import { switchTool } from './tool-presentation';
 
@@ -24,6 +29,8 @@ export type TurnActivity = {
   /** Tool activity and assistant text, in the order the host recorded them. */
   items: ChatActivityItem[];
   requests: ChatApproval[];
+  /** Why Switch ended it, from its row: {@link DEVICE_UPDATE_REASON}, or null for any other end. */
+  stopReason: typeof DEVICE_UPDATE_REASON | null;
 };
 
 /** Where a row is held: one per step, whatever its revision. */
@@ -52,6 +59,7 @@ export function groupTurns(
         startedAt: row.createdAt,
         items: [],
         requests: [],
+        stopReason: row.reason === DEVICE_UPDATE_REASON ? DEVICE_UPDATE_REASON : null,
       });
   for (const row of rows)
     if (row.itemId !== TURN_ITEM_ID) turns.get(turnKey(row.sessionId, row.turnId))?.items.push(row);

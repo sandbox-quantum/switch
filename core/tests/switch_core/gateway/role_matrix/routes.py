@@ -253,18 +253,66 @@ ROUTES: dict[str, Case] = {
     "GET /gateway/skills/{skill_id}": get(
         f"{G}/skills/{{skill}}",
         owner(),
-        "Skills are private to their owner; others are told 404.",
+        "A skill is private to its owner until they share it; others are told 404.",
+    ),
+    "POST /gateway/skills/{skill_id}/share": post(
+        f"{G}/skills/{{skill}}/share",
+        owner(),
+        why="Only its owner shares a skill with the workspace; others are told 404.",
+    ),
+    "POST /gateway/skills/{skill_id}/unshare": post(
+        f"{G}/skills/{{skill}}/unshare",
+        owner(),
+        why="Only its owner stops sharing a skill; others are told 404.",
+    ),
+    "POST /gateway/skills/{skill_id}/duplicate": post(
+        f"{G}/skills/{{skill}}/duplicate",
+        owner(ok=201),
+        why="Whoever can read a skill duplicates it; a private one is read by its owner alone, and others are told 404.",
     ),
     "PATCH /gateway/skills/{skill_id}": patch(
         f"{G}/skills/{{skill}}",
         owner(),
         json={"description": "Updated matrix skill."},
-        why="Skills are private to their owner; others are told 404.",
+        why="Only its owner changes or deletes a skill, shared or not; others are told 404.",
     ),
     "DELETE /gateway/skills/{skill_id}": delete(
         f"{G}/skills/{{skill}}",
         owner(),
-        "Skills are private to their owner; others are told 404.",
+        "Only its owner changes or deletes a skill, shared or not; others are told 404.",
+    ),
+    "GET /gateway/skills/sharing-setting": get(
+        f"{G}/skills/sharing-setting",
+        anyone(),
+        why="Every member reads whether the workspace lets members share skills, to grey out Share.",
+    ),
+    "PUT /gateway/skills/sharing-setting": put(
+        f"{G}/skills/sharing-setting",
+        admins(),
+        # On, as it already is: the check is who may, without switching the
+        # world's sharing off under the other cases.
+        json={"members_can_share_skills": True},
+        why="Turning skill sharing on or off is the workspace admins'.",
+    ),
+    "GET /gateway/skills/{skill_id}/removal-preview": get(
+        f"{G}/skills/{{shared_skill}}/removal-preview",
+        admins(),
+        why="Only workspace admins remove a shared skill from the workspace, its owner included.",
+    ),
+    "POST /gateway/skills/{skill_id}/remove-from-workspace": post(
+        f"{G}/skills/{{shared_skill}}/remove-from-workspace",
+        admins(),
+        why="Only workspace admins remove a shared skill from the workspace, its owner included.",
+    ),
+    "GET /gateway/skills/removal-notices": get(
+        f"{G}/skills/removal-notices",
+        anyone(),
+        why="Each member reads their own notices of skills an admin removed.",
+    ),
+    "DELETE /gateway/skills/removal-notices/{notice_id}": delete(
+        f"{G}/skills/removal-notices/not-a-notice",
+        anyone(ok=404),
+        "Each member dismisses only their own notices; anyone else's, like an unknown id, is not found.",
     ),
     "GET /gateway/skills/limits": get(
         f"{G}/skills/limits",
@@ -281,7 +329,7 @@ ROUTES: dict[str, Case] = {
         f"{G}/skills/{{skill}}/reimport",
         owner(ok=415),
         json={"not": "multipart"},
-        why="Skills are private to their owner; others are told 404, while the owner reaches content-type validation (415).",
+        why="Only its owner re-imports a skill, shared or not; others are told 404, while the owner reaches content-type validation (415).",
     ),
     "POST /gateway/agents/register": post(
         f"{G}/agents/register",
@@ -1564,6 +1612,12 @@ ROUTES: dict[str, Case] = {
     "GET /gateway/hosted-machines/{machine_id}": get(
         f"{G}/hosted-machines/no-such-machine",
         anyone(ok=404),
+        why="Your own machine; nobody here has one.",
+    ),
+    "POST /gateway/hosted-machines/{machine_id}/update": post(
+        f"{G}/hosted-machines/no-such-machine/update",
+        anyone(ok=404),
+        json={"mode": "when_idle", "seen_busy": False},
         why="Your own machine; nobody here has one.",
     ),
     "POST /gateway/hosted-machines/{machine_id}/lifecycle": post(
