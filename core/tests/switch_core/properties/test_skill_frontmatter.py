@@ -336,6 +336,7 @@ def _owned(key: str, wanted: str) -> st.SearchStrategy[tuple[str, ...]]:
         (f"{key}:", "  nested: 1", "  # with a comment", f"  {key}: inner"),
         (f"{key}:", *_LIST_AT_THE_MARGIN),
         (f"{key}: [a list,", "  carried over]"),
+        (f"{key}: [a list,", "  carried over", "]"),
     ]
     return st.one_of(
         _as_wanted(key, wanted),
@@ -650,6 +651,7 @@ _EDITED = [
         ('description: "quoted and', '#carried over, not a comment"'),
         ("description:", "  - |", "    a block", "    # not a comment"),
         ("description:", '  - "quoted and', '#carried over"'),
+        ("description: [a list,", "  carried over", "]"),
     )
 ]
 

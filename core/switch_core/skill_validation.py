@@ -573,13 +573,18 @@ def _value_end(lines: list[str], node: yaml.Node) -> int:
     """The line after the last one `node` holds, without the blank lines
     and comments that follow it.
 
-    A list or mapping ends where its last item does, so that is followed
-    down to the last value in it. A plain, quoted or flow value ends exactly
+    A block list or mapping ends where its last item does, so that is
+    followed down to the last value in it. A plain, quoted or flow value
+    (a flow list or mapping too, closing bracket and all) ends exactly
     where YAML says, even when its last line starts with `#`. A `|` or `>`
     value runs on to the next key; of the lines before that, a `#` line
     indented as deep as its text is its text, and one less deep is a
     comment."""
-    while isinstance(node, yaml.SequenceNode | yaml.MappingNode) and node.value:
+    while (
+        isinstance(node, yaml.SequenceNode | yaml.MappingNode)
+        and node.value
+        and not node.flow_style
+    ):
         last = node.value[-1]
         node = last[1] if isinstance(node, yaml.MappingNode) else last
     end_mark = node.end_mark
