@@ -50,6 +50,7 @@ from switch_core.gateway.dependencies import (
 )
 from switch_core.gateway.hosted_machines import router as machines_router
 from switch_core.gateway.hosted_provisioner import router as provisioner_router
+from switch_core.observability.hosted import rollout_readings
 from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.tenant_context import tenant_scope
@@ -2213,3 +2214,32 @@ async def test_a_failed_update_left_on_the_new_version_stays_on_the_card(app) ->
     await test_a_box_moved_back_that_doesnt_start_either_is_rollback_failed(app)
     await _box(app, image=NEW, state="error")
     assert (await _version(app))["update"]["error"] == "rollback_failed"
+
+
+async def test_boxes_a_press_moved_back_are_counted_for_the_dashboards(app) -> None:  # type: ignore[no-untyped-def]
+    reported = await app.client.post(
+        "/hosted-provisioner/claim",
+        headers=_bearer(),
+        json={
+            "capabilities": ["update"],
+            "rollout": {
+                "image": NEW_SHORT,
+                "stage": "rest",
+                "boxes": {},
+                "blocked": [],
+            },
+            "rollout_canaries_passed": True,
+            "rollout_canaries_configured": True,
+            "rollout_press_held": 2,
+        },
+    )
+    assert reported.status_code == 204, reported.text
+    async with app.factory() as session:
+        report = await box_update_now.operator(session)
+    assert report is not None and (report.rollout or {})["press_held"] == 2
+    readings = {
+        reading.spec.name: reading.value
+        for reading in rollout_readings(report.rollout)
+        if reading.spec.name == "switch.hosted.rollout_press_held"
+    }
+    assert readings == {"switch.hosted.rollout_press_held": 2.0}

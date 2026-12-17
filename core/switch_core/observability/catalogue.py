@@ -1379,6 +1379,15 @@ HOSTED_RECONCILER_SILENCE = _spec(
     "process's start until it first hears. Each process reports its own: the "
     "minimum over pods is how long the reconciler has been silent.",
 )
+HOSTED_ROLLOUT_PRESS_HELD = _spec(
+    "switch.hosted.rollout_press_held",
+    "gauge",
+    "{box}",
+    "Boxes the box operator holds off its update target because an owner's "
+    "update didn't start on it and they were moved back: the rollout leaves "
+    "them on their old image until the target changes. From its report with "
+    "each claim; absent from an operator that doesn't say.",
+)
 HOSTED_ALERTS_OPEN = _spec(
     "switch.hosted.alerts_open",
     "gauge",
@@ -1766,6 +1775,7 @@ CATALOGUE: dict[str, MetricSpec] = {
         HOSTED_ROLLOUT_STAGE,
         HOSTED_ROLLOUT_BOXES,
         HOSTED_ROLLOUT_BLOCKED,
+        HOSTED_ROLLOUT_PRESS_HELD,
         HOSTED_RECONCILER_SILENCE,
         HOSTED_ALERTS_OPEN,
         HOSTED_PROVIDER_LOGIN_PROBLEMS,

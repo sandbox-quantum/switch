@@ -85,6 +85,7 @@ from switch_core.observability.catalogue import (
     HOSTED_RECONCILER_SILENCE,
     HOSTED_ROLLOUT_BLOCKED,
     HOSTED_ROLLOUT_BOXES,
+    HOSTED_ROLLOUT_PRESS_HELD,
     HOSTED_ROLLOUT_STAGE,
     HOSTED_ROLLOUT_TARGET,
     HOSTED_ROUTE_REFUSALS,
@@ -986,6 +987,9 @@ def rollout_readings(summary: object) -> Iterator[GaugeReading]:
                 float(_count(counts.get(state))),
                 {"stage": stage, "state": state},
             )
+    held = summary.get("press_held")
+    if isinstance(held, int) and not isinstance(held, bool) and held >= 0:
+        yield GaugeReading(HOSTED_ROLLOUT_PRESS_HELD, float(held), {})
     blocked = summary.get("blocked")
     blocked = blocked if isinstance(blocked, list) else []
     for reason in ROLLOUT_BLOCKED:

@@ -239,6 +239,9 @@ class ClaimRequest(BaseModel):
     # canaries. Optional: an operator from before doesn't say, and then
     # Update is never offered.
     rollout_canaries_configured: bool | None = None
+    # How many boxes a press moved back the operator holds off its target
+    # (they didn't start on it), for the dashboards. Optional, as the others.
+    rollout_press_held: int | None = Field(default=None, ge=0, le=20_000)
     # The release name of each image it may run, by its full digest
     # (`sha256:` and 64 hex characters), as its configuration names them, for
     # the device list. Optional: unnamed images show a short digest.
@@ -263,6 +266,8 @@ def _stored_rollout(report: ClaimRequest) -> dict | None:
         stored["canaries_passed"] = report.rollout_canaries_passed
     if report.rollout_canaries_configured is not None:
         stored["canaries_configured"] = report.rollout_canaries_configured
+    if report.rollout_press_held is not None:
+        stored["press_held"] = report.rollout_press_held
     if report.image_names is not None:
         stored["image_names"] = dict(sorted(report.image_names.items()))
     return stored
