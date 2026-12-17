@@ -282,10 +282,13 @@ def _behind_on_critical(images: list[Any], history: list[tuple[str, str]]) -> bo
     return any(urgency == "critical" for _, urgency in history[on + 1 :])
 
 
-def _canary_unproven(state: Rollout, settings: RolloutSettings, current: dict[str, dict]) -> bool:
-    """With canary boxes configured (and present), none of them has yet run the new image well this rollout
-    (`_check_wakes`), whether this rollout moved it or it was already there (an operator that lost its progress)."""
-    if not any(ns in current for ns in settings.canary):
+def _canary_unproven(
+    state: Rollout, settings: RolloutSettings, current: dict[str, dict], unreadable: set[str]
+) -> bool:
+    """With canary boxes configured (and present, or there but unread this pass), none of them has yet run the new
+    image well this rollout (`_check_wakes`), whether this rollout moved it or it was already there (an operator that
+    lost its progress). A canary whose read failed counts as present: a transient error never opens the gate."""
+    if not any(ns in current or ns in unreadable for ns in settings.canary):
         return False
     return not state.canary_passed
 
@@ -593,7 +596,7 @@ def rollout_pass(
     # Only a canary that has run the target proves it: with none configured (or none present) nothing is proven, so
     # an owner's press is never taken even though the rollout itself goes ahead.
     state.canaries_passed = any(ns in current for ns in settings.canary) and not _canary_unproven(
-        state, settings, current
+        state, settings, current, unreadable
     )
     _watch_canaries(state, settings, now, sum(ns in current for ns in settings.canary))
     state.blocked = None
@@ -619,7 +622,7 @@ def rollout_pass(
     # wait proves nothing.
     if groups["rest"]:
         _note_missing_canaries(current, unreadable, settings, state)
-    gated = bool(groups["rest"]) and _canary_unproven(state, settings, current)
+    gated = bool(groups["rest"]) and _canary_unproven(state, settings, current, unreadable)
     if gated:
         del groups["rest"]
         _note_dropped(groups["dropped"], current, settings, state)

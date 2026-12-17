@@ -1289,3 +1289,19 @@ def test_low_and_high_keep_the_cap_and_no_backlog():
         kube, kube.sts, settings(canary=frozenset(), max_moves_per_pass=150), Rollout(), 0
     )
     assert len(kube.updated) == 150 and state.backlog == []
+
+
+def test_a_canary_whose_read_fails_keeps_the_gate_shut():
+    """A transient read error on the canary never opens the gate: nobody else moves, and nobody else is movable."""
+    kube = Kube({ns(i): OLD for i in range(1, 6)})
+    read = kube.statefulset
+
+    def flaky(namespace):  # type: ignore[no-untyped-def]
+        if namespace == ns(1):
+            raise OSError("timeout")
+        return read(namespace)
+
+    kube.statefulset = flaky  # type: ignore[method-assign]
+    state = rollout_pass(kube, kube.sts, settings(), Rollout(), 0)
+    assert kube.updated == []
+    assert state.movable == frozenset() and not state.canaries_passed
