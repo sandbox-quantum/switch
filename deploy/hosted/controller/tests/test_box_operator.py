@@ -2551,6 +2551,8 @@ def test_volumes_that_go_within_the_wait_are_confirmed_as_before():
     kube.pvs = {}
     op.removal_once()
     assert core.gone == [(GONE_MACHINE, RTOKEN)]
+
+
 def test_a_namespace_of_another_machine_is_never_listed(caplog):
     kube, core = FakeKube(), FakeCore()
     _made(kube, machine="77777777-7777-4777-8777-777777777777")
