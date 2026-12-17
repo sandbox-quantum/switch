@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import re
 from collections.abc import Mapping
@@ -258,7 +259,27 @@ def parse_version(version: str) -> tuple[int, ...]:
     return tuple(numbers)
 
 
+#: How long checking a workspace's own daemon may take in all, so its answer
+#: comes before the dashboard and Console give up on the request (30 s).
+CHECK_DEADLINE_SECONDS = 20.0
+
+
 async def check_own_daemon(
+    daemon_url: str, daemon_secret: str | None, policy: OutboundPolicy
+) -> OwnDaemonCheck:
+    """`_check_own_daemon`, given `CHECK_DEADLINE_SECONDS` in all."""
+    try:
+        async with asyncio.timeout(CHECK_DEADLINE_SECONDS):
+            return await _check_own_daemon(daemon_url, daemon_secret, policy)
+    except TimeoutError as exc:
+        raise BridgeCredentialError(
+            f"The daemon at {daemon_url} didn't answer within "
+            f"{CHECK_DEADLINE_SECONDS:.0f} seconds. Check the address, that "
+            "it's running, and that this server can reach it."
+        ) from exc
+
+
+async def _check_own_daemon(
     daemon_url: str, daemon_secret: str | None, policy: OutboundPolicy
 ) -> OwnDaemonCheck:
     """Check a workspace's own daemon can be used, and list its accounts.

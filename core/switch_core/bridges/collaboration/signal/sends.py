@@ -23,11 +23,13 @@ from switch_core.bridges.collaboration.adapter import (
     RefusalKind,
 )
 from switch_core.bridges.collaboration.signal.daemon import (
+    INTERNAL_ERROR,
     IO_ERROR,
     RATE_LIMIT,
     UNTRUSTED_KEY,
     USER_ERROR,
     SignalDaemonError,
+    SignalDaemonUnavailable,
 )
 
 SUCCESS = "SUCCESS"
@@ -41,12 +43,18 @@ INVALID_PRE_KEY = "INVALID_PRE_KEY_FAILURE"
 DEFAULT_RETRY_AFTER = 60.0
 #: How long a send that failed on the way is waited out before it goes again.
 TRANSIENT_RETRY_AFTER = 30.0
+#: The longest a send held for a captcha waits before it is tried again,
+#: whatever wait Signal named: the captcha may be solved long before, and
+#: only a send that gets through takes the connection's attention down.
+CAPTCHA_RETRY_AFTER = 300.0
 
 _PHONE_NUMBER = re.compile(r"\+?\d[\d\s().-]{5,}\d")
 _NOT_A_MEMBER = re.compile(r"is not a member in group", re.IGNORECASE)
 _GROUP_NOT_FOUND = re.compile(r"group not found", re.IGNORECASE)
 _NOT_ALLOWED = re.compile(r"not allowed to send message to group", re.IGNORECASE)
 _NOT_REGISTERED = re.compile(r"is not registered", re.IGNORECASE)
+#: signal-cli could not read a file's data address (`AttachmentHelper`).
+_INVALID_DATA_URI = re.compile(r"Invalid data URI", re.IGNORECASE)
 
 
 def redact_numbers(text: str) -> str:
@@ -159,10 +167,13 @@ class SignalThrottled(PlatformThrottled):
 
 
 def throttled_by(results: list[RecipientResult], what: str) -> SignalThrottled:
-    """The wait a set of rate-limited results asks for."""
+    """The wait a set of rate-limited results asks for; for a captcha, no
+    longer than `CAPTCHA_RETRY_AFTER`."""
     waits = [r.retry_after for r in results if r.retry_after is not None]
     token = next((r.token for r in results if r.token), None)
     retry_after = max(waits) if waits else DEFAULT_RETRY_AFTER
+    if token:
+        retry_after = min(retry_after, CAPTCHA_RETRY_AFTER)
     reason = (
         "Signal wants a captcha solved before this account sends more"
         if token
@@ -177,10 +188,26 @@ def throttled_by(results: list[RecipientResult], what: str) -> SignalThrottled:
 
 def refusal_of(error: SignalDaemonError, *, group: bool, what: str) -> Exception:
     """What a send's error means: `SignalRefused` for one that would happen
-    again, `SignalThrottled` for one to wait out, and the error itself for
-    anything else (an unknown account, a call signal-cli did not take)."""
+    again, `SignalThrottled` for one to wait out (signal-cli down behind its
+    proxy among them), and the error itself for anything else (an unknown
+    account, a call signal-cli did not take)."""
+    if isinstance(error, SignalDaemonUnavailable):
+        return SignalThrottled(
+            f"The Signal daemon is down or starting ({error.message}); sending "
+            f"{what} again in {TRANSIENT_RETRY_AFTER:.0f}s",
+            retry_after=TRANSIENT_RETRY_AFTER,
+            captcha_token=None,
+        )
     results = results_of_error(error)
     words = redact_numbers(error.message)
+    if error.code == INTERNAL_ERROR and _INVALID_DATA_URI.search(error.message):
+        return SignalRefused(
+            f"signal-cli refused {what}: {words}",
+            reason="Signal couldn't read a file it carried.",
+            channel_reachable=True,
+            kind="permanent",
+            gone=False,
+        )
     if error.code == RATE_LIMIT or (
         results and all(r.type == RATE_LIMITED for r in results)
     ):

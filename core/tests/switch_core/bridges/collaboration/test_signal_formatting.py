@@ -3,11 +3,18 @@ signal-cli's send answers mean."""
 
 from __future__ import annotations
 
+import time
+
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from switch_core.bridges.collaboration.adapter import PlatformRefused
 from switch_core.bridges.collaboration.signal.adapter import SignalAdapter
-from switch_core.bridges.collaboration.signal.daemon import SignalDaemonError
+from switch_core.bridges.collaboration.signal.daemon import (
+    SignalDaemonError,
+    SignalDaemonUnavailable,
+)
 from switch_core.bridges.collaboration.signal.formatting import (
     MENTION_MARK,
     fit_utf16,
@@ -18,6 +25,7 @@ from switch_core.bridges.collaboration.signal.formatting import (
     write_mentions,
 )
 from switch_core.bridges.collaboration.signal.sends import (
+    CAPTCHA_RETRY_AFTER,
     SignalRefused,
     SignalThrottled,
     read_send_result,
@@ -188,3 +196,113 @@ def test_send_results_are_read_without_numbers() -> None:
     assert sent.timestamp == 9
     assert [(r.aci, r.ok) for r in sent.results] == [(ALICE, True), (BOB, False)]
     assert "+1555" not in repr(sent)
+
+
+def test_styles_nest() -> None:
+    assert to_signal_text("**a *b* c**") == ("a b c", ["0:5:BOLD", "2:1:ITALIC"])
+    assert to_signal_text("*a **b** c*") == ("a b c", ["0:5:ITALIC", "2:1:BOLD"])
+    assert to_signal_text("**see `x` now**") == (
+        "see x now",
+        ["0:9:BOLD", "4:1:MONOSPACE"],
+    )
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "see https://github.com/org/_private_/repo now",
+        "see https://example.com/*a*/b now",
+        "foo__bar__baz and snake_case_name",
+    ],
+)
+def test_addresses_and_words_keep_their_underscores_and_stars(markdown: str) -> None:
+    assert to_signal_text(markdown) == (markdown, [])
+
+
+def test_a_link_keeps_its_address_and_styles_around_it_still_apply() -> None:
+    assert to_signal_text("[docs](https://x.example/_a_) ok") == (
+        "docs (https://x.example/_a_) ok",
+        [],
+    )
+    assert to_signal_text("**see https://x.example/_a_**") == (
+        "see https://x.example/_a_",
+        ["0:25:BOLD"],
+    )
+
+
+def test_a_long_heavily_styled_reply_is_styled_in_one_go() -> None:
+    reply = "".join(f"x `p{i}` " for i in range(3500))[:27_000]
+    started = time.perf_counter()
+    text, styles = to_signal_text(reply)
+    assert time.perf_counter() - started < 0.5
+    assert len(styles) > 2500
+    assert "`" not in text
+
+
+@given(st.text(alphabet="*_~`ab \n😀h:/.", max_size=60))
+def test_styling_only_takes_markers_out_and_ranges_stay_inside(markdown: str) -> None:
+    text, styles = to_signal_text(markdown)
+    rest = iter(markdown)
+    assert all(char in rest for char in text)
+    total = utf16_len(text)
+    for style in styles:
+        start, length, _ = style.split(":")
+        assert 0 <= int(start) and int(start) + int(length) <= total
+
+
+def test_a_file_signal_cli_cannot_read_is_refused_for_good() -> None:
+    refusal = refusal_of(
+        SignalDaemonError(
+            -32603,
+            "Failed to send message: inline attachment #1: Invalid data URI "
+            "(AttachmentInvalidException) (UnexpectedErrorException)",
+            None,
+        ),
+        group=False,
+        what="a message",
+    )
+    assert isinstance(refusal, SignalRefused)
+    assert refusal.channel_reachable
+    assert SignalAdapter.classify_refusal(refusal) == "permanent"
+
+
+def test_a_failed_upload_is_not_a_refusal() -> None:
+    error = SignalDaemonError(
+        -32603,
+        "Failed to send message: inline attachment #1: Connection reset "
+        "(AttachmentInvalidException) (UnexpectedErrorException)",
+        None,
+    )
+    assert refusal_of(error, group=False, what="a message") is error
+
+
+@pytest.mark.parametrize("status", [502, 503])
+def test_signal_cli_down_behind_its_proxy_is_waited_out(status: int) -> None:
+    refusal = refusal_of(
+        SignalDaemonUnavailable(status, "down", None), group=False, what="x"
+    )
+    assert isinstance(refusal, SignalThrottled)
+    assert SignalAdapter.classify_refusal(refusal) == "transient"
+
+
+def test_a_captcha_is_tried_again_soon_whatever_wait_signal_names() -> None:
+    refusal = refusal_of(
+        _error(
+            -5,
+            "rate limited",
+            _result("RATE_LIMIT_FAILURE", token="challenge", retryAfterSeconds=86_400),
+        ),
+        group=False,
+        what="x",
+    )
+    assert isinstance(refusal, SignalThrottled)
+    assert refusal.retry_after == CAPTCHA_RETRY_AFTER == 300
+    plain = refusal_of(
+        _error(
+            -5, "rate limited", _result("RATE_LIMIT_FAILURE", retryAfterSeconds=86_400)
+        ),
+        group=False,
+        what="x",
+    )
+    assert isinstance(plain, SignalThrottled)
+    assert plain.retry_after == 86_400

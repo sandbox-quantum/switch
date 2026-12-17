@@ -937,7 +937,12 @@ class TestStream:
         event handled."""
         monkeypatch.setattr(daemon_module, "STREAM_READ_TIMEOUT", 0.3)
         async with served_over_http(fake) as url:
-            daemon = SignalDaemon(http=httpx.AsyncClient(), url=url, secret=fake.secret)
+            daemon = SignalDaemon(
+                http=httpx.AsyncClient(),
+                streams=httpx.AsyncClient(),
+                url=url,
+                secret=fake.secret,
+            )
             b = await connect(fake, config=shared_config(), daemon=daemon)
             try:
                 fake.deliver(ACCOUNT, fake.message(ALICE, "before"))
@@ -961,7 +966,12 @@ class TestStream:
         monkeypatch.setattr(daemon_module, "STREAM_READ_TIMEOUT", 0.3)
         fake.keepalive_every = 0.05
         async with served_over_http(fake) as url:
-            daemon = SignalDaemon(http=httpx.AsyncClient(), url=url, secret=fake.secret)
+            daemon = SignalDaemon(
+                http=httpx.AsyncClient(),
+                streams=httpx.AsyncClient(),
+                url=url,
+                secret=fake.secret,
+            )
             b = await connect(fake, config=shared_config(), daemon=daemon)
             try:
                 await asyncio.sleep(1.0)
