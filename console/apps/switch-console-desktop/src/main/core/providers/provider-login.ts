@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { createInterface } from 'node:readline';
 import {
@@ -7,12 +8,22 @@ import {
   opencodeV1DatabaseEnv,
   providerRuntime,
 } from '@switch-console/agent-providers';
+import { resolveExecFileSpawn } from '@switch-console/core/exec';
 import { signInSnag, tokenNotSavedMessage } from '@switch-console/plugins/provider-login';
 import { events } from '@main/lib/events';
 import { log } from '@main/lib/logger';
 import { requireProvider } from '@shared/core/providers/agent-provider-registry';
 import { providerLoginExitChannel, providerLoginLineChannel } from '@shared/events/appEvents';
 import { localDependencyManager } from '../dependencies/dependency-managers';
+
+const SAFE_LOGIN_COMMAND = /^[A-Za-z0-9._-]+(?: [A-Za-z0-9._-]+)*$/;
+
+function parseLoginCommand(loginCommand: string): [string, ...string[]] {
+  const trimmed = loginCommand.trim();
+  if (!SAFE_LOGIN_COMMAND.test(trimmed))
+    throw new Error(`Refusing to run unsafe provider sign-in command: ${loginCommand}`);
+  return trimmed.split(' ') as [string, ...string[]];
+}
 
 /**
  * Runs a provider's own sign-in command on this computer, one attempt at a
@@ -42,6 +53,7 @@ class ProviderLoginRunner {
     // Pi: no sign-in is run, since its own offers a Claude subscription. It takes a key.
     if (loginCommand === null)
       throw new Error(`${provider.cliLabel} signs in only with an API key given to it.`);
+    parseLoginCommand(loginCommand);
     // Only OpenCode 1 is given a database of its own; OpenCode 2 reads the shared one.
     const opencode1 =
       providerId === 'opencode' && !(Number.parseInt(dependency?.version ?? '', 10) >= 2);
@@ -68,16 +80,30 @@ class ProviderLoginRunner {
     retried: boolean;
   }): void {
     const { attemptId, providerId, loginCommand } = attempt;
+    const [command, ...args] = parseLoginCommand(loginCommand);
     const windows = process.platform === 'win32';
-    const shell = windows
-      ? (process.env.ComSpec ?? 'cmd.exe')
-      : (process.env.SHELL ?? (process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash'));
-    const child = spawn(shell, windows ? ['/c', loginCommand] : ['-lc', loginCommand], {
+    let spec: ReturnType<typeof resolveExecFileSpawn>;
+    try {
+      spec = resolveExecFileSpawn({
+        command,
+        args,
+        platform: process.platform,
+        env: attempt.env,
+        fileExists: existsSync,
+      });
+    } catch (error) {
+      const message = `Could not run ${loginCommand}: ${error instanceof Error ? error.message : String(error)}`;
+      log.warn('A provider sign-in command failed', { provider: providerId, error: message });
+      events.emit(providerLoginExitChannel, { attemptId, exitCode: null, error: message });
+      return;
+    }
+    const child = spawn(spec.command, spec.args, {
       cwd: homedir(),
       env: attempt.env,
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: !windows,
       windowsHide: true,
+      windowsVerbatimArguments: spec.windowsVerbatimArguments,
     });
     this.current = { attemptId, child };
     log.info('Running a provider sign-in command', {
