@@ -2,7 +2,7 @@ import { Info } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 import { MACHINE_REST_BADGE, type MachineRest } from '../model/cloud-machine-state';
 import { cn } from '../model/cn';
-import { type PlacementTone, providerChangeNote } from '../model/provider-placement';
+import type { PlacementTone } from '../model/provider-placement';
 import { Button } from '../primitives/button';
 import {
   DialogContentArea,
@@ -59,6 +59,8 @@ export type AgentPlacementModalProps = {
   saveError: string | null;
   onSave: (change: PlacementChange) => Promise<void>;
   onClose: () => void;
+  /** Opens Settings → AI providers, where more providers are set up. */
+  onSetUpProviders: () => void;
   confirmButtonRef?: React.RefObject<HTMLButtonElement | null>;
 };
 
@@ -187,9 +189,11 @@ function MachineRow({
           <span className="shrink-0 text-xs text-foreground-muted">{machine.namesake}</span>
         )}
       </span>
-      <span className={cn('mt-0.5 block text-xs', LINE_TEXT[machine.selectabilityTone])}>
-        {machine.selectabilityLine}
-      </span>
+      {machine.selectabilityLine && (
+        <span className={cn('mt-0.5 block text-xs', LINE_TEXT[machine.selectabilityTone])}>
+          {machine.selectabilityLine}
+        </span>
+      )}
     </RadioRow>
   );
 }
@@ -211,7 +215,9 @@ function ProviderRow({
         <span className="truncate text-sm text-foreground">{option.name}</span>
         {current && <TonePill tone="idle" dot={false} label="Current" />}
       </span>
-      <span className={cn('mt-0.5 block text-xs', LINE_TEXT[option.tone])}>{option.line}</span>
+      {option.line && (
+        <span className={cn('mt-0.5 block text-xs', LINE_TEXT[option.tone])}>{option.line}</span>
+      )}
     </RadioRow>
   );
 }
@@ -259,6 +265,7 @@ export function AgentPlacementModal({
   saveError,
   onSave,
   onClose,
+  onSetUpProviders,
   confirmButtonRef,
 }: AgentPlacementModalProps) {
   const current = machines?.find((m) => m.current) ?? null;
@@ -267,8 +274,7 @@ export function AgentPlacementModal({
   const [pickedProvider, setPickedProvider] = useState<string | null>(null);
 
   const machine =
-    machines?.find((m) => m.id === (pickedMachine ?? current?.id) && (m.selectable || m.current)) ??
-    null;
+    machines?.find((m) => m.id === (pickedMachine ?? current?.id) && m.selectable) ?? null;
   const onProviderStep = step === 'provider' && machine !== null;
   const provider =
     machine?.providers.find((p) => p.id === pickedProvider && p.usable)?.id ??
@@ -276,7 +282,6 @@ export function AgentPlacementModal({
   const moves = machine !== null && !machine.current;
   const switches = provider !== null && provider !== currentProviderId;
   const providerName = machine?.providers.find((p) => p.id === provider)?.name ?? provider;
-  const canNext = machine !== null && (machine.selectable || machine.current);
 
   const confirmLabel = saving
     ? 'Saving…'
@@ -368,12 +373,17 @@ export function AgentPlacementModal({
                 />
               ))}
             </div>
-            {switches && (
-              <p className="flex gap-2 rounded-md bg-background-tertiary px-3 py-2 text-xs text-foreground-muted">
-                <Info className="mt-px size-3.5 shrink-0" />
-                <span>{providerChangeNote(agentName)}</span>
-              </p>
-            )}
+            <p className="text-xs text-foreground-muted">
+              Need another AI provider? Set it up in{' '}
+              <button
+                type="button"
+                className="cursor-pointer text-foreground underline-offset-2 hover:underline"
+                onClick={onSetUpProviders}
+              >
+                Settings → AI providers
+              </button>
+              .
+            </p>
             {moves && (
               <p className="flex gap-2 rounded-md bg-background-tertiary px-3 py-2 text-xs text-foreground-muted">
                 <Info className="mt-px size-3.5 shrink-0" />
@@ -412,7 +422,11 @@ export function AgentPlacementModal({
             <Button variant="outline" onClick={onClose}>
               Cancel
             </Button>
-            <Button ref={confirmButtonRef} onClick={() => setStep('provider')} disabled={!canNext}>
+            <Button
+              ref={confirmButtonRef}
+              onClick={() => setStep('provider')}
+              disabled={machine === null}
+            >
               Next
             </Button>
           </>

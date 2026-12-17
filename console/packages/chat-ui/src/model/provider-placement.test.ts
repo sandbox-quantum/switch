@@ -6,7 +6,7 @@ describe('providerReadiness', () => {
     expect(providerReadiness('Codex', { ready: true, problem: null })).toEqual({
       usable: true,
       tone: 'ok',
-      line: 'Ready: Codex signed in',
+      line: '',
     });
     expect(
       providerReadiness('Codex', { ready: false, problem: 'sign-in not checked yet' })
@@ -73,7 +73,7 @@ describe('moveTargetOn', () => {
     ).toEqual({
       selectable: true,
       tone: 'ok',
-      line: 'Wakes for the move. Ready: Claude Code signed in',
+      line: 'Wakes for the move.',
     });
   });
 

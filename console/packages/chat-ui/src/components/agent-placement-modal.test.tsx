@@ -9,7 +9,7 @@ const ready = (id: string, name: string) => ({
   name,
   usable: true,
   tone: 'ok' as const,
-  line: `Ready: ${name} signed in`,
+  line: '',
 });
 const missing = (id: string, name: string) => ({
   id,
@@ -28,7 +28,7 @@ function machine(patch: Partial<PlacementMachine> & Pick<PlacementMachine, 'id' 
     current: false,
     selectable: true,
     selectabilityTone: 'ok',
-    selectabilityLine: 'Ready: Claude Code signed in',
+    selectabilityLine: '',
     namesake: null,
     providers: [ready('claude', 'Claude Code'), missing('codex', 'Codex')],
     ...patch,
@@ -61,7 +61,11 @@ const MACHINES: PlacementMachine[] = [
 
 afterEach(cleanup);
 
-function renderWizard(onSave = vi.fn(async () => {})) {
+function renderWizard(
+  onSave = vi.fn(async () => {}),
+  machines = MACHINES,
+  onSetUpProviders = vi.fn()
+) {
   render(
     <Dialog open onOpenChange={vi.fn()}>
       <DialogContent>
@@ -69,12 +73,13 @@ function renderWizard(onSave = vi.fn(async () => {})) {
           agentName="pm-agent"
           currentProviderId="claude"
           workingDirectory="/work/pm"
-          machines={MACHINES}
+          machines={machines}
           machinesError={null}
           saving={false}
           saveError={null}
           onSave={onSave}
           onClose={vi.fn()}
+          onSetUpProviders={onSetUpProviders}
         />
       </DialogContent>
     </Dialog>
@@ -108,7 +113,6 @@ describe('AgentPlacementModal', () => {
     await user.click(radio(/both/));
     await user.click(button('Next'));
     await user.click(radio(/Codex/));
-    expect(screen.getByText(/starts its conversations afresh/)).toBeInTheDocument();
     expect(screen.getByText(/don't\s+move/)).toBeInTheDocument();
     await user.click(button('Move and switch to Codex'));
     expect(onSave).toHaveBeenCalledWith({ machineId: 'both', providerId: 'codex' });
@@ -120,7 +124,6 @@ describe('AgentPlacementModal', () => {
     await user.click(radio(/both/));
     await user.click(button('Next'));
     expect(radio(/Claude Code/)).toHaveAttribute('aria-checked', 'true');
-    expect(screen.queryByText(/starts its conversations afresh/)).toBeNull();
     await user.click(button('Move'));
     expect(onSave).toHaveBeenCalledWith({ machineId: 'both', providerId: null });
   });
@@ -134,5 +137,47 @@ describe('AgentPlacementModal', () => {
     expect(radio(/Claude Code/)).toBeDisabled();
     await user.click(button('Move and switch to Codex'));
     expect(onSave).toHaveBeenCalledWith({ machineId: 'studio', providerId: 'codex' });
+  });
+
+  it('says nothing under a device or provider ready to take it', async () => {
+    const user = userEvent.setup();
+    renderWizard();
+    expect(radio(/laptop/)).toHaveTextContent(/Online$/);
+    await user.click(button('Next'));
+    expect(radio(/Claude Code/)).toHaveTextContent(/^Claude CodeCurrent$/);
+  });
+
+  it('points to Settings → AI providers for a provider not set up yet', async () => {
+    const user = userEvent.setup();
+    const onSetUpProviders = vi.fn();
+    renderWizard(
+      vi.fn(async () => {}),
+      MACHINES,
+      onSetUpProviders
+    );
+    await user.click(button('Next'));
+    await user.click(button('Settings → AI providers'));
+    expect(onSetUpProviders).toHaveBeenCalled();
+  });
+
+  it('does not go on from the device it runs on once that device cannot take it', () => {
+    renderWizard(
+      vi.fn(async () => {}),
+      [
+        machine({
+          id: 'laptop',
+          name: 'laptop',
+          current: true,
+          state: 'offline',
+          selectable: false,
+          selectabilityTone: 'idle',
+          selectabilityLine: 'Offline. Bring it online to move agents here.',
+        }),
+        MACHINES[2]!,
+      ]
+    );
+    expect(radio(/laptop/)).toBeDisabled();
+    expect(radio(/laptop/)).toHaveAttribute('aria-checked', 'false');
+    expect(button('Next')).toBeDisabled();
   });
 });

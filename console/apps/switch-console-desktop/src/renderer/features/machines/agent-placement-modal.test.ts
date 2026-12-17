@@ -159,7 +159,6 @@ describe('the device and AI provider wizard', () => {
     await act(async () => row(view, 'codex-only').click());
     await pressConfirm();
     expect(row(view, 'Codex').getAttribute('aria-checked')).toBe('true');
-    expect(view.textContent).toContain('starts its conversations afresh');
     await pressConfirm();
 
     expect(update).toHaveBeenCalledWith({

@@ -221,6 +221,7 @@ async function wizard(): Promise<void> {
           saveError={null}
           onSave={async () => {}}
           onClose={() => {}}
+          onSetUpProviders={() => {}}
         />
       </DialogContent>
     </Dialog>

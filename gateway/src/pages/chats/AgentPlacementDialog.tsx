@@ -13,6 +13,7 @@ import { moveTargetOn, providerReadiness } from "@switch-console/chat-ui/model/p
 import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { useNavigate } from "react-router";
 import { closeUnlessBusy } from "../../components/closeUnlessBusy";
 import { fetchProviders, type ProviderInfo } from "../../data/management";
 import { agentsClient } from "../../data/useManagedAgent";
@@ -59,6 +60,7 @@ export function AgentPlacementDialog({
   const machinesQuery = useQuery({ queryKey: ["devices"], queryFn: () => agentsClient.listMachines(), enabled: open });
   const providersQuery = useQuery({ queryKey: ["ai-providers", "list"], queryFn: fetchProviders, enabled: open });
   const hosted = useQuery({ queryKey: ["hosted-machines"], queryFn: fetchHostedMachines, enabled: open });
+  const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const providers = providersQuery.data;
@@ -137,6 +139,10 @@ export function AgentPlacementDialog({
             saveError={error}
             onSave={save}
             onClose={close}
+            onSetUpProviders={() => {
+              close();
+              navigate("/settings/ai-providers");
+            }}
           />
         )}
       </DialogContent>

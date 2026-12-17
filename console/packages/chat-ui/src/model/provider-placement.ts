@@ -20,7 +20,8 @@ const MISSING = new Set(['not installed', 'not available']);
  * Whether an agent can run `name` on a machine that reported `report` of it,
  * by the rules Switch places an agent by: installed and not signed out. A
  * sign-in the machine has not checked yet is let through, as Switch lets it
- * through.
+ * through. A provider ready to use has no line: only what stands in its way
+ * is said.
  */
 export function providerReadiness(
   name: string,
@@ -28,7 +29,7 @@ export function providerReadiness(
 ): ProviderReadiness {
   if (!report || (report.problem !== null && MISSING.has(report.problem)))
     return { usable: false, tone: 'warning', line: `${name} isn't installed here.` };
-  if (report.ready) return { usable: true, tone: 'ok', line: `Ready: ${name} signed in` };
+  if (report.ready) return { usable: true, tone: 'ok', line: '' };
   if (report.problem !== null && EXPIRED.has(report.problem))
     return {
       usable: false,
@@ -48,18 +49,6 @@ export function providerReadiness(
  */
 export function wakesForPlacement(rest: MachineRest | null): boolean {
   return rest === 'asleep' || rest === 'waking' || rest === 'starting';
-}
-
-/**
- * What a person is told before an agent changes provider, the same here and
- * in the move dialog when a move changes it too.
- */
-export function providerChangeNote(agentName: string): string {
-  return (
-    `${agentName} restarts with the new provider and starts its conversations afresh: ` +
-    "what it remembers from earlier chats doesn't carry over, though the messages in its rooms " +
-    "and chats stay. Its model and the old provider's settings go back to the new provider's defaults."
-  );
 }
 
 /** Where a machine stands as a place to move an agent to, and the line saying so. */
@@ -98,7 +87,7 @@ export function moveTargetOn(machine: {
     };
   const waking = !online && rest ? 'Wakes for the move. ' : '';
   const own = providerReadiness(provider.name, report(provider.id));
-  if (own.usable) return { selectable: true, tone: own.tone, line: waking + own.line };
+  if (own.usable) return { selectable: true, tone: own.tone, line: (waking + own.line).trim() };
   const others = offered.filter(
     (p) => p.id !== provider.id && providerReadiness(p.name, report(p.id)).usable
   );

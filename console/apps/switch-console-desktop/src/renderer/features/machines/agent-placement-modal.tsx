@@ -22,6 +22,7 @@ import {
   getHotkeyRegistration,
 } from '@renderer/lib/hooks/useKeyboardShortcuts';
 import { rpc } from '@renderer/lib/ipc';
+import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import type { BaseModalProps } from '@renderer/lib/modal/modal-provider';
 import { newAgentPermissions } from '@shared/core/agents/agents';
 import type { ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
@@ -43,6 +44,7 @@ export function AgentPlacementModal({ agent, onSuccess, onClose }: Props) {
   const restOf = useDeviceRests(agent.serverId, machinesQuery.data);
   const offered = offeredAgentProviders(useFeatureFlags(agent.serverId));
   const queryClient = useQueryClient();
+  const { navigate } = useNavigate();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const label = managedAgentLabel(agent);
@@ -130,6 +132,10 @@ export function AgentPlacementModal({ agent, onSuccess, onClose }: Props) {
       saveError={error}
       onSave={handleSave}
       onClose={onClose}
+      onSetUpProviders={() => {
+        onClose();
+        navigate('settings', { tab: 'clis-models' });
+      }}
       confirmButtonRef={confirmButtonRef}
     />
   );

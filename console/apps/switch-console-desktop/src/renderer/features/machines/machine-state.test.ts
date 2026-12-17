@@ -324,7 +324,7 @@ describe('moveTarget', () => {
     ).toEqual({
       selectable: true,
       tone: 'ok',
-      line: 'Wakes for the move. Ready: Claude Code signed in',
+      line: 'Wakes for the move.',
     });
   });
 
