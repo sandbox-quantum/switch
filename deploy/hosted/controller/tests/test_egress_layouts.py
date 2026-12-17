@@ -616,7 +616,9 @@ def _run_loop(kube: FakeKube, layout: str, rounds: int = 3) -> list[float]:
     return passes
 
 
-def _sharded_loop(kube: FakeKube, boxes: list[BoxEgress], rounds: int = 3) -> None:
+def _sharded_loop(
+    kube: FakeKube, boxes: list[BoxEgress], rounds: int = 3, layout: str = "sharded"
+) -> None:
     clock = {"now": 0.0}
 
     def sleep(seconds: float) -> None:
@@ -624,7 +626,7 @@ def _sharded_loop(kube: FakeKube, boxes: list[BoxEgress], rounds: int = 3) -> No
 
     egress_lists.run(
         kube, lambda: boxes, PROXY, stop=lambda: clock["now"] >= 3.0 * rounds, sleep=sleep,
-        clock=lambda: clock["now"], load_rules=lambda: RULES, layout="sharded",
+        clock=lambda: clock["now"], load_rules=lambda: RULES, layout=layout,
     )  # fmt: skip
 
 
@@ -1109,3 +1111,54 @@ def test_c3_a_full_layout_writes_nothing_new_but_takes_removed_logins_out(
     assert {b.user for b in boxes[1:] if b.fixed_hosts is None} <= users
     assert kube.files == files_before  # nothing else written
     assert "Egress ALERT" in caplog.text and "removed login(s) taken out" in caplog.text
+
+
+# ---- the default layout: shared, and sharded by itself once squid reads the shards ----
+
+
+def test_the_layout_is_auto_unless_one_is_named():
+    assert egress_lists.layout_from_env({}) == "auto"
+    assert egress_lists.layout_from_env({"SWITCH_EGRESS_LAYOUT": " "}) == "auto"
+    for layout in ("per-box", "shared", "sharded", "unsharding"):
+        assert egress_lists.layout_from_env({"SWITCH_EGRESS_LAYOUT": layout}) == layout
+    with pytest.raises(EgressConfigError):
+        egress_lists.layout_from_env({"SWITCH_EGRESS_LAYOUT": "grouped"})
+
+
+def test_by_default_a_cluster_whose_squid_reads_no_shards_gets_the_shared_layout_quietly(caplog):
+    """Nothing new in the cluster: the shared layout, every login reaching exactly what it does per box, every hash
+    line in `squid-passwd`, no shard touched, and nothing paged."""
+    caplog.set_level("INFO", logger="switch_hosted_controller.egress_lists")
+
+    boxes = every_kind_of_box(False, False)
+    per_box = FakeKube(_logins(boxes))
+    _run(per_box, boxes, "per-box")
+    kube = FakeKube(_logins(boxes))
+    kube.squid_reads_data = None
+    _sharded_loop(kube, boxes, layout="auto")
+    assert "_groups.conf" in kube.files and not any(w[0] == "shard" for w in kube.writes)
+    assert _decisions(kube, boxes) == _decisions(per_box, boxes)
+    assert "Egress ALERT" not in caplog.text
+    assert "the shared layout (squid hasn't said it reads the login shards)" in caplog.text
+
+
+def test_by_default_the_sharded_layout_switches_on_once_squid_says_it_reads_the_shards(caplog):
+    caplog.set_level("INFO", logger="switch_hosted_controller.egress_lists")
+    boxes = every_kind_of_box(False, False)
+    kube = FakeKube(_logins(boxes))
+    kube.squid_reads_data = None
+    _sharded_loop(kube, boxes, rounds=1, layout="auto")
+    want = _decisions(kube, boxes)
+    kube.squid_reads_data = {
+        "login-shards": str(PASSWD_SHARDS)
+    }  # squid's wrapper says it reads all of them
+    kube.writes.clear()
+    _sharded_loop(kube, boxes, rounds=1, layout="auto")
+    assert any(w[0] == "shard" for w in kube.writes)
+    assert _decisions(kube, boxes) == want
+    assert "the sharded layout (squid reads the login shards)" in caplog.text
+    # squid's word gone while the shards hold logins: nothing written, and that pages.
+    kube.squid_reads_data = None
+    kube.writes.clear()
+    _sharded_loop(kube, boxes, rounds=1, layout="auto")
+    assert kube.writes == [] and "nothing written while they hold logins" in caplog.text
