@@ -15,8 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.addressing import owner_only_policy
 from switch_core.bridges.agent.agent_change_requests import apply_change_request
+from switch_core.bridges.agent.callctx import CallContext, call_context
 from switch_core.bridges.agent.operations import skills as agent_skills_module
-from switch_core.bridges.agent.operations.callctx import CallContext, call_context
 from switch_core.bridges.agent.operations.context import init_operations_protocol
 from switch_core.bridges.agent.operations.skills import (
     attach_skill,
