@@ -829,6 +829,7 @@ def notifier() -> Iterator[RecordingNotifier]:
 
 
 @pytest.mark.property("skills.owner-turn-only")
+@pytest.mark.property("skills.shared-stays-in-workspace")
 @pytest.mark.parametrize("situation", _SITUATIONS, ids=str)
 async def test_a_skill_tool_acts_only_when_the_owner_asked(
     session_factory: async_sessionmaker[AsyncSession],
