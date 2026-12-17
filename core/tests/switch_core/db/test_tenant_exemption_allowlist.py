@@ -491,6 +491,10 @@ _RAW_SESSION_FACTORY_MODULES = {
     # the store's `workspaces_on`; the owner notice reads the person and
     # workspace in its own module.
     "switch_core.visibility.box_updates",
+    # Holding and releasing the wake of a box behind on a critical update:
+    # unbound sessions on `cloud_machines` (the held wake), `box_update_targets`
+    # (the updates seen) and `server_audit_events` (its alert), all global.
+    "switch_core.visibility.critical_wake",
     #
     # ── Factories handed in as `factory`. The check below only
     # saw calls named `session_factory` until it was widened to bare
