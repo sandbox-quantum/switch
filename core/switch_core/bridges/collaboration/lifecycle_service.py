@@ -1913,6 +1913,11 @@ class CollaborationBridgeLifecycleService:
                 self._tasks.pop(bridge_id, None)
                 self._held_resources.pop(bridge_id, None)
                 self._running_workspaces.pop(bridge_id, None)
+                # Before anything is awaited: a start of the same bridge in
+                # the meantime records its own, which this must not undo. A
+                # failure before the adapter came up never connected at all.
+                self._connected.discard(bridge_id)
+                adapter_cls = self._running_adapter_classes.pop(bridge_id, None)
                 # The adapter may already have asked to be served before the
                 # failure, so a crash that leaves the endpoint registered
                 # leaves presses being handled by a bridge that is not running.
@@ -1927,16 +1932,12 @@ class CollaborationBridgeLifecycleService:
                     logger.exception(
                         "Could not stop bridge %s after it crashed", bridge_id
                     )
-                # A failure before the adapter came up never connected at all.
-                self._connected.discard(bridge_id)
                 # Resolved here rather than inside the argument lists below,
                 # for the reason `start` gives: an expression there runs
                 # outside `emit_safely`'s guard, and this one is on the path of
                 # a task nobody awaits, where anything it raised would surface
                 # only as "Task exception was never retrieved" at collection.
-                reason = _failure_reason(
-                    exc, self._running_adapter_classes.pop(bridge_id, None)
-                )
+                reason = _failure_reason(exc, adapter_cls)
                 if _is_passing(exc, reason):
                     self._retry_after_crash(bridge_id)
                 if workspace_consumer is None:

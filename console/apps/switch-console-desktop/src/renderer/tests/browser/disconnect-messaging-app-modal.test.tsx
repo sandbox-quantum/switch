@@ -29,6 +29,7 @@ vi.mock('@renderer/lib/ipc', () => ({
 
 import { Dialog } from '@switch-console/chat-ui/primitives/dialog';
 import { DisconnectMessagingAppModal } from '@renderer/features/switch-servers/DisconnectMessagingAppModal';
+import { modalStore } from '@renderer/lib/modal/modal-store';
 
 const onSuccess = vi.fn();
 const onClose = vi.fn();
@@ -195,10 +196,13 @@ describe('confirming and disconnecting', () => {
 
     expect(el.textContent).toContain(said);
     expect(onSuccess).not.toHaveBeenCalled();
+    // Escape or a click outside would close it without refreshing the card.
+    expect(modalStore.closeGuardActive).toBe(true);
     const done = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Done');
     expect(done, 'no Done button').toBeDefined();
     await click(done!);
     expect(onSuccess).toHaveBeenCalled();
+    expect(modalStore.closeGuardActive).toBe(false);
   });
 
   it('prompts a sign-in for an expired session rather than claiming success', async () => {

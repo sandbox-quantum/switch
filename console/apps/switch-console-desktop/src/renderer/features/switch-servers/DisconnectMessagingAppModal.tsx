@@ -12,7 +12,7 @@ import { observer } from 'mobx-react-lite';
 import { useCallback, useEffect, useState } from 'react';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
-import { type BaseModalProps } from '@renderer/lib/modal/modal-provider';
+import { type BaseModalProps, useModalContext } from '@renderer/lib/modal/modal-provider';
 import { ConfirmButton } from '@renderer/lib/ui/confirm-button';
 import type {
   BridgeInstallState,
@@ -81,32 +81,38 @@ export const DisconnectMessagingAppModal = observer(function DisconnectMessaging
   const [isDeleting, setIsDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // What the disconnect left that the server can't remove, said before the
-  // dialog closes: nothing else tells the admin.
+  // dialog closes: nothing else tells the admin. Only Done closes it then, so
+  // the card is refreshed (`onSuccess`) however the admin leaves.
   const [leftBehind, setLeftBehind] = useState<string | null>(null);
+  const { setCloseGuard } = useModalContext();
 
   const typeConfirmed = confirmText.trim() === bridgeDisplayName.trim();
 
   const handleDelete = useCallback(async () => {
     if (!typeConfirmed) return;
     setIsDeleting(true);
+    setCloseGuard(true);
     setError(null);
     try {
       const result = await rpc.workspaces.deleteBridge({ workspaceId, bridgeId });
       if (result.kind !== 'deleted') {
         setError(messageFor(result));
         setIsDeleting(false);
+        setCloseGuard(false);
         return;
       }
       if (result.leftBehind !== null) {
         setLeftBehind(result.leftBehind);
         return;
       }
+      setCloseGuard(false);
       onSuccess();
     } catch (cause) {
       setError(failureText(cause, 'Could not disconnect the messaging app.'));
       setIsDeleting(false);
+      setCloseGuard(false);
     }
-  }, [typeConfirmed, workspaceId, bridgeId, onSuccess]);
+  }, [typeConfirmed, workspaceId, bridgeId, onSuccess, setCloseGuard]);
 
   if (leftBehind !== null) {
     return (
@@ -123,7 +129,14 @@ export const DisconnectMessagingAppModal = observer(function DisconnectMessaging
           </p>
         </DialogContentArea>
         <DialogFooter>
-          <Button onClick={() => onSuccess()}>Done</Button>
+          <Button
+            onClick={() => {
+              setCloseGuard(false);
+              onSuccess();
+            }}
+          >
+            Done
+          </Button>
         </DialogFooter>
       </>
     );

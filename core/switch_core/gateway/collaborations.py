@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Literal
@@ -1175,6 +1175,7 @@ async def claim_bridge_identity(
 
     bridge_type, connection_config = bridge.type, bridge.connection_config or {}
     platform = bridge.display_name
+    stored_state = dict(bridge.adapter_state or {})
     # Not held across asking the platform.
     await session.commit()
     await _refuse_unlinkable(collab_lifecycle, bridge_id, payload.external_user_id)
@@ -1294,7 +1295,11 @@ async def claim_bridge_identity(
         None
         if issued is None
         else await _send_prompt(
-            issued, collab_lifecycle, bridge_id, payload.external_user_id
+            issued,
+            collab_lifecycle,
+            bridge_id,
+            payload.external_user_id,
+            stored_state,
         )
     )
     if code is not None and not payload.expects_confirmation:
@@ -1390,15 +1395,22 @@ async def _send_prompt(
     collab_lifecycle: CollaborationBridgeLifecycleService,
     bridge_id: str,
     external_account_id: str,
+    stored_state: Mapping[str, object],
 ) -> LinkCode:
     """Send the prompt issued with a code, now its transaction has committed,
     and say on the code how that went. Holds no connection: it waits on the
-    platform."""
+    platform. A quiet copy is handed the state read with the bridge row
+    first, as `_adapter_with_stored_state` does, so it sends (or refuses)
+    from what the listening copy last saved, not from what it saw at
+    start."""
     if issued.prompt is None:
         return issued.code
+    adapter = collab_lifecycle.get_adapter(bridge_id)
+    if adapter is not None and adapter.persists_adapter_state:
+        adapter.observe_adapter_state(stored_state)
     outcome = await deliver_prompt(
         issued.prompt,
-        adapter=collab_lifecycle.get_adapter(bridge_id),
+        adapter=adapter,
         account_external_id=external_account_id,
     )
     return issued.code.model_copy(
@@ -1535,6 +1547,7 @@ async def issue_identity_link_code(
     )
     bridge_type, connection_config = bridge.type, bridge.connection_config or {}
     platform = bridge.display_name
+    stored_state = dict(bridge.adapter_state or {})
     external_account_id = external_user.external_user_id
     # Not held across asking the platform.
     await session.commit()
@@ -1594,7 +1607,9 @@ async def issue_identity_link_code(
         wants_prompt=wants_prompt,
     )
     await session.commit()
-    return await _send_prompt(issued, collab_lifecycle, bridge_id, external_account_id)
+    return await _send_prompt(
+        issued, collab_lifecycle, bridge_id, external_account_id, stored_state
+    )
 
 
 async def _drop_older_link(

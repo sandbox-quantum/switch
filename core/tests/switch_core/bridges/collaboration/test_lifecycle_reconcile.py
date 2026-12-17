@@ -437,6 +437,17 @@ async def test_a_bridge_started_while_its_crashed_copy_stops_does_not_stop_it_ag
         assert len(started) == 2
         assert service._running(bridge_id) is not None
         assert service._running(bridge_id).adapter is started[1]  # type: ignore[union-attr]
+        connected = bridge_id in service._connected
+
+        stopped.set()
+        await again
+        again = None
+        for _ in range(10):
+            await asyncio.sleep(0.01)
+        assert service._running_adapter_classes.get(bridge_id) is _SlowToStop, (
+            "the crashed copy's stop undid what the new start recorded"
+        )
+        assert (bridge_id in service._connected) == connected
     finally:
         stopped.set()
         if again is not None:
