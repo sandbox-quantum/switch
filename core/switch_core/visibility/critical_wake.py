@@ -214,7 +214,9 @@ async def held_namespaces(session: AsyncSession, key: KeyedIdKey) -> list[str]:
     move: the operator moves these first."""
     rows = await session.execute(
         select(CloudMachine.id, CloudMachine.box_generation).where(
-            CloudMachine.wake_held_at.is_not(None), CloudMachine.backend == "box"
+            CloudMachine.wake_held_at.is_not(None),
+            CloudMachine.backend == "box",
+            CloudMachine.state != "deleted",
         )
     )
     return sorted(

@@ -35,8 +35,16 @@ def upgrade() -> None:
         "cloud_machines",
         sa.Column("woken_old_at", sa.DateTime(timezone=True), nullable=True),
     )
+    # The few boxes with a held wake, read every sweep and health question.
+    op.create_index(
+        "ix_cloud_machines_wake_held_at",
+        "cloud_machines",
+        ["wake_held_at"],
+        postgresql_where=sa.text("wake_held_at IS NOT NULL"),
+    )
 
 
 def downgrade() -> None:
+    op.drop_index("ix_cloud_machines_wake_held_at", table_name="cloud_machines")
     op.drop_column("cloud_machines", "woken_old_at")
     op.drop_column("cloud_machines", "wake_held_at")

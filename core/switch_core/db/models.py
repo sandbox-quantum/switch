@@ -885,6 +885,12 @@ class CloudMachine(Base):
             unique=True,
             postgresql_where=text("state <> 'deleted' AND backend = 'box'"),
         ),
+        # The few boxes whose wake is held for a critical update's move.
+        Index(
+            "ix_cloud_machines_wake_held_at",
+            "wake_held_at",
+            postgresql_where=text("wake_held_at IS NOT NULL"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)

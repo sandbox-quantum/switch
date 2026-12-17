@@ -80,6 +80,7 @@ from switch_core.visibility.box_update_now import (
 )
 from switch_core.visibility.box_updates import (
     box_health,
+    box_namespaces,
     customer_canaries,
     wake_canaries,
 )
@@ -442,17 +443,22 @@ async def rollout_health(
             source="operator",
             now=now,
         )
-    health = await box_health(session, key, body.image, frozenset(body.check), now)
-    woken = (
-        await wake_canaries(session, key, body.image, frozenset(body.wake), now)
-        if body.wake
-        else []
+    # One read of the fleet for every namespace asked about.
+    check, wake, canaries = (
+        frozenset(body.check),
+        frozenset(body.wake),
+        frozenset(body.canaries),
     )
+    machines = await box_namespaces(session, key, check | wake | canaries)
+
+    def among(names: frozenset[str]) -> dict[str, CloudMachine]:
+        return {ns: m for ns, m in machines.items() if ns in names}
+
+    health = await box_health(session, key, body.image, among(check), now)
+    woken = await wake_canaries(session, body.image, among(wake), now) if wake else []
     customers = (
-        await customer_canaries(
-            session, key, frozenset(body.canaries), operators.is_operator
-        )
-        if body.canaries
+        await customer_canaries(session, among(canaries), operators.is_operator)
+        if canaries
         else []
     )
     first = await held_namespaces(session, key)

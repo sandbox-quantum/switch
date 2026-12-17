@@ -421,7 +421,10 @@ class BoxHealth:
 async def box_namespaces(
     session: AsyncSession, key: KeyedIdKey, namespaces: frozenset[str]
 ) -> dict[str, CloudMachine]:
-    """The live box machines whose current namespace is among `namespaces`."""
+    """The live box machines whose current namespace is among `namespaces`
+    (one read of the fleet; none at all for no namespaces)."""
+    if not namespaces:
+        return {}
     rows = await session.scalars(
         select(CloudMachine).where(
             CloudMachine.backend == "box", CloudMachine.state != "deleted"
@@ -441,12 +444,11 @@ async def box_health(
     session: AsyncSession,
     key: KeyedIdKey,
     short: str,
-    namespaces: frozenset[str],
+    machines: dict[str, CloudMachine],
     now: datetime,
 ) -> BoxHealth:
-    """How the boxes the operator asked about are doing on its target
-    (`runs_healthy`), by namespace."""
-    machines = await box_namespaces(session, key, namespaces)
+    """How the boxes the operator asked about (`machines`, by namespace, as
+    `box_namespaces` found them) are doing on its target (`runs_healthy`)."""
     healthy = sorted(
         ns for ns, machine in machines.items() if runs_healthy(machine, short, now)
     )
@@ -477,15 +479,14 @@ async def box_health(
 
 async def customer_canaries(
     session: AsyncSession,
-    key: KeyedIdKey,
-    namespaces: frozenset[str],
+    machines: dict[str, CloudMachine],
     is_team: Callable[[str], bool],
 ) -> list[str]:
     """Of the operator's canary namespaces, those whose box belongs to a
     customer rather than to the team running Switch (`is_team`: a Switch
     operator or the deployment's administrator). A canary takes every new
-    image first, so it must be the team's own box."""
-    machines = await box_namespaces(session, key, namespaces)
+    image first, so it must be the team's own box. `machines`: the canaries,
+    by namespace, as `box_namespaces` found them."""
     owner_ids = {machine.owner_id for machine in machines.values()}
     if not owner_ids:
         return []
@@ -503,9 +504,8 @@ async def customer_canaries(
 
 async def wake_canaries(
     session: AsyncSession,
-    key: KeyedIdKey,
     short: str,
-    namespaces: frozenset[str],
+    machines: dict[str, CloudMachine],
     now: datetime,
 ) -> list[str]:
     """Wake the canary boxes the operator moved that sit asleep on its
@@ -516,9 +516,7 @@ async def wake_canaries(
     The namespaces woken. The caller commits."""
     store = CloudMachineStore()
     woken = []
-    for namespace, found in sorted(
-        (await box_namespaces(session, key, namespaces)).items()
-    ):
+    for namespace, found in sorted(machines.items()):
         machine = await store.locked(session, found.id)
         if machine is None or machine.state == "deleted" or not idle_sleeping(machine):
             continue

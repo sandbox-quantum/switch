@@ -380,3 +380,13 @@ async def test_core_answers_the_count_it_keeps_when_an_operator_sends_a_lower_on
             headers=_bearer(PROVISIONER),
         )
         assert answer.json()["generation"] == answered
+
+
+async def test_no_namespaces_asked_about_reads_no_box() -> None:
+    from switch_core.visibility.box_updates import box_namespaces
+
+    class NoReads:
+        async def scalars(self, *_a, **_k):  # type: ignore[no-untyped-def]
+            raise AssertionError("read the fleet for nothing")
+
+    assert await box_namespaces(NoReads(), KEY, frozenset()) == {}  # type: ignore[arg-type]
