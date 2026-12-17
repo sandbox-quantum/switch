@@ -68,9 +68,12 @@ from switch_core.skill_validation import (
     validate_skill_total_bytes,
 )
 from switch_core.skills_service import (
+    AttachAgentNotFound,
+    AttachNotAgentOwner,
     SkillAttachConflictError,
     SkillAttachLimitError,
-    attach_skill_to_agent_checked,
+    SkillNotReadable,
+    attach_skill_for_user,
 )
 from switch_core.skills_service import (
     SkillsChangeNotifier as SkillsChangeNotifier,
@@ -2141,56 +2144,22 @@ async def attach_skill_to_agent(
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
 ) -> SkillSummary:
-    tenant_id = require_tenant_id()
     try:
-        # The workspace's sharing switch first (FOR SHARE): one being flipped
-        # at the same moment either waits for this attach or is seen by it.
-        sharing_on = await store.sharing_on(session, lock=True)
-        # Lock the Agent row first to serialize concurrent attaches against
-        # max_skills_per_agent, then lock the Skill row to serialize against delete.
-        locked_agent = (
-            await session.execute(
-                select(Agent)
-                .where(Agent.id == agent_id, Agent.tenant_id == tenant_id)
-                .with_for_update()
-            )
-        ).scalar_one_or_none()
-        if locked_agent is None:
-            raise HTTPException(status_code=404, detail="Agent not found")
-        if locked_agent.owner_id != user.id:
-            raise HTTPException(
-                status_code=403, detail="Only the agent's owner can manage its skills"
-            )
-        # A kept copy is decided before any skill lock, so this never takes a
-        # copy ahead of the originals: it is never attached anew.
-        unlocked = await store.get(session, skill_id)
-        if unlocked is not None and unlocked.is_kept_copy:
-            if not can_read_skill(unlocked, user.id, sharing_on=sharing_on):
-                raise _skill_not_found()
-            if not await store.is_attached(session, agent_id, unlocked.id):
-                raise KeptCopyNotAttachable
-            await session.commit()
-            [summary] = await _summaries_for(session, store, [unlocked], user)
-            return summary
-        # Whether the caller may use the skill is read once its row is locked:
-        # an owner who stops sharing it takes the same lock, so this attach
-        # either lands first and is given a kept copy, or finds it private.
-        locked_skill = await store.get(session, skill_id, for_update=True)
-        if locked_skill is None or not can_read_skill(
-            locked_skill, user.id, sharing_on=sharing_on
-        ):
-            raise _skill_not_found()
-        skill = locked_skill
         try:
-            # The limit, the short-name clash and the kept-copy rule are
-            # checked there, against everything attached, hidden or not.
-            added = await attach_skill_to_agent_checked(
+            skill, added = await attach_skill_for_user(
                 session,
-                agent_id,
-                skill,
+                user_id=user.id,
+                agent_id=agent_id,
+                skill_id=skill_id,
                 store=store,
                 definition_store=_definition_store,
             )
+        except AttachAgentNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except AttachNotAgentOwner as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except SkillNotReadable as exc:
+            raise _skill_not_found() from exc
         except SkillAttachConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except SkillAttachLimitError as exc:

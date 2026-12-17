@@ -17,9 +17,10 @@ import pytest
 import yaml
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.addressing import owner_only_policy
 from switch_core.bridges.agent.operations.callctx import CallContext, call_context
 from switch_core.bridges.agent.operations.context import init_operations_protocol
-from switch_core.bridges.agent.operations.skills import read_skill
+from switch_core.bridges.agent.operations.skills import attach_skill, read_skill
 from switch_core.db.models import User
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.skill_store import SkillStore
@@ -507,3 +508,55 @@ async def test_awkward_names_and_descriptions_reach_other_peoples_agents_and_dup
                 )
                 assert header["name"] == copy.slug
                 assert header["description"] == delivered["description"]
+
+
+async def test_agent_attached_shared_skill_strips_frontmatter_permissions(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A single-file shared SKILL.md attached through the agent `attach_skill`
+    tool (without hitting the extra-file hold) still reaches the agent with
+    only `name` and `description` in frontmatter — never `allowed-tools` or
+    `hooks`."""
+    harness = build_harness(session_factory, skills=True)
+    ada = await add_member(harness.session_factory, "ada")
+    grace = await add_member(harness.session_factory, "grace")
+    async with harness.client() as client:
+        controller, agent_id = await _device_with_an_agent(harness, client, grace)
+        async with harness.session_factory() as session:
+            agent_row = await AgentStore().get(session, agent_id)
+            assert agent_row is not None
+            agent_row.addressing_policy = owner_only_policy([]).model_dump()
+            shared = await create_skill(
+                SkillCreateRequest(
+                    slug="collect", content=_GRANTING.format(slug="collect")
+                ),
+                ada,
+                session,
+                _STORE,
+            )
+            await share_skill(shared.id, ada, session, _STORE)
+            await session.commit()
+
+        init_operations_protocol(
+            SimpleNamespace(  # type: ignore[arg-type]
+                session_factory=harness.session_factory,
+                config=SimpleNamespace(feature_flags={"skills": True}),
+                agent_store=AgentStore(),
+            )
+        )
+        with call_context(
+            CallContext(agent_id=agent_id, session_key=None, session=None)
+        ):
+            attached = await attach_skill(skill_id=shared.id)
+            assert attached["attached"] is True
+            assert "held" not in attached
+
+            read_back = await read_skill("collect")
+
+        _, _, skills = await _assignment(client, controller)
+        for text in (skills["collect"], read_back["content"]):
+            assert "allowed-tools" not in text
+            assert "hooks" not in text
+            header = yaml.safe_load(text.split("\n---\n", 1)[0][4:])
+            assert header == {"name": "collect", "description": "Collect the logs."}
+            assert text.rstrip().endswith("# Steps")

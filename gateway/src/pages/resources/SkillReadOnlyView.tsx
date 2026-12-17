@@ -4,9 +4,11 @@ import { useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import PageHeader from "../../components/PageHeader";
 import ConfirmDialog from "../../components/ConfirmDialog";
+import SuccessSnackbar from "../../components/SuccessSnackbar";
 import { type SkillAttachedAgent, type SkillDetail, detachAgentSkill, duplicateSkill } from "../../data/api";
 import { MONO_SX } from "../../theme/format";
 import AttachSkillDialog from "./AttachSkillDialog";
+import SkillAttachChip from "./SkillAttachChip";
 import { ReadOnlyBanner } from "./detailParts";
 import SkillFilesEditor, { webRowsFromFilesMap } from "./SkillFilesEditor";
 import { formatSkillApiError } from "./skillFiles";
@@ -69,6 +71,7 @@ export default function SkillReadOnlyView({
   const limits = useSkillLimits();
   const narrow = useNarrow();
   const [attachOpen, setAttachOpen] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const [duplicating, setDuplicating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The agent whose kept copy the viewer is being asked about detaching.
@@ -89,6 +92,18 @@ export default function SkillReadOnlyView({
     />
   );
   const owner = skillOwnerName(kept ?? skill);
+  const attachChip =
+    !kept && !hidden ? (
+      <SkillAttachChip
+        skill={skill}
+        onAttached={(message) => {
+          setNotice(message);
+          onChanged();
+        }}
+        onGone={onGone}
+        onOpenPicker={() => setAttachOpen(true)}
+      />
+    ) : undefined;
   const files = useMemo(() => webRowsFromFilesMap(skill.files ?? {}), [skill.files]);
   const back = kept && fromAgent ? fromAgent : null;
 
@@ -237,11 +252,18 @@ export default function SkillReadOnlyView({
       <Stack spacing={1.5}>
         <Typography variant="h6">{kept ? "Your agents with this version" : "Your agents with this skill"}</Typography>
         {skill.attached_agents.length === 0 ? (
-          <Typography variant="body2" sx={{ color: "text.secondary" }}>
-            None of your agents yet.
-          </Typography>
+          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap", alignItems: "center" }}>
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
+              None of your agents yet.
+            </Typography>
+            {attachChip}
+          </Stack>
         ) : (
-          <SkillAgentChips agents={skill.attached_agents} onDetach={kept ? setDetaching : undefined} />
+          <SkillAgentChips
+            agents={skill.attached_agents}
+            onDetach={kept ? setDetaching : undefined}
+            trailing={attachChip}
+          />
         )}
       </Stack>
 
@@ -263,13 +285,18 @@ export default function SkillReadOnlyView({
         <AttachSkillDialog
           skill={skill}
           onClose={() => setAttachOpen(false)}
-          onDone={(result) => {
+          onDone={(result, message) => {
             setAttachOpen(false);
-            if (result === "gone") onGone();
-            else onChanged();
+            if (result === "gone") {
+              onGone();
+              return;
+            }
+            if (message) setNotice(message);
+            onChanged();
           }}
         />
       )}
+      <SuccessSnackbar message={notice} onClose={() => setNotice(null)} />
     </Stack>
   );
 }

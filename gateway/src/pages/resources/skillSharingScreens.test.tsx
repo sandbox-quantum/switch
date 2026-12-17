@@ -468,6 +468,231 @@ describe("when the sharing state can't be read", () => {
   });
 });
 
+describe("attaching from the skill page (picker and + Attach chip)", () => {
+  it("offers Attach to agent on your own skill and attaches an old-controller agent with a warning", async () => {
+    const calls = answer({
+      "GET /skills/s1": [200, skill()],
+      "GET /management/agents": [
+        200,
+        [
+          {
+            agent_id: "a-old",
+            name: "ops-helper",
+            display_name: "Ops helper",
+            can_edit: true,
+            controller_supports_skills: false,
+            controller_kind: "console",
+            controller_name: "Studio Mac",
+          },
+        ],
+      ],
+      "GET /agents/a-old/skills": [200, []],
+      "POST /agents/a-old/skills/s1": [201, skill()],
+    });
+    openSkill();
+    const attachBtn = await screen.findByRole("button", { name: /Attach to agent/ });
+    expect(screen.getByText("None of your agents yet.")).toBeTruthy();
+    fireEvent.click(attachBtn);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Yours. Changes you save reach these agents automatically.")).toBeTruthy();
+    expect(
+      within(dialog).getByText(
+        "Switch Console on Studio Mac is too old to deliver skills. It'll be attached now and starts working once Switch Console there is updated.",
+      ),
+    ).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /Ops helper/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Attach to 1 agent" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/agents/a-old/skills/s1")).toBe(true));
+    await screen.findByText(
+      "Attached to Ops helper. Ops helper gets it once Switch Console on Studio Mac is updated.",
+    );
+  });
+
+  it("uses the + Attach chip on a shared skill to omit attached agents, show blocks/scripts, and attach in one tap", async () => {
+    const shared = theirs({
+      id: "s1",
+      slug: "triage",
+      title: "Triage",
+      has_scripts: true,
+      attached_agents: [{ id: "a1", name: "scout", display_name: "Scout", controller_supports_skills: true }],
+    });
+    const calls = answer({
+      "GET /skills/s1": [200, shared],
+      "GET /management/agents": [
+        200,
+        [
+          { agent_id: "a1", name: "scout", display_name: "Scout", can_edit: true, controller_supports_skills: true },
+          { agent_id: "a2", name: "clash", display_name: "Clash", can_edit: true, controller_supports_skills: true },
+          {
+            agent_id: "a3",
+            name: "helper",
+            display_name: "Helper",
+            can_edit: true,
+            controller_supports_skills: false,
+            controller_kind: "ec2",
+          },
+        ],
+      ],
+      "GET /agents/a1/skills": [200, [shared]],
+      "GET /agents/a2/skills": [200, [{ id: "s-other", slug: "triage" }]],
+      "GET /agents/a3/skills": [200, []],
+      "POST /agents/a3/skills/s1": [201, shared],
+    });
+    openSkill();
+    const chip = await screen.findByRole("button", { name: "Attach to an agent" });
+    fireEvent.click(chip);
+
+    const list = await screen.findByRole("list", { name: "Your agents" });
+    expect(screen.getByText(/includes scripts/)).toBeTruthy();
+    expect(within(list).queryByText("Scout")).toBeNull();
+    expect(within(list).getByText("already has a skill called triage")).toBeTruthy();
+    expect(within(list).getByText("needs an update")).toBeTruthy();
+
+    fireEvent.click(within(list).getByRole("button", { name: /Helper/ }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/agents/a3/skills/s1")).toBe(true));
+    await screen.findByText(
+      "Attached to Helper. Helper gets it once your Switch Cloud device updates by itself.",
+    );
+
+    // Picker dialog on a shared skill with scripts also discloses "includes scripts".
+    fireEvent.click(screen.getByRole("button", { name: /Attach to agent/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/includes scripts/)).toBeTruthy();
+    expect(within(dialog).getByText(/Updates reach these agents automatically\./)).toBeTruthy();
+  });
+
+  it("does not clobber a concurrent save when refreshAgents resolves with stale skill fields", async () => {
+    const initial = skill({ title: "Release notes", attached_agents: [] });
+    const saved = skill({ title: "Release notes v2", attached_agents: [] });
+    const staleRefresh = skill({
+      title: "Release notes",
+      attached_agents: [{ id: "a1", name: "helper", display_name: "Helper", controller_supports_skills: true }],
+      attached_agents_count: 1,
+    });
+    let releaseStaleRefresh!: () => void;
+    let getSkillCount = 0;
+    answer({
+      "GET /skills/s1": [
+        [200, initial],
+        [200, staleRefresh],
+      ],
+      "GET /management/agents": [
+        200,
+        [{ agent_id: "a1", name: "helper", display_name: "Helper", can_edit: true, controller_supports_skills: true }],
+      ],
+      "GET /agents/a1/skills": [200, []],
+      "POST /agents/a1/skills/s1": [201, staleRefresh],
+      "PATCH /skills/s1": [200, saved],
+    });
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if ((init?.method ?? "GET") === "GET" && String(input).endsWith("/skills/s1")) {
+          getSkillCount += 1;
+          if (getSkillCount === 2) {
+            await new Promise<void>((resolve) => {
+              releaseStaleRefresh = resolve;
+            });
+          }
+        }
+        return baseFetch(input, init);
+      }),
+    );
+    openSkill();
+    const chip = await screen.findByRole("button", { name: "Attach to an agent" });
+    fireEvent.click(chip);
+    const list = await screen.findByRole("list", { name: "Your agents" });
+    fireEvent.click(within(list).getByRole("button", { name: /Helper/ }));
+    await waitFor(() => expect(getSkillCount).toBe(2));
+
+    // Save a title change while refreshAgents's GET is still in flight.
+    fireEvent.change(screen.getByRole("textbox", { name: /^Title/ }), { target: { value: "Release notes v2" } });
+    fireEvent.click(save());
+    await screen.findByRole("heading", { name: "Release notes v2" });
+
+    // Stale refreshAgents resolves with the pre-save title and the new attached agent.
+    releaseStaleRefresh();
+    await screen.findByText("Helper");
+    expect(screen.getByRole("heading", { name: "Release notes v2" })).toBeTruthy();
+    expect(save().disabled).toBe(true);
+  });
+
+  it("drops out-of-order refreshAgents responses and picks up updated content when clean", async () => {
+    const initial = skill({ title: "Release notes", attached_agents: [] });
+    const firstRefresh = skill({
+      title: "Release notes (older)",
+      attached_agents: [{ id: "a1", name: "helper", display_name: "Helper", controller_supports_skills: true }],
+      attached_agents_count: 1,
+    });
+    const secondRefresh = skill({
+      title: "Release notes (latest)",
+      attached_agents: [
+        { id: "a1", name: "helper", display_name: "Helper", controller_supports_skills: true },
+        { id: "a2", name: "scout", display_name: "Scout", controller_supports_skills: true },
+      ],
+      attached_agents_count: 2,
+    });
+    let releaseFirstRefresh!: () => void;
+    let getSkillCount = 0;
+    answer({
+      "GET /skills/s1": [
+        [200, initial],
+        [200, firstRefresh],
+        [200, secondRefresh],
+      ],
+      "GET /management/agents": [
+        200,
+        [
+          { agent_id: "a1", name: "helper", display_name: "Helper", can_edit: true, controller_supports_skills: true },
+          { agent_id: "a2", name: "scout", display_name: "Scout", can_edit: true, controller_supports_skills: true },
+        ],
+      ],
+      "GET /agents/a1/skills": [200, []],
+      "GET /agents/a2/skills": [200, []],
+      "POST /agents/a1/skills/s1": [201, firstRefresh],
+      "POST /agents/a2/skills/s1": [201, secondRefresh],
+    });
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if ((init?.method ?? "GET") === "GET" && String(input).endsWith("/skills/s1")) {
+          getSkillCount += 1;
+          if (getSkillCount === 2) {
+            const resp = await baseFetch(input, init);
+            await new Promise<void>((resolve) => {
+              releaseFirstRefresh = resolve;
+            });
+            return resp;
+          }
+        }
+        return baseFetch(input, init);
+      }),
+    );
+    openSkill();
+    fireEvent.click(await screen.findByRole("button", { name: "Attach to an agent" }));
+    const list1 = await screen.findByRole("list", { name: "Your agents" });
+    fireEvent.click(within(list1).getByRole("button", { name: /Helper/ }));
+    await waitFor(() => expect(getSkillCount).toBe(2));
+
+    // Trigger a second refresh via a second attach while the first refresh is still in flight.
+    fireEvent.click(screen.getByRole("button", { name: "Attach to an agent" }));
+    const list2 = await screen.findByRole("list", { name: "Your agents" });
+    fireEvent.click(within(list2).getByRole("button", { name: /Scout/ }));
+    await screen.findByRole("heading", { name: "Release notes (latest)" });
+    expect(screen.getByText("Scout")).toBeTruthy();
+
+    // Now the older refresh resolves late: it must be ignored.
+    releaseFirstRefresh();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByRole("heading", { name: "Release notes (latest)" })).toBeTruthy();
+    expect(screen.getByText("Scout")).toBeTruthy();
+  });
+});
+
 describe("when something the page does in place fails", () => {
   const notice = {
     id: "n1",

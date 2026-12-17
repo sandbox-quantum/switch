@@ -52,6 +52,7 @@ import type {
   LibrarySkillSummary,
   SkillScope,
 } from '@shared/core/switch-servers/skills';
+import { SkillAttachChip } from './skill-attach-chip';
 import {
   type EditableCompanionFile,
   filesMapFromRows,
@@ -779,6 +780,7 @@ function SkillDetailView({
   const [switching, setSwitching] = useState<SkillVisibility | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const confirm = useShowModal('confirmActionModal');
+  const attach = useShowModal('attachSkillModal');
 
   const handleOpenReimport = () => {
     if (!hasUnsavedEdits) {
@@ -912,6 +914,40 @@ function SkillDetailView({
       },
     });
 
+  const openAttachPicker = () =>
+    attach({
+      serverId,
+      workspaceId,
+      skill,
+      onSuccess: (result) => {
+        if (result === 'gone') {
+          appState.navigation.setLeaveGuard(null);
+          onBack();
+        }
+        void onChanged();
+      },
+    });
+  const attachButton = (
+    <Button type="button" size="sm" onClick={openAttachPicker}>
+      <Plus className="size-3.5" />
+      Attach to agent…
+    </Button>
+  );
+  const attachChip = (
+    <SkillAttachChip
+      serverId={serverId}
+      workspaceId={workspaceId}
+      skill={skill}
+      onAttached={() => void onChanged()}
+      onGone={() => {
+        appState.navigation.setLeaveGuard(null);
+        onBack();
+        void onChanged();
+      }}
+      onOpenPicker={openAttachPicker}
+    />
+  );
+
   const reimport = supportsImport ? (
     <Button type="button" variant="outline" size="sm" onClick={handleOpenReimport}>
       <RefreshCw className="size-3.5" />
@@ -985,6 +1021,7 @@ function SkillDetailView({
                 ]}
               />
               {reimport}
+              {attachButton}
               {admin && shared && offersDeleteForEveryone(skill) && (
                 <Button type="button" variant="outline" size="sm" onClick={askRemove}>
                   <Trash2 className="size-3.5" />
@@ -993,7 +1030,10 @@ function SkillDetailView({
               )}
             </div>
           ) : (
-            reimport
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+              {reimport}
+              {attachButton}
+            </div>
           )
         }
         initial={{
@@ -1060,12 +1100,13 @@ function SkillDetailView({
           <h3 className="text-sm font-medium text-foreground">Attached agents</h3>
           <p className="mt-2 text-xs font-medium text-foreground-muted">Yours</p>
           {skill.attachedAgents.length === 0 ? (
-            <p className="text-muted-foreground mt-1 text-xs">
-              None of your agents yet. Open an agent&apos;s Skills section to attach it.
-            </p>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+              <p className="text-muted-foreground text-xs">None of your agents yet.</p>
+              {attachChip}
+            </div>
           ) : (
             <div className="mt-1.5">
-              <SkillAgentChips agents={skill.attachedAgents} />
+              <SkillAgentChips agents={skill.attachedAgents} trailing={attachChip} />
             </div>
           )}
           {shared && (
@@ -1088,12 +1129,13 @@ function SkillDetailView({
             Attached agents ({skill.attachedAgents.length})
           </h3>
           {skill.attachedAgents.length === 0 ? (
-            <p className="text-muted-foreground mt-1 text-xs">
-              Not attached to any agent yet. Open an agent&apos;s Skills section to attach it.
-            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <p className="text-muted-foreground text-xs">None of your agents yet.</p>
+              {attachChip}
+            </div>
           ) : (
             <div className="mt-2">
-              <SkillAgentChips agents={skill.attachedAgents} />
+              <SkillAgentChips agents={skill.attachedAgents} trailing={attachChip} />
             </div>
           )}
         </div>
@@ -1198,6 +1240,28 @@ function ReadOnlySkillPage({
     }
   };
 
+  const openAttachPicker = () =>
+    attach({
+      serverId,
+      workspaceId,
+      skill,
+      onSuccess: (result) => {
+        if (result === 'gone') onGone();
+        else void onChanged();
+      },
+    });
+  const attachChip =
+    !kept && !hidden ? (
+      <SkillAttachChip
+        serverId={serverId}
+        workspaceId={workspaceId}
+        skill={skill}
+        onAttached={() => void onChanged()}
+        onGone={onGone}
+        onOpenPicker={openAttachPicker}
+      />
+    ) : undefined;
+
   const duplicateButton = (
     <Button
       type="button"
@@ -1254,21 +1318,7 @@ function ReadOnlySkillPage({
             )}
             {!hidden && duplicateButton}
             {!kept && !hidden && (
-              <Button
-                type="button"
-                size="sm"
-                onClick={() =>
-                  attach({
-                    serverId,
-                    workspaceId,
-                    skill,
-                    onSuccess: (result) => {
-                      if (result === 'gone') onGone();
-                      else void onChanged();
-                    },
-                  })
-                }
-              >
+              <Button type="button" size="sm" onClick={openAttachPicker}>
                 <Plus className="size-3.5" />
                 Attach to agent…
               </Button>
@@ -1312,12 +1362,16 @@ function ReadOnlySkillPage({
           {kept ? 'Your agents with this version' : 'Your agents with this skill'}
         </h3>
         {skill.attachedAgents.length === 0 ? (
-          <p className="text-muted-foreground mt-1 text-xs">None of your agents yet.</p>
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            <p className="text-muted-foreground text-xs">None of your agents yet.</p>
+            {attachChip}
+          </div>
         ) : (
           <div className="mt-2">
             <SkillAgentChips
               agents={skill.attachedAgents}
               onDetach={kept ? askDetachKept : undefined}
+              trailing={attachChip}
             />
           </div>
         )}

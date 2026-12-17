@@ -1,4 +1,5 @@
 import { format, formatDistanceStrict } from 'date-fns';
+import { isCloudMachine, type ManagedMachine } from '@shared/core/managed-agents/managed-agents';
 import type { LibrarySkillKept, LibrarySkillSummary } from '@shared/core/switch-servers/skills';
 
 /**
@@ -136,20 +137,19 @@ export function keptPageText(kept: LibrarySkillKept, now: Date): string {
  * Why an agent can't take a skill, or null when it can. The server decides in
  * the end (it also counts the agent's built-in skills, which Console can't
  * see); this is so the choice isn't offered when the answer is already known.
+ *
+ * Old controllers are not blocked: they attach with a warning so the skill
+ * starts working as soon as the controller updates.
  */
 export function attachBlock(args: {
   skill: Pick<LibrarySkillSummary, 'id' | 'slug'>;
-  controllerSupportsSkills: boolean | null | undefined;
   /** The Library skills already on the agent. */
   attached: readonly Pick<LibrarySkillSummary, 'id' | 'slug'>[];
   maxSkillsPerAgent: number | null;
-}): { kind: 'attached' | 'machine' | 'full' | 'name'; text: string } | null {
+}): { kind: 'attached' | 'full' | 'name'; text: string } | null {
   const { skill, attached, maxSkillsPerAgent } = args;
   if (attached.some((other) => other.id === skill.id)) {
     return { kind: 'attached', text: 'already attached' };
-  }
-  if (args.controllerSupportsSkills === false) {
-    return { kind: 'machine', text: 'its machine needs an update' };
   }
   if (attached.some((other) => other.slug === skill.slug)) {
     return { kind: 'name', text: `already has a skill called ${skill.slug}` };
@@ -161,6 +161,74 @@ export function attachBlock(args: {
     };
   }
   return null;
+}
+
+/**
+ * Notice on an agent's Skills tab when its controller cannot deliver skills
+ * yet. Names the agent's own machine, never a skill owner.
+ */
+export function outdatedControllerNotice(
+  machine: ManagedMachine | null | undefined,
+  hasAttached: boolean
+): string {
+  const lead = hasAttached
+    ? "Attached skills aren't reaching this agent yet"
+    : "Skills attached here won't reach this agent yet";
+  const label = machine?.name ? ` on ${machine.name}` : '';
+  if (machine && isCloudMachine(machine)) {
+    return `${lead}: your cloud machine is still on an older version. It updates by itself, and they'll reach the agent from its next message once it has. There's nothing you need to do.`;
+  }
+  if (machine?.kind === 'console') {
+    return `${lead}: Switch Console${label} is too old to deliver them. Update Switch Console there, and they'll reach the agent from its next message after that.`;
+  }
+  return `${lead}: the agent controller${label} is too old to deliver them. Update it, and they'll reach the agent from its next message after that.`;
+}
+
+/**
+ * Warning under an attachable agent row when its controller is too old to
+ * deliver skills yet. Names the viewer's agent's machine.
+ */
+export function outdatedControllerAttachWarning(
+  machine: ManagedMachine | null | undefined
+): string {
+  if (machine && isCloudMachine(machine)) {
+    return 'Your cloud machine is still on an older version. It updates by itself, and the skill starts working once it has. Nothing to do.';
+  }
+  const place = machine?.name || 'its machine';
+  if (machine?.kind === 'console') {
+    return `Switch Console on ${place} is too old to deliver skills. It'll be attached now and starts working once Switch Console there is updated.`;
+  }
+  return `The agent controller on ${place} is too old to deliver skills. It'll be attached now and starts working once it's updated.`;
+}
+
+/** One sentence in the post-attach toast for an agent whose machine needs an update. */
+export function outdatedControllerToastSentence(
+  agentLabel: string,
+  machine: ManagedMachine | null | undefined
+): string {
+  if (machine && isCloudMachine(machine)) {
+    return `${agentLabel} gets it once your cloud machine updates by itself.`;
+  }
+  const place = machine?.name || 'its machine';
+  if (machine?.kind === 'console') {
+    return `${agentLabel} gets it once Switch Console on ${place} is updated.`;
+  }
+  return `${agentLabel} gets it once the agent controller on ${place} is updated.`;
+}
+
+/** Toast copy after attaching a skill to one or more agents. */
+export function attachSuccessToast(
+  attached: readonly {
+    label: string;
+    controllerSupportsSkills?: boolean | null;
+    machine?: ManagedMachine | null;
+  }[]
+): { title: string; description?: string } {
+  const title = `Attached to ${listed(attached.map((a) => a.label))}.`;
+  const notices = attached
+    .filter((a) => a.controllerSupportsSkills === false)
+    .map((a) => outdatedControllerToastSentence(a.label, a.machine));
+  return notices.length > 0 ? { title, description: notices.join(' ') } : { title };
 }
 
 /** "Scout", "Scout and Triage", "Scout, Triage and Ops". */

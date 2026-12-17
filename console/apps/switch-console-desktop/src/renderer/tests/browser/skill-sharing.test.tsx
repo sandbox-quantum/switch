@@ -44,6 +44,7 @@ const rpcMock = vi.hoisted(() => ({
 const workspaceAdmin = vi.hoisted(() => ({ value: false }));
 const showModal = vi.hoisted(() => vi.fn());
 const navigate = vi.hoisted(() => vi.fn());
+const toastMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@renderer/lib/ipc', () => ({
   events: { on: () => () => {} },
@@ -59,7 +60,6 @@ vi.mock('@renderer/lib/modal/modal-provider', () => ({
   useShowModal: (id: string) => (args: unknown) => showModal(id, args),
 }));
 vi.mock('@renderer/lib/modal/use-close-guard', () => ({ useCloseGuard: () => {} }));
-const toastMock = vi.hoisted(() => vi.fn());
 vi.mock('@renderer/lib/hooks/use-toast', () => ({ toast: toastMock }));
 const managedAgents = vi.hoisted(() => ({ list: [] as unknown[] }));
 vi.mock('@renderer/features/managed-agents/use-managed-agents', () => ({
@@ -320,12 +320,15 @@ describe('attaching a shared skill to several agents', () => {
         <AttachSkillModal
           serverId="srv"
           workspaceId="ws"
-          skill={theirs()}
+          skill={theirs({ hasScripts: true })}
           onSuccess={onSuccess}
           onClose={onClose}
         />
       </Dialog>
     );
+
+    expect(container.textContent).toContain('includes scripts');
+    expect(container.textContent).toContain('Updates reach these agents automatically.');
 
     for (const box of container.querySelectorAll<HTMLElement>('[role="checkbox"]')) {
       await act(async () => box.click());
@@ -596,5 +599,224 @@ describe("when the sharing state can't be read", () => {
     );
     expect(container.textContent).toContain('Server error');
     expect(button('Try again')).toBeDefined();
+  });
+});
+
+describe('attaching your own skill from the skill page', () => {
+  it('offers Attach to agent, allows an old-controller agent with warning, and attaches it', async () => {
+    const own = skill({ id: 'sk-own', slug: 'release-notes', title: 'Release Notes' });
+    rpcMock.getSkill.mockResolvedValue(own);
+    await mount(page('sk-own'));
+
+    expect(container.textContent).toContain('None of your agents yet.');
+    expect(container.textContent).not.toContain("Open an agent's Skills section");
+    await act(async () => button(/Attach to agent/)?.click());
+    expect(showModal.mock.lastCall?.[0]).toBe('attachSkillModal');
+
+    managedAgents.list = [
+      {
+        agentId: 'a-old',
+        name: 'ops-helper',
+        displayName: 'Ops helper',
+        workspaceId: 'ws',
+        canEdit: true,
+        controllerSupportsSkills: false,
+        machine: { id: 'm1', name: 'Studio Mac', kind: 'console', state: 'online' },
+      },
+    ];
+    rpcMock.listAgentSkills.mockResolvedValue([]);
+    rpcMock.attachAgentSkill.mockResolvedValue(undefined);
+    const onSuccess = vi.fn();
+    const onClose = vi.fn();
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await mount(
+      <Dialog open>
+        <AttachSkillModal
+          serverId="srv"
+          workspaceId="ws"
+          skill={own}
+          onSuccess={onSuccess}
+          onClose={onClose}
+        />
+      </Dialog>
+    );
+
+    expect(container.textContent).toContain(
+      'Yours. Changes you save reach these agents automatically.'
+    );
+    expect(container.textContent).toContain(
+      "Switch Console on Studio Mac is too old to deliver skills. It'll be attached now and starts working once Switch Console there is updated."
+    );
+
+    const box = container.querySelector<HTMLElement>('[role="checkbox"]');
+    expect(box).not.toBeNull();
+    await act(async () => box?.click());
+    await act(async () => button('Attach to 1 agent')?.click());
+
+    expect(rpcMock.attachAgentSkill).toHaveBeenCalledWith({
+      workspaceId: 'ws',
+      agentId: 'a-old',
+      skillId: 'sk-own',
+    });
+    expect(toastMock).toHaveBeenCalledWith({
+      title: 'Attached to Ops helper.',
+      description: 'Ops helper gets it once Switch Console on Studio Mac is updated.',
+    });
+    expect(onSuccess).toHaveBeenCalledWith('attached');
+  });
+});
+
+describe('attaching with the + Attach chip', () => {
+  it('lists unattached agents, shows blocks/scripts, handles refusal, and toasts on one-tap attach', async () => {
+    const shared = theirs({
+      id: 'sk-ada-chip',
+      slug: 'triage',
+      title: 'Triage',
+      hasScripts: true,
+      attachedAgents: [
+        { id: 'a1', name: 'scout', displayName: 'Scout', controllerSupportsSkills: true },
+      ],
+    });
+    managedAgents.list = [
+      {
+        agentId: 'a1',
+        name: 'scout',
+        displayName: 'Scout',
+        workspaceId: 'ws',
+        canEdit: true,
+        controllerSupportsSkills: true,
+      },
+      {
+        agentId: 'a2',
+        name: 'clash-bot',
+        displayName: 'Clash Bot',
+        workspaceId: 'ws',
+        canEdit: true,
+        controllerSupportsSkills: true,
+      },
+      {
+        agentId: 'a3',
+        name: 'helper',
+        displayName: 'Helper',
+        workspaceId: 'ws',
+        canEdit: true,
+        controllerSupportsSkills: false,
+        machine: { id: 'm1', name: 'Studio Mac', kind: 'console', state: 'online' },
+      },
+    ];
+    rpcMock.getSkill.mockResolvedValue(shared);
+    rpcMock.listAgentSkills.mockImplementation(({ agentId }: { agentId: string }) => {
+      if (agentId === 'a1') return Promise.resolve([shared]);
+      if (agentId === 'a2') return Promise.resolve([{ id: 'sk-other', slug: 'triage' }]);
+      return Promise.resolve([]);
+    });
+    rpcMock.attachAgentSkill
+      .mockRejectedValueOnce(new Error('Limit reached'))
+      .mockResolvedValueOnce(undefined);
+
+    await mount(page('sk-ada-chip'));
+    // Opening the page must not fire per-agent skill queries until the chip opens.
+    expect(rpcMock.listAgentSkills).not.toHaveBeenCalled();
+
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Attach to an agent"]'
+    );
+    expect(trigger).not.toBeNull();
+    await act(async () => trigger?.click());
+
+    const popover = document.body.querySelector<HTMLElement>('[data-slot="popover-content"]');
+    expect(popover).not.toBeNull();
+    expect(popover?.textContent).toContain('By Ada Lovelace');
+    expect(popover?.textContent).toContain('includes scripts');
+    // Already-attached Scout is omitted from the popover list.
+    expect(popover?.textContent).not.toContain('Scout');
+    // Clash Bot is disabled with its reason.
+    expect(popover?.textContent).toContain('Clash Bot');
+    expect(popover?.textContent).toContain('already has a skill called triage');
+    // Helper is selectable with the old-controller hint.
+    expect(popover?.textContent).toContain('Helper');
+    expect(popover?.textContent).toContain('needs an update');
+
+    const helperBtn = [...(popover?.querySelectorAll('button') ?? [])].find((b) =>
+      b.textContent?.includes('Helper')
+    );
+    expect(helperBtn).toBeDefined();
+    // First tap fails -> popover stays open and shows refusal in place.
+    await act(async () => helperBtn?.click());
+    expect(popover?.textContent).toContain('Limit reached');
+    // Second tap succeeds -> attaches Helper and emits the toast with the old-controller sentence.
+    toastMock.mockClear();
+    await act(async () => helperBtn?.click());
+    expect(rpcMock.attachAgentSkill).toHaveBeenLastCalledWith({
+      workspaceId: 'ws',
+      agentId: 'a3',
+      skillId: 'sk-ada-chip',
+    });
+    expect(toastMock).toHaveBeenCalledWith({
+      title: 'Attached to Helper.',
+      description: 'Helper gets it once Switch Console on Studio Mac is updated.',
+    });
+  });
+
+  it('still shows the toast when the first attach (0 to 1 agents) remounts the chip before per-agent refetch finishes', async () => {
+    const empty = theirs({
+      id: 'sk-first',
+      slug: 'standup',
+      title: 'Standup',
+      attachedAgents: [],
+    });
+    const withOne = theirs({
+      id: 'sk-first',
+      slug: 'standup',
+      title: 'Standup',
+      attachedAgents: [
+        { id: 'a1', name: 'helper', displayName: 'Helper', controllerSupportsSkills: false },
+      ],
+    });
+    managedAgents.list = [
+      {
+        agentId: 'a1',
+        name: 'helper',
+        displayName: 'Helper',
+        workspaceId: 'ws',
+        canEdit: true,
+        controllerSupportsSkills: false,
+        machine: { id: 'm1', name: 'Studio Mac', kind: 'console', state: 'online' },
+      },
+    ];
+    let resolveSlowAgentRefetch!: (val: unknown[]) => void;
+    let listCalls = 0;
+    rpcMock.getSkill.mockResolvedValueOnce(empty).mockResolvedValue(withOne);
+    rpcMock.listAgentSkills.mockImplementation(() => {
+      listCalls += 1;
+      if (listCalls === 1) return Promise.resolve([]);
+      // Second call (post-attach invalidation) finishes after getSkill has already remounted the chip.
+      return new Promise((resolve) => {
+        resolveSlowAgentRefetch = resolve;
+      });
+    });
+    rpcMock.attachAgentSkill.mockResolvedValue(undefined);
+
+    await mount(page('sk-first'));
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Attach to an agent"]'
+    );
+    await act(async () => trigger?.click());
+
+    const popover = document.body.querySelector<HTMLElement>('[data-slot="popover-content"]');
+    const helperBtn = [...(popover?.querySelectorAll('button') ?? [])].find((b) =>
+      b.textContent?.includes('Helper')
+    );
+    toastMock.mockClear();
+    await act(async () => helperBtn?.click());
+    await act(async () => {
+      resolveSlowAgentRefetch?.([withOne]);
+    });
+
+    expect(toastMock).toHaveBeenCalledWith({
+      title: 'Attached to Helper.',
+      description: 'Helper gets it once Switch Console on Studio Mac is updated.',
+    });
   });
 });

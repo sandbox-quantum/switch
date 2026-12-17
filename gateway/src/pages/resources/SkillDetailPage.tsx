@@ -1,4 +1,4 @@
-import { ArrowLeft, Lock, RefreshCw, Trash2, Users } from "lucide-react";
+import { ArrowLeft, Lock, Plus, RefreshCw, Trash2, Users } from "lucide-react";
 import {
   Alert,
   Box,
@@ -37,7 +37,9 @@ import {
   validateSkillDescriptionInput,
   validateSkillNameInput,
 } from "@switch-console/chat-ui/model/skill-frontmatter";
+import AttachSkillDialog from "./AttachSkillDialog";
 import ImportSkillDialog from "./ImportSkillDialog";
+import SkillAttachChip from "./SkillAttachChip";
 import SkillFilesEditor, {
   type EditableCompanionFile,
   hasWebCompanionFileErrors,
@@ -134,10 +136,14 @@ export default function SkillDetailPage() {
   const [deleting, setDeleting] = useState(false);
   const [reimportOpen, setReimportOpen] = useState(false);
   const [reimportUnsavedOpen, setReimportUnsavedOpen] = useState(false);
+  const [attachOpen, setAttachOpen] = useState(false);
 
   // The page stays mounted when a duplicate opens its copy, so an answer about
   // the skill it showed before can arrive late. Only the latest load is taken.
   const requestSeqRef = useRef(0);
+  const saveSeqRef = useRef(0);
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
 
   const fetchDetail = useCallback(async () => {
     if (!id) return;
@@ -182,16 +188,33 @@ export default function SkillDetailPage() {
     void fetchDetail();
   }, [fetchDetail]);
 
-  /** Which of the viewer's agents have a skill they can't edit, read again in place. */
+  /** Refresh skill detail and attached agents after an attach without clobbering
+   * a concurrent save, an unsaved draft, or a newer refresh. */
   const refreshAgents = async () => {
     if (!id) return;
-    // Dropped if the page has started loading again since, for this skill or another.
-    const seq = requestSeqRef.current;
+    const seq = ++requestSeqRef.current;
+    const saveSeq = saveSeqRef.current;
     try {
       const data = await loadSkill(id);
-      if (seq === requestSeqRef.current) {
+      if (seq !== requestSeqRef.current) return;
+      setRefreshError(null);
+      if (saveSeq !== saveSeqRef.current || dirtyRef.current) {
+        setSkill((prev) =>
+          prev
+            ? {
+                ...prev,
+                attached_agents: data.attached_agents,
+                attached_agents_count: data.attached_agents_count,
+              }
+            : data,
+        );
+      } else {
         setSkill(data);
-        setRefreshError(null);
+        setTitle(data.title);
+        setSlug(data.slug);
+        setDescription(data.description);
+        setContent(data.content);
+        setFileRows(webRowsFromFilesMap(data.files ?? {}));
       }
     } catch (err) {
       if (seq !== requestSeqRef.current) return;
@@ -313,6 +336,7 @@ export default function SkillDetailPage() {
       if (!contentUnchanged) patch.content = content;
       if (!skill || !filesMapsEqual(nextFiles, skill.files ?? {})) patch.files = nextFiles;
       const updated = await updateSkill(id, patch);
+      saveSeqRef.current += 1;
       setSkill(updated);
       setTitle(updated.title);
       setSlug(updated.slug);
@@ -454,6 +478,23 @@ export default function SkillDetailPage() {
   };
 
   const shared = isShared(skill);
+  const attachChip = (
+    <SkillAttachChip
+      skill={skill}
+      onAttached={(message) => {
+        setNotice(message);
+        void refreshAgents();
+      }}
+      onGone={() => {
+        setDirty(false);
+        navigate(SKILLS_PATH, {
+          replace: true,
+          state: { notice: "This skill was deleted." } satisfies SkillPageState,
+        });
+      }}
+      onOpenPicker={() => setAttachOpen(true)}
+    />
+  );
 
   return (
     <Stack spacing={3} sx={{ maxWidth: 920 }}>
@@ -482,6 +523,13 @@ export default function SkillDetailPage() {
                 }}
               >
                 Re-import
+              </Button>
+              <Button
+                variant="contained"
+                startIcon={<Plus size="1em" />}
+                onClick={() => setAttachOpen(true)}
+              >
+                Attach to agent…
               </Button>
               <Button
                 color="error"
@@ -628,11 +676,14 @@ export default function SkillDetailPage() {
         <Typography variant="h6">Attached agents</Typography>
         <Typography variant="subtitle2">Yours</Typography>
         {skill.attached_agents.length === 0 ? (
-          <Typography variant="body2" sx={{ color: "text.secondary" }}>
-            None of your agents yet. Open an agent&apos;s Skills section to attach it.
-          </Typography>
+          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap", alignItems: "center" }}>
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
+              None of your agents yet.
+            </Typography>
+            {attachChip}
+          </Stack>
         ) : (
-          <SkillAgentChips agents={skill.attached_agents} />
+          <SkillAgentChips agents={skill.attached_agents} trailing={attachChip} />
         )}
         {/* Counts only: other people's agents are not the owner's to see. */}
         {shared && (
@@ -710,6 +761,25 @@ export default function SkillDetailPage() {
         </DialogActions>
       </Dialog>
 
+      {attachOpen && (
+        <AttachSkillDialog
+          skill={skill}
+          onClose={() => setAttachOpen(false)}
+          onDone={(result, message) => {
+            setAttachOpen(false);
+            if (result === "gone") {
+              setDirty(false);
+              navigate(SKILLS_PATH, {
+                replace: true,
+                state: { notice: message ?? "This skill was deleted." } satisfies SkillPageState,
+              });
+              return;
+            }
+            if (message) setNotice(message);
+            void refreshAgents();
+          }}
+        />
+      )}
       <SuccessSnackbar message={notice} onClose={() => setNotice(null)} />
 
       {reimportOpen && (
