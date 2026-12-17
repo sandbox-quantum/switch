@@ -64,7 +64,7 @@ import { readSharedCredentials, sharedConfigSchema, type SharedHostConfig } from
 import { untilReady } from './start-limiter';
 import { readTakenOver, recordTakenOver } from './taken-over';
 import { awaitWatchChange, onConfigReplaced, readWatchFlags } from './watch-flags';
-import type { SessionState } from './watcher-tools';
+import type { SessionState, StartFailureReport } from './watcher-tools';
 import {
   announceLine,
   announceSessionStart,
@@ -2101,7 +2101,7 @@ export async function runAgentHost(
           root: sharedSessionRoot(sessionId),
           cwd: config.start.input.cwd,
           threadId: threadOf(event.event),
-          line: (owner) => bx!.keptLine(kind, owner, config.start.provider),
+          line: (owner) => bx!.keptLine(kind, owner, config.start.provider, config.session.agentId),
         });
         return true;
       })().catch((error: unknown) => {
@@ -2224,6 +2224,14 @@ export async function runAgentHost(
       pump(entry.config);
       return true;
     };
+    /**
+     * Box mode: sessions that could not start, newest last, while none of
+     * them has taken a message since. The newest is reported in the watcher's
+     * health (`startFailure`), for the agent's owner to see why on its page.
+     */
+    const startFailures = new Map<string, StartFailureReport>();
+    const reportStartFailure = () =>
+      control.report({ startFailure: [...startFailures.values()].at(-1) ?? null });
     const pump = (config: SharedHostConfig) => {
       const sessionId = config.session.sessionId;
       const entry = pumps.get(sessionId)!;
@@ -2241,6 +2249,7 @@ export async function runAgentHost(
             );
             entry.queue.shift();
             entry.restarts = 0;
+            if (startFailures.delete(sessionId)) reportStartFailure();
             // Answered: off the wait list, so its limit can't also let it go.
             waits.removeWhere(
               (waiter) =>
@@ -2256,8 +2265,19 @@ export async function runAgentHost(
               console.error(
                 `Session ${sessionId} could not start: ${error.failure} Its ${entry.queue.length} room message(s) stay queued; it is started again when the room next addresses the agent or the session is restarted from Console.`
               );
-              if (bx)
-                await keepAfterFailure(config, entry, await bx.readStartFailureKind(sessionRoot));
+              if (bx) {
+                const kind = await bx.readStartFailureKind(sessionRoot);
+                if (kind !== 'unknown') {
+                  startFailures.delete(sessionId);
+                  startFailures.set(sessionId, {
+                    kind,
+                    detail: error.failure,
+                    at: new Date().toISOString(),
+                  });
+                  reportStartFailure();
+                }
+                await keepAfterFailure(config, entry, kind);
+              }
               // Answer the newest message: it is the one somebody just sent.
               else void announce(config, entry.queue.at(-1) ?? event, error.failure);
               break;

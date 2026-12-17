@@ -564,8 +564,19 @@ export const watcherHealthSchema = z.object({
    * Absent until one does, and from a watcher too old to report it.
    */
   signInRefusedAt: z.string().optional(),
+  /**
+   * Box mode: the last session of the agent's that could not start, while
+   * none has started since: why (`kind`, as `box/start-failure` records it),
+   * the session host's own message, and when. The agent controller reports it
+   * so the agent's owner can see why on the agent's page. Absent while every
+   * session starts, and from a watcher too old to report it.
+   */
+  startFailure: z
+    .object({ kind: z.enum(['no_login', 'setup']), detail: z.string(), at: z.string() })
+    .optional(),
 });
 export type WatcherHealth = z.infer<typeof watcherHealthSchema>;
+export type StartFailureReport = NonNullable<WatcherHealth['startFailure']>;
 
 /** What a running watcher answers for, through its control. */
 export type WatcherHandlers = {
@@ -681,6 +692,8 @@ export class WatcherControl {
     sessions?: Record<string, SessionState>;
     waitingForRoom?: { count: number; oldestSince: string | null };
     signInRefusedAt?: string;
+    /** The session start failure to report, or null once none stands (`startFailure`). */
+    startFailure?: StartFailureReport | null;
   }): void {
     const state = change.state ?? this.current.state;
     const same = state === this.current.state;
@@ -707,6 +720,11 @@ export class WatcherControl {
       ...((change.signInRefusedAt ?? this.current.signInRefusedAt)
         ? { signInRefusedAt: change.signInRefusedAt ?? this.current.signInRefusedAt }
         : {}),
+      ...(change.startFailure === null
+        ? {}
+        : (change.startFailure ?? this.current.startFailure)
+          ? { startFailure: change.startFailure ?? this.current.startFailure }
+          : {}),
     };
     if (
       same &&
@@ -716,7 +734,9 @@ export class WatcherControl {
       sameSessions(next.sessions, this.current.sessions) &&
       next.waitingForRoom?.count === this.current.waitingForRoom?.count &&
       next.waitingForRoom?.oldestSince === this.current.waitingForRoom?.oldestSince &&
-      next.signInRefusedAt === this.current.signInRefusedAt
+      next.signInRefusedAt === this.current.signInRefusedAt &&
+      next.startFailure?.at === this.current.startFailure?.at &&
+      next.startFailure?.detail === this.current.startFailure?.detail
     )
       return;
     this.current = next;

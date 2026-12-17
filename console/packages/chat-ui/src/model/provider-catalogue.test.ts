@@ -4,11 +4,11 @@ import {
   BROWSER_SIGN_IN_UPDATE_NOTE,
   browserSignInKind,
   browserSignInOffer,
+  keptOffCloud,
   keptOnCloudDevice,
   loginHint,
   modelKeyOn,
   machineProviderOptions,
-  offCloudTag,
   providerLoginKinds,
   providerReportSettled,
   providerSupportFromServer,
@@ -294,12 +294,11 @@ describe('loginHint', () => {
   });
 });
 
-describe('offCloudTag', () => {
-  it('says Kiro and DeepSeek Harness run on your own computer, and leaves the rest to their usual words', () => {
-    expect(offCloudTag(s('kiro'))).toBe('Runs on your own computer');
-    expect(offCloudTag(s('deepseek-harness'))).toBe('Runs on your own computer');
-    expect(offCloudTag(s('pi'))).toBeNull();
-    expect(offCloudTag(s('claude'))).toBeNull();
+describe('keptOffCloud', () => {
+  it('names the providers no cloud box runs, and none a box does', () => {
+    for (const id of ['kiro', 'deepseek-harness', 'hermes', 'mistral-vibe'])
+      expect(keptOffCloud(s(id)), id).toBe(true);
+    for (const id of ['pi', 'claude', 'codex']) expect(keptOffCloud(s(id)), id).toBe(false);
   });
 });
 

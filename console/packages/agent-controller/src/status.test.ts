@@ -144,6 +144,36 @@ describe('mapAgentProcess', () => {
     });
   });
 
+  it('says why a running agent host could not start a session, until one starts', () => {
+    const failing = (kind: 'no_login' | 'setup') =>
+      observed({
+        alive: true,
+        health: {
+          ...health('connected')!,
+          startFailure: {
+            kind,
+            detail: 'Pi names models provider/model; eu.anthropic.claude-sonnet-5 is not one.',
+            at: '2026-01-01T11:40:00Z',
+          },
+        },
+      });
+    expect(map(failing('setup'))).toEqual({
+      process: 'running',
+      attached: true,
+      since: '2026-01-01T11:30:00Z',
+      reason: 'internal',
+      detail: 'Pi names models provider/model; eu.anthropic.claude-sonnet-5 is not one.',
+    });
+    expect(map(failing('no_login'))).toMatchObject({
+      process: 'running',
+      reason: 'provider_login_missing',
+    });
+    // Once none stands, the agent host reports no failure and neither does the controller.
+    expect(map(observed({ alive: true, health: health('connected') }))).not.toHaveProperty(
+      'reason'
+    );
+  });
+
   it('reads a health file left by a dead process as nothing', () => {
     expect(map(observed({ alive: true, health: health('connected', null, false) }))).toMatchObject({
       process: 'starting',

@@ -464,7 +464,6 @@ export function MachineProviderPicker<P extends string>({
   cloud,
   reportedTo,
   reported,
-  options,
   value,
   onChange,
   autoSelect,
@@ -474,7 +473,8 @@ export function MachineProviderPicker<P extends string>({
   loginInCard,
   giveLogin,
   note,
-  offCloud,
+  keptOffCloud,
+  options: reportedOptions,
 }: {
   machineName: string;
   /** The person's Switch Cloud machine: a provider missing there is one still to come. */
@@ -504,21 +504,25 @@ export function MachineProviderPicker<P extends string>({
   /** More about a provider, under its status on its card (the box model login it uses); null for nothing. */
   note?: (providerId: P) => string | null;
   /**
-   * What a Switch Cloud card says of a provider kept off Switch Cloud
-   * (`offCloudTag`: "Runs on your own computer"), or null for one that is
-   * still to come there.
+   * Whether no Switch Cloud machine runs the provider (`keptOffCloud`): on a
+   * `cloud` machine its card is left out rather than shown disabled.
    */
-  offCloud?: (providerId: P) => string | null;
+  keptOffCloud?: (providerId: P) => boolean;
 }) {
+  // A Switch Cloud machine leaves out the providers no Switch Cloud machine runs.
+  const options = useMemo(
+    () =>
+      cloud && keptOffCloud
+        ? reportedOptions.filter((option) => option.ready || !keptOffCloud(option.id))
+        : reportedOptions,
+    [cloud, keptOffCloud, reportedOptions]
+  );
   const ready = useMemo(
     () => options.filter((option) => option.ready).map((option) => option.id),
     [options]
   );
   const missing = (option: MachineProviderOption<P>) =>
     option.problem === 'not installed' || option.problem === 'not available';
-  // A provider no Switch Cloud device runs, whatever the device has reported so far.
-  const keptOff = (option: MachineProviderOption<P>) =>
-    cloud && !option.ready ? (offCloud?.(option.id) ?? null) : null;
   // Switch Cloud's check of it hasn't run yet: its CLIs come with the box, so
   // the check is soon, and may well find it signed in. A person's own machine
   // can take longer to report, and a login is how a headless one gets one.
@@ -528,28 +532,22 @@ export function MachineProviderPicker<P extends string>({
   const givable = acceptsLogins
     ? options.filter(
         (option) =>
-          !option.ready &&
-          !missing(option) &&
-          !keptOff(option) &&
-          !checking(option) &&
-          loginOffered(option.id)
+          !option.ready && !missing(option) && !checking(option) && loginOffered(option.id)
       )
     : [];
   const [giving, setGiving] = useState<P | null>(null);
   const status = (option: MachineProviderOption<P>) =>
     !option.problem
       ? 'Ready'
-      : keptOff(option)
-        ? keptOff(option)
-        : checking(option)
-          ? 'Checking…'
-          : cloud && missing(option)
-            ? 'Coming soon'
-            : loginInCard && option.problem === 'not installed'
-              ? `Not installed on ${machineName}`
-              : loginInCard && option.problem === 'not available'
-                ? `Not available on ${machineName}`
-                : capitalize(option.problem);
+      : checking(option)
+        ? 'Checking…'
+        : cloud && missing(option)
+          ? 'Coming soon'
+          : loginInCard && option.problem === 'not installed'
+            ? `Not installed on ${machineName}`
+            : loginInCard && option.problem === 'not available'
+              ? `Not available on ${machineName}`
+              : capitalize(option.problem);
 
   useEffect(() => {
     if (value) return;
