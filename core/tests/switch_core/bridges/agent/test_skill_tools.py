@@ -1966,3 +1966,103 @@ async def test_detach_takes_off_the_attached_skill_of_that_name_even_someone_els
             await detach_skill("standup")
     async with session_factory() as session:
         assert await _SKILL_STORE.get(session, own.skill.id) is not None
+
+
+async def test_detach_skill_refuses_shared_and_kept_copy_while_sharing_off(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """With workspace skill sharing off, `detach_skill` must not detach another
+    member's shared skill or a kept copy — both stay attached until sharing is
+    turned back on."""
+    _owner, mgr, _peer = await _seed_owner_agents(session_factory, owner_name="s-doff")
+    async with session_factory() as session:
+        bob = await add_user(session, name="s-doff-bob")
+        bob_shared = await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="shared-standup",
+                title="Shared Standup",
+                owner_id=bob.id,
+                read_visibility="public",
+            ),
+            content="# Shared\n",
+        )
+        bob_unshared = await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="kept-standup",
+                title="Kept Standup",
+                owner_id=bob.id,
+                read_visibility="public",
+            ),
+            content="# Kept\n",
+        )
+        await _SKILL_STORE.attach_to_agent(session, mgr.id, bob_shared.skill.id)
+        await _SKILL_STORE.attach_to_agent(session, mgr.id, bob_unshared.skill.id)
+        row = await _SKILL_STORE.get(session, bob_unshared.skill.id, for_update=True)
+        assert row is not None
+        await _SKILL_STORE.keep_copies_for_others(session, row, "unshared")
+        await _SKILL_STORE.set_read_visibility(session, row, "private")
+        await _SKILL_STORE.set_sharing_on(session, False)
+        await session.commit()
+
+    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+    with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
+        with pytest.raises(ValueError, match="not attached"):
+            await detach_skill("shared-standup")
+        with pytest.raises(ValueError, match="not attached"):
+            await detach_skill("kept-standup")
+
+    async with session_factory() as session:
+        still = await _SKILL_STORE.list_agent_skills(session, mgr.id, sharing_on=True)
+        assert {s.slug for s in still} == {"shared-standup", "kept-standup"}
+
+
+async def test_attach_skill_by_id_hides_kept_copy_while_sharing_off(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """With workspace skill sharing off, `attach_skill(skill_id=...)` on a kept
+    copy must answer not found (identical to a missing ID)."""
+    _owner, mgr, peer = await _seed_owner_agents(session_factory, owner_name="s-koff")
+    async with session_factory() as session:
+        bob = await add_user(session, name="s-koff-bob")
+        bob_skill = await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="kept-check",
+                title="Kept Check",
+                owner_id=bob.id,
+                read_visibility="public",
+            ),
+            content="# Kept\n",
+        )
+        await _SKILL_STORE.attach_to_agent(session, mgr.id, bob_skill.skill.id)
+        row = await _SKILL_STORE.get(session, bob_skill.skill.id, for_update=True)
+        assert row is not None
+        await _SKILL_STORE.keep_copies_for_others(session, row, "unshared")
+        await _SKILL_STORE.set_read_visibility(session, row, "private")
+        attached = await _SKILL_STORE.list_agent_skills(
+            session, mgr.id, sharing_on=True
+        )
+        [kept_copy] = [s for s in attached if s.is_kept_copy]
+        await _SKILL_STORE.set_sharing_on(session, False)
+        await session.commit()
+
+    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+    enable_agent_management(object())  # type: ignore[arg-type]
+    try:
+        with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
+            with pytest.raises(ValueError, match="not found") as kept_exc:
+                await attach_skill(skill_id=kept_copy.id, agent_name=peer.name)
+            with pytest.raises(ValueError, match="not found") as missing_exc:
+                await attach_skill(
+                    skill_id="nonexistent-skill-id", agent_name=peer.name
+                )
+            assert str(kept_exc.value).replace(kept_copy.id, "<id>") == str(
+                missing_exc.value
+            ).replace("nonexistent-skill-id", "<id>")
+    finally:
+        disable_agent_management()

@@ -1119,7 +1119,7 @@ async def detach_skill(name: str, agent_name: str | None = None) -> dict[str, An
         # one someone shares (the owner may also have a private skill of that
         # name, which is not the one attached).
         attached_skills = await _SKILL_STORE.list_agent_skills(
-            session, target.id, sharing_on=True
+            session, target.id, sharing_on=await _SKILL_STORE.sharing_on(session)
         )
         skill = next((s for s in attached_skills if s.slug == slug), None)
         if skill is None:
