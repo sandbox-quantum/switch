@@ -57,6 +57,7 @@ from switch_core.bridges.collaboration.lifecycle_service import (
 )
 from switch_core.bridges.collaboration.signal import daemon as daemon_module
 from switch_core.bridges.collaboration.signal.adapter import (
+    AccountHolder,
     SignalAdapter,
     SignalConnectionConfig,
 )
@@ -457,9 +458,15 @@ async def signal(
             server_daemon = SignalDaemon.for_server(url, DAEMON_SECRET)
             handed = server_daemon
 
+            async def holder_of(
+                tenant_id: str, account: str, bridge_id: str
+            ) -> AccountHolder:
+                return "this_connection"
+
             def attach(adapter: PlatformAdapter) -> None:
                 if isinstance(adapter, SignalAdapter):
                     adapter.attach_shared_connection(handed)
+                    adapter.set_install_check(holder_of)
 
             lifecycle.add_bridge_starting_listener(attach)
             config = {"event_delivery": "shared", "account": ACCOUNT}

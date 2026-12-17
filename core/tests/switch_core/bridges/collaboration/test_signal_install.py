@@ -6,6 +6,7 @@ through the install service, and the own-daemon check the guided form asks.
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -24,6 +25,7 @@ from switch_core.bridges.collaboration.signal.adapter import (
 )
 from switch_core.bridges.collaboration.signal.install import SignalInstaller
 from switch_core.config import SwitchConfig
+from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.messaging_event_store import MessagingEventReceiptStore
 from switch_core.db.stores.messaging_install_store import MessagingInstallStore
 from switch_core.gateway.collaborations import check_signal_daemon
@@ -124,7 +126,69 @@ class TestTheBridgesAccount:
         app.attach_if_shared(own)
         assert shared._daemon is app.daemon
         assert shared._relink_check is not None
+        assert shared._install_check is not None
         assert own._daemon is None
+        assert own._install_check is None
+
+
+class TestWhoHoldsTheAccount:
+    """What a running shared bridge asks before it opens its account's
+    stream or deletes the account: whether its own install still holds it."""
+
+    async def test_its_own_install_while_that_points_at_it_or_at_none_yet(
+        self, rls_harness: RLSHarness, fake: FakeSignalCli
+    ) -> None:
+        world = await make_world(rls_harness, fake)
+        bridge_a = await _bridge(world, world.tenant_a, ACI_A)
+        bridge_b = await _bridge(world, world.tenant_b, ACI_B)
+        await world.install(
+            world.tenant_a, ACI_A, user_id=world.admin_a, bridge_id=bridge_a
+        )
+        await world.install(world.tenant_b, ACI_B, user_id=world.admin_b)
+        holder_of = world.installer.holder_of
+
+        assert await holder_of(world.tenant_a, ACI_A.upper(), bridge_a) == (
+            "this_connection"
+        )
+        assert await holder_of(world.tenant_b, ACI_B, bridge_b) == "this_connection"
+
+    async def test_another_connection_once_the_install_points_elsewhere(
+        self, rls_harness: RLSHarness, fake: FakeSignalCli
+    ) -> None:
+        world = await make_world(rls_harness, fake)
+        old = await _bridge(world, world.tenant_a, ACI_A)
+        new = await _bridge(world, world.tenant_a, ACI_A)
+        await world.install(world.tenant_a, ACI_A, user_id=world.admin_a, bridge_id=new)
+        holder_of = world.installer.holder_of
+
+        assert await holder_of(world.tenant_a, ACI_A, old) == "another_connection"
+        assert await holder_of(world.tenant_b, ACI_A, old) == ("another_connection"), (
+            "another workspace's install of the account"
+        )
+
+    async def test_nobody_once_the_install_has_ended(
+        self, rls_harness: RLSHarness, fake: FakeSignalCli
+    ) -> None:
+        world = await make_world(rls_harness, fake)
+        bridge = await _bridge(world, world.tenant_a, ACI_A)
+        install_id = await world.install(
+            world.tenant_a, ACI_A, user_id=world.admin_a, bridge_id=bridge
+        )
+        async with tenant_session(world.factory, world.tenant_a) as session:
+            await world.installs.end(
+                session, install_id=install_id, status="disconnected"
+            )
+            await session.commit()
+
+        assert await world.installer.holder_of(world.tenant_a, ACI_A, bridge) == (
+            "nobody"
+        )
+
+
+async def _bridge(world: World, tenant_id: str, aci: str) -> str:
+    return await world.shared_bridge(
+        tenant_id, aci, issued_at=datetime.now(UTC), confirmed=True
+    )
 
 
 class TestDisconnecting:

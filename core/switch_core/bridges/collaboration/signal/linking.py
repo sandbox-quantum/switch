@@ -819,9 +819,46 @@ class SignalLinks:
         install_id: str | None,
         created_by: str,
     ) -> str:
+        """Build the install's bridge. A live install that points at none may
+        already have one on the account, registered by a link that stopped
+        before pointing the install at it; that one is taken, never a second
+        made beside it, which would read the same account."""
         if install_id is None:
             install_id = await self._record_install(link, account, created_by)
+        else:
+            unpointed = await self._unpointed_bridge(link, account)
+            if unpointed is not None:
+                await self._refuse_overdue(link, unpointed)
+                logger.warning(
+                    "Signal install %s points at no bridge, but bridge %s already "
+                    "runs on account %s; pointing the install at it",
+                    install_id,
+                    unpointed,
+                    account.aci,
+                )
+                await self._point_at(link, account, install_id, unpointed, created_by)
+                await self._relinked(link, unpointed)
+                return unpointed
         return await self._build_bridge(link, account, install_id, created_by)
+
+    async def _unpointed_bridge(
+        self, link: _Link, account: SignalAccount
+    ) -> str | None:
+        """The workspace's newest connection on the official app that reads
+        `account`, if any."""
+        async with tenant_session(self._session_factory, link.tenant_id) as session:
+            bridges = await self._bridges.get_all(session)
+        on_account = [
+            bridge
+            for bridge in bridges
+            if bridge.type == PLATFORM
+            and (bridge.connection_config or {}).get("event_delivery") == "shared"
+            and normalize_aci(str((bridge.connection_config or {}).get("account")))
+            == account.aci
+        ]
+        if not on_account:
+            return None
+        return max(on_account, key=lambda bridge: bridge.created_at).id
 
     async def _refuse_overdue(self, link: _Link, bridge_id: str) -> None:
         """A connection whose phone never confirmed it in time keeps its old
@@ -892,7 +929,9 @@ class SignalLinks:
     ) -> str:
         """Register the bridge on the install, and point both the install and
         the flow at it. A bridge that cannot be registered ends the install,
-        so it holds the account for nothing no longer."""
+        so it holds the account for nothing no longer; one registered that
+        the install can't be pointed at is removed with it, so it doesn't run
+        on with no install pointing at it."""
         grant = account_grant(account)
         try:
             bridge = await self._lifecycle.register(
@@ -917,9 +956,65 @@ class SignalLinks:
                 f"({exc}). Try again.",
                 discard="unless_held",
             ) from exc
+        try:
+            await self._point_at(link, account, install_id, bridge.id, created_by)
+        except Exception as exc:
+            logger.exception(
+                "Bridge %s for Signal account %s was registered but its install "
+                "could not be pointed at it; ending the install and removing it",
+                bridge.id,
+                account.aci,
+            )
+            await self._undo_install(link, install_id, bridge.id)
+            raise _NotInstalled(
+                f"Switch linked the phone but could not finish setting up the "
+                f"connection ({exc}). Try again.",
+                discard="unless_held",
+            ) from exc
+        return bridge.id
+
+    async def _undo_install(self, link: _Link, install_id: str, bridge_id: str) -> None:
+        """End the install, then remove its bridge: with the install ended
+        first, the bridge deletes the account as it goes. Each failure is
+        logged and the other still tried. A bridge left behind reads nothing
+        once the install has ended, and a link again takes it if the install
+        stays."""
+        try:
+            async with tenant_session(self._session_factory, link.tenant_id) as session:
+                await self._installs.end(
+                    session, install_id=install_id, status=INSTALL_DISCONNECTED
+                )
+                await session.commit()
+        except Exception:
+            logger.exception(
+                "Could not end Signal install %s, whose bridge %s could not be "
+                "pointed at",
+                install_id,
+                bridge_id,
+            )
+        try:
+            await self._lifecycle.remove(bridge_id)
+        except Exception:
+            logger.exception(
+                "Could not remove bridge %s, registered for Signal install %s "
+                "and never pointed at; delete it under Messaging apps",
+                bridge_id,
+                install_id,
+            )
+
+    async def _point_at(
+        self,
+        link: _Link,
+        account: SignalAccount,
+        install_id: str,
+        bridge_id: str,
+        created_by: str,
+    ) -> None:
+        """Point the install and the flow at the bridge, and record that the
+        workspace connected the account."""
         async with tenant_session(self._session_factory, link.tenant_id) as session:
             await self._installs.attach_bridge(
-                session, install_id=install_id, bridge_id=bridge.id
+                session, install_id=install_id, bridge_id=bridge_id
             )
             await record_audit_event(
                 session,
@@ -932,14 +1027,13 @@ class SignalLinks:
                     "platform": PLATFORM,
                     "external_workspace_id": account.aci,
                     "workspace_name": bridge_name(account),
-                    "bridge_id": bridge.id,
+                    "bridge_id": bridge_id,
                     "scopes": "",
                     "link_flow_id": link.id,
                 },
             )
-            await self._flows.set_bridge(session, link.id, bridge.id)
+            await self._flows.set_bridge(session, link.id, bridge_id)
             await session.commit()
-        return bridge.id
 
     async def _discard(
         self, link: _Link, account: SignalAccount, discard: _Discard

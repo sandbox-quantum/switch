@@ -47,6 +47,7 @@ from switch_core.bridges.collaboration.rocketchat.adapter import (
 )
 from switch_core.bridges.collaboration.rocketchat.realtime import MY_MESSAGES
 from switch_core.bridges.collaboration.signal.adapter import (
+    AccountHolder,
     SignalAdapter,
     SignalConnectionConfig,
 )
@@ -1489,6 +1490,13 @@ async def _signal_harness(monkeypatch: pytest.MonkeyPatch) -> AdapterContractHar
     adapter.set_outbound_policy(OutboundPolicy.parse(""))
     adapter.set_listening(True)
     adapter.set_hold_check(lambda: True)
+    adapter.set_tenant_id("t-1")
+    adapter.set_bridge_id("bridge-1")
+
+    async def holder_of(tenant_id: str, aci: str, bridge_id: str) -> AccountHolder:
+        return "this_connection"
+
+    adapter.set_install_check(holder_of)
 
     async def linked_member(aci: str) -> bool:
         return aci == alice

@@ -428,25 +428,37 @@ class TestErasing:
         assert await erase_once(failing, [TENANT_ZERO_ID]) is True
         assert await erase_once(failing, [TENANT_ZERO_ID]) is False
 
-    async def test_a_failure_after_the_identity_is_gone_does_not_fail_the_request(
+    async def test_a_bridge_that_could_not_forget_them_is_said_in_the_request(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
+        """What the platform side keeps (a Signal account's contact) is left
+        when forgetting it fails, and nothing redoes it: the request says so,
+        naming the connection and not the person, and still erases the rest."""
+
         class _BrokenBridges(_Bridges):
             async def forget_human(self, *args: str) -> None:
-                raise RuntimeError("bridge unreachable")
+                raise RuntimeError("bridge unreachable for U-ana")
 
         async with session_factory() as session:
-            person = await _person(session, await _bridge(session), "ana")
+            bridge = await _bridge(session)
+            ana = await _person(session, bridge, "ana")
+            bea = await _person(session, bridge, "bea")
             await session.commit()
-            person_id = person.id
-        await _queue(session_factory, [person_id])
+            ids = [ana.id, bea.id]
+        await _queue(session_factory, ids)
 
         finished = await ErasureService(
             session_factory, _Clients(), _BrokenBridges()
         ).work_once(datetime.now(UTC))
 
         assert finished is not None
-        assert (finished.state, finished.identities_erased) == ("done", 1)
+        assert (finished.state, finished.identities_erased) == ("failed", 2)
+        assert finished.error is not None
+        assert finished.error.count("Acme Slack connection could not forget") == 1
+        assert "ana" not in finished.error and "bea" not in finished.error
+        async with session_factory() as session:
+            assert await session.get(ExternalUser, ids[0]) is None
+            assert await session.get(ExternalUser, ids[1]) is None
 
     async def test_a_request_left_running_by_a_dead_process_is_finished(
         self, session_factory: async_sessionmaker[AsyncSession]

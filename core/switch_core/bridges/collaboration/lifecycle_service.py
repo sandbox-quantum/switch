@@ -611,12 +611,54 @@ class CollaborationBridgeLifecycleService:
     async def forget_human(
         self, bridge_id: str, external_user_id: str, transport_user_id: str
     ) -> None:
-        """Tell a running bridge that one of its people was erased. A bridge
-        that is not running has nothing in memory, and loads from the database
-        when it starts."""
+        """Tell a bridge that one of its people was erased: a running one
+        drops them from memory and forgets them on its platform side. One not
+        running here has nothing in memory, and loads from the database when
+        it starts, but its platform side may still keep them
+        (`keeps_people_on_platform`): an adapter built from its row, never
+        started, forgets them there. Raises when that can't be done."""
         bridge = self.get(bridge_id)
         if bridge is not None:
             await bridge.forget_human(external_user_id, transport_user_id)
+            return
+        if bridge_id in self._bridges:
+            raise ValueError(f"Bridge not found: {bridge_id}")
+        await self._forget_off_bridge(bridge_id, external_user_id)
+
+    async def _forget_off_bridge(self, bridge_id: str, external_user_id: str) -> None:
+        tenant_id = require_tenant_id()
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            row = await self._bridge_store.get(session, bridge_id)
+        if row is None:
+            logger.warning(
+                "Bridge %s no longer exists, so identity %s was not forgotten on "
+                "its platform side",
+                bridge_id,
+                external_user_id,
+            )
+            return
+        adapter_cls = self._adapter_registry.get(row.type)
+        config_cls = self._config_registry.get(row.type)
+        if adapter_cls is None or config_cls is None:
+            raise ValueError(f"Unknown bridge type: {row.type}")
+        if not adapter_cls.keeps_people_on_platform:
+            return
+        logger.info(
+            "Bridge %s is not running in this process; forgetting identity %s on "
+            "its platform side without it",
+            bridge_id,
+            external_user_id,
+        )
+        adapter = adapter_cls(  # type: ignore[call-arg]
+            config=config_cls.model_validate(row.connection_config or {})
+        )
+        adapter.set_listening(False)
+        adapter.set_tenant_id(tenant_id)
+        adapter.set_bridge_id(bridge_id)
+        adapter.set_outbound_policy(self._config.outbound_policy)
+        for listener in self._bridge_starting_listeners:
+            listener(adapter)
+        await adapter.forget_person(external_user_id)
 
     def get_adapter(self, bridge_id: str) -> PlatformAdapter | None:
         """The live adapter for a running bridge, if it is the bound tenant's,
@@ -630,7 +672,8 @@ class CollaborationBridgeLifecycleService:
     def add_bridge_starting_listener(
         self, listener: Callable[[PlatformAdapter], None]
     ) -> None:
-        """Be handed each bridge's adapter as it starts, before it runs.
+        """Be handed each bridge's adapter as it starts, before it runs, and
+        each adapter built only to forget an erased person (`forget_human`).
 
         For whatever the adapter needs from outside itself before its first
         move — a bridge on a shared connection is given that connection here,

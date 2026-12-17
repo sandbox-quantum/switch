@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
+import hmac
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
@@ -43,6 +45,7 @@ from switch_core.bridges.collaboration.session.renderers import (
 )
 from switch_core.bridges.collaboration.signal import daemon as daemon_module
 from switch_core.bridges.collaboration.signal.adapter import (
+    AccountHolder,
     SignalAdapter,
     SignalConnectionConfig,
 )
@@ -75,6 +78,8 @@ BOB = "bbbbbbbb-2222-4222-8222-222222222222"
 STRANGER = "cccccccc-3333-4333-8333-333333333333"
 GROUP = "dGVhbS1ncm91cC1vbmU="
 GROUP_CHANNEL = f"group.{GROUP}"
+TENANT = "t-1"
+BRIDGE = "bridge-1"
 
 
 class FastSignalAdapter(SignalAdapter):
@@ -132,6 +137,15 @@ class Bridge:
     reactions: list[InboundReaction] = field(default_factory=list)
     saved: list[dict[str, object]] = field(default_factory=list)
     relayed: list[dict[str, str]] = field(default_factory=list)
+    #: Who the installer says holds a shared connection's account.
+    holder: AccountHolder = "this_connection"
+    holder_asked: list[tuple[str, str, str]] = field(default_factory=list)
+
+    async def holder_of(
+        self, tenant_id: str, account: str, bridge_id: str
+    ) -> AccountHolder:
+        self.holder_asked.append((tenant_id, account, bridge_id))
+        return self.holder
 
     def texts(self) -> list[str]:
         return [str(p.get("message")) for p in self.fake.sent("send")]
@@ -188,15 +202,25 @@ async def connect(
     listening: bool = True,
     attach: bool = True,
     daemon: SignalDaemon | None = None,
+    holder: AccountHolder = "this_connection",
 ) -> Bridge:
     """A started adapter wired as the bridge core wires it, on `fake`.
     Own mode unless `config` says otherwise; confirmed unless `state` does.
     A shared connection is handed `daemon`, or one on `fake` itself."""
     config = own_config(fake) if config is None else config
     adapter = FastSignalAdapter(config=SignalConnectionConfig.model_validate(config))
-    b = Bridge(adapter=adapter, fake=fake, bridged=set(bridged), linked=set(linked))
+    b = Bridge(
+        adapter=adapter,
+        fake=fake,
+        bridged=set(bridged),
+        linked=set(linked),
+        holder=holder,
+    )
     if config.get("event_delivery") == "shared" and attach:
         adapter.attach_shared_connection(daemon or fake.daemon())
+        adapter.set_install_check(b.holder_of)
+    adapter.set_tenant_id(TENANT)
+    adapter.set_bridge_id(BRIDGE)
     adapter.set_listening(listening)
     adapter.set_hold_check(lambda: b.holds)
     adapter.set_outbound_policy(OutboundPolicy.parse("signal-cli.test"))
@@ -231,7 +255,7 @@ async def connect(
         on_user_joined=recorder(b.user_joins),
         on_app_joined=recorder(b.app_joins),
     )
-    if listening and adapter._session is not None:
+    if listening and adapter._session is not None and holder == "this_connection":
         await until(lambda: fake.connected(ACCOUNT))
     return b
 
@@ -332,6 +356,13 @@ def settled_card() -> RequestCard:
 
 def timestamp_of(ref: str) -> int:
     return int(ref.split(":", 1)[0])
+
+
+def told_mark(channel_id: str) -> str:
+    """What `disappearing_told` keeps for a chat told on `BRIDGE`."""
+    return hmac.new(BRIDGE.encode(), channel_id.encode(), hashlib.sha256).hexdigest()[
+        :32
+    ]
 
 
 class TestDeclarations:
@@ -584,7 +615,24 @@ class TestInbound:
         b.fake.deliver(ACCOUNT, b.fake.message(ALICE, "two", expiresInSeconds=3600))
         await until(lambda: len(b.messages) == 2)
         assert sum("disappearing messages" in t for t in b.texts()) == 1
-        assert b.adapter.adapter_state["disappearing_told"] == [ALICE]
+        assert b.adapter.adapter_state["disappearing_told"] == [told_mark(ALICE)]
+        assert ALICE not in str(b.saved)
+
+    async def test_chat_ids_an_earlier_build_kept_are_dropped(
+        self, running: Open
+    ) -> None:
+        b = await running(
+            state={**confirmed_state(), "disappearing_told": [ALICE, GROUP_CHANNEL]}
+        )
+        b.fake.deliver(ACCOUNT, b.fake.message(ALICE, "one", expiresInSeconds=3600))
+        await until(
+            lambda: (
+                b.adapter.adapter_state["disappearing_told"] != [ALICE, GROUP_CHANNEL]
+            )
+        )
+        assert sum("disappearing messages" in t for t in b.texts()) == 1
+        assert b.adapter.adapter_state["disappearing_told"] == [told_mark(ALICE)]
+        assert ALICE not in str(b.saved)
 
     async def test_strangers_and_contacts_are_told_nothing_switch_cant_carry(
         self, running: Open, fake: FakeSignalCli
@@ -1592,6 +1640,46 @@ class TestPeopleAndChannels:
         with pytest.raises(ValueError):
             await b.adapter.forget_person(ALICE_NUMBER)
 
+    async def test_erasing_a_person_drops_their_handle(self, running: Open) -> None:
+        b = await running()
+        handle = b.adapter._remember(ALICE, "Alice")
+        await b.adapter.forget_person(ALICE)
+        assert ALICE not in b.adapter._handles
+        assert handle not in b.adapter._people
+
+    @pytest.mark.parametrize(
+        ("config", "account"), [("shared", ACCOUNT), ("own", NUMBER)]
+    )
+    async def test_a_connection_that_never_started_still_forgets_them(
+        self, fake: FakeSignalCli, config: str, account: str
+    ) -> None:
+        """Where an erasure runs, the bridge may not be running: its start
+        failed, or it is still starting. A copy built from its row and never
+        started reaches the account, the official app's through the daemon
+        handed to it, an own connection's daemon for this call alone."""
+        adapter = SignalAdapter(
+            config=SignalConnectionConfig.model_validate(
+                shared_config() if config == "shared" else own_config(fake)
+            )
+        )
+        adapter.set_outbound_policy(OutboundPolicy.parse("signal-cli.test"))
+        if config == "shared":
+            adapter.attach_shared_connection(fake.daemon())
+        await adapter.forget_person(ALICE)
+        assert fake.sent("removeContact") == [
+            {"recipient": ALICE, "forget": True, "account": account}
+        ]
+
+    async def test_without_the_servers_daemon_forgetting_them_fails_loudly(
+        self, fake: FakeSignalCli
+    ) -> None:
+        adapter = SignalAdapter(
+            config=SignalConnectionConfig.model_validate(shared_config())
+        )
+        with pytest.raises(RuntimeError, match="not turned on here"):
+            await adapter.forget_person(ALICE)
+        assert fake.sent("removeContact") == []
+
     async def test_the_lobby_hello_points_at_linking(self, running: Open) -> None:
         b = await running()
         assert "isn't linked to your Switch account" in b.adapter.lobby_notice("start")
@@ -1731,6 +1819,34 @@ class TestHealth:
         b = await running()
         await b.adapter.withdraw()
         assert fake.sent("deleteLocalAccountData") == []
+
+    async def test_withdrawing_leaves_an_account_another_connection_holds(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        """A leftover connection deleted after its account was linked into
+        another workspace must not take the account from that one."""
+        b = await running(config=shared_config(), holder="another_connection")
+        await b.adapter.withdraw()
+        assert fake.sent("deleteLocalAccountData") == []
+        assert ACCOUNT in fake.accounts
+        assert (TENANT, ACCOUNT, BRIDGE) in b.holder_asked
+
+    @pytest.mark.parametrize("holder", ["nobody", "another_connection"])
+    async def test_a_connection_that_lost_its_install_reads_nothing(
+        self, running: Open, fake: FakeSignalCli, holder: AccountHolder
+    ) -> None:
+        """A bridge can outlive its install, and the account come back under
+        the same ACI in another workspace: no stream is opened for it until
+        its own install holds the account again."""
+        b = await running(config=shared_config(), holder=holder)
+        await until(lambda: len(b.holder_asked) >= 3)
+        assert not fake.connected(ACCOUNT)
+        attention = await b.adapter.attention()
+        assert attention is not None and "no longer reads" in attention
+
+        b.holder = "this_connection"
+        await until(lambda: fake.connected(ACCOUNT))
+        assert "no longer reads" not in (await b.adapter.attention() or "")
 
 
 class TestNumberless:

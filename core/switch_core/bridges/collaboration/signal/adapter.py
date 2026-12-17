@@ -34,6 +34,8 @@ import asyncio
 import base64
 import binascii
 import contextlib
+import hashlib
+import hmac
 import logging
 import mimetypes
 import re
@@ -196,8 +198,17 @@ _TELL_EVERY_SECONDS = 86_400.0
 _PEOPLE_KEPT = 10_000
 _REFS_KEPT = 512
 _TOLD_KEPT = 1_000
+#: What `disappearing_told` keeps for each chat (`_told_mark`). Anything else
+#: there, such as a chat id an earlier build kept, is dropped when read.
+_TOLD_MARK = re.compile(r"^[0-9a-f]{32}$")
 
 _ReceiptKind = Literal["read", "viewed"]
+
+#: Who holds a shared connection's account now, as that connection sees it
+#: (`set_install_check`): its own install, which may not point at the bridge
+#: yet while the install flow sets it up; no install at all; or another
+#: connection's install, in this workspace or another.
+AccountHolder = Literal["this_connection", "nobody", "another_connection"]
 
 
 @dataclass
@@ -244,6 +255,7 @@ class SignalAdapter(PlatformAdapter):
     lobby_notice_every_seconds: ClassVar[float] = 86_400.0
     lobby_notices_per_day: ClassVar[int | None] = 20
     persists_adapter_state: ClassVar[bool] = True
+    keeps_people_on_platform: ClassVar[bool] = True
 
     #: Whether a single-choice card in a direct chat is a poll, as it is in a
     #: group, or numbered text only.
@@ -280,9 +292,14 @@ class SignalAdapter(PlatformAdapter):
         # What a workspace admin has to do, by kind (`attention`).
         self._attentions: dict[str, str] = {}
         self._tenant_id: str | None = None
+        self._bridge_id: str | None = None
         # Whether the official app's health check wants this account linked
         # again (`set_relink_check`), and when that was last asked.
         self._relink_check: Callable[[str, str], Awaitable[bool]] | None = None
+        # Who holds a shared connection's account now (`set_install_check`).
+        self._install_check: (
+            Callable[[str, str, str], Awaitable[AccountHolder]] | None
+        ) = None
         self._relink_needed = False
         self._relink_asked_at: float | None = None
         # Each person's handle by ACI, and back, for mentions both ways.
@@ -494,6 +511,7 @@ class SignalAdapter(PlatformAdapter):
             for kind in (
                 "pre_v5",
                 "no_daemon",
+                "not_installed",
                 "stream_stopped",
                 "link_again",
                 "captcha",
@@ -534,12 +552,43 @@ class SignalAdapter(PlatformAdapter):
     def set_tenant_id(self, tenant_id: str) -> None:
         self._tenant_id = tenant_id
 
+    def set_bridge_id(self, bridge_id: str) -> None:
+        self._bridge_id = bridge_id
+
     def set_relink_check(self, check: Callable[[str, str], Awaitable[bool]]) -> None:
         """How a connection on the official app asks whether the server's
         health check found its account gone and wants it linked again:
         `check(tenant_id, aci)`. From the installer's bridge-starting
         listener, beside `attach_shared_connection`."""
         self._relink_check = check
+
+    def set_install_check(
+        self, check: Callable[[str, str, str], Awaitable[AccountHolder]]
+    ) -> None:
+        """How a connection on the official app asks who holds its account
+        now: `check(tenant_id, aci, bridge_id)`. Asked before its stream is
+        opened and before it deletes the account. From the installer's
+        bridge-starting listener, beside `attach_shared_connection`."""
+        self._install_check = check
+
+    def _require_install_check(self) -> None:
+        if (
+            self._install_check is None
+            or self._tenant_id is None
+            or self._bridge_id is None
+        ):
+            raise RuntimeError(
+                "set_install_check, set_tenant_id and set_bridge_id were not all "
+                "called before a connection on the official Signal app started"
+            )
+
+    async def _account_holder(self) -> AccountHolder:
+        self._require_install_check()
+        assert self._install_check is not None
+        assert self._tenant_id is not None and self._bridge_id is not None
+        return await self._install_check(
+            self._tenant_id, self._aci or self._config.account, self._bridge_id
+        )
 
     @property
     def on_server_daemon(self) -> bool:
@@ -696,24 +745,55 @@ class SignalAdapter(PlatformAdapter):
         its keys, sessions and messages. An own connection's daemon is the
         workspace's, and the account on it is left as it is. The installer
         has usually deleted it already (`SignalInstaller.release`), and
-        deleting it again succeeds."""
+        deleting it again succeeds. Never once another connection's install
+        holds the account: a leftover connection deleted after the account
+        was linked again elsewhere would take it from that connection."""
         if not self._config.shared or self._daemon is None:
             return
-        await self._daemon.delete_local_account_data(self._aci or self._config.account)
+        account = self._aci or self._config.account
+        if await self._account_holder() == "another_connection":
+            logger.warning(
+                "Left Signal account %s on the server's daemon as bridge %s is "
+                "removed: another connection's install holds it now",
+                account,
+                self._bridge_id,
+            )
+            return
+        await self._daemon.delete_local_account_data(account)
 
     async def forget_person(self, external_user_id: str) -> None:
         """Forget the person on this connection's account only
         (`removeContact --forget`): their profile, keys and sessions as the
-        daemon keeps them. A connection that never reached its account has
-        nothing of them."""
-        if self._daemon is None or self._aci is None:
-            return
+        daemon keeps them. Needs no start: an erasure asks a copy that never
+        started where the bridge isn't running, and an own connection's
+        daemon is then reached for this call alone. Raises when the account
+        can't be reached, so the erasure says so."""
         recipient = normalize_aci(external_user_id)
         if recipient is None:
             raise ValueError(
                 f"Signal people are known by their ACI, not {external_user_id!r}"
             )
-        await self._daemon.forget_contact(self._aci, recipient)
+        self._handles.pop(recipient, None)
+        for handle in [h for h, aci in self._people.items() if aci == recipient]:
+            del self._people[handle]
+        account = self._aci or self._config.account
+        if self._daemon is not None:
+            await self._daemon.forget_contact(account, recipient)
+            return
+        if self._config.shared:
+            raise RuntimeError(
+                "This connection uses the server's official Signal app, which "
+                "is not turned on here, so its account can't be reached to "
+                "forget this person"
+            )
+        assert self._config.daemon_url is not None
+        daemon = SignalDaemon.for_workspace(
+            self._config.daemon_url, self._config.daemon_secret, self.outbound_policy
+        )
+        try:
+            await daemon.forget_contact(account, recipient)
+        finally:
+            await daemon.aclose()
 
     async def _resolve_account(self) -> bool:
         """Find the account on the daemon. False, with an attention, when an
@@ -867,6 +947,7 @@ class SignalAdapter(PlatformAdapter):
         while True:
             try:
                 await self._until_held()
+                await self._until_installed()
                 if self._session is None and not await self._resolve_account():
                     await asyncio.sleep(backoff)
                     backoff = min(backoff * 2, self.max_backoff_seconds * 10)
@@ -954,6 +1035,49 @@ class SignalAdapter(PlatformAdapter):
             "stream for %s",
             self._aci or self._config.account,
         )
+
+    async def _until_installed(self) -> None:
+        """Wait, with no stream open, while a connection on the official app
+        does not hold its account: its install ended, or another
+        connection's install holds the account now. A bridge can outlive
+        its install, when removing it fails after the install has ended, and
+        the account can come back under the same ACI, linked into another
+        workspace: a stream opened then would read that workspace's
+        messages. A failure to ask opens no stream either."""
+        if not self._config.shared:
+            return
+        self._require_install_check()
+        wait = self.first_backoff_seconds
+        while True:
+            try:
+                holder = await self._account_holder()
+            except Exception:
+                logger.exception(
+                    "Could not read whether bridge %s still holds Signal account "
+                    "%s; not opening its stream until it can",
+                    self._bridge_id,
+                    self._aci or self._config.account,
+                )
+            else:
+                if holder == "this_connection":
+                    self._attentions.pop("not_installed", None)
+                    return
+                if "not_installed" not in self._attentions:
+                    logger.warning(
+                        "Not reading Signal account %s for bridge %s: %s",
+                        self._aci or self._config.account,
+                        self._bridge_id,
+                        "no install holds it"
+                        if holder == "nobody"
+                        else "another connection's install holds it",
+                    )
+                self._attentions["not_installed"] = (
+                    "Signal was disconnected from this connection, so Switch no "
+                    "longer reads its account. Delete this connection under "
+                    "Messaging apps."
+                )
+            await asyncio.sleep(wait)
+            wait = min(wait * 2, self.max_backoff_seconds)
 
     def _stored_position(self) -> str | None:
         position = self.adapter_state.get("last_event_id")
@@ -1323,12 +1447,17 @@ class SignalAdapter(PlatformAdapter):
     async def _tell_disappearing(self, channel_id: str, source: str) -> None:
         """Say once in a chat that disappearing messages don't disappear from
         Switch: in a group with a room, or in a linked member's direct chat.
-        Never to a stranger (`_tell_member`)."""
+        Never to a stranger (`_tell_member`). The chats told are kept as
+        `_told_mark`s, never their ids: a direct chat's id is the person's
+        ACI, which the bridge's row would keep past their erasure."""
         told = self.adapter_state.get("disappearing_told")
         told_list = (
-            [c for c in told if isinstance(c, str)] if isinstance(told, list) else []
+            [c for c in told if isinstance(c, str) and _TOLD_MARK.fullmatch(c)]
+            if isinstance(told, list)
+            else []
         )
-        if channel_id in told_list:
+        mark = self._told_mark(channel_id)
+        if mark in told_list:
             return
         if _group_id(channel_id) is not None:
             if not self._is_bridged(channel_id):
@@ -1343,13 +1472,20 @@ class SignalAdapter(PlatformAdapter):
             None,
         )
         try:
-            await self._save_state(
-                disappearing_told=[*told_list, channel_id][-_TOLD_KEPT:]
-            )
+            await self._save_state(disappearing_told=[*told_list, mark][-_TOLD_KEPT:])
         except Exception:
             logger.exception(
                 "Could not remember that Signal chat %s was told", channel_id
             )
+
+    def _told_mark(self, channel_id: str) -> str:
+        """A chat's id hashed with this bridge's id as the key: the same chat
+        gives the same mark on this bridge, and a mark gives back no chat id."""
+        if self._bridge_id is None:
+            raise RuntimeError("set_bridge_id was not called before start")
+        return hmac.new(
+            self._bridge_id.encode(), channel_id.encode(), hashlib.sha256
+        ).hexdigest()[:32]
 
     def _count_stale(self, channel_id: str) -> None:
         self._stale[channel_id] = self._stale.get(channel_id, 0) + 1
