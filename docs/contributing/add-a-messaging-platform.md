@@ -148,9 +148,14 @@ returned by the API and goes with the connection.
 
 - Before `start`, the lifecycle hands the stored value to `set_adapter_state`;
   read it back as `self.adapter_state`.
-- Save with `await self.save_adapter_state(state)`, which replaces the whole
-  value. It writes only while this process still holds the bridge, and raises
-  when it can't, so save from the holder and handle the failure.
+- Save with `await self.update_adapter_state(changes)`, which writes `changes`
+  over the stored value as it stands when the save's turn comes, so two tasks
+  saving different keys (a stream position, a code) both land. Use
+  `save_adapter_state(state)` only to replace the whole value on purpose: a
+  whole value built from an earlier `self.adapter_state` puts back whatever a
+  save in between changed. Either writes only while this process still holds
+  the bridge, and raises when it can't, so save from the holder and handle
+  the failure.
 
 ### Platforms anyone can reach
 
@@ -247,13 +252,25 @@ writing one. There are three kinds:
   back with a code (Slack, Microsoft Teams, Discord).
 - **Claim** (`installs_by_claim`): someone adds the bot to a chat and posts a
   code there (Telegram).
-- **Link**: the server holds the platform account itself, as a linked device
-  of the team's phone, and the admin scans a QR code with that phone (Signal).
-  `GET /gateway/messaging-apps` lists such a platform under `linkable`, the
-  link routes are the same for every platform
+- **Link** (`installs_by_link`): the server holds the platform account
+  itself, as a linked device of the team's phone, and the admin scans a QR
+  code with that phone (Signal). `GET /gateway/messaging-apps` lists such a
+  platform under `linkable`, the link routes are the same for every platform
   (`/gateway/messaging-apps/{platform}/links`), and Console and the dashboard
   draw one shared panel for it: the code and its countdown, then the phone's
-  confirmation. A linkable platform needs no Console code of its own.
+  confirmation. A linkable platform needs no Console code of its own, but it
+  needs all of these on the server:
+  - its installer sets `installs_by_link = True`, and its `release` lets go
+    of the account's keys on every disconnect;
+  - a `DeviceLinks` (`bridges/collaboration/device_links.py`) that starts,
+    reads and cancels a link, put in the `device_links` map that `main.py`
+    hands the gateway, keyed by the platform. Register it wherever the
+    platform is offered, with or without the server's own app, since a
+    workspace may link a phone to an account of its own; the link routes
+    answer 404 for a platform with none;
+  - its adapter registered (section 4), and its feature flag on where it has
+    one: a platform whose adapter isn't registered is neither listed nor
+    linked.
 
 A connection on an official app that shares one connection to the platform
 (Telegram's bot, Signal's daemon) is handed it before `start`, through

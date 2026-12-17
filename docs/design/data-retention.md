@@ -191,7 +191,11 @@ On the daemon's volume (`/var/lib/signal-cli`), for each linked account:
 
 The image keeps message bodies out of its logs: signal-cli runs with
 `--no-receive-stdout`, and its token proxy keeps no access log, since a
-request's address can name an account.
+request's address can name an account. signal-cli also runs with
+`--scrub-log`, so the phone numbers, ACIs and group ids it does log (the
+team phone's own number when it links, say) show only their last two digits
+or characters, and the proxy's error lines leave out the account a request
+named.
 
 What is deleted, for the official app:
 

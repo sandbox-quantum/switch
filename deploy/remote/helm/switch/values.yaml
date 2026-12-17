@@ -967,8 +967,9 @@ switchCore:
   # switch-signal-cli container (signal-cli behind its token proxy) you run
   # yourself. Set both, or neither; with signal.enabled (below) the chart runs
   # the daemon itself and wires switch-core to it, and setting these as well
-  # is refused at render time. Set, they are what offers the official Signal
-  # app to every workspace.
+  # is refused at render time. Set, they point the official Signal app at
+  # that daemon; Signal is offered only with signal_messaging in
+  # featureFlags.enabled as well.
   signal:
     # SIGNAL_DAEMON_URL, the token proxy's address, e.g.
     # http://switch-signal.signal.svc:8080.
@@ -1421,11 +1422,13 @@ decision:
 # workspace's linked account, behind a token proxy. Off by default. When on,
 # the chart runs one pod of the switch-signal-cli image, points switch-core at
 # it (SIGNAL_DAEMON_URL and SIGNAL_DAEMON_SECRET; leave switchCore.signal
-# empty), which offers the official Signal app to every workspace, and admits
-# only switch-core to it:
+# empty) for the official Signal app, and admits only switch-core to it.
+# Signal is offered only with signal_messaging in
+# switchCore.featureFlags.enabled as well; the chart doesn't add it.
 #
 #   signal  Caddy on :8080 requires the token on everything but /healthz and
-#           passes requests to signal-cli on 127.0.0.1 inside the pod. The
+#           passes requests to signal-cli on 127.0.0.1 inside the pod.
+#           /healthz, for the probes, asks signal-cli whether it is up. The
 #           Service exposes :8080 and no other port.
 #
 # One replica, always: the volume holds each linked account's keys, and two
@@ -1467,10 +1470,11 @@ signal:
   # The data volume (/var/lib/signal-cli): every linked account's keys,
   # sessions and contacts, and attachments for the hour before they are
   # pruned. Kept when the release is uninstalled (helm.sh/resource-policy:
-  # keep), since deleting it unlinks every workspace. Not backed up: a copy
-  # would be a second copy of every account's keys, and a restored one would
-  # be stale. Empty storageClass uses global.storageClass; the keys are kept
-  # in plain files, so use a class that encrypts at rest.
+  # keep), since deleting it unlinks every workspace. Labelled so that Velero
+  # leaves it out of backups (BACKUP.md): a backup would be a second copy of
+  # every account's keys, and a restored one would be stale. Empty
+  # storageClass uses global.storageClass; the keys are kept in plain files,
+  # so use a class that encrypts at rest.
   persistence:
     size: 5Gi
     storageClass: ""

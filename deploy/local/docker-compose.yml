@@ -306,6 +306,9 @@ services:
     image: switch-signal-cli:local
     platform: linux/amd64
     profiles: ["signal"]
+    # The container exits when signal-cli or its proxy stops (running out of
+    # heap included), so that it is started again rather than left down.
+    restart: unless-stopped
     ports:
       - "127.0.0.1:${SIGNAL_PORT:-8240}:8080"
     environment:

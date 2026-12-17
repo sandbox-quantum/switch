@@ -1,6 +1,8 @@
 {{- if .Values.signal.enabled }}
 # Every linked account's keys. Kept when the release is uninstalled: deleting
-# it unlinks every workspace's Signal account at once.
+# it unlinks every workspace's Signal account at once. Left out of Velero
+# backups (BACKUP.md): a backup would be a second copy of every key, and a
+# restored one is stale.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -8,6 +10,7 @@ metadata:
   labels:
     {{- include "switch.labels" . | nindent 4 }}
     {{- include "switch.signalSelectorLabels" . | nindent 4 }}
+    velero.io/exclude-from-backup: "true"
   annotations:
     helm.sh/resource-policy: keep
 spec:

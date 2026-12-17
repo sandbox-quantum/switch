@@ -2925,12 +2925,10 @@ async def _shutdown(
     provisioning: Provisioning,
     discord_gateway: DiscordGatewayClient | None,
     teams_app: TeamsSharedApp | None,
-    # Defaulted so a caller with no Telegram or Signal app, as the
-    # shutdown-order tests are, need not name them; `run` always passes all.
-    telegram_app: TelegramAppClient | None = None,
-    telegram_app_task: asyncio.Task[None] | None = None,
-    signal_links: SignalLinks | None = None,
-    signal_installer: SignalInstaller | None = None,
+    telegram_app: TelegramAppClient | None,
+    telegram_app_task: asyncio.Task[None] | None,
+    signal_links: SignalLinks | None,
+    signal_installer: SignalInstaller | None,
 ) -> None:
     logger.info("Shutting down...")
     begin_draining()

@@ -128,11 +128,12 @@ Use either:
     to two minutes.
 
   Switch's image runs signal-cli with these options, which we recommend:
-  `--trust-new-identities always` (before `daemon`), then `daemon
+  `--scrub-log --trust-new-identities always` (before `daemon`), then `daemon
   --receive-mode on-connection --no-receive-stdout --sse-keepalive-interval 5
   --ignore-avatars --ignore-stickers --ignore-stories`.
   `--no-receive-stdout` matters most: without it signal-cli writes every
   message it receives, body and sender's number included, to its log.
+  `--scrub-log` masks the phone numbers and ids it still logs.
   signal-cli also never deletes downloaded attachments, so prune its
   `attachments` folder. Switch takes an event stream that sends nothing for
   45 seconds, keepalives included, for a dead connection and opens it again,
@@ -375,7 +376,8 @@ Signal also needs `signal_messaging` in `FEATURE_FLAGS_ENABLED`.
 ### The token
 
 The token proxy refuses every request without `Authorization: Bearer
-<token>`, except `/healthz`, which it answers itself for probes. The token is
+<token>`, except `/healthz`, for probes, which asks signal-cli only whether
+it is up and reads nothing. The token is
 the daemon's whole access control: whoever holds it can read and send as
 every linked account.
 
@@ -398,8 +400,8 @@ which are deleted an hour after download.
 - **Encrypt it at rest.** signal-cli keeps the keys in plain files, so give
   `signal.persistence.storageClass` a class that encrypts.
 - **Don't back it up.** A backup is a second copy of every account's keys, and
-  a restored one is stale. If the volume is lost, each workspace links its
-  phone again.
+  a restored one is stale. The chart labels it so that Velero leaves it out.
+  If the volume is lost, each workspace links its phone again.
 - It is kept when the release is uninstalled. Deleting it unlinks every
   workspace.
 - **One replica, always.** Two daemons on the volume would be two copies of
@@ -420,15 +422,25 @@ which are deleted an hour after download.
   container exits with status 78 and says so.
 - It runs as user 10001 with a read-only root filesystem. If signal-cli or the
   proxy stops, the container exits, so a running container is both.
+  Kubernetes starts it again, and so does compose (`restart:
+  unless-stopped`).
 - Memory: the chart requests 384Mi and limits it to 1Gi; signal-cli's heap is
   held to half the limit. Running out of heap ends the container.
-- **Logs** carry no message bodies or sender numbers: signal-cli runs with
-  `--no-receive-stdout`, and the proxy keeps no access log, since a request's
-  address can name an account.
+- **Logs** carry no message bodies. signal-cli runs with
+  `--no-receive-stdout`, so it doesn't log the messages it receives, and with
+  `--scrub-log`, so the phone numbers, ACIs and group ids it does log (the
+  team phone's number when it links or fails to load, for instance) show only
+  their last two digits or characters. The proxy keeps no access log, and
+  its error lines, written when signal-cli doesn't answer, leave out the
+  account a request named.
 
 ### Health
 
-- The chart's probes ask the proxy's `/healthz`.
+- The chart's probes ask `/healthz`, which signal-cli answers once it has
+  loaded every account and is listening; until then the proxy answers 502.
+  Loading takes longer the more accounts the daemon holds, so the startup
+  probe allows five minutes. A daemon that stops answering fails the
+  liveness probe and is restarted.
 - An outage of the server's daemon is the operator's, not each workspace's:
   a connection on the official app doesn't raise an attention when the daemon
   is down or doesn't list its account. switch-core logs it as an error and
@@ -470,15 +482,20 @@ and gives the same steps, to send to the workspace's daemon.
 
 signal-cli loads every account when it starts. If one account's files are
 corrupt, the daemon doesn't start, and Signal is down for every workspace on
-the server. The container exits and restarts, and its log names the account
-that failed. To bring the others back:
+the server. The container exits and is started again, failing the same way
+each time. Its log names the account that failed, masked to the last two
+digits of its number (or characters of its ACI), as in
+`Failed to load +*********67`. To bring the others back:
 
 1. Stop the daemon (`kubectl scale deploy/<release>-signal --replicas=0`, or
    stop the compose service) and open the volume from a one-off pod or
-   container that mounts it, as user 10001.
-2. In `data/accounts.json`, find the entry for that account (by its number or
-   ACI) and note its `path`. The account's files are `data/<path>` and the
-   folder `data/<path>.d`.
+   container of the same image that mounts it, as user 10001, with a `/tmp`
+   that allows executables.
+2. In `data/accounts.json`, find the entry whose number (or ACI) ends that
+   way and note its `path`. If more than one does, run `signal-cli --data-dir
+   /var/lib/signal-cli listAccounts` there: it loads every account as the
+   daemon does, and names the one that fails in full. The account's files
+   are `data/<path>` and the folder `data/<path>.d`.
 3. Move both out of `data/` to somewhere outside the daemon's reach, and
    remove the entry from `accounts.json`.
 4. Start the daemon again.

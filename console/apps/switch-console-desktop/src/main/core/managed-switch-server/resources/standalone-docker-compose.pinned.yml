@@ -302,6 +302,9 @@ services:
     image: ${SWITCH_REGISTRY:-ghcr.io}/${SWITCH_IMAGE_NAMESPACE:-sandbox-quantum}/switch-signal-cli:${SWITCH_VERSION:?required, set it in .env, there is no default}
     platform: linux/amd64
     profiles: ["signal"]
+    # The container exits when signal-cli or its proxy stops (running out of
+    # heap included), so that it is started again rather than left down.
+    restart: unless-stopped
     environment:
       SIGNAL_CLI_TOKEN: ${SIGNAL_DAEMON_SECRET:-}
     read_only: true

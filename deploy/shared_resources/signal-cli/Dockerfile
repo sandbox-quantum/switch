@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # switch-signal-cli: the Signal daemon switch-core's Signal bridge talks to.
 # signal-cli (its JVM build, unmodified) runs its multi-account HTTP daemon on
 # 127.0.0.1:7583, and Caddy in front of it on :8080 requires
@@ -11,16 +10,23 @@
 # with /tmp writable; /tmp must allow executables, since libsignal and SQLite
 # unpack their native libraries there at start (about 220 MB).
 #
-# linux/amd64 only: libsignal's jar carries no Linux arm64 library. The JVM
-# build is used rather than the GraalVM native one, which needs an x86-64-v3
-# CPU (AVX2) and so does not start under Rosetta on Apple silicon or on older
-# x86 hosts.
+# linux/amd64 only: libsignal's jar carries no Linux arm64 library, so a build
+# for any other platform is refused (on Apple silicon, build with --platform
+# linux/amd64). The JVM build is used rather than the GraalVM native one, which
+# needs an x86-64-v3 CPU (AVX2) and so does not start under Rosetta on Apple
+# silicon or on older x86 hosts. Needs BuildKit, which sets TARGETARCH.
 #
 # Licences: signal-cli is GPL-3.0, libsignal AGPL-3.0, the Temurin Java
 # runtime GPL-2.0 with the Classpath Exception, Caddy Apache-2.0. Their texts,
 # and SOURCES naming the exact source of each, are under /usr/share/licenses
 # and /opt/java/openjdk/legal.
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS fetch
+
+ARG TARGETARCH
+RUN if [ "$TARGETARCH" != amd64 ]; then \
+      echo "switch-signal-cli is linux/amd64 only (libsignal ships no Linux arm64 library), and this build is for '${TARGETARCH:-an unknown platform}'. Build it with --platform linux/amd64, with BuildKit." >&2; \
+      exit 1; \
+    fi
 
 ARG SIGNAL_CLI_VERSION=0.14.11
 ARG SIGNAL_CLI_SHA256=8653c5eb2b6ca7ba7561a198142b5534b7aa082460e4080afa2968948d969c77

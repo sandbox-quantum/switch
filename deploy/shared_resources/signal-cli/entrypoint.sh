@@ -49,7 +49,9 @@ prune_attachments() {
   done
 }
 
-env -u SIGNAL_CLI_TOKEN signal-cli --data-dir "$data" --trust-new-identities always \
+# --scrub-log masks phone numbers, ACIs and group ids in signal-cli's log,
+# keeping the last two digits or characters of each.
+env -u SIGNAL_CLI_TOKEN signal-cli --data-dir "$data" --scrub-log --trust-new-identities always \
   daemon --http 127.0.0.1:7583 --receive-mode on-connection --no-receive-stdout \
   --sse-keepalive-interval 5 --ignore-avatars --ignore-stickers --ignore-stories &
 signal_cli=$!
