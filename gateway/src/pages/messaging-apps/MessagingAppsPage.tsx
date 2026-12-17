@@ -680,7 +680,7 @@ function ConnectedApps({
             pinnedRight={PINNED}
             emptyState={
               <TableEmptyState title="No messaging apps yet">
-                Add one to bring a Slack, Mattermost, Discord, Teams or Telegram workspace into rooms.
+                Add one to bring your team's chat app into rooms.
               </TableEmptyState>
             }
           />
