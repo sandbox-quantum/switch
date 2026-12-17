@@ -125,7 +125,9 @@ Use either:
   - sets the `Host` header to `localhost`;
   - passes the event stream on without buffering it;
   - doesn't time out a long request: linking a phone holds one open for up
-    to two minutes.
+    to two minutes, and a message with a large file waits until signal-cli
+    has uploaded it;
+  - doesn't compress what it sends back. Switch refuses a compressed answer.
 
   Switch's image runs signal-cli with these options, which we recommend:
   `--trust-new-identities always` (before `daemon`), then `daemon
@@ -151,9 +153,9 @@ with the official app instead.
 
 1. **Point Switch at your daemon.** Enter its address (for example
    `https://signal.example.com`, without `/api/v1/…`) and its secret, then
-   **Check**. Switch says what is wrong if the daemon can't be reached,
-   refuses the secret, answers only `localhost`, is older than 0.14.11, or was
-   started for one account.
+   **Check**. Switch says what is wrong if the daemon can't be reached or
+   doesn't answer within 20 seconds, refuses the secret, answers only
+   `localhost`, is older than 0.14.11, or was started for one account.
 2. **Which account?** Pick one of the accounts the daemon already has, or
    **Link a new phone**: **Show the code** shows the same QR code as the
    official app, run against your daemon. Scan it under **Signal → Settings →
@@ -232,7 +234,9 @@ the official app.
 - **Working state.** While an agent works on a message, Switch reacts to it
   with 👀, marks it read and shows Signal's typing indicator, sent again
   every 10 seconds for up to 15 minutes. The reaction is taken back when the
-  agent is done. There is no status message.
+  agent is done. A turn with no Signal message to react to (asked from
+  Console, or by a schedule) shows the typing indicator once. There is no
+  status message.
 - **Approvals and questions are polls where they fit.** A card is posted as
   text with its numbered options. When it takes one choice of 2 to 10
   options, a Signal poll follows it, in groups and in direct chats: a vote
@@ -254,8 +258,9 @@ the official app.
   group, saying how many it missed and never who. When Switch's account is no
   longer in a group, its room is unlinked and kept as a room of Switch alone.
 - **Throttles delay, they don't drop.** When Signal rate-limits the account,
-  or the daemon can't be reached, Switch sends the reply later. When Signal
-  wants a captcha solved first, the connection says so, with what to do (see
+  or the daemon can't be reached or its proxy says it's down (as it does
+  while signal-cli starts), Switch sends the reply later. When Signal wants a
+  captcha solved first, the connection says so, with what to do (see
   [Captchas](#captchas-and-rate-limits)).
 
 ### Files
@@ -465,6 +470,10 @@ account and the challenge token. To solve it:
 
 On a workspace's own daemon, the attention shows the account and token itself
 and gives the same steps, to send to the workspace's daemon.
+
+Switch tries the waiting messages again every five minutes at most, whatever
+wait Signal names, so they go out within five minutes of the captcha being
+solved, and the attention goes away then.
 
 ### A corrupt account stops the daemon
 

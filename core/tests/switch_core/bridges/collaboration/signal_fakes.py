@@ -152,7 +152,9 @@ class FakeSignalCli:
         return httpx.AsyncClient(transport=self.transport, **kwargs)
 
     def daemon(self, url: str = DAEMON_URL) -> SignalDaemon:
-        return SignalDaemon(http=self.client(), url=url, secret=self.secret)
+        return SignalDaemon(
+            http=self.client(), streams=self.client(), url=url, secret=self.secret
+        )
 
     def answer(
         self,

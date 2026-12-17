@@ -8,6 +8,8 @@ is two). signal-cli takes them as `start:length:STYLE` and
 
 from __future__ import annotations
 
+import bisect
+import itertools
 import re
 from collections.abc import Callable, Mapping, Sequence
 
@@ -15,15 +17,29 @@ from collections.abc import Callable, Mapping, Sequence
 #: per mention, which the ranges then point at.
 MENTION_MARK = "\ufffc"
 
-_STYLE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"```[^\n]*\n(.*?)\n?```", re.DOTALL), "MONOSPACE"),
-    (re.compile(r"`([^`\n]+)`"), "MONOSPACE"),
-    (re.compile(r"\*\*([^*\n]+)\*\*"), "BOLD"),
-    (re.compile(r"__([^_\n]+)__"), "BOLD"),
-    (re.compile(r"~~([^~\n]+)~~"), "STRIKETHROUGH"),
-    (re.compile(r"(?<![\w*])\*([^*\n]+)\*(?![\w*])"), "ITALIC"),
-    (re.compile(r"(?<!\w)_([^_\n]+)_(?!\w)"), "ITALIC"),
+_STYLE_PATTERNS: list[tuple[str, str]] = [
+    (r"```[^\n]*\n((?s:.*?))\n?```", "MONOSPACE"),
+    (r"`([^`\n]+)`", "MONOSPACE"),
+    (r"\*\*([^*\n]+)\*\*", "BOLD"),
+    (r"(?<!\w)__([^_\n]+)__(?!\w)", "BOLD"),
+    (r"~~([^~\n]+)~~", "STRIKETHROUGH"),
+    (r"(?<![\w*])\*([^*\n]+)\*(?![\w*])", "ITALIC"),
+    (r"(?<!\w)_([^_\n]+)_(?!\w)", "ITALIC"),
 ]
+#: Every style at once, earliest first and, where two start together, in
+#: the order above: one scan finds the next run of any of them.
+_ANY_STYLE = re.compile("|".join(pattern for pattern, _ in _STYLE_PATTERNS))
+_STYLE_OF_GROUP = {index: style for index, (_, style) in enumerate(_STYLE_PATTERNS, 1)}
+
+#: A bare web address, as GitHub links one: what follows it that reads as
+#: punctuation or Markdown is not part of it.
+_URL = re.compile(r"https?://[^\s<>`]+")
+_URL_TRAILING = ".,:;!?'\"*_~"
+
+#: How many times the text is swept for marked runs. Each sweep strips the
+#: runs it finds, which can let one around them match on the next, so this
+#: is how deep styles nest before the rest is left as written.
+_STYLE_PASSES = 8
 
 
 def utf16_len(text: str) -> int:
@@ -56,48 +72,128 @@ def to_signal_text(markdown: str) -> tuple[str, list[str]]:
     Signal draws bold, italic, monospace and strikethrough as ranges over the
     text, as `start:length:STYLE`. Markers are stripped and each run they
     marked becomes a range; anything else (headings, links) is written
-    plainly.
+    plainly. Nothing inside a code run or a web address is taken as a
+    marker, so an address arrives as it was written.
+
+    Each sweep is one pass over the text, and there are at most
+    `_STYLE_PASSES`, so a long reply costs no more than a few passes over it.
     """
     text = re.sub(r"^#{1,6}\s+", "", markdown, flags=re.MULTILINE)
-    text = re.sub(r"!?\[([^\]]+)\]\((\S+?)\)", r"\1 (\2)", text)
+    text = re.sub(r"!?\[([^\[\]\n]+)\]\((\S+?)\)", r"\1 (\2)", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
-    # Strip the earliest marked run, one at a time, moving the ranges already
-    # found to where their text now sits. Each pass shortens the text.
     spans: list[tuple[int, int, str]] = []
-    while True:
-        found: tuple[re.Match[str], str] | None = None
-        for pattern, style in _STYLE_PATTERNS:
-            for match in pattern.finditer(text):
-                if any(
-                    s <= match.start() < e for s, e, st in spans if st == "MONOSPACE"
-                ):
-                    continue
-                if found is None or match.start() < found[0].start():
-                    found = (match, style)
-                break
-        if found is None:
+    kept = _urls(text)
+    for _ in range(_STYLE_PASSES):
+        runs = _marked_runs(text, kept)
+        if not runs:
             break
-        match, style = found
-        opening = match.start(1) - match.start()
-        closing = match.end() - match.end(1)
-        inner = match.group(1)
-        moved: list[tuple[int, int, str]] = []
-        for s, e, st in spans:
-            if s >= match.end():
-                s, e = s - opening - closing, e - opening - closing
-            elif s >= match.start(1) and e <= match.end(1):
-                s, e = s - opening, e - opening
-            elif s <= match.start() and e >= match.end():
-                e -= opening + closing
-            moved.append((s, e, st))
-        spans = [*moved, (match.start(), match.start() + len(inner), style)]
-        text = text[: match.start()] + inner + text[match.end() :]
+        text, spans, kept = _strip_runs(text, runs, spans, kept)
+    units = _utf16_offsets(text)
     styles = [
-        f"{utf16_len(text[:s])}:{utf16_len(text[s:e])}:{st}"
+        f"{units[s]}:{units[e] - units[s]}:{st}"
         for s, e, st in sorted(spans)
         if e > s and e <= len(text)
     ]
     return text, styles
+
+
+def _urls(text: str) -> list[tuple[int, int]]:
+    found: list[tuple[int, int]] = []
+    for match in _URL.finditer(text):
+        end = match.end()
+        while end > match.start() and (
+            text[end - 1] in _URL_TRAILING
+            or (
+                text[end - 1] == ")"
+                and text.count("(", match.start(), end)
+                < text.count(")", match.start(), end)
+            )
+        ):
+            end -= 1
+        found.append((match.start(), end))
+    return found
+
+
+def _marked_runs(
+    text: str, kept: list[tuple[int, int]]
+) -> list[tuple[re.Match[str], str]]:
+    """The marked runs of one sweep, left to right and apart: at each point
+    the earliest run of any style, none with a marker inside a code run or a
+    web address (`kept`, sorted)."""
+    starts = [s for s, _ in kept]
+    # The furthest any of the first n regions reaches, since they can nest.
+    reach = list(itertools.accumulate((e for _, e in kept), max))
+
+    def touches(start: int, end: int) -> bool:
+        index = bisect.bisect_left(starts, end) - 1
+        return index >= 0 and reach[index] > start
+
+    runs: list[tuple[re.Match[str], str]] = []
+    position = 0
+    while (match := _ANY_STYLE.search(text, position)) is not None:
+        group = match.lastindex
+        assert group is not None
+        inner_start, inner_end = match.span(group)
+        if touches(match.start(), inner_start) or touches(inner_end, match.end()):
+            position = match.start() + 1
+            continue
+        runs.append((match, _STYLE_OF_GROUP[group]))
+        position = match.end()
+    return runs
+
+
+def _strip_runs(
+    text: str,
+    runs: list[tuple[re.Match[str], str]],
+    spans: list[tuple[int, int, str]],
+    kept: list[tuple[int, int]],
+) -> tuple[str, list[tuple[int, int, str]], list[tuple[int, int]]]:
+    """`text` with the markers of `runs` taken out; the ranges already found
+    and the regions kept as written moved to where their text now sits, and a
+    range for each run (and a region kept for each code run)."""
+    removed: list[tuple[int, int]] = []
+    pieces: list[str] = []
+    last = 0
+    for match, _ in runs:
+        group = match.lastindex
+        assert group is not None
+        inner_start, inner_end = match.span(group)
+        pieces += [text[last : match.start()], text[inner_start:inner_end]]
+        removed += [(match.start(), inner_start), (inner_end, match.end())]
+        last = match.end()
+    pieces.append(text[last:])
+    starts = [s for s, _ in removed]
+    before: list[int] = [0]
+    for s, e in removed:
+        before.append(before[-1] + e - s)
+
+    def moved(position: int) -> int:
+        index = bisect.bisect_right(starts, position) - 1
+        if index < 0:
+            return position
+        s, e = removed[index]
+        return position - before[index] - (min(position, e) - s)
+
+    new_spans = [(moved(s), moved(e), st) for s, e, st in spans]
+    new_kept = [(moved(s), moved(e)) for s, e in kept]
+    for match, style in runs:
+        group = match.lastindex
+        assert group is not None
+        start = moved(match.span(group)[0])
+        end = start + match.span(group)[1] - match.span(group)[0]
+        new_spans.append((start, end, style))
+        if style == "MONOSPACE":
+            new_kept.append((start, end))
+    new_kept.sort()
+    return "".join(pieces), new_spans, new_kept
+
+
+def _utf16_offsets(text: str) -> list[int]:
+    """The UTF-16 offset of each index of `text`, and of its end."""
+    offsets = [0]
+    for char in text:
+        offsets.append(offsets[-1] + (2 if ord(char) > 0xFFFF else 1))
+    return offsets
 
 
 def mark_mentions(markdown: str, people: Mapping[str, str]) -> tuple[str, list[str]]:

@@ -16,6 +16,14 @@ Two ways in, never mixed:
   outbound policy. The server daemon's address is refused here, whatever the
   policy allows.
 
+Event streams have a client of their own, with no cap on its connections:
+each bridge held keeps one stream open for good, and on a shared client
+enough of them would leave no connection for a send.
+
+Nothing a daemon answers is taken whole on trust, since a workspace's own
+daemon can answer anything: answers must come unencoded (no gzip to inflate),
+and are read up to a size (`RPC_ANSWER_LIMIT`, `EVENT_LIMIT`).
+
 What a bridge may do with an account goes through `for_account`, which is
 limited to messaging: linking, deleting or re-registering an account is the
 installer's, on the daemon itself.
@@ -37,6 +45,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from switch_core.bridges.collaboration.inbound_files import FileTooLarge, read_capped
 from switch_core.outbound import OutboundPolicy, guarded_async_client
 
 logger = logging.getLogger(__name__)
@@ -49,6 +58,7 @@ RATE_LIMIT = -5
 CAPTCHA_REJECTED = -6
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
+INTERNAL_ERROR = -32603
 
 #: The methods a bridge may call on its own account. Anything that links,
 #: unlinks, registers or changes the account itself is left out.
@@ -75,6 +85,11 @@ MESSAGING_METHODS = frozenset(
 _ACCEPT_INVITE_PARAMS = frozenset({"groupId", "group-id"})
 
 _RPC_TIMEOUT = 30.0
+#: How long connecting to a daemon may take. One that can't take a
+#: connection in this long is down or out of reach, and waiting longer
+#: would outlast whoever asked: the dashboard and Console wait 30 s for the
+#: daemon check.
+CONNECT_TIMEOUT = 10.0
 _START_LINK_TIMEOUT = 30.0
 #: How long `finishLink` waits for the phone before signal-cli gives up on
 #: the link it started.
@@ -86,6 +101,20 @@ FINISH_LINK_TIMEOUT = 120.0
 #: longer than this is a connection that died without closing: a proxy, NAT
 #: or load balancer that dropped it.
 STREAM_READ_TIMEOUT = 45.0
+
+#: The most an answer to a call may be, unless the call says otherwise
+#: (`getAttachment` is sized to the file cap). signal-cli's answers are
+#: small, a group or contact list being the largest.
+RPC_ANSWER_LIMIT = 16 * 1024 * 1024
+#: The most one line, and one event, of an event stream may be. An event is
+#: a message's envelope, never its files.
+EVENT_LIMIT = 4 * 1024 * 1024
+
+#: The slowest upload a send carrying files is given time for, in bytes of
+#: its request a second. signal-cli answers a send only once it has uploaded
+#: every file to Signal, and goes on sending one whose caller gave up, so a
+#: send timed out too soon would go out twice when it is sent again.
+_SLOWEST_UPLOAD_BYTES_PER_SECOND = 128 * 1024
 
 #: The origins of the server's own daemons, as `for_server` registered them.
 _server_daemons: dict[str, tuple[str, int]] = {}
@@ -120,6 +149,22 @@ class SignalDaemonUnauthorized(SignalDaemonError):
 class SignalHostRefused(SignalDaemonError):
     """signal-cli refused the request's Host header (421): it answers only
     requests addressed to localhost unless it listens on every address."""
+
+
+class SignalDaemonUnavailable(SignalDaemonError):
+    """The proxy in front of signal-cli answered for it with 502 or 503:
+    signal-cli is down or still starting, so nothing was sent."""
+
+
+class SignalAnswerLost(SignalDaemonError):
+    """The proxy in front of signal-cli gave up waiting for it (504).
+    signal-cli carries on with a call its caller gave up on, so a send may
+    still have gone out."""
+
+
+class SignalAnswerTooLarge(SignalDaemonError):
+    """The daemon's answer to a call was over the size it is read to; the
+    rest of it was not read."""
 
 
 @dataclass(frozen=True)
@@ -207,11 +252,19 @@ class SignalDaemon:
     """One signal-cli daemon, reached at `url`."""
 
     def __init__(
-        self, *, http: httpx.AsyncClient, url: str, secret: str | None
+        self,
+        *,
+        http: httpx.AsyncClient,
+        streams: httpx.AsyncClient,
+        url: str,
+        secret: str | None,
     ) -> None:
         self._http = http
+        self._streams = streams
         self._url = url.rstrip("/")
-        self._headers = {"Authorization": f"Bearer {secret}"} if secret else {}
+        self._headers = {"Accept-Encoding": "identity"}
+        if secret:
+            self._headers["Authorization"] = f"Bearer {secret}"
         self._ids = itertools.count(1)
         self.origin = daemon_origin(url)
 
@@ -230,7 +283,13 @@ class SignalDaemon:
         http = httpx.AsyncClient(
             trust_env=False, follow_redirects=False, timeout=_RPC_TIMEOUT
         )
-        return cls(http=http, url=url, secret=secret)
+        streams = httpx.AsyncClient(
+            trust_env=False,
+            follow_redirects=False,
+            timeout=_RPC_TIMEOUT,
+            limits=httpx.Limits(max_connections=None),
+        )
+        return cls(http=http, streams=streams, url=url, secret=secret)
 
     @classmethod
     def for_workspace(
@@ -246,10 +305,15 @@ class SignalDaemon:
         http = guarded_async_client(
             policy, follow_redirects=False, timeout=_RPC_TIMEOUT
         )
-        return cls(http=http, url=url, secret=secret)
+        streams = guarded_async_client(
+            policy, follow_redirects=False, timeout=_RPC_TIMEOUT
+        )
+        return cls(http=http, streams=streams, url=url, secret=secret)
 
     async def aclose(self) -> None:
         await self._http.aclose()
+        if self._streams is not self._http:
+            await self._streams.aclose()
 
     async def call(
         self,
@@ -258,12 +322,16 @@ class SignalDaemon:
         *,
         account: str | None,
         timeout: float,
+        answer_limit: int = RPC_ANSWER_LIMIT,
     ) -> object:
         """Call `method` and return its result, or raise `SignalDaemonError`.
 
         `account` is set last, so nothing in `params` can name another. A
         call for no account must not carry one in `params` either: a daemon
         holding exactly one account would take it as that one's.
+
+        An answer over `answer_limit` bytes raises `SignalAnswerTooLarge`
+        without the rest of it being read.
         """
         payload: dict[str, object] = dict(params)
         if account is None:
@@ -279,18 +347,31 @@ class SignalDaemon:
             "method": method,
             "params": payload,
         }
-        response = await self._http.post(
+        async with self._http.stream(
+            "POST",
             f"{self._url}/api/v1/rpc",
             json=request,
             headers=self._headers,
-            timeout=timeout,
-        )
-        _raise_for_status(response, method)
-        if response.status_code == 201 or not response.content:
+            timeout=_timeouts(timeout),
+        ) as response:
+            _raise_for_status(response, method)
+            if response.status_code == 201:
+                return None
+            _refuse_encoded(response, method)
+            try:
+                content = await read_capped(response.aiter_bytes(), answer_limit)
+            except FileTooLarge as exc:
+                raise SignalAnswerTooLarge(
+                    response.status_code,
+                    f"The Signal daemon's answer to {method} was over "
+                    f"{answer_limit} bytes",
+                    None,
+                ) from exc
+        if not content:
             return None
         try:
-            body = response.json()
-        except json.JSONDecodeError as exc:
+            body = json.loads(content)
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise SignalDaemonError(
                 response.status_code,
                 f"signal-cli answered {method} with something that is not JSON",
@@ -325,15 +406,15 @@ class SignalDaemon:
         headers = {**self._headers, "Accept": "text/event-stream"}
         if last_event_id:
             headers["Last-Event-ID"] = last_event_id
-        async with self._http.stream(
+        async with self._streams.stream(
             "GET",
             f"{self._url}/api/v1/events",
             params={"account": account},
             headers=headers,
-            timeout=httpx.Timeout(_RPC_TIMEOUT, read=STREAM_READ_TIMEOUT),
+            timeout=httpx.Timeout(
+                _RPC_TIMEOUT, connect=CONNECT_TIMEOUT, read=STREAM_READ_TIMEOUT
+            ),
         ) as response:
-            if response.status_code != 200:
-                await response.aread()
             _raise_for_status(response, "events")
             if response.status_code != 200:
                 raise SignalDaemonError(
@@ -341,7 +422,10 @@ class SignalDaemon:
                     f"signal-cli answered the event stream with HTTP {response.status_code}",
                     None,
                 )
-            async for event in _read_events(response.aiter_lines()):
+            _refuse_encoded(response, "events")
+            async for event in _read_events(
+                _sse_lines(response.aiter_bytes(), EVENT_LIMIT), EVENT_LIMIT
+            ):
                 yield event
 
     async def version(self) -> str:
@@ -462,7 +546,10 @@ class SignalAccountSession:
         params: Mapping[str, object],
         *,
         timeout: float = _RPC_TIMEOUT,
+        answer_limit: int = RPC_ANSWER_LIMIT,
     ) -> object:
+        """A messaging call for this account. A send carrying files waits as
+        long as uploading them at `_SLOWEST_UPLOAD_BYTES_PER_SECOND` takes."""
         if method not in MESSAGING_METHODS:
             raise PermissionError(
                 f"A Signal bridge may not call {method}: only messaging calls "
@@ -473,12 +560,45 @@ class SignalAccountSession:
                 "A Signal bridge may call updateGroup only to accept an invite "
                 f"(groupId alone), not with {sorted(set(params) - _ACCEPT_INVITE_PARAMS)}"
             )
+        if method == "send":
+            timeout = max(timeout, _upload_timeout(params.get("attachment")))
         return await self._daemon.call(
-            method, params, account=self.account, timeout=timeout
+            method,
+            params,
+            account=self.account,
+            timeout=timeout,
+            answer_limit=answer_limit,
         )
 
     def events(self, last_event_id: str | None) -> AsyncGenerator[SignalEvent]:
         return self._daemon.events(self.account, last_event_id)
+
+
+def _timeouts(timeout: float) -> httpx.Timeout:
+    return httpx.Timeout(timeout, connect=min(CONNECT_TIMEOUT, timeout))
+
+
+def _upload_timeout(attachments: object) -> float:
+    """How long a send carrying `attachments` (data addresses) is given."""
+    if not isinstance(attachments, list):
+        return _RPC_TIMEOUT
+    size = sum(len(a) for a in attachments if isinstance(a, str))
+    return _RPC_TIMEOUT + size / _SLOWEST_UPLOAD_BYTES_PER_SECOND
+
+
+def _refuse_encoded(response: httpx.Response, method: str) -> None:
+    """An answer must come as it is: one compressed would be inflated,
+    whatever size it inflates to, before any limit could see it. Once this
+    passes, httpx has nothing to decode, so its bytes are the bytes sent."""
+    encoding = response.headers.get("content-encoding", "").strip().lower()
+    if encoding not in ("", "identity"):
+        raise SignalDaemonError(
+            response.status_code,
+            f"The Signal daemon answered {method} compressed ({encoding}), "
+            "which Switch doesn't read. Turn compression off in the proxy in "
+            "front of it.",
+            None,
+        )
 
 
 def _raise_for_status(response: httpx.Response, method: str) -> None:
@@ -495,6 +615,20 @@ def _raise_for_status(response: httpx.Response, method: str) -> None:
             "that sets Host to localhost, or bind it to 0.0.0.0.",
             None,
         )
+    if response.status_code in (502, 503):
+        raise SignalDaemonUnavailable(
+            response.status_code,
+            f"The Signal daemon's proxy answered {method} with HTTP "
+            f"{response.status_code}: signal-cli is down or still starting",
+            None,
+        )
+    if response.status_code == 504:
+        raise SignalAnswerLost(
+            504,
+            f"The Signal daemon's proxy gave up waiting for signal-cli to "
+            f"answer {method} (HTTP 504)",
+            None,
+        )
     if response.status_code not in (200, 201):
         raise SignalDaemonError(
             response.status_code,
@@ -503,21 +637,62 @@ def _raise_for_status(response: httpx.Response, method: str) -> None:
         )
 
 
-async def _read_events(lines: AsyncIterator[str]) -> AsyncIterator[SignalEvent]:
+async def _sse_lines(
+    chunks: AsyncIterator[bytes], limit: int
+) -> AsyncIterator[str | None]:
+    """The lines of an event stream's bytes, each without its newline. A line
+    over `limit` bytes is not kept: it comes out as None once it ends."""
+    line = bytearray()
+    dropping = False
+    async for chunk in chunks:
+        start = 0
+        while True:
+            end = chunk.find(b"\n", start)
+            if end < 0:
+                if not dropping:
+                    line += chunk[start:]
+                    if len(line) > limit:
+                        line.clear()
+                        dropping = True
+                break
+            if not dropping:
+                line += chunk[start:end]
+            if dropping or len(line) > limit:
+                yield None
+            else:
+                yield line.decode("utf-8", errors="replace")
+            line.clear()
+            dropping = False
+            start = end + 1
+
+
+async def _read_events(
+    lines: AsyncIterator[str | None], limit: int
+) -> AsyncIterator[SignalEvent]:
     """Server-Sent Events as signal-cli writes them (`id:`, `event:`, `data:`
     lines and a blank line after each event; a line starting `:` keeps the
     connection alive), read into `SignalEvent`s. An event whose data is not
-    signal-cli's shape is logged and skipped."""
+    signal-cli's shape, or is over `limit` bytes (a line too long to keep is
+    None), is logged and skipped."""
     event_id: str | None = None
     data: list[str] = []
+    size = 0
+    too_large = False
     async for raw in lines:
+        if raw is None:
+            too_large = True
+            continue
         line = raw.rstrip("\r")
         if line == "":
-            if data:
+            if too_large:
+                logger.error(
+                    "Skipping Signal event %s: it is over %d bytes", event_id, limit
+                )
+            elif data:
                 event = _parse_event(event_id, "\n".join(data))
                 if event is not None:
                     yield event
-            event_id, data = None, []
+            event_id, data, size, too_large = None, [], 0, False
             continue
         if line.startswith(":"):
             continue
@@ -526,8 +701,12 @@ async def _read_events(lines: AsyncIterator[str]) -> AsyncIterator[SignalEvent]:
             value = value[1:]
         if field == "id":
             event_id = value or None
-        elif field == "data":
-            data.append(value)
+        elif field == "data" and not too_large:
+            size += len(value)
+            if size > limit:
+                too_large, data = True, []
+            else:
+                data.append(value)
 
 
 def _parse_event(event_id: str | None, data: str) -> SignalEvent | None:

@@ -89,7 +89,9 @@ async def test_update_group_only_accepts_an_invite(fake: FakeSignalCli) -> None:
 async def test_the_proxy_refusing_the_secret_is_unauthorized() -> None:
     fake = FakeSignalCli()
     fake.add_account(ACI, NUMBER)
-    wrong = SignalDaemon(http=fake.client(), url=DAEMON_URL, secret="wrong")
+    wrong = SignalDaemon(
+        http=fake.client(), streams=fake.client(), url=DAEMON_URL, secret="wrong"
+    )
     with pytest.raises(SignalDaemonUnauthorized):
         await wrong.version()
 
@@ -227,7 +229,7 @@ async def test_keepalives_and_junk_are_skipped() -> None:
         for line in lines:
             yield line
 
-    events = [e async for e in daemon_module._read_events(feed())]
+    events = [e async for e in daemon_module._read_events(feed(), 1024)]
     assert [(e.id, e.account) for e in events] == [("a-2", "x")]
 
 
@@ -237,10 +239,12 @@ async def test_the_server_daemon_uses_a_plain_client_and_is_never_a_workspaces()
     url = "http://signal-daemon.internal.test:8080"
     server = SignalDaemon.for_server(url, "a-server-token-that-is-long-enough")
     try:
-        assert server._http.follow_redirects is False
-        assert server._http.trust_env is False
+        for client in (server._http, server._streams):
+            assert client.follow_redirects is False
+            assert client.trust_env is False
         assert server._headers == {
-            "Authorization": "Bearer a-server-token-that-is-long-enough"
+            "Accept-Encoding": "identity",
+            "Authorization": "Bearer a-server-token-that-is-long-enough",
         }
         assert is_server_daemon("HTTP://Signal-Daemon.Internal.Test:8080/")
         with pytest.raises(ValueError, match="server's own"):

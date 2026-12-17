@@ -44,6 +44,7 @@ from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Literal
+from urllib.parse import quote
 
 import httpx
 
@@ -65,7 +66,7 @@ from switch_core.bridges.collaboration.adapter import (
     TurnActivity,
 )
 from switch_core.bridges.collaboration.agent_marks import agent_marker
-from switch_core.bridges.collaboration.inbound_files import too_large
+from switch_core.bridges.collaboration.inbound_files import over_limit, too_large
 from switch_core.bridges.collaboration.models import (
     Attachment,
     AttachmentFailure,
@@ -111,8 +112,11 @@ from switch_core.bridges.collaboration.signal.config import (
 )
 from switch_core.bridges.collaboration.signal.daemon import (
     INVALID_PARAMS,
+    RPC_ANSWER_LIMIT,
     STREAM_READ_TIMEOUT,
     SignalAccountSession,
+    SignalAnswerLost,
+    SignalAnswerTooLarge,
     SignalDaemon,
     SignalDaemonError,
     SignalDaemonUnauthorized,
@@ -198,6 +202,14 @@ _REFS_KEPT = 512
 _TOLD_KEPT = 1_000
 
 _ReceiptKind = Literal["read", "viewed"]
+
+#: What a `getAttachment` answer carries besides the file's base64.
+_ATTACHMENT_ANSWER_OVERHEAD = 4096
+
+
+class SignalAccountUnavailable(BridgeOperationError):
+    """The connection hasn't found its account on the daemon (yet, or any
+    more), so nothing was sent."""
 
 
 @dataclass
@@ -1596,14 +1608,22 @@ class SignalAdapter(PlatformAdapter):
                 gone=False,
             )
         if self._session is None:
-            raise BridgeOperationError(
+            raise SignalAccountUnavailable(
                 "This Signal connection hasn't found its account on the daemon yet"
             )
         return self._session
 
-    async def _call(self, method: str, params: Mapping[str, object]) -> object:
+    async def _call(
+        self,
+        method: str,
+        params: Mapping[str, object],
+        *,
+        answer_limit: int = RPC_ANSWER_LIMIT,
+    ) -> object:
         try:
-            result = await self._account_session().call(method, params)
+            result = await self._account_session().call(
+                method, params, answer_limit=answer_limit
+            )
         except SignalDaemonError as exc:
             if exc.code == INVALID_PARAMS:
                 self._account_missing()
@@ -1779,6 +1799,8 @@ class SignalAdapter(PlatformAdapter):
                 SignalRefused,
                 SignalThrottled,
                 SignalDaemonError,
+                BridgeOperationError,
+                ValueError,
                 httpx.TransportError,
             ) as exc:
                 logger.error(
@@ -1982,7 +2004,10 @@ class SignalAdapter(PlatformAdapter):
     async def notify_working(
         self, channel_id: str, agent_name: str, thread_root_id: str | None
     ) -> None:
-        self._keep_typing(channel_id)
+        """Typing, once. It is kept up only while a message carries the
+        working mark (`mark_activity`), since only taking that mark off says
+        the turn is over."""
+        await self._send_typing(channel_id, stop=False)
 
     def _keep_typing(self, channel_id: str) -> None:
         typing = self._typing.setdefault(channel_id, _Typing())
@@ -1991,12 +2016,23 @@ class SignalAdapter(PlatformAdapter):
 
     async def _typing_loop(self, channel_id: str) -> None:
         """Signal's typing indicator lasts about 15 seconds, so it is sent
-        again while the turn is open, and given up on after a while."""
+        again while a message in the chat carries the working mark, and given
+        up on after a while."""
         started = time.monotonic()
         while time.monotonic() - started < self.typing_gives_up_seconds:
+            typing = self._typing.get(channel_id)
+            if typing is None or not typing.refs:
+                break
             await self._send_typing(channel_id, stop=False)
             await asyncio.sleep(self.typing_every_seconds)
         self._typing.pop(channel_id, None)
+
+    async def _drop_typing_ref(self, channel_id: str, message_ref: str) -> None:
+        typing = self._typing.get(channel_id)
+        if typing is not None:
+            typing.refs.discard(message_ref)
+            if not typing.refs:
+                await self._stop_typing(channel_id)
 
     async def _stop_typing(self, channel_id: str) -> None:
         typing = self._typing.pop(channel_id, None)
@@ -2023,18 +2059,13 @@ class SignalAdapter(PlatformAdapter):
                 f"Cannot mark {message_ref}: it is not a Signal message ref"
             )
         timestamp, author = parsed
-        if mark == "working":
-            if on:
-                self._typing.setdefault(channel_id, _Typing()).refs.add(message_ref)
-                self._keep_typing(channel_id)
-            else:
-                typing = self._typing.get(channel_id)
-                if typing is not None:
-                    typing.refs.discard(message_ref)
-                    if not typing.refs:
-                        await self._stop_typing(channel_id)
         if mark != "working":
             return
+        if on:
+            self._typing.setdefault(channel_id, _Typing()).refs.add(message_ref)
+            self._keep_typing(channel_id)
+        else:
+            await self._drop_typing_ref(channel_id, message_ref)
         try:
             await self._call(
                 "sendReaction",
@@ -2047,6 +2078,19 @@ class SignalAdapter(PlatformAdapter):
                 },
             )
         except (SignalDaemonError, SignalRefused) as exc:
+            refusal = (
+                refusal_of(
+                    exc, group=_group_id(channel_id) is not None, what="a reaction"
+                )
+                if isinstance(exc, SignalDaemonError)
+                else exc
+            )
+            if not isinstance(refusal, SignalRefused):
+                if refusal is exc:
+                    raise
+                raise refusal from exc
+            if on:
+                await self._drop_typing_ref(channel_id, message_ref)
             raise ActivityMarkRefused(
                 f"signal-cli would not {'add' if on else 'remove'} the working "
                 f"reaction on {message_ref}: {redact_numbers(str(exc))}"
@@ -2208,6 +2252,10 @@ class SignalAdapter(PlatformAdapter):
         *,
         fallback: str,
     ) -> str:
+        """Post a card's text. What surely sent nothing is raised as
+        `RichContentFailed` (or `RichContentThrottled`), so the card is posted
+        again; only a send that may have gone out is raised as itself: an
+        answer lost on the way, or one that named no timestamp."""
         try:
             return await self._send_text(channel_id, body, thread_root_id)
         except MessagePartlySent as partial:
@@ -2224,6 +2272,14 @@ class SignalAdapter(PlatformAdapter):
             raise RichContentThrottled(
                 retry_after=busy.retry_after, text=fallback
             ) from busy
+        except SignalAnswerLost:
+            raise
+        except (SignalDaemonError, SignalAccountUnavailable, ValueError) as error:
+            raise RichContentFailed(
+                f"signal-cli didn't send the card in chat {channel_id}: "
+                f"{redact_numbers(str(error))}",
+                text=fallback,
+            ) from error
 
     async def post_request_outcome(
         self,
@@ -2313,21 +2369,27 @@ class SignalAdapter(PlatformAdapter):
             await self._send_text(
                 external_user_id, self.translate_outbound(prompt.text), None
             )
+        except (SignalRefused, SignalThrottled, SignalDaemonError) as exc:
+            raise DirectMessageUnavailable(
+                f"Switch couldn't message that Signal account{_why_unsent(exc)}. "
+                "Use the code instead."
+            ) from exc
+        except MessagePartlySent as partial:
+            raise DirectMessageUnavailable(
+                "Only part of Switch's message reached that Signal account, and "
+                "not the numbers to pick from. Use the code instead."
+            ) from partial
+        try:
             return await self._send_poll(
                 external_user_id,
                 fit_utf16("Choose your number", POLL_QUESTION_LIMIT),
                 options,
                 prompt.token,
             )
-        except (
-            SignalRefused,
-            SignalThrottled,
-            SignalDaemonError,
-            MessagePartlySent,
-        ) as exc:
+        except (SignalRefused, SignalThrottled, SignalDaemonError) as exc:
             raise DirectMessageUnavailable(
-                f"Switch couldn't message that Signal account ({exc}). Use the "
-                "code instead."
+                "Switch's message reached that Signal account, but the numbers "
+                "to pick from didn't. Use the code instead."
             ) from exc
 
     def direct_prompt_link(self, message_ref: str) -> str | None:
@@ -2423,10 +2485,20 @@ class SignalAdapter(PlatformAdapter):
         cap = self._max_attachment_bytes
         if file.size is not None and file.size > cap:
             raise too_large(file.size, cap)
-        result = await self._call("getAttachment", {"id": file.source})
+        try:
+            result = await self._call(
+                "getAttachment",
+                {"id": file.source},
+                answer_limit=-(-cap // 3) * 4 + _ATTACHMENT_ANSWER_OVERHEAD,
+            )
+        except SignalAnswerTooLarge as exc:
+            raise over_limit(cap) from exc
         encoded = result.get("data") if isinstance(result, Mapping) else None
         if not isinstance(encoded, str) or not encoded:
             raise BridgeOperationError("signal-cli returned no data for the attachment")
+        decoded_size = len(encoded) // 4 * 3 - (len(encoded) - len(encoded.rstrip("=")))
+        if decoded_size > cap:
+            raise too_large(decoded_size, cap)
         try:
             data = base64.b64decode(encoded, validate=True)
         except binascii.Error as exc:
@@ -2641,8 +2713,23 @@ def _uuids(raw: object) -> set[str]:
     }
 
 
+def _why_unsent(exc: Exception) -> str:
+    """What to add to "Switch couldn't message that Signal account" for a
+    person to read; empty when there is nothing useful to say."""
+    if isinstance(exc, SignalRefused):
+        return f": {exc.reason.rstrip('.')}"
+    if isinstance(exc, SignalThrottled):
+        if exc.captcha_token:
+            return ": Signal wants a captcha solved before it sends more"
+        return " right now"
+    return ""
+
+
 def _data_uri(file: OutboundAttachment) -> str:
+    """The file as a data address. signal-cli URL-decodes each parameter
+    (`DataURI.of`), so the name is percent-encoded: a bare `%` would fail the
+    whole send, a `+` arrive as a space, an `=` lose the name."""
     mimetype = _safe_mimetype(file.mimetype)
-    filename = _safe_filename(file.filename, None, mimetype)
+    filename = quote(_safe_filename(file.filename, None, mimetype), safe="")
     encoded = base64.b64encode(file.data).decode("ascii")
     return f"data:{mimetype};filename={filename};base64,{encoded}"
