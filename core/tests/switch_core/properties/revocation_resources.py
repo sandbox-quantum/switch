@@ -303,7 +303,7 @@ class RoomMembership:
             media_store=MediaStore(),
             listener=_Listener(),  # type: ignore[arg-type]
             invites=invites,
-            ephemeral=EphemeralBus(),
+            ephemeral=EphemeralBus.local_only(),
             room_cache=RoomDeliveryCache(
                 session_factory=session_factory,
                 message_store=MessageStore(),
