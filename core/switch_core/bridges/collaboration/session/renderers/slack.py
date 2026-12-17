@@ -1808,8 +1808,11 @@ def _status_tasks(
         if item.kind == "tool-activity" and item.status != "failed"
     }
     active: list[tuple[int, _Task]] = []
+    starters: set[str] = set()
     for job_id, kind, what in jobs:
         starter = started_by.get(what)
+        if starter is not None:
+            starters.add(starter.item_id)
         if starter is not None:
             title = _step_label(starter, done=False)
         elif kind == "subagent":
@@ -1828,7 +1831,7 @@ def _status_tasks(
         active.append((position.get(starter.item_id, -1) if starter else -1, task))
     for item in _open_items(items, turn):
         seconds = step_seconds.get(item.item_id)
-        if _routine(item, seconds):
+        if item.item_id in starters or _routine(item, seconds):
             continue
         task = _Task(
             item.item_id,
