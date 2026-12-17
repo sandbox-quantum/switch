@@ -86,6 +86,7 @@ from switch_core.bridges.collaboration.session.renderers.slack import (
     render_attention,
     render_request,
     render_turn_with_request,
+    status_tier,
     ticked_positions,
     with_mention,
 )
@@ -993,6 +994,10 @@ class SlackAdapter(PlatformAdapter):
     #: limited at 100+/min and redraws nothing, so the clock ticks in the one
     #: message without disturbing what is open in front of a reader.
     redraws_for_elapsed_time: ClassVar[bool] = True
+    #: A status is redrawn at most every five seconds, except when more comes
+    #: to be at work (`status_tier`), so a busy turn does not spend the
+    #: workspace's edits.
+    status_spacing_seconds: ClassVar[float | None] = 5.0
     supports_activity_reactions: ClassVar[bool] = True
     supports_queue_reaction: ClassVar[bool] = True
     recovers_uncertain_posts: ClassVar[bool] = True
@@ -1946,6 +1951,9 @@ class SlackAdapter(PlatformAdapter):
             awaiting=activity.awaiting,
             step_seconds=activity.step_seconds,
         )
+
+    def status_tier(self, activity: TurnActivity) -> int:
+        return status_tier(activity.items, activity.turn, activity.finished_order)
 
     async def show_status_on_post(
         self, channel_id: str, message_ref: str, activity: TurnActivity | None

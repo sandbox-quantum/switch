@@ -225,6 +225,10 @@ class _TurnDrawn:
     nudged: bool = False
     # Whether the asking message carries how the turn ended, which is added once.
     ended_marked: bool = False
+    # When the status on an agent's post was last redrawn, and the adapter's
+    # `status_tier` then.
+    redrawn_at: datetime | None = None
+    tier: int = 0
 
 
 @dataclass
@@ -1699,17 +1703,34 @@ class AgentSessionActivityPublisher:
                 drawing.drawn_on = None
                 await self._record_removed(post)
         elif drawn.status_state != state or drawing.drawn_on != anchor:
-            await self._adapter.show_status_on_post(channel, anchor, activity)
-            drawn.status_state = state
-            drawing.drawn_on = anchor
-            if settled:
-                await self._stamp_drawn(post)
+            tier = self._adapter.status_tier(activity)
+            wait = self._spacing_left(drawn, tier)
+            if wait and drawing.drawn_on == anchor and not settled:
+                self._enqueue_later(key, wait, _SOON)
+            else:
+                await self._adapter.show_status_on_post(channel, anchor, activity)
+                drawn.status_state = state
+                drawn.redrawn_at = datetime.now(UTC)
+                drawn.tier = tier
+                drawing.drawn_on = anchor
+                if settled:
+                    await self._stamp_drawn(post)
         if settled:
             self._live_turns.pop(key, None)
             self._on_posts.pop(key, None)
         else:
             self._live_turns[key] = agent_id
             drawn.clock_due = self._redraw_due(drawn, elapsed)
+
+    def _spacing_left(self, drawn: _TurnDrawn, tier: int) -> float:
+        """Seconds a redraw of a status on an agent's post must still wait
+        (`status_spacing_seconds`), or 0 when it may go out now: none was
+        drawn yet, enough time has passed, or more is at work than then."""
+        spacing = self._adapter.status_spacing_seconds
+        if spacing is None or drawn.redrawn_at is None or tier > drawn.tier:
+            return 0.0
+        since = (datetime.now(UTC) - drawn.redrawn_at).total_seconds()
+        return max(spacing - since, 0.0)
 
     def _redraw_due(self, drawn: _TurnDrawn, elapsed: float | None) -> datetime:
         """When a running turn is next due a redraw with no change of its own."""

@@ -777,6 +777,11 @@ class PlatformAdapter(ABC):
     #: implements `remove_publication` and the two marks.
     removes_finished_status: ClassVar[bool] = False
 
+    #: The least time between two redraws of a turn's status on an agent's
+    #: post, or None for no spacing. A redraw that would come sooner waits,
+    #: unless `status_tier` went up. Only where `draws_status_on_posts`.
+    status_spacing_seconds: ClassVar[float | None] = None
+
     #: Where `removes_finished_status`, whether a turn that was stopped keeps
     #: its status, as a failed one does, rather than coming down with a
     #: "stopped" mark. True where the status saying the turn was interrupted,
@@ -2030,6 +2035,11 @@ class PlatformAdapter(ABC):
         raise NotImplementedError(
             f"{self.platform_name} does not draw a turn's status on an agent's post"
         )
+
+    def status_tier(self, activity: TurnActivity) -> int:
+        """How much is at work in a turn, for `status_spacing_seconds`: a
+        redraw for a higher tier goes out at once."""
+        return 0
 
     async def show_status_on_post(
         self, channel_id: str, message_ref: str, activity: TurnActivity | None
