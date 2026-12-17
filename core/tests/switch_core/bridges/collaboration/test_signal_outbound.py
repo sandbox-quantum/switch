@@ -68,11 +68,6 @@ class _Body(httpx.AsyncByteStream):
             yield chunk
 
 
-def _endless(chunk: bytes) -> Iterable[bytes]:
-    while True:
-        yield chunk
-
-
 def _daemon(handler: Callable[[httpx.Request], httpx.Response]) -> SignalDaemon:
     transport = httpx.MockTransport(handler)
     return SignalDaemon(
@@ -85,20 +80,28 @@ def _daemon(handler: Callable[[httpx.Request], httpx.Response]) -> SignalDaemon:
 
 class TestAnswers:
     async def test_an_answer_over_the_limit_is_not_read_whole(self) -> None:
-        daemon = _daemon(
-            lambda request: httpx.Response(200, stream=_Body(_endless(b"x" * 65536)))
-        )
+        handed: list[int] = []
+
+        def chunks(count: int) -> Iterable[bytes]:
+            for _ in range(count):
+                handed.append(1)
+                yield b"x" * 65536
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            count = 64 if body["method"] == "getAttachment" else 512
+            return httpx.Response(200, stream=_Body(chunks(count)))
+
+        daemon = _daemon(handler)
         with pytest.raises(SignalAnswerTooLarge):
-            await asyncio.wait_for(
-                daemon.call("version", {}, account=None, timeout=5), 10
-            )
+            await daemon.call("version", {}, account=None, timeout=5)
+        assert len(handed) <= daemon_module.RPC_ANSWER_LIMIT // 65536 + 1
+        handed.clear()
         with pytest.raises(SignalAnswerTooLarge, match="over 1024 bytes"):
-            await asyncio.wait_for(
-                daemon.for_account(ACCOUNT).call(
-                    "getAttachment", {"id": "Ab12Cd34Ef56"}, answer_limit=1024
-                ),
-                10,
+            await daemon.for_account(ACCOUNT).call(
+                "getAttachment", {"id": "Ab12Cd34Ef56"}, answer_limit=1024
             )
+        assert len(handed) == 1
 
     async def test_a_compressed_answer_is_refused_never_inflated(self) -> None:
         body = json.dumps(
