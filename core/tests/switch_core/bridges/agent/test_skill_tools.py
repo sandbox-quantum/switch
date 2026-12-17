@@ -1033,3 +1033,47 @@ async def test_tools_follow_skill_sharing(
                 await attach_skill(name=kept["name"], agent_name=peer.name)
         finally:
             disable_agent_management()
+
+
+async def test_detach_takes_off_the_attached_skill_of_that_name_even_someone_elses(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Bob's shared `standup` is on the agent; its owner also has a private
+    `standup` of their own, not attached. Detaching `standup` takes Bob's off,
+    and leaves the owner's skill where it was."""
+    owner, mgr, _peer = await _seed_owner_agents(session_factory, owner_name="s-det")
+    async with session_factory() as session:
+        bob = await add_user(session, name="s-det-bob")
+        shared = await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="standup",
+                title="Standup",
+                owner_id=bob.id,
+                read_visibility="public",
+            ),
+            content="# Bob's\n",
+        )
+        own = await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="standup",
+                title="Mine",
+                owner_id=owner.id,
+            ),
+            content="# Mine\n",
+        )
+        await _SKILL_STORE.attach_to_agent(session, mgr.id, shared.skill.id)
+        await session.commit()
+    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+
+    with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
+        detached = await detach_skill("standup")
+        assert (detached["skill_id"], detached["attached"]) == (shared.skill.id, False)
+        assert (await list_skills())["attached"] == []
+        with pytest.raises(ValueError, match="not attached"):
+            await detach_skill("standup")
+    async with session_factory() as session:
+        assert await _SKILL_STORE.get(session, own.skill.id) is not None

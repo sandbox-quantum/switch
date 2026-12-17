@@ -710,3 +710,40 @@ async def test_a_duplicate_of_a_kept_copy_leaves_out_tool_permissions_and_hooks(
         assert "allowed-tools" not in copy["content"]
         assert "hooks" not in copy["content"]
         assert copy["content"].rstrip().endswith("# Steps")
+
+
+async def test_unsharing_a_kept_copy_is_refused_and_hidden_while_sharing_is_off(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A kept copy is never its holder's to share or unshare: 409 while sharing
+    is on. While it is off the copy is hidden like every other read of it, so
+    unshare answers 404 and returns nothing of its content."""
+    async with session_factory() as session:
+        ada = await _member(session, "ada")
+        grace = await _member(session, "grace")
+        grace_bot = await add_agent(session, name="grace-bot", owner_id=grace.id)
+        await session.commit()
+
+    who = [ada]
+    async with _gateway_client(session_factory, user_ref=who) as client:
+        skill_id = (await _create(client, content="# Secret steps\n"))["id"]
+        assert (await _share(client, skill_id)).status_code == 200
+        who[0] = grace
+        assert (await _attach(client, grace_bot.id, skill_id)).status_code == 201
+        who[0] = ada
+        assert (
+            await client.post(f"/gateway/skills/{skill_id}/unshare")
+        ).status_code == 200
+
+        who[0] = grace
+        [kept] = (await client.get(f"/gateway/agents/{grace_bot.id}/skills")).json()
+        path = f"/gateway/skills/{kept['id']}/unshare"
+        refused = await client.post(path)
+        assert refused.status_code == 409
+        assert "Secret steps" not in refused.text
+
+        async with session_factory() as session:
+            await SkillStore().set_sharing_on(session, False)
+            await session.commit()
+        hidden = await client.post(path)
+        assert _answer(hidden) == _NOT_FOUND

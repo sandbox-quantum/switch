@@ -1671,6 +1671,12 @@ async def unshare_skill(
         bundle = await _require_owned_bundle(
             session, store, skill_id, user, for_update=True
         )
+        if bundle.skill.is_kept_copy:
+            # Someone else's content: hidden while sharing is off, as every
+            # other read of it is, and never the holder's to share or not.
+            if not await store.sharing_on(session):
+                raise _skill_not_found()
+            raise HTTPException(status_code=409, detail=_KEPT_COPY_READ_ONLY)
         if bundle.skill.read_visibility == "public":
             kept = await store.keep_copies_for_others(session, bundle.skill, "unshared")
             await store.set_read_visibility(session, bundle.skill, "private")

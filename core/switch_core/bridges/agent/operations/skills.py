@@ -771,7 +771,8 @@ async def attach_skill(name: str, agent_name: str | None = None) -> dict[str, An
 
 @gated_operation(SKILL_LIBRARY_OPERATIONS)
 async def detach_skill(name: str, agent_name: str | None = None) -> dict[str, Any]:
-    """Detach a Library skill from yourself or another managed agent.
+    """Detach a skill from yourself or another managed agent: one of your
+    owner's, or one someone in the workspace shares.
 
     Owner-only: only your owner may ask you to detach a skill. The skill stays
     in your owner's Library. Detaching from another agent requires 'Can manage
@@ -800,9 +801,15 @@ async def detach_skill(name: str, agent_name: str | None = None) -> dict[str, An
         )
         target = await _resolve_target_agent(session, caller, owner_id, agent_name)
 
-        skill = await _SKILL_STORE.get_by_owner_slug(session, owner_id, slug)
+        # The skill of that short name on the target agent: the owner's own, or
+        # one someone shares (the owner may also have a private skill of that
+        # name, which is not the one attached).
+        attached = await _SKILL_STORE.list_agent_skills(
+            session, target.id, sharing_on=await _SKILL_STORE.sharing_on(session)
+        )
+        skill = next((s for s in attached if s.slug == slug), None)
         if skill is None:
-            raise ValueError(f"Skill {slug!r} not found in your owner's Library.")
+            raise ValueError(f"Skill {slug!r} is not attached to {target.name}.")
 
         removed = await _SKILL_STORE.detach_from_agent(session, target.id, skill.id)
         if removed:
