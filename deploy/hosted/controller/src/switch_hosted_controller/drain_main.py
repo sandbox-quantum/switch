@@ -18,7 +18,7 @@ Where things come from (the Deployment):
 - `SWITCH_DRAIN_OWN_NODE`: the node this pod runs on (the Deployment passes `spec.nodeName`), required. The worker
   never drains it.
 - The box map: `SWITCH_DRAIN_BOX_MAP`, the `box-map` Secret mounted as a folder, read with `load_boxes` every pass.
-  A map that fails to read keeps the last good one.
+  The drain takes no step until it has read it (`BoxMap`); a failed read keeps a map read in the last two minutes.
 - `SWITCH_DRAIN_PAUSE_IMAGE`: the placeholder's pause image, pinned by digest, the same as the placeholder policy's.
 - `SWITCH_PLACEMENT_POOL`, `SWITCH_PLACEMENT_TARGET` and `SWITCH_PLACEMENT_CEILING`: the same values as the placer's,
   so the drain counts room and picks machines as the placer does.
@@ -36,11 +36,18 @@ import ssl
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from .box_operator_main import SA_DIR, read_token
 from .box_scaler import load_boxes
-from .drain_actions import NODE_NAME_RE, PAUSE_IMAGE_RE, DrainCoreApi, DrainKubeApi, DrainWorker
+from .drain_actions import (
+    NODE_NAME_RE,
+    PAUSE_IMAGE_RE,
+    BoxMapNotReady,
+    DrainCoreApi,
+    DrainKubeApi,
+    DrainWorker,
+)
 from .placement import Limits
 from .placer import DEFAULT_POOL, POOL_RE
 from .workers_main import WorkersConfigError, check_core_url, in_cluster_server
@@ -59,6 +66,8 @@ ENV_POOL = "SWITCH_PLACEMENT_POOL"
 ENV_TARGET = "SWITCH_PLACEMENT_TARGET"
 ENV_CEILING = "SWITCH_PLACEMENT_CEILING"
 PASS_S = 10.0
+# How old a good box map may be and still be used when a read fails (`BoxMap`).
+MAX_STALE_S = 120.0
 
 
 class DrainConfigError(ValueError):
@@ -173,20 +182,51 @@ class FreshDrainCore:
 
 
 class BoxMap:
-    """The box map, read each pass; a map that fails to read keeps the last good one, as the workers do."""
+    """The box map, read each pass, for the drain only to act on when it has a good read (`BoxMapNotReady`
+    otherwise): never read yet (a pod just started whose first read failed) is not ready; a later read that fails
+    keeps the last good map if it was read within `MAX_STALE_S`, else not ready. Each spell of not being ready is
+    one alert. The drain has no readiness probe: not ready means it takes no step (no claim, cordon or move).
 
-    def __init__(self, path: Path, load: Callable[[Path], dict[str, str]] = load_boxes):
-        self._path, self._load = path, load
-        self._last: dict[str, str] = {}
+    A map that reads empty is used: a new environment's spare boxes are in `pool-map`, not here, until one is
+    claimed, and the drain never moves a spare box, so its node must still be drainable. The base mount is required
+    (a missing Secret stops the pod starting), so an empty map is an empty Secret, not a missing one."""
+
+    def __init__(
+        self,
+        path: Path,
+        load: Callable[[Path], dict[str, str]] = load_boxes,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self._path, self._load, self._clock = path, load, clock
+        self._last: dict[str, str] | None = None
+        self._read_at = 0.0
+        self._alerted = False
 
     def __call__(self) -> dict[str, str]:
         try:
-            self._last = self._load(self._path)
+            boxes = self._load(self._path)
         except (OSError, ValueError) as exc:
-            logger.warning(
-                "The box map could not be read (%s); keeping the last good one.", type(exc).__name__
+            if self._last is not None and self._clock() - self._read_at <= MAX_STALE_S:
+                logger.warning(
+                    "The box map could not be read (%s); using the one read %ds ago.",
+                    type(exc).__name__,
+                    int(self._clock() - self._read_at),
+                )
+                return dict(self._last)
+            self._not_ready(exc)
+        if self._alerted:
+            logger.info("The box map reads again; the drain carries on.")
+        self._last, self._read_at, self._alerted = boxes, self._clock(), False
+        return dict(boxes)
+
+    def _not_ready(self, exc: Exception) -> NoReturn:
+        if not self._alerted:
+            logger.error(
+                "Drain ALERT: the box map can't be read (%s); no drain step until it can.",
+                type(exc).__name__,
             )
-        return self._last
+            self._alerted = True
+        raise BoxMapNotReady() from None
 
 
 def build(env: Mapping[str, str]) -> DrainWorker:
