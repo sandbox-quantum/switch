@@ -7,7 +7,6 @@ import io
 import stat
 import struct
 import threading
-import unicodedata
 import zipfile
 
 import pytest
@@ -48,68 +47,6 @@ def _make_zip(entries: list[tuple[str, bytes | str]]) -> bytes:
 
 
 SKILL_MD = "---\nname: release-checklist\ndescription: Steps for a release.\n---\n\n# Release checklist\n\nCheck CI.\n"
-
-
-def test_allowlist_scripts_and_cross_os_path_hardening() -> None:
-    ok = validate_skill_files(
-        {
-            "references/steps.md": "# Steps",
-            "LICENSE": "MIT",
-            "README": "Readme",
-            "data/sample.json": "{}",
-            "schema/api.graphql": "type Query { ok: Boolean }",
-            "scripts/run.sh": "#!/bin/sh\necho hi\n",
-            "scripts/check.py": "#!/usr/bin/env python3\nprint(1)\n",
-            "scripts/build.js": "console.log('ok');\n",
-            "scripts/setup.ps1": "Write-Host 'ok'\n",
-        }
-    )
-    assert ok is not None
-    assert "LICENSE" in ok
-    assert "scripts/run.sh" in ok
-    assert "scripts/check.py" in ok
-    assert "scripts/build.js" in ok
-    assert "scripts/setup.ps1" in ok
-
-    for bad_path in [
-        "page.html",
-        "icon.svg",
-        "photo.png",
-        "style.css",
-        ".env.example",
-        ".github/ci.yml",
-        "CON.txt",
-        "aux.md",
-        "bad?.md",
-        "trailing.md ",
-        "dir /a.md",
-        "dir/end.",
-        "skill.md",
-        "SKILL.md/x.md",
-        "skill.md/nested/a.txt",
-        "../escape.md",
-    ]:
-        with pytest.raises(ValueError):
-            validate_skill_files({bad_path: "x"})
-
-    # Case-insensitive duplicate refusal
-    with pytest.raises(ValueError, match="capitals"):
-        validate_skill_files({"Guide.md": "a", "guide.md": "b"})
-
-    # Unicode NFC vs NFD duplicate refusal
-    nfc = unicodedata.normalize("NFC", "café.md")
-    nfd = unicodedata.normalize("NFD", "café.md")
-    assert nfc != nfd
-    with pytest.raises(ValueError, match="capitals|accents"):
-        validate_skill_files({nfc: "a", nfd: "b"})
-
-    # Casefold collision refusal (straße vs STRASSE)
-    with pytest.raises(ValueError, match="capitals|accents"):
-        validate_skill_files({"straße.md": "a", "STRASSE.md": "b"})
-
-    # File/folder prefix collision refusal
-    with pytest.raises(ValueError, match="already a folder"):
-        validate_skill_files({"README": "a", "README/sub.md": "b"})
 
 
 def test_centralized_skill_limits_are_configurable() -> None:

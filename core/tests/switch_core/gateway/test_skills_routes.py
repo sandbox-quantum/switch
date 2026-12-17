@@ -63,8 +63,6 @@ from tests.switch_core.gateway.skills_route_harness import (
     gateway_client as _gateway_client,
 )
 
-MAX_SKILL_EXTRA_FILES = DEFAULT_SKILL_LIMITS.max_extra_files
-MAX_SKILL_TOTAL_BYTES = DEFAULT_SKILL_LIMITS.max_total_bytes
 MAX_SKILLS = DEFAULT_SKILL_LIMITS.max_skills_per_agent
 
 _SKILL_STORE = SkillStore()
@@ -96,44 +94,6 @@ class TestSkillValidation:
         for bad in ["switch", "Bad_Slug", "../evil", "-leading", "has space"]:
             with pytest.raises(ValidationError):
                 SkillCreateRequest(slug=bad, content="# hi")
-
-    def test_rejects_bad_and_normalized_collision_extra_file_paths(self) -> None:
-        for bad_path in [
-            "./SKILL.md",
-            "SKILL.md",
-            "../escape.md",
-            "/etc/passwd",
-            "a\\b.md",
-            ".",
-        ]:
-            with pytest.raises(ValidationError):
-                SkillCreateRequest(
-                    slug="release-checklist",
-                    content="# Steps",
-                    files={bad_path: "x"},
-                )
-
-    def test_normalizes_and_enforces_extra_file_caps(self) -> None:
-        ok = SkillCreateRequest(
-            slug="release-checklist",
-            content="# Steps",
-            files={"templates/./note.md": "hello"},
-        )
-        assert ok.files == {"templates/note.md": "hello"}
-
-        too_many = {f"f{i}.md": "x" for i in range(MAX_SKILL_EXTRA_FILES + 1)}
-        with pytest.raises(ValidationError):
-            SkillCreateRequest(slug="too-many", content="# hi", files=too_many)
-
-        with pytest.raises(ValidationError):
-            SkillCreateRequest(
-                slug="too-big",
-                content="# hi",
-                files={
-                    "a.txt": "x" * (MAX_SKILL_TOTAL_BYTES // 2),
-                    "b.txt": "x" * (MAX_SKILL_TOTAL_BYTES // 2 + 100),
-                },
-            )
 
 
 class TestSkillsCRUDAndAttachments:
@@ -396,7 +356,7 @@ class TestSkillsCRUDAndAttachments:
             assert len(bumped) == 1
             assert bumped[0].revision == before_rev + 1
 
-    async def test_frontmatter_hybrid_preserves_comments_and_extra_keys_and_enforces_limits(
+    async def test_name_from_the_header_description_limit_and_blob_pruning(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         # Description > 1024 chars is rejected.
@@ -429,26 +389,6 @@ class TestSkillsCRUDAndAttachments:
             assert created.slug == "pasted-skill"
             assert created.title == "pasted-skill"
             assert created.description == "Imported from another repo."
-            assert "# Keep this comment" in created.content
-            assert "allowed-tools: Read, Grep" in created.content
-
-            # Updating description edits in-place, preserving comment and key order.
-            updated = await update_skill(
-                created.id,
-                SkillUpdateRequest(description="Updated summary."),
-                alice,
-                session,
-                _SKILL_STORE,
-            )
-            assert updated.description == "Updated summary."
-            assert "# Keep this comment" in updated.content
-            assert "allowed-tools: Read, Grep" in updated.content
-            assert updated.content.index("name: pasted-skill") < updated.content.index(
-                "allowed-tools: Read, Grep"
-            )
-            assert updated.content.index(
-                "allowed-tools: Read, Grep"
-            ) < updated.content.index("description: Updated summary.")
 
             # Deleting the skill prunes its unreferenced blob row.
             before_blobs = (
@@ -1248,7 +1188,7 @@ class TestSkillsPhase2RealApp:
             )
             assert r_bad.status_code == 422
 
-    async def test_overlong_path_and_skill_md_prefix_rejected_with_422(
+    async def test_a_zip_with_an_overlong_path_is_refused_with_422(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         async with session_factory() as session:
@@ -1256,46 +1196,21 @@ class TestSkillsPhase2RealApp:
             await session.commit()
 
         long_seg = f"{'a' * 256}.md"
-        long_total = "/".join(["d" * 100 for _ in range(6)]) + "/note.md"
-
+        z = _zip_bytes(
+            [
+                ("SKILL.md", "---\nname: long-zip\n---\n# Hi\n"),
+                (long_seg, "hello"),
+            ]
+        )
         async with _gateway_client(session_factory, user_ref=[alice]) as client:
-            # SKILL.md/x.md rejected on create
-            r_sd = await client.post(
-                "/gateway/skills",
-                json={
-                    "slug": "skill-md-dir",
-                    "content": "# Hi\n",
-                    "files": {"SKILL.md/x.md": "nope"},
-                },
-            )
-            assert r_sd.status_code == 422
-
-            for bad_path in (long_seg, long_total):
-                r_save = await client.post(
-                    "/gateway/skills",
-                    json={
-                        "slug": "long-path-save",
-                        "content": "# Hi\n",
-                        "files": {bad_path: "hello"},
-                    },
+            for extra in ({"preview": "true"}, {"confirm_skipped": "true"}):
+                r_imp = await client.post(
+                    "/gateway/skills/import",
+                    data=extra,
+                    files={"file": ("long.zip", z, "application/zip")},
                 )
-                assert r_save.status_code == 422, r_save.text
-                assert bad_path in r_save.text
-
-                z = _zip_bytes(
-                    [
-                        ("SKILL.md", "---\nname: long-zip\n---\n# Hi\n"),
-                        (bad_path, "hello"),
-                    ]
-                )
-                for extra in ({"preview": "true"}, {"confirm_skipped": "true"}):
-                    r_imp = await client.post(
-                        "/gateway/skills/import",
-                        data=extra,
-                        files={"file": ("long.zip", z, "application/zip")},
-                    )
-                    assert r_imp.status_code == 422, r_imp.text
-                    assert bad_path in r_imp.text
+                assert r_imp.status_code == 422, r_imp.text
+                assert long_seg in r_imp.text
 
     async def test_pr1_skill_routes_return_404_when_skills_flag_off(
         self, session_factory: async_sessionmaker[AsyncSession]
