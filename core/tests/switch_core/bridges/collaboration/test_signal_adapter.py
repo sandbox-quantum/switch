@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import logging
 import re
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -48,6 +49,7 @@ from switch_core.bridges.collaboration.session.renderers import (
     RequestReference,
     position_action,
 )
+from switch_core.bridges.collaboration.signal import adapter as adapter_module
 from switch_core.bridges.collaboration.signal import daemon as daemon_module
 from switch_core.bridges.collaboration.signal.adapter import (
     AccountHolder,
@@ -284,6 +286,39 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeSignalCli:
     return fake
 
 
+class Clock:
+    """The adapter's monotonic clock, moved on by hand."""
+
+    def __init__(self) -> None:
+        self.ahead = 0.0
+
+    def monotonic(self) -> float:
+        return time.monotonic() + self.ahead
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    clock = Clock()
+    monkeypatch.setattr(
+        adapter_module, "time", SimpleNamespace(monotonic=clock.monotonic)
+    )
+    return clock
+
+
+def contacts_take(
+    seconds: float, fake: FakeSignalCli, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each listContacts answers `seconds` after it was asked."""
+    answer = fake._rpc
+
+    def slow(body: dict[str, Any]) -> httpx.Response:
+        if body["method"] == "listContacts":
+            clock.ahead += seconds
+        return answer(body)
+
+    monkeypatch.setattr(fake, "_rpc", slow)
+
+
 @pytest.fixture
 def numberless(fake: FakeSignalCli) -> FakeSignalCli:
     """The same daemon, its account made without a phone number."""
@@ -513,6 +548,41 @@ class TestInbound:
         ]
         assert {m.sender_name for m in b.messages} == {"DanaSmith_cccccccc"}
 
+    async def test_a_profile_that_came_back_without_a_name_is_asked_for_again_soon(
+        self, running: Open, fake: FakeSignalCli, clock: Clock
+    ) -> None:
+        """signal-cli says nothing of a profile fetch that failed: it lists
+        the person with no profile. Their name is read again shortly after,
+        not hours later; a name, once read, is kept."""
+        b = await running()
+        fake.deliver(ACCOUNT, fake.message(ALICE, "contacts read"))
+        await until(lambda: b.messages)
+        fake.answer(
+            "listContacts",
+            result=[{"number": None, "uuid": STRANGER, "name": "", "profile": None}],
+        )
+        fake.deliver(ACCOUNT, fake.message(STRANGER, "one", name="Dana Smith"))
+        fake.deliver(ACCOUNT, fake.message(STRANGER, "two", name="Dana Smith"))
+        await until(lambda: len(b.messages) == 3)
+
+        clock.ahead += b.adapter.contacts_retry_seconds
+        fake.deliver(ACCOUNT, fake.message(STRANGER, "three", name="Dana Smith"))
+        await until(lambda: len(b.messages) == 4)
+        clock.ahead += b.adapter.contacts_retry_seconds
+        fake.deliver(ACCOUNT, fake.message(STRANGER, "four", name="Dana Smith"))
+        await until(lambda: len(b.messages) == 5)
+
+        asked = [
+            p for p in fake.sent("listContacts") if p.get("recipient") == [STRANGER]
+        ]
+        assert len(asked) == 2
+        assert [m.sender_name for m in b.messages[1:]] == [
+            "signal_cccccccc",
+            "signal_cccccccc",
+            "DanaSmith_cccccccc",
+            "DanaSmith_cccccccc",
+        ]
+
     @pytest.mark.parametrize(
         ("raw", "name"),
         [
@@ -580,6 +650,39 @@ class TestInbound:
         await until(lambda: len(b.messages) == 4)
         assert b.messages[-1].sender_name == "AliceExample_aaaaaaaa"
 
+    async def test_a_contacts_read_that_timed_out_backs_off_from_when_it_failed(
+        self,
+        running: Open,
+        fake: FakeSignalCli,
+        clock: Clock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A daemon that hangs on listContacts fails it only at the RPC
+        timeout: the wait before it is asked again starts then, or most of
+        it has already gone by."""
+        b = await running()
+        await until(lambda: b.adapter._swept and not b.adapter._tasks)
+        fake.calls.clear()
+        b.adapter._contacts = None
+        contacts_take(daemon_module._RPC_TIMEOUT, fake, clock, monkeypatch)
+        fake.answer("listContacts", error=(-3, "IO error", None))
+        fake.deliver(ACCOUNT, fake.message(ALICE, "one"))
+        await until(lambda: b.messages)
+
+        clock.ahead += b.adapter.contacts_retry_seconds - 1
+        fake.deliver(ACCOUNT, fake.message(ALICE, "two"))
+        await until(lambda: len(b.messages) == 2)
+        assert len(fake.sent("listContacts")) == 1
+
+        clock.ahead += 1
+        fake.deliver(ACCOUNT, fake.message(ALICE, "three"))
+        await until(lambda: len(b.messages) == 3)
+        assert [m.sender_name for m in b.messages] == [
+            "signal_aaaaaaaa",
+            "signal_aaaaaaaa",
+            "AliceExample_aaaaaaaa",
+        ]
+
     async def test_a_failing_profile_read_is_not_asked_again_at_every_message(
         self, running: Open, fake: FakeSignalCli
     ) -> None:
@@ -595,6 +698,36 @@ class TestInbound:
         assert [m.sender_name for m in b.messages[1:]] == [
             "signal_bbbbbbbb",
             "signal_cccccccc",
+        ]
+
+    async def test_a_profile_read_that_timed_out_backs_off_from_when_it_failed(
+        self,
+        running: Open,
+        fake: FakeSignalCli,
+        clock: Clock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        b = await running()
+        fake.deliver(ACCOUNT, fake.message(ALICE, "contacts read"))
+        await until(lambda: b.messages)
+        fake.calls.clear()
+        contacts_take(daemon_module._RPC_TIMEOUT, fake, clock, monkeypatch)
+        fake.answer("listContacts", error=(-3, "IO error", None))
+        fake.deliver(ACCOUNT, fake.message(BOB, "one", name="Bob"))
+        await until(lambda: len(b.messages) == 2)
+
+        clock.ahead += b.adapter.contacts_retry_seconds - 1
+        fake.deliver(ACCOUNT, fake.message(STRANGER, "two", name="Dana"))
+        await until(lambda: len(b.messages) == 3)
+        assert len(fake.sent("listContacts")) == 1
+
+        clock.ahead += 1
+        fake.deliver(ACCOUNT, fake.message(BOB, "three", name="Bob"))
+        await until(lambda: len(b.messages) == 4)
+        assert [m.sender_name for m in b.messages[1:]] == [
+            "signal_bbbbbbbb",
+            "signal_cccccccc",
+            "Bob_bbbbbbbb",
         ]
 
     async def test_a_delete_for_everyone_is_carried_however_late_it_arrives(
@@ -625,6 +758,25 @@ class TestInbound:
         ]
         await asyncio.sleep(0.05)
         assert b.texts() == []
+
+    async def test_a_takeback_or_a_message_too_old_to_relay_asks_for_no_profile(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        """Neither needs a name, and a replay after a long stop can carry
+        many from people outside the contacts: each profile asked for holds
+        up the live messages behind it."""
+        b = await running(bridged=(GROUP_CHANNEL,))
+        fake.group(ACCOUNT, GROUP, members=[ALICE, BOB, STRANGER])
+        late = int((datetime.now(UTC) - timedelta(days=8)).timestamp() * 1000)
+        fake.deliver(
+            ACCOUNT, fake.message(STRANGER, "old", group_id=GROUP, timestamp=late)
+        )
+        fake.deliver(ACCOUNT, fake.message(BOB, None, remoteDelete={"timestamp": 12}))
+        fake.deliver(ACCOUNT, fake.message(ALICE, "now", group_id=GROUP))
+        await until(lambda: b.messages and b.deleted)
+        asked = [p["recipient"] for p in fake.sent("listContacts") if "recipient" in p]
+        assert asked == [[ALICE]]
+        assert [m.sender_name for m in b.messages] == ["AliceExample_aaaaaaaa"]
 
     async def test_events_under_the_accounts_new_number_are_taken(
         self, running: Open, fake: FakeSignalCli

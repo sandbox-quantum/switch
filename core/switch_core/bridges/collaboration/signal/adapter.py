@@ -350,7 +350,8 @@ class SignalAdapter(PlatformAdapter):
     profile_fresh_seconds: ClassVar[float] = 21_600.0
     #: How long the contacts and profiles are not asked for again after the
     #: daemon failed to give them, so a failing daemon doesn't hold up every
-    #: message behind another ask.
+    #: message behind another ask; and how long a profile asked for one
+    #: person that came back with no name is kept.
     contacts_retry_seconds: ClassVar[float] = 45.0
     #: The wait before the stream is opened again, doubling to the most.
     first_backoff_seconds: ClassVar[float] = 1.0
@@ -1696,8 +1697,6 @@ class SignalAdapter(PlatformAdapter):
         if not isinstance(timestamp, int):
             return
         ref = f"{timestamp}:{source}"
-        name = await self._name_of(source)
-        handle = self._remember(source, name)
 
         if await self._relay_takeback(channel_id, source, data):
             return
@@ -1705,6 +1704,8 @@ class SignalAdapter(PlatformAdapter):
             if _has_content(data):
                 self._count_stale(channel_id)
             return
+        name = await self._name_of(source)
+        handle = self._remember(source, name)
         if _expires(data):
             await self._tell_disappearing(channel_id, source)
         if data.get("isExpirationUpdate"):
@@ -2316,7 +2317,7 @@ class SignalAdapter(PlatformAdapter):
             result = await self._session.call("listContacts", {})
         except (SignalDaemonError, httpx.HTTPError) as exc:
             logger.warning("Could not read the Signal account's contacts: %s", exc)
-            self._contacts_failed_at = now
+            self._contacts_failed_at = time.monotonic()
             return self._contacts
         self._contacts_failed_at = None
         self._contacts = _contacts_of(result)
@@ -2326,11 +2327,18 @@ class SignalAdapter(PlatformAdapter):
     async def _recipient(self, aci: str) -> _Contact | None:
         """Someone the contacts didn't list when last read, as signal-cli has
         them, asked for alone: it fetches their profile from Signal first.
-        Kept for `profile_fresh_seconds`; a contact saved since is listed
-        with the same profile, so the name never comes from the phone."""
+        Kept for `profile_fresh_seconds`, or for `contacts_retry_seconds`
+        when it has no profile name: signal-cli says nothing of a fetch that
+        failed, and gives the profile it had, none for someone new. A
+        contact saved since is listed with the same profile, so the name
+        never comes from the phone."""
         now = time.monotonic()
         kept = self._recipients.get(aci)
-        if kept is not None and now - kept[1] < self.profile_fresh_seconds:
+        if kept is not None and now - kept[1] < (
+            self.profile_fresh_seconds
+            if kept[0] is not None and kept[0].profile_name is not None
+            else self.contacts_retry_seconds
+        ):
             return kept[0]
         if self._session is None or self._contacts_backing_off(now):
             return kept[0] if kept is not None else None
@@ -2340,7 +2348,7 @@ class SignalAdapter(PlatformAdapter):
             )
         except (SignalDaemonError, httpx.HTTPError) as exc:
             logger.warning("Could not read a Signal profile: %s", exc)
-            self._contacts_failed_at = now
+            self._contacts_failed_at = time.monotonic()
             return kept[0] if kept is not None else None
         self._contacts_failed_at = None
         contact = _contacts_of(result).get(aci)
