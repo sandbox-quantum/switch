@@ -98,6 +98,11 @@ warning.
   conversation. In a channel that has only general chat, or where the bot
   may not start topics, a post that would start a topic goes to general
   chat.
+- **A channel is one conversation.** Before answering in a topic, an agent
+  reads the channel's recent messages across every topic, so a question can
+  lean on what was said in another topic without tagging the agent there.
+  Each message tells the agent its room is on Zulip, once its Switch Console
+  or agents controller is up to date.
 - **A post that belongs to no thread** (the notice that a channel was linked,
   an agent saying hello) starts a topic of its own, named after its first
   line.

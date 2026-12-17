@@ -152,6 +152,7 @@ from switch_core.delivery.recipient import (
 from switch_core.delivery.send_ceilings import SendCeilings
 from switch_core.delivery.send_limits import SendLimits
 from switch_core.logging_context import STRUCTURED_FIELDS, StructuredValue, log_context
+from switch_core.messaging_platforms import display_name as platform_name
 from switch_core.observability.catalogue import (
     DECISION_NOTICES,
     DECISION_SETTLED,
@@ -452,6 +453,7 @@ class RoomReads:
                 select(
                     Room,
                     CollaborationBridge.agent_greetings_enabled,
+                    CollaborationBridge.type,
                     select(func.count())
                     .where(room_agents.c.room_id == Room.id)
                     .scalar_subquery(),
@@ -471,7 +473,7 @@ class RoomReads:
         ).first()
         if found is None:
             return None
-        room, greetings, agent_count, workspace_default_routing = found
+        room, greetings, bridge_type, agent_count, workspace_default_routing = found
         rows = (
             await session.execute(
                 select(
@@ -529,6 +531,7 @@ class RoomReads:
                 bridge_id=room.bridge_id,
                 agent_greetings_enabled=True if greetings is None else greetings,
                 channel_type=room.channel_type,
+                platform=None if bridge_type is None else platform_name(bridge_type),
                 agent_count=agent_count,
                 routing_choice=room_routing_in(room.metadata_),
                 workspace_default_routing=parse_default(workspace_default_routing),

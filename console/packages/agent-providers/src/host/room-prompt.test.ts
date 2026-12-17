@@ -76,6 +76,27 @@ describe('a room command', () => {
     expect(text(event)).toContain('[Switch] Owner addressed you');
   });
 
+  it('names the messaging app the room is on, whichever way the message came', () => {
+    const onZulip = { ...event, payload: { ...event.payload, platform: 'Zulip' } };
+    expect(text(onZulip)).toContain(
+      '[Switch] Owner addressed you in room !room:example.test on Zulip (message_id $m, thread_id none):'
+    );
+    const routed = { ...onZulip, payload: { ...onZulip.payload, routed: true } };
+    expect(text(routed)).toContain(
+      '[Switch] Owner posted in room !room:example.test on Zulip without tagging anyone'
+    );
+    const followUp = { ...onZulip, payload: { ...onZulip.payload, follow_up: 'thread_follow_up' } };
+    expect(text(followUp)).toContain(
+      '[Switch] Owner posted in room !room:example.test on Zulip without tagging anyone'
+    );
+  });
+
+  it('names no app for a room on none, or from a server that does not say', () => {
+    expect(text(event)).toContain('addressed you in room !room:example.test (message_id');
+    const none = { ...event, payload: { ...event.payload, platform: null } };
+    expect(text(none)).toContain('addressed you in room !room:example.test (message_id');
+  });
+
   it('reads a workspace owner from a server before the merge as an admin', () => {
     const fromOwner = { ...event, payload: { ...event.payload, sender_role: 'owner' } };
     expect(text(fromOwner)).toContain('[Switch] Owner (workspace admin) addressed you');

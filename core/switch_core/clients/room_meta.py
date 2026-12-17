@@ -14,6 +14,10 @@ class RoomMeta(BaseModel):
     # rooms and when no bridge resolves.
     agent_greetings_enabled: bool = True
     channel_type: str | None = None
+    # The messaging app the room is on, by its name for a reader ("Zulip",
+    # "Microsoft Teams"), told to agents with each message; None for a room
+    # on none, and where the meta was built without it.
+    platform: str | None = None
     # How many agents the room holds, read with the room so a direct room's
     # "is this for its one agent?" needs no read per message. None where the
     # meta was built without it; addressing then reads the count itself.

@@ -304,6 +304,10 @@ class MessagePayload(BaseModel):
     # arrived: "admin" or "member". None for an agent, the platform,
     # or a person no Switch user has claimed.
     sender_role: str | None = None
+    # The messaging app the room is on, by its name for a reader ("Zulip"),
+    # so the agent can tell without looking the room up. None for a room on
+    # none, and on history replayed as context.
+    platform: str | None = None
     # The receiving agent's setting for messages sent while it works: "steer"
     # into the running turn, or "queue" behind it.
     mid_turn_delivery: Literal["steer", "queue"] = "steer"

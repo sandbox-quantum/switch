@@ -53,6 +53,10 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **A message delivered to an agent names the messaging app its room is
+  on** (`platform` on the message, such as "Zulip" or "Microsoft Teams";
+  none for a room on no app), so an agent can follow that app's ways without
+  looking the room up.
 - **Zulip, reworked for real organizations.** A connection is a Generic bot
   a member creates. Switch checks the organization's own address, its version
   (Zulip 11.0 or later; an older server waits and resumes by itself after the
@@ -70,7 +74,9 @@ version of their own to them without also giving them a release of their own.
   offers one choice is also a poll whose votes answer it, and an agent's card
   is drawn as Markdown with its buttons as a poll, a vote pressing that
   button. A room-wide message pages the channel with `@all`, and says so
-  where Zulip won't let the bot page a channel that size. Offered by the new
+  where Zulip won't let the bot page a channel that size. An agent reads the
+  channel before answering in a topic, since people there treat a channel's
+  topics as one conversation. Offered by the new
   `zulip_messaging` flag as well as `additional_messaging_platforms`.
 - **On Zulip each agent can post as a bot of its own**, with its own name and
   picture, and `@` completes to it, since Zulip can't show one bot's message
@@ -7456,6 +7462,11 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Changed
+- **An agent is told which messaging app a room message came from**: the
+  line it is handed says "… in room … on Zulip" (or Slack, Microsoft Teams
+  and so on) when the server names it. The skill tells agents on Zulip to
+  read the channel's other topics before answering in one, and points at
+  the line for each platform's formatting rules.
 - **The note before Google's unverified-app warning names the link to
   choose, not where it sits**, matching Google's current page, where "Go to …
   (unsafe)" is no longer under Advanced.
@@ -11180,6 +11191,9 @@ The Switch protocol client and MCP runtime
 ### [Unreleased]
 
 #### Changed
+- **The rule for when to read the room names Zulip:** an agent reads a
+  Zulip channel before answering in one of its topics, since people there
+  treat the channel as one conversation.
 - **`send_attachment` tells the agent when files didn't reach the messaging
   app** (Microsoft Teams and Google Chat): the result has a "Not delivered to
   …" line, from the server's `not_delivered`, instead of saying only that the

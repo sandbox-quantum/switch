@@ -37,6 +37,8 @@ export const roomMessageSchema = z.object({
       .enum(['admin', 'member', 'owner'])
       .nullish()
       .transform((role) => (role === 'owner' ? 'admin' : role)),
+    /** The messaging app the room is on, by name ("Zulip"); absent for none, or from an older server. */
+    platform: z.string().nullish(),
     // The agent's setting for messages sent while it works: absent (a server
     // from before steering) or a value a newer server adds reads as queue.
     mid_turn_delivery: z.enum(['steer', 'queue']).nullish().catch('queue'),
@@ -243,6 +245,10 @@ export function roomCommand(input: {
   const senderName = payload.sender_name.split(/\s+/).filter(Boolean).join(' ');
   // Read by the server as the message arrived, so it outranks anything said earlier.
   const senderRole = payload.sender_role ? ` (workspace ${payload.sender_role})` : '';
+  // Read by the server from the room's bridge, so the agent can follow the
+  // app's ways (a Zulip channel's topics are one conversation) without looking it up.
+  const platform = payload.platform?.split(/\s+/).filter(Boolean).join(' ');
+  const room = platform ? `room ${input.roomId} on ${platform}` : `room ${input.roomId}`;
   const opening = input.firstOfConversation ? (payload.opening_message ?? null) : null;
   // Written by the server, never by a room participant, so it sits outside the message's markers.
   const notice = payload.switch_notice ? `[Switch] ${payload.switch_notice}\n\n` : '';
@@ -253,12 +259,12 @@ export function roomCommand(input: {
   const fallback = payload.routed === true && payload.routed_reason === 'fallback';
   const followUp = payload.routed ? null : (payload.follow_up ?? null);
   const header = fallback
-    ? `[Switch] ${senderName}${senderRole} posted in room ${input.roomId} without tagging anyone, and auto-route was unavailable, so it came to you as the room's triage agent ${ids}:`
+    ? `[Switch] ${senderName}${senderRole} posted in ${room} without tagging anyone, and auto-route was unavailable, so it came to you as the room's triage agent ${ids}:`
     : payload.routed
-      ? `[Switch] ${senderName}${senderRole} posted in room ${input.roomId} without tagging anyone, and Switch picked you to answer ${ids}:`
+      ? `[Switch] ${senderName}${senderRole} posted in ${room} without tagging anyone, and Switch picked you to answer ${ids}:`
       : followUp !== null
-        ? `[Switch] ${senderName}${senderRole} posted in room ${input.roomId} without tagging anyone, and it came to you because ${FOLLOW_UP_REASONS[followUp]} ${ids}:`
-        : `[Switch] ${senderName}${senderRole} addressed you in room ${input.roomId} ${ids}:`;
+        ? `[Switch] ${senderName}${senderRole} posted in ${room} without tagging anyone, and it came to you because ${FOLLOW_UP_REASONS[followUp]} ${ids}:`
+        : `[Switch] ${senderName}${senderRole} addressed you in ${room} ${ids}:`;
   const routedNote = fallback
     ? FALLBACK_NOTE
     : payload.routed
