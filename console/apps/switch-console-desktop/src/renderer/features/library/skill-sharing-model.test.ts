@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import type { LibrarySkillKept } from '@shared/core/switch-servers/skills';
 import {
   attachBlock,
+  attachSuccessToast,
   cardAgentsText,
   keptPageText,
   keptRowText,
   othersText,
+  outdatedControllerAttachWarning,
   removalNoticeText,
   removeQuestionText,
   removedText,
@@ -106,14 +108,11 @@ describe('skill sharing words', () => {
     );
   });
 
-  it('says why an agent cannot take a skill, the id match first', () => {
+  it('says why an agent cannot take a skill, allowing old controllers with a warning', () => {
     const skill = { id: 's1', slug: 'release-notes' };
-    const base = { skill, controllerSupportsSkills: true, attached: [], maxSkillsPerAgent: 2 };
+    const base = { skill, attached: [], maxSkillsPerAgent: 2 };
     expect(attachBlock(base)).toBeNull();
     expect(attachBlock({ ...base, attached: [skill] })?.kind).toBe('attached');
-    expect(attachBlock({ ...base, controllerSupportsSkills: false })?.text).toBe(
-      'its machine needs an update'
-    );
     expect(attachBlock({ ...base, attached: [{ id: 's2', slug: 'release-notes' }] })?.text).toBe(
       'already has a skill called release-notes'
     );
@@ -130,6 +129,52 @@ describe('skill sharing words', () => {
     expect(
       attachBlock({ ...base, maxSkillsPerAgent: null, attached: [{ id: 's2', slug: 'a' }] })
     ).toBeNull();
+
+    // Old-controller warning names the viewer's agent's machine by kind.
+    expect(
+      outdatedControllerAttachWarning({
+        id: 'm1',
+        name: 'Studio Mac',
+        kind: 'console',
+        state: 'online',
+      })
+    ).toBe(
+      "Switch Console on Studio Mac is too old to deliver skills. It'll be attached now and starts working once Switch Console there is updated."
+    );
+    expect(
+      outdatedControllerAttachWarning({
+        id: 'm2',
+        name: 'Cloud box',
+        kind: 'ec2',
+        state: 'online',
+      })
+    ).toBe(
+      'Your cloud machine is still on an older version. It updates by itself, and the skill starts working once it has. Nothing to do.'
+    );
+    expect(
+      outdatedControllerAttachWarning({
+        id: 'm3',
+        name: 'Build Box',
+        kind: 'agent_controller',
+        state: 'online',
+      })
+    ).toBe(
+      "The agent controller on Build Box is too old to deliver skills. It'll be attached now and starts working once it's updated."
+    );
+    expect(outdatedControllerAttachWarning(null)).toContain('on its machine');
+
+    expect(
+      attachSuccessToast([
+        {
+          label: 'Ops helper',
+          controllerSupportsSkills: false,
+          machine: { id: 'm1', name: 'Studio Mac', kind: 'console', state: 'online' },
+        },
+      ])
+    ).toEqual({
+      title: 'Attached to Ops helper.',
+      description: 'Ops helper gets it once Switch Console on Studio Mac is updated.',
+    });
   });
 
   it('names the agents that got a skill before it stopped being shared', () => {

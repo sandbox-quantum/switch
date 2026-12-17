@@ -111,13 +111,16 @@ export function SkillCallout({
 export function SkillAgentChips({
   agents,
   onDetach,
+  trailing,
 }: {
   agents: readonly LibrarySkillAttachedAgent[];
   /** Offer Detach on each agent: a kept copy's page, where that is all there is to do. */
   onDetach?: (agent: LibrarySkillAttachedAgent) => void;
+  /** Optional trailing chip (e.g. "+ Attach") rendered at the end of the chip row. */
+  trailing?: ReactNode;
 }) {
   return (
-    <ul className="flex flex-wrap gap-2">
+    <ul className="flex flex-wrap items-center gap-2">
       {agents.map((agent) => (
         <li
           key={agent.id}
@@ -142,6 +145,7 @@ export function SkillAgentChips({
           )}
         </li>
       ))}
+      {trailing && <li className="inline-flex">{trailing}</li>}
     </ul>
   );
 }
@@ -355,7 +359,14 @@ export function useSharingState(workspaceId: string | null, sharing: boolean) {
     if (!workspaceId) return;
     void rpc.workspaces
       .dismissSkillRemovalNotice({ workspaceId, noticeId: notice.id })
-      .catch(() => undefined)
+      // Said, and the notice stays, rather than quietly staying put.
+      .catch((err: unknown) =>
+        toast({
+          title: "Couldn't dismiss the notice.",
+          description: failureText(err, 'Try again in a moment.'),
+          variant: 'destructive',
+        })
+      )
       .then(() => queryClient.invalidateQueries({ queryKey: removalNoticesKey(workspaceId) }));
   };
   return {

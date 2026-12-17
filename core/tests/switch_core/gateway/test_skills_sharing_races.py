@@ -13,10 +13,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.accounts.transfer import transfer_ownership
@@ -658,3 +661,63 @@ async def test_a_transfer_and_an_attach_to_another_agent_of_the_owner_dont_deadl
         kept.id,
         own.skill.id,
     }
+
+
+async def test_an_unshare_locks_the_kept_copies_it_may_reuse_in_id_order(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Two holders each have an older kept copy of the skill, and the holder
+    who sorts first owns the copy whose id sorts last. An unshare that locked
+    holder by holder would take that copy first; every other path takes kept
+    copies in id order, so the two could deadlock."""
+    ada, grace, grace_bot, skill_id = await _setup(session_factory)
+    lower_id, higher_id = sorted([str(uuid4()), str(uuid4())])
+    async with session_factory() as session:
+        heidi = await _member(session, "heidi")
+        heidi_bot = await add_agent(session, name="heidi-bot", owner_id=heidi.id)
+        await _STORE.attach_to_agent(session, grace_bot.id, skill_id)
+        await _STORE.attach_to_agent(session, heidi_bot.id, skill_id)
+        first_holder, second_holder = sorted([grace.id, heidi.id])
+        for copy_id, holder_id in (
+            (higher_id, first_holder),
+            (lower_id, second_holder),
+        ):
+            session.add(
+                Skill(
+                    id=copy_id,
+                    tenant_id=require_tenant_id(),
+                    owner_id=holder_id,
+                    slug=f"older-{copy_id[:8]}",
+                    title="Older",
+                    read_visibility="private",
+                    kept_from_skill_id=skill_id,
+                    kept_from_owner_id=ada.id,
+                    kept_at=datetime.now(UTC),
+                    kept_reason="unshared",
+                )
+            )
+        await session.commit()
+
+    async with session_factory() as blocker:
+        await blocker.execute(
+            select(Skill.id).where(Skill.id == lower_id).with_for_update()
+        )
+        unshare = _request(session_factory, _unshare(skill_id, ada))
+        await _waiting_for_a_lock(session_factory)
+        # The unshare is now waiting for the lower copy. It must not already
+        # hold the higher one.
+        async with session_factory() as probe:
+            try:
+                await probe.execute(
+                    select(Skill.id)
+                    .where(Skill.id == higher_id)
+                    .with_for_update(nowait=True)
+                )
+                holds_higher = False
+            except DBAPIError:
+                holds_higher = True
+            await probe.rollback()
+        await blocker.rollback()
+    await asyncio.wait_for(unshare, 10)
+
+    assert not holds_higher

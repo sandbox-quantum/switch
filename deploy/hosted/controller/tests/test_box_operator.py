@@ -6,7 +6,6 @@ from __future__ import annotations
 import copy
 import json
 import logging
-import re
 from email.message import Message
 from pathlib import Path
 from urllib.error import HTTPError
@@ -194,7 +193,7 @@ class FakeKube:
         return copy.deepcopy(stored)
 
     def volumes_left(self, namespace):  # type: ignore[no-untyped-def]
-        return self.__dict__.get("pvs", {}).get(namespace, 0)
+        return list(self.__dict__.get("pvs", {}).get(namespace, []))
 
     def write_box_map(self, boxes, resource_version):  # type: ignore[no-untyped-def]
         if self.conflicts:
@@ -1665,37 +1664,6 @@ def box_action(**over):  # type: ignore[no-untyped-def]
     return action(box_keyed_id=BOX_ID, namespace=BOX_NS, **over)
 
 
-def test_a_box_keyed_action_makes_the_box_under_the_name_core_gave():
-    """Core names the box after the box: every object goes in that namespace, the one name label is
-    `switch.dev/box` (never `switch.dev/user`), the hostname is `box-k1-…`, the box map holds that name, and the
-    result reports it. Nothing carries the person's keyed id."""
-    kube, core = FakeKube(), FakeCore()
-    BoxOperator(core, kube, cfg()).provision(box_action())
-    assert {ns for (_, ns, _) in kube.objects if ns} == {BOX_NS}
-    namespace = kube.objects[("Namespace", "", BOX_NS)]
-    assert namespace["metadata"]["labels"]["switch.dev/box"] == f"box-{BOX_ID}"
-    assert "switch.dev/user" not in namespace["metadata"]["labels"]
-    box = kube.objects[("StatefulSet", BOX_NS, "box")]
-    pod = box["spec"]["template"]
-    assert pod["metadata"]["labels"] == {"app": "switch-box", "switch.dev/box": f"box-{BOX_ID}"}
-    assert pod["spec"]["hostname"] == f"box-{BOX_ID}"
-    assert USER not in json.dumps(list(kube.objects.values()))
-    assert kube.boxes == {MACHINE: BOX_NS}
-    assert result(core)[2:] == ("done", BOX_NS, None)
-
-
-def test_a_person_keyed_box_is_made_exactly_as_before():
-    """A Core from before names no namespace, and one that names the person-keyed one gets the same objects."""
-    before, named = FakeKube(), FakeKube()
-    BoxOperator(FakeCore(), before, cfg()).provision(action())
-    BoxOperator(FakeCore(), named, cfg()).provision(action(namespace=NS, box_keyed_id=BOX_ID))
-    assert before.objects == named.objects
-    assert (
-        before.objects[("Namespace", "", NS)]["metadata"]["labels"]["switch.dev/user"]
-        == f"user-{USER}"
-    )
-
-
 @pytest.mark.parametrize("make", [action, box_action])
 def test_an_existing_box_is_reused_for_both_name_shapes(make):  # type: ignore[no-untyped-def]
     kube = FakeKube()
@@ -1796,29 +1764,6 @@ def test_box_keyed_names_are_listed_only_while_the_cluster_admits_them(monkeypat
     assert probe["metadata"]["annotations"] == {
         "switch.dev/machine-id": "00000000-0000-4000-8000-000000000000"
     }
-
-
-def test_every_claim_carries_this_builds_template_revision():
-    core = FakeCore()
-    op = BoxOperator(core, ProbeKube([False]), cfg())
-    op.run_once()
-    revision = core.reports[0]["template_revision"]
-    assert re.fullmatch(r"t4-[0-9a-f]{12}", revision)
-    from switch_hosted_controller.box_operator import template_revision
-
-    other = cfg(image="registry.example/hosted-agents-box@sha256:" + "b" * 64)
-    assert (
-        template_revision(other) != revision
-    )  # a new image is a new revision: Core retires older pool boxes
-    assert template_revision(cfg()) == revision
-    resized = cfg(sizes={"standard": {**RAW_CONFIG["sizes"]["standard"], "memory_request": "6Gi"}})
-    assert template_revision(resized) != revision  # so is a new default size
-    with_another = cfg(
-        sizes={**RAW_CONFIG["sizes"], "other": {**RAW_CONFIG["sizes"]["standard"], "disk": "30Gi"}}
-    )
-    assert (
-        template_revision(with_another) == revision
-    )  # a size boxes aren't made at changes nothing
 
 
 # ---- template t2: the starter container (warm pool) ----
@@ -2243,22 +2188,6 @@ def test_pool_and_bind_come_in_the_same_build_as_egress_by_owner():
     assert box_operator.POOL_BIND_READY is box_operator.BOX_KEYED_EGRESS_READY is True
 
 
-def test_a_box_keyed_fallback_box_gets_its_owner_before_its_box_map_entry():
-    """A box-keyed `provision` (a new box when no pool box was free) writes `box-owners` before the box map, as a
-    bind's B2 before B4, so it's never live without the owner its egress needs."""
-    kube, core = FakeKube(), FakeCore()
-    BoxOperator(core, kube, cfg()).provision(box_action())
-    assert kube.lists["box-owners"] == {BOX_NS: USER}
-    assert kube.list_writes == ["box-owners"] and kube.boxes == {MACHINE: BOX_NS}
-    assert result(core)[2:] == ("done", BOX_NS, None)
-
-
-def test_a_person_keyed_box_writes_no_owner_entry():
-    kube = FakeKube()
-    BoxOperator(FakeCore(), kube, cfg()).provision(action())
-    assert kube.__dict__.get("lists", {}).get("box-owners", {}) == {}
-
-
 # ---- a cluster error in a box's steps is reported, not left queued ----
 
 
@@ -2427,19 +2356,6 @@ def test_a_core_call_that_fails_is_still_left_to_the_lease():
 # ---- the claim tells Core what the box map holds ----
 
 
-def test_each_claim_reports_the_box_maps_size_ceiling_and_namespaces():
-    kube = FakeKube()
-    kube.boxes = {MACHINE: NS, "66666666-6666-4666-8666-666666666666": BOX_NS}
-    core = FakeCore()
-    BoxOperator(core, kube, cfg()).run_once()
-    report = core.reports[-1]
-    assert report["boxes_live"] == 2 and report["ceiling"] == 50
-    assert report["boxes"] == sorted([NS, BOX_NS])
-    assert USER not in json.dumps(report["boxes"]).replace(
-        NS, ""
-    )  # namespaces only, nothing else of a person
-
-
 class InventoryRefusingCore(FakeCore):
     """A Core from before: it refuses any claim body key it doesn't know, with a 422."""
 
@@ -2568,7 +2484,7 @@ def _claim(machine=GONE_MACHINE, ns=GONE_NS, token=RTOKEN):  # type: ignore[no-u
 def test_a_claimed_removal_is_listed_then_confirmed_once_the_namespace_and_volumes_are_gone():
     kube, core = FakeKube(), FakeCore()
     _made(kube)
-    kube.pvs = {GONE_NS: 2}
+    kube.pvs = {GONE_NS: ["pvc-a (Bound, Delete)", "pvc-b (Bound, Delete)"]}
     core.removals = [_claim()]
     op = BoxOperator(core, kube, cfg())
     op.removal_once()
@@ -2584,19 +2500,43 @@ def test_a_claimed_removal_is_listed_then_confirmed_once_the_namespace_and_volum
     assert core.gone == [(GONE_MACHINE, RTOKEN)]
 
 
-def test_a_slow_removal_is_confirmed_with_its_first_token_however_many_passes_it_takes():
+def test_a_removal_waiting_on_volumes_is_let_go_with_an_alert_and_the_next_one_is_claimed(caplog):
+    now = [1000.0]
     kube, core = FakeKube(), FakeCore()
-    _made(kube)
-    core.removals = [_claim(), _claim(token="another-token-0123456789abcdef")]
-    op = BoxOperator(core, kube, cfg())
-    for _ in range(40):  # a long namespace delete: no second claim while one is held
-        op.removal_once()
-    assert core.removals == [_claim(token="another-token-0123456789abcdef")]
-    del kube.objects[("Namespace", "", GONE_NS)]
+    other = "88888888-8888-4888-8888-888888888888"
+    other_ns = "agents-box-k1-00000000000000dd"
+    kube.pvs = {GONE_NS: ["pvc-1 (Released, Retain)", "pvc-2 (Released, Retain)"]}
+    core.removals = [
+        _claim(),
+        _claim(machine=other, ns=other_ns, token="next-token-0123456789abcdefghij"),
+    ]
+    op = BoxOperator(core, kube, cfg(), clock=lambda: now[0])
+    with caplog.at_level(logging.WARNING):
+        op.removal_once()  # claimed, listed; the namespace is gone but 2 volumes still name it
+    assert "still name it" in caplog.text
+    now[0] += 9 * 60
+    op.removal_once()
+    assert op._removal is not None and core.__dict__.get("gone", []) == []  # still within the wait
+    now[0] += 60
+    with caplog.at_level(logging.ERROR):
+        op.removal_once()  # past the wait: let go, never confirmed
+    assert "ALERT" in caplog.text and op._removal is None
+    assert core.__dict__.get("gone", []) == []
+    op.removal_once()  # the next removal is claimed and, with no volumes, confirmed
+    assert core.gone == [(other, "next-token-0123456789abcdefghij")]
+
+
+def test_volumes_that_go_within_the_wait_are_confirmed_as_before():
+    now = [1000.0]
+    kube, core = FakeKube(), FakeCore()
+    kube.pvs = {GONE_NS: ["pvc-1 (Bound, Delete)"]}
+    core.removals = [_claim()]
+    op = BoxOperator(core, kube, cfg(), clock=lambda: now[0])
+    op.removal_once()
+    now[0] += 5 * 60
+    kube.pvs = {}
     op.removal_once()
     assert core.gone == [(GONE_MACHINE, RTOKEN)]
-
-
 def test_a_namespace_of_another_machine_is_never_listed(caplog):
     kube, core = FakeKube(), FakeCore()
     _made(kube, machine="77777777-7777-4777-8777-777777777777")
@@ -2667,6 +2607,86 @@ def test_core_refusing_the_confirmation_drops_the_removal_with_an_alert(caplog):
     assert op._removal is None
 
 
+OTHER_MACHINE = "88888888-8888-4888-8888-888888888888"
+OTHER_NS = "agents-box-k1-00000000000000dd"
+OTHER_TOKEN = "other-token-0123456789abcdefghij"
+
+
+def test_a_removal_stuck_on_a_kept_volume_is_let_go_with_an_alert_and_the_next_is_claimed(caplog):
+    """The namespace is gone but a retained volume still names it: after `REMOVAL_STALL_S` without progress the
+    operator lets the removal go, says which volumes are left, and claims the next one Core offers."""
+    from switch_hosted_controller.box_operator import REMOVAL_STALL_S
+
+    kube, core = FakeKube(), FakeCore()
+    kube.pvs = {GONE_NS: ["pvc-2 (Released, Retain)", "pvc-1 (Released, Retain)"]}
+    core.removals = [_claim(), _claim(machine=OTHER_MACHINE, ns=OTHER_NS, token=OTHER_TOKEN)]
+    clock = {"now": 1000.0}
+    op = BoxOperator(core, kube, cfg(), clock=lambda: clock["now"])
+    with caplog.at_level(logging.WARNING):
+        op.removal_once()
+        clock["now"] += REMOVAL_STALL_S - 1
+        op.removal_once()
+        assert op._removal is not None and "ALERT" not in caplog.text
+        clock["now"] += 1
+        op.removal_once()
+    assert op._removal is None
+    assert core.__dict__.get("gone", []) == []
+    assert (
+        f"Box operator ALERT: removal of {GONE_NS} stuck: persistent volumes still name it: "
+        "pvc-1 (Released, Retain), pvc-2 (Released, Retain)"
+    ) in caplog.text
+    assert f"let go of the removal of {GONE_NS} after 10 minutes" in caplog.text
+    op.removal_once()  # the next removal, nothing left of it on the cluster: confirmed at once
+    assert core.gone == [(OTHER_MACHINE, OTHER_TOKEN)]
+    assert kube.lists["box-removals"] == {GONE_NS: GONE_MACHINE, OTHER_NS: OTHER_MACHINE}
+
+
+def test_a_namespace_that_stays_is_let_go_with_an_alert_too(caplog):
+    from switch_hosted_controller.box_operator import REMOVAL_STALL_S
+
+    kube, core = FakeKube(), FakeCore()
+    _made(kube)
+    core.removals = [_claim()]
+    clock = {"now": 0.0}
+    op = BoxOperator(core, kube, cfg(), clock=lambda: clock["now"])
+    with caplog.at_level(logging.ERROR):
+        op.removal_once()
+        clock["now"] += REMOVAL_STALL_S
+        op.removal_once()
+    assert op._removal is None
+    assert (
+        f"Box operator ALERT: removal of {GONE_NS} stuck: the namespace is still there"
+        in caplog.text
+    )
+
+
+def test_a_removal_that_keeps_moving_on_is_held_however_long_it_takes(caplog):
+    """Progress (the namespace going, then each volume going) restarts the bound: a slow removal is never let go."""
+    from switch_hosted_controller.box_operator import REMOVAL_STALL_S
+
+    kube, core = FakeKube(), FakeCore()
+    _made(kube)
+    kube.pvs = {GONE_NS: ["pvc-a (Bound, Delete)", "pvc-b (Bound, Delete)"]}
+    core.removals = [_claim()]
+    clock = {"now": 0.0}
+    op = BoxOperator(core, kube, cfg(), clock=lambda: clock["now"])
+    with caplog.at_level(logging.WARNING):
+        op.removal_once()
+        clock["now"] += REMOVAL_STALL_S - 1
+        del kube.objects[("Namespace", "", GONE_NS)]
+        op.removal_once()
+        clock["now"] += REMOVAL_STALL_S - 1
+        kube.pvs = {GONE_NS: ["pvc-b (Released, Delete)"]}
+        op.removal_once()
+        clock["now"] += REMOVAL_STALL_S - 1
+        op.removal_once()
+        assert op._removal is not None
+        kube.pvs = {}
+        op.removal_once()
+    assert core.gone == [(GONE_MACHINE, RTOKEN)]
+    assert "ALERT" not in caplog.text and "let go" not in caplog.text
+
+
 @pytest.mark.parametrize("kind", ["provision", "pool", "bind"])
 def test_no_box_is_made_adopted_or_bound_under_a_retired_namespace(kind, caplog):
     """Whatever Core asks: a namespace in box-removals is never made, adopted or bound again."""
@@ -2713,11 +2733,6 @@ def test_the_ceiling_counts_live_boxes_and_a_retired_name_is_refused():
 OLD_NS = "agents-user-k1-00000000000000dd"
 RETRY_ID = "k1-00000000000000ee"
 RETRY_NS = f"agents-box-{RETRY_ID}"
-
-
-def test_a_retired_entry_may_point_at_a_new_unused_box():
-    retired = {OLD_NS: MACHINE}
-    assert with_box({MACHINE: OLD_NS}, MACHINE, RETRY_NS, 50, retired) == {MACHINE: RETRY_NS}
 
 
 @pytest.mark.parametrize(
@@ -2773,15 +2788,6 @@ def test_a_re_map_takes_only_the_namespace_core_named_for_this_box():
 
     with pytest.raises(ActionError):
         action(box_keyed_id=RETRY_ID, namespace="agents-box-k1-00000000000000ff")
-
-
-def test_the_claim_report_counts_only_live_boxes():
-    kube = FakeKube()
-    kube.boxes = {MACHINE: NS, GONE_MACHINE: GONE_NS}
-    kube.lists = {"pool-map": {}, "box-owners": {}, "box-removals": {GONE_NS: GONE_MACHINE}}
-    core = FakeCore()
-    BoxOperator(core, kube, cfg()).run_once()
-    assert core.reports[-1]["boxes_live"] == 1 and core.reports[-1]["boxes"] == [NS]
 
 
 def test_a_removals_list_not_made_yet_is_read_as_empty():

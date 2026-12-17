@@ -10,6 +10,9 @@ controller nudge behaviour.
 
 from __future__ import annotations
 
+import hashlib
+from collections.abc import Mapping
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,6 +24,7 @@ from switch_core.db.stores.skill_store import (
     SkillStore,
     built_in_skill_names,
 )
+from switch_core.skill_access import can_read_skill
 from switch_core.skill_delivery import (
     SkillsChangeNotifier as SkillsChangeNotifier,
 )
@@ -28,6 +32,10 @@ from switch_core.skill_delivery import (
     set_skills_change_notifier as set_skills_change_notifier,
 )
 from switch_core.skill_limits import get_skill_limits
+from switch_core.skill_validation import (
+    compute_skill_bundle_sha256,
+    is_executable_skill_file,
+)
 
 _SKILL_STORE = SkillStore()
 _DEFINITION_STORE = AgentDefinitionStore()
@@ -40,6 +48,56 @@ class SkillAttachConflictError(ValueError):
 
 class SkillAttachLimitError(ValueError):
     """Raised when attaching a Library skill would exceed MAX_SKILLS."""
+
+
+class AttachAgentNotFound(LookupError):
+    """Raised when the target agent does not exist in the current tenant."""
+
+
+class AttachNotAgentOwner(PermissionError):
+    """Raised when the acting user does not own the target agent."""
+
+
+class SkillNotReadable(LookupError):
+    """Raised when the skill does not exist or the acting user may not read it."""
+
+
+class SharedSkillHoldRequiredError(ValueError):
+    """Raised when attaching another member's shared skill with extra files
+    must be held for explicit owner approval first."""
+
+    def __init__(
+        self,
+        *,
+        skill: Skill,
+        files: list[str],
+        attach_digest: str,
+        has_scripts: bool,
+    ) -> None:
+        self.skill = skill
+        self.files = files
+        self.attach_digest = attach_digest
+        self.has_scripts = has_scripts
+        super().__init__(
+            f"Skill {skill.slug!r} is shared by another member and includes "
+            "files besides SKILL.md; owner approval is required."
+        )
+
+
+class SharedSkillChangedError(ValueError):
+    """Raised at confirmation time when a shared skill changed since the
+    approval notice was posted."""
+
+
+def skill_attach_digest(
+    *, slug: str, title: str, description: str, content: str, files: Mapping[str, str]
+) -> str:
+    """Deterministic SHA-256 digest of a skill's slug, title, description,
+    SKILL.md content, and extra files (paths and contents)."""
+    bundle_sha = compute_skill_bundle_sha256(content, dict(files))
+    return hashlib.sha256(
+        f"{slug}\0{title}\0{description}\0{bundle_sha}".encode()
+    ).hexdigest()
 
 
 async def notify_agent_skills_changed(
@@ -163,3 +221,109 @@ async def attach_skill_to_agent_checked(
     if not would_add:
         return False
     return await store.attach_to_agent(session, agent_id, locked_skill.id)
+
+
+async def attach_skill_for_user(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    agent_id: str,
+    skill_id: str,
+    store: SkillStore = _SKILL_STORE,
+    definition_store: AgentDefinitionStore = _DEFINITION_STORE,
+    hold_shared_extra_files: bool = False,
+    expected_digest: str | None = None,
+) -> tuple[Skill, bool]:
+    """Attach `skill_id` to `agent_id` for `user_id` under the full lock order.
+
+    Locks the workspace sharing switch (`FOR SHARE`), then the Agent row
+    (`FOR UPDATE`, checking ownership), then the Skill row (`FOR UPDATE`,
+    checking `can_read_skill`), then runs `attach_skill_to_agent_checked`.
+    Returns `(locked_skill, added)`.
+    """
+    tenant_id = require_tenant_id()
+    # The workspace's sharing switch first (FOR SHARE): one being flipped
+    # at the same moment either waits for this attach or is seen by it.
+    sharing_on = await store.sharing_on(session, lock=True)
+    # Lock the Agent row first to serialize concurrent attaches against
+    # max_skills_per_agent, then lock the Skill row to serialize against delete.
+    locked_agent = (
+        await session.execute(
+            select(Agent)
+            .where(Agent.id == agent_id, Agent.tenant_id == tenant_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if locked_agent is None:
+        raise AttachAgentNotFound("Agent not found")
+    if locked_agent.owner_id != user_id:
+        raise AttachNotAgentOwner("Only the agent's owner can manage its skills")
+    # A kept copy is decided before any skill lock, so this never takes a
+    # copy ahead of the originals: it is never attached anew.
+    unlocked = await store.get(session, skill_id)
+    if unlocked is not None and unlocked.is_kept_copy:
+        if not can_read_skill(unlocked, user_id, sharing_on=sharing_on):
+            raise SkillNotReadable("Skill not found")
+        if not await store.is_attached(session, agent_id, unlocked.id):
+            raise KeptCopyNotAttachable
+        return unlocked, False
+    # Whether the caller may use the skill is read once its row is locked:
+    # an owner who stops sharing it takes the same lock, so this attach
+    # either lands first and is given a kept copy, or finds it private.
+    locked_skill = await store.get(session, skill_id, for_update=True)
+    if locked_skill is None or not can_read_skill(
+        locked_skill, user_id, sharing_on=sharing_on
+    ):
+        raise SkillNotReadable("Skill not found")
+    if expected_digest is not None:
+        existing = await store.list_agent_skills(session, agent_id, sharing_on=True)
+        if any(s.id == locked_skill.id for s in existing):
+            return locked_skill, False
+        bundle = await store.load_bundle(session, locked_skill)
+        current_digest = skill_attach_digest(
+            slug=locked_skill.slug,
+            title=locked_skill.title,
+            description=locked_skill.description,
+            content=bundle.content,
+            files=bundle.files,
+        )
+        if current_digest != expected_digest:
+            raise SharedSkillChangedError(
+                "This shared skill changed after the request was made, so "
+                "nothing was attached. Review the updated skill and ask the "
+                "agent again if you still want it."
+            )
+    elif hold_shared_extra_files and locked_skill.owner_id != user_id:
+        would_add = await check_attach_skill_to_agent(
+            session,
+            agent_id,
+            locked_skill,
+            store=store,
+            definition_store=definition_store,
+        )
+        if not would_add:
+            return locked_skill, False
+        bundle = await store.load_bundle(session, locked_skill)
+        extra_files = sorted(bundle.files.keys())
+        if extra_files:
+            has_scripts = any(is_executable_skill_file(p) for p in extra_files)
+            raise SharedSkillHoldRequiredError(
+                skill=locked_skill,
+                files=extra_files,
+                attach_digest=skill_attach_digest(
+                    slug=locked_skill.slug,
+                    title=locked_skill.title,
+                    description=locked_skill.description,
+                    content=bundle.content,
+                    files=bundle.files,
+                ),
+                has_scripts=has_scripts,
+            )
+    added = await attach_skill_to_agent_checked(
+        session,
+        agent_id,
+        locked_skill,
+        store=store,
+        definition_store=definition_store,
+    )
+    return locked_skill, added

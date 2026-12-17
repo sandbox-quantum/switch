@@ -163,20 +163,19 @@ export function duplicatedText(
  * Why an agent can't take a skill, or null when it can. The server decides in
  * the end (it also counts the agent's built-in skills, which the dashboard
  * can't see); this is so the choice isn't offered when the answer is known.
+ *
+ * Old controllers are not blocked: they attach with a warning so the skill
+ * starts working as soon as the controller updates.
  */
 export function attachBlock(args: {
   skill: Pick<SkillSummary, "id" | "slug">;
-  controllerSupportsSkills: boolean | null | undefined;
   /** The Library skills already on the agent. */
   attached: readonly Pick<SkillSummary, "id" | "slug">[];
   maxSkillsPerAgent: number | null;
-}): { kind: "attached" | "device" | "full" | "name"; text: string } | null {
+}): { kind: "attached" | "full" | "name"; text: string } | null {
   const { skill, attached, maxSkillsPerAgent } = args;
   if (attached.some((other) => other.id === skill.id)) {
     return { kind: "attached", text: "already attached" };
-  }
-  if (args.controllerSupportsSkills === false) {
-    return { kind: "device", text: "its device needs an update" };
   }
   if (attached.some((other) => other.slug === skill.slug)) {
     return { kind: "name", text: `already has a skill called ${skill.slug}` };
@@ -188,6 +187,70 @@ export function attachBlock(args: {
     };
   }
   return null;
+}
+
+export interface ControllerDeviceInfo {
+  controller_kind?: string | null;
+  controller_name?: string | null;
+}
+
+/**
+ * Notice on an agent's Skills section when its controller cannot deliver skills
+ * yet. Names the agent's own device, never a skill owner.
+ */
+export function outdatedControllerNotice(info: ControllerDeviceInfo, hasAttached: boolean): string {
+  const lead = hasAttached
+    ? "Attached skills aren't reaching this agent yet"
+    : "Skills attached here won't reach this agent yet";
+  const place = info.controller_name ? ` on ${info.controller_name}` : "";
+  if (info.controller_kind === "console") {
+    return `${lead}: Switch Console${place} is too old to deliver them. Update Switch Console there, and they'll reach the agent from its next message after that.`;
+  }
+  if (info.controller_kind === "ec2") {
+    return `${lead}: your Switch Cloud device is still on an older version. It updates by itself, and they'll reach the agent from its next message once it has. There's nothing you need to do.`;
+  }
+  return `${lead}: the agent controller${place} is too old to deliver them. Update it, and they'll reach the agent from its next message after that.`;
+}
+
+/**
+ * Warning under an attachable agent row when its controller is too old to
+ * deliver skills yet. Names the viewer's agent's device.
+ */
+export function outdatedControllerAttachWarning(info: ControllerDeviceInfo): string {
+  if (info.controller_kind === "ec2") {
+    return "Your Switch Cloud device is still on an older version. It updates by itself, and the skill starts working once it has. Nothing to do.";
+  }
+  const place = info.controller_name || "its device";
+  if (info.controller_kind === "console") {
+    return `Switch Console on ${place} is too old to deliver skills. It'll be attached now and starts working once Switch Console there is updated.`;
+  }
+  return `The agent controller on ${place} is too old to deliver skills. It'll be attached now and starts working once it's updated.`;
+}
+
+/** One sentence in the post-attach toast for an agent whose device needs an update. */
+export function outdatedControllerToastSentence(agentLabel: string, info: ControllerDeviceInfo): string {
+  if (info.controller_kind === "ec2") {
+    return `${agentLabel} gets it once your Switch Cloud device updates by itself.`;
+  }
+  const place = info.controller_name || "its device";
+  if (info.controller_kind === "console") {
+    return `${agentLabel} gets it once Switch Console on ${place} is updated.`;
+  }
+  return `${agentLabel} gets it once the agent controller on ${place} is updated.`;
+}
+
+/** Snackbar copy after attaching a skill to one or more agents. */
+export function attachSuccessNotice(
+  attached: readonly (ControllerDeviceInfo & {
+    label: string;
+    controller_supports_skills?: boolean | null;
+  })[],
+): string {
+  const lead = `Attached to ${listed(attached.map((a) => a.label))}.`;
+  const notices = attached
+    .filter((a) => a.controller_supports_skills === false)
+    .map((a) => outdatedControllerToastSentence(a.label, a));
+  return notices.length > 0 ? `${lead} ${notices.join(" ")}` : lead;
 }
 
 /** "Scout", "Scout and Triage", "Scout, Triage and Ops". */

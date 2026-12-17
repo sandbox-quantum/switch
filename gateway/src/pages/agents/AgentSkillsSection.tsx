@@ -33,6 +33,7 @@ import {
   SKILL_GONE_TEXT,
   type SkillPageState,
   canEdit,
+  outdatedControllerNotice,
   duplicatedText,
   isSkillGone,
   keptRowText,
@@ -64,29 +65,15 @@ interface Props {
   managedAgent?: ManagedAgentSkillsInfo | null;
 }
 
-function outdatedControllerNotice(
-  managedAgent: ManagedAgentSkillsInfo,
-  hasAttached: boolean,
-): string {
-  const lead = hasAttached
-    ? "Attached skills aren't reaching this agent yet"
-    : "Skills attached here won't reach this agent yet";
-  const machine = managedAgent.controller_name ? ` on ${managedAgent.controller_name}` : "";
-  if (managedAgent.controller_kind === "console") {
-    return `${lead}: Switch Console${machine} is too old to deliver them. Update Switch Console there, and they'll reach the agent from its next message after that.`;
-  }
-  if (managedAgent.controller_kind === "ec2") {
-    return `${lead}: your Switch Cloud device is still on an older version. It updates by itself, and they'll reach the agent from its next message once it has. There's nothing you need to do.`;
-  }
-  return `${lead}: the agent controller${machine} is too old to deliver them. Update it, and they'll reach the agent from its next message after that.`;
-}
-
 /** A skill in the picker: one of the same short name can't be attached twice. */
 function SkillOption(skill: SkillSummary, taken: ReadonlySet<string>) {
   const clash = taken.has(skill.slug);
   return (
     <MenuItem key={skill.id} value={skill.id} disabled={clash}>
-      {skill.title} ({skill.slug}){canEdit(skill) ? "" : ` · ${skillOwnerName(skill)}`}
+      {skill.title} ({skill.slug})
+      {canEdit(skill)
+        ? ""
+        : ` · ${skillOwnerName(skill)}${skill.has_scripts ? " · includes scripts" : ""}`}
       {clash ? " · same name as an attached skill" : ""}
     </MenuItem>
   );
@@ -112,7 +99,8 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
   const [detachOpen, setDetachOpen] = useState(false);
   const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
 
-  const { sharingOff, settingError, notices, noticesError, dismiss, reload } = useSkillSharingState();
+  const { sharingOff, settingError, notices, noticesError, dismissError, dismiss, retryDismiss, reload } =
+    useSkillSharingState();
   const requestSeqRef = useRef(0);
   const listedOnce = useRef(false);
 
@@ -218,7 +206,13 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
         its next message.
       </Typography>
 
-      <SharingLoadErrors settingError={settingError} noticesError={noticesError} onRetry={reload} />
+      <SharingLoadErrors
+        settingError={settingError}
+        noticesError={noticesError}
+        dismissError={dismissError}
+        onRetry={reload}
+        onRetryDismiss={retryDismiss}
+      />
       {sharingOff && <Alert severity="info">{SHARING_OFF_LINE}</Alert>}
 
       {error && (

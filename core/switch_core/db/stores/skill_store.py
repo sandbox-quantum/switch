@@ -359,16 +359,6 @@ class SkillStore:
         )
         return result.scalar_one_or_none()
 
-    async def list_for_user(self, session: AsyncSession, user_id: str) -> list[Skill]:
-        """List a user's private skills, ordered by slug."""
-        tenant_id = require_tenant_id()
-        result = await session.execute(
-            select(Skill)
-            .where(Skill.tenant_id == tenant_id, Skill.owner_id == user_id)
-            .order_by(Skill.slug.asc())
-        )
-        return list(result.scalars().all())
-
     async def sharing_on(self, session: AsyncSession, *, lock: bool = False) -> bool:
         """Whether the bound workspace's "Members can share skills" is on.
 
@@ -772,6 +762,19 @@ class SkillStore:
 
         manifest = await self._manifest(session, skill.id)
         now = datetime.now(UTC)
+        # Every copy that might be reused, locked once in id order, before any
+        # holder's: the order every other path that locks kept copies takes.
+        await session.execute(
+            select(Skill.id)
+            .where(
+                Skill.tenant_id == tenant_id,
+                Skill.kept_from_skill_id == skill.id,
+                Skill.kept_reason == reason,
+                Skill.owner_id.in_(list(agents_by_holder)),
+            )
+            .order_by(Skill.id.asc())
+            .with_for_update()
+        )
         for holder_id in sorted(agents_by_holder):
             agent_ids = agents_by_holder[holder_id]
             kept = await self._reusable_kept_copy(

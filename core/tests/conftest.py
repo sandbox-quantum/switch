@@ -416,6 +416,8 @@ def postgres_url() -> Iterator[str]:
     container = PostgresContainer("postgres:16-alpine").with_command(
         "postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off"
     )
+    if parity_run := os.environ.get("SWITCH_TESTCONTAINER_RUN_ID"):
+        container = container.with_kwargs(labels={"switch.parity_run": parity_run})
     # start() inside the try: a readiness wait that times out on a busy runner
     # leaves a created container behind, and Ryuk may be off (Podman).
     try:
