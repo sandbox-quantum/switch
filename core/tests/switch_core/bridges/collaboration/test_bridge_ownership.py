@@ -12,8 +12,9 @@ channel once and that only one process holds the connection.
 from __future__ import annotations
 
 import asyncio
+import uuid
 from collections.abc import AsyncIterator, Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -31,8 +32,11 @@ from switch_core.db.models import (
     CollaborationBridge,
     ExternalUser,
     Message,
+    User,
 )
+from switch_core.db.stores.erasure_store import ErasureStore
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.retention.erasure import ErasureService
 from switch_core.room_service import RoomCreateConfig
 from switch_core.tenant_context import tenant_scope
 from tests.switch_core.bridges.collaboration.bridge_processes import (
@@ -146,6 +150,52 @@ async def _room_bodies(
             )
         ).all()
     return list(rows)
+
+
+async def _erase_through(
+    process: Process,
+    session_factory: async_sessionmaker[AsyncSession],
+    platform: Platform,
+    bridge: Bridge,
+    *,
+    user_id: str,
+) -> str:
+    """Someone writes, and is then erased by `process`, as a workspace admin's
+    request is worked by whichever process claims it. Returns the client
+    the erasure deleted."""
+    await platform.say(user_id=user_id, text="before", ref=f"{user_id}-before")
+    async with session_factory() as session:
+        person = (
+            await session.scalars(
+                select(ExternalUser).where(ExternalUser.bridge_id == bridge.bridge_id)
+            )
+        ).one()
+        owner = User(
+            name=f"owner-{uuid.uuid4().hex[:6]}",
+            email=f"{uuid.uuid4().hex[:6]}@example.invalid",
+            role="user",
+        )
+        session.add(owner)
+        await session.flush()
+        await ErasureStore().queue(
+            session,
+            external_user_ids=[person.id],
+            former_sender_ids=[],
+            member_client_ids=[],
+            requested_by_user_id=owner.id,
+        )
+        await session.commit()
+        erased_client = person.client_id
+
+    finished = await ErasureService(
+        session_factory, process.clients, process.bridges
+    ).work_once(datetime.now(UTC))
+
+    assert finished is not None and finished.state == "done", finished
+    assert platform.forgotten == [user_id]
+    async with session_factory() as session:
+        assert await session.get(Client, erased_client) is None
+    return erased_client
 
 
 class TestOneConnection:
@@ -970,6 +1020,75 @@ class TestPeopleOnThePlatform:
             session_factory, bridge.room_id, person.transport_user_id
         ) == ["first words", "second words"]
         assert platform.posted() == ["answer"]
+
+    @pytest.mark.parametrize("still_running", [True, False])
+    async def test_a_person_erased_through_the_quiet_process_is_heard_again(
+        self,
+        postgres_url: str,
+        session_factory: async_sessionmaker[AsyncSession],
+        processes: list[Process],
+        platform: Platform,
+        bridge: Bridge,
+        still_running: bool,
+    ) -> None:
+        """The erasure ran where the bridge runs quietly, so only that copy
+        forgot the person, and the holder still has their deleted client,
+        running there or not. Their next message reaches the room all the
+        same, from a client provisioned afresh."""
+        holder, quiet = _holder(
+            await _boot_two(postgres_url, session_factory, processes),
+            bridge.bridge_id,
+        )
+        erased_client = await _erase_through(
+            quiet, session_factory, platform, bridge, user_id="U7"
+        )
+        held = holder.bridges.get(bridge.bridge_id)
+        assert held is not None and held._human_actors["U7"] == erased_client
+        if not still_running:
+            await holder.clients.stop(erased_client)
+
+        await platform.say(user_id="U7", text="after", ref="m2")
+
+        async with session_factory() as session:
+            person = (
+                await session.scalars(
+                    select(ExternalUser).where(
+                        ExternalUser.bridge_id == bridge.bridge_id
+                    )
+                )
+            ).one()
+            client = await session.get(Client, person.client_id)
+        assert person.client_id != erased_client and client is not None
+        assert await _room_bodies(
+            session_factory, bridge.room_id, client.transport_user_id
+        ) == ["after"]
+        assert holder.clients.get(erased_client) is None
+
+    async def test_a_person_erased_through_the_quiet_process_can_be_filed_again(
+        self,
+        postgres_url: str,
+        session_factory: async_sessionmaker[AsyncSession],
+        processes: list[Process],
+        platform: Platform,
+        bridge: Bridge,
+    ) -> None:
+        """Filing someone up front, as a claim does, goes past the holder's
+        memory of the deleted client too."""
+        holder, quiet = _holder(
+            await _boot_two(postgres_url, session_factory, processes),
+            bridge.bridge_id,
+        )
+        erased_client = await _erase_through(
+            quiet, session_factory, platform, bridge, user_id="U7"
+        )
+        held = holder.bridges.get(bridge.bridge_id)
+        assert held is not None
+
+        filed = await held.ensure_external_user(
+            external_user_id="U7", external_username="u7"
+        )
+
+        assert filed.client_id != erased_client
 
     async def test_two_people_whose_names_read_alike_stay_two_people(
         self,

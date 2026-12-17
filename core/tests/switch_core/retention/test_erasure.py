@@ -8,6 +8,7 @@ other people's messages, files those still quote, and other identities stay.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -40,6 +41,7 @@ from switch_core.db.stores.bridge_message_map_store import CARD_ANSWERER_ID
 from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.erasure_store import (
     ERASED_ANSWERER,
+    STALE_RUNNING,
     ErasureAlreadyQueued,
     ErasureStore,
     FormerParticipant,
@@ -346,7 +348,7 @@ class TestErasing:
             "by-bo": bo_client.transport_user_id,
         }
         assert clients.stopped == [ana_client_id]
-        assert bridges.forgotten == [(bridge_id, ana_id, ana_tid)]
+        assert bridges.forgotten == [(bridge_id, "U-ana", ana_tid)]
         assert fresh.seq == last_seq + 1
         assert erasure is not None
         assert (erasure.state, erasure.messages_deleted, erasure.files_deleted) == (
@@ -933,6 +935,41 @@ async def _killed_before_its_files(
         await session.commit()
 
 
+async def _cut_off_while_forgetting(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Work the queued request until its bridge is forgetting someone whose
+    rows are deleted, and cancel it there, as a deploy's shutdown cancels
+    the erasure task; then leave the request as the next process finds it:
+    running, and stale."""
+
+    class _CutOff(_Bridges):
+        async def forget_human(self, *args: str) -> None:
+            raise asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        await ErasureService(session_factory, _Clients(), _CutOff()).work_once(
+            datetime.now(UTC)
+        )
+    async with session_factory() as session:
+        interrupted = (await session.execute(select(PersonErasure))).scalar_one()
+        assert interrupted.state == "running"
+        assert len(interrupted.pending_platform_forgets) == 1
+        assert await session.scalar(select(func.count()).select_from(ExternalUser)) == 0
+
+
+async def _completed_details(
+    session_factory: async_sessionmaker[AsyncSession], erasure_id: str
+) -> dict[str, int] | None:
+    async with session_factory() as session:
+        return await session.scalar(
+            select(AuditEvent.details).where(
+                AuditEvent.target_id == erasure_id,
+                AuditEvent.action == "person_erasure.completed",
+            )
+        )
+
+
 class TestResuming:
     async def test_a_request_stopped_after_the_identity_went_still_deletes_its_files(
         self,
@@ -996,6 +1033,87 @@ class TestResuming:
         assert blobs == set()
         assert dm_after is not None
         assert dm_after.name == "Acme Slack: erased person / helper"
+
+    async def test_a_forget_cut_off_by_a_shutdown_is_redone_when_resumed(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """A deploy stopped the process while the bridge was forgetting
+        someone whose rows were already deleted. The request resumed after
+        it has the bridge forget them again before it finishes, and nothing
+        on the finished request names them."""
+        async with session_factory() as session:
+            bridge = await _bridge(session)
+            ana = await _person(session, bridge, "ana")
+            await _say(
+                session, await _room(session, "r"), await _client_of(session, ana), "$a"
+            )
+            await session.commit()
+            bridge_id, ana_id = bridge.id, ana.id
+            ana_tid = (await _client_of(session, ana)).transport_user_id
+        erasure_id = await _queue(session_factory, [ana_id])
+        await _cut_off_while_forgetting(session_factory)
+
+        bridges = _Bridges()
+        finished = await ErasureService(session_factory, _Clients(), bridges).work_once(
+            datetime.now(UTC) + STALE_RUNNING + timedelta(minutes=1)
+        )
+
+        assert finished is not None and finished.id == erasure_id
+        assert bridges.forgotten == [(bridge_id, "U-ana", ana_tid)]
+        assert (finished.state, finished.identities_erased) == ("done", 1)
+        assert finished.pending_platform_forgets == []
+        assert await _completed_details(session_factory, erasure_id) == {
+            "messages_deleted": 1,
+            "files_deleted": 0,
+            "identities_erased": 1,
+            "left_on_platform": 0,
+        }
+
+    async def test_a_resumed_forget_that_fails_again_fails_the_request(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        class _BrokenBridges(_Bridges):
+            async def forget_human(self, *args: str) -> None:
+                raise RuntimeError("daemon unreachable")
+
+        async with session_factory() as session:
+            ana = await _person(session, await _bridge(session), "ana")
+            await session.commit()
+            ana_id = ana.id
+        erasure_id = await _queue(session_factory, [ana_id])
+        await _cut_off_while_forgetting(session_factory)
+
+        finished = await ErasureService(
+            session_factory, _Clients(), _BrokenBridges()
+        ).work_once(datetime.now(UTC) + STALE_RUNNING + timedelta(minutes=1))
+
+        assert finished is not None and finished.state == "failed"
+        assert finished.error is not None
+        assert "Acme Slack connection could not forget" in finished.error
+        assert "ana" not in finished.error
+        assert finished.pending_platform_forgets == []
+        details = await _completed_details(session_factory, erasure_id)
+        assert details is not None and details["left_on_platform"] == 1
+
+    async def test_a_forget_already_done_is_not_done_again(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        async with session_factory() as session:
+            ana = await _person(session, await _bridge(session), "ana")
+            await session.commit()
+            ana_id = ana.id
+        await _queue(session_factory, [ana_id])
+        await _killed_before_its_files(session_factory, monkeypatch)
+
+        bridges = _Bridges()
+        finished = await ErasureService(session_factory, _Clients(), bridges).work_once(
+            datetime.now(UTC)
+        )
+
+        assert finished is not None and finished.state == "done"
+        assert bridges.forgotten == []
 
 
 class TestQueue:

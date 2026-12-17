@@ -164,8 +164,9 @@ KEPT: dict[str, tuple[str, str]] = {
         SURVIVING_MESSAGE,
     ),
     "person_erasures": (
-        "the erasure request itself, which names the identities by internal id",
-        "TRUE",
+        "the erasure request itself, which names the identities by internal id "
+        "once no platform forget, naming them by platform id, is left on it",
+        "t.pending_platform_forgets = '[]'::jsonb",
     ),
     "audit_events": (
         "the record that an erasure was asked for, by internal id, kept for "

@@ -632,10 +632,9 @@ class CollaborationBridgeLifecycleService:
             row = await self._bridge_store.get(session, bridge_id)
         if row is None:
             logger.warning(
-                "Bridge %s no longer exists, so identity %s was not forgotten on "
-                "its platform side",
+                "Bridge %s no longer exists, so an erased person was not "
+                "forgotten on its platform side",
                 bridge_id,
-                external_user_id,
             )
             return
         adapter_cls = self._adapter_registry.get(row.type)
@@ -647,24 +646,22 @@ class CollaborationBridgeLifecycleService:
             if shipped.keeps_people_on_platform:
                 raise RuntimeError(
                     f"Bridge {bridge_id} is on {row.type}, which this server "
-                    "doesn't offer, so identity "
-                    f"{external_user_id} could not be forgotten on its platform side"
+                    "doesn't offer, so an erased person could not be forgotten "
+                    "on its platform side"
                 )
             logger.info(
                 "Bridge %s is on %s, which this server doesn't offer; its "
-                "platform side keeps nothing about identity %s to forget",
+                "platform side keeps nothing about an erased person to forget",
                 bridge_id,
                 row.type,
-                external_user_id,
             )
             return
         if not adapter_cls.keeps_people_on_platform:
             return
         logger.info(
-            "Bridge %s is not running in this process; forgetting identity %s on "
-            "its platform side without it",
+            "Bridge %s is not running in this process; forgetting an erased "
+            "person on its platform side without it",
             bridge_id,
-            external_user_id,
         )
         adapter = adapter_cls(  # type: ignore[call-arg]
             config=config_cls.model_validate(row.connection_config or {})

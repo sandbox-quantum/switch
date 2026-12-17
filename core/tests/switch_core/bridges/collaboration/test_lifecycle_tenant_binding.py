@@ -814,6 +814,43 @@ async def test_forget_human_fails_for_a_platform_not_offered_that_keeps_people(
 
 
 @pytest.mark.no_ambient_tenant
+async def test_forget_human_off_the_bridge_never_logs_whom_it_forgets(
+    session_factory: async_sessionmaker[AsyncSession],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The platform id an erasure forgets can be a phone number (an older
+    Signal connection keyed its people by theirs), so none of the ways a
+    forget off the bridge goes puts it in the log or the error."""
+    phone = "+15550001234"
+    forgotten: list[str] = []
+
+    class _Keeping(_StubAdapter):
+        keeps_people_on_platform: ClassVar[bool] = True
+
+        async def forget_person(self, external_user_id: str) -> None:
+            forgotten.append(external_user_id)
+
+    caplog.set_level("DEBUG")
+    svc = _service(session_factory)
+    svc.register_adapter("mattermost", _Keeping, _StubConfig)
+    keeping_tenant, keeping = await _bridge_of_type(session_factory, "mattermost")
+    zulip_tenant, zulip = await _bridge_of_type(session_factory, "zulip")
+    signal_tenant, signal = await _bridge_of_type(session_factory, "signal")
+
+    with tenant_scope(keeping_tenant):
+        await svc.forget_human(keeping, phone, "@u:test")
+        await svc.forget_human(str(uuid.uuid4()), phone, "@u:test")
+    with tenant_scope(zulip_tenant):
+        await svc.forget_human(zulip, phone, "@u:test")
+    with tenant_scope(signal_tenant), pytest.raises(RuntimeError) as refused:
+        await svc.forget_human(signal, phone, "@u:test")
+
+    assert forgotten == [phone]
+    assert phone not in caplog.text
+    assert phone not in str(refused.value)
+
+
+@pytest.mark.no_ambient_tenant
 async def test_forget_human_fails_for_a_type_this_build_does_not_know(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

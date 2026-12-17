@@ -5968,8 +5968,10 @@ class PersonErasure(TenantScoped, Base):
     client stays, since its account may still be in use (`retention/erasure.py`). Queued here and worked by a background loop, so
     a person with years of history cannot time out the request that asked.
 
-    Nothing here names the person once they are erased: the ids are internal
-    and point at rows that no longer exist, and the counts are counts.
+    Nothing here names the person once the request has finished: the ids are
+    internal and point at rows that no longer exist, and the counts are
+    counts. Until then `pending_platform_forgets` holds the platform id of
+    an identity already deleted whose platform has yet to forget them.
     """
 
     __tablename__ = "person_erasures"
@@ -5996,6 +5998,14 @@ class PersonErasure(TenantScoped, Base):
     # step deletes those nothing refers to, so a request resumed after a
     # restart still deletes the files of the batches before it.
     pending_file_uris: Mapped[list] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    # What is still to forget on a platform about identities already deleted
+    # (`PlatformForget`), from the transaction that deleted each until its
+    # bridge has forgotten them, so a request resumed after a restart redoes
+    # it. Each names the person by their platform id, so finishing the
+    # request empties it.
+    pending_platform_forgets: Mapped[list] = mapped_column(
         JSONB, nullable=False, server_default=text("'[]'::jsonb")
     )
     state: Mapped[str] = mapped_column(Text, nullable=False, default="queued")
