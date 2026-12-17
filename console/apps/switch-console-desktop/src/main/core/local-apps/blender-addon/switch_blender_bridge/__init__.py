@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import queue
+import threading
 import uuid
 from pathlib import Path
 from typing import Any
@@ -35,11 +36,14 @@ _INSTANCE_ID = f"blender-{os.getpid()}-{uuid.uuid4().hex[:6]}"
 _WORK_QUEUE: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue()
 _WORKER: BrokerConnectionWorker | None = None
 _TIMER_REGISTERED = False
+_SNAPSHOT_LOCK = threading.Lock()
+_REGISTRATION_SNAPSHOT: dict[str, Any] = {}
 
 
-def _build_registration() -> dict[str, Any]:
+def _refresh_registration_snapshot() -> dict[str, Any]:
+    """Capture registration metadata safely on Blender's main thread."""
     filepath = bpy.data.filepath or None
-    return {
+    snapshot = {
         "instanceId": _INSTANCE_ID,
         "app": "blender",
         "appVersion": ".".join(str(x) for x in bpy.app.version),
@@ -56,6 +60,16 @@ def _build_registration() -> dict[str, Any]:
             "python_exec",
         ],
     }
+    with _SNAPSHOT_LOCK:
+        _REGISTRATION_SNAPSHOT.clear()
+        _REGISTRATION_SNAPSHOT.update(snapshot)
+    return snapshot
+
+
+def _build_registration() -> dict[str, Any]:
+    """Return the latest main-thread registration snapshot (safe from worker thread)."""
+    with _SNAPSHOT_LOCK:
+        return dict(_REGISTRATION_SNAPSHOT)
 
 
 def _enqueue_tool_call(request_id: str, params: dict[str, Any]) -> None:
@@ -70,23 +84,33 @@ def _drain_work_queue() -> float | None:
             request_id, params = _WORK_QUEUE.get_nowait()
         except queue.Empty:
             break
-        tool_name = str(params.get("name", ""))
-        args = params.get("args") or {}
-        result = tools.dispatch_tool_call(tool_name, args, params)
-        _WORKER.send_tool_result(request_id, result)
+        try:
+            tool_name = str(params.get("name", ""))
+            args = params.get("args") or {}
+            result = tools.dispatch_tool_call(tool_name, args, params)
+            _WORKER.send_tool_result(request_id, result)
+        except Exception as exc:
+            _WORKER.send_tool_result(
+                request_id,
+                {
+                    "ok": False,
+                    "errorCode": "EXECUTION_ERROR",
+                    "errorMessage": f"Unhandled bridge error: {exc}",
+                },
+            )
     return 0.05
 
 
 @persistent
 def _on_file_changed(_dummy: Any = None) -> None:
+    snapshot = _refresh_registration_snapshot()
     if _WORKER is None or not _WORKER.connected:
         return
-    filepath = bpy.data.filepath or None
     _WORKER.send_state_changed(
         {
             "instanceId": _INSTANCE_ID,
-            "projectPath": filepath,
-            "projectName": Path(filepath).name if filepath else None,
+            "projectPath": snapshot["projectPath"],
+            "projectName": snapshot["projectName"],
             "dirty": bool(bpy.data.is_dirty),
         }
     )
@@ -94,6 +118,7 @@ def _on_file_changed(_dummy: Any = None) -> None:
 
 def _start_bridge() -> None:
     global _WORKER, _TIMER_REGISTERED
+    _refresh_registration_snapshot()
     if _WORKER is None:
         _WORKER = BrokerConnectionWorker(
             build_registration=_build_registration,

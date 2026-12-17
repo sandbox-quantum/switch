@@ -1,7 +1,10 @@
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app } from 'electron';
+import type { RuntimeMode } from '@switch-console/agent-providers';
+import { app, dialog } from 'electron';
+import { getMainWindow } from '@main/app/window';
 import { log } from '@main/lib/logger';
 import {
   discoverBlenderInstalls,
@@ -26,21 +29,58 @@ import {
 } from './unreal-discovery';
 
 const POLICY_FILENAME = 'local-apps-policy.json';
+const AGENT_APPS_FILENAME = 'local-apps-agents.json';
+
+function resolveBundledResourceDir(subpath: string): string {
+  if (app.isPackaged) {
+    return join(process.resourcesPath, 'local-apps', subpath);
+  }
+  const devPath = join(app.getAppPath(), 'src', 'main', 'core', 'local-apps', subpath);
+  if (existsSync(devPath)) return devPath;
+  const here = dirname(fileURLToPath(import.meta.url));
+  return join(here, subpath);
+}
 
 function bundledBlenderAddonDir(): string {
-  const here = dirname(fileURLToPath(import.meta.url));
-  return join(here, 'blender-addon', 'switch_blender_bridge');
+  return resolveBundledResourceDir(join('blender-addon', 'switch_blender_bridge'));
 }
 
 function bundledUnrealPluginDir(): string {
-  const here = dirname(fileURLToPath(import.meta.url));
-  return join(here, 'unreal-plugin', 'SwitchUnrealBridge');
+  return resolveBundledResourceDir(join('unreal-plugin', 'SwitchUnrealBridge'));
+}
+
+async function promptLocalAppApproval(req: {
+  toolName: string;
+  safetyClass: SafetyClass;
+  args: Record<string, unknown>;
+  instance: { app: LocalAppKind; projectName: string | null; projectPath: string | null };
+}): Promise<boolean> {
+  const argsJson = JSON.stringify(req.args, null, 2);
+  const detail = argsJson.length > 1000 ? `${argsJson.slice(0, 1000)}…` : argsJson;
+  const target = req.instance.projectName ?? req.instance.projectPath ?? req.instance.app;
+  const win = getMainWindow();
+  const options = {
+    type: 'question' as const,
+    buttons: ['Approve', 'Deny'],
+    defaultId: 1,
+    cancelId: 1,
+    title: 'Local App Tool Approval',
+    message: `Allow ${req.toolName} in ${req.instance.app} (${target})?`,
+    detail: `Safety class: ${req.safetyClass}\n\n${detail}`,
+  };
+  const response =
+    win && !win.isDestroyed()
+      ? await dialog.showMessageBox(win, options)
+      : await dialog.showMessageBox(options);
+  return response.response === 0;
 }
 
 class LocalAppsService {
   private broker: LocalAppBroker | null = null;
   private policyStore = new LocalAppsPolicyStore();
   private policyPath: string | null = null;
+  private agentAppsPath: string | null = null;
+  private agentApps = new Map<string, LocalAppKind[]>();
   private readonly sessionBundles = new Map<string, AgentMcpBundle>();
 
   async start(): Promise<void> {
@@ -48,7 +88,9 @@ class LocalAppsService {
 
     const userData = app.getPath('userData');
     this.policyPath = join(userData, POLICY_FILENAME);
+    this.agentAppsPath = join(userData, AGENT_APPS_FILENAME);
     await this.loadPolicy();
+    await this.loadAgentApps();
 
     this.broker = new LocalAppBroker({
       runtimeDir: userData,
@@ -75,6 +117,33 @@ class LocalAppsService {
   }
 
   /**
+   * Persist an agent's configured local apps (e.g. from a template's `local_apps:`)
+   * and apply its non-elevated `autoApprove` safety classes for that agent.
+   */
+  async configureAgentLocalApps(
+    agentId: string,
+    entries: readonly { app: LocalAppKind; autoApprove?: readonly SafetyClass[] }[]
+  ): Promise<void> {
+    const apps = Array.from(new Set(entries.map((e) => e.app)));
+    if (apps.length === 0) {
+      this.agentApps.delete(agentId);
+    } else {
+      this.agentApps.set(agentId, apps);
+    }
+    await this.saveAgentApps();
+
+    const elevated = new Set<SafetyClass>(['destructive', 'exec_code']);
+    for (const entry of entries) {
+      for (const cls of entry.autoApprove ?? []) {
+        if (!elevated.has(cls)) {
+          this.policyStore.setAgentOverride(agentId, cls, 'auto');
+        }
+      }
+    }
+    await this.savePolicy();
+  }
+
+  /**
    * Provision scoped local MCP servers (auto + guarded) for a local SDK session.
    * Returns empty maps if the broker is not running or no local apps are active.
    */
@@ -82,6 +151,7 @@ class LocalAppsService {
     sessionId: string;
     agentId: string;
     workingDir?: string;
+    runtimeMode?: RuntimeMode;
     apps?: readonly LocalAppKind[];
   }): Promise<{
     mcpServers: AgentMcpBundle['mcpServers'];
@@ -95,9 +165,11 @@ class LocalAppsService {
       this.sessionBundles.delete(options.sessionId);
       await existing.close().catch(() => undefined);
     }
+    const configuredApps = this.agentApps.get(options.agentId) ?? [];
+    const connectedApps = this.broker.listInstances().map((i) => i.app);
     const targetApps: LocalAppKind[] = options.apps
       ? [...options.apps]
-      : Array.from(new Set(this.broker.listInstances().map((i) => i.app)));
+      : Array.from(new Set([...configuredApps, ...connectedApps]));
     if (targetApps.length === 0) {
       return { mcpServers: {}, connectorMcpServers: [] };
     }
@@ -105,6 +177,8 @@ class LocalAppsService {
       agentId: options.agentId,
       apps: targetApps,
       workingDir: options.workingDir,
+      runtimeMode: options.runtimeMode,
+      onApprovalRequired: promptLocalAppApproval,
     });
     this.sessionBundles.set(options.sessionId, bundle);
     return {
@@ -152,7 +226,10 @@ class LocalAppsService {
     return this.policyStore.getConfig();
   }
 
-  async setGlobalMode(safetyClass: SafetyClass, mode: ApprovalMode): Promise<LocalAppsPolicyConfig> {
+  async setGlobalMode(
+    safetyClass: SafetyClass,
+    mode: ApprovalMode
+  ): Promise<LocalAppsPolicyConfig> {
     const updated = this.policyStore.setGlobalMode(safetyClass, mode);
     await this.savePolicy();
     return updated;
@@ -244,6 +321,24 @@ class LocalAppsService {
     if (!this.policyPath) return;
     await mkdir(dirname(this.policyPath), { recursive: true });
     await writeFile(this.policyPath, JSON.stringify(this.policyStore.getConfig(), null, 2), 'utf8');
+  }
+
+  private async loadAgentApps(): Promise<void> {
+    if (!this.agentAppsPath) return;
+    try {
+      const raw = await readFile(this.agentAppsPath, 'utf8');
+      const parsed = JSON.parse(raw) as Record<string, LocalAppKind[]>;
+      this.agentApps = new Map(Object.entries(parsed));
+    } catch {
+      this.agentApps = new Map();
+    }
+  }
+
+  private async saveAgentApps(): Promise<void> {
+    if (!this.agentAppsPath) return;
+    await mkdir(dirname(this.agentAppsPath), { recursive: true });
+    const obj = Object.fromEntries(this.agentApps.entries());
+    await writeFile(this.agentAppsPath, JSON.stringify(obj, null, 2), 'utf8');
   }
 }
 

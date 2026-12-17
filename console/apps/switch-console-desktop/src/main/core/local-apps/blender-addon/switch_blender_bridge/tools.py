@@ -149,6 +149,21 @@ def handle_inspect_object(args: dict[str, Any], _ctx: dict[str, Any]) -> dict[st
     }
 
 
+def _resolve_render_engine(requested: str) -> str:
+    """Resolve EEVEE engine identifier across Blender 4.0/4.1, 4.2-4.x, and 5.x."""
+    valid = {
+        item.identifier
+        for item in bpy.types.RenderSettings.bl_rna.properties["engine"].enum_items
+    }
+    if requested in valid:
+        return requested
+    if requested in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE", "EEVEE"):
+        for candidate in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE"):
+            if candidate in valid:
+                return candidate
+    return bpy.context.scene.render.engine
+
+
 def handle_capture_viewport(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     artifact_dir = Path(ctx.get("artifactDir") or bpy.app.tempdir)
     artifact_dir.mkdir(parents=True, exist_ok=True)
@@ -159,6 +174,33 @@ def handle_capture_viewport(args: dict[str, Any], ctx: dict[str, Any]) -> dict[s
     prev_x = scene.render.resolution_x
     prev_y = scene.render.resolution_y
     prev_pct = scene.render.resolution_percentage
+    prev_selected = [o.name for o in bpy.context.selected_objects]
+    prev_active = bpy.context.view_layer.objects.active.name if bpy.context.view_layer.objects.active else None
+
+    area_3d = None
+    space_3d = None
+    region_3d = None
+    prev_shading = None
+    prev_view_matrix = None
+    prev_view_distance = None
+    prev_view_location = None
+
+    for area in bpy.context.screen.areas if bpy.context.screen else []:
+        if area.type == "VIEW_3D":
+            area_3d = area
+            for space in area.spaces:
+                if space.type == "VIEW_3D":
+                    space_3d = space
+                    region_3d = space.region_3d
+                    break
+            break
+
+    if space_3d is not None:
+        prev_shading = space_3d.shading.type
+    if region_3d is not None:
+        prev_view_matrix = region_3d.view_matrix.copy()
+        prev_view_distance = region_3d.view_distance
+        prev_view_location = region_3d.view_location.copy()
 
     try:
         scene.render.resolution_x = int(args.get("width", 1024))
@@ -175,17 +217,8 @@ def handle_capture_viewport(args: dict[str, Any], ctx: dict[str, Any]) -> dict[s
                     obj.select_set(True)
 
         shading = args.get("shading", "MATERIAL")
-        area_3d = None
-        for area in bpy.context.screen.areas if bpy.context.screen else []:
-            if area.type == "VIEW_3D":
-                area_3d = area
-                break
-
-        if area_3d is not None:
-            for space in area_3d.spaces:
-                if space.type == "VIEW_3D":
-                    space.shading.type = shading
-                    break
+        if area_3d is not None and space_3d is not None:
+            space_3d.shading.type = shading
             with bpy.context.temp_override(area=area_3d):
                 if target_names:
                     try:
@@ -206,6 +239,24 @@ def handle_capture_viewport(args: dict[str, Any], ctx: dict[str, Any]) -> dict[s
         scene.render.resolution_x = prev_x
         scene.render.resolution_y = prev_y
         scene.render.resolution_percentage = prev_pct
+        if space_3d is not None and prev_shading is not None:
+            space_3d.shading.type = prev_shading
+        if region_3d is not None and prev_view_matrix is not None:
+            region_3d.view_matrix = prev_view_matrix
+            if prev_view_distance is not None:
+                region_3d.view_distance = prev_view_distance
+            if prev_view_location is not None:
+                region_3d.view_location = prev_view_location
+        if args.get("targetObjects"):
+            bpy.ops.object.select_all(action="DESELECT")
+            for name in prev_selected:
+                obj = bpy.data.objects.get(name)
+                if obj:
+                    obj.select_set(True)
+            if prev_active:
+                active_obj = bpy.data.objects.get(prev_active)
+                if active_obj:
+                    bpy.context.view_layer.objects.active = active_obj
 
 
 def handle_render_preview(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
@@ -221,7 +272,7 @@ def handle_render_preview(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str
     prev_pct = scene.render.resolution_percentage
 
     try:
-        engine = str(args.get("engine", "BLENDER_EEVEE_NEXT"))
+        engine = _resolve_render_engine(str(args.get("engine", "BLENDER_EEVEE_NEXT")))
         scene.render.engine = engine
         samples = int(args.get("samples", 16))
         if engine == "CYCLES":
@@ -251,7 +302,6 @@ def handle_render_preview(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str
 def handle_manage_objects(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     action = args.get("action")
     undo_label = ctx.get("undoLabel") or f"Switch: blender_manage_objects ({action})"
-    _push_undo(undo_label)
 
     if action == "create_primitive":
         prim = args.get("primitive", "cube")
@@ -359,7 +409,6 @@ def handle_apply_modifiers(args: dict[str, Any], ctx: dict[str, Any]) -> dict[st
 
     action = args.get("action")
     undo_label = ctx.get("undoLabel") or f"Switch: modifier {action} on {obj.name}"
-    _push_undo(undo_label)
 
     if action == "add":
         mod_type = args.get("modifierType")
@@ -399,7 +448,6 @@ def handle_manage_materials(args: dict[str, Any], ctx: dict[str, Any]) -> dict[s
     action = args.get("action")
     mat_name = str(args.get("materialName"))
     undo_label = ctx.get("undoLabel") or f"Switch: material {action} ({mat_name})"
-    _push_undo(undo_label)
 
     mat = bpy.data.materials.get(mat_name)
     if mat is None:
@@ -546,7 +594,7 @@ def handle_export_asset(args: dict[str, Any], _ctx: dict[str, Any]) -> dict[str,
 
     manifest_path = None
     if args.get("writeManifest", True):
-        manifest_file = out_path.parent / "asset.json"
+        manifest_file = out_path.with_name(f"{out_path.stem}.asset.json")
         manifest = {
             "asset_id": out_path.stem,
             "source_file": bpy.data.filepath or None,
@@ -593,7 +641,6 @@ def handle_save_or_checkpoint(args: dict[str, Any], _ctx: dict[str, Any]) -> dic
 def handle_exec_python(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     code = str(args.get("code", ""))
     undo_label = str(args.get("undoLabel") or ctx.get("undoLabel") or "Switch: blender_exec_python")
-    _push_undo(undo_label)
 
     namespace: dict[str, Any] = {"bpy": bpy, "bmesh": bmesh, "result": None}
     exec(compile(code, "<switch_blender_exec_python>", "exec"), namespace, namespace)  # noqa: S102
@@ -631,6 +678,8 @@ def dispatch_tool_call(name: str, args: dict[str, Any], ctx: dict[str, Any]) -> 
     try:
         with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
             res = handler(args, ctx)
+            if res.get("ok") and res.get("undoLabel"):
+                _push_undo(str(res["undoLabel"]))
     except Exception as exc:
         logs = (stdout_buf.getvalue() + "\n" + stderr_buf.getvalue() + "\n" + traceback.format_exc()).strip()
         return {

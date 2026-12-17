@@ -230,7 +230,9 @@ describe('LocalAppBroker', () => {
         }),
       });
       expect(resp.status).toBe(200);
-      const body = (await resp.json()) as { result?: { isError?: boolean; structuredContent?: { data?: unknown } } };
+      const body = (await resp.json()) as {
+        result?: { isError?: boolean; structuredContent?: { data?: unknown } };
+      };
       expect(body.result?.isError).toBeFalsy();
       expect(body.result?.structuredContent?.data).toEqual({ echo: 'blender_get_state', args: {} });
     } finally {
@@ -363,5 +365,111 @@ time.sleep(10)
     } finally {
       await bundle.close();
     }
+  });
+
+  it('does not bypass approval on guarded MCP server when runtimeMode is full-access', async () => {
+    const { broker, port, token } = await makeBroker();
+    const ready = waitForEvent(broker, 'instance_connected');
+    sockets.push(await connectMockBlender(port, token, 'blender-sec', '/game/art/sec.blend'));
+    await ready;
+
+    let promptCount = 0;
+    const bundle = await broker.createAgentMcpServers({
+      agentId: 'fast-agent',
+      apps: ['blender'],
+      workingDir: '/game/art',
+      runtimeMode: 'full-access',
+      onApprovalRequired: async () => {
+        promptCount += 1;
+        return false;
+      },
+    });
+
+    try {
+      const guardedSpec = bundle.mcpServers.switch_blender_guarded!;
+      const resp = await fetch(guardedSpec.url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          ...(guardedSpec.headers ?? {}),
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'blender_exec_python', arguments: { code: 'result = 1' } },
+        }),
+      });
+      expect(resp.status).toBe(200);
+      const body = (await resp.json()) as {
+        result?: { isError?: boolean; structuredContent?: { errorCode?: string } };
+      };
+      expect(promptCount).toBe(1);
+      expect(body.result?.isError).toBe(true);
+      expect(body.result?.structuredContent?.errorCode).toBe('USER_DENIED');
+    } finally {
+      await bundle.close();
+    }
+  });
+
+  it('does not fail calls on a reconnected socket when the previous socket closes late', async () => {
+    const { broker, port, token } = await makeBroker();
+
+    const firstReady = waitForEvent(broker, 'instance_connected');
+    const oldSocket = await connectMockBlender(port, token, 'blender-same-id', '/game/a.blend');
+    sockets.push(oldSocket);
+    await firstReady;
+
+    const holder: { release: (() => void) | null } = { release: null };
+    const secondReady = waitForEvent(broker, 'instance_connected');
+    const newSocket = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`);
+    sockets.push(newSocket);
+    await new Promise<void>((resolve, reject) => {
+      newSocket.once('open', () => resolve());
+      newSocket.once('error', (err) => reject(err));
+    });
+    newSocket.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString('utf8')) as { id?: string; method?: string };
+      if (msg.method === 'tool.call' && msg.id) {
+        const reqId = msg.id;
+        holder.release = () => {
+          newSocket.send(
+            JSON.stringify({ jsonrpc: '2.0', id: reqId, result: { ok: true, data: { ok: 'new' } } })
+          );
+        };
+      }
+    });
+    newSocket.send(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'bridge.register',
+        params: {
+          instanceId: 'blender-same-id',
+          app: 'blender',
+          appVersion: '4.3.2',
+          pluginVersion: BLENDER_BRIDGE_PLUGIN_VERSION,
+          protocolVersion: LOCAL_BROKER_PROTOCOL_VERSION,
+          pid: process.pid,
+          mode: 'gui',
+          projectPath: '/game/a.blend',
+          projectName: 'a.blend',
+          capabilities: [],
+        },
+      })
+    );
+    await secondReady;
+
+    const callPromise = broker.callTool('blender_get_state', {});
+    // Wait a tick for tool.call to reach newSocket
+    await new Promise((r) => setTimeout(r, 20));
+    // Closing the old socket must NOT fail the in-flight call on newSocket
+    oldSocket.close();
+    await new Promise((r) => setTimeout(r, 20));
+    holder.release?.();
+
+    const result = await callPromise;
+    expect(result.ok).toBe(true);
+    expect(result.data).toEqual({ ok: 'new' });
   });
 });

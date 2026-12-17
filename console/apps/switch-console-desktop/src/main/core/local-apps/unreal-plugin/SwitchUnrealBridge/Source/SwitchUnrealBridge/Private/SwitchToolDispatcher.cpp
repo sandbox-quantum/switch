@@ -673,16 +673,33 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleExecPython(const FString& C
     const FString EffectiveUndo = UndoLabel.IsEmpty() ? TEXT("Switch: unreal_exec_python") : UndoLabel;
     FScopedTransaction Transaction(FText::FromString(EffectiveUndo));
 
+    static const FString ResultMarker = TEXT("__SWITCH_RESULT__:");
+    const FString EscapedCode = FString::Printf(TEXT("\"%s\""), *Code.ReplaceCharWithEscapedChar());
+    const FString WrappedCode = FString::Printf(
+        TEXT("import json, unreal\n"
+             "_ns = {'unreal': unreal, 'result': None}\n"
+             "exec(compile(%s, '<switch_unreal_exec_python>', 'exec'), _ns, _ns)\n"
+             "print('%s' + json.dumps(_ns.get('result'), default=str))\n"),
+        *EscapedCode,
+        *ResultMarker);
+
     FPythonCommandEx Cmd;
-    Cmd.Command = Code;
+    Cmd.Command = WrappedCode;
     Cmd.ExecutionMode = EPythonCommandExecutionMode::ExecuteFile;
     Cmd.FileExecutionScope = EPythonFileExecutionScope::Private;
 
     const bool bSuccess = Python->ExecPythonCommandEx(Cmd);
 
     FString JoinedLogs;
+    FString ParsedResultJson;
     for (const FPythonLogOutputEntry& Entry : Cmd.LogOutput)
     {
+        const FString Trimmed = Entry.Output.TrimStartAndEnd();
+        if (Trimmed.StartsWith(ResultMarker))
+        {
+            ParsedResultJson = Trimmed.Mid(ResultMarker.Len());
+            continue;
+        }
         JoinedLogs += Entry.Output + TEXT("\n");
     }
 
@@ -694,7 +711,24 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleExecPython(const FString& C
     }
 
     TSharedRef<FJsonObject> Data = MakeShared<FJsonObject>();
-    Data->SetStringField(TEXT("result"), Cmd.CommandResult);
+    if (!ParsedResultJson.IsEmpty())
+    {
+        TSharedPtr<FJsonValue> ParsedVal;
+        TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(ParsedResultJson);
+        if (FJsonSerializer::Deserialize(Reader, ParsedVal) && ParsedVal.IsValid())
+        {
+            Data->SetField(TEXT("result"), ParsedVal);
+        }
+        else
+        {
+            Data->SetStringField(TEXT("result"), ParsedResultJson);
+        }
+    }
+    else
+    {
+        Data->SetField(TEXT("result"), MakeShared<FJsonValueNull>());
+    }
+
     TSharedRef<FJsonObject> Ok = MakeOk(Data, EffectiveUndo);
     if (!JoinedLogs.IsEmpty())
     {
@@ -712,26 +746,94 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleViaPythonHelper(
     TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&ArgsJson);
     FJsonSerializer::Serialize(Args, Writer);
 
+    const FString EscapedArgs = FString::Printf(TEXT("\"%s\""), *ArgsJson.ReplaceCharWithEscapedChar());
+    const FString EscapedTool = FString::Printf(TEXT("\"%s\""), *ToolName);
+
     const FString Script = FString::Printf(
-        TEXT("import json, unreal\n"
+        TEXT("import json, os, unreal\n"
              "args = json.loads(%s)\n"
              "tool = %s\n"
              "if tool == 'unreal_import_asset':\n"
+             "    src = args['sourcePath']\n"
+             "    dest = args['destinationPath']\n"
+             "    if src.endswith('.json') and os.path.isfile(src):\n"
+             "        manifest = json.loads(open(src, 'r', encoding='utf-8').read())\n"
+             "        src = os.path.join(os.path.dirname(src), manifest['export_file'])\n"
+             "        if manifest.get('target_unreal_path'):\n"
+             "            dest = os.path.dirname(manifest['target_unreal_path'])\n"
              "    task = unreal.AssetImportTask()\n"
-             "    task.filename = args['sourcePath']\n"
-             "    task.destination_path = args['destinationPath']\n"
+             "    task.filename = src\n"
+             "    task.destination_path = dest\n"
              "    task.replace_existing = args.get('replaceExisting', True)\n"
              "    task.automated = True\n"
              "    task.save = True\n"
              "    unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])\n"
-             "    print(json.dumps({'imported': list(task.imported_object_paths)}))\n"
-             "elif tool == 'unreal_run_build_or_compile' and args.get('target') == 'save_all':\n"
-             "    unreal.EditorLoadingAndSavingUtils.save_dirty_packages(True, True)\n"
-             "    print(json.dumps({'saved': True}))\n"
+             "    result = {'imported': list(task.imported_object_paths), 'destinationPath': dest}\n"
+             "elif tool == 'unreal_manage_materials':\n"
+             "    action = args.get('action')\n"
+             "    mat_path = args['materialPath']\n"
+             "    mat = unreal.EditorAssetLibrary.load_asset(mat_path)\n"
+             "    if mat is None:\n"
+             "        raise RuntimeError(f'Material asset not found: {mat_path}')\n"
+             "    if action == 'set_parameters':\n"
+             "        mel = unreal.MaterialEditingLibrary\n"
+             "        for k, v in (args.get('scalarParams') or {}).items():\n"
+             "            mel.set_material_instance_scalar_parameter_value(mat, k, float(v))\n"
+             "        for k, v in (args.get('vectorParams') or {}).items():\n"
+             "            mel.set_material_instance_vector_parameter_value(mat, k, unreal.LinearColor(v[0], v[1], v[2], v[3]))\n"
+             "        for k, v in (args.get('textureParams') or {}).items():\n"
+             "            tex = unreal.EditorAssetLibrary.load_asset(v)\n"
+             "            if tex is None:\n"
+             "                raise RuntimeError(f'Texture asset not found: {v}')\n"
+             "            mel.set_material_instance_texture_parameter_value(mat, k, tex)\n"
+             "        mel.update_material_instance(mat)\n"
+             "        result = {'materialPath': mat_path, 'updated': True}\n"
+             "    elif action == 'assign_to_actor':\n"
+             "        actor_label = args.get('actorLabel')\n"
+             "        slot_idx = int(args.get('slotIndex', 0))\n"
+             "        actors = [a for a in unreal.EditorLevelLibrary.get_all_level_actors() if a.get_actor_label() == actor_label]\n"
+             "        if not actors:\n"
+             "            raise RuntimeError(f'Actor not found: {actor_label}')\n"
+             "        comp = actors[0].get_component_by_class(unreal.MeshComponent)\n"
+             "        if comp is None:\n"
+             "            raise RuntimeError(f'Actor has no MeshComponent: {actor_label}')\n"
+             "        comp.set_material(slot_idx, mat)\n"
+             "        result = {'actorLabel': actor_label, 'materialPath': mat_path, 'slotIndex': slot_idx}\n"
+             "    else:\n"
+             "        raise NotImplementedError(f'unreal_manage_materials action not implemented: {action}')\n"
+             "elif tool == 'unreal_manage_data_assets':\n"
+             "    action = args.get('action')\n"
+             "    asset_path = args['assetPath']\n"
+             "    asset = unreal.EditorAssetLibrary.load_asset(asset_path)\n"
+             "    if asset is None:\n"
+             "        raise RuntimeError(f'Asset not found: {asset_path}')\n"
+             "    if action == 'set_properties':\n"
+             "        for k, v in (args.get('values') or {}).items():\n"
+             "            asset.set_editor_property(k, v)\n"
+             "        unreal.EditorAssetLibrary.save_loaded_asset(asset)\n"
+             "        result = {'assetPath': asset_path, 'updatedKeys': list((args.get('values') or {}).keys())}\n"
+             "    else:\n"
+             "        raise NotImplementedError(f'unreal_manage_data_assets action not implemented: {action}')\n"
+             "elif tool == 'unreal_run_build_or_compile':\n"
+             "    target = args.get('target')\n"
+             "    if target == 'save_all':\n"
+             "        unreal.EditorLoadingAndSavingUtils.save_dirty_packages(True, True)\n"
+             "        result = {'saved': True}\n"
+             "    elif target == 'blueprint':\n"
+             "        bp_path = args.get('assetPath')\n"
+             "        if not bp_path:\n"
+             "            raise RuntimeError('blueprint target requires assetPath')\n"
+             "        bp = unreal.EditorAssetLibrary.load_asset(bp_path)\n"
+             "        if bp is None:\n"
+             "            raise RuntimeError(f'Blueprint not found: {bp_path}')\n"
+             "        unreal.BlueprintEditorLibrary.compile_blueprint(bp)\n"
+             "        result = {'compiled': bp_path}\n"
+             "    else:\n"
+             "        raise NotImplementedError(f'unreal_run_build_or_compile target not implemented: {target}')\n"
              "else:\n"
-             "    print(json.dumps({'tool': tool, 'args': args}))\n"),
-        *FString::Printf(TEXT("\"%s\""), *ArgsJson.ReplaceCharWithEscapedChar()),
-        *FString::Printf(TEXT("\"%s\""), *ToolName));
+             "    raise NotImplementedError(f'Tool not implemented: {tool}')\n"),
+        *EscapedArgs,
+        *EscapedTool);
 
     return HandleExecPython(Script, UndoLabel);
 }

@@ -354,7 +354,10 @@ export const BLENDER_TOOL_SPECS: readonly LocalToolSpec[] = [
       type: 'object',
       required: ['outputPath', 'format'],
       properties: {
-        outputPath: { type: 'string', description: 'Destination file path (.glb, .gltf, .fbx, .usd).' },
+        outputPath: {
+          type: 'string',
+          description: 'Destination file path (.glb, .gltf, .fbx, .usd).',
+        },
         format: { type: 'string', enum: ['glb', 'gltf', 'fbx', 'usd'] },
         preset: {
           type: 'string',
@@ -384,7 +387,8 @@ export const BLENDER_TOOL_SPECS: readonly LocalToolSpec[] = [
         mode: { type: 'string', enum: ['save', 'checkpoint'] },
         checkpointPath: {
           type: 'string',
-          description: 'Optional path for checkpoint copy; defaults next to the active .blend file.',
+          description:
+            'Optional path for checkpoint copy; defaults next to the active .blend file.',
         },
       },
       additionalProperties: false,
@@ -446,7 +450,11 @@ export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        path: { type: 'string', default: '/Game', description: 'Content path prefix (e.g. /Game/Props).' },
+        path: {
+          type: 'string',
+          default: '/Game',
+          description: 'Content path prefix (e.g. /Game/Props).',
+        },
         className: { type: 'string', description: 'Optional UClass short name filter.' },
         query: { type: 'string', description: 'Optional case-insensitive asset name substring.' },
         maxResults: { type: 'integer', minimum: 1, maximum: 500, default: 100 },
@@ -481,7 +489,10 @@ export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
       type: 'object',
       properties: {
         maxLines: { type: 'integer', minimum: 1, maximum: 500, default: 100 },
-        category: { type: 'string', description: 'Optional log category filter (e.g. LogBlueprint).' },
+        category: {
+          type: 'string',
+          description: 'Optional log category filter (e.g. LogBlueprint).',
+        },
         minSeverity: { type: 'string', enum: ['all', 'warning', 'error'], default: 'all' },
       },
       additionalProperties: false,
@@ -519,12 +530,22 @@ export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
       type: 'object',
       required: ['sourcePath', 'destinationPath'],
       properties: {
-        sourcePath: { type: 'string', description: 'Absolute path to source file or asset.json manifest.' },
-        destinationPath: { type: 'string', description: 'Target Unreal package folder (e.g. /Game/Props).' },
+        sourcePath: {
+          type: 'string',
+          description: 'Absolute path to source file or asset.json manifest.',
+        },
+        destinationPath: {
+          type: 'string',
+          description: 'Target Unreal package folder (e.g. /Game/Props).',
+        },
         assetName: { type: 'string' },
         replaceExisting: { type: 'boolean', default: true },
         generateLods: { type: 'boolean', default: true },
-        collisionPreset: { type: 'string', enum: ['default', 'convex', 'box', 'complex_as_simple'], default: 'default' },
+        collisionPreset: {
+          type: 'string',
+          enum: ['default', 'convex', 'box', 'complex_as_simple'],
+          default: 'default',
+        },
       },
       additionalProperties: false,
     },
@@ -544,8 +565,15 @@ export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
           type: 'string',
           enum: ['spawn', 'transform', 'rename', 'set_tags', 'set_property', 'delete'],
         },
-        actorClass: { type: 'string', description: 'Class or asset path to spawn (e.g. StaticMeshActor or /Game/...).' },
-        targets: { type: 'array', items: { type: 'string' }, description: 'Actor labels or names.' },
+        actorClass: {
+          type: 'string',
+          description: 'Class or asset path to spawn (e.g. StaticMeshActor or /Game/...).',
+        },
+        targets: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Actor labels or names.',
+        },
         label: { type: 'string' },
         location: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
         rotation: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
@@ -575,7 +603,12 @@ export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
         scalarParams: { type: 'object', additionalProperties: { type: 'number' } },
         vectorParams: {
           type: 'object',
-          additionalProperties: { type: 'array', items: { type: 'number' }, minItems: 4, maxItems: 4 },
+          additionalProperties: {
+            type: 'array',
+            items: { type: 'number' },
+            minItems: 4,
+            maxItems: 4,
+          },
         },
         textureParams: { type: 'object', additionalProperties: { type: 'string' } },
       },
@@ -610,7 +643,10 @@ export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
       type: 'object',
       required: ['assetPath'],
       properties: {
-        assetPath: { type: 'string', description: 'Blueprint package path (e.g. /Game/Blueprints/BP_Player).' },
+        assetPath: {
+          type: 'string',
+          description: 'Blueprint package path (e.g. /Game/Blueprints/BP_Player).',
+        },
       },
       additionalProperties: false,
     },
@@ -626,8 +662,14 @@ export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
       type: 'object',
       required: ['target'],
       properties: {
-        target: { type: 'string', enum: ['blueprint', 'live_coding', 'save_all', 'validate_assets'] },
-        assetPath: { type: 'string', description: 'Optional Blueprint or folder path to scope compilation/validation.' },
+        target: {
+          type: 'string',
+          enum: ['blueprint', 'live_coding', 'save_all', 'validate_assets'],
+        },
+        assetPath: {
+          type: 'string',
+          description: 'Optional Blueprint or folder path to scope compilation/validation.',
+        },
       },
       additionalProperties: false,
     },
@@ -658,7 +700,10 @@ export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
       type: 'object',
       required: ['code'],
       properties: {
-        code: { type: 'string', description: 'Python code executed via PythonScriptPlugin with `unreal` imported.' },
+        code: {
+          type: 'string',
+          description: 'Python code executed via PythonScriptPlugin with `unreal` imported.',
+        },
         undoLabel: { type: 'string' },
       },
       additionalProperties: false,

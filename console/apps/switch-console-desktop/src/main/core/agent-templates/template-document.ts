@@ -416,7 +416,9 @@ function parseLocalApps(raw: unknown, warnings: string[], label: string): Templa
     if (Array.isArray(record.auto_approve)) {
       for (const cls of record.auto_approve) {
         if (typeof cls !== 'string' || !LOCAL_APP_SAFETY_CLASSES.has(cls)) {
-          warnings.push(`${label}: ${appRaw} has unknown auto_approve safety class '${String(cls)}'.`);
+          warnings.push(
+            `${label}: ${appRaw} has unknown auto_approve safety class '${String(cls)}'.`
+          );
           continue;
         }
         if (ELEVATED_SAFETY_CLASSES.has(cls)) {

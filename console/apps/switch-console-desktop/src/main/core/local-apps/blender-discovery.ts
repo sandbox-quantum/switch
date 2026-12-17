@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -129,8 +129,7 @@ export async function probeBlenderExecutable(
       addonsDir,
       addonInstalled,
       installedPluginVersion,
-      pluginOutdated:
-        addonInstalled && installedPluginVersion !== BLENDER_BRIDGE_PLUGIN_VERSION,
+      pluginOutdated: addonInstalled && installedPluginVersion !== BLENDER_BRIDGE_PLUGIN_VERSION,
     };
   } catch {
     return null;
@@ -160,10 +159,32 @@ export async function installBlenderAddon(options: {
   enableInPreferences?: boolean;
 }): Promise<{ installedPath: string; version: string; enabledInPreferences: boolean }> {
   const targetDir = join(options.addonsDir, BLENDER_ADDON_MODULE);
+  const stamp = `${process.pid}-${Date.now()}`;
+  const stagingDir = join(options.addonsDir, `.${BLENDER_ADDON_MODULE}.staging-${stamp}`);
+  const backupDir = join(options.addonsDir, `.${BLENDER_ADDON_MODULE}.backup-${stamp}`);
+
   await mkdir(options.addonsDir, { recursive: true });
-  await rm(targetDir, { recursive: true, force: true });
-  await cp(options.sourceAddonDir, targetDir, { recursive: true });
-  await writeFile(join(targetDir, 'VERSION'), `${BLENDER_BRIDGE_PLUGIN_VERSION}\n`, 'utf8');
+  let movedExisting = false;
+  try {
+    await cp(options.sourceAddonDir, stagingDir, { recursive: true });
+    await writeFile(join(stagingDir, 'VERSION'), `${BLENDER_BRIDGE_PLUGIN_VERSION}\n`, 'utf8');
+
+    if (existsSync(targetDir)) {
+      await rename(targetDir, backupDir);
+      movedExisting = true;
+    }
+    await rename(stagingDir, targetDir);
+  } catch (error) {
+    await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+    if (movedExisting && !existsSync(targetDir) && existsSync(backupDir)) {
+      await rename(backupDir, targetDir).catch(() => undefined);
+    }
+    throw error;
+  }
+
+  if (movedExisting) {
+    await rm(backupDir, { recursive: true, force: true }).catch(() => undefined);
+  }
 
   let enabledInPreferences = false;
   if (options.enableInPreferences && options.executablePath) {

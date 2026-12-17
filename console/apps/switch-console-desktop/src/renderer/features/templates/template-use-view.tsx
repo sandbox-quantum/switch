@@ -1462,6 +1462,12 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
           // policy failure does not create a second agent.
           setSlot(i, { createdName: result.agent.name, createdSwitchAgentId: switchAgentId });
         }
+        if (switchAgentId && slot.entry.localApps.length > 0) {
+          await rpc.localApps.configureAgentLocalApps({
+            agentId: switchAgentId,
+            entries: slot.entry.localApps,
+          });
+        }
         // A new agent answers its owner and the owner's agents by default. The
         // template's `anyone` must be written as the open policy, and `owner` as
         // owner-only; leaving the default would keep either one wrong.

@@ -8,9 +8,9 @@ import {
   serveMcpOverHttp,
   type ToolResult,
 } from '@sandboxaq/switch-agent-runtime/hosted';
-import type { HttpMcpServerSpec } from '@switch-console/agent-providers';
+import type { HttpMcpServerSpec, RuntimeMode } from '@switch-console/agent-providers';
 import { type WebSocket, WebSocketServer } from 'ws';
-import { LocalAppsPolicyStore, partitionToolsByPolicy } from './policy';
+import { LocalAppsPolicyStore, partitionToolsByPolicy, type SafetyClassPolicy } from './policy';
 import {
   BLENDER_BRIDGE_PLUGIN_VERSION,
   BLENDER_TOOL_SPECS,
@@ -35,6 +35,7 @@ const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
 
 interface PendingRequest {
   instanceId: string;
+  socket: WebSocket;
   toolName: string;
   resolve: (result: BridgeToolResult) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -58,7 +59,9 @@ export interface LocalAppBrokerOptions {
 export interface ToolCallContext {
   agentId?: string;
   workingDir?: string;
-  /** True when the caller already obtained explicit user approval (e.g. via guarded MCP server). */
+  /** Optional policy snapshot captured when a session started. */
+  policyOverride?: SafetyClassPolicy;
+  /** True only when the provider itself is guaranteed to have prompted the user. */
   approved?: boolean;
   /** Optional interactive approval hook for dynamic safety escalations (e.g. delete action). */
   onApprovalRequired?: (req: {
@@ -101,9 +104,10 @@ function isPathInside(candidatePath: string, rootDir: string): boolean {
   const resolvedCandidate = resolve(candidatePath);
   const resolvedRoot = resolve(rootDir);
   if (resolvedCandidate === resolvedRoot) return true;
-  const prefix = resolvedRoot.endsWith('/') || resolvedRoot.endsWith('\\')
-    ? resolvedRoot
-    : `${resolvedRoot}${resolvedRoot.includes('\\') ? '\\' : '/'}`;
+  const prefix =
+    resolvedRoot.endsWith('/') || resolvedRoot.endsWith('\\')
+      ? resolvedRoot
+      : `${resolvedRoot}${resolvedRoot.includes('\\') ? '\\' : '/'}`;
   return resolvedCandidate.startsWith(prefix);
 }
 
@@ -198,6 +202,7 @@ export class LocalAppBroker extends EventEmitter {
     const wss = new WebSocketServer({
       host: '127.0.0.1',
       port: 0,
+      autoPong: false,
       verifyClient: (info, done) => {
         const provided = extractRequestToken(info.req);
         if (!tokenEquals(provided, token)) {
@@ -292,9 +297,7 @@ export class LocalAppBroker extends EventEmitter {
   ):
     | { ok: true; connection: LiveConnection }
     | { ok: false; errorCode: 'NO_ACTIVE_INSTANCE' | 'PROJECT_MISMATCH'; errorMessage: string } {
-    const candidates = Array.from(this.connections.values()).filter(
-      (c) => c.instance.app === app
-    );
+    const candidates = Array.from(this.connections.values()).filter((c) => c.instance.app === app);
     if (candidates.length === 0) {
       return {
         ok: false,
@@ -362,7 +365,7 @@ export class LocalAppBroker extends EventEmitter {
 
     const { connection } = resolved;
     const safetyClass = effectiveSafetyClass(spec, args);
-    const policy = this.policyStore.resolve(spec.app, context.agentId);
+    const policy = context.policyOverride ?? this.policyStore.resolve(spec.app, context.agentId);
 
     if (policy[safetyClass] === 'ask' && !context.approved) {
       if (context.onApprovalRequired) {
@@ -390,8 +393,7 @@ export class LocalAppBroker extends EventEmitter {
 
     const requestId = `req-${randomUUID().slice(0, 8)}`;
     const timeoutMs = spec.defaultTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
-    const artifactDir =
-      safetyClass === 'visual' ? join(this.artifactsDir, requestId) : undefined;
+    const artifactDir = safetyClass === 'visual' ? join(this.artifactsDir, requestId) : undefined;
     if (artifactDir) {
       await mkdir(artifactDir, { recursive: true });
     }
@@ -421,6 +423,7 @@ export class LocalAppBroker extends EventEmitter {
 
       this.pendingRequests.set(requestId, {
         instanceId: connection.instance.instanceId,
+        socket: connection.socket,
         toolName,
         resolve: resolveResult,
         timer,
@@ -455,21 +458,30 @@ export class LocalAppBroker extends EventEmitter {
    * `connectorMcpServers`, so providers auto-approve them). Tools whose
    * `safety_class` is set to `ask` are served on `<app>_guarded` (listed in
    * `connectorMcpServers`, so providers surface their native approval card).
+   *
+   * Guarded calls are only treated as provider-approved when `runtimeMode` is
+   * `approval-required`; in `full-access`, `auto`, or `auto-accept-edits`
+   * modes the broker enforces `onApprovalRequired` itself so `Ask` categories
+   * can never be bypassed.
    */
   async createAgentMcpServers(options: {
     agentId: string;
     apps: readonly LocalAppKind[];
     workingDir?: string;
+    runtimeMode?: RuntimeMode;
     onApprovalRequired?: ToolCallContext['onApprovalRequired'];
   }): Promise<AgentMcpBundle> {
     const mcpServers: Record<string, HttpMcpServerSpec> = {};
     const connectorMcpServers: string[] = [];
     const createdServers: HttpMcpServer[] = [];
+    const providerEnforcesApproval =
+      (options.runtimeMode ?? 'approval-required') === 'approval-required';
 
     const spawnToolServer = async (
       serverName: string,
       tools: readonly LocalToolSpec[],
-      guarded: boolean
+      guarded: boolean,
+      policySnapshot: SafetyClassPolicy
     ): Promise<void> => {
       if (tools.length === 0) return;
       const bearer = randomBytes(32).toString('hex');
@@ -492,7 +504,8 @@ export class LocalAppBroker extends EventEmitter {
           const result = await this.callTool(name, rawArgs, {
             agentId: options.agentId,
             workingDir: options.workingDir,
-            approved: guarded,
+            policyOverride: policySnapshot,
+            approved: guarded && providerEnforcesApproval,
             onApprovalRequired: options.onApprovalRequired,
           });
           return formatBridgeResultForMcp(name, result);
@@ -513,11 +526,11 @@ export class LocalAppBroker extends EventEmitter {
 
     for (const app of options.apps) {
       const appTools = app === 'blender' ? BLENDER_TOOL_SPECS : UNREAL_TOOL_SPECS;
-      const policy = this.policyStore.resolve(app, options.agentId);
-      const { autoTools, guardedTools } = partitionToolsByPolicy(appTools, policy);
+      const policySnapshot = this.policyStore.resolve(app, options.agentId);
+      const { autoTools, guardedTools } = partitionToolsByPolicy(appTools, policySnapshot);
 
-      await spawnToolServer(`switch_${app}`, autoTools, false);
-      await spawnToolServer(`switch_${app}_guarded`, guardedTools, true);
+      await spawnToolServer(`switch_${app}`, autoTools, false, policySnapshot);
+      await spawnToolServer(`switch_${app}_guarded`, guardedTools, true, policySnapshot);
     }
 
     return {
@@ -547,29 +560,30 @@ export class LocalAppBroker extends EventEmitter {
       }
 
       if (typeof msg.id === 'string' && this.pendingRequests.has(msg.id)) {
-        this.handleResponse(msg.id, msg);
+        this.handleResponse(socket, msg.id, msg);
       }
     });
 
     socket.on('close', () => {
       const instanceId = this.socketToInstanceId.get(socket);
       this.socketToInstanceId.delete(socket);
-      if (!instanceId) return;
 
-      const existing = this.connections.get(instanceId);
-      if (existing && existing.socket === socket) {
-        this.connections.delete(instanceId);
-        this.emit('instance_disconnected', existing.instance);
+      if (instanceId) {
+        const existing = this.connections.get(instanceId);
+        if (existing && existing.socket === socket) {
+          this.connections.delete(instanceId);
+          this.emit('instance_disconnected', existing.instance);
+        }
       }
 
       for (const [reqId, pending] of this.pendingRequests) {
-        if (pending.instanceId === instanceId) {
+        if (pending.socket === socket) {
           clearTimeout(pending.timer);
           this.pendingRequests.delete(reqId);
           pending.resolve({
             ok: false,
             errorCode: 'NO_ACTIVE_INSTANCE',
-            errorMessage: `Local app instance ${instanceId} disconnected during ${pending.toolName}.`,
+            errorMessage: `Local app instance ${pending.instanceId} disconnected during ${pending.toolName}.`,
           });
         }
       }
@@ -623,9 +637,9 @@ export class LocalAppBroker extends EventEmitter {
     }
   }
 
-  private handleResponse(requestId: string, msg: Record<string, unknown>): void {
+  private handleResponse(socket: WebSocket, requestId: string, msg: Record<string, unknown>): void {
     const pending = this.pendingRequests.get(requestId);
-    if (!pending) return;
+    if (!pending || pending.socket !== socket) return;
 
     clearTimeout(pending.timer);
     this.pendingRequests.delete(requestId);

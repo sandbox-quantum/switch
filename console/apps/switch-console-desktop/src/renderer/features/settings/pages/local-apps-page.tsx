@@ -135,7 +135,7 @@ export function LocalAppsSettingsPage() {
             onClick={() => {
               void queryClient.invalidateQueries({ queryKey: ['local-apps'] });
             }}
-            className="rounded-md border border-border px-2.5 py-1 text-xs text-foreground hover:bg-muted"
+            className="hover:bg-muted rounded-md border border-border px-2.5 py-1 text-xs text-foreground"
           >
             Refresh
           </button>
@@ -204,7 +204,7 @@ export function LocalAppsSettingsPage() {
           ) : blenderInstalls.length === 0 ? (
             <p className="text-xs text-foreground-muted">
               No Blender installations detected in standard locations. Install Blender 4.x or set{' '}
-              <code className="rounded bg-muted px-1 py-0.5">SWITCH_BLENDER_PATH</code>.
+              <code className="bg-muted rounded px-1 py-0.5">SWITCH_BLENDER_PATH</code>.
             </p>
           ) : (
             <div className="divide-y divide-border rounded-md border border-border">
@@ -229,7 +229,7 @@ export function LocalAppsSettingsPage() {
                             : `Bridge v${install.installedPluginVersion ?? 'installed'}`}
                         </span>
                       ) : (
-                        <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-foreground-muted">
+                        <span className="bg-muted rounded px-1.5 py-0.5 text-[11px] text-foreground-muted">
                           Not installed
                         </span>
                       )}
@@ -261,7 +261,7 @@ export function LocalAppsSettingsPage() {
                         type="button"
                         disabled={uninstallBlenderMutation.isPending}
                         onClick={() => uninstallBlenderMutation.mutate(install.addonsDir)}
-                        className="rounded-md border border-border px-2.5 py-1 text-xs text-foreground hover:bg-muted disabled:opacity-50"
+                        className="hover:bg-muted rounded-md border border-border px-2.5 py-1 text-xs text-foreground disabled:opacity-50"
                       >
                         Remove
                       </button>
@@ -278,11 +278,13 @@ export function LocalAppsSettingsPage() {
         <SectionLabel>Unreal Engine installations</SectionLabel>
         <div className="space-y-3 rounded-lg border border-border p-4">
           {unrealEnginesQuery.isLoading ? (
-            <p className="text-xs text-foreground-muted">Scanning for Unreal Engine installations…</p>
+            <p className="text-xs text-foreground-muted">
+              Scanning for Unreal Engine installations…
+            </p>
           ) : unrealEngines.length === 0 ? (
             <p className="text-xs text-foreground-muted">
               No Unreal Engine 5.x installations detected in standard Epic Games folders. Install UE
-              5.x or set <code className="rounded bg-muted px-1 py-0.5">SWITCH_UNREAL_PATH</code>.
+              5.x or set <code className="bg-muted rounded px-1 py-0.5">SWITCH_UNREAL_PATH</code>.
             </p>
           ) : (
             <div className="divide-y divide-border rounded-md border border-border">
@@ -297,7 +299,7 @@ export function LocalAppsSettingsPage() {
                     </div>
                     <p className="truncate text-xs text-foreground-muted">{engine.enginePath}</p>
                   </div>
-                  <span className="shrink-0 rounded bg-muted px-2 py-0.5 text-xs text-foreground-muted">
+                  <span className="bg-muted shrink-0 rounded px-2 py-0.5 text-xs text-foreground-muted">
                     C++ Bridge ready
                   </span>
                 </div>
@@ -335,7 +337,7 @@ export function LocalAppsSettingsPage() {
                     className={`px-3 py-1 transition-colors ${
                       currentMode === 'auto'
                         ? 'bg-foreground font-medium text-background'
-                        : 'bg-background text-foreground-muted hover:bg-muted'
+                        : 'hover:bg-muted bg-background text-foreground-muted'
                     }`}
                   >
                     Auto
@@ -349,7 +351,7 @@ export function LocalAppsSettingsPage() {
                     className={`border-l border-border px-3 py-1 transition-colors ${
                       currentMode === 'ask'
                         ? 'bg-foreground font-medium text-background'
-                        : 'bg-background text-foreground-muted hover:bg-muted'
+                        : 'hover:bg-muted bg-background text-foreground-muted'
                     }`}
                   >
                     Ask

@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { UNREAL_BRIDGE_PLUGIN_VERSION } from './protocol';
@@ -88,8 +88,7 @@ export async function inspectUnrealProject(uprojectPath: string): Promise<Inspec
   }
 
   const plugins = Array.isArray(parsed.Plugins) ? parsed.Plugins : [];
-  const isEnabled = (name: string) =>
-    plugins.some((p) => p.Name === name && p.Enabled === true);
+  const isEnabled = (name: string) => plugins.some((p) => p.Name === name && p.Enabled === true);
 
   return {
     uprojectPath,
@@ -112,11 +111,32 @@ export async function installUnrealPlugin(options: {
   const projectDir = dirname(options.uprojectPath);
   const pluginsDir = join(projectDir, 'Plugins');
   const targetDir = join(pluginsDir, UNREAL_PLUGIN_NAME);
+  const stamp = `${process.pid}-${Date.now()}`;
+  const stagingDir = join(pluginsDir, `.${UNREAL_PLUGIN_NAME}.staging-${stamp}`);
+  const backupDir = join(pluginsDir, `.${UNREAL_PLUGIN_NAME}.backup-${stamp}`);
 
   await mkdir(pluginsDir, { recursive: true });
-  await rm(targetDir, { recursive: true, force: true });
-  await cp(options.sourcePluginDir, targetDir, { recursive: true });
-  await writeFile(join(targetDir, 'VERSION'), `${UNREAL_BRIDGE_PLUGIN_VERSION}\n`, 'utf8');
+  let movedExisting = false;
+  try {
+    await cp(options.sourcePluginDir, stagingDir, { recursive: true });
+    await writeFile(join(stagingDir, 'VERSION'), `${UNREAL_BRIDGE_PLUGIN_VERSION}\n`, 'utf8');
+
+    if (existsSync(targetDir)) {
+      await rename(targetDir, backupDir);
+      movedExisting = true;
+    }
+    await rename(stagingDir, targetDir);
+  } catch (error) {
+    await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+    if (movedExisting && !existsSync(targetDir) && existsSync(backupDir)) {
+      await rename(backupDir, targetDir).catch(() => undefined);
+    }
+    throw error;
+  }
+
+  if (movedExisting) {
+    await rm(backupDir, { recursive: true, force: true }).catch(() => undefined);
+  }
 
   let updatedUproject = false;
   if (options.enableInUproject ?? true) {

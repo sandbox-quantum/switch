@@ -62,6 +62,8 @@ describe('blender-discovery', () => {
     expect(versionTxt.trim()).toBe(BLENDER_BRIDGE_PLUGIN_VERSION);
 
     await uninstallBlenderAddon(addonsDir);
-    await expect(readFile(join(addonsDir, BLENDER_ADDON_MODULE, 'VERSION'), 'utf8')).rejects.toThrow();
+    await expect(
+      readFile(join(addonsDir, BLENDER_ADDON_MODULE, 'VERSION'), 'utf8')
+    ).rejects.toThrow();
   });
 });

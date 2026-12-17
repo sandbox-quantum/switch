@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { SessionHostFailedError } from '@switch-console/agent-providers';
+import { localAppsService } from '@main/core/local-apps/service';
 import { JournalUnavailableError } from './host-journal';
 import {
   CommandNotRecordedError,
@@ -17,32 +18,37 @@ import { currentSnapshot } from './transcripts';
  * without sending anything.
  */
 export async function stopSharedSession(agentId: string, sessionId: string): Promise<void> {
-  let snapshot;
   try {
-    snapshot = await currentSnapshot(agentId, sessionId);
-  } catch (error) {
-    if (error instanceof JournalUnavailableError || error instanceof SessionHostFailedError) return;
-    throw error;
-  }
-  if (snapshot.session.status === 'stopped' || snapshot.session.connectivity !== 'online') return;
-  const commandId = `stop-${snapshot.session.epoch}`;
-  await submitSessionCommand(agentId, {
-    contractVersion: 1,
-    sessionId,
-    epoch: snapshot.session.epoch,
-    commandId,
-    body: { type: 'session.stop' },
-  });
-  for (let attempt = 0; attempt < 60; attempt++) {
+    let snapshot;
     try {
-      const receipt = await sessionCommandStatus(agentId, sessionId, commandId);
-      if (receipt.status === 'applied') return;
-      if (receipt.status === 'unknown' || receipt.status === 'rejected')
-        throw new Error(receipt.message ?? `Stop ${receipt.status}.`);
+      snapshot = await currentSnapshot(agentId, sessionId);
     } catch (error) {
-      if (!(error instanceof CommandNotRecordedError)) throw error;
+      if (error instanceof JournalUnavailableError || error instanceof SessionHostFailedError)
+        return;
+      throw error;
     }
-    await delay(500);
+    if (snapshot.session.status === 'stopped' || snapshot.session.connectivity !== 'online') return;
+    const commandId = `stop-${snapshot.session.epoch}`;
+    await submitSessionCommand(agentId, {
+      contractVersion: 1,
+      sessionId,
+      epoch: snapshot.session.epoch,
+      commandId,
+      body: { type: 'session.stop' },
+    });
+    for (let attempt = 0; attempt < 60; attempt++) {
+      try {
+        const receipt = await sessionCommandStatus(agentId, sessionId, commandId);
+        if (receipt.status === 'applied') return;
+        if (receipt.status === 'unknown' || receipt.status === 'rejected')
+          throw new Error(receipt.message ?? `Stop ${receipt.status}.`);
+      } catch (error) {
+        if (!(error instanceof CommandNotRecordedError)) throw error;
+      }
+      await delay(500);
+    }
+    throw new Error('Stop delivery has not been confirmed. Check the session before retrying.');
+  } finally {
+    await localAppsService.releaseSessionMcpServers(sessionId);
   }
-  throw new Error('Stop delivery has not been confirmed. Check the session before retrying.');
 }

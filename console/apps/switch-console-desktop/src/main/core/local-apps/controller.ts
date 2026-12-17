@@ -32,7 +32,16 @@ export const localAppsController = createRPCController({
     agentId: string;
     safetyClass: SafetyClass;
     mode: ApprovalMode | null;
-  }) => ok(await localAppsService.setAgentOverride(params.agentId, params.safetyClass, params.mode)),
+  }) =>
+    ok(await localAppsService.setAgentOverride(params.agentId, params.safetyClass, params.mode)),
+
+  configureAgentLocalApps: async (params: {
+    agentId: string;
+    entries: { app: LocalAppKind; autoApprove?: SafetyClass[] }[];
+  }) => {
+    await localAppsService.configureAgentLocalApps(params.agentId, params.entries);
+    return ok();
+  },
 
   discoverBlender: async (extraPaths?: string[]) =>
     ok(await localAppsService.discoverBlender(extraPaths)),

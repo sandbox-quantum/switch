@@ -249,13 +249,30 @@ class BrokerConnectionWorker:
         if ws is None or not self._connected:
             return False
         try:
-            ws.send_json(payload)
+            text = json.dumps(payload)
+            ws.send_text(text)
             return True
-        except OSError:
+        except (OSError, TypeError, ValueError):
             return False
 
     def send_tool_result(self, request_id: str, result: dict[str, Any]) -> bool:
-        return self.send_json({"jsonrpc": "2.0", "id": request_id, "result": result})
+        ws = self._ws
+        if ws is None or not self._connected:
+            return False
+        try:
+            text = json.dumps({"jsonrpc": "2.0", "id": request_id, "result": result})
+        except (TypeError, ValueError) as exc:
+            fallback = {
+                "ok": False,
+                "errorCode": "EXECUTION_ERROR",
+                "errorMessage": f"Tool result is not JSON-serializable: {exc}",
+            }
+            text = json.dumps({"jsonrpc": "2.0", "id": request_id, "result": fallback})
+        try:
+            ws.send_text(text)
+            return True
+        except OSError:
+            return False
 
     def send_state_changed(self, params: dict[str, Any]) -> bool:
         return self.send_json(
