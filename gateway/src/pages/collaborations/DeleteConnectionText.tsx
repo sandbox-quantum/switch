@@ -9,9 +9,10 @@ import { connectedChats, mayHoldChats } from "./deleteConnection";
  *
  * Deleting takes every room on the connection with it — except on a Switch
  * Telegram app connection, whose chats are disconnected first and keep their
- * rooms. Which of the two applies is only known once its chats have been
- * counted, so until then this says it is checking rather than warn about the
- * wrong thing.
+ * rooms, and on one the server says keeps its rooms (`keeps_rooms_on_delete`).
+ * Which applies to a Telegram connection is only known once its chats have
+ * been counted, so until then this says it is checking rather than warn about
+ * the wrong thing.
  */
 export default function DeleteConnectionText({ bridge }: { bridge: BridgeDetail }) {
   const holdsChats = mayHoldChats(bridge);
@@ -33,7 +34,13 @@ export default function DeleteConnectionText({ bridge }: { bridge: BridgeDetail 
     };
   }, [bridge, holdsChats]);
 
-  const rooms = (
+  const rooms = bridge.keeps_rooms_on_delete ? (
+    <>
+      {bridge.room_count === 1 ? "Its 1 room stays" : `Its ${bridge.room_count} rooms stay`} in
+      Switch, no longer linked to {platformLabel(bridge.bridge_type)}, and their messages up to
+      then are deleted 30 days later. Accounts people linked on it go with it.
+    </>
+  ) : (
     <>
       This will also delete all {bridge.room_count} associated room
       {bridge.room_count === 1 ? "" : "s"} and external users.

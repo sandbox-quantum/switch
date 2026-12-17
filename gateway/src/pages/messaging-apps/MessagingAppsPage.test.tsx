@@ -26,10 +26,21 @@ vi.mock("../../components/DataTable", async () => {
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
+/** Whether the connect dialog stands in for a link whose connection is still
+ * starting, which reports leaving as it goes away, as the real panel does. */
+const startingInDialog = vi.hoisted(() => ({ current: false }));
+
 /** Stands in for the connect dialog: each button is an app it reports added,
  * by install or by details entered, which reach the page the same way. */
-vi.mock("../collaborations/RegisterMessagingAppDialog", () => ({
-  default: ({
+vi.mock("../collaborations/RegisterMessagingAppDialog", async () => {
+  const { useEffect, useRef } = await import("react");
+  const StillStarting = ({ onLeftStarting }: { onLeftStarting: () => void }) => {
+    const latest = useRef(onLeftStarting);
+    latest.current = onLeftStarting;
+    useEffect(() => () => latest.current(), []);
+    return <p>Linked. Starting the connection</p>;
+  };
+  return { default: ({
     open,
     initialType,
     onSuccess,
@@ -45,6 +56,7 @@ vi.mock("../collaborations/RegisterMessagingAppDialog", () => ({
     open ? (
       <div>
         <p>Connect dialog on {initialType || "any app"}</p>
+        {startingInDialog.current && <StillStarting onLeftStarting={onLeftStarting} />}
         <button
           onClick={() => {
             onSuccess({ bridgeId: "b-new", displayName: "New Slack", directorySearchSupported: true });
@@ -72,7 +84,8 @@ vi.mock("../collaborations/RegisterMessagingAppDialog", () => ({
         </button>
       </div>
     ) : null,
-}));
+  };
+});
 
 vi.mock("../../data/hooks", () => ({
   useBridges: vi.fn(),
@@ -354,7 +367,10 @@ describe("MessagingAppsPage", () => {
   });
 
   it("offers Disconnect in place of Delete for an app an installed app created, and disconnects its install", async () => {
-    vi.mocked(api.disconnectApp).mockResolvedValue(install({ status: "disconnected", ended_at: "2026-12-04" }));
+    vi.mocked(api.disconnectApp).mockResolvedValue({
+      ...install({ status: "disconnected", ended_at: "2026-12-04" }),
+      left_behind: null,
+    });
     setup({
       bridges: [bridgeDetail({ display_name: "Final bug bash", bridge_type: "discord" })],
       installs: [install()],
@@ -703,6 +719,26 @@ describe("MessagingAppsPage", () => {
       vi.advanceTimersByTime(minute);
 
       expect(refetch).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not start reading when the page goes away with the dialog still starting", async () => {
+      // The dialog's own cleanup runs after the page's, so it reports leaving
+      // to a page that is already gone.
+      startingInDialog.current = true;
+      try {
+        setup();
+        const { unmount } = render(<MessagingAppsPage />);
+        const { refetch } = vi.mocked(hooks.useBridges).mock.results.at(-1)!.value as UseQueryResult<BridgeDetail[]>;
+        fireEvent.click(screen.getByRole("button", { name: "Add messaging app" }));
+        expect(screen.getByText("Linked. Starting the connection")).toBeTruthy();
+
+        unmount();
+        vi.advanceTimersByTime(minute);
+
+        expect(refetch).not.toHaveBeenCalled();
+      } finally {
+        startingInDialog.current = false;
+      }
     });
   });
 

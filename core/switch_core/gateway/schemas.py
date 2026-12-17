@@ -1090,6 +1090,11 @@ class BridgeDetail(BaseModel):
     # (a link code) left for the client to fill in. Clients show these rather
     # than keeping a per-platform list of their own.
     commands: dict[str, str]
+    # Whether deleting it keeps its rooms in Switch, no longer linked to the
+    # platform, with their messages up to then deleted 30 days later, rather
+    # than deleting them: a Signal connection stored by an earlier release,
+    # which can't be changed into one this release runs, only deleted.
+    keeps_rooms_on_delete: bool
     # What the caller may do with it: change its settings, Teams placement
     # and confirmation rules, or delete it — a workspace admin. That chats
     # still connected through it must be disconnected first is answered when

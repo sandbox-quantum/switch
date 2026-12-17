@@ -295,6 +295,13 @@ def _installed_refusal(installs: list[MessagingInstall]) -> str:
     )
 
 
+def _keeps_rooms_on_delete(bridge: CollaborationBridge) -> bool:
+    """Whether deleting `bridge` keeps its rooms, detached, as disconnecting
+    an install keeps them (`remove`): a Signal connection stored by an earlier
+    release can't be changed into one this release runs, only deleted."""
+    return bridge.type == "signal" and stored_before_v5(bridge.connection_config or {})
+
+
 def _channel_ids_refused(
     bridge_id: str, collab_lifecycle: CollaborationBridgeLifecycleService
 ) -> str | None:
@@ -361,6 +368,7 @@ async def _detail(
         commands=collab_lifecycle.typed_commands(
             bridge.type, bridge.connection_config or {}
         ),
+        keeps_rooms_on_delete=_keeps_rooms_on_delete(bridge),
         can_manage=administers,
         can_delete=administers,
     )
@@ -1975,8 +1983,9 @@ async def delete_bridge(
     collab_lifecycle: Annotated[
         CollaborationBridgeLifecycleService, Depends(get_collab_lifecycle)
     ],
-    # Admin-only: deleting a bridge cascades into deleting every room on it, so
-    # this is the most destructive operation on the router.
+    # Admin-only: deleting a bridge deletes every room on it (except where
+    # `_keeps_rooms_on_delete`), so this is the most destructive operation on
+    # the router.
     user: Annotated[User, Depends(require_tenant_admin)],
 ) -> dict[str, bool]:
     bridge = await bridge_store.get(session, bridge_id)
@@ -1995,12 +2004,7 @@ async def delete_bridge(
 
     rooms = await room_store.get_by_bridge(session, bridge_id)
     tenant_id = bridge.tenant_id
-    # A Signal connection stored by an earlier release can't be changed into
-    # one this release runs, only deleted, so its rooms are kept, detached,
-    # as disconnecting an install keeps them (`remove`).
-    keeps_rooms = bridge.type == "signal" and stored_before_v5(
-        bridge.connection_config or {}
-    )
+    keeps_rooms = _keeps_rooms_on_delete(bridge)
     details = {
         "type": bridge.type,
         "display_name": bridge.display_name,

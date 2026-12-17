@@ -94,8 +94,8 @@ to link it again.
 
 Whenever Switch removes what a link made after the phone scanned the code
 (a refused link, or one cancelled or expired as the phone finished), the
-phone still lists the new **Switch** device, and Switch says to remove it
-under **Linked devices** on the phone.
+phone still lists the new **Switch** device, and the link, if it is still on
+screen, says to remove it under **Linked devices** on the phone.
 
 ## Connect your own daemon
 

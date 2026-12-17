@@ -91,6 +91,7 @@ function signal(
     receivesWebhooks: false,
     webhookUrl: null,
     commands: {},
+    keepsRoomsOnDelete: false,
   };
 }
 

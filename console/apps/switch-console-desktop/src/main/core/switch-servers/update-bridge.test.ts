@@ -102,6 +102,7 @@ describe('updateBridgeOnServer', () => {
         receivesWebhooks: false,
         webhookUrl: null,
         commands: {},
+        keepsRoomsOnDelete: false,
       },
     });
   });

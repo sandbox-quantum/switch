@@ -1,3 +1,4 @@
+import { bridgePlatformLabel } from '@renderer/lib/components/bridge-platform';
 import type { BridgeInstallState } from '@shared/core/switch-servers/switch-servers';
 
 /**
@@ -23,6 +24,9 @@ import type { BridgeInstallState } from '@shared/core/switch-servers/switch-serv
  * Switch cannot take itself off the phone's list of linked devices, so either
  * way the copy says where on the phone to remove it.
  *
+ * A bridge the server says keeps its rooms when deleted (a Signal connection
+ * made by an earlier release) keeps them however it is disconnected.
+ *
  * Until the install state is known, the strongest warning is shown: saying
  * rooms are kept when they are about to be deleted is the mistake that cannot
  * be taken back.
@@ -31,8 +35,9 @@ export function disconnectMessagingAppParagraphs(params: {
   bridgeDisplayName: string;
   bridgeType: string;
   installState: BridgeInstallState | null;
+  keepsRoomsOnDelete: boolean;
 }): string[] {
-  const { bridgeDisplayName, bridgeType, installState } = params;
+  const { bridgeDisplayName, bridgeType, installState, keepsRoomsOnDelete } = params;
   if (installState === 'installed') {
     const kept = `The Switch rooms bridged to ${bridgeDisplayName} are not deleted — they become internal-only, reachable only from inside Switch.`;
     if (bridgeType === 'telegram') {
@@ -56,7 +61,9 @@ export function disconnectMessagingAppParagraphs(params: {
     return [`This ends Switch’s install in ${bridgeDisplayName}. ${kept}`];
   }
   const deleted = [
-    'This deletes every Switch room on this app, along with their history, and then removes the connection. This can’t be undone.',
+    keepsRoomsOnDelete
+      ? `This removes the connection. Its Switch rooms stay in Switch, no longer linked to ${bridgePlatformLabel(bridgeType)}, and their messages up to then are deleted 30 days later.`
+      : 'This deletes every Switch room on this app, along with their history, and then removes the connection. This can’t be undone.',
     `The channels in ${bridgeDisplayName} are not deleted — they stay where they are, with nothing bridging them to Switch.`,
   ];
   if (bridgeType === 'signal') {

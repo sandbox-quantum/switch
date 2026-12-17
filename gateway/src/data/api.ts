@@ -373,6 +373,10 @@ export interface BridgeDetail {
   // What the account search can find a person by here, as its placeholder
   // ("Your name or handle"): only what really matches.
   directory_search_hint: string;
+  // Whether deleting it keeps its rooms in Switch, no longer linked to the
+  // platform, with their messages up to then deleted 30 days later, rather
+  // than deleting them: a Signal connection made by an earlier release.
+  keeps_rooms_on_delete: boolean;
 }
 
 export interface ExternalUserSummary {
@@ -1645,6 +1649,13 @@ export interface InstalledApp {
   can_disconnect: boolean;
 }
 
+// An install just disconnected, and what disconnecting it left that the
+// server can't remove, in words for the admin: an account left on a daemon
+// whose app is turned off here. Null when nothing is.
+export interface DisconnectedApp extends InstalledApp {
+  left_behind: string | null;
+}
+
 // A platform installed by claiming a chat (Telegram) rather than by OAuth, and
 // what the signed-in person may do with it. Worked out by the server because
 // the split — an admin connects the first chat, members the rest — depends on
@@ -1772,8 +1783,8 @@ export async function beginChatClaim(platform: string): Promise<ChatClaim> {
 // Throwing, because 502 here means the platform refused to revoke, nothing was
 // destroyed, and trying again is the right next move — all of which is in the
 // message and none of which survives a boolean.
-export async function disconnectApp(installId: string): Promise<InstalledApp> {
-  return jsonRequest<InstalledApp>(
+export async function disconnectApp(installId: string): Promise<DisconnectedApp> {
+  return jsonRequest<DisconnectedApp>(
     `/messaging-apps/installs/${installId}`,
     "DELETE",
   );

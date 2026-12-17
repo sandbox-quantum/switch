@@ -26,6 +26,7 @@ function bridge(id: string, displayName: string): RemoteBridge {
     receivesWebhooks: false,
     webhookUrl: null,
     commands: {},
+    keepsRoomsOnDelete: false,
   };
 }
 

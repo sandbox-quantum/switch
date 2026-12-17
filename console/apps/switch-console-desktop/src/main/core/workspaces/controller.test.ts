@@ -209,7 +209,7 @@ describe('disconnecting a bridge', () => {
   });
 
   it('reports a disconnection the gateway carried out', async () => {
-    disconnectBridgeOnServer.mockResolvedValue({ kind: 'deleted' });
+    disconnectBridgeOnServer.mockResolvedValue({ kind: 'deleted', leftBehind: null });
 
     await workspacesController.deleteBridge({ workspaceId: 'ws', bridgeId: 'b1' });
 

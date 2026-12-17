@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DeviceLink, DeviceLinkStart, DeviceLinkTarget } from '../contracts/switch-servers';
 import {
   type DeviceLinkHost,
+  LINK_LATE_FINISH_MS,
   LINK_POLL_INTERVAL_MS,
   LINK_SETUP_STALL_MS,
   LinkDevicePanel,
@@ -351,6 +352,62 @@ describe('LinkDevicePanel', () => {
       expect(screen.queryByText(/no longer works/)).toBeNull();
     }
   );
+
+  it.each(['expired', 'cancelled'] as const)(
+    'says what the phone still shows when a link ended (%s) as the phone finished',
+    async (status) => {
+      const said =
+        'The phone finished linking after this link ended. Switch removed what this link made, so remove the new “Switch” device under Linked devices on the phone.';
+      const host = fakeHost({ readLink: vi.fn(async () => link({ status, error: said })) });
+      show(host);
+      await start();
+
+      expect(await screen.findByText(said)).toBeTruthy();
+      expect(screen.queryByText(/The code expired before the phone linked/)).toBeNull();
+      expect(screen.queryByText(/This link was cancelled/)).toBeNull();
+    }
+  );
+
+  it('keeps reading a link that ended until it says the phone finished, for a while', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const said = 'Switch removed what this link made, so remove the new “Switch” device.';
+      const readLink = vi
+        .fn<DeviceLinkHost['readLink']>()
+        .mockResolvedValueOnce(link({ status: 'cancelled' }))
+        .mockResolvedValue(link({ status: 'cancelled', error: said }));
+      show(fakeHost({ readLink }));
+      await start();
+      await screen.findByText(/This link was cancelled/);
+
+      await act(async () => vi.advanceTimersByTime(LINK_POLL_INTERVAL_MS));
+
+      expect(await screen.findByText(said)).toBeTruthy();
+      const reads = readLink.mock.calls.length;
+      await act(async () => vi.advanceTimersByTime(4 * LINK_POLL_INTERVAL_MS));
+      expect(readLink).toHaveBeenCalledTimes(reads);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops reading a link that ended once the phone could no longer finish it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const readLink = vi.fn(async () => link({ status: 'expired' }));
+      show(fakeHost({ beginLink: vi.fn(async () => started('l-1', 90)), readLink }));
+      await start();
+      await screen.findByText(/The code expired before the phone linked/);
+
+      await act(async () => vi.advanceTimersByTime(90_000 + LINK_LATE_FINISH_MS));
+      const reads = readLink.mock.calls.length;
+      await act(async () => vi.advanceTimersByTime(4 * LINK_POLL_INTERVAL_MS));
+
+      expect(readLink).toHaveBeenCalledTimes(reads);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('says another link is under way, and holds the button until the server’s wait is over', async () => {
     const host = fakeHost({

@@ -432,6 +432,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
                     bridgeId: bridge.id,
                     bridgeDisplayName: bridge.displayName,
                     bridgeType: bridge.type,
+                    keepsRoomsOnDelete: bridge.keepsRoomsOnDelete,
                     onSuccess: () => {
                       void queryClient.invalidateQueries({
                         queryKey: ['remote-bridges', workspaceId],
