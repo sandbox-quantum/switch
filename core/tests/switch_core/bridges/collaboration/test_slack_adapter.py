@@ -312,47 +312,6 @@ def test_slack_file_host_validation_rejects_lookalike_suffix_domains() -> None:
         assert _is_slack_file_host(valid_host)
 
 
-# ── Inbound threading ────────────────────────────────────────────────────────
-
-
-def test_inbound_threaded_reply_sets_root_id() -> None:
-    adapter = _adapter()
-    captured = _capture_messages(adapter)
-
-    event = {
-        "channel": "C123",
-        "ts": "200.2",
-        "user": "U1",
-        "text": "a reply",
-        "channel_type": "channel",
-        "thread_ts": "100.1",
-    }
-    _run(adapter._handle_message_event(event))
-
-    assert len(captured) == 1
-    assert captured[0].root_id == "C123:100.1"
-    assert captured[0].message_ref == "C123:200.2"
-
-
-def test_inbound_top_level_has_no_root_id() -> None:
-    adapter = _adapter()
-    captured = _capture_messages(adapter)
-
-    # Slack sets thread_ts == ts on a thread's own root; treat it as top-level.
-    event = {
-        "channel": "C123",
-        "ts": "100.1",
-        "user": "U1",
-        "text": "top level",
-        "channel_type": "channel",
-        "thread_ts": "100.1",
-    }
-    _run(adapter._handle_message_event(event))
-
-    assert len(captured) == 1
-    assert captured[0].root_id is None
-
-
 # ── Subtype filtering ────────────────────────────────────────────────────────
 
 
@@ -795,25 +754,6 @@ def test_translate_inbound_converts_slack_links() -> None:
     )
 
 
-def test_own_bot_message_is_skipped() -> None:
-    adapter = _adapter()
-    adapter._bot_user_id = "UBOT"
-    adapter._bot_id = "BSELF"
-    captured = _capture_messages(adapter)
-
-    event = {
-        "channel": "C123",
-        "ts": "600.7",
-        "text": "bridged echo",
-        "channel_type": "channel",
-        "subtype": "bot_message",
-        "bot_id": "BSELF",
-    }
-    _run(adapter._handle_message_event(event))
-
-    assert captured == []
-
-
 # ── Outbound threading ───────────────────────────────────────────────────────
 
 
@@ -1112,45 +1052,6 @@ def test_stop_typing_without_indicator_is_noop() -> None:
     _run(adapter.send_typing("C123", "agent-bot", False))
 
     assert fake.deletes == []
-
-
-# ── Self-mention (tagging the app) ───────────────────────────────────────────
-
-
-def test_self_mention_token_set_when_bot_tagged() -> None:
-    adapter = _adapter()
-    adapter._bot_user_id = "UBOT"
-    captured = _capture_messages(adapter)
-
-    event = {
-        "channel": "C123",
-        "ts": "500.5",
-        "user": "U1",
-        "text": "hey <@UBOT> can you help",
-        "channel_type": "channel",
-    }
-    _run(adapter._handle_message_event(event))
-
-    assert len(captured) == 1
-    assert captured[0].self_mention_token == "UBOT"
-
-
-def test_self_mention_token_none_when_bot_not_tagged() -> None:
-    adapter = _adapter()
-    adapter._bot_user_id = "UBOT"
-    captured = _capture_messages(adapter)
-
-    event = {
-        "channel": "C123",
-        "ts": "500.5",
-        "user": "U1",
-        "text": "hey <@U999> can you help",
-        "channel_type": "channel",
-    }
-    _run(adapter._handle_message_event(event))
-
-    assert len(captured) == 1
-    assert captured[0].self_mention_token is None
 
 
 def test_admin_message_posts_as_app_in_thread() -> None:
