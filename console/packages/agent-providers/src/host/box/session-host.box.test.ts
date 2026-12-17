@@ -1978,6 +1978,36 @@ it('tells the room a turn that never reached the provider failed', async () => {
   );
 });
 
+it('scrubs service tokens from room fallback replies', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sdk-host-test-'));
+  roots.push(dir);
+  const fixture = setup('cursor');
+  const redactions = new Redactions();
+  const secret = 'secret-service-token-12345';
+  redactions.add(secret);
+  const reply = vi.fn(async (_reply: RoomReply) => {});
+  const host = await startHost(
+    dir,
+    { ...fixture.config, replyToRoom: reply, redactions },
+    fixture.adapter
+  );
+  hosts.push(host);
+  await until(() => expect(host.snapshot().session.status).toBe('ready'));
+
+  await host.command(roomMessage('provider-err', 'thread'));
+  await until(() => expect(fixture.adapter.sendTurn).toHaveBeenCalledTimes(1));
+  fixture.emit({
+    type: 'turn.completed',
+    turnId: 'provider-err',
+    outcome: 'error',
+    message: `401 Unauthorized: Bearer ${secret}`,
+    usage: [],
+  });
+  await until(() => expect(reply).toHaveBeenCalledTimes(1));
+  expect(reply.mock.calls[0]![0].body).not.toContain(secret);
+  expect(reply.mock.calls[0]![0].body).toContain('Bearer [REDACTED]');
+});
+
 it('posts nothing for a turn no room message started', async () => {
   const reply = vi.fn(async (_reply: RoomReply) => {});
   const { host, emit, adapter } = await startReplying(reply);
