@@ -765,6 +765,75 @@ describe("AIProvidersPage: a Switch Cloud box's model logins", () => {
     expect(within(providerRow("Antigravity")).getByRole("button", { name: "Use its own login" })).toBeTruthy();
   });
 
+  it("says a Remove beside Antigravity's kept Google sign-in takes back only the Vertex AI login Switch gave", async () => {
+    const calls = answer({
+      "GET /management/controllers": [
+        200,
+        [await box({ antigravity_vertex: true }, [report("antigravity", { auth_source: "local" })])],
+      ],
+      "GET /management/controllers/cloud-1/provider-logins": [
+        200,
+        [{ provider: "antigravity", revision: 1, key_id: "k1", updated_at: "2026-12-01T10:00:00Z" }],
+      ],
+      "DELETE /management/controllers/cloud-1/provider-logins/antigravity": [200, { ok: true }],
+      "GET /management/providers": [200, { providers: [servedProvider("antigravity", "Antigravity")] }],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Antigravity's login from Switch Cloud" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText(
+        "This takes back the login Switch gave Antigravity, which it isn’t using. Antigravity keeps its own sign-in on Switch Cloud, so its agents keep working; Remove again to sign that out.",
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText(/stop working/)).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove login" }));
+    await waitFor(() =>
+      expect(calls.filter((call) => call.method === "DELETE").map((call) => call.path)).toEqual([
+        "/management/controllers/cloud-1/provider-logins/antigravity",
+      ]),
+    );
+  });
+
+  it("offers Antigravity a Vertex AI login at global only on a box that runs it on one, and none on another", async () => {
+    for (const antigravity_vertex of [true, false]) {
+      answer({
+        "GET /management/controllers": [
+          200,
+          [await box({ antigravity_vertex }, [report("antigravity", { auth: "missing", auth_source: null })])],
+        ],
+        "GET /management/controllers/cloud-1/provider-logins": [200, []],
+        "GET /management/providers": [200, { providers: [servedProvider("antigravity", "Antigravity")] }],
+        "GET /hosted-machines": [200, { available: true, machines: [] }],
+      });
+      renderPage();
+
+      await waitFor(
+        () => fireEvent.click(within(providerRow("Antigravity")).getByRole("button", { name: /^Sign in$/ })),
+        { timeout: 5000 },
+      );
+      const vertex = screen.queryByLabelText("Vertex AI", { selector: "button" });
+      if (antigravity_vertex) {
+        expect(vertex).toBeTruthy();
+        fireEvent.click(vertex!);
+        const region = screen.getByLabelText("Region") as HTMLInputElement;
+        expect(region.disabled).toBe(true);
+        expect(region.value).toBe("global");
+        expect(
+          screen.getByText(
+            "Antigravity on Switch Cloud runs on Vertex AI at location global only, where Google serves its Gemini models.",
+          ),
+        ).toBeTruthy();
+      } else {
+        expect(vertex, "no Vertex AI login on a box that can't run it").toBeNull();
+      }
+      cleanup();
+      providersQueryClient.clear();
+    }
+  });
+
   it("says the box login the box reported a provider runs on, past a refused first one", async () => {
     answer({
       "GET /management/controllers": [200, [await box({}, REFUSED_ANTHROPIC)]],

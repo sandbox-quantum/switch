@@ -873,7 +873,7 @@ describe('ProviderStatuses with logins given to the machine', () => {
     credential: string,
     revision = 1,
     kind: 'setup-token' | 'vertex' | 'auth-json' | 'api-key' = 'setup-token',
-    provider: 'claude' | 'codex' | 'opencode' = 'claude'
+    provider: 'claude' | 'codex' | 'opencode' | 'antigravity' = 'claude'
   ): SealedLoginResponse {
     return {
       provider,
@@ -950,6 +950,44 @@ describe('ProviderStatuses with logins given to the machine', () => {
           auth_problem: 'Could not verify.',
         });
         expect(statuses.loginProblem(provider)).toBeNull();
+      }
+    );
+
+    it.each(['unknown', 'a throw'] as const)(
+      'stays on a working Google sign-in when its check can’t tell (%s), beside a given Vertex AI login',
+      async (how) => {
+        const runtime = new FakeRuntime();
+        answer = sealedAnswer(vertexCredentialFixture(), 5, 'vertex', 'antigravity');
+        const statuses = buildBox(runtime, async () => 'ok');
+        expect(await statuses.check('antigravity', { verify: true })).toMatchObject({
+          auth: 'ok',
+          auth_source: 'local',
+        });
+        expect(await statuses.givenLogin('antigravity')).toBeNull();
+        if (how === 'unknown')
+          runtime.readiness = { status: 'unknown', message: 'agy timed out.', models: [] };
+        else
+          runtime.probe = async (_provider, _path, _cwd, login) => {
+            if (login) return runtime.loginReadiness;
+            throw new Error('agy hung');
+          };
+        // Not moved onto the given login (a restart onto the gateway, and back at the next check).
+        expect(await statuses.check('antigravity')).toMatchObject({
+          auth: 'ok',
+          auth_source: 'local',
+        });
+        const probes = runtime.probes;
+        expect(await statuses.givenLogin('antigravity')).toBeNull();
+        // Asked again before its next use, as nothing was confirmed.
+        if (how === 'unknown') expect(runtime.probes).toBe(probes + 1);
+        // Once its check says it is signed out, the given login is what agents use.
+        runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+        delete (runtime as { probe?: unknown }).probe;
+        expect(await statuses.check('antigravity', { verify: true })).toMatchObject({
+          auth: 'ok',
+          auth_source: 'sealed',
+        });
+        expect(await statuses.givenLogin('antigravity')).toMatchObject({ kind: 'vertex' });
       }
     );
 

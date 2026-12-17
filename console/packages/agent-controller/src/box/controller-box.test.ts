@@ -655,6 +655,56 @@ describe('runController in box mode', () => {
     expect(await running).toBe('stopped');
   });
 
+  it('refuses to sign Antigravity out while it runs on the box’s Vertex AI login, saying where that is removed', async () => {
+    const keys = generateSealingKeyPair();
+    await secrets.set(SEALING_KEY, JSON.stringify(keys));
+    core.featureFlags = { additional_agent_providers: true };
+    core.sealedLogins.set('model:vertex', {
+      revision: 1,
+      sealed: sealProviderLogin({
+        publicKey: keys.publicKey,
+        controllerId: core.controllerId,
+        provider: 'model:vertex',
+        login: {
+          kind: 'model-key',
+          credential: modelKeyLoginCredential({
+            provider: 'vertex',
+            key: JSON.stringify({
+              type: 'service_account',
+              client_email: 'switch-test@example-project.iam.gserviceaccount.com',
+              private_key: '-----BEGIN PRIVATE KEY-----\nplaceholder\n-----END PRIVATE KEY-----\n',
+            }),
+            project: 'example-project',
+            region: 'global',
+          }),
+        },
+      }),
+    });
+    runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController(boxDeps({ checkGivenLogin: async () => 'ok' as const }), stop.signal);
+    const antigravity = () =>
+      core.statusReports.at(-1)?.providers.find((each) => each.provider === 'antigravity');
+    await waitFor(
+      () => antigravity()?.box_model_login === 'vertex',
+      'Antigravity on the box model login'
+    );
+    // An older Console offers Remove on Antigravity's row, which asks the box to sign it out.
+    modelLoginOperation('op-sign-out', 'provider.sign_out', { provider: 'antigravity' });
+    await waitFor(() => core.results.has('op-sign-out'), 'the sign-out answered');
+    expect(core.results.get('op-sign-out')).toEqual({
+      outcome: 'failed',
+      error: {
+        code: 'provider_login_missing',
+        message:
+          "Antigravity keeps no sign-in on this box: it runs on the box's Vertex AI login, which is removed under Model logins.",
+      },
+    });
+    expect(antigravity()).toMatchObject({ auth: 'ok', box_model_login: 'vertex' });
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
   it('fails the recheck of a removed box model login it cannot fetch, and moves off it once it can', async () => {
     const keys = generateSealingKeyPair();
     await secrets.set(SEALING_KEY, JSON.stringify(keys));

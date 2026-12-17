@@ -268,7 +268,8 @@ describe('each login', () => {
     expect(
       credentialsCrossing({ ...env, AGY_LLM_GATEWAY_API_KEY: 'ya29.a-real-google-token' })
     ).toEqual(['AGY_LLM_GATEWAY_API_KEY']);
-    expect(plan.shape).toBe(JSON.stringify(['vertex', 'example-project', 'global']));
+    // Nothing in it depends on the project, so a login on another project swaps in place.
+    expect(plan.shape).toBeUndefined();
   });
 
   it('an Antigravity Vertex login outside global is not fronted: Vertex serves its models only there', () => {

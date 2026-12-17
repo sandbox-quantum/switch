@@ -11,8 +11,10 @@ import type { AddressInfo, Socket } from 'node:net';
 import { Transform, type TransformCallback } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Logger } from '../log';
+import { ChatgptRefreshRefused } from './chatgpt-tokens';
 import { isBedrockRegion, isMantleRegion, isVertexRegion, VERTEX_GLOBAL } from './cloud-regions';
 import { proxiedUpstreamSend } from './proxy-transport';
+import { TokenRefused } from './vertex-tokens';
 
 /**
  * The provider gateway: what each managed agent's AI CLI uses as its provider
@@ -121,7 +123,7 @@ export const DEFAULT_GATEWAY_LIMITS: GatewayLimits = {
   maxConcurrentPerAgent: 8,
   maxPerMinutePerAgent: 240,
   idleTimeoutMs: 5 * 60 * 1000,
-  // agy waits 60 s for an answer's headers, then gives up on the call and retries it.
+  // agy gives up on a streamed call whose answer's headers haven't come in 60 s.
   sseKeepaliveAfterMs: 45 * 1000,
   sseKeepaliveEveryMs: 15 * 1000,
 };
@@ -861,14 +863,17 @@ export class ProviderGateway {
         try {
           await ask();
           return await route.credential();
-        } catch {
+        } catch (error) {
+          const refused = loginRefused(error);
           // A fixed reason, never the error: a failed exchange could quote a credential.
           this.deps.log.warn('The provider gateway could not get an agent’s credential', {
             agentId,
             provider,
-            reason: 'credential_unavailable',
+            reason: refused ? 'credential_refused' : 'credential_unavailable',
           });
-          throw new Refusal(502, 'credential');
+          // A login its provider refused is said as a sign-in refused, so the
+          // agent's failed turn has its login checked again.
+          throw refused ? new Refusal(401, 'credential_refused') : new Refusal(502, 'credential');
         }
       };
       const target = (credential: GatewayCredential) => ({
@@ -1022,17 +1027,14 @@ export class ProviderGateway {
       return status;
     }
     const said = await readCapped(response, MAX_ERROR_BYTES);
+    if (ok) {
+      // A success the gateway won't pass on is its own refusal, counted and said as one.
+      const refusal = new Refusal(502, plain ? 'upstream_not_event_stream' : 'upstream_encoding');
+      res.end(sseError({ code: refusal.status, message: describe(refusal) }));
+      throw refusal;
+    }
     res.end(
-      sseError(
-        !ok
-          ? (providerError(said) ?? { code: status, message: `The provider answered ${status}.` })
-          : {
-              code: 502,
-              message: plain
-                ? 'The provider answered with something other than an event stream, which the gateway does not pass on here.'
-                : 'The provider answered in an encoding the gateway does not pass on.',
-            }
-      )
+      sseError(providerError(said) ?? { code: status, message: `The provider answered ${status}.` })
     );
     return status;
   }
@@ -1246,6 +1248,17 @@ function header(headers: IncomingHttpHeaders, name: string): string | null {
   return text ? text : null;
 }
 
+/** Whether the provider itself refused the login (the sign-in must be given again), not just failed to answer. */
+function loginRefused(error: unknown): boolean {
+  if (error instanceof ChatgptRefreshRefused) return true;
+  return (
+    error instanceof TokenRefused &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 429
+  );
+}
+
 function describe(refusal: Refusal): string {
   switch (refusal.reason) {
     case 'starting':
@@ -1265,9 +1278,15 @@ function describe(refusal: Refusal): string {
       return 'Too many calls from this agent at once; retry shortly.';
     case 'credential':
       return 'The agents controller could not get this agent’s provider login.';
+    case 'credential_refused':
+      return 'The provider no longer accepts this agent’s login (credential refused, 401); give it again.';
     case 'upstream_unreachable':
     case 'upstream_failed':
       return 'The agents controller could not reach the provider.';
+    case 'upstream_not_event_stream':
+      return 'The provider answered with something other than an event stream, which the gateway does not pass on here.';
+    case 'upstream_encoding':
+      return 'The provider answered in an encoding the gateway does not pass on.';
     default:
       return 'The provider gateway refused this call.';
   }

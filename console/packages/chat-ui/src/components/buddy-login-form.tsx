@@ -28,29 +28,13 @@ import {
   ModelKeyProvider,
 } from './model-key-fields';
 import { isOpenCodeKey, OpenCodeKeySteps } from './opencode-key-steps';
+import { WithCode } from './with-code';
 
 /** What switch-buddy's provider is given: a login pasted or picked, or a browser sign-in on the machine. */
 export type BuddyLogin = MachineLoginInput | 'browser';
 
 /** The largest file read as a key or sign-in file. */
 const FILE_LIMIT = 16384;
-
-/** `text`, with what is between backticks shown as code. */
-function WithCode({ text }: { text: string }) {
-  return (
-    <>
-      {text.split('`').map((part, index) =>
-        index % 2 === 1 ? (
-          <code key={index} className="rounded bg-background-tertiary px-1">
-            {part}
-          </code>
-        ) : (
-          part
-        )
-      )}
-    </>
-  );
-}
 
 function message(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;

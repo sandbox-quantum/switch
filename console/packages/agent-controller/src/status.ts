@@ -675,7 +675,22 @@ export class ProviderStatuses {
     let unchecked = false;
     // The box's model logins could not be fetched: not cached either.
     let boxUnreached = false;
-    if (
+    // A sign-in the box keeps that worked, whose check now can't tell (agy
+    // timed out, say), is still what agents use: moving them to a given login
+    // would restart them onto it and back once the next check says signed in.
+    const keptHeld = this.entries.get(provider);
+    const keptStands =
+      this.deps.box &&
+      located !== null &&
+      (readiness === null || readiness.status === 'unknown') &&
+      keepsSignInFiles(providerRuntime(provider).box) &&
+      keptHeld?.status.auth === 'ok' &&
+      keptHeld.status.auth_source === 'local' &&
+      keptHeld.login === null;
+    if (keptStands) {
+      status = { ...keptHeld.status, checked_at: checkedAt };
+      unchecked = true;
+    } else if (
       located &&
       readiness?.status !== 'authenticated' &&
       this.deps.sealed &&

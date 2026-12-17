@@ -145,6 +145,25 @@ describe("a provider's row on a Switch Cloud box with model logins", () => {
     expect(onBoxLogin.source).toBe("Uses the box's Vertex AI login");
     expect(onBoxLogin.canRemove).toBe(false);
     expect(antigravity({ authSource: 'local' }).canRemove).toBe(true);
+    expect(antigravity({ authSource: 'local' }).removesGivenOnly).toBe(false);
+  });
+
+  it('says a Remove beside a sign-in the box keeps takes back only the login Switch gave', () => {
+    const onVertex = { ...box, antigravityVertex: true } as MachineDetail;
+    const kept = goose({ provider: 'antigravity', authSource: 'local' });
+    const beside = providerRow(kept, onVertex, now, ['antigravity'], on, []);
+    expect(beside.canRemove).toBe(true);
+    expect(beside.removesGivenOnly).toBe(true);
+    // Running on the login Switch gave, Remove takes away what its agents use.
+    const onGiven = providerRow(
+      goose({ provider: 'antigravity', authSource: 'sealed' }),
+      onVertex,
+      now,
+      ['antigravity'],
+      on,
+      []
+    );
+    expect(onGiven.removesGivenOnly).toBe(false);
   });
 
   it('names on removal the providers the box reported using that login', () => {

@@ -48,6 +48,7 @@ function row(extra: Partial<MachineProviderRow> = {}): MachineProviderRow {
     givesOwnLogin: false,
     canRecheck: true,
     canRemove: false,
+    removesGivenOnly: false,
     ...extra,
   };
 }
@@ -354,6 +355,37 @@ describe('MachineProvidersTable', () => {
     await waitFor(() =>
       expect(screen.queryByText("Remove Claude's login from laptop?")).toBeNull()
     );
+  });
+
+  it('says a Remove beside a sign-in the machine keeps takes back only the login Switch gave', async () => {
+    const removeLogin = vi.fn(async () => {});
+    renderWith(
+      <MachineProvidersTable
+        access={ONLINE}
+        machineName="Switch Cloud"
+        rows={[
+          row({
+            provider: 'antigravity',
+            name: 'Antigravity',
+            signIn: { tone: 'ok', label: 'Signed in', detail: null },
+            canRemove: true,
+            removesGivenOnly: true,
+          }),
+        ]}
+        host={host({ removeLogin })}
+      />
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: "Remove Antigravity's login from Switch Cloud" })
+    );
+    expect(
+      screen.getByText(
+        'This takes back the login Switch gave Antigravity, which it isn’t using. Antigravity keeps its own sign-in on Switch Cloud, so its agents keep working; Remove again to sign that out.'
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/stop working/)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Remove login' }));
+    await waitFor(() => expect(removeLogin).toHaveBeenCalledWith('antigravity'));
   });
 
   it('offers no Remove where the app can’t remove logins', () => {
@@ -808,6 +840,10 @@ describe('GiveMachineLogin', () => {
       'This gives laptop all of your Google Cloud access'
     );
     expect(screen.getByText(/application_default_credentials\.json/)).toBeInTheDocument();
+    // The command it names is shown as code, not between backticks.
+    const command = screen.getByText('gcloud auth application-default login');
+    expect(command.tagName).toBe('CODE');
+    expect(command.parentElement!.textContent).not.toContain('`');
     expect(screen.queryByLabelText('Service account key')).toBeNull();
     expect(screen.getByLabelText('Google sign-in file')).toBeInTheDocument();
     await userEvent.click(screen.getByLabelText('Google sign-in'));

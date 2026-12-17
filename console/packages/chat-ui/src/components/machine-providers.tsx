@@ -16,7 +16,11 @@ import {
 } from '../primitives/dialog';
 import { type Tone, TonePill } from '../primitives/tone-pill';
 import type { OperationOutcome } from './give-machine-login';
-import { RemoveProviderLoginDialog, removeLoginDescription } from './remove-provider-login';
+import {
+  RemoveProviderLoginDialog,
+  removeGivenLoginDescription,
+  removeLoginDescription,
+} from './remove-provider-login';
 
 /** How long a removed login's row says "Checking…" at most, waiting for the machine's next check. */
 const REMOVE_RECHECK_WAIT_MS = 2 * 60_000;
@@ -45,6 +49,11 @@ export type MachineProviderRow = {
   canRecheck: boolean;
   /** Switch holds a login for it on this machine, which can be taken back from here. */
   canRemove: boolean;
+  /**
+   * Remove takes back only the login Switch gave it, leaving a sign-in the
+   * machine keeps for it and uses (Antigravity's Google sign-in on Switch Cloud).
+   */
+  removesGivenOnly: boolean;
 };
 
 /**
@@ -359,7 +368,11 @@ function ProviderRow({
             <RemoveProviderLoginDialog
               open={removing}
               title={`Remove ${name}'s login from ${machineName}?`}
-              description={removeLoginDescription(name, machineName)}
+              description={
+                row.removesGivenOnly
+                  ? removeGivenLoginDescription(name, machineName)
+                  : removeLoginDescription(name, machineName)
+              }
               remove={async () => {
                 const asked = Date.now();
                 await host.removeLogin!(row.provider);

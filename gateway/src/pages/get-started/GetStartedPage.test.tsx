@@ -1006,6 +1006,43 @@ describe("GetStartedPage", () => {
     );
   });
 
+  it("gives Antigravity a Vertex AI login at global on a box that runs it on one, saying why the region is fixed", async () => {
+    onboarding.giveMachineLogin.mockResolvedValue("op1");
+    onboarding.loginOutcome.mockResolvedValue({ state: "pending" });
+    device.snapshot = snapshot({
+      controller: { ...reporting(["antigravity"]), antigravity_vertex: true } as Controller,
+    });
+    renderPage();
+    await screen.findByText(PROVIDER_ASK);
+    fireEvent.click(await screen.findByRole("button", { name: /Antigravity/, pressed: false }));
+    fireEvent.click(screen.getByRole("button", { name: "Vertex AI" }));
+    const region = screen.getByLabelText("Region") as HTMLInputElement;
+    expect(region.disabled).toBe(true);
+    expect(region.value).toBe("global");
+    expect(
+      screen.getByText(
+        "Antigravity on Switch Cloud runs on Vertex AI at location global only, where Google serves its Gemini models.",
+      ),
+    ).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Google Cloud project"), { target: { value: "my-project" } });
+    const key = {
+      type: "service_account",
+      client_email: "vertex@my-project.iam.gserviceaccount.com",
+      private_key: "not-a-real-key",
+    };
+    fireEvent.change(screen.getByLabelText("Service account key"), { target: { value: JSON.stringify(key) } });
+    fireEvent.click(screen.getByRole("button", { name: "Start with Antigravity" }));
+    await waitFor(() => expect(onboarding.giveMachineLogin).toHaveBeenCalled());
+    const [, provider, login] = onboarding.giveMachineLogin.mock.calls[0]! as [
+      unknown,
+      string,
+      { kind: string; credential: string },
+    ];
+    expect(provider).toBe("antigravity");
+    expect(login.kind).toBe("vertex");
+    expect(JSON.parse(login.credential)).toEqual({ v: 1, project: "my-project", region: "global", credentials: key });
+  });
+
   it("gives Goose on Switch Cloud an Anthropic or OpenAI key with its model, for the box's gateway", async () => {
     management.fetchProviders.mockResolvedValue([...SERVER_PROVIDERS, servedProvider("goose", "Goose")]);
     onboarding.giveMachineLogin.mockResolvedValue("op1");

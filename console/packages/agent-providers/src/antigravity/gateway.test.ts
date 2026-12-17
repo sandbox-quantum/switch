@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { antigravityAcp, verifyAntigravitySignIn } from './antigravity-adapter';
+import { antigravityAcp } from './antigravity-adapter';
 import {
   ANTIGRAVITY_GATEWAY_MODELS,
   ANTIGRAVITY_GATEWAY_TIERS,
@@ -46,7 +46,7 @@ describe('agy on the provider gateway', () => {
     expect(antigravityAcp.listsItsModels!('/home/u/.local/bin/antigravity-acp', env)).toBe(false);
   });
 
-  it('starts agy with no model catalog relay, and leaves its sign-in check to agy', async () => {
+  it('starts agy with no model catalog relay, and leaves signing in to agy', async () => {
     const env = antigravityGatewayEnvironment(ENDPOINT, TOKEN);
     const launch = await antigravityLaunch({
       binaryPath: 'agy',
@@ -55,7 +55,6 @@ describe('agy on the provider gateway', () => {
       mcpServers: {},
     });
     expect(launch).toEqual({ command: 'agy', args: ['acp'], env: { ...env, BROWSER: 'false' } });
-    expect(await verifyAntigravitySignIn({ binaryPath: 'agy', cwd: '/work', env })).toBeNull();
     expect(antigravityAcp.authMethodId!(env, 'agy')).toBeUndefined();
   });
 });

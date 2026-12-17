@@ -64,7 +64,8 @@ version of their own to them without also giving them a release of their own.
   its own login** there, rather than a Sign in beside "Signed in". Removing
   the Vertex AI login given to Antigravity takes back that login alone, and
   leaves a Google sign-in the box keeps; only a Remove with no given login
-  left signs it out.
+  left signs it out. The Remove dialog says which it does: taking back an
+  unused login no longer warns that agents stop working.
 - **One Slack app can serve a whole Enterprise org.** A Switch app made
   org-ready in Slack and installed across the org works in every workspace it
   is added to: Switch names the workspace on the Slack calls that need one,
@@ -7399,13 +7400,16 @@ version of their own to them without also giving them a release of their own.
   only for a box that says it can run it. The box's model login form says
   Antigravity uses a Vertex AI login only at `global`, and a provider signed
   in through a box model login offers **Use its own login** rather than Sign
-  in.
+  in. Removing a login Switch gave beside a Google sign-in the box keeps says
+  it takes back only that login, and that agents keep working.
 
 #### Changed
 - **The Vertex AI login form names its two ways the same everywhere**:
   "Service account key (recommended)" or "Your Google Cloud sign-in", read
   from this computer, switch-buddy's setup included. It refuses a sign-in
   given as a key, or a key given as a sign-in, and says which to choose.
+- **The Sign in form shows the commands and files its hints name as code**,
+  not between backticks.
 - **The note before Google's unverified-app warning names the link to
   choose, not where it sits**, matching Google's current page, where "Go to …
   (unsafe)" is no longer under Advanced.
@@ -10791,7 +10795,16 @@ tags; see RELEASING.md.
   taken. agy gives up on an answer whose headers take 60 seconds, so the
   gateway starts a slow Gemini answer itself after 45 and keeps it open with
   SSE comments until Vertex AI answers. A Google sign-in kept on the box
-  still comes first. The controller reports `provider.antigravity_vertex`.
+  still comes first, and stays what agents use when one check of it can't
+  tell. The controller reports `provider.antigravity_vertex`. A login moved
+  to another Google Cloud project is swapped in place, with no restart. The
+  sign-in check sends one tiny prompt through the gateway, so a service
+  account Vertex AI refuses shows as not signed in. A model chosen before
+  Antigravity ran on the gateway fails its session saying which models it
+  can choose from. A sign-out of Antigravity running on the box's Vertex AI
+  login is refused, saying where that login is removed. A success the
+  gateway can't pass on in a kept-alive answer is counted and logged as a
+  refusal.
 - **A Switch Cloud box offers the experimental providers only where its server
   turns on `additional_agent_providers`.** The box image carries GitHub
   Copilot, Factory Droid, Cline, Junie, Goose, Qwen Code and Pi, but the box
@@ -10814,6 +10827,12 @@ tags; see RELEASING.md.
   pasted would be. A request for a code GitHub refuses is asked once more.
 
 #### Fixed
+- **A Vertex AI login Google stopped accepting reads as a refused sign-in on
+  a box.** When Google refuses the gateway's token exchange (a revoked key or
+  sign-in), or OpenAI the renewal of a ChatGPT sign-in, the gateway answers
+  401 `credential_refused` rather than a generic 502, so the agent's failed
+  turn has the login checked again and the provider stops showing as signed
+  in. Google or OpenAI unreachable or failing is still a 502.
 - **Antigravity runs again when it signs in through Vertex AI.** agy 1.5.30
   asks Google for its model list first, billed to the Vertex project, and
   Google refuses an account that may not use the project

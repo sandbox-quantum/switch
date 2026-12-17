@@ -3,7 +3,8 @@
  * gateway fronts. agy has an enterprise gateway mode of its own
  * (`AGY_LLM_GATEWAY_URL`, Google's "Connect Antigravity to an Enterprise
  * Gateway"): it sends its Gemini API calls (`POST /v1beta/models/<model>:
- * streamGenerateContent?alt=sse`) to the gateway with the key in
+ * streamGenerateContent?alt=sse`, and for its web search a `:generateContent`
+ * grounded with Google Search) to the gateway with the key in
  * `Authorization: Bearer`, and takes plain http on a loopback address. The
  * gateway sends each call on to Vertex AI with the login's own token, so agy
  * holds only the agent's gateway token, never a Google credential.

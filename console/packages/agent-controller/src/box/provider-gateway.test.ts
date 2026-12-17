@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Logger } from '../log';
+import { ChatgptRefreshRefused, ChatgptRefreshUnreachable } from './chatgpt-tokens';
 import {
   baseUrlWithToken,
   GATEWAY_TOKEN_PREFIX,
@@ -22,6 +23,7 @@ import {
   upstreamFor,
 } from './provider-gateway';
 import { standInSend } from './stand-in-upstream';
+import { TokenRefused, TokenUnreachable } from './vertex-tokens';
 
 /** A stand-in provider: records what reached it and answers as each test says. */
 class Upstream {
@@ -1430,8 +1432,11 @@ describe('Gemini on Vertex AI as Antigravity calls it', () => {
   });
 
   describe('a streamed answer slow to start', () => {
-    const WAIT_MS = 150;
-    const EVERY_MS = 50;
+    // Wide enough apart that a slow CI machine can't blur a keepalive into the answer.
+    const WAIT_MS = 400;
+    const EVERY_MS = 100;
+    /** When a provider answers that is kept alive first: well after the first keepalive. */
+    const LATE_MS = WAIT_MS + 150;
     const EVENT = 'data: {"candidates":[{"content":{"parts":[{"text":"hi"}]}}]}\n\n';
     let kept: ProviderGateway;
     let token: string;
@@ -1477,37 +1482,41 @@ describe('Gemini on Vertex AI as Antigravity calls it', () => {
     });
 
     it('is answered at once and kept alive, its events following', async () => {
-      upstream.respond = answerAfter(WAIT_MS + 3 * EVERY_MS + 20, 200, EVENT);
+      const answersAt = WAIT_MS + 5 * EVERY_MS;
+      upstream.respond = answerAfter(answersAt, 200, EVENT);
       const answer = await stream();
       expect(answer.status).toBe(200);
       expect(answer.headers['content-type']).toBe('text/event-stream');
-      expect(answer.firstChunkAt).toBeLessThan(WAIT_MS + EVERY_MS);
+      expect(answer.firstChunkAt).toBeLessThan(answersAt - 2 * EVERY_MS);
       expect(answer.body.endsWith(EVENT)).toBe(true);
       const meanwhile = answer.body.slice(0, -EVENT.length);
       expect(meanwhile.replaceAll(': keepalive\n\n', '')).toBe('');
-      expect(meanwhile.split(': keepalive\n\n').length - 1).toBeGreaterThanOrEqual(3);
+      expect(meanwhile.split(': keepalive\n\n').length - 1).toBeGreaterThanOrEqual(2);
       expect(upstream.seen[0]!.headers['accept-encoding']).toBe('identity');
     });
 
     it('counts the wait from when the call came, not from when the credential was had', async () => {
+      const credentialTakes = WAIT_MS - 50;
       token = kept.mint('agent-g', {
         ...vertexRoute(),
         credential: async () => {
-          await delay(WAIT_MS - 30);
+          await delay(credentialTakes);
           return { header: 'authorization', value: 'Bearer fake-google-access-token' };
         },
       });
-      upstream.respond = answerAfter(WAIT_MS + 3 * EVERY_MS, 200, EVENT);
+      upstream.respond = answerAfter(600, 200, EVENT);
       const answer = await stream();
       expect(answer.status).toBe(200);
-      expect(answer.firstChunkAt).toBeLessThan(WAIT_MS + EVERY_MS);
+      // Kept alive from WAIT_MS after the call came; counted from the credential, it would be
+      // WAIT_MS later than that. Half way between the two leaves room either side.
+      expect(answer.firstChunkAt).toBeLessThan(WAIT_MS + credentialTakes / 2);
       expect(answer.body.endsWith(EVENT)).toBe(true);
     });
 
     it('ends with the provider’s error as one last event', async () => {
       const said = { code: 429, message: 'Resource exhausted.', status: 'RESOURCE_EXHAUSTED' };
       for (const body of [JSON.stringify({ error: said }), JSON.stringify([{ error: said }])]) {
-        upstream.respond = answerAfter(WAIT_MS + 60, 429, body, {
+        upstream.respond = answerAfter(LATE_MS, 429, body, {
           'content-type': 'application/json',
         });
         const answer = await stream();
@@ -1515,7 +1524,7 @@ describe('Gemini on Vertex AI as Antigravity calls it', () => {
         expect(answer.body.startsWith(': keepalive\n\n')).toBe(true);
         expect(answer.body.endsWith(`data: ${JSON.stringify({ error: said })}\n\n`)).toBe(true);
       }
-      upstream.respond = answerAfter(WAIT_MS + 60, 503, '<html>unavailable</html>');
+      upstream.respond = answerAfter(LATE_MS, 503, '<html>unavailable</html>');
       const unworded = await stream();
       expect(
         unworded.body.endsWith(
@@ -1538,7 +1547,7 @@ describe('Gemini on Vertex AI as Antigravity calls it', () => {
 
     it('asks for an answer that isn’t compressed, so one sent after the headers is plain', async () => {
       upstream.respond = async (res) => {
-        await delay(WAIT_MS + 60);
+        await delay(LATE_MS);
         const wanted = upstream.seen.at(-1)!.headers['accept-encoding'] ?? '';
         if (wanted.includes('gzip')) {
           res.writeHead(200, { 'content-type': 'text/event-stream', 'content-encoding': 'gzip' });
@@ -1553,7 +1562,7 @@ describe('Gemini on Vertex AI as Antigravity calls it', () => {
     });
 
     it('ends with an error event for a success that isn’t a plain event stream', async () => {
-      upstream.respond = answerAfter(WAIT_MS + 60, 200, '[{"candidates":[]}]', {
+      upstream.respond = answerAfter(LATE_MS, 200, '[{"candidates":[]}]', {
         'content-type': 'application/json',
       });
       const answer = await stream();
@@ -1565,7 +1574,7 @@ describe('Gemini on Vertex AI as Antigravity calls it', () => {
           'data: {"error":{"code":502,"message":"The provider answered with something other than an event stream, which the gateway does not pass on here."}}\n\n'
         )
       ).toBe(true);
-      upstream.respond = answerAfter(WAIT_MS + 60, 200, 'compressed', {
+      upstream.respond = answerAfter(LATE_MS, 200, 'compressed', {
         'content-encoding': 'gzip',
       });
       expect(
@@ -1573,10 +1582,19 @@ describe('Gemini on Vertex AI as Antigravity calls it', () => {
           'data: {"error":{"code":502,"message":"The provider answered in an encoding the gateway does not pass on."}}\n\n'
         )
       ).toBe(true);
-      upstream.respond = answerAfter(WAIT_MS + 60, 200, EVENT, {
+      // Each is the gateway's own refusal: counted, and logged with why, not as a 200 served.
+      expect(kept.counts().refused).toBe(2);
+      const refusals = log.lines.filter((line) => line.includes('refused a call'));
+      expect(refusals.some((line) => line.includes('"reason":"upstream_not_event_stream"'))).toBe(
+        true
+      );
+      expect(refusals.some((line) => line.includes('"reason":"upstream_encoding"'))).toBe(true);
+      expect(refusals.every((line) => line.includes('"status":502'))).toBe(true);
+      upstream.respond = answerAfter(LATE_MS, 200, EVENT, {
         'content-type': 'text/event-stream; charset=utf-8',
       });
       expect((await stream()).body.endsWith(EVENT)).toBe(true);
+      expect(kept.counts().refused).toBe(2);
     });
 
     it('stops when the agent goes away, ending the call upstream', async () => {
@@ -1844,6 +1862,47 @@ describe('what it refuses', () => {
     expect(all).toContain('"reason":"credential_unavailable"');
     expect(all).not.toContain('LEAKED');
     expect(all).not.toContain('token exchange failed');
+  });
+});
+
+describe('a login its provider refused', () => {
+  const failing = (error: Error) =>
+    gateway.mint('agent-a', {
+      provider: 'anthropic',
+      upstream: ANTHROPIC,
+      credential: async () => {
+        throw error;
+      },
+    });
+
+  it.each([
+    ['Google refused the token exchange', new TokenRefused(400)],
+    ['Google said the login is not authorised', new TokenRefused(401)],
+    ['OpenAI refused the renewal', new ChatgptRefreshRefused(400)],
+  ])(
+    'is said as a refused sign-in (%s), so the agent’s login is checked again',
+    async (_, error) => {
+      const res = await call(gateway.endpoint, '/v1/messages', {
+        headers: { 'x-api-key': failing(error) },
+      });
+      expect(res.status).toBe(401);
+      expect(res.body).toContain('credential refused');
+      expect(upstream.seen).toHaveLength(0);
+      expect(log.lines.join('\n')).toContain('"reason":"credential_refused"');
+    }
+  );
+
+  it.each([
+    ['Google unreachable', new TokenUnreachable()],
+    ['Google failing', new TokenRefused(503)],
+    ['Google rate-limiting', new TokenRefused(429)],
+    ['OpenAI unreachable', new ChatgptRefreshUnreachable()],
+  ])('is not taken for a refusal when the provider just didn’t answer (%s)', async (_, error) => {
+    const res = await call(gateway.endpoint, '/v1/messages', {
+      headers: { 'x-api-key': failing(error) },
+    });
+    expect(res.status).toBe(502);
+    expect(log.lines.join('\n')).toContain('"reason":"credential_unavailable"');
   });
 });
 

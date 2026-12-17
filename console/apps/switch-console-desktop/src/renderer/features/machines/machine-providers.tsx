@@ -358,6 +358,7 @@ export function providerRow(
     // Not installed too: a CLI installed since is found at once rather than at the next check.
     canRecheck: known !== null,
     canRemove: known !== null && (given.includes(provider.provider) || keptOnDevice),
+    removesGivenOnly: given.includes(provider.provider) && keptOnDevice,
   };
 }
 

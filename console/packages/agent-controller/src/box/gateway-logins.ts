@@ -486,10 +486,11 @@ export function gatewayPlanFor(login: GivenLogin, caches: LoginCaches): GatewayP
     if (parsed.region !== VERTEX_GLOBAL) return null;
     const route = vertexRoute(login, parsed, caches);
     if (!route) return null;
+    // Its environment names no project, so another project is the same
+    // shape: the route is swapped under the same token, mid-turn calls and all.
     return {
       route,
       env: (endpoint, token) => antigravityGatewayEnvironment(endpoint, token),
-      shape: JSON.stringify(['vertex', parsed.project, VERTEX_GLOBAL]),
     };
   }
   if (login.provider === 'codex' && login.kind === 'api-key')

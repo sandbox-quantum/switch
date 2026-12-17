@@ -211,6 +211,7 @@ export function reportedRows(device: DeviceDetail, label: (provider: string) => 
       givesOwnLogin: false,
       canRecheck: false,
       canRemove: false,
+      removesGivenOnly: false,
     };
   });
 }

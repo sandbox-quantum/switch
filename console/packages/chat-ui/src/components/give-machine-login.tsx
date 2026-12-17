@@ -37,6 +37,7 @@ import {
   ModelKeyProvider,
 } from './model-key-fields';
 import { isOpenCodeKey, OpenCodeKeySteps } from './opencode-key-steps';
+import { WithCode } from './with-code';
 
 /** Where an operation sent to a machine stands: still being worked on, done, or why not. */
 export type OperationOutcome =
@@ -315,14 +316,18 @@ export function GiveMachineLogin({
             <OpenCodeKeySteps />
           ) : (
             <p className="text-xs text-foreground-muted">
-              {hint ??
-                loginHint(
-                  provider,
-                  name,
-                  kind,
-                  vertexFrom(vertexSource, thisComputer),
-                  modelKey?.baseUrl === true
-                )}
+              <WithCode
+                text={
+                  hint ??
+                  loginHint(
+                    provider,
+                    name,
+                    kind,
+                    vertexFrom(vertexSource, thisComputer),
+                    modelKey?.baseUrl === true
+                  )
+                }
+              />
             </p>
           )}
           {kind === 'model-key' && modelKey && modelLogin && (
