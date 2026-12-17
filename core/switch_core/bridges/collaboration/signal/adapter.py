@@ -2397,8 +2397,8 @@ class SignalAdapter(PlatformAdapter):
         answer_limit: int | None = None,
     ) -> object:
         """A call on the account (`SignalAccountSession.call`). Nothing is
-        sent to anyone from an account still waiting for its phone's
-        confirmation (`_refuse_unconfirmed_send`)."""
+        sent to anyone from an account its phone hasn't confirmed
+        (`_refuse_unconfirmed_send`)."""
         await self._find_lost_account(every=RELINK_CHECK_SECONDS)
         if method in _SENDS:
             self._refuse_unconfirmed_send()
@@ -2417,10 +2417,20 @@ class SignalAdapter(PlatformAdapter):
     def _refuse_unconfirmed_send(self) -> None:
         """Refuse to send from an account its phone hasn't confirmed: it may
         be someone's personal Signal, linked by mistake, or an account an
-        edit just moved the connection to. Read from the stored state
-        (`_awaited_confirmation`), which a quiet copy has too. Bounded and
-        not gone, so a room is told and stays linked."""
-        if self._awaited_confirmation() is None:
+        edit just moved the connection to. Only a stored confirmation of
+        this very account lets a send through, never the lack of one, nor
+        one of the account the connection named before. Read from the
+        stored state, which a quiet copy has too. Bounded and not gone, so a room
+        is told and stays linked. A connection with no account, or from an
+        earlier release, is refused by `_account_session`."""
+        if self._config.pre_v5 or self._aci is None:
+            return
+        stored = self.adapter_state.get("confirmation")
+        if (
+            isinstance(stored, Mapping)
+            and stored.get("account") == self._aci
+            and stored.get("confirmed_at")
+        ):
             return
         raise SignalRefused(
             f"Signal account {self._aci} hasn't been confirmed from its phone",

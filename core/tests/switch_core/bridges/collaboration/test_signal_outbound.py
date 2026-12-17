@@ -70,6 +70,40 @@ class _Body(httpx.AsyncByteStream):
             yield chunk
 
 
+def _contact(aci: str, *, phone_name: str | None) -> dict[str, object]:
+    """A contact as signal-cli 0.14.11 lists it (`JsonContact`), with the
+    profile Signal gave for them."""
+    return {
+        "number": None,
+        "uuid": aci,
+        "username": None,
+        "name": phone_name,
+        "givenName": phone_name,
+        "familyName": None,
+        "nickName": None,
+        "nickGivenName": None,
+        "nickFamilyName": None,
+        "note": None,
+        "color": "ULTRAMARINE",
+        "isArchived": False,
+        "isBlocked": False,
+        "isHidden": False,
+        "messageExpirationTime": 0,
+        "profileSharing": True,
+        "unregistered": False,
+        "profile": {
+            "lastUpdateTimestamp": 1765900000000,
+            "givenName": "Sam",
+            "familyName": "Example",
+            "about": "Here for the community chat",
+            "aboutEmoji": None,
+            "hasAvatar": True,
+            "mobileCoinAddress": None,
+            "badges": [],
+        },
+    }
+
+
 def _daemon(handler: Callable[[httpx.Request], httpx.Response]) -> SignalDaemon:
     transport = httpx.MockTransport(handler)
     return SignalDaemon(
@@ -91,7 +125,7 @@ class TestAnswers:
         handed: list[str] = []
 
         def chunks(method: str) -> Iterable[bytes]:
-            for _ in range(256):
+            for _ in range(272):
                 handed.append(method)
                 yield b"x" * 65536
 
@@ -106,7 +140,11 @@ class TestAnswers:
         with pytest.raises(SignalAnswerTooLarge, match="over 1048576 bytes"):
             await session.call("send", {"recipient": [ALICE], "message": "hi"})
         with pytest.raises(SignalAnswerTooLarge, match="over 2097152 bytes"):
+            await daemon.account_listing()
+        with pytest.raises(SignalAnswerTooLarge, match="over 16777216 bytes"):
             await session.call("listGroups", {})
+        with pytest.raises(SignalAnswerTooLarge, match="over 16777216 bytes"):
+            await session.call("listContacts", {})
         with pytest.raises(SignalAnswerTooLarge, match="over 1024 bytes"):
             await session.call(
                 "getAttachment", {"id": "Ab12Cd34Ef56"}, answer_limit=1024
@@ -114,9 +152,30 @@ class TestAnswers:
         assert {m: handed.count(m) for m in dict.fromkeys(handed)} == {
             "version": 2,
             "send": 17,
-            "listGroups": 33,
+            "listAccounts": 33,
+            "listGroups": 257,
+            "listContacts": 257,
             "getAttachment": 1,
         }
+
+    async def test_an_account_with_thousands_of_contacts_has_them_read(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        """signal-cli lists each contact whole, with its profile, and lists
+        everyone the account ever wrote to: a community account's contacts
+        run to megabytes, and are still read, so the phone's own contacts
+        are spared the hello and everyone else gets it."""
+        written_to = [
+            _contact(f"{i:08x}-5555-4555-8555-{i:012x}", phone_name=None)
+            for i in range(6000)
+        ]
+        contacts = [*written_to, _contact(ALICE, phone_name="Ally")]
+        assert len(json.dumps(contacts)) > 2 * 1024 * 1024
+        fake.accounts[ACCOUNT].contacts = contacts
+        b = await running()
+        assert not await b.adapter.may_greet(ALICE)
+        assert await b.adapter.may_greet(written_to[0]["uuid"])
+        assert await b.adapter.may_greet(STRANGER)
 
     async def test_a_file_is_read_only_to_the_size_its_caller_gives(self) -> None:
         daemon = _daemon(lambda request: httpx.Response(200, json={"result": {}}))
