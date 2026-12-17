@@ -440,6 +440,7 @@ class TestCards:
         )
         with pytest.raises(RichContentFailed):
             await b.adapter.post_rich(ALICE, "helper", card("Allow", "Deny"))
+        b.fake.unlink_device(ACCOUNT)
         b.adapter._session = None
         with pytest.raises(RichContentFailed):
             await b.adapter.post_rich(ALICE, "helper", card("Allow", "Deny"))

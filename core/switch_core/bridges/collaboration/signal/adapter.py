@@ -876,10 +876,18 @@ class SignalAdapter(PlatformAdapter):
         self._handles.pop(recipient, None)
         for handle in [h for h, aci in self._people.items() if aci == recipient]:
             del self._people[handle]
-        account = self._aci or self._config.account
         if self._daemon is not None:
-            await self._daemon.forget_contact(account, recipient)
+            await self._find_lost_account(every=0.0)
+            if self._aci is None and not self._config.shared:
+                raise BridgeOperationError(
+                    "This Signal connection hasn't found its account on the "
+                    "daemon, so the person can't be forgotten there"
+                )
+            await self._daemon.forget_contact(
+                self._aci or self._config.account, recipient
+            )
             return
+        account = self._config.account
         if self._config.shared:
             raise RuntimeError(
                 "This connection uses the server's official Signal app, which "
