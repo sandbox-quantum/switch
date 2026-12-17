@@ -779,7 +779,8 @@ class PlatformAdapter(ABC):
 
     #: The least time between two redraws of a turn's status on an agent's
     #: post, or None for no spacing. A redraw that would come sooner waits,
-    #: unless `status_tier` went up. Only where `draws_status_on_posts`.
+    #: unless more is at work than at the last one (`at_work`). Only where
+    #: `draws_status_on_posts`.
     status_spacing_seconds: ClassVar[float | None] = None
 
     #: Where `removes_finished_status`, whether a turn that was stopped keeps
@@ -2036,10 +2037,10 @@ class PlatformAdapter(ABC):
             f"{self.platform_name} does not draw a turn's status on an agent's post"
         )
 
-    def status_tier(self, activity: TurnActivity) -> int:
-        """How much is at work in a turn, for `status_spacing_seconds`: a
-        redraw for a higher tier goes out at once."""
-        return 0
+    def at_work(self, activity: TurnActivity) -> tuple[int, bool]:
+        """How many tasks a turn has at work, and whether one of them is in
+        the foreground, for `status_spacing_seconds`."""
+        return (0, False)
 
     async def show_status_on_post(
         self, channel_id: str, message_ref: str, activity: TurnActivity | None

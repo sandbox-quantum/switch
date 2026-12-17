@@ -1847,18 +1847,12 @@ def _task_line(task: _Task) -> str:
     return " · ".join(part for part in (task.title, task.state) if part)
 
 
-def status_tier(
-    items: list[Item],
-    turn: TurnUpsert,
-    finished_order: tuple[str, ...],
-) -> int:
-    """How much is at work: 3 while a task runs in the foreground, 2 while
-    only background tasks do, 1 otherwise (starting, thinking, waiting on a
-    person, writing)."""
+def at_work(
+    items: list[Item], turn: TurnUpsert, finished_order: tuple[str, ...]
+) -> tuple[int, bool]:
+    """How many tasks are at work, and whether one is in the foreground."""
     active, _ = _status_tasks(items, turn, finished_order, {})
-    if any(not task.background for task in active):
-        return 3
-    return 2 if active else 1
+    return len(active), any(not task.background for task in active)
 
 
 def _task_card(task: _Task) -> dict[str, Any]:
