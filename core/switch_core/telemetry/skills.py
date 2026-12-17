@@ -13,6 +13,7 @@ register delivery with `emit_after_commit` so nothing is sent on a rollback.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from datetime import datetime
 from typing import Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -94,7 +95,7 @@ def report_skill_deleted(
     *,
     was_shared: bool,
     kept_copy: bool,
-    created_at: object,
+    created_at: datetime | None,
     agent_count: int,
 ) -> None:
     """Report a skill deleted by its owner after commit.

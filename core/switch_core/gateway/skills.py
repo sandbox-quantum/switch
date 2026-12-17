@@ -85,6 +85,8 @@ from switch_core.skills_service import (
     SkillAttachLimitError,
     SkillNotReadable,
     attach_skill_for_user,
+    store_new_skill,
+    store_skill_changes,
 )
 from switch_core.skills_service import (
     SkillsChangeNotifier as SkillsChangeNotifier,
@@ -1333,8 +1335,13 @@ async def import_skill(
         imported_at=datetime.now(UTC),
     )
     try:
-        created = await store.create_with_files(
-            session, skill, content=canonical_content, files=bundle.files
+        created = await store_new_skill(
+            session,
+            skill,
+            content=canonical_content,
+            files=bundle.files,
+            telemetry=current_telemetry(),
+            store=store,
         )
         await session.commit()
         await session.refresh(created.skill)
@@ -1532,7 +1539,7 @@ async def reimport_skill(
                 skipped_payload.append(local_s)
 
         imported_sha = compute_skill_bundle_sha256(canonical_content, imported.files)
-        updated = await store.update_fields(
+        updated = await store_skill_changes(
             session,
             existing_skill.id,
             title=existing_skill.title,
@@ -1543,6 +1550,10 @@ async def reimport_skill(
             imported_content_sha256=imported_sha,
             imported_at=datetime.now(UTC),
             update_source=True,
+            change="reimport",
+            updated_by_kind="user",
+            telemetry=current_telemetry(),
+            store=store,
         )
         # Everyone's agents that have it restart, whoever owns them.
         agents = await store.list_skill_agents(session, updated.skill.id)
@@ -1659,8 +1670,13 @@ async def create_skill(
         source_kind="manual",
     )
     try:
-        created = await store.create_with_files(
-            session, skill, content=canonical_content, files=body.files
+        created = await store_new_skill(
+            session,
+            skill,
+            content=canonical_content,
+            files=body.files,
+            telemetry=current_telemetry(),
+            store=store,
         )
         await session.commit()
         await session.refresh(created.skill)
@@ -2140,7 +2156,7 @@ async def update_skill(
                         ),
                     )
 
-        updated = await store.update_fields(
+        updated = await store_skill_changes(
             session,
             skill.id,
             slug=next_slug if next_slug != skill.slug else None,
@@ -2148,6 +2164,10 @@ async def update_skill(
             description=next_desc if next_desc != skill.description else None,
             content=next_content if next_content != bundle.content else None,
             files=next_files if next_files != bundle.files else None,
+            change="edit",
+            updated_by_kind="user",
+            telemetry=current_telemetry(),
+            store=store,
         )
         # Everyone's agents that have it restart, whoever owns them.
         agents = await store.list_skill_agents(session, updated.skill.id)

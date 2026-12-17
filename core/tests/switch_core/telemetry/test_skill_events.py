@@ -2,17 +2,27 @@
 
 from __future__ import annotations
 
+import io
 import json
+import zipfile
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.addressing import owner_only_policy
+from switch_core.bridges.agent.operations.callctx import CallContext, call_context
+from switch_core.bridges.agent.operations.context import init_operations_protocol
+from switch_core.bridges.agent.operations.skills import save_skill
 from switch_core.db.models import Skill, TenantMember, User, require_tenant_id
+from switch_core.db.stores.agent_store import AgentStore
+from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.gateway import skills as skills_module
+from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import TelemetryRecord
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 from tests.switch_core.gateway.test_skills_routes import _gateway_client
@@ -23,6 +33,32 @@ _STORE = SkillStore()
 _SEED_SLUG = "secret-playbook-slug"
 _SEED_TITLE = "Confidential Playbook Title"
 _SEED_CONTENT = f"---\nname: {_SEED_SLUG}\ndescription: Internal notes\n---\n# Secret\n"
+
+
+class _SkillToolProtocol:
+    """Minimal protocol stand-in carrying a real recording TelemetryService."""
+
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        telemetry: TelemetryService | None,
+    ) -> None:
+        self.session_factory = session_factory
+        self.config = SimpleNamespace(
+            feature_flags={"skills": True},
+            dashboard_base_url=None,
+        )
+        self.agent_store = AgentStore()
+        self.room_store = RoomStore()
+        self.telemetry = telemetry
+
+
+def _make_zip(files: dict[str, str]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for path, body in files.items():
+            zf.writestr(path, body)
+    return buf.getvalue()
 
 
 @dataclass
@@ -76,8 +112,204 @@ async def _seed_skill(
 # ── Success table: one row per door ──────────────────────────────────────────
 
 
+async def _door_gateway_create(
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+) -> _EmittedCase:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-create")
+        await session.commit()
+
+    sink.sent.clear()
+    async with _gateway_client(sf, user_ref=[ada]) as client:
+        resp = await client.post(
+            "/gateway/skills",
+            json={
+                "slug": _SEED_SLUG,
+                "title": _SEED_TITLE,
+                "description": "Internal notes",
+                "content": "# Secret\n",
+                "files": {"scripts/run.sh": "#!/bin/sh\necho ok\n"},
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        created_id = resp.json()["id"]
+
+    return _EmittedCase(
+        event="skill_created",
+        expected={"origin": "manual", "file_count": 2, "has_scripts": True},
+        secrets=[_SEED_SLUG, _SEED_TITLE, created_id, ada.id],
+    )
+
+
+async def _door_gateway_import(
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+) -> _EmittedCase:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-import")
+        await session.commit()
+
+    archive = _make_zip(
+        {
+            "SKILL.md": _SEED_CONTENT,
+            "references/notes.md": "extra notes\n",
+        }
+    )
+    sink.sent.clear()
+    async with _gateway_client(sf, user_ref=[ada]) as client:
+        resp = await client.post(
+            "/gateway/skills/import",
+            data={"title": _SEED_TITLE},
+            files={"file": ("skill.zip", archive, "application/zip")},
+        )
+        assert resp.status_code == 201, resp.text
+        created_id = resp.json()["id"]
+
+    return _EmittedCase(
+        event="skill_created",
+        expected={"origin": "zip", "file_count": 2, "has_scripts": False},
+        secrets=[_SEED_SLUG, _SEED_TITLE, created_id, ada.id],
+    )
+
+
+async def _door_agent_save_new(
+    sf: async_sessionmaker[AsyncSession],
+    telemetry: TelemetryService,
+    sink: RecordingSink,
+) -> _EmittedCase:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-agent-create")
+        agent = await add_agent(session, name="ada-agent-create-a", owner_id=ada.id)
+        agent.addressing_policy = owner_only_policy([]).model_dump()
+        await session.commit()
+
+    init_operations_protocol(_SkillToolProtocol(sf, telemetry))  # type: ignore[arg-type]
+    sink.sent.clear()
+    with call_context(CallContext(agent_id=agent.id, session_key=None, session=None)):
+        saved = await save_skill(
+            name=_SEED_SLUG,
+            title=_SEED_TITLE,
+            description="Internal notes",
+            content="# Secret\n",
+            files={"scripts/check.sh": "#!/bin/sh\necho ok\n"},
+        )
+    assert saved["created"] is True
+
+    return _EmittedCase(
+        event="skill_created",
+        expected={"origin": "agent", "file_count": 2, "has_scripts": True},
+        secrets=[_SEED_SLUG, _SEED_TITLE, saved["id"], agent.id, ada.id],
+    )
+
+
+async def _door_gateway_patch(
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+) -> _EmittedCase:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-patch")
+        skill = await _seed_skill(session, ada, read_visibility="public")
+        await session.commit()
+
+    sink.sent.clear()
+    async with _gateway_client(sf, user_ref=[ada]) as client:
+        resp = await client.patch(
+            f"/gateway/skills/{skill.id}",
+            json={"title": "Updated Confidential Title"},
+        )
+        assert resp.status_code == 200, resp.text
+
+    return _EmittedCase(
+        event="skill_updated",
+        expected={"change": "edit", "updated_by_kind": "user", "shared": True},
+        secrets=[
+            _SEED_SLUG,
+            _SEED_TITLE,
+            "Updated Confidential Title",
+            skill.id,
+            ada.id,
+        ],
+    )
+
+
+async def _door_gateway_reimport(
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
+) -> _EmittedCase:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-reimport")
+        skill = await _seed_skill(session, ada, read_visibility="private")
+        await session.commit()
+
+    archive = _make_zip(
+        {
+            "SKILL.md": (
+                f"---\nname: {_SEED_SLUG}\ndescription: Updated notes\n---\n# v2\n"
+            )
+        }
+    )
+    async with _gateway_client(sf, user_ref=[ada]) as client:
+        preview = await client.post(
+            f"/gateway/skills/{skill.id}/reimport",
+            files={"file": ("skill.zip", archive, "application/zip")},
+        )
+        assert preview.status_code == 200, preview.text
+        preview_sha = preview.json()["preview_sha256"]
+
+        sink.sent.clear()
+        resp = await client.post(
+            f"/gateway/skills/{skill.id}/reimport",
+            data={"confirm": "true", "preview_sha256": preview_sha},
+            files={"file": ("skill.zip", archive, "application/zip")},
+        )
+        assert resp.status_code == 200, resp.text
+
+    return _EmittedCase(
+        event="skill_updated",
+        expected={"change": "reimport", "updated_by_kind": "user", "shared": False},
+        secrets=[_SEED_SLUG, _SEED_TITLE, skill.id, ada.id],
+    )
+
+
+async def _door_agent_save_update(
+    sf: async_sessionmaker[AsyncSession],
+    telemetry: TelemetryService,
+    sink: RecordingSink,
+) -> _EmittedCase:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-agent-update")
+        agent = await add_agent(session, name="ada-agent-update-a", owner_id=ada.id)
+        agent.addressing_policy = owner_only_policy([]).model_dump()
+        skill = await _seed_skill(session, ada, read_visibility="public")
+        await session.commit()
+
+    init_operations_protocol(_SkillToolProtocol(sf, telemetry))  # type: ignore[arg-type]
+    sink.sent.clear()
+    with call_context(CallContext(agent_id=agent.id, session_key=None, session=None)):
+        saved = await save_skill(
+            name=_SEED_SLUG,
+            title=_SEED_TITLE,
+            description="Updated by agent",
+            content="# Updated\n",
+        )
+    assert saved["created"] is False
+
+    return _EmittedCase(
+        event="skill_updated",
+        expected={"change": "edit", "updated_by_kind": "agent", "shared": True},
+        secrets=[_SEED_SLUG, _SEED_TITLE, skill.id, agent.id, ada.id],
+    )
+
+
 async def _door_skill_deleted(
-    sf: async_sessionmaker[AsyncSession], sink: RecordingSink
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
 ) -> _EmittedCase:
     async with sf() as session:
         ada = await _add_member(session, "ada-del")
@@ -100,7 +332,9 @@ async def _door_skill_deleted(
 
 
 async def _door_skill_shared(
-    sf: async_sessionmaker[AsyncSession], sink: RecordingSink
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
 ) -> _EmittedCase:
     async with sf() as session:
         ada = await _add_member(session, "ada-share")
@@ -128,7 +362,9 @@ async def _door_skill_shared(
 
 
 async def _door_skill_unshared(
-    sf: async_sessionmaker[AsyncSession], sink: RecordingSink
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
 ) -> _EmittedCase:
     async with sf() as session:
         ada = await _add_member(session, "ada-unshare")
@@ -153,7 +389,9 @@ async def _door_skill_unshared(
 
 
 async def _door_skill_duplicated(
-    sf: async_sessionmaker[AsyncSession], sink: RecordingSink
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
 ) -> _EmittedCase:
     async with sf() as session:
         ada = await _add_member(session, "ada-dup")
@@ -180,7 +418,9 @@ async def _door_skill_duplicated(
 
 
 async def _door_skill_removed_by_admin(
-    sf: async_sessionmaker[AsyncSession], sink: RecordingSink
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
 ) -> _EmittedCase:
     async with sf() as session:
         admin = await _add_member(session, "admin-rm", role="admin")
@@ -217,7 +457,9 @@ async def _door_skill_removed_by_admin(
 
 
 async def _door_skill_sharing_setting_changed(
-    sf: async_sessionmaker[AsyncSession], sink: RecordingSink
+    sf: async_sessionmaker[AsyncSession],
+    _telemetry: TelemetryService,
+    sink: RecordingSink,
 ) -> _EmittedCase:
     async with sf() as session:
         admin = await _add_member(session, "admin-set", role="admin")
@@ -257,10 +499,17 @@ _SUCCESS_DOORS: list[
     tuple[
         str,
         Callable[
-            [async_sessionmaker[AsyncSession], RecordingSink], Awaitable[_EmittedCase]
+            [async_sessionmaker[AsyncSession], TelemetryService, RecordingSink],
+            Awaitable[_EmittedCase],
         ],
     ]
 ] = [
+    ("gateway_create", _door_gateway_create),
+    ("gateway_import", _door_gateway_import),
+    ("agent_save_new", _door_agent_save_new),
+    ("gateway_patch", _door_gateway_patch),
+    ("gateway_reimport", _door_gateway_reimport),
+    ("agent_save_update", _door_agent_save_update),
     ("gateway_delete", _door_skill_deleted),
     ("gateway_share", _door_skill_shared),
     ("gateway_unshare", _door_skill_unshared),
@@ -273,12 +522,13 @@ _SUCCESS_DOORS: list[
 @pytest.mark.parametrize(
     ("door_name", "run_door"),
     _SUCCESS_DOORS,
-    ids=lambda x: x if isinstance(x, str) else "",
+    ids=[name for name, _ in _SUCCESS_DOORS],
 )
 async def test_each_door_emits_expected_skill_event(
     door_name: str,
     run_door: Callable[
-        [async_sessionmaker[AsyncSession], RecordingSink], Awaitable[_EmittedCase]
+        [async_sessionmaker[AsyncSession], TelemetryService, RecordingSink],
+        Awaitable[_EmittedCase],
     ],
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
@@ -286,7 +536,7 @@ async def test_each_door_emits_expected_skill_event(
     telemetry, sink = recording_telemetry()
     monkeypatch.setattr(skills_module, "current_telemetry", lambda: telemetry)
 
-    case = await run_door(session_factory, sink)
+    case = await run_door(session_factory, telemetry, sink)
 
     records = _skill_records(sink)
     assert len(records) == 1, f"{door_name}: got {[r.name for r in records]}"
@@ -305,6 +555,82 @@ async def test_each_door_emits_expected_skill_event(
 
 
 # ── Nothing-sent table: refused or unchanged actions ─────────────────────────
+
+
+async def _noop_create_slug_taken(
+    sf: async_sessionmaker[AsyncSession], sink: RecordingSink
+) -> None:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-dup-slug")
+        await _seed_skill(session, ada)
+        await session.commit()
+
+    sink.sent.clear()
+    async with _gateway_client(sf, user_ref=[ada]) as client:
+        resp = await client.post(
+            "/gateway/skills",
+            json={"slug": _SEED_SLUG, "content": "# Again\n"},
+        )
+        assert resp.status_code == 409
+
+
+async def _noop_import_preview(
+    sf: async_sessionmaker[AsyncSession], sink: RecordingSink
+) -> None:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-imp-prev")
+        await session.commit()
+
+    archive = _make_zip(
+        {
+            "SKILL.md": _SEED_CONTENT,
+            "page.html": "<html>ignored</html>\n",
+        }
+    )
+    sink.sent.clear()
+    async with _gateway_client(sf, user_ref=[ada]) as client:
+        resp = await client.post(
+            "/gateway/skills/import",
+            files={"file": ("skill.zip", archive, "application/zip")},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["requires_confirmation"] is True
+
+
+async def _noop_reimport_preview(
+    sf: async_sessionmaker[AsyncSession], sink: RecordingSink
+) -> None:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-reimp-prev")
+        skill = await _seed_skill(session, ada)
+        await session.commit()
+
+    archive = _make_zip({"SKILL.md": _SEED_CONTENT})
+    sink.sent.clear()
+    async with _gateway_client(sf, user_ref=[ada]) as client:
+        resp = await client.post(
+            f"/gateway/skills/{skill.id}/reimport",
+            files={"file": ("skill.zip", archive, "application/zip")},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["requires_confirmation"] is True
+
+
+async def _noop_patch_no_change(
+    sf: async_sessionmaker[AsyncSession], sink: RecordingSink
+) -> None:
+    async with sf() as session:
+        ada = await _add_member(session, "ada-patch-noop")
+        skill = await _seed_skill(session, ada)
+        await session.commit()
+
+    sink.sent.clear()
+    async with _gateway_client(sf, user_ref=[ada]) as client:
+        resp = await client.patch(
+            f"/gateway/skills/{skill.id}",
+            json={"title": _SEED_TITLE},
+        )
+        assert resp.status_code == 200
 
 
 async def _noop_share_while_sharing_off(
@@ -416,6 +742,10 @@ _NOTHING_SENT_CASES: list[
         Callable[[async_sessionmaker[AsyncSession], RecordingSink], Awaitable[None]],
     ]
 ] = [
+    ("create_slug_taken", _noop_create_slug_taken),
+    ("import_preview", _noop_import_preview),
+    ("reimport_preview", _noop_reimport_preview),
+    ("patch_no_change", _noop_patch_no_change),
     ("share_while_sharing_off", _noop_share_while_sharing_off),
     ("share_kept_copy", _noop_share_kept_copy),
     ("delete_kept_copy_in_use", _noop_delete_kept_copy_in_use),
@@ -428,7 +758,7 @@ _NOTHING_SENT_CASES: list[
 @pytest.mark.parametrize(
     ("case_name", "run_case"),
     _NOTHING_SENT_CASES,
-    ids=lambda x: x if isinstance(x, str) else "",
+    ids=[name for name, _ in _NOTHING_SENT_CASES],
 )
 async def test_refused_or_unchanged_emits_nothing(
     case_name: str,

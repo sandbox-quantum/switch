@@ -75,6 +75,8 @@ from switch_core.skills_service import (
     attach_skill_for_user,
     notify_agent_skills_changed,
     nudge_after_commit,
+    store_new_skill,
+    store_skill_changes,
 )
 
 #: Registry group for the Library skill tools (`list_skills`, `save_skill`,
@@ -809,13 +811,16 @@ async def save_skill(
         revisions: dict[str, int] = {}
         if existing_id is not None:
             try:
-                saved = await _SKILL_STORE.update_fields(
+                saved = await store_skill_changes(
                     session,
                     existing_id,
                     title=effective_title,
                     description=effective_desc,
                     content=canonical_content,
                     files=effective_files if files is not None else None,
+                    change="edit",
+                    updated_by_kind="agent",
+                    telemetry=protocol.telemetry,
                 )
             except SkillBlobStorageUnavailableError as exc:
                 raise RuntimeError(
@@ -841,11 +846,12 @@ async def save_skill(
                 source_kind="agent",
             )
             try:
-                saved = await _SKILL_STORE.create_with_files(
+                saved = await store_new_skill(
                     session,
                     skill_row,
                     content=canonical_content,
                     files=effective_files,
+                    telemetry=protocol.telemetry,
                 )
             except IntegrityError as exc:
                 if _is_unique_violation(exc):
