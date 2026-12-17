@@ -1839,6 +1839,14 @@ class CollaborationBridgeLifecycleService:
                 endpoint = self._callback_endpoints.pop(bridge_id, None)
                 if endpoint is not None:
                     await endpoint.withdraw()
+                # What the bridge started, its platform connection above all,
+                # would otherwise run on beside the bridge tried in its place.
+                try:
+                    await collaboration_core.stop()
+                except Exception:
+                    logger.exception(
+                        "Could not stop bridge %s after it crashed", bridge_id
+                    )
                 # A failure before the adapter came up never connected at all.
                 self._connected.discard(bridge_id)
                 # Resolved here rather than inside the argument lists below,

@@ -163,11 +163,14 @@ with the official app instead.
    phone, and drops messages until it arrives.
 
 The address, secret and account can be changed later, and are checked again
-when you do. If your daemon loses the account (it was unlinked from the phone,
-or its files are gone), the connection says so and offers **Link again**: it
-shows a QR code run against your daemon, with the address and secret the
-connection already has, and the connection carries on once the same phone
-has scanned it. A different account is refused, and left on your daemon.
+when you do. If your daemon refuses the secret, answers only `localhost`, or
+can't be reached for about a minute, the connection says so, and Switch keeps
+trying until it gets through. If your daemon loses the account (it was
+unlinked from the phone, or its files are gone), the connection says so within
+a few minutes and offers **Link again**: it shows a QR code run against your
+daemon, with the address and secret the connection already has, and the
+connection carries on once the same phone has scanned it. A different account
+is refused, and left on your daemon.
 
 Linking a phone works against your own daemon whether or not the server runs
 the official app.
