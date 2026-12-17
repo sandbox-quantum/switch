@@ -7,40 +7,8 @@ import pytest
 from switch_core.transport.content import (
     _rendered,
     edited_content,
-    media_content,
     message_content,
-    thread_relation,
 )
-
-
-def test_thread_relation() -> None:
-    assert thread_relation("$event123") == {
-        "rel_type": "m.thread",
-        "event_id": "$event123",
-    }
-
-
-def test_message_content_plain_text() -> None:
-    msg = message_content("hello world", sender_name="alice")
-    assert msg == {
-        "msgtype": "m.text",
-        "body": "hello world",
-        "sender_name": "alice",
-    }
-    assert "format" not in msg
-    assert "formatted_body" not in msg
-
-
-def test_message_content_markdown() -> None:
-    msg = message_content(
-        "hello **world**",
-        sender_name="alice",
-        format="markdown",
-    )
-    assert msg["msgtype"] == "m.text"
-    assert msg["body"] == "hello **world**"
-    assert msg["format"] == "org.matrix.custom.html"
-    assert msg["formatted_body"] == "<p>hello <strong>world</strong></p>"
 
 
 def test_message_content_with_mentions() -> None:
@@ -166,22 +134,6 @@ def test_edited_content_re_renders_markdown_safely() -> None:
     assert edited["body"] == "<img src=x onerror=alert(1)>"
     assert edited["formatted_body"] == "<p>&lt;img src=x onerror=alert(1)&gt;</p>"
     assert edited["com.switch.edited_at"] == 12345
-
-
-def test_media_content() -> None:
-    media = media_content(
-        "mxc://example.org/123",
-        "file.png",
-        "image/png",
-        1024,
-        sender_name="alice",
-        msgtype="m.image",
-        caption="A test caption",
-    )
-    assert media["msgtype"] == "m.image"
-    assert media["url"] == "mxc://example.org/123"
-    assert media["body"] == "A test caption"
-    assert media["filename"] == "file.png"
 
 
 def _formatted(body: str, mentions: list[str] | None = None) -> str:

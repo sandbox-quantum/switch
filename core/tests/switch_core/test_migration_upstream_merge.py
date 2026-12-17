@@ -152,6 +152,8 @@ _AFTER_SEVENTEENTH = (
     "eae2e4bde917",  # skills sharing: read_visibility and kept copies
     "b7c3e9d14a62",  # skills sharing: admin switch and removal notices
     "b8d4f2a6c913",  # box_update_requests
+    "d4a7c2e9b815",  # agent_secrets, their grants and deliveries
+    "f1c8a3d6b402",  # one pending secret request per agent and name
     "a4d8e2f19c3b",  # skill_blobs storage column for optional S3
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
