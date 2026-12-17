@@ -62,6 +62,7 @@ from switch_core.visibility.box_update_now import (
     DAILY_LIMIT,
     START_WITHIN,
     WAIT_FOR_IDLE,
+    held_back_text,
     sweep_update_requests,
 )
 from switch_core.visibility.dependencies import set_process_keyed_id_key
@@ -1495,6 +1496,32 @@ def test_the_email_says_what_the_card_says(error, was_asleep, says) -> None:  # 
         assert "back on" not in text
     if error == "rollback_failed":
         assert "0.3.0" not in text
+
+
+@pytest.mark.parametrize(
+    ("error", "was_asleep", "says"),
+    [
+        (
+            "start_failed",
+            False,
+            "is back on its previous version and your agents are running",
+        ),
+        ("update_failed", True, "still on the same version and wakes on it next time"),
+        ("update_failed", False, "still on the same version."),
+    ],
+)
+def test_the_email_names_no_version_switch_has_no_name_for(
+    error, was_asleep, says
+) -> None:  # type: ignore[no-untyped-def]
+    text = update_now_ended_text(error, was_asleep, None, "Acme")
+    assert says in text
+    assert "older version" not in text
+
+
+def test_a_held_back_refusal_names_no_version_switch_has_no_name_for() -> None:
+    assert "staying on its current version." in held_back_text({}, None)
+    assert "staying on its current version." in held_back_text({}, "sha256:abc")
+    assert "staying on 0.3.0." in held_back_text({"sha256:abc": "0.3.0"}, "sha256:abc")
 
 
 async def test_a_turn_that_starts_after_the_force_is_waited_for_not_cut(app) -> None:  # type: ignore[no-untyped-def]
