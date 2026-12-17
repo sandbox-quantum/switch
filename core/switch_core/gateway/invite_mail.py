@@ -335,16 +335,10 @@ def build_box_update_message(email: BoxUpdateEmail, sender: str) -> EmailMessage
     message["From"] = sender
     message["To"] = email.to
     message["Message-ID"] = make_msgid(domain=sender.rpartition("@")[2] or None)
-    urgent = (
-        f"This is an urgent update: replies still running at {when} will be stopped then.\n\n"
-        if email.severity == "critical"
-        else ""
-    )
     message.set_content(
         f"Your Switch cloud machine in the {workspace} workspace needs an "
         f"update, and will stop at {when} to take it.\n"
         "\n"
-        f"{urgent}"
         "Your agents' files are kept. The next message to one of them starts the "
         "machine again, on the updated version, as it does after it falls asleep.\n"
         "\n"
@@ -356,13 +350,7 @@ def build_box_update_message(email: BoxUpdateEmail, sender: str) -> EmailMessage
         "<!doctype html><html><body>"
         f"<p>Your Switch cloud machine in the <strong>{e(workspace)}</strong> "
         f"workspace needs an update, and will stop at {e(when)} to take it.</p>"
-        + (
-            f"<p>This is an urgent update: replies still running at {e(when)} will be "
-            "stopped then.</p>"
-            if email.severity == "critical"
-            else ""
-        )
-        + "<p>Your agents' files are kept. The next message to one of them starts "
+        "<p>Your agents' files are kept. The next message to one of them starts "
         "the machine again, on the updated version, as it does after it falls "
         "asleep.</p>"
         "<p>It takes the update sooner on its own once its agents have been "

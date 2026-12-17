@@ -176,6 +176,26 @@ async def restart_deadlines(session: AsyncSession, image: str) -> None:
     )
 
 
+async def claim_email(
+    session: AsyncSession, machine_id: str, image: str, now: datetime
+) -> bool:
+    """Claim the one email about `machine_id`'s update to `image`: True for
+    the first caller (it sends it), False once anyone has, so the owner is
+    emailed once per box and image whatever else happens."""
+    claimed = await session.scalar(
+        update(BoxUpdateRow)
+        .where(
+            BoxUpdateRow.machine_id == machine_id,
+            BoxUpdateRow.image == image,
+            BoxUpdateRow.emailed_at.is_(None),
+        )
+        .values(emailed_at=now)
+        .returning(BoxUpdateRow.machine_id)
+        .execution_options(synchronize_session=False)
+    )
+    return claimed is not None
+
+
 async def record_stopped(
     session: AsyncSession, machine_id: str, image: str, severity: str, now: datetime
 ) -> None:

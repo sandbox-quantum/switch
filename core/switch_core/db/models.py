@@ -1046,6 +1046,9 @@ class BoxUpdateRecord(Base):
     # rollout_generation`) `movable_at` and the notice belong to: a hold and
     # resume since makes both count for nothing. Null: generation 0.
     generation: Mapped[int | None] = mapped_column(Integer)
+    # When its owner was emailed about this update: at most once per box and
+    # image, however often its notice time (`notified_at`) is set again.
+    emailed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class BoxUpdateTarget(Base):

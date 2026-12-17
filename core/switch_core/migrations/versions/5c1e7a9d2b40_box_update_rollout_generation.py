@@ -6,7 +6,9 @@ digest), as it reports it with its health question. `box_update_records.
 generation`: the generation a box's turn (`movable_at`) and notice belong to.
 After a resume, a turn or notice from an earlier generation counts for
 nothing, so each box is told again and gets its full notice before any stop,
-whether or not Core saw the hold.
+whether or not Core saw the hold. `box_update_records.emailed_at`: when the
+owner was emailed about this box's update, so they're emailed at most once
+per box and image, as before, however often its notice time is set again.
 
 Expand only: a release from before this revision never reads the columns.
 
@@ -40,9 +42,14 @@ def upgrade() -> None:
     op.add_column(
         "box_update_records", sa.Column("generation", sa.Integer(), nullable=True)
     )
+    op.add_column(
+        "box_update_records",
+        sa.Column("emailed_at", sa.DateTime(timezone=True), nullable=True),
+    )
 
 
 def downgrade() -> None:
+    op.drop_column("box_update_records", "emailed_at")
     op.drop_column("box_update_records", "generation")
     op.drop_column("hosted_operator_reports", "rollout_generation_image")
     op.drop_column("hosted_operator_reports", "rollout_generation")

@@ -10,14 +10,16 @@ has moved it, wakes it again on the new image:
   has just woken isn't stopped before its turn starts.
 - From its update's deadline (`DEADLINES`, by urgency: `critical` at once,
   `high` within 4 hours, `low` within 2 days), as soon as no turn is
-  running, once its owner has been told (`stop_deadline`); a turn still
-  running `CUT_IN` past that is cut off. For `high` and `low` the owner is
-  told `STOP_NOTICE` before, and the stop never comes sooner than
-  `STOP_NOTICE` after the notice. For `critical` there's no notice hour:
-  the owner is told at once, of a stop within `CUT_IN`. A box past its
-  deadline and never told is told first. Each generation of the rollout
-  (a hold and resume, as the operator counts them) starts every box's turn
-  and notice again, and a notice older than `NOTICE_STALE` no longer counts.
+  running, once its notice time is set (`stop_deadline`); a turn still
+  running `CUT_IN` past that is cut off. For `high` and `low` the notice
+  time is `STOP_NOTICE` before the deadline, when the owner is emailed
+  (once per box and update, as before), and the stop never comes sooner
+  than `STOP_NOTICE` after it. For `critical` nobody is emailed: the notice
+  time is when Core first finds the box due, so a running turn gets
+  `CUT_IN` from then. A box past its deadline with no notice time gets one
+  first. Each generation of the rollout (a hold and resume, as the operator
+  counts them) sets every box's turn and notice time again, as does a
+  notice time older than `NOTICE_STALE`; neither sends another email.
 
 Nothing is stopped while the operator holds its rollout, nor while an
 operator that has named its movable boxes before is quiet or reports
@@ -52,6 +54,7 @@ from switch_core.db.models import BoxUpdateRecord as BoxUpdateRow
 from switch_core.db.stores.box_update_store import (
     BoxUpdateRecord,
     SeenTarget,
+    claim_email,
     owed_images,
     owed_wakes,
     owed_wakes_elsewhere,
@@ -173,19 +176,20 @@ Due = Literal["none", "notify", "stop"]
 
 
 def notice_lead(target: UpdateTarget) -> timedelta:
-    """How long before its stop a box's owner is told: `STOP_NOTICE` for an
-    update with time to spare (`high`, `low`); none for `critical`, which
-    tells them at once, of a stop within `CUT_IN`."""
+    """How long before its stop a box's notice time comes: `STOP_NOTICE` for
+    an update with time to spare (`high`, `low`, whose owners are emailed
+    then); none for `critical`, which emails nobody and gives a running turn
+    `CUT_IN` from its notice time."""
     return STOP_NOTICE if target.tells_owners() else timedelta(0)
 
 
 def stop_deadline(
     target: UpdateTarget, notified_at: datetime | None
 ) -> datetime | None:
-    """When a box's deadline stop may come: never before its owner was told
-    (None while they haven't been), and for `high` and `low` never sooner
-    than `STOP_NOTICE` after the notice, so a deadline that passed while the
-    rollout was held, or a notice sent late, still gives the full hour."""
+    """When a box's deadline stop may come: never before its notice time
+    (None while it has none), and for `high` and `low` never sooner than
+    `STOP_NOTICE` after it, so a deadline that passed while the rollout was
+    held, or a late notice, still gives the full hour."""
     if notified_at is None:
         return None
     return max(target.deadline(), notified_at + notice_lead(target))
@@ -952,8 +956,8 @@ async def _notify_if_due(
     action = due(target, now, told)
     if action != "notify":
         return action
-    # The stop it's told of: the deadline, or an hour from now if that's later;
-    # for critical, within `CUT_IN` (when a running reply is cut).
+    # The stop the notice is for: the deadline, or an hour from now if that's
+    # later; for critical, within `CUT_IN` (when a running reply is cut).
     deadline = (
         max(target.deadline(), now + STOP_NOTICE)
         if target.tells_owners()
@@ -961,8 +965,9 @@ async def _notify_if_due(
     )
     with no_tenant():
         async with session_factory() as session:
-            # One notice per box and image: another process that got here
-            # first has sent it, so this one doesn't.
+            # The notice time, which the stop counts from, recorded once per
+            # box, image and generation: another process that got here first
+            # has recorded it, so this one doesn't.
             first = await record_notified(
                 session,
                 box.machine_id,
@@ -973,7 +978,15 @@ async def _notify_if_due(
                 generation=generation,
                 stale_before=now - NOTICE_STALE,
             )
-            if first:
+            # The email, only for an update that tells owners (`high`, `low`),
+            # and once per box and image, as ever: a notice time set again
+            # (after a hold, or a stale one) sends nothing more.
+            email = (
+                first
+                and target.tells_owners()
+                and await claim_email(session, box.machine_id, target.image, now)
+            )
+            if email:
                 await _record(
                     session,
                     ServerAuditAction.HOSTED_BOX_UPDATE_NOTIFIED,
@@ -982,7 +995,7 @@ async def _notify_if_due(
                     deadline,
                 )
             await session.commit()
-    if first:
+    if email:
         result.notified.append(box.machine_id)
         try:
             await notify(

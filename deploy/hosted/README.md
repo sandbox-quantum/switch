@@ -364,15 +364,12 @@ per update by its urgency in `HOSTED_BOX_UPDATE`: `critical` at once,
 `high` within 4 hours, `low` (the default, for a target the operator reports
 with no setting) within 2 days.
 
-- `high` and `low`: the owner is emailed an hour before, and the deadline
-  counts from when the operator first named the box movable (its turn), if
-  that is after publication. The stop never comes sooner than an hour after
-  the email.
-- `critical`: there's no hour's notice, because the update is urgent. The
-  owner is emailed at once that their cloud machine will restart within 15
-  minutes for an urgent update and that replies still running then will be
-  stopped. A box with no reply running stops straight away; a running reply
-  is cut 15 minutes after the email.
+- `high` and `low`: the owner is emailed an hour before, once per box and
+  update, and the deadline counts from when the operator first named the box
+  movable (its turn), if that is after publication. The stop never comes
+  sooner than an hour after the notice.
+- `critical`: nobody is emailed. A box with no reply running stops straight
+  away; a running reply is cut 15 minutes after Core first finds the box due.
 
 A box behind on a critical update never starts on its old image. A message
 to one that's asleep and not yet moved holds its wake: Core asks the operator
@@ -384,7 +381,8 @@ raises an alert, so nobody is left without their agents.
 When an update is published on top of another, every box goes to the newest
 image, at the highest urgency among the updates it hasn't received yet: a box
 still behind a critical update is handled exactly as for a critical update
-(no canary wait, the 15-minute email, the same limits), while a box already
+(no canary wait, no email, a running reply cut 15 minutes after it's due,
+the same limits), while a box already
 past it takes the newest update at its own urgency. A box's deadline is never
 later than any of those updates' own. Core keeps the last 20 targets it has
 seen, with their urgency (`HOSTED_BOX_UPDATE`'s, else the operator's
@@ -392,9 +390,9 @@ seen, with their urgency (`HOSTED_BOX_UPDATE`'s, else the operator's
 all of them.
 
 Each time the rollout is stopped or paused and then goes on, every box's
-clock starts again (its turn and its email), whether or not Core saw the
-hold, and an email over about two hours old no longer counts: a fresh one
-goes out, with the notice above, before any deadline stop. Nothing is stopped while the operator holds its
+clock starts again (its turn and its notice time), whether or not Core saw
+the hold, and a notice time over about two hours old no longer counts: the
+notice above runs again before any deadline stop. No second email is sent. Nothing is stopped while the operator holds its
 rollout, nor while an operator that has named its movable boxes before is
 quiet or reports without them (for up to 2 hours of the latter). One sweep
 stops at most `HOSTED_BOX_UPDATE_STOPS_PER_SWEEP` quiet boxes and

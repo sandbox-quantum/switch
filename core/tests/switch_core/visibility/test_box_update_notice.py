@@ -197,31 +197,3 @@ async def test_the_smtp_mailer_sends_it(monkeypatch: pytest.MonkeyPatch) -> None
         )
     )
     assert [m["To"] for m in sent] == ["owner@example.test"]  # type: ignore[index]
-
-
-def test_a_critical_email_says_running_replies_will_be_stopped_and_others_don_t() -> (
-    None
-):
-    def parts(severity: str) -> tuple[str, str]:
-        message = build_box_update_message(
-            BoxUpdateEmail(
-                to="owner@example.test",
-                workspace_name="Lab",
-                severity=severity,  # type: ignore[arg-type]
-                stop_at=STOP_AT,
-            ),
-            "switch@example.test",
-        )
-        return (
-            message.get_body(("plain",)).get_content(),
-            message.get_body(("html",)).get_content(),
-        )
-
-    text, html_part = parts("critical")
-    assert (
-        "urgent update" in text
-        and "replies still running at 2026-12-02 15:30 UTC will be stopped" in text
-    )
-    assert "urgent update" in html_part
-    text, html_part = parts("high")
-    assert "urgent" not in text and "urgent" not in html_part
