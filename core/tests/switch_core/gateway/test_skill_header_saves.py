@@ -112,3 +112,45 @@ async def test_a_header_the_name_cannot_go_above_is_refused_not_a_crash(
 
     assert created.status_code == 422, created.text
     assert "Invalid YAML frontmatter" in created.text
+
+
+@pytest.mark.parametrize(
+    ("sent", "what"),
+    [
+        pytest.param(
+            '{"slug": "half", "description": "half \\ud800 pair", "content": "# Hi\\n"}',
+            "description",
+            id="description",
+        ),
+        pytest.param(
+            '{"slug": "half", "content": "# Hi \\udfff\\n"}', "content", id="content"
+        ),
+        pytest.param(
+            '{"slug": "half", "content": "# Hi\\n", "files": {"a.md": "x \\ud800"}}',
+            "file 'a.md'",
+            id="a-file",
+        ),
+    ],
+)
+async def test_half_a_surrogate_pair_is_refused_in_plain_words(
+    session_factory: async_sessionmaker[AsyncSession], sent: str, what: str
+) -> None:
+    """JSON can carry half of a surrogate pair, which is not text. The save is
+    refused with a sentence written for a person, not the codec's."""
+    async with session_factory() as session:
+        alice = await add_user(session, name="alice-half")
+        await session.commit()
+
+    async with _gateway_client(session_factory, user_ref=[alice]) as client:
+        refused = await client.post(
+            "/gateway/skills",
+            content=sent,
+            headers={"content-type": "application/json"},
+        )
+
+    assert refused.status_code == 422, refused.text
+    (problem,) = refused.json()["detail"]
+    assert problem["msg"] == (
+        f"Value error, skill {what} contains a character that isn't valid text "
+        "(half of a surrogate pair); remove it and try again"
+    )

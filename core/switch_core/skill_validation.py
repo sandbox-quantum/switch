@@ -105,9 +105,21 @@ def validate_skill_title(value: str | None) -> str | None:
     return cleaned
 
 
+def _refuse_lone_surrogates(value: str, what: str) -> None:
+    """Half of a surrogate pair is not a character, and can't be stored as
+    text: refuse it in words a person can act on, before anything tries to
+    encode it."""
+    if any("\ud800" <= ch <= "\udfff" for ch in value):
+        raise ValueError(
+            f"skill {what} contains a character that isn't valid text "
+            "(half of a surrogate pair); remove it and try again"
+        )
+
+
 def validate_skill_description(value: str) -> str:
     if "\x00" in value:
         raise ValueError("skill description must not contain NUL bytes")
+    _refuse_lone_surrogates(value, "description")
     cleaned = value.strip()
     if len(cleaned) > MAX_SKILL_DESCRIPTION_CHARS:
         raise ValueError(
@@ -119,6 +131,7 @@ def validate_skill_description(value: str) -> str:
 def validate_skill_content(value: str, *, max_bytes: int | None = None) -> str:
     if "\x00" in value:
         raise ValueError("binary skill files are not supported yet")
+    _refuse_lone_surrogates(value, "content")
     limit = max_bytes if max_bytes is not None else get_skill_limits().max_skill_bytes
     if len(value.encode()) > limit:
         raise ValueError(f"skill content must be at most {limit} bytes")
@@ -323,6 +336,7 @@ def validate_skill_files(
     for rel_path, file_content in value.items():
         if "\x00" in file_content:
             raise ValueError(f"binary skill file {rel_path!r} is not supported yet")
+        _refuse_lone_surrogates(file_content, f"file {rel_path!r}")
         safe_path = normalize_skill_file_path(
             rel_path, allow_main=False, enforce_allowlist=False
         )
@@ -777,6 +791,8 @@ def render_skill_markdown(
     """Ensure SKILL.md starts with valid YAML frontmatter whose `name` matches
     `slug` and whose `description` is populated, preserving any other keys,
     key order, and YAML comments in-place."""
+    _refuse_lone_surrogates(content, "content")
+    _refuse_lone_surrogates(description, "description")
     content = content.removeprefix("\ufeff")
     match = _FRONTMATTER_RE.match(content)
     if match:
