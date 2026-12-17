@@ -65,11 +65,14 @@ class NewManagedAgent:
 class CheckedPlacement:
     """Where a new managed agent would go, once management has checked that
     the machine can take it. `workspaces_dir` is where the machine keeps
-    agents' workspaces, None when it has not reported one."""
+    agents' workspaces, None when it has not reported one. `cloud` is whether
+    it is a Switch Cloud machine, where some providers start new agents with
+    bypass on (`providers.registry.new_agent_auto_approve`)."""
 
     machine_id: str
     machine_name: str
     workspaces_dir: str | None
+    cloud: bool = False
 
 
 @dataclass(frozen=True)

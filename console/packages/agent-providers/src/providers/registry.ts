@@ -179,6 +179,15 @@ export interface ProviderRuntime extends ProviderSupport {
    * same as `new_agent_auto_approve` in switch-core's `providers/registry.py`.
    */
   newAgentAutoApprove: boolean;
+  /**
+   * Whether a new agent on it placed on a Switch Cloud machine starts with
+   * bypass permissions on, as `newAgentAutoApprove` does everywhere. Only for
+   * a provider with no auto mode (Pi): on a cloud box its agents work in the
+   * box's own workspace, while on a person's own computer they keep asking.
+   * The same as `new_agent_auto_approve_on_cloud` in switch-core's
+   * `providers/registry.py`. Read it through `newAgentPermissions`.
+   */
+  newAgentAutoApproveOnCloud: boolean;
   createAdapter(options: ProviderRuntimeOptions): ProviderAdapter;
   /** Whether the CLI is signed in, answered without signing it in. */
   checkSignIn(input: SignInCheckInput): Promise<ProviderReadiness>;
@@ -209,7 +218,7 @@ export interface ProviderRuntime extends ProviderSupport {
 /** How auto mode stands for a provider, and what a new agent on it starts with. */
 export type ProviderAutoMode = Pick<
   ProviderRuntime,
-  'supportsAutoMode' | 'newAgentAutoMode' | 'newAgentAutoApprove'
+  'supportsAutoMode' | 'newAgentAutoMode' | 'newAgentAutoApprove' | 'newAgentAutoApproveOnCloud'
 >;
 
 /** Auto mode is the provider's own review: offered, and a new agent starts in it. */
@@ -217,6 +226,7 @@ export const REVIEWED_AUTO_MODE: ProviderAutoMode = {
   supportsAutoMode: true,
   newAgentAutoMode: true,
   newAgentAutoApprove: false,
+  newAgentAutoApproveOnCloud: false,
 };
 
 /**
@@ -228,6 +238,7 @@ export const OPT_IN_AUTO_MODE: ProviderAutoMode = {
   supportsAutoMode: true,
   newAgentAutoMode: false,
   newAgentAutoApprove: false,
+  newAgentAutoApproveOnCloud: false,
 };
 
 /** No review of the provider's own to turn on: auto mode is not offered, and a new agent starts asking. */
@@ -235,6 +246,7 @@ export const NO_AUTO_MODE: ProviderAutoMode = {
   supportsAutoMode: false,
   newAgentAutoMode: true,
   newAgentAutoApprove: false,
+  newAgentAutoApproveOnCloud: false,
 };
 
 /**
@@ -350,6 +362,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     supportsAutoMode: false,
     newAgentAutoMode: true,
     newAgentAutoApprove: true,
+    newAgentAutoApproveOnCloud: false,
   }),
   // Its `auto` permission preset is reserved, not built: Switch's own gate
   // asks before every tool that does more than read.
@@ -376,6 +389,10 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     unsupportedPlatforms: {},
     // Pi never asks before a tool runs; only Switch's own gate does.
     ...NO_AUTO_MODE,
+    // With no review to turn on, asking before every command was judged too
+    // much on a Switch Cloud box, where it works in the box's own workspace;
+    // on a person's own computer it keeps asking.
+    newAgentAutoApproveOnCloud: true,
     createAdapter: ({ binaryPath, logger }) =>
       createPiAdapter({ binaryPath, ...(logger ? { logger } : {}) }),
     checkSignIn: checkPiSignIn,
@@ -426,17 +443,21 @@ export function providerUnsupportedReason(id: string, platform: NodeJS.Platform)
 }
 
 /**
- * The permission settings a new agent on `providerId` starts with, wherever it
- * runs: bypass as its runtime's `newAgentAutoApprove` says, and auto mode as
- * its `newAgentAutoMode` says where it has one (`supportsAutoMode`).
+ * The permission settings a new agent on `providerId` starts with: bypass as
+ * its runtime's `newAgentAutoApprove` says, or on a Switch Cloud machine
+ * (`cloud`) its `newAgentAutoApproveOnCloud`, and auto mode as its
+ * `newAgentAutoMode` says where it has one (`supportsAutoMode`).
  */
-export function newAgentPermissions(providerId: string): {
+export function newAgentPermissions(
+  providerId: string,
+  { cloud = false }: { cloud?: boolean } = {}
+): {
   autoApprove: boolean;
   autoMode: boolean;
 } {
   const runtime = providerRuntime(providerId);
   return {
-    autoApprove: runtime.newAgentAutoApprove,
+    autoApprove: runtime.newAgentAutoApprove || (cloud && runtime.newAgentAutoApproveOnCloud),
     autoMode: runtime.supportsAutoMode && runtime.newAgentAutoMode,
   };
 }

@@ -345,6 +345,7 @@ class ManagementAgentOperations:
             machine_id=controller.id,
             machine_name=controller.name,
             workspaces_dir=workspaces_dir_of(controller),
+            cloud=controller.kind == "ec2",
         )
 
     async def create_agent(

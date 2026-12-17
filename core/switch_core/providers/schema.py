@@ -55,11 +55,13 @@ def capabilities_wire(provider: AgentProvider) -> dict[str, Any]:
 def auto_mode_wire(provider: AgentProvider) -> dict[str, bool]:
     """How auto mode stands for `provider`, as clients read it: whether it has
     an auto mode to offer, and the permissions a new agent on it starts with
-    when its creator does not say."""
+    when its creator does not say, on any machine and on a Switch Cloud
+    machine."""
     return {
         "supports_auto_mode": provider.supports_auto_mode,
         "new_agent_auto_mode": provider.new_agent_auto_mode,
         "new_agent_auto_approve": provider.new_agent_auto_approve,
+        "new_agent_auto_approve_on_cloud": provider.new_agent_auto_approve_on_cloud,
     }
 
 

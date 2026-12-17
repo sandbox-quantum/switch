@@ -655,6 +655,7 @@ class TestManagedAgents:
                 "supports_auto_mode",
                 "new_agent_auto_mode",
                 "new_agent_auto_approve",
+                "new_agent_auto_approve_on_cloud",
                 "login_kinds",
                 "browser_sign_in",
                 "cloud",

@@ -16,6 +16,7 @@
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
+    "new_agent_auto_approve_on_cloud": false,
     "model_key": null
   },
   "codex": {
@@ -35,6 +36,7 @@
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
+    "new_agent_auto_approve_on_cloud": false,
     "model_key": null
   },
   "opencode": {
@@ -54,6 +56,7 @@
     "supports_auto_mode": true,
     "new_agent_auto_mode": false,
     "new_agent_auto_approve": false,
+    "new_agent_auto_approve_on_cloud": false,
     "model_key": null
   },
   "antigravity": {
@@ -73,6 +76,7 @@
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
+    "new_agent_auto_approve_on_cloud": false,
     "model_key": null
   },
   "cursor": {
@@ -92,6 +96,7 @@
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": true,
+    "new_agent_auto_approve_on_cloud": false,
     "model_key": null
   },
   "deepseek-harness": {
@@ -102,6 +107,7 @@
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
+    "new_agent_auto_approve_on_cloud": false,
     "model_key": {
       "providers": ["anthropic", "openai", "amazon-bedrock"],
       "model": "required",
@@ -132,6 +138,7 @@
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
+    "new_agent_auto_approve_on_cloud": true,
     "model_key": {
       "providers": ["anthropic", "openai", "google", "openrouter", "amazon-bedrock"],
       "model": "optional",
@@ -155,6 +162,7 @@
     "supports_auto_mode": true,
     "new_agent_auto_mode": false,
     "new_agent_auto_approve": false,
+    "new_agent_auto_approve_on_cloud": false,
     "model_key": null
   },
   "kiro": {
@@ -167,6 +175,7 @@
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
+    "new_agent_auto_approve_on_cloud": false,
     "model_key": null
   },
   "mistral-vibe": {
@@ -177,6 +186,7 @@
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
+    "new_agent_auto_approve_on_cloud": false,
     "model_key": null
   },
   "goose": {
@@ -202,6 +212,7 @@
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
+    "new_agent_auto_approve_on_cloud": false,
     "model_key": {
       "providers": ["anthropic", "openai", "google", "openrouter", "amazon-bedrock"],
       "model": "required",
@@ -231,6 +242,7 @@
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
+    "new_agent_auto_approve_on_cloud": false,
     "model_key": {
       "providers": ["openai", "anthropic"],
       "model": "optional",
@@ -252,6 +264,7 @@
     "supports_auto_mode": true,
     "new_agent_auto_mode": false,
     "new_agent_auto_approve": false,
+    "new_agent_auto_approve_on_cloud": false,
     "model_key": null
   },
   "cline": {
@@ -279,6 +292,7 @@
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
+    "new_agent_auto_approve_on_cloud": false,
     "model_key": {
       "providers": ["anthropic", "openai", "google", "openrouter", "amazon-bedrock"],
       "model": "optional",
@@ -311,6 +325,7 @@
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
+    "new_agent_auto_approve_on_cloud": false,
     "model_key": {
       "providers": ["anthropic", "openai", "google", "openrouter"],
       "model": "optional",
@@ -325,6 +340,7 @@
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
+    "new_agent_auto_approve_on_cloud": false,
     "model_key": null
   },
   "muse": {
@@ -346,6 +362,7 @@
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
+    "new_agent_auto_approve_on_cloud": false,
     "model_key": null
   }
 }
