@@ -112,6 +112,7 @@ function bridge(id: string, type: string) {
 
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
+let queryClient: QueryClient | null = null;
 
 beforeEach(() => {
   listBridgeTypes
@@ -152,6 +153,7 @@ async function render(): Promise<HTMLElement> {
   document.body.appendChild(container);
   root = createRoot(container);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  queryClient = client;
   await act(async () =>
     root!.render(
       <QueryClientProvider client={client}>
@@ -423,7 +425,7 @@ describe('linking Signal from the dialog', () => {
     listMessagingApps.mockResolvedValue({ installable: [], claimable: [], linkable: ['signal'] });
     beginMessagingAppLink.mockResolvedValue({
       kind: 'started',
-      link: { id: 'l-1', qrSvg: QR, expiresAt: inMinutes(2) },
+      link: { id: 'l-1', qrSvg: QR, secondsLeft: 120 },
     });
     readMessagingAppLink.mockResolvedValue(link({}));
   });
@@ -489,6 +491,22 @@ describe('linking Signal from the dialog', () => {
     expect(messagingAppInstalled).toHaveBeenCalledTimes(1);
     expect(messagingAppInstalled).toHaveBeenCalledWith({ workspaceId: 'ws-1', bridgeId: 'b-sig' });
     expect(onSuccess).not.toHaveBeenCalled();
+  });
+
+  it('reads the connection list again when closed before the phone confirms', async () => {
+    // The connection exists from the scan, and the dialog says it may be
+    // closed: the list behind it has to show the new connection and its code.
+    readMessagingAppLink.mockResolvedValue(linked(false));
+    const el = await render();
+    await act(async () => button(el, 'Connect Signal').click());
+    await until(() => expect(el.textContent).toContain('You can close this'));
+    const invalidate = vi.spyOn(queryClient!, 'invalidateQueries');
+
+    await act(async () => root!.unmount());
+    root = null;
+
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['remote-bridges', 'ws-1'] });
   });
 
   it('counts nothing before the scan', async () => {
@@ -656,6 +674,44 @@ describe('connecting your own Signal daemon', () => {
           daemon_secret: 'not-a-real-secret',
           account: 'aci-1',
         },
+      })
+    );
+  });
+
+  it('asks for the daemon’s details itself on a server that predates the check', async () => {
+    checkSignalDaemon.mockResolvedValue(null);
+    createBridge.mockResolvedValue({
+      kind: 'created',
+      bridge: { ...bridge('b-own', 'signal'), receivesWebhooks: false, webhookUrl: null },
+    });
+    const el = await renderForSignal();
+    await type(
+      el.querySelector<HTMLInputElement>('#own-app-daemon_url')!,
+      'https://signal.example.com'
+    );
+
+    await act(async () => button(el, 'Check').click());
+    await settle();
+
+    expect(el.textContent).toContain(
+      'This server runs an older version that can’t check Signal details, so enter them below.'
+    );
+    expect(el.querySelector('#own-app-daemon_url')).toBeNull();
+    const input = (label: string) => {
+      const found = [...el.querySelectorAll('label')].find(
+        (l) => l.textContent?.replace('(optional)', '').trim() === label
+      );
+      return document.getElementById(found?.htmlFor ?? '') as HTMLInputElement;
+    };
+    expect(input('Daemon address').value).toBe('https://signal.example.com');
+    await type(input('Signal account'), '+15550100');
+    await act(async () => button(el, 'Connect').click());
+    await settle();
+
+    expect(createBridge).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bridgeType: 'signal',
+        connectionConfig: { daemon_url: 'https://signal.example.com', account: '+15550100' },
       })
     );
   });

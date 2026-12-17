@@ -7400,6 +7400,16 @@ version of their own to them without also giving them a release of their own.
   labelled WhatsApp in the rooms list.
 
 #### Added
+- **Signal in Connect a messaging app**, on a server that offers it. With
+  the official Switch app, scan a QR code with the team's phone before its
+  countdown runs out, then send the six-digit code the dialog shows to Note to
+  Self from that phone; the dialog can be closed before then, and the
+  connection keeps showing the code. With a signal-cli daemon of your own, a
+  guided form checks its address and secret, then lets you pick one of its
+  accounts or link a new phone to it there and then. A connection whose
+  daemon lost its account offers **Link again** on the Messaging apps card.
+  On a server too old for the guided form, Console asks for the daemon's
+  details itself.
 - **Everything new for the experimental providers shows only where a server
   turns on `additional_agent_providers`:** the key form on This computer and
   Meet switch-buddy, a login given to This computer (its controller is given

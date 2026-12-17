@@ -7,13 +7,7 @@ import type {
   DeviceLinkStarted,
   DeviceLinkTarget,
 } from '../contracts/switch-servers';
-import {
-  countdown,
-  deviceLinkCopy,
-  linkedAccountName,
-  secondsUntil,
-  svgImageSource,
-} from '../model/device-link';
+import { countdown, deviceLinkCopy, linkedAccountName, svgImageSource } from '../model/device-link';
 import { Button } from '../primitives/button';
 
 /** How often to ask whether the phone has scanned the code, or sent its confirmation. */
@@ -45,7 +39,8 @@ type LinkPhase =
   | { kind: 'idle'; error: string | null }
   | { kind: 'starting' }
   | { kind: 'refused'; refusal: Refusal; retryAt: number | null }
-  | { kind: 'showing'; started: DeviceLinkStarted };
+  /** `deadline` is when the code stops working, on this machine's clock. */
+  | { kind: 'showing'; started: DeviceLinkStarted; deadline: number };
 
 /** What the panel draws before a code is on screen, to start one. */
 export type LinkStartProps = {
@@ -119,6 +114,38 @@ function cancelLeftBehind(host: DeviceLinkHost, platform: string, id: string): v
   });
 }
 
+/** What a person is told once the phone has linked and the connection is slow to start. */
+function stallText(target: DeviceLinkTarget): string {
+  // A new code from the same phone is refused once it has linked: the daemon
+  // already holds the account.
+  return target.kind === 'official'
+    ? 'This is taking longer than it should. The phone is already linked, so don’t scan a new code. You can close this: once the connection starts, it shows under Messaging apps with its code. If it shows there but doesn’t start, restart it from there.'
+    : 'This is taking longer than it should. The phone is already linked, so don’t scan a new code. If nothing changes in a few minutes, close this and restart the connection under Messaging apps.';
+}
+
+/** What a person is told about a link that was cancelled: a phone mid-scan can still finish it. */
+function cancelledText(target: DeviceLinkTarget): string {
+  return target.kind === 'official'
+    ? 'This link was cancelled. If the phone scanned the code anyway, remove Switch from its linked devices.'
+    : 'This link was cancelled. If the phone scanned the code anyway, your daemon may still have added the account.';
+}
+
+/**
+ * One view of the panel, with a short summary a screen reader announces. The
+ * status line stays in place from view to view, so each change is announced;
+ * nothing that ticks goes in it. The view itself says the rest.
+ */
+function withStatus(said: string, view: ReactNode): ReactNode {
+  return (
+    <>
+      <p role="status" className="sr-only">
+        {said}
+      </p>
+      {view}
+    </>
+  );
+}
+
 /** Re-renders every second while `active`, for a countdown. */
 function useNow(active: boolean): number {
   const [now, setNow] = useState(() => Date.now());
@@ -141,10 +168,11 @@ function useNow(active: boolean): number {
  * again ends once the connection is back on its account.
  *
  * A code still waiting for its scan is cancelled when the panel goes away, so
- * closing the dialog never leaves one usable, even one still being made. A
- * new code is offered only once the last one stopped working: making one
- * would cancel a code the phone may be about to scan, and the daemon keeps
- * waiting on that one for a while regardless.
+ * closing the dialog leaves none waiting on the server, even one still being
+ * made. A new code is offered only once the last one stopped working: making
+ * one would cancel a code the phone may be about to scan, and the daemon keeps
+ * waiting on that one for a while regardless, so a phone mid-scan can still
+ * finish linking a code that was cancelled.
  */
 export function LinkDevicePanel({
   host,
@@ -182,6 +210,8 @@ export function LinkDevicePanel({
   const label = host.platformLabel(platform);
   const copy = deviceLinkCopy(platform, label);
   const [phase, setPhase] = useState<LinkPhase>({ kind: 'idle', error: null });
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelProblem, setCancelProblem] = useState<string | null>(null);
   const started = phase.kind === 'showing' ? phase.started : null;
   const linkId = started?.id ?? null;
 
@@ -202,7 +232,7 @@ export function LinkDevicePanel({
   const waiting = linkId !== null && status === 'waiting_for_scan';
   const now = useNow(waiting || phase.kind === 'refused');
   const secondsLeft =
-    started === null ? 0 : secondsUntil(link?.expiresAt ?? started.expiresAt, now);
+    phase.kind === 'showing' ? Math.max(0, Math.ceil((phase.deadline - now) / 1000)) : 0;
   const lapsed = waiting && secondsLeft === 0;
   const stalled = useStalled(settingUp(link, target), LINK_SETUP_STALL_MS);
 
@@ -249,6 +279,7 @@ export function LinkDevicePanel({
 
   const begin = async () => {
     setPhase({ kind: 'starting' });
+    setCancelProblem(null);
     try {
       const result = await host.beginLink(platform, target);
       if (!mounted.current) {
@@ -258,7 +289,11 @@ export function LinkDevicePanel({
       }
       if (result.kind === 'started') {
         pending.current = result.link.id;
-        setPhase({ kind: 'showing', started: result.link });
+        setPhase({
+          kind: 'showing',
+          started: result.link,
+          deadline: Date.now() + result.link.secondsLeft * 1000,
+        });
         onShown();
         return;
       }
@@ -277,23 +312,37 @@ export function LinkDevicePanel({
     }
   };
 
+  // Back to the start only once the server has stopped the code: the code
+  // stays on screen, with why, where it could not be.
   const cancel = async () => {
     const id = pending.current;
-    pending.current = null;
+    if (id !== null) {
+      // Taken now, so leaving while this is under way does not cancel it twice.
+      pending.current = null;
+      setCancelling(true);
+      setCancelProblem(null);
+      try {
+        await host.cancelLink(platform, id);
+      } catch (cause) {
+        if (!mounted.current) {
+          console.warn('Could not cancel a device link', cause);
+          return;
+        }
+        pending.current = id;
+        setCancelling(false);
+        setCancelProblem(
+          host.describeError(
+            cause,
+            'Could not cancel the code; it stops working at its expiry regardless.'
+          )
+        );
+        return;
+      }
+      if (!mounted.current) return;
+      setCancelling(false);
+    }
     setPhase({ kind: 'idle', error: null });
     onCancel?.();
-    if (id === null) return;
-    try {
-      await host.cancelLink(platform, id);
-    } catch (cause) {
-      setPhase({
-        kind: 'idle',
-        error: host.describeError(
-          cause,
-          'Could not cancel the code; it stops working at its expiry regardless.'
-        ),
-      });
-    }
   };
 
   if (phase.kind !== 'showing' || started === null) {
@@ -303,15 +352,20 @@ export function LinkDevicePanel({
         : 0;
     const problem =
       phase.kind === 'idle' && phase.error !== null ? (
-        <p className="text-xs text-destructive">{phase.error}</p>
+        <p className="text-xs text-destructive" role="alert">
+          {phase.error}
+        </p>
       ) : phase.kind === 'refused' ? (
         <RefusalNote refusal={phase.refusal} secondsToWait={secondsToWait} />
       ) : null;
-    return renderStart({
-      begin: secondsToWait > 0 ? null : () => void begin(),
-      starting: phase.kind === 'starting',
-      problem,
-    });
+    return withStatus(
+      '',
+      renderStart({
+        begin: secondsToWait > 0 ? null : () => void begin(),
+        starting: phase.kind === 'starting',
+        problem,
+      })
+    );
   }
 
   const readFailed = query.isError && (
@@ -319,20 +373,32 @@ export function LinkDevicePanel({
       {host.describeError(query.error, `Could not check on the link to ${label}; still trying`)}
     </p>
   );
-  const stallNote = stalled && (
-    <p className="text-xs text-foreground-muted" role="status">
-      This is taking longer than it should. If nothing changes in a few minutes, close this and try
-      again.
-    </p>
-  );
+  const stallNote = stalled && <p className="text-xs text-foreground-muted">{stallText(target)}</p>;
   const cancelButton = onCancel !== null && (
-    <Button variant="ghost" size="sm" onClick={() => void cancel()}>
+    <Button variant="ghost" size="sm" disabled={cancelling} onClick={() => void cancel()}>
+      {cancelling && <Loader2 className="size-3.5 animate-spin" />}
       Cancel
     </Button>
   );
+  const cancelFailed = cancelProblem !== null && (
+    <p className="text-xs text-destructive" role="alert">
+      {cancelProblem}
+    </p>
+  );
+
+  if (cancelling) {
+    return withStatus(
+      'Cancelling the code.',
+      <p className="flex items-center gap-2 text-sm">
+        <Loader2 className="size-4 animate-spin" />
+        Cancelling the code…
+      </p>
+    );
+  }
 
   if (status === 'waiting_for_scan' && !lapsed) {
-    return (
+    return withStatus(
+      'A code to scan is on screen.',
       <div className="flex flex-col gap-3">
         <p
           role="note"
@@ -347,7 +413,7 @@ export function LinkDevicePanel({
           alt={`QR code that links ${label}`}
           className="size-56 self-center rounded-lg bg-white p-3"
         />
-        <p className="text-xs text-foreground-muted" aria-live="polite">
+        <p className="text-xs text-foreground-muted">
           This code works once and expires in {countdown(secondsLeft)}.
         </p>
         <p className="flex items-center gap-2 text-xs text-foreground-muted">
@@ -355,13 +421,15 @@ export function LinkDevicePanel({
           Waiting for the phone to scan the code…
         </p>
         {readFailed}
+        {cancelFailed}
         {cancelButton && <div className="flex gap-2">{cancelButton}</div>}
       </div>
     );
   }
 
   if (status === 'waiting_for_scan' || status === 'expired') {
-    return (
+    return withStatus(
+      'Code expired.',
       <div className="flex flex-col gap-3">
         <p className="text-sm">
           The code expired before the phone linked. Each code works once, for a short time.
@@ -381,13 +449,14 @@ export function LinkDevicePanel({
   }
 
   if (status === 'failed' || status === 'cancelled' || link === undefined) {
-    return (
+    const ended =
+      status === 'cancelled'
+        ? cancelledText(target)
+        : (link?.error ?? `Linking ${label} did not finish.`);
+    return withStatus(
+      status === 'cancelled' ? 'Link cancelled.' : `Linking failed: ${ended}`,
       <div className="flex flex-col gap-3">
-        <p className="text-sm text-destructive">
-          {status === 'cancelled'
-            ? 'This link was cancelled, so the code no longer works.'
-            : (link?.error ?? `Linking ${label} did not finish.`)}
-        </p>
+        <p className="text-sm text-destructive">{ended}</p>
         <div className="flex gap-2">
           <Button size="sm" onClick={() => void begin()}>
             Try again
@@ -400,7 +469,10 @@ export function LinkDevicePanel({
 
   if (target.kind === 'own-connection') {
     if (link.bridgeId === null) {
-      return (
+      return withStatus(
+        stalled
+          ? `Still restarting the connection. ${stallText(target)}`
+          : 'Phone linked. Restarting the connection.',
         <div className="flex flex-col gap-2">
           <p className="flex items-center gap-2 text-sm">
             <Loader2 className="size-4 animate-spin" />
@@ -411,13 +483,16 @@ export function LinkDevicePanel({
         </div>
       );
     }
-    return (
+    const linkedAgain =
+      link.account === null
+        ? 'Linked again.'
+        : `Linked ${linkedAccountName(link.account, label)} again.`;
+    return withStatus(
+      'Phone linked again. The connection has restarted.',
       <div className="flex flex-col gap-3">
         <p className="flex items-center gap-1.5 text-sm font-medium">
           <CircleCheck className="size-4 shrink-0 text-foreground-success" />
-          {link.account === null
-            ? 'Linked again.'
-            : `Linked ${linkedAccountName(link.account, label)} again.`}
+          {linkedAgain}
         </p>
         <p className="text-sm">
           The connection has restarted on it. Messages sent to the account while it was unlinked
@@ -434,18 +509,24 @@ export function LinkDevicePanel({
 
   if (target.kind === 'own-daemon') {
     const account = link.account;
-    return (
+    const linkedText =
+      account === null
+        ? `Linked. Reading the account…`
+        : `Linked ${linkedAccountName(account, label)}.`;
+    return withStatus(
+      account === null ? 'Phone linked.' : `Phone linked: ${linkedAccountName(account, label)}.`,
       <p className="flex items-center gap-1.5 text-sm">
         <CircleCheck className="size-4 shrink-0 text-foreground-success" />
-        {account === null
-          ? `Linked. Reading the account…`
-          : `Linked ${linkedAccountName(account, label)}.`}
+        {linkedText}
       </p>
     );
   }
 
   if (link.bridgeId === null || link.confirmation === null) {
-    return (
+    return withStatus(
+      stalled
+        ? `Still starting the connection. ${stallText(target)}`
+        : 'Phone linked. Starting the connection.',
       <div className="flex flex-col gap-2">
         <p className="flex items-center gap-2 text-sm">
           <Loader2 className="size-4 animate-spin" />
@@ -458,7 +539,8 @@ export function LinkDevicePanel({
   }
 
   if (!link.confirmation.confirmed) {
-    return (
+    return withStatus(
+      `Phone linked. Confirm it from the phone with the code ${link.confirmation.code}.`,
       <div className="flex flex-col gap-3">
         <p className="text-sm font-medium">Linked. One more step: confirm it from the phone.</p>
         <p className="text-sm">{copy.confirmSteps}</p>
@@ -484,7 +566,8 @@ export function LinkDevicePanel({
     );
   }
 
-  return (
+  return withStatus(
+    `Confirmed. ${label} is connected.`,
     <div className="flex flex-col gap-3">
       <p className="flex items-center gap-1.5 text-sm font-medium">
         <CircleCheck className="size-4 shrink-0 text-foreground-success" />
@@ -509,9 +592,10 @@ function RefusalNote({
   /** Seconds until the server said to try again; zero where it did not say, or the wait is over. */
   secondsToWait: number;
 }) {
+  // Only the reason is an alert: the countdown beside it ticks every second.
   return (
-    <div className="flex flex-col gap-1 text-xs text-destructive" role="alert">
-      <p>{refusal.message}</p>
+    <div className="flex flex-col gap-1 text-xs text-destructive">
+      <p role="alert">{refusal.message}</p>
       {secondsToWait > 0 && (
         <p className="text-foreground-muted">
           {refusal.kind === 'busy'

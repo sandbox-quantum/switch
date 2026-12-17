@@ -58,6 +58,7 @@ vi.mock("../collaborations/RegisterMessagingAppDialog", () => ({
         >
           Report Telegram added
         </button>
+        <button onClick={onClose}>Close the connect dialog</button>
       </div>
     ) : null,
 }));
@@ -541,6 +542,64 @@ describe("MessagingAppsPage", () => {
     expect(await screen.findByRole("heading", { name: "Link +15550100 again" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Show a code" })).toBeTruthy();
     expect(screen.queryByText(/Connect dialog on/)).toBeNull();
+  });
+
+  it("reads the apps again however the connect dialog closes, as a linked phone makes its app at the scan", async () => {
+    setup();
+    render(<MessagingAppsPage />);
+    const { refetch } = vi.mocked(hooks.useBridges).mock.results.at(-1)!.value as UseQueryResult<BridgeDetail[]>;
+
+    fireEvent.click(screen.getByRole("button", { name: "Add messaging app" }));
+    expect(refetch).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Close the connect dialog" })));
+
+    expect(screen.queryByText(/Connect dialog on/)).toBeNull();
+    expect(refetch).toHaveBeenCalled();
+  });
+
+  it("reads the apps again however Link again's connect dialog closes", async () => {
+    setup({
+      bridges: [
+        bridgeDetail({
+          bridge_type: "signal",
+          display_name: "+15550100",
+          attention: "Link this Signal account again.",
+          attention_action: "link_again",
+        }),
+      ],
+    });
+    render(<MessagingAppsPage />);
+    const { refetch } = vi.mocked(hooks.useBridges).mock.results.at(-1)!.value as UseQueryResult<BridgeDetail[]>;
+
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Link again" })));
+    expect(refetch).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Close the connect dialog" })));
+
+    expect(screen.queryByText(/Connect dialog on/)).toBeNull();
+    expect(refetch).toHaveBeenCalled();
+  });
+
+  it("reads the apps again when an own-daemon link again is closed before Done", async () => {
+    setup({
+      bridges: [
+        bridgeDetail({
+          bridge_type: "signal",
+          display_name: "+15550100",
+          attention: "Your daemon no longer has this account. Link it again.",
+          attention_action: "link_again_own_daemon",
+        }),
+      ],
+    });
+    render(<MessagingAppsPage />);
+    const { refetch } = vi.mocked(hooks.useBridges).mock.results.at(-1)!.value as UseQueryResult<BridgeDetail[]>;
+
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Link again" })));
+    await screen.findByRole("heading", { name: "Link +15550100 again" });
+    expect(refetch).not.toHaveBeenCalled();
+    // The footer's Close, not the corner's.
+    await act(async () => fireEvent.click(screen.getAllByRole("button", { name: "Close" }).at(-1)!));
+
+    expect(refetch).toHaveBeenCalled();
   });
 
   it("does not offer Link again for an attention a new link would not resolve", () => {

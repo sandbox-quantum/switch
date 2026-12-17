@@ -7,9 +7,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@switch-console/chat-ui/primitives/dialog';
+import { useQueryClient } from '@tanstack/react-query';
 import { Link2 } from 'lucide-react';
 import { bridgePlatformLabel } from '@renderer/lib/components/bridge-platform';
 import { failureText } from '@renderer/lib/errors/describe-failure';
+import { useOnUnmount } from '@renderer/lib/hooks/use-on-unmount';
 import { type BaseModalProps } from '@renderer/lib/modal/modal-provider';
 import { linkCalls } from './device-link-calls';
 
@@ -27,6 +29,8 @@ type Props = BaseModalProps<void> & LinkAgainModalArgs;
  * daemon lost it. The server reads the daemon from the connection and puts
  * the same connection back on the account, so its rooms stay as they are;
  * connecting it afresh would make a second connection to the same daemon.
+ * The bridge list is read again however the dialog goes away, so a phone
+ * linked before Close is not left behind its old attention.
  */
 export function LinkAgainModal({
   workspaceId,
@@ -36,6 +40,10 @@ export function LinkAgainModal({
   onSuccess,
   onClose,
 }: Props) {
+  const queryClient = useQueryClient();
+  useOnUnmount(
+    () => void queryClient.invalidateQueries({ queryKey: ['remote-bridges', workspaceId] })
+  );
   const host: DeviceLinkHost = {
     scope: workspaceId,
     platformLabel: bridgePlatformLabel,

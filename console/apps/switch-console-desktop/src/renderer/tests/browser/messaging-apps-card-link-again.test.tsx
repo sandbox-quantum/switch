@@ -19,6 +19,7 @@ vi.hoisted(() => {
 });
 
 const listBridges = vi.hoisted(() => vi.fn());
+const listMessagingApps = vi.hoisted(() => vi.fn());
 const showModal = vi.hoisted(() => vi.fn());
 const isAdmin = vi.hoisted(() => ({ value: true }));
 
@@ -31,7 +32,8 @@ vi.mock('@renderer/lib/ipc', () => ({
       listUnconfirmedLinks: () => Promise.resolve([]),
       ownsOwnerAddressedAgent: () => Promise.resolve(false),
       bridgeInstallState: () => Promise.resolve('unknown'),
-      listMessagingApps: () => Promise.resolve({ installable: [], claimable: [], linkable: [] }),
+      listMessagingApps,
+      listConnectedChats: () => Promise.resolve([]),
     },
     featureFlags: { get: () => Promise.resolve({ flags: {} }) },
   },
@@ -97,6 +99,7 @@ let root: Root | null = null;
 
 beforeEach(() => {
   listBridges.mockReset();
+  listMessagingApps.mockReset().mockResolvedValue({ installable: [], claimable: [], linkable: [] });
   showModal.mockReset();
   isAdmin.value = true;
   listBridges.mockResolvedValue([
@@ -168,6 +171,23 @@ describe('Link again on the messaging apps card', () => {
       })
     );
     expect(showModal).not.toHaveBeenCalledWith('connectMessagingAppModal', expect.anything());
+  });
+
+  it('stays offered when the server’s own apps could not be read, and says only chats are held back', async () => {
+    listBridges.mockResolvedValue([
+      { ...signal('b-tg', 'Team Telegram', '', null), type: 'telegram', channelIdsRefused: [] },
+      signal('b-own', 'Own phone', 'Link the phone to the daemon again.', 'link_again_own_daemon'),
+    ]);
+    listMessagingApps.mockRejectedValue(new Error('offers unavailable'));
+    const el = await render();
+
+    await vi.waitFor(() =>
+      expect(el.textContent).toContain(
+        'Could not check whether you can add chats here, so adding one is not offered.'
+      )
+    );
+    expect(el.textContent).not.toContain('linking a phone again');
+    expect(linkAgainButtons(el)).toHaveLength(1);
   });
 
   it('is not offered to someone who is not an admin', async () => {

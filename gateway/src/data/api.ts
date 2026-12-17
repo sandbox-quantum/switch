@@ -1698,7 +1698,7 @@ export async function beginMessagingAppLink(
     },
     LONG_REQUEST_TIMEOUT_MS,
   );
-  if (res.ok) return { kind: "started", link: deviceLinkStartedFromJson(await res.json()) };
+  if (res.ok) return { kind: "started", link: deviceLinkStartedFromJson(await res.json(), res.headers.get("date")) };
   const body: unknown = await res
     .clone()
     .json()
@@ -1721,14 +1721,21 @@ export async function cancelMessagingAppLink(platform: string, linkId: string): 
   if (!res.ok) throw await failure(res);
 }
 
-/** Whether a workspace's own signal-cli daemon answers, its version and accounts. A refusal says why in plain words. */
+/** Whether a workspace's own signal-cli daemon answers, its version and accounts. A refusal says why in plain words.
+ * Switch waits a while for a daemon that doesn't answer before saying so, so this waits as long as any slow call:
+ * the usual wait could give up first and blame Switch instead. */
 export async function checkSignalDaemon(daemon: OwnDaemon): Promise<SignalDaemonChecked> {
-  return signalDaemonCheckedFromJson(
-    await jsonRequest<unknown>("/collaborations/setup/signal/check", "POST", {
-      daemon_url: daemon.daemonUrl,
-      daemon_secret: daemon.daemonSecret,
-    }),
+  const res = await gatewayFetch(
+    `${BASE}/collaborations/setup/signal/check`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ daemon_url: daemon.daemonUrl, daemon_secret: daemon.daemonSecret }),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
   );
+  if (!res.ok) throw await failure(res);
+  return signalDaemonCheckedFromJson(await res.json());
 }
 
 export async function fetchInstalledApps(): Promise<InstalledApp[]> {

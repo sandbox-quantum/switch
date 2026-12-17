@@ -4081,18 +4081,28 @@ describe("installing the deployment's own messaging app", () => {
   });
 
   it('starts a link against the server’s own app with an empty body', async () => {
-    fetchMock.mockResolvedValue(
-      jsonResponse({
-        id: 'l-1',
-        status: 'waiting_for_scan',
-        qr_svg: '<svg/>',
-        expires_at: '2026-12-14T12:01:30Z',
-      }) as never
-    );
+    // The server's clock, whatever this machine's says: its Date is what the
+    // code's time left is counted against.
+    const body = {
+      id: 'l-1',
+      status: 'waiting_for_scan',
+      qr_svg: '<svg/>',
+      expires_at: '2026-12-14T12:01:30Z',
+    };
+    fetchMock.mockResolvedValue({
+      status: 201,
+      ok: true,
+      json: async () => body,
+      headers: {
+        get: (name: string) => (name === 'date' ? 'Mon, 14 Dec 2026 12:00:00 GMT' : null),
+        getSetCookie: () => [],
+      },
+      text: async () => JSON.stringify(body),
+    } as never);
 
     await expect(beginMessagingAppLink(SERVER, 'signal', { kind: 'official' })).resolves.toEqual({
       kind: 'started',
-      link: { id: 'l-1', qrSvg: '<svg/>', expiresAt: '2026-12-14T12:01:30Z' },
+      link: { id: 'l-1', qrSvg: '<svg/>', secondsLeft: 89 },
     });
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe('https://switch.example.com/gateway/messaging-apps/signal/links');
@@ -4255,6 +4265,41 @@ describe("installing the deployment's own messaging app", () => {
     await expect(
       checkSignalDaemon(SERVER, { daemonUrl: 'https://signal.example.com', daemonSecret: 'x' })
     ).rejects.toThrow('The daemon was started for one account (-a).');
+  });
+
+  it('waits for the daemon check as long as the server waits for the daemon', async () => {
+    // The server gives a daemon that does not answer a while before saying
+    // so; the default wait could give up first and blame the Switch server.
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+    fetchMock.mockResolvedValue(jsonResponse({ version: '0.14.11', accounts: [] }) as never);
+    try {
+      await checkSignalDaemon(SERVER, {
+        daemonUrl: 'https://signal.example.com',
+        daemonSecret: null,
+      });
+      expect(timeoutSpy).toHaveBeenCalledWith(120_000);
+      expect(timeoutSpy).not.toHaveBeenCalledWith(30_000);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
+  it('answers null from a server that predates the daemon check', async () => {
+    fetchMock.mockResolvedValue(errorResponse(404, '{"detail":"Not Found"}') as never);
+
+    await expect(
+      checkSignalDaemon(SERVER, { daemonUrl: 'https://signal.example.com', daemonSecret: null })
+    ).resolves.toBeNull();
+  });
+
+  it('raises the check’s own 404, which says the server offers no Signal', async () => {
+    fetchMock.mockResolvedValue(
+      errorResponse(404, '{"detail":"This server does not offer Signal."}') as never
+    );
+
+    await expect(
+      checkSignalDaemon(SERVER, { daemonUrl: 'https://signal.example.com', daemonSecret: null })
+    ).rejects.toThrow('This server does not offer Signal.');
   });
 
   it('raises when the server refuses the claim', async () => {

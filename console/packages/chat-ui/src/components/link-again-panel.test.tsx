@@ -29,7 +29,7 @@ describe('LinkAgainPanel', () => {
       describeError: (_error, fallback) => fallback,
       beginLink: vi.fn(async () => ({
         kind: 'started' as const,
-        link: { id: 'l-1', qrSvg: QR, expiresAt: waiting().expiresAt },
+        link: { id: 'l-1', qrSvg: QR, secondsLeft: 90 },
       })),
       readLink: vi.fn(async () => waiting()),
       cancelLink: vi.fn(async () => {}),

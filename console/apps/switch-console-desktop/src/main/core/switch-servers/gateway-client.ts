@@ -2831,7 +2831,10 @@ export async function beginMessagingAppLink(
     }
     throw cause;
   }
-  return { kind: 'started', link: deviceLinkStartedFromJson(await res.json()) };
+  return {
+    kind: 'started',
+    link: deviceLinkStartedFromJson(await res.json(), res.headers.get('date')),
+  };
 }
 
 /** Where a link has got to (`GET /messaging-apps/{platform}/links/{id}`). */
@@ -2846,7 +2849,11 @@ export async function fetchMessagingAppLink(
   return deviceLinkFromJson(await res.json());
 }
 
-/** Stop a link, so its code no longer works (`DELETE /messaging-apps/{platform}/links/{id}`). */
+/**
+ * Stop a link (`DELETE /messaging-apps/{platform}/links/{id}`): the server no
+ * longer waits on its code, though the daemon may still finish a scan already
+ * under way for a little while.
+ */
 export async function cancelMessagingAppLink(
   server: SwitchServer,
   platform: string,
@@ -2860,17 +2867,35 @@ export async function cancelMessagingAppLink(
 
 /**
  * Whether a workspace's own signal-cli daemon answers, its version and the
- * accounts it holds. A refusal (unreachable, a wrong secret, too old, started
- * for one account) raises with the server's sentence. Do not log the secret.
+ * accounts it holds; null from a server that predates the check. A refusal
+ * (unreachable, a wrong secret, too old, started for one account) raises with
+ * the server's sentence. Do not log the secret.
+ *
+ * Given the long timeout: the server waits a while for a daemon that does not
+ * answer before it says so, and the default timeout could give up first and
+ * blame the Switch server instead.
  */
 export async function checkSignalDaemon(
   server: SwitchServer,
   daemon: OwnDaemon
-): Promise<SignalDaemonChecked> {
-  const res = await ownAppCheck(server, '/collaborations/setup/signal/check', {
-    daemon_url: daemon.daemonUrl,
-    daemon_secret: daemon.daemonSecret,
-  });
+): Promise<SignalDaemonChecked | null> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(server, '/collaborations/setup/signal/check', {
+      authenticated: true,
+      method: 'POST',
+      body: { daemon_url: daemon.daemonUrl, daemon_secret: daemon.daemonSecret },
+      long: true,
+    });
+  } catch (error) {
+    // FastAPI's own answer for a route it does not have. The route's own 404
+    // ("This server does not offer Signal.") says more, and is raised.
+    if (error instanceof GatewayError && error.status === 404 && error.detail === 'Not Found') {
+      return null;
+    }
+    if (error instanceof GatewayError && error.detail) throw new Error(error.detail);
+    throw error;
+  }
   return signalDaemonCheckedFromJson(await res.json());
 }
 

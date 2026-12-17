@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
+  beginMessagingAppLink,
+  checkSignalDaemon,
   addBridgeToTeam,
   cancelLinkRequest,
   claimBridgeIdentity,
@@ -25,6 +27,7 @@ import {
   revealApiKey,
   setDefaultTeamsTeam,
 } from "./api";
+import { LONG_REQUEST_TIMEOUT_MS, REQUEST_TIMEOUT_MS } from "./gatewayFetch";
 
 describe("oidcLoginUrl", () => {
   it("leaves the choice to the provider without a login option", () => {
@@ -433,5 +436,76 @@ describe("leaving an organization", () => {
 
     expect((err as ApiError).message).toBe("You own notes-bot.");
     expect(ownedRefusal(err)).toEqual(owned);
+  });
+});
+
+describe("checkSignalDaemon", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("waits as long as Switch waits for a daemon that doesn't answer, rather than blaming Switch", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_input: RequestInfo | URL, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+          }),
+      ),
+    );
+    let settled = false;
+    const checked = checkSignalDaemon({ daemonUrl: "https://signal.example.com", daemonSecret: null }).finally(() => {
+      settled = true;
+    });
+    const failed = expect(checked).rejects.toThrow("Switch didn't answer within 120 seconds");
+
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS + 5_000);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(LONG_REQUEST_TIMEOUT_MS - REQUEST_TIMEOUT_MS);
+    await failed;
+  });
+
+  it("raises Switch's sentence when it refuses the daemon", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ detail: "The daemon refused the secret." }), { status: 422 })),
+    );
+
+    await expect(checkSignalDaemon({ daemonUrl: "https://signal.example.com", daemonSecret: "x" })).rejects.toThrow(
+      "The daemon refused the secret.",
+    );
+  });
+});
+
+describe("beginMessagingAppLink", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("counts the code's time by Switch's clock, not this browser's", async () => {
+    // Switch's clock is two minutes behind this browser's: by the browser the
+    // expiry has passed, by Switch the code has 90 seconds left.
+    const serverNow = Date.now() - 120_000;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              id: "l-1",
+              status: "waiting_for_scan",
+              qr_svg: "<svg/>",
+              expires_at: new Date(serverNow + 90_000).toISOString(),
+            }),
+            { status: 201, headers: { date: new Date(serverNow).toUTCString() } },
+          ),
+      ),
+    );
+
+    await expect(beginMessagingAppLink("signal", { kind: "official" })).resolves.toEqual({
+      kind: "started",
+      link: { id: "l-1", qrSvg: "<svg/>", secondsLeft: 89 },
+    });
   });
 });

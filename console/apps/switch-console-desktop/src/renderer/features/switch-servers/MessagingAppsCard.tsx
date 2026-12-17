@@ -261,8 +261,6 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
         bridgeId: bridge.id,
         bridgeDisplayName: bridge.displayName,
         bridgeType: bridge.type,
-        onSuccess: () =>
-          void queryClient.invalidateQueries({ queryKey: ['remote-bridges', workspace] }),
       });
       return;
     }
@@ -463,7 +461,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
         <p className="mt-2 text-xs text-destructive">
           {failureText(
             messagingAppsQuery.error,
-            'Could not check which of this server’s own apps you can use here, so adding a chat or linking a phone again is not offered.'
+            'Could not check whether you can add chats here, so adding one is not offered.'
           )}
         </p>
       )}
