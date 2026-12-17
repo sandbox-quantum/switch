@@ -67,6 +67,8 @@ class AdapterContractHarness:
     expected_top_level_ref: str
     expected_reply_ref: str
     expected_reply_root_id: str
+    expected_command_channel_id: str
+    expected_command_ref: str
 
     # Actions that feed real platform-native events into the adapter.
     send_top_level: Callable[[str], Awaitable[None]]
@@ -212,6 +214,8 @@ def _slack_harness() -> AdapterContractHarness:
         expected_top_level_ref="C123:100.1",
         expected_reply_ref="C123:200.2",
         expected_reply_root_id="C123:100.1",
+        expected_command_channel_id="C123",
+        expected_command_ref="C123:301.3",
         send_top_level=send_top_level,
         send_reply=send_reply,
         send_self_mention=send_self_mention,
@@ -359,10 +363,14 @@ def _discord_harness() -> AdapterContractHarness:
             )
         )
 
+    next_command_id = 3000
+
     async def send_command(text: str) -> None:
+        nonlocal next_command_id
+        next_command_id += 1
         await adapter._handle_message(
             _DiscordGatewayMessage(
-                channel=thread, content=text, author=human, message_id=alloc_id()
+                channel=thread, content=text, author=human, message_id=next_command_id
             )
         )
 
@@ -397,6 +405,8 @@ def _discord_harness() -> AdapterContractHarness:
         expected_top_level_ref=f"{channel_id}:1000",
         expected_reply_ref="2000:2001",
         expected_reply_root_id=f"{channel_id}:2000",
+        expected_command_channel_id=str(channel_id),
+        expected_command_ref="2000:3001",
         send_top_level=send_top_level,
         send_reply=send_reply,
         send_self_mention=send_self_mention,
@@ -553,6 +563,8 @@ def _teams_harness() -> AdapterContractHarness:
         expected_top_level_ref="100",
         expected_reply_ref="200",
         expected_reply_root_id="100",
+        expected_command_channel_id="a:1chat",
+        expected_command_ref="401",
         send_top_level=send_top_level,
         send_reply=send_reply,
         send_self_mention=send_self_mention,
@@ -681,10 +693,14 @@ def _telegram_harness() -> AdapterContractHarness:
             )
         )
 
+    next_command_id = 300
+
     async def send_command(text: str) -> None:
+        nonlocal next_command_id
+        next_command_id += 1
         await adapter._handle_message(
             _TelegramInbound(
-                chat=chat, message_id=alloc_id(), text=text, from_user=human
+                chat=chat, message_id=next_command_id, text=text, from_user=human
             )
         )
 
@@ -717,6 +733,8 @@ def _telegram_harness() -> AdapterContractHarness:
         expected_top_level_ref=f"{chat_id}:11",
         expected_reply_ref=f"{chat_id}:12",
         expected_reply_root_id=f"{chat_id}:5",
+        expected_command_channel_id=str(chat_id),
+        expected_command_ref=f"{chat_id}:301",
         send_top_level=send_top_level,
         send_reply=send_reply,
         send_self_mention=send_self_mention,
@@ -782,115 +800,131 @@ def _google_chat_harness() -> AdapterContractHarness:
         return current
 
     async def send_top_level(text: str) -> None:
-        await adapter.consumer._handle_interaction_event(
-            {
-                "type": "MESSAGE",
-                "space": {
-                    "name": "spaces/SPACE1",
-                    "type": "SPACE",
-                    "displayName": "General",
-                },
-                "message": {
-                    "name": "spaces/SPACE1/messages/MSG100",
-                    "text": text,
-                    "sender": {
-                        "name": "users/USER123",
-                        "displayName": "Alice",
-                        "type": "HUMAN",
+        assert (
+            await adapter.consumer._handle_interaction_event(
+                {
+                    "type": "MESSAGE",
+                    "space": {
+                        "name": "spaces/SPACE1",
+                        "type": "SPACE",
+                        "displayName": "General",
                     },
-                    "thread": {"name": "spaces/SPACE1/threads/THREAD555"},
+                    "message": {
+                        "name": "spaces/SPACE1/messages/MSG100",
+                        "text": text,
+                        "sender": {
+                            "name": "users/USER123",
+                            "displayName": "Alice",
+                            "type": "HUMAN",
+                        },
+                        "thread": {"name": "spaces/SPACE1/threads/THREAD555"},
+                    },
                 },
-            },
-            "evt-top",
+                "evt-top",
+            )
+            is True
         )
 
     async def send_reply(text: str) -> None:
-        await adapter.consumer._handle_interaction_event(
-            {
-                "type": "MESSAGE",
-                "space": {
-                    "name": "spaces/SPACE1",
-                    "type": "SPACE",
-                    "displayName": "General",
-                },
-                "message": {
-                    "name": "spaces/SPACE1/messages/THREAD999.REPLY9",
-                    "text": text,
-                    "threadReply": True,
-                    "sender": {
-                        "name": "users/USER123",
-                        "displayName": "Alice",
-                        "type": "HUMAN",
+        assert (
+            await adapter.consumer._handle_interaction_event(
+                {
+                    "type": "MESSAGE",
+                    "space": {
+                        "name": "spaces/SPACE1",
+                        "type": "SPACE",
+                        "displayName": "General",
                     },
-                    "thread": {"name": "spaces/SPACE1/threads/THREAD999"},
+                    "message": {
+                        "name": "spaces/SPACE1/messages/THREAD999.REPLY9",
+                        "text": text,
+                        "threadReply": True,
+                        "sender": {
+                            "name": "users/USER123",
+                            "displayName": "Alice",
+                            "type": "HUMAN",
+                        },
+                        "thread": {"name": "spaces/SPACE1/threads/THREAD999"},
+                    },
                 },
-            },
-            "evt-reply",
+                "evt-reply",
+            )
+            is True
         )
 
     async def send_self_mention(body: str) -> None:
         idx = alloc_id()
-        await adapter.consumer._handle_interaction_event(
-            {
-                "type": "MESSAGE",
-                "space": {
-                    "name": "spaces/SPACE1",
-                    "type": "SPACE",
-                    "displayName": "General",
-                },
-                "message": {
-                    "name": f"spaces/SPACE1/messages/MSG{idx}",
-                    "text": f"@SwitchBot {body}",
-                    "argumentText": f" {body}",
-                    "sender": {
-                        "name": "users/USER123",
-                        "displayName": "Alice",
-                        "type": "HUMAN",
+        assert (
+            await adapter.consumer._handle_interaction_event(
+                {
+                    "type": "MESSAGE",
+                    "space": {
+                        "name": "spaces/SPACE1",
+                        "type": "SPACE",
+                        "displayName": "General",
                     },
-                    "thread": {"name": "spaces/SPACE1/threads/THREAD555"},
-                    "annotations": [
-                        {
-                            "type": "USER_MENTION",
-                            "userMention": {
-                                "user": {
-                                    "name": "users/app",
-                                    "displayName": "SwitchBot",
-                                    "type": "BOT",
-                                }
-                            },
-                        }
-                    ],
+                    "message": {
+                        "name": f"spaces/SPACE1/messages/MSG{idx}",
+                        "text": f"@SwitchBot {body}",
+                        "argumentText": f" {body}",
+                        "sender": {
+                            "name": "users/USER123",
+                            "displayName": "Alice",
+                            "type": "HUMAN",
+                        },
+                        "thread": {"name": "spaces/SPACE1/threads/THREAD555"},
+                        "annotations": [
+                            {
+                                "type": "USER_MENTION",
+                                "userMention": {
+                                    "user": {
+                                        "name": "users/app",
+                                        "displayName": "SwitchBot",
+                                        "type": "BOT",
+                                    }
+                                },
+                            }
+                        ],
+                    },
                 },
-            },
-            f"evt-{idx}",
+                f"evt-{idx}",
+            )
+            is True
         )
 
     async def send_other_mention(body: str) -> None:
         idx = alloc_id()
-        await adapter.consumer._handle_interaction_event(
-            {
-                "type": "MESSAGE",
-                "space": {
-                    "name": "spaces/SPACE1",
-                    "type": "SPACE",
-                    "displayName": "General",
-                },
-                "message": {
-                    "name": f"spaces/SPACE1/messages/MSG{idx}",
-                    "text": f"@Other {body}",
-                    "sender": {
-                        "name": "users/USER123",
-                        "displayName": "Alice",
-                        "type": "HUMAN",
+        assert (
+            await adapter.consumer._handle_interaction_event(
+                {
+                    "type": "MESSAGE",
+                    "space": {
+                        "name": "spaces/SPACE1",
+                        "type": "SPACE",
+                        "displayName": "General",
                     },
-                    "thread": {"name": "spaces/SPACE1/threads/THREAD555"},
+                    "message": {
+                        "name": f"spaces/SPACE1/messages/MSG{idx}",
+                        "text": f"@Other {body}",
+                        "sender": {
+                            "name": "users/USER123",
+                            "displayName": "Alice",
+                            "type": "HUMAN",
+                        },
+                        "thread": {"name": "spaces/SPACE1/threads/THREAD555"},
+                    },
                 },
-            },
-            f"evt-{idx}",
+                f"evt-{idx}",
+            )
+            is True
         )
 
+    next_command_id = 300
+
     async def send_command(text: str) -> None:
-        idx = alloc_id()
+        nonlocal next_command_id
+        next_command_id += 1
+        idx = next_command_id
         await adapter.consumer._handle_chat_message_event(
             {
                 "type": "MESSAGE",
@@ -912,17 +946,20 @@ def _google_chat_harness() -> AdapterContractHarness:
         )
 
     async def send_own_bot() -> None:
-        await adapter.consumer._handle_interaction_event(
-            {
-                "type": "MESSAGE",
-                "space": {"name": "spaces/SPACE1"},
-                "message": {
-                    "name": "spaces/SPACE1/messages/MSG101",
-                    "text": "echo from bot",
-                    "sender": {"name": "users/app", "type": "BOT"},
+        assert (
+            await adapter.consumer._handle_interaction_event(
+                {
+                    "type": "MESSAGE",
+                    "space": {"name": "spaces/SPACE1"},
+                    "message": {
+                        "name": "spaces/SPACE1/messages/MSG101",
+                        "text": "echo from bot",
+                        "sender": {"name": "users/app", "type": "BOT"},
+                    },
                 },
-            },
-            "evt-bot",
+                "evt-bot",
+            )
+            is True
         )
 
     async def send_duplicate() -> None:
@@ -940,8 +977,14 @@ def _google_chat_harness() -> AdapterContractHarness:
                 },
             },
         }
-        await adapter.consumer._handle_interaction_event(payload, "evt-dup-1")
-        await adapter.consumer._handle_interaction_event(payload, "evt-dup-2")
+        assert (
+            await adapter.consumer._handle_interaction_event(payload, "evt-dup-1")
+            is True
+        )
+        assert (
+            await adapter.consumer._handle_interaction_event(payload, "evt-dup-2")
+            is True
+        )
 
     return AdapterContractHarness(
         name="google_chat",
@@ -957,6 +1000,8 @@ def _google_chat_harness() -> AdapterContractHarness:
         expected_top_level_ref="spaces/SPACE1/messages/MSG100",
         expected_reply_ref="spaces/SPACE1/messages/THREAD999.REPLY9",
         expected_reply_root_id="spaces/SPACE1/messages/THREAD999.THREAD999",
+        expected_command_channel_id="spaces/SPACE1",
+        expected_command_ref="spaces/SPACE1/messages/MSG301",
         send_top_level=send_top_level,
         send_reply=send_reply,
         send_self_mention=send_self_mention,
@@ -1047,7 +1092,8 @@ async def test_bang_command_routes_to_on_command_and_non_command_stays_message(
     cmd = harness.commands[0]
     assert cmd.command == "invite-agent"
     assert cmd.args == "@helper now"
-    assert cmd.message_ref is not None
+    assert cmd.channel_id == harness.expected_command_channel_id
+    assert cmd.message_ref == harness.expected_command_ref
     if harness.expected_command_channel_type is not None:
         assert cmd.channel_type == harness.expected_command_channel_type
     if harness.expected_command_root_id is not None:
