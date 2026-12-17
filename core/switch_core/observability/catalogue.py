@@ -1346,6 +1346,30 @@ HOSTED_BOX_REMOVALS = _spec(
     "claim). The last two should always be 0. Never which box.",
     "outcome",
 )
+HOSTED_UPDATE_NOW = _spec(
+    "switch.hosted.update_now",
+    "sum",
+    "{update}",
+    "Presses of Update on a cloud device and how updates ended, by `result`: "
+    "`accepted`, `downgraded` (asked to go now by someone not shown that agents "
+    "were busy while a turn ran, so it waits), `changed` (a waiting update asked "
+    "to go now or keep waiting), the refusals `not_owner`, `not_available`, "
+    "`target_changed`, `in_progress`, `limit`, `daily_limit` and `busy`, "
+    "`waiting_for_slot` (ready to restart, held at the 20 restarting at once), then "
+    "`done` or `failed`; a `failed` one by `reason` (`not_available`, `stopped`, "
+    "`update_failed`, `start_failed`, `rollback_failed`, `stayed_busy`, "
+    "`newer_testing`, `move_unconfirmed`), any other `none`. Never which box or who.",
+    "result",
+    "reason",
+)
+HOSTED_UPDATE_NOW_SECONDS = _spec(
+    "switch.hosted.update_now_seconds",
+    "histogram",
+    "s",
+    "How long an update its owner pressed took, from the press to the box "
+    "running the new image (waiting for its turns to end included).",
+    bounds=(30.0, 60.0, 90.0, 120.0, 180.0, 300.0, 600.0, 1800.0, 3600.0, 7200.0),
+)
 HOSTED_RECONCILER_SILENCE = _spec(
     "switch.hosted.reconciler_silence",
     "gauge",
@@ -1354,6 +1378,15 @@ HOSTED_RECONCILER_SILENCE = _spec(
     "service (its machine list poll or an observation), counted from the "
     "process's start until it first hears. Each process reports its own: the "
     "minimum over pods is how long the reconciler has been silent.",
+)
+HOSTED_ROLLOUT_PRESS_HELD = _spec(
+    "switch.hosted.rollout_press_held",
+    "gauge",
+    "{box}",
+    "Boxes the box operator holds off its update target because an owner's "
+    "update didn't start on it and they were moved back: the rollout leaves "
+    "them on their old image until the target changes. From its report with "
+    "each claim; absent from an operator that doesn't say.",
 )
 HOSTED_ALERTS_OPEN = _spec(
     "switch.hosted.alerts_open",
@@ -1734,12 +1767,15 @@ CATALOGUE: dict[str, MetricSpec] = {
         HOSTED_POOL_RETIRED,
         HOSTED_POOL_REAP_REFUSED,
         HOSTED_BOX_REMOVALS,
+        HOSTED_UPDATE_NOW,
+        HOSTED_UPDATE_NOW_SECONDS,
         HOSTED_OPERATOR_BOXES_LIVE,
         HOSTED_OPERATOR_CEILING,
         HOSTED_ROLLOUT_TARGET,
         HOSTED_ROLLOUT_STAGE,
         HOSTED_ROLLOUT_BOXES,
         HOSTED_ROLLOUT_BLOCKED,
+        HOSTED_ROLLOUT_PRESS_HELD,
         HOSTED_RECONCILER_SILENCE,
         HOSTED_ALERTS_OPEN,
         HOSTED_PROVIDER_LOGIN_PROBLEMS,

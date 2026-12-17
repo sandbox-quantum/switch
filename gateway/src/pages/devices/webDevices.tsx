@@ -12,6 +12,7 @@ import {
   cloudMachineRest,
   deviceRest,
 } from "@switch-console/chat-ui/model/cloud-machine-state";
+import { machinesPollMs } from "@switch-console/chat-ui/model/cloud-update";
 import type { Tone } from "@switch-console/chat-ui/primitives/tone-pill";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, AlertTitle } from "@mui/material";
@@ -19,6 +20,7 @@ import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import AgentPicture from "../../components/AgentPicture";
 import ConfirmDialog from "../../components/ConfirmDialog";
+import SuccessSnackbar from "../../components/SuccessSnackbar";
 import { agentPath } from "../../data/agentPaths";
 import { fetchAvatarSettings } from "../../data/api";
 import {
@@ -38,6 +40,7 @@ import {
   operationOutcome,
   providerLabel,
   revokeController,
+  updateCloudMachine,
 } from "../../data/management";
 import { PROVIDERS_KEY, REFRESH_MS, providerReport } from "../ai-providers/DeviceProviders";
 import EditMachineDialog from "../machines/EditMachineDialog";
@@ -259,7 +262,7 @@ export function useDevicesData(user: { id: string; name: string }) {
   const clouds = useQuery({
     queryKey: [...PROVIDERS_KEY, "cloud"],
     queryFn: fetchCloudMachines,
-    refetchInterval: REFRESH_MS,
+    refetchInterval: (query) => machinesPollMs(query.state.data, REFRESH_MS),
   });
   const ownAgents = useQuery({
     queryKey: [...PROVIDERS_KEY, "managed-agents"],
@@ -413,6 +416,7 @@ export function useWebDevicesHost({
   const [removing, setRemoving] = useState<WebDevice | null>(null);
   const [removeOpen, setRemoveOpen] = useState(false);
   const [restarting, setRestarting] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
   const find = (machine: DeviceDetail) => devices?.find((each) => each.detail.id === machine.id);
 
   const words: DeviceWords = useMemo(
@@ -473,6 +477,17 @@ export function useWebDevicesHost({
     newAgent: null,
     AgentAvatar: DeviceAgentPicture,
     Notice: DeviceNoticeBanner,
+    cloudUpdate: (machine) => {
+      const cloud = find(machine)?.cloud;
+      if (!cloud?.version) return null;
+      return {
+        version: cloud.version,
+        sleeping: cloud.sleeping,
+        start: (request) => updateCloudMachine(cloud.machine_id, request),
+        onChanged: () => void refresh(),
+        notify: setToast,
+      };
+    },
   };
 
   const removingRow = removing?.row ?? null;
@@ -482,6 +497,7 @@ export function useWebDevicesHost({
 
   const dialogs = (
     <>
+      <SuccessSnackbar message={toast} onClose={() => setToast(null)} />
       <EditMachineDialog
         machine={editing}
         onClose={() => setEditing(null)}

@@ -284,6 +284,35 @@ describe("OrganizationDevicesSettings", () => {
     expect(await menuOf("cloud-1", "cloud-1")).toEqual(["Details", "RemoveSwitch manages cloud devices."]);
   });
 
+  it("shows an admin a cloud device's version in its details, with no button", async () => {
+    serve({
+      devices: [
+        {
+          ...device("cloud-1", { type: "cloud", kind: "ec2", can_remove: false }),
+          ...CORE,
+          cloud_version: {
+            current: "0.3.0",
+            target: "0.4.0",
+            up_to_date: false,
+            on_hold: false,
+            update_available: true,
+            can_update: false,
+            busy_agents: 0,
+            update: null,
+          },
+        },
+      ],
+      managed_agents: [],
+    });
+    render(<OrganizationDevicesSettings organizationName="Acme" />);
+
+    fireEvent.click(within(await screen.findByTestId("row-cloud-1")).getByRole("button", { name: "Actions for cloud-1" }));
+    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Details" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByTestId("cloud-update").textContent).toContain("Version 0.3.0 · 0.4.0 is available");
+    expect(within(dialog).queryByRole("button", { name: "Update now" })).toBeNull();
+  });
+
   it("shows why the list could not load, with a retry", async () => {
     answerFetch({
       "GET /organizations/current/devices": [403, { detail: "Organization admin access required" }],

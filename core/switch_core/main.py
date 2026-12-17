@@ -307,7 +307,11 @@ from switch_core.trust.setup import build_trust_client
 from switch_core.trust.signals import TrustSettingsSignals
 from switch_core.user_changes import LocalUserChanges, SignalUserChanges
 from switch_core.version import switch_core_version
-from switch_core.visibility.box_update_notice import notify_box_update
+from switch_core.visibility.box_update_notice import (
+    notify_box_update,
+    notify_update_now_ended,
+)
+from switch_core.visibility.box_update_now import update_now_pass
 from switch_core.visibility.box_updates import UpdateTarget, box_update_pass
 from switch_core.visibility.operators import OperatorList, warn_if_operators_hold_admin
 from switch_core.workos_directory import WorkOSDirectory
@@ -1949,6 +1953,21 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                     UpdateTarget.from_config(config.hosted_box_update),
                     partial(
                         notify_box_update,
+                        session_factory,
+                        SmtpInviteMailer.from_config(config)
+                        if config.invite_email_enabled
+                        else None,
+                    ),
+                    getattr(gateway_app.state, "keyed_id_key", None),
+                ),
+                # Owners' updates of their cloud devices under way: waited
+                # on, slept, moved, woken.
+                update_now=update_now_pass(
+                    session_factory,
+                    router.post_as_agent,
+                    # Its owner emailed when it doesn't finish.
+                    partial(
+                        notify_update_now_ended,
                         session_factory,
                         SmtpInviteMailer.from_config(config)
                         if config.invite_email_enabled
