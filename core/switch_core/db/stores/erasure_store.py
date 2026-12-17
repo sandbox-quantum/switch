@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
@@ -118,6 +118,26 @@ class Person:
     transport_user_id: str
     message_count: int
     claimed_by: list[Claimant]
+    #: The id their platform knows them by (`ExternalUser.external_user_id`),
+    #: which the bridge forgets them under. It can be a phone number, so it
+    #: is never logged.
+    platform_user_id: str
+
+
+@dataclass(frozen=True)
+class PlatformForget:
+    """What is still to forget on a platform about an identity erased from
+    Switch. Kept on the request (`pending_platform_forgets`) from the
+    transaction that deleted the identity until its bridge has forgotten
+    them, or the request has finished, so a request resumed after a restart
+    redoes it. `identity_id` is the internal id the request names, and the
+    only one of these that may be logged."""
+
+    identity_id: str
+    bridge_id: str
+    bridge_name: str
+    platform_user_id: str
+    transport_user_id: str
 
 
 @dataclass(frozen=True)
@@ -196,6 +216,7 @@ class ErasureStore:
                     Client.id,
                     Client.transport_user_id,
                     message_count,
+                    ExternalUser.external_user_id,
                 )
                 .join(
                     CollaborationBridge,
@@ -237,6 +258,7 @@ class ErasureStore:
                 transport_user_id=row[6],
                 message_count=int(row[7]),
                 claimed_by=claims.get(row[0], []),
+                platform_user_id=row[8],
             )
             for row in rows
         ]
@@ -490,7 +512,10 @@ class ErasureStore:
     async def finish(
         self, session: AsyncSession, erasure_id: str, *, error: str | None
     ) -> PersonErasure:
-        """Mark the request done, or failed with `error`."""
+        """Mark the request done, or failed with `error`. A platform forget
+        still on it is one that failed, which `error` says; it goes, since a
+        finished request is never worked again and the entry names the
+        person."""
         result = await session.execute(
             update(PersonErasure)
             .where(
@@ -501,11 +526,50 @@ class ErasureStore:
                 state="failed" if error is not None else "done",
                 error=error,
                 completed_at=datetime.now(UTC),
+                pending_platform_forgets=type_coerce([], JSONB),
             )
             .returning(PersonErasure),
             execution_options={"populate_existing": True},
         )
         return result.scalar_one()
+
+    async def remember_platform_forget(
+        self, session: AsyncSession, erasure_id: str, forget: PlatformForget
+    ) -> None:
+        """Keep `forget` on the request until `drop_platform_forget`, in the
+        transaction that deletes the identity it is about."""
+        await session.execute(
+            update(PersonErasure)
+            .where(
+                PersonErasure.tenant_id == require_tenant_id(),
+                PersonErasure.id == erasure_id,
+            )
+            .values(
+                pending_platform_forgets=PersonErasure.pending_platform_forgets.op(
+                    "||"
+                )(type_coerce([asdict(forget)], JSONB))
+            )
+        )
+
+    def platform_forgets(self, erasure: PersonErasure) -> list[PlatformForget]:
+        """The platform forgets still on `erasure`: ones a process stopped
+        before doing, when it is resumed."""
+        return [PlatformForget(**entry) for entry in erasure.pending_platform_forgets]
+
+    async def drop_platform_forget(
+        self, session: AsyncSession, erasure_id: str, identity_id: str
+    ) -> None:
+        """Take the platform forget for `identity_id` off the request, once
+        its bridge has forgotten them."""
+        await session.execute(
+            text(
+                "UPDATE person_erasures SET pending_platform_forgets = COALESCE("
+                "(SELECT jsonb_agg(f) FROM jsonb_array_elements("
+                "pending_platform_forgets) f WHERE f->>'identity_id' <> :identity), "
+                "'[]'::jsonb) WHERE tenant_id = :t AND id = :id"
+            ),
+            {"identity": identity_id, "t": require_tenant_id(), "id": erasure_id},
+        )
 
     async def scrub_approval_answers(
         self, session: AsyncSession, transport_user_id: str

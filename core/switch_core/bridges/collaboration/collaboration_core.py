@@ -5605,6 +5605,16 @@ class CollaborationCore:
             )
         human_actor = self._client_lifecycle.get(client_id)
         if human_actor is None:
+            if await self._human_actor_replaced(
+                external_user_id, external_username, client_id
+            ):
+                return await self._ensure_human_in_room(
+                    external_user_id=external_user_id,
+                    external_username=external_username,
+                    room_id=room_id,
+                    transport_room_id=transport_room_id,
+                    quiet=quiet,
+                )
             logger.error(
                 "Human actor %s not running for external user %s",
                 client_id,
@@ -5620,6 +5630,16 @@ class CollaborationCore:
             else:
                 await self._room_service.ensure_client_in_room(room_id, client_id)
         except Exception:
+            if await self._human_actor_replaced(
+                external_user_id, external_username, client_id
+            ):
+                return await self._ensure_human_in_room(
+                    external_user_id=external_user_id,
+                    external_username=external_username,
+                    room_id=room_id,
+                    transport_room_id=transport_room_id,
+                    quiet=quiet,
+                )
             logger.exception(
                 "Failed to add human actor %s to room %s", client_id, room_id
             )
@@ -6756,11 +6776,7 @@ class CollaborationCore:
         if existing is not None:
             return existing
 
-        client_id = self._human_actors.get(external_user_id)
-        if client_id is None:
-            client_id = await self._create_human_actor(
-                external_user_id, external_username
-            )
+        client_id = await self._create_human_actor(external_user_id, external_username)
 
         async with self._session_factory() as session:
             created = await self._external_user_store.get_by_client_id(
@@ -6814,7 +6830,10 @@ class CollaborationCore:
     ) -> str:
         existing = self._human_actors.get(external_user_id)
         if existing is not None:
-            return existing
+            async with self._session_factory() as session:
+                if await self._client_store.get(session, existing) is not None:
+                    return existing
+            await self._drop_deleted_human_actor(external_user_id, existing)
         # Another switch-core process may have minted this person already:
         # each process learns its bridge's people when the bridge starts, and
         # someone who first spoke since then is known only in the database.
@@ -6909,6 +6928,38 @@ class CollaborationCore:
             self._bridge_id,
         )
         return client.client_id
+
+    async def _human_actor_replaced(
+        self, external_user_id: str, external_username: str, client_id: str
+    ) -> bool:
+        """Whether the human actor this bridge had for a person, `client_id`,
+        has been replaced by another, now in `_human_actors`: its row is gone
+        because the person was erased in another process, whose copy of the
+        bridge alone forgot them (`ErasureService`), and their next message
+        provisions them afresh. False while its row stands."""
+        return (
+            await self._create_human_actor(external_user_id, external_username)
+            != client_id
+        )
+
+    async def _drop_deleted_human_actor(
+        self, external_user_id: str, client_id: str
+    ) -> None:
+        """Forget the human actor remembered for a person whose client row
+        is gone, and stop the copy of it here. Called with the person's lock
+        held."""
+        self._human_actors.pop(external_user_id, None)
+        self._names_known_good.discard(external_user_id)
+        stale = self._client_lifecycle.get(client_id)
+        if stale is not None:
+            self._human_user_ids.discard(stale.transport_user_id)
+            await self._client_lifecycle.stop(client_id)
+        logger.info(
+            "Human actor %s on bridge %s was deleted elsewhere (its person "
+            "was erased); provisioning them afresh",
+            client_id,
+            self._bridge_id,
+        )
 
     async def _adopt_human_actor(self, external_user_id: str) -> str | None:
         """The human actor another process minted for this person, started

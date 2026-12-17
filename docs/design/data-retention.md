@@ -364,10 +364,17 @@ shared claimant is a hint, not proof of a shared person.
      deletes anything they sent meanwhile. Deleting the client waits for any
      send naming it to commit, and afterwards no send can name it, so nothing
      they send outlives the transaction;
-   - tells the bridge to forget the identity, so writing again provisions a
-     new one, and has what its platform side keeps about them (a Signal
-     account's contact) forgotten there, even where the bridge isn't running
-     in this process;
+   - tells the bridge to forget the identity, and has what its platform side
+     keeps about them (a Signal account's contact) forgotten there, even where
+     the bridge isn't running in this process. What is to forget there is
+     written on the request in the transaction above
+     (`pending_platform_forgets`, which names them by platform id) and taken
+     off once done, so a request cut off in between redoes it when it is
+     resumed; finishing the request empties it. Only the copy of the bridge
+     in the erasure's process forgets them in memory. A copy in another
+     process, such as the one holding the bridge, still has their deleted
+     client until they next write, when it finds the client gone and
+     provisions a new one, as a copy that starts later does from the outset;
    - deletes the stored files that only their messages carried, with the same
      staged-upload guard as the hourly sweep but no grace period, because
      these files are known to have been attached.
@@ -384,7 +391,9 @@ shared claimant is a hint, not proof of a shared person.
    the platform side could not forget them, the error names the connection
    (never the person) that still has what it kept about them, and nothing
    redoes it. A request whose process died is resumed by the next pass once
-   its progress is ten minutes old.
+   its progress is ten minutes old, and first redoes any platform forget the
+   process was cut off before; one that fails again fails the request the
+   same way.
 
 **The client row goes, it is not renamed.** Its transport id is built from the
 person's username, so keeping it would keep the name. With every message they

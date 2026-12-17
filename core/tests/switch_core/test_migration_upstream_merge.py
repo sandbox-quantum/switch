@@ -156,6 +156,7 @@ _AFTER_SEVENTEENTH = (
     "f1c8a3d6b402",  # one pending secret request per agent and name
     "a4d8e2f19c3b",  # skill_blobs storage column for optional S3
     "1eb3bbe76fe1",  # messaging_link_flows and _leases, adapter_state, daemon upkeep
+    "c128820d3936",  # person_erasures.pending_platform_forgets
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

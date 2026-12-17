@@ -380,6 +380,13 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **Someone erased from a workspace is heard again when they next write**, on
+  a server with more than one replica. The replica holding their chat
+  connection kept the client the erasure deleted and dropped every message
+  from them until it restarted; it now notices the client is gone and gives
+  them a new one. An erasure cut off by a restart after deleting someone now
+  also finishes forgetting them on their platform when it resumes, where it
+  used to finish as if that had been done.
 - **One stuck box removal no longer holds up every other.** The box operator
   lets go of a removal that hasn't moved on for 15 minutes and logs
   `Box operator ALERT: removal of <namespace> stuck: <reason>`, naming the

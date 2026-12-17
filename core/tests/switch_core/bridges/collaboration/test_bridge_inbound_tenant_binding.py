@@ -200,14 +200,32 @@ class TestAHumanActorIsMintedInTheBridgesTenant:
         bridge._bridge_tenant_id = BRIDGE_TENANT
         bridge._human_actor_locks = {}
         bridge._human_actors = {"U1": "client-1"}
+        checked: list[tuple[str, str | None]] = []
 
-        # The cache check lives inside the locked half, so this proves the
-        # split did not move it out from under the lock.
+        class _Session:
+            async def __aenter__(self) -> Any:
+                return self
+
+            async def __aexit__(self, *exc: object) -> None:
+                return None
+
+        class _Clients:
+            async def get(self, session: Any, client_id: str) -> Any:
+                checked.append((client_id, current_tenant_id()))
+                return SimpleNamespace(id=client_id)
+
+        bridge._session_factory = _Session  # type: ignore[assignment]
+        bridge._client_store = _Clients()  # type: ignore[assignment]
+
+        # The cache check, and the look at the cached client's row that tells
+        # a client erased elsewhere, live inside the locked half, so this
+        # proves the split did not move them out from under the lock.
         bridge._create_human_actor_locked = (
             CollaborationCore._create_human_actor_locked.__get__(bridge)
         )  # type: ignore[assignment]
 
         assert await bridge._create_human_actor("U1", "alice") == "client-1"
+        assert checked == [("client-1", BRIDGE_TENANT)]
 
 
 @pytest.mark.parametrize("tenant", [BRIDGE_TENANT, ROOM_TENANT])

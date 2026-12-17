@@ -117,6 +117,8 @@ class Platform:
         # When set, an adapter that has opened its connection waits for it
         # before its start returns, as Discord's does while it syncs commands.
         self.start_gate: asyncio.Event | None = None
+        # The people a copy of the bridge was told to forget, by platform id.
+        self.forgotten: list[str] = []
 
     async def say(self, *, user_id: str, text: str, ref: str) -> None:
         """Someone writes in the channel. Every open connection hears it, as
@@ -229,6 +231,9 @@ class Chat(PlatformAdapter):
     async def hear_command(self, command: InboundCommand) -> None:
         assert self._on_command is not None
         await self._on_command(command)
+
+    async def forget_person(self, external_user_id: str) -> None:
+        self.platform.forgotten.append(external_user_id)
 
     async def send_message(
         self,
