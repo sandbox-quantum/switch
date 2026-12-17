@@ -1376,6 +1376,16 @@ ROUTES: dict[str, Case] = {
         json={"server_url": "not-an-address"},
         why="Let through, then refused before any server is asked: not an address.",
     ),
+    "POST /gateway/collaborations/setup/zulip/account": post(
+        f"{G}/collaborations/setup/zulip/account",
+        admins(ok=422),
+        json={
+            "server_url": "not-an-address",
+            "email": "person@zulip.example.com",
+            "api_key": "not-a-key",
+        },
+        why="Let through, then refused before any server is asked: not an address.",
+    ),
     "POST /gateway/collaborations/setup/zulip/check": post(
         f"{G}/collaborations/setup/zulip/check",
         admins(ok=422),

@@ -83,6 +83,7 @@ const {
   addBridgeTeam,
   beginChatClaim,
   beginMessagingAppInstall,
+  checkZulipAccount,
   checkZulipBot,
   checkZulipServer,
   deleteMessagingAppInstall,
@@ -4123,6 +4124,46 @@ describe('checking a Zulip bot of your own', () => {
     expect(url).toBe('https://switch.example.com/gateway/collaborations/setup/zulip/server');
     expect(init.method).toBe('POST');
     expect(bodyOf(fetchMock.mock.calls[0])).toEqual({ server_url: 'https://zulip.example.com' });
+  });
+
+  it('checks the account Switch is to make its bot with, reading its name and the turn mode', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ ...ORG, full_name: 'Grace Hopper', turn_mode: 'reactions' }) as never
+    );
+
+    await expect(
+      checkZulipAccount(SERVER, {
+        serverUrl: 'https://zulip.example.com',
+        email: 'grace@zulip.example.com',
+        apiKey: 'not-a-real-owner-key',
+      })
+    ).resolves.toMatchObject({ fullName: 'Grace Hopper', turnMode: 'reactions' });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://switch.example.com/gateway/collaborations/setup/zulip/account');
+    expect(init.method).toBe('POST');
+    expect(bodyOf(fetchMock.mock.calls[0])).toEqual({
+      server_url: 'https://zulip.example.com',
+      email: 'grace@zulip.example.com',
+      api_key: 'not-a-real-owner-key',
+    });
+  });
+
+  it("raises the server's sentence when it refuses the account, without the key", async () => {
+    fetchMock.mockResolvedValue(
+      errorResponse(
+        422,
+        '{"detail":"You\'re a guest in this Zulip organization, and guests can\'t make bots."}'
+      ) as never
+    );
+
+    const refused = checkZulipAccount(SERVER, {
+      serverUrl: 'https://zulip.example.com',
+      email: 'grace@zulip.example.com',
+      apiKey: 'not-a-real-owner-key',
+    });
+
+    await expect(refused).rejects.toThrow("You're a guest in this Zulip organization");
+    await expect(refused).rejects.not.toThrow(/not-a-real-owner-key/);
   });
 
   it('checks a bot, reading its owner and the turn mode it gets', async () => {

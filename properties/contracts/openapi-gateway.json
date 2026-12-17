@@ -1553,6 +1553,16 @@
         ]
       }
     },
+    "/collaborations/setup/zulip/account": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
     "/collaborations/setup/zulip/check": {
       "POST": {
         "has_request_body": true,
@@ -6754,5 +6764,5 @@
       }
     }
   },
-  "route_count": 461
+  "route_count": 462
 }

@@ -1,8 +1,9 @@
 # Zulip
 
-Connect a Zulip organization to Switch with a Generic bot that someone in the
-organization creates. Switch hears the organization through Zulip's event
-queue, so it needs no public address, and posts as that bot.
+Connect a Zulip organization to Switch with a Generic bot, which Switch can
+make for you with your own Zulip account. Switch hears the organization
+through Zulip's event queue, so it needs no public address, and posts as
+that bot.
 
 Zulip is offered by the `zulip_messaging` feature flag, or by
 `additional_messaging_platforms`, which offers it with the other additional
@@ -14,53 +15,68 @@ offered and doesn't start it.
 - Zulip 11.0 or later (feature level 392). Zulip Cloud always qualifies. A
   running connection to an older server waits, says so on the connection, and
   starts by itself within 10 minutes of the upgrade.
-- A **Generic bot** in the organization. An Incoming webhook or Outgoing
-  webhook bot doesn't hear every message, and a person's own API key isn't
-  accepted.
+- Either your own Zulip account, allowed to create bots (members can unless
+  an admin changed **Organization settings → Permissions**; guests can't), for
+  Switch to make the bot with; or a **Generic bot** you made yourself. An
+  Incoming webhook or Outgoing webhook bot doesn't hear every message.
 - A self-hosted Zulip on a private address must also be allowed in the
   server's `OUTBOUND_ALLOWED_PRIVATE_HOSTS`.
-- Optionally, for each agent to post as a bot of its own: the person who
-  owns the Switch bot, or an organization admin, allowed to create bots, who
-  will own the agents' bots. See
-  [Agents as bots of their own](#agents-as-bots-of-their-own).
-
-## Create the bot
-
-1. In Zulip, open **Personal settings → Bots** (`<org>/#settings/your-bots`)
-   and choose **Add a new bot**.
-2. Pick **Generic bot**, and give it the name people will tag, for example
-   **Switch**.
-3. Download the bot's **zuliprc** from the same page. It holds the bot's
-   email, its API key and the organization's address. Treat it like a
-   password.
-4. Subscribe the bot to the channels you want Switch in.
-
-The bot belongs to whoever made it. If that person's account is
-deactivated, Zulip deactivates their bots too, and the connection says the
-bot can no longer act. Reactivating the bot gives it a new API key, which
-then has to be entered in Switch again.
 
 ## Connect it
 
-In Switch Console or the dashboard, under **Messaging apps**, connect your
-own Zulip bot:
+In Switch Console or the dashboard, under **Messaging apps**, connect Zulip:
 
-1. **Organization address.** Switch reads the organization's own address,
-   name and version from it, and stops here if the version is too old.
-2. **Create a Generic bot**, as above, if you haven't yet.
-3. **The bot.** Paste or drop the bot's zuliprc, or type its email and API
-   key. The file is read in the browser. Switch keeps only the address, email
-   and key, and refuses a zuliprc that turns off certificate checks or names
+1. **Organization address**, the one you open Zulip at. Switch reads the
+   organization's own address, name and version from it, and stops here if
+   the version is too old.
+2. **Your Zulip account.** Download your zuliprc from **Personal settings →
+   Account & privacy → API key** (`<org>/#settings/account-and-privacy`), and
+   paste or drop it. The file is read in the browser. Switch signs in as you,
+   shows your name and how progress will show (below), and refuses a bot's
+   zuliprc or a guest's account. It holds your own API key, which can do
+   anything you can: Switch keeps it encrypted, and uses it only to manage
+   the bots it makes for you.
+3. **Name the bot**: the name people tag to reach your agents, **Switch**
+   unless you change it. Zulip's own rules apply, and a name some other
+   account has is refused when you connect.
+4. **Connect.** Switch makes a Generic bot with that name, owned by you,
+   with Switch's picture, and connects it. If Zulip won't let your account
+   make bots, it says so and who can change that.
+
+Then subscribe the bot to the channels you want Switch in.
+
+Your account stays the [agent bots owner](#agents-as-bots-of-their-own), so
+each agent gets a bot of its own too. The bot belongs to you: if your account
+is deactivated, Zulip deactivates your bots too, and the connection says the
+bot can no longer act, so pick an account that will stay. Reactivating the
+bot gives it a new API key, which then has to be entered in Switch again.
+
+If connecting fails after Zulip made the bot, Switch takes it back: renamed
+to "<name> (unused <id>)" so the name is free for the next try, then
+deactivated. Nothing is stored. Deleting a connection later leaves its bot,
+and the agents' bots, in Zulip: deactivate them under **Personal settings →
+Bots** if you no longer need them.
+
+### Connecting a bot you made in Zulip
+
+Choose **Use your bot instead** in the form.
+
+1. In Zulip, open **Personal settings → Bots** (`<org>/#settings/your-bots`)
+   and choose **Add a new bot**. Pick **Generic bot**, and give it the name
+   people will tag.
+2. Download the bot's **zuliprc** from the same page, and paste or drop it,
+   or type its email and API key. Switch keeps only the address, email and
+   key, and refuses a zuliprc that turns off certificate checks or names
    client certificates.
-4. **The check** runs by itself once Switch has the bot's email and key: it
+3. **The check** runs by itself once Switch has the bot's email and key: it
    signs in as the bot and shows its name, its owner, and how progress will
-   show (below). If Zulip refuses, fix what it says and choose **Check
-   again**.
-5. **Agent bots** (optional). Paste or drop the zuliprc of the person who
-   will own the agents' bots. Switch signs in as them and names them, and
-   Connect waits until the account checks out. Leave it empty and every
-   agent speaks through the Switch bot.
-6. **Connect.**
+   show. If Zulip refuses, fix what it says and choose **Check again**.
+4. **Agent bots** (optional). Paste or drop the zuliprc of the person who
+   will own the agents' bots: the bot's owner or an organization admin.
+   Switch signs in as them and names them, and Connect waits until the
+   account checks out. Leave it empty and every agent speaks through the
+   Switch bot.
+5. **Connect.**
 
 **Replace token**, on the connection in Switch Console or the dashboard, takes a new API key
 for the same bot, as after Zulip gave it a new one. No screen changes which

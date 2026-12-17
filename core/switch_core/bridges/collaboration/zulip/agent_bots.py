@@ -30,15 +30,16 @@ from switch_core.bridges.collaboration.adapter import (
     AgentIdentityConflict,
 )
 from switch_core.bridges.collaboration.zulip.client import ZulipError, call
-from switch_core.bridges.collaboration.zulip.config import GENERIC_BOT
+from switch_core.bridges.collaboration.zulip.config import (
+    ENDS_LIKE_A_MENTION_ID,
+    GENERIC_BOT,
+    NAME_LIMIT,
+    NAME_REFUSED,
+    printable,
+)
 
 logger = logging.getLogger(__name__)
 
-# What Zulip refuses in a name (`UserProfile.NAME_INVALID_CHARS`), and its
-# longest.
-_NAME_REFUSED = frozenset('*`\\>"@')
-_NAME_LIMIT = 100
-_ENDS_LIKE_A_MENTION_ID = re.compile(r"\|\d+$")
 _AGENT_EMAIL = re.compile(r"^switch-[0-9a-f]{32}-bot@", re.IGNORECASE)
 # What Zulip answers a name another account keeps from being given
 # (`check_full_name`, `check_bot_name_available`).
@@ -150,25 +151,14 @@ def bot_name(agent: AgentIdentity) -> str:
         name = "".join(
             character
             for character in wanted
-            if character not in _NAME_REFUSED and _printable(character)
-        ).strip()[:_NAME_LIMIT]
-        while (ending := _ENDS_LIKE_A_MENTION_ID.search(name.rstrip())) is not None:
+            if character not in NAME_REFUSED and printable(character)
+        ).strip()[:NAME_LIMIT]
+        while (ending := ENDS_LIKE_A_MENTION_ID.search(name.rstrip())) is not None:
             name = name[: ending.start()]
         name = name.strip()
         if name:
             return name
     return short_name(agent.agent_id)
-
-
-def _printable(character: str) -> bool:
-    """Whether Zulip takes `character` in a name: anything but a control
-    character, half a surrogate pair, or a Unicode noncharacter."""
-    code = ord(character)
-    return (
-        unicodedata.category(character) not in ("Cc", "Cs")
-        and not 0xFDD0 <= code <= 0xFDEF
-        and code & 0xFFFE != 0xFFFE
-    )
 
 
 def _folded(name: str) -> str:

@@ -242,6 +242,9 @@ export type ZulipServerInfo = {
 /** A person's Zulip account, as its zuliprc gives it. */
 export type ZulipAccount = { email: string; apiKey: string };
 
+/** A person's Zulip account, to check before Switch makes its bot with it. */
+export type ZulipAccountToCheck = ZulipAccount & { serverUrl: string };
+
 /** A Zulip bot of your own, to check before connecting it. */
 export type ZulipBot = {
   serverUrl: string;
@@ -257,6 +260,13 @@ export type ZulipBot = {
  * the answer as a new message.
  */
 export type ZulipTurnMode = 'live' | 'reactions';
+
+/** A person's account Switch can make its bot with: its organization, the name Zulip gives
+ * the person, and the turn mode the organization gets. */
+export type ZulipAccountChecked = ZulipServerInfo & {
+  fullName: string;
+  turnMode: ZulipTurnMode;
+};
 
 /** A Zulip bot that works: its organization, its name, who owns it and the turn mode it gets. */
 export type ZulipBotChecked = ZulipServerInfo & {

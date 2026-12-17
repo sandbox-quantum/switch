@@ -3,6 +3,7 @@ import {
   readZuliprc,
   sameZulipOrg,
   ZULIPRC_MAX_LENGTH,
+  zulipBotNameRefusal,
   zulipOrgAddress,
   zulipSiteUrl,
 } from './zuliprc';
@@ -202,5 +203,28 @@ describe('sameZulipOrg', () => {
     expect(sameZulipOrg('https://zulip.example.com', 'https://other.example.com')).toBe(false);
     expect(sameZulipOrg('https://zulip.example.com', 'http://zulip.example.com')).toBe(false);
     expect(sameZulipOrg('not an address', 'https://zulip.example.com')).toBe(false);
+  });
+});
+
+// The server's own refusals (`name_refusal` in the Zulip bridge's config), word for word, so
+// the form never passes a name the server then refuses, or holds back one it takes.
+describe('zulipBotNameRefusal', () => {
+  it.each([
+    ['Switch', null],
+    ['  Switch  ', null],
+    ['Zürich helper 🤖', null],
+    ['Switch|12a', null],
+    ['x'.repeat(100), null],
+    ['   ', "Give the bot a name: it's the name people tag to reach your agents."],
+    ['x'.repeat(101), "The bot's name can be at most 100 characters."],
+    ['🤖'.repeat(100), null],
+    ['Switch @ work', "Zulip doesn't allow @ in a name."],
+    ['"Switch" @ *work*', 'Zulip doesn\'t allow " * @ in a name.'],
+    ['Switch\u0007', "The bot's name has a character Zulip doesn't allow in a name."],
+    ['Switch\ufdd0', "The bot's name has a character Zulip doesn't allow in a name."],
+    ['Switch|12', "Zulip doesn't allow a name that ends in | and a number."],
+    ['Switch|١٢', "Zulip doesn't allow a name that ends in | and a number."],
+  ])('%j', (name, refusal) => {
+    expect(zulipBotNameRefusal(name)).toBe(refusal);
   });
 });

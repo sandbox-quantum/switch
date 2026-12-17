@@ -24,6 +24,7 @@ import {
   beginAppInstall,
   beginChatClaim,
   checkSlackTokens,
+  checkZulipAccount,
   checkZulipBot,
   checkZulipServer,
   createBridge,
@@ -170,6 +171,7 @@ function OwnAppGuide({
           host={{
             scope: tenantId,
             checkServer: checkZulipServer,
+            checkAccount: checkZulipAccount,
             checkBot: checkZulipBot,
             docsUrl: docsUrl("zulip"),
             openExternal,

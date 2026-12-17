@@ -4,6 +4,7 @@ import { useCallback, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   BridgeConfigField,
+  ZulipAccountChecked,
   ZulipBot,
   ZulipBotChecked,
   ZulipServerInfo,
@@ -46,6 +47,12 @@ const CHECKED: ZulipBotChecked = {
   turnMode: 'live',
 };
 
+const ACCOUNT_CHECKED: ZulipAccountChecked = {
+  ...SERVER,
+  fullName: 'Grace Hopper',
+  turnMode: 'live',
+};
+
 function field(key: string, label: string, secret: boolean): BridgeConfigField {
   return { key, label, description: null, required: true, secret, kind: 'string', default: null };
 }
@@ -68,6 +75,7 @@ function hostWith(overrides: Partial<ZulipGuideHost> = {}): ZulipGuideHost {
   return {
     scope: 'ws-1',
     checkServer: vi.fn().mockResolvedValue(SERVER),
+    checkAccount: vi.fn().mockResolvedValue(ACCOUNT_CHECKED),
     checkBot: vi.fn().mockResolvedValue(CHECKED),
     docsUrl: 'https://docs.example.com/zulip',
     openExternal: vi.fn().mockResolvedValue(true),
@@ -76,8 +84,19 @@ function hostWith(overrides: Partial<ZulipGuideHost> = {}): ZulipGuideHost {
   };
 }
 
+/** What a server that can make the bot asks for: the bot's email and key no longer required,
+ * and a name for the bot Switch makes. */
+const MAKING_FIELDS = [
+  field('server_url', 'Server URL', false),
+  { ...field('bot_email', 'Bot email', false), required: false },
+  { ...field('api_key', 'Bot API key', true), required: false },
+  { ...field('owner_email', 'Agent bots owner email', false), required: false },
+  { ...field('owner_api_key', 'Agent bots owner API key', true), required: false },
+  { ...field('new_bot_name', 'Bot name', false), required: false },
+];
+
 /** The connect form around the guide: it holds what the guide fills in and what is typed into it. */
-function renderGuide(host: ZulipGuideHost) {
+function renderGuide(host: ZulipGuideHost, fields: readonly BridgeConfigField[] = FIELDS) {
   const config: { current: Record<string, string | boolean> } = { current: {} };
   function Form() {
     const [values, setValues] = useState<Record<string, string | boolean>>({});
@@ -91,7 +110,7 @@ function renderGuide(host: ZulipGuideHost) {
       });
     }, []);
     return (
-      <ZulipOwnAppGuide host={host} config={values} fields={FIELDS} setField={set} setInput={set} />
+      <ZulipOwnAppGuide host={host} config={values} fields={fields} setField={set} setInput={set} />
     );
   }
   render(
@@ -606,5 +625,148 @@ describe('ZulipOwnAppGuide', () => {
         expect.objectContaining({ serverUrl: 'https://other.example.com' })
       );
     });
+  });
+});
+
+describe('ZulipOwnAppGuide, with Switch making the bot', () => {
+  function pasteAccount(text: string) {
+    fireEvent.change(screen.getByLabelText('Your zuliprc'), { target: { value: text } });
+  }
+
+  async function withAccountChecked(host: ZulipGuideHost) {
+    const config = renderGuide(host, MAKING_FIELDS);
+    await enterAddress('zulip.example.com');
+    await screen.findByLabelText('Your zuliprc');
+    pasteAccount(OWNER_ZULIPRC);
+    expect(await screen.findByText('Grace Hopper')).toBeTruthy();
+    return config;
+  }
+
+  it('is the way offered first, and asks for the account and a name after the address', async () => {
+    const host = hostWith();
+    const config = renderGuide(host, MAKING_FIELDS);
+
+    expect(screen.getByText('Give Switch your Zulip account')).toBeTruthy();
+    expect(screen.getByText('Name the bot')).toBeTruthy();
+    expect(screen.getAllByText("Enter your organization's address first.")).toHaveLength(2);
+    await enterAddress('zulip.example.com');
+
+    expect(await screen.findByLabelText('Your zuliprc')).toBeTruthy();
+    expect((screen.getByLabelText('Bot name') as HTMLInputElement).value).toBe('Switch');
+    expect(screen.queryByLabelText("The bot's zuliprc")).toBeNull();
+    expect(config.current).toEqual({});
+  });
+
+  it('checks the account with Zulip, then fills in the account, the name and the address', async () => {
+    const host = hostWith();
+    const config = await withAccountChecked(host);
+
+    expect(host.checkAccount).toHaveBeenCalledExactlyOnceWith({
+      serverUrl: 'https://zulip.example.com',
+      email: 'grace@zulip.example.com',
+      apiKey: OWNER_KEY,
+    });
+    expect(screen.getByText(/Signed in as/)).toBeTruthy();
+    expect(screen.getByText(/Connect makes/).textContent).toContain('Switch');
+    expect(config.current).toEqual({
+      server_url: 'https://zulip.example.com',
+      owner_email: 'grace@zulip.example.com',
+      owner_api_key: OWNER_KEY,
+      new_bot_name: 'Switch',
+    });
+    // The pasted text is read, never kept on screen.
+    expect(document.body.textContent).not.toContain(OWNER_KEY);
+    expect(host.checkBot).not.toHaveBeenCalled();
+  });
+
+  it('holds Connect back while the name is one Zulip would refuse', async () => {
+    const config = await withAccountChecked(hostWith());
+
+    fireEvent.change(screen.getByLabelText('Bot name'), { target: { value: 'Switch @ work' } });
+    expect(screen.getByText("Zulip doesn't allow @ in a name.")).toBeTruthy();
+    expect(config.current.server_url).toBeUndefined();
+    expect(config.current.new_bot_name).toBeUndefined();
+
+    fireEvent.change(screen.getByLabelText('Bot name'), { target: { value: '  Helper  ' } });
+    await waitFor(() => expect(config.current.server_url).toBe('https://zulip.example.com'));
+    expect(config.current.new_bot_name).toBe('Helper');
+  });
+
+  it("shows the server's sentence when it refuses the account, and checks again on request", async () => {
+    const checkAccount = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("You're a guest in this Zulip organization."))
+      .mockResolvedValue(ACCOUNT_CHECKED);
+    const host = hostWith({ checkAccount });
+    const config = renderGuide(host, MAKING_FIELDS);
+    await enterAddress('zulip.example.com');
+    await screen.findByLabelText('Your zuliprc');
+    pasteAccount(OWNER_ZULIPRC);
+
+    expect(await screen.findByText("You're a guest in this Zulip organization.")).toBeTruthy();
+    expect(config.current).toEqual({});
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Check again' })));
+
+    expect(await screen.findByText('Grace Hopper')).toBeTruthy();
+    expect(config.current.server_url).toBe('https://zulip.example.com');
+  });
+
+  it('refuses a zuliprc for another organization without asking the server', async () => {
+    const host = hostWith();
+    renderGuide(host, MAKING_FIELDS);
+    await enterAddress('zulip.example.com');
+    await screen.findByLabelText('Your zuliprc');
+
+    pasteAccount(OWNER_ZULIPRC.replace('site=https://zulip', 'site=https://other'));
+
+    expect(
+      await screen.findByText(/This zuliprc is for https:\/\/other\.example\.com/)
+    ).toBeTruthy();
+    expect(host.checkAccount).not.toHaveBeenCalled();
+  });
+
+  it("forgets one way's keys when the other is chosen", async () => {
+    const config = await withAccountChecked(hostWith());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Use your bot instead' }));
+    expect(config.current).toEqual({});
+    expect(await screen.findByLabelText("The bot's zuliprc")).toBeTruthy();
+    paste(ZULIPRC);
+    expect(await screen.findByText(/works, owned by/, {}, SETTLED)).toBeTruthy();
+    expect(config.current.api_key).toBe(KEY);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Let Switch make the bot instead' }));
+    expect(config.current).toEqual({});
+    expect(await screen.findByLabelText('Your zuliprc')).toBeTruthy();
+  });
+
+  it("drops the account's key when the address changes, so it never goes to another host", async () => {
+    const host = hostWith({
+      checkServer: vi.fn((serverUrl: string) =>
+        Promise.resolve({ ...SERVER, realmUrl: serverUrl })
+      ),
+    });
+    const config = await withAccountChecked(host);
+
+    fireEvent.change(screen.getByLabelText('Organization address'), {
+      target: { value: 'other.example.com' },
+    });
+    expect(config.current).toEqual({});
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Continue' })));
+    expect(await screen.findByText(/at https:\/\/other\.example\.com, on Zulip/)).toBeTruthy();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 1000)));
+
+    expect(config.current).toEqual({});
+    expect(host.checkAccount).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Grace Hopper')).toBeNull();
+  });
+
+  it('offers only a bot made in Zulip where the server cannot make one', async () => {
+    renderGuide(hostWith(), FIELDS);
+    await enterAddress('zulip.example.com');
+
+    expect(await screen.findByLabelText("The bot's zuliprc")).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Use your bot instead' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Let Switch make the bot instead' })).toBeNull();
   });
 });

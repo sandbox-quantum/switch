@@ -8,18 +8,30 @@ bridge's version gate, so each refusal is worded once.
 from __future__ import annotations
 
 import json
+import logging
+import re
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx
+from pydantic import ValidationError
 
+from switch_core.bridges.collaboration.adapter import ProvisionedConfig
 from switch_core.bridges.collaboration.models import BridgeCredentialError
 from switch_core.bridges.collaboration.zulip import client as zulip_client
+from switch_core.bridges.collaboration.zulip.agent_bots import is_agent_bot_email
 from switch_core.bridges.collaboration.zulip.client import ZulipError, call
 from switch_core.bridges.collaboration.zulip.config import (
     GENERIC_BOT,
     MIN_FEATURE_LEVEL,
     MIN_VERSION,
+    NAME_LIMIT,
+    NEW_BOT_NAME,
+    TurnMode,
+    ZulipAccountCheck,
     ZulipConnectionConfig,
+    ZulipNewBot,
     ZulipServerInfo,
     ZulipSetupCheck,
     canonical_origin,
@@ -30,6 +42,8 @@ from switch_core.outbound import (
     OutboundPolicy,
     OutboundURLRefused,
 )
+
+logger = logging.getLogger(__name__)
 
 #: What every queue Switch registers declares it understands. Zulip refuses a
 #: register without `notification_settings_null`; the rest let it send what a
@@ -94,7 +108,7 @@ def _not_generic(named: str) -> str:
 def address_refusal(configured: str, realm_url: str) -> str:
     return (
         f"The organization's own address is {realm_url}, not {configured}. "
-        "Use the site in the bot's zuliprc, which is that address."
+        f"Use {realm_url}."
     )
 
 
@@ -120,8 +134,8 @@ def info_from_settings(origin: str, settings: dict[str, Any]) -> ZulipServerInfo
     realm_url = settings.get("realm_url") or settings.get("realm_uri")
     if not isinstance(realm_url, str) or not realm_url:
         raise BridgeCredentialError(
-            f"There's no Zulip organization at {origin}. Use your "
-            "organization's own address, the site in the bot's zuliprc."
+            f"There's no Zulip organization at {origin}. Use the address you "
+            "open your organization at."
         )
     try:
         canonical = canonical_origin(realm_url)
@@ -246,27 +260,7 @@ async def check_setup(
                 bot=True,
             )
             owner_name = str(owner["user"]["full_name"])
-        registered = await _asked(
-            config.server_url,
-            call(
-                http,
-                "POST",
-                "/api/v1/register",
-                data={
-                    "event_types": json.dumps(["realm"]),
-                    "fetch_event_types": json.dumps(["realm"]),
-                    "client_capabilities": json.dumps(CLIENT_CAPABILITIES),
-                },
-            ),
-            bot=True,
-        )
-        queue_id = registered.get("queue_id")
-        if isinstance(queue_id, str):
-            await _asked(
-                config.server_url,
-                call(http, "DELETE", "/api/v1/events", params={"queue_id": queue_id}),
-                bot=True,
-            )
+        mode = await _turn_mode(config.server_url, http)
     return ZulipSetupCheck(
         server=info,
         bot_full_name=str(me.get("full_name") or ""),
@@ -277,11 +271,38 @@ async def check_setup(
             if agent_bots_owner is not None
             else None
         ),
-        turn_mode=turn_mode(
-            editing_allowed=bool(registered.get("realm_allow_message_editing", True)),
-            edit_limit_seconds=_seconds_or_none(
-                registered.get("realm_message_content_edit_limit_seconds")
-            ),
+        turn_mode=mode,
+    )
+
+
+async def _turn_mode(server_url: str, http: httpx.AsyncClient) -> TurnMode:
+    """The turn mode the organization's edit settings give, read through a
+    queue registered for the realm alone and deleted straight after."""
+    registered = await _asked(
+        server_url,
+        call(
+            http,
+            "POST",
+            "/api/v1/register",
+            data={
+                "event_types": json.dumps(["realm"]),
+                "fetch_event_types": json.dumps(["realm"]),
+                "client_capabilities": json.dumps(CLIENT_CAPABILITIES),
+            },
+        ),
+        bot=True,
+    )
+    queue_id = registered.get("queue_id")
+    if isinstance(queue_id, str):
+        await _asked(
+            server_url,
+            call(http, "DELETE", "/api/v1/events", params={"queue_id": queue_id}),
+            bot=True,
+        )
+    return turn_mode(
+        editing_allowed=bool(registered.get("realm_allow_message_editing", True)),
+        edit_limit_seconds=_seconds_or_none(
+            registered.get("realm_message_content_edit_limit_seconds")
         ),
     )
 
@@ -344,7 +365,7 @@ async def _asked(server_url: str, request: Any, *, bot: bool) -> dict[str, Any]:
     except OutboundHostUnresolved as exc:
         raise BridgeCredentialError(
             f"Could not reach Zulip at {server_url}: {exc}. Check the address: "
-            "it's the site in the bot's zuliprc."
+            "it's the one you open Zulip at."
         ) from exc
     except OutboundURLRefused as exc:
         raise BridgeCredentialError(
@@ -358,12 +379,12 @@ async def _asked(server_url: str, request: Any, *, bot: bool) -> dict[str, Any]:
         if exc.code == "NOT_JSON" and not bot:
             raise BridgeCredentialError(
                 f"{server_url} doesn't answer as a Zulip server does. Check the "
-                "address: it's the site in the bot's zuliprc."
+                "address: it's the one you open Zulip at."
             ) from exc
         if not bot:
             raise BridgeCredentialError(
                 f"Zulip at {server_url} answered: {exc.msg}. Check the address: "
-                "it's the site in the bot's zuliprc."
+                "it's the one you open Zulip at."
             ) from exc
         code = zulip_client.refusal_code(exc)
         if code == "INVALID_API_KEY":
@@ -384,3 +405,321 @@ async def _asked(server_url: str, request: Any, *, bot: bool) -> dict[str, Any]:
             ) from exc
         raise BridgeCredentialError(f"Zulip refused the bot: {exc.msg}") from exc
     return answer
+
+
+# ── Switch making the bot ────────────────────────────────────────────────────
+
+_ACCOUNT_KEY_WHERE = (
+    "Download your zuliprc again, under Personal settings, Account & privacy, API key."
+)
+ACCOUNT_WRONG_KEY = (
+    "Zulip doesn't accept that email and API key together. " + _ACCOUNT_KEY_WHERE
+)
+ACCOUNT_IS_A_BOT = (
+    "This is a bot's zuliprc. Give the zuliprc of your own account, from "
+    "Personal settings, Account & privacy, or connect the bot as one you made."
+)
+ACCOUNT_IS_A_GUEST = (
+    "You're a guest in this Zulip organization, and guests can't make bots. "
+    "Ask a member or an admin to connect Switch."
+)
+ACCOUNT_DEACTIVATED = (
+    "This account is deactivated in Zulip. Use the zuliprc of someone active "
+    "in the organization."
+)
+BOT_AND_NEW_BOT = (
+    "Give either a name for the bot Switch makes or the email and key of a bot "
+    "you made, not both."
+)
+NEW_BOT_NEEDS_ACCOUNT = (
+    "Switch makes the bot with your own Zulip account: give your account's "
+    "email and API key, from your zuliprc, with the bot's name."
+)
+
+#: What Zulip answers a bot whose address is taken, by any account,
+#: deactivated ones too (`EmailAlreadyInUseError`).
+_ADDRESS_TAKEN = "Email is already in use."
+#: How many addresses Switch tries for a bot it makes, `<name>-bot@…`, then
+#: `<name>-2-bot@…` and on: a deactivated bot keeps its address.
+ADDRESS_TRIES = 10
+#: The longest a short name is made from the bot's name.
+_SHORT_NAME_LIMIT = 40
+#: The picture a bot Switch makes is given: Switch's own.
+_PICTURE = Path(__file__).parent / "switch-bot.png"
+
+
+@dataclass(frozen=True)
+class MadeBot:
+    """A Generic bot Switch made with a person's account."""
+
+    user_id: int
+    email: str
+    api_key: str
+
+
+def bot_short_name(name: str, attempt: int) -> str:
+    """The short name, from which Zulip makes the bot's address, of the
+    `attempt`th try (from 0) at making a bot named `name`: the name in
+    lowercase letters, digits and dashes, or `switch` where none are left or
+    it would read as an agent's bot."""
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:_SHORT_NAME_LIMIT]
+    slug = slug.strip("-")
+    if not slug or is_agent_bot_email(f"{slug}-bot@x"):
+        slug = "switch"
+    return slug if attempt == 0 else f"{slug}-{attempt + 1}"
+
+
+def account_refusal(me: dict[str, Any]) -> str | None:
+    """Why the account `me` (`GET /users/me`) can't make the Switch bot, or
+    None: Zulip lets only people who aren't guests make bots."""
+    if me.get("is_bot"):
+        return ACCOUNT_IS_A_BOT
+    if me.get("role") == _GUEST_ROLE:
+        return ACCOUNT_IS_A_GUEST
+    return None
+
+
+def _account_refused(exc: ZulipError) -> str:
+    code = zulip_client.refusal_code(exc)
+    if code == "INVALID_API_KEY":
+        return ACCOUNT_WRONG_KEY
+    if code == "USER_DEACTIVATED":
+        return ACCOUNT_DEACTIVATED
+    return f"Zulip refused your email and API key: {exc.msg}. {_ACCOUNT_KEY_WHERE}"
+
+
+async def _account_asked(server_url: str, request: Any) -> dict[str, Any]:
+    """`_asked` for a call with a person's account, its refusals said about
+    that account rather than a bot."""
+    try:
+        return await _asked(server_url, request, bot=True)
+    except BridgeCredentialError as exc:
+        cause = exc.__cause__
+        if not isinstance(cause, ZulipError) or zulip_client.refusal_code(
+            cause
+        ) not in ("INVALID_API_KEY", "USER_DEACTIVATED"):
+            raise
+        raise BridgeCredentialError(_account_refused(cause)) from cause
+
+
+async def _supported_server(
+    server_url: str, outbound_policy: OutboundPolicy
+) -> ZulipServerInfo:
+    info = await server_info(server_url, outbound_policy=outbound_policy)
+    if not info.supported:
+        raise BridgeCredentialError(version_refusal(info))
+    if info.realm_url != server_url:
+        raise BridgeCredentialError(address_refusal(server_url, info.realm_url))
+    return info
+
+
+async def check_account(
+    server_url: str, email: str, api_key: str, *, outbound_policy: OutboundPolicy
+) -> ZulipAccountCheck:
+    """A person's account, from their zuliprc, checked as one Switch can make
+    the bot with, and the turn mode the organization gives. Stores nothing,
+    and leaves no event queue behind."""
+    try:
+        new = ZulipNewBot.model_validate(
+            {
+                "server_url": server_url,
+                "owner_email": email,
+                "owner_api_key": api_key,
+                NEW_BOT_NAME: "Switch",
+            }
+        )
+    except ValidationError as exc:
+        raise BridgeCredentialError(_first_error(exc)) from exc
+    info = await _supported_server(new.server_url, outbound_policy)
+    async with zulip_client.account_client(
+        new.server_url, new.owner_email, new.owner_api_key, outbound_policy
+    ) as http:
+        me = await _account_asked(new.server_url, call(http, "GET", "/api/v1/users/me"))
+        refusal = account_refusal(me)
+        if refusal is not None:
+            raise BridgeCredentialError(refusal)
+        mode = await _turn_mode(new.server_url, http)
+    return ZulipAccountCheck(
+        server=info, full_name=str(me.get("full_name") or ""), turn_mode=mode
+    )
+
+
+def _not_made(exc: ZulipError, name: str, realm: ZulipServerInfo) -> str:
+    """Why Zulip didn't make the bot named `name`, for the person."""
+    if exc.msg == "Name is already in use.":
+        return (
+            f'Zulip already has an account named "{name}". Give the bot another name.'
+        )
+    if exc.msg == "Unique names required in this organization.":
+        return (
+            f"{realm.realm_name} needs every name to be unique, and an account "
+            f'there, perhaps a deactivated one, is already named "{name}". Give '
+            "the bot another name."
+        )
+    if exc.msg == "Insufficient permission":
+        return (
+            f"Zulip doesn't let your account make bots in {realm.realm_name}: an "
+            "admin decides who can, under Organization settings, Permissions. "
+            "Ask an admin to connect Switch, or to make a Generic bot you can "
+            "connect instead."
+        )
+    return f"Zulip didn't make the bot: {exc.msg}"
+
+
+async def make_bot(new: ZulipNewBot, *, outbound_policy: OutboundPolicy) -> MadeBot:
+    """Make a Generic bot named `new.new_bot_name`, owned by the account
+    `new` names, at the first free address, with Switch's picture.
+
+    Raises `BridgeCredentialError` with a sentence for the person where
+    Zulip makes none. A bot made and then not read back is taken back."""
+    realm = await _supported_server(new.server_url, outbound_policy)
+    async with zulip_client.account_client(
+        new.server_url, new.owner_email, new.owner_api_key, outbound_policy
+    ) as http:
+        me = await _account_asked(new.server_url, call(http, "GET", "/api/v1/users/me"))
+        refusal = account_refusal(me)
+        if refusal is not None:
+            raise BridgeCredentialError(refusal)
+        made: dict[str, Any] | None = None
+        for attempt in range(ADDRESS_TRIES):
+            try:
+                made = await _account_asked(
+                    new.server_url,
+                    call(
+                        http,
+                        "POST",
+                        "/api/v1/bots",
+                        data={
+                            "full_name": new.new_bot_name,
+                            "short_name": bot_short_name(new.new_bot_name, attempt),
+                            "bot_type": str(GENERIC_BOT),
+                        },
+                    ),
+                )
+            except BridgeCredentialError as exc:
+                cause = exc.__cause__
+                if not isinstance(cause, ZulipError):
+                    raise
+                if cause.msg == _ADDRESS_TAKEN:
+                    continue
+                raise BridgeCredentialError(
+                    _not_made(cause, new.new_bot_name, realm)
+                ) from cause
+            break
+        if made is None:
+            raise BridgeCredentialError(
+                f"Zulip already has accounts at every address Switch tried for "
+                f'a bot named "{new.new_bot_name}". Give the bot another name.'
+            )
+        user_id = int(made["user_id"])
+        try:
+            found = await _account_asked(
+                new.server_url, call(http, "GET", f"/api/v1/users/{user_id}")
+            )
+            bot = MadeBot(
+                user_id=user_id,
+                email=str(found["user"]["email"]),
+                api_key=str(made["api_key"]),
+            )
+            await _give_picture(new.server_url, http, bot)
+        except BaseException:
+            try:
+                await unmake_bot(new, user_id, outbound_policy=outbound_policy)
+            except Exception:
+                logger.exception(
+                    "Zulip bot %s, made for a new connection and not read back, "
+                    "could not be taken back; it is left active",
+                    user_id,
+                )
+            raise
+    logger.info(
+        "Made Zulip bot %s (user %s) for a new connection to %s",
+        new.new_bot_name,
+        bot.user_id,
+        new.server_url,
+    )
+    return bot
+
+
+async def _give_picture(server_url: str, http: httpx.AsyncClient, bot: MadeBot) -> None:
+    """Switch's picture for the bot. A bot works without one, so a refusal
+    is logged rather than raised, and the bot keeps Zulip's own."""
+    try:
+        await call(
+            http,
+            "PATCH",
+            f"/api/v1/bots/{bot.user_id}",
+            files={"file": ("switch.png", _PICTURE.read_bytes(), "image/png")},
+        )
+    except (ZulipError, httpx.HTTPError, OutboundURLRefused) as exc:
+        logger.warning(
+            "Zulip at %s didn't take Switch's picture for bot %s, which keeps "
+            "Zulip's own: %s",
+            server_url,
+            bot.user_id,
+            exc,
+        )
+
+
+async def unmake_bot(
+    new: ZulipNewBot, user_id: int, *, outbound_policy: OutboundPolicy
+) -> None:
+    """Take back a bot Switch made for a connection that wasn't kept:
+    renamed out of the way first, so an organization that requires unique
+    names doesn't keep its name from the next try, then deactivated."""
+    unused = f"{new.new_bot_name[: NAME_LIMIT - 20]} (unused {user_id})"
+    async with zulip_client.account_client(
+        new.server_url, new.owner_email, new.owner_api_key, outbound_policy
+    ) as http:
+        try:
+            await call(
+                http, "PATCH", f"/api/v1/bots/{user_id}", data={"full_name": unused}
+            )
+        except (ZulipError, httpx.HTTPError, OutboundURLRefused) as exc:
+            logger.warning(
+                "Could not rename Zulip bot %s, made for a connection that "
+                "wasn't kept, before deactivating it: %s",
+                user_id,
+                exc,
+            )
+        await call(http, "DELETE", f"/api/v1/bots/{user_id}")
+    logger.warning(
+        "Deactivated Zulip bot %s at %s, made for a connection that wasn't kept",
+        user_id,
+        new.server_url,
+    )
+
+
+async def provisioned(
+    connection_config: dict[str, object], *, outbound_policy: OutboundPolicy
+) -> ProvisionedConfig:
+    """The connection's settings with the Switch bot made, where they name
+    one to make (`NEW_BOT_NAME`) instead of a bot made in Zulip: the person's
+    account makes it, and stays the agent bots owner, so each agent gets a
+    bot of its own too. Settings that name none are returned as they are."""
+    if NEW_BOT_NAME not in connection_config:
+        return ProvisionedConfig(config=connection_config, undo=None)
+    if any(connection_config.get(key) for key in ("bot_email", "api_key")):
+        raise BridgeCredentialError(BOT_AND_NEW_BOT)
+    if not all(connection_config.get(key) for key in ("owner_email", "owner_api_key")):
+        raise BridgeCredentialError(NEW_BOT_NEEDS_ACCOUNT)
+    try:
+        new = ZulipNewBot.model_validate(connection_config)
+    except ValidationError as exc:
+        raise BridgeCredentialError(_first_error(exc)) from exc
+    bot = await make_bot(new, outbound_policy=outbound_policy)
+    config = {
+        key: value for key, value in connection_config.items() if key != NEW_BOT_NAME
+    }
+    config.update(
+        server_url=new.server_url,
+        bot_email=bot.email,
+        api_key=bot.api_key,
+        owner_email=new.owner_email,
+        owner_api_key=new.owner_api_key,
+    )
+
+    async def undo() -> None:
+        await unmake_bot(new, bot.user_id, outbound_policy=outbound_policy)
+
+    return ProvisionedConfig(config=config, undo=undo)

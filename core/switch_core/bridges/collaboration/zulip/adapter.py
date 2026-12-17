@@ -63,6 +63,7 @@ from switch_core.bridges.collaboration.adapter import (
     PlatformRefused,
     PlatformThrottled,
     PrivateNoticeRefused,
+    ProvisionedConfig,
     RefusalKind,
     RequestCard,
     RichContent,
@@ -143,6 +144,8 @@ from switch_core.bridges.collaboration.zulip.client import (
     zulip_error_in,
 )
 from switch_core.bridges.collaboration.zulip.config import (
+    NEW_BOT_NAME,
+    ZulipAccountCheck,
     ZulipConnectionConfig,
     ZulipServerInfo,
     ZulipSetupCheck,
@@ -262,6 +265,11 @@ KEY_NEEDED = (
 OWNER_KEY_NEEDED = (
     "Changing the agent bots owner needs that account's API key too. Paste "
     "its zuliprc again."
+)
+
+NEW_BOT_ON_EDIT = (
+    "Switch makes a bot only when Zulip is connected. To use another bot, "
+    "give its email and API key, or connect Zulip again as a new messaging app."
 )
 
 MOVE_REFUSED = (
@@ -693,6 +701,34 @@ class ZulipAdapter(PlatformAdapter):
         )
 
     @classmethod
+    async def check_account(
+        cls,
+        server_url: str,
+        email: str,
+        api_key: str,
+        *,
+        outbound_policy: OutboundPolicy,
+    ) -> ZulipAccountCheck:
+        """A person's account checked as one Switch can make the bot with,
+        for the guided setup, and the turn mode the organization gives."""
+        return await setup.check_account(
+            server_url,
+            email,
+            api_key,
+            outbound_policy=outbound_policy,
+        )
+
+    @classmethod
+    async def provision(
+        cls, connection_config: dict[str, object], *, outbound_policy: OutboundPolicy
+    ) -> ProvisionedConfig:
+        """The Switch bot, made with the person's own account where the
+        connection names a bot to make rather than one made in Zulip."""
+        return await setup.provisioned(
+            connection_config, outbound_policy=outbound_policy
+        )
+
+    @classmethod
     async def verify_credentials(
         cls,
         connection_config: dict[str, object],
@@ -731,7 +767,11 @@ class ZulipAdapter(PlatformAdapter):
         links and channel bindings would name other people and channels
         there. Another bot of the same organization needs the API key too,
         since the stored key is never sent for another bot, and another agent
-        bots owner its own key, for the same reason."""
+        bots owner its own key, for the same reason. A bot to make
+        (`NEW_BOT_NAME`) is refused, as Switch makes one only when a
+        connection is registered, rather than stored and ignored."""
+        if NEW_BOT_NAME in changes:
+            return NEW_BOT_ON_EDIT
         if "server_url" in changes and _another_server(
             current.get("server_url"), changes["server_url"]
         ):

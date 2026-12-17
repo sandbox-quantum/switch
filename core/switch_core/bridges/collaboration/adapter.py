@@ -648,6 +648,16 @@ def gone_for_certain(adapter: object, exc: BaseException) -> bool:
     return certain is not None and bool(certain(exc))
 
 
+@dataclass(frozen=True)
+class ProvisionedConfig:
+    """A connection's settings once what they asked Switch to make on the
+    platform is made (`PlatformAdapter.provision`), and how to take it back
+    should the connection not be kept; None where nothing was made."""
+
+    config: dict[str, object]
+    undo: Callable[[], Awaitable[None]] | None
+
+
 class PlatformAdapter(ABC):
     #: The platform as a person names it — "Microsoft Teams", not "teams".
     #:
@@ -1395,6 +1405,19 @@ class PlatformAdapter(ABC):
         the event loop that carries every live client in switch-core.
         """
         return connection_config
+
+    @classmethod
+    async def provision(
+        cls, connection_config: dict[str, object], *, outbound_policy: OutboundPolicy
+    ) -> ProvisionedConfig:
+        """Make on the platform what a new connection asks Switch to make for
+        it, such as its bot, and fill it into the settings.
+
+        Called once, when a bridge is registered, after `prepare_config` and
+        before anything is checked or stored. Where the connection then fails
+        to register, its `undo` is awaited, so nothing made for a connection
+        that never existed is left behind. Nothing is made by default."""
+        return ProvisionedConfig(config=connection_config, undo=None)
 
     @classmethod
     def edit_needs_credentials(

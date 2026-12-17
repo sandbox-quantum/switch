@@ -1247,6 +1247,43 @@ class CollaborationBridgeLifecycleService:
         # the validated form — not the raw request — so a value minted here is
         # stored once and never re-derived.
         connection_config = await adapter_cls.prepare_config(connection_config)
+        provisioned = await adapter_cls.provision(
+            connection_config, outbound_policy=self._config.outbound_policy
+        )
+        try:
+            return await self._register_provisioned(
+                adapter_cls=adapter_cls,
+                config_cls=config_cls,
+                bridge_type=bridge_type,
+                display_name=display_name,
+                connection_config=provisioned.config,
+                channel_creation_enabled=channel_creation_enabled,
+                preconfigured=preconfigured,
+            )
+        except BaseException:
+            if provisioned.undo is not None:
+                try:
+                    await provisioned.undo()
+                except Exception:
+                    logger.exception(
+                        "A %s connection failed after Switch made what it asked "
+                        "for on the platform, and Switch could not take that "
+                        "back; it is left there",
+                        bridge_type,
+                    )
+            raise
+
+    async def _register_provisioned(
+        self,
+        *,
+        adapter_cls: type[PlatformAdapter],
+        config_cls: type[BridgeConnectionConfig],
+        bridge_type: str,
+        display_name: str,
+        connection_config: dict[str, object],
+        channel_creation_enabled: bool,
+        preconfigured: bool,
+    ) -> CollaborationBridge:
         validated = config_cls.model_validate(connection_config)
         connection_config = validated.model_dump(mode="json")
 

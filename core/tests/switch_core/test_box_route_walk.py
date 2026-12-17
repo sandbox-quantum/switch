@@ -173,6 +173,7 @@ NOT_BOX_ROUTES = {
     ("gateway", "POST", "/collaborations/{bridge_id}/restart"),
     ("gateway", "POST", "/collaborations/setup/zulip/server"),
     ("gateway", "POST", "/collaborations/setup/zulip/check"),
+    ("gateway", "POST", "/collaborations/setup/zulip/account"),
     ("gateway", "POST", "/custom-connectors"),
     ("gateway", "POST", "/custom-connectors/icon"),
     ("gateway", "POST", "/custom-connectors/inspect"),

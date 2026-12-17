@@ -1,17 +1,20 @@
 import { z } from 'zod';
 import type {
   ZulipAccount,
+  ZulipAccountChecked,
+  ZulipAccountToCheck,
   ZulipBot,
   ZulipBotChecked,
   ZulipServerInfo,
 } from '../contracts/switch-servers';
 
 /**
- * The wire shapes of checking a Zulip bot of your own before connecting it
- * (`/gateway/collaborations/setup/zulip/server` and `…/zulip/check`), and of
- * changing an existing connection's agent bots owner, read and written the
- * same way by Console and the dashboard. Neither check stores anything, and
- * no route answers with a key.
+ * The wire shapes of the checks before connecting Zulip
+ * (`/gateway/collaborations/setup/zulip/server`, `…/zulip/account` for the
+ * account Switch makes its bot with, and `…/zulip/check` for a bot of your
+ * own), and of changing an existing connection's agent bots owner, read and
+ * written the same way by Console and the dashboard. No check stores
+ * anything, and no route answers with a key.
  */
 
 const serverJson = z.object({
@@ -20,6 +23,11 @@ const serverJson = z.object({
   zulip_version: z.string(),
   feature_level: z.number(),
   supported: z.boolean(),
+});
+
+const accountJson = serverJson.extend({
+  full_name: z.string(),
+  turn_mode: z.enum(['live', 'reactions']),
 });
 
 const checkedJson = serverJson.extend({
@@ -33,6 +41,12 @@ const checkedJson = serverJson.extend({
 /** The body that asks about an organization. */
 export function zulipServerBody(serverUrl: string): Record<string, string> {
   return { server_url: serverUrl };
+}
+
+/** The body that checks the account Switch is to make its bot with. It carries the key: do
+ * not log it. */
+export function zulipAccountBody(account: ZulipAccountToCheck): Record<string, string> {
+  return { server_url: account.serverUrl, email: account.email, api_key: account.apiKey };
 }
 
 /** The body that checks a bot, and the agent bots owner where one is given. It carries
@@ -91,4 +105,11 @@ export function zulipBotCheckedFromJson(json: unknown): ZulipBotChecked {
     agentBotsOwnerName: body.agent_bots_owner_name,
     turnMode: body.turn_mode,
   };
+}
+
+/** An account Switch can make its bot with. Throws on a body that is not one, a turn mode it
+ * does not know included. */
+export function zulipAccountCheckedFromJson(json: unknown): ZulipAccountChecked {
+  const body = accountJson.parse(json);
+  return { ...serverInfo(body), fullName: body.full_name, turnMode: body.turn_mode };
 }

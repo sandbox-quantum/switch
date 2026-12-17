@@ -185,6 +185,9 @@ class FakeZulip:
         # Whether a member may add others to a channel they are in, as
         # Zulip's default lets them.
         self.members_add_subscribers = True
+        # Whether a member may make bots, as Zulip's default
+        # `can_create_bots_group` lets them; admins always may here.
+        self.members_make_bots = True
         # Direct messages to accounts other than the bot, unread, by account.
         self.dm_unread: dict[int, set[int]] = {}
         # An organization admin sees every channel, private ones it is not in
@@ -1333,13 +1336,20 @@ class FakeZulip:
             return error("BAD_REQUEST", "Not allowed for guest users")
         if request.headers.get("content-type", "").startswith("multipart/"):
             data = _multipart_fields(request)
+        # In the order Zulip's `add_bot_backend` checks: the name against
+        # every account where names must be unique, the address, the name
+        # against active accounts, then whether the maker may make bots.
         name = data["full_name"]
         refused = self._name_refused(name, but=None)
-        if refused is not None:
+        if refused == "Unique names required in this organization.":
             return error("BAD_REQUEST", refused)
         email = f"{data['short_name']}-bot@zulip.example.com"
         if any(u["email"] == email for u in self.users.values()):
             return error("BAD_REQUEST", "Email is already in use.")
+        if refused is not None:
+            return error("BAD_REQUEST", refused)
+        if not self.members_make_bots and maker.get("role", _MEMBER) > ADMIN:
+            return error("BAD_REQUEST", "Insufficient permission")
         user_id = next(self._bot_ids)
         self.add_user(
             user_id,

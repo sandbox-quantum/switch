@@ -59,6 +59,8 @@ export function OwnAppGuide({
           host={{
             scope: workspaceId,
             checkServer: (serverUrl) => rpc.workspaces.checkZulipServer({ workspaceId, serverUrl }),
+            checkAccount: (account) =>
+              rpc.workspaces.checkZulipAccount({ workspaceId, ...account }),
             checkBot: (bot) => rpc.workspaces.checkZulipBot({ workspaceId, ...bot }),
             docsUrl: bridgeSetupDocsUrl('zulip'),
             openExternal: openExternalUrl,

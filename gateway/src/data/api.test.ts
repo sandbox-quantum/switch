@@ -6,6 +6,7 @@ import {
   claimBridgeIdentity,
   changePassword,
   checkSlackTokens,
+  checkZulipAccount,
   checkZulipBot,
   checkZulipServer,
   createApiKey,
@@ -457,6 +458,15 @@ describe("a check the server makes with a platform", () => {
 
   it.each([
     ["checkZulipServer", () => checkZulipServer("https://zulip.example.com")],
+    [
+      "checkZulipAccount",
+      () =>
+        checkZulipAccount({
+          serverUrl: "https://zulip.example.com",
+          email: "grace@zulip.example.com",
+          apiKey: "not-a-real-owner-key",
+        }),
+    ],
     [
       "checkZulipBot",
       () =>

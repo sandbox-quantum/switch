@@ -1,6 +1,7 @@
-"""The two checks the connect-your-own-Zulip-bot form makes before anything is
-stored: the organization at an address, and a bot's email and key. Zulip
-itself is stood in for at the adapter's classmethods, which own the calls."""
+"""The checks the connect-Zulip form makes before anything is stored: the
+organization at an address, the person's account Switch makes its bot with,
+and a bot's email and key. Zulip itself is stood in for at the adapter's
+classmethods, which own the calls."""
 
 from __future__ import annotations
 
@@ -11,12 +12,21 @@ from fastapi import HTTPException
 
 from switch_core.bridges.collaboration.models import BridgeCredentialError
 from switch_core.bridges.collaboration.zulip.adapter import (
+    ZulipAccountCheck,
     ZulipAdapter,
     ZulipServerInfo,
     ZulipSetupCheck,
 )
-from switch_core.gateway.collaborations import check_zulip_bot, check_zulip_server
-from switch_core.gateway.schemas import ZulipBotCheck, ZulipServerCheck
+from switch_core.gateway.collaborations import (
+    check_zulip_account,
+    check_zulip_bot,
+    check_zulip_server,
+)
+from switch_core.gateway.schemas import (
+    ZulipAccountCheckRequest,
+    ZulipBotCheck,
+    ZulipServerCheck,
+)
 from switch_core.outbound import OutboundPolicy
 from tests.switch_core.gateway.test_collaborations_authz import _admin
 
@@ -214,6 +224,81 @@ async def test_a_server_that_does_not_offer_zulip_checks_nothing() -> None:
     with pytest.raises(HTTPException) as refused:
         await check_zulip_server(
             ZulipServerCheck(server_url="https://zulip.example.com"),
+            _admin(),
+            _Config(),  # type: ignore[arg-type]
+            _Lifecycle(offered=False),  # type: ignore[arg-type]
+        )
+
+    assert refused.value.status_code == 404
+
+
+async def test_the_account_check_never_returns_the_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    given: list[tuple[str, str, str]] = []
+
+    async def check_account(
+        server_url: str, email: str, api_key: str, *, outbound_policy: Any
+    ) -> ZulipAccountCheck:
+        given.append((server_url, email, api_key))
+        return ZulipAccountCheck(server=_INFO, full_name="Grace", turn_mode="live")
+
+    monkeypatch.setattr(ZulipAdapter, "check_account", check_account)
+
+    answer = await check_zulip_account(
+        ZulipAccountCheckRequest(
+            server_url=" https://zulip.example.com ",
+            email=" grace@example.com ",
+            api_key=f" {_KEY} ",  # type: ignore[arg-type]
+        ),
+        _admin(),
+        _Config(),  # type: ignore[arg-type]
+        _Lifecycle(offered=True),  # type: ignore[arg-type]
+    )
+
+    assert given == [("https://zulip.example.com", "grace@example.com", _KEY)]
+    assert answer.full_name == "Grace"
+    assert answer.realm_url == "https://zulip.example.com"
+    assert answer.turn_mode == "live"
+    assert _KEY not in answer.model_dump_json()
+
+
+async def test_an_account_refusal_is_its_sentence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check_account(
+        server_url: str, email: str, api_key: str, *, outbound_policy: Any
+    ) -> ZulipAccountCheck:
+        raise BridgeCredentialError("This is a bot's zuliprc.")
+
+    monkeypatch.setattr(ZulipAdapter, "check_account", check_account)
+
+    with pytest.raises(HTTPException) as refused:
+        await check_zulip_account(
+            ZulipAccountCheckRequest(
+                server_url="https://zulip.example.com",
+                email="switch-bot@zulip.example.com",
+                api_key=_KEY,  # type: ignore[arg-type]
+            ),
+            _admin(),
+            _Config(),  # type: ignore[arg-type]
+            _Lifecycle(offered=True),  # type: ignore[arg-type]
+        )
+
+    assert (refused.value.status_code, refused.value.detail) == (
+        422,
+        "This is a bot's zuliprc.",
+    )
+
+
+async def test_a_server_that_does_not_offer_zulip_checks_no_account() -> None:
+    with pytest.raises(HTTPException) as refused:
+        await check_zulip_account(
+            ZulipAccountCheckRequest(
+                server_url="https://zulip.example.com",
+                email="grace@example.com",
+                api_key=_KEY,  # type: ignore[arg-type]
+            ),
             _admin(),
             _Config(),  # type: ignore[arg-type]
             _Lifecycle(offered=False),  # type: ignore[arg-type]

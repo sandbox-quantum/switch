@@ -1807,6 +1807,52 @@ export class SwitchClient {
     });
   }
 
+  /**
+   * `POST /gateway/collaborations/setup/zulip/account` — whether a person's
+   * Zulip account can make the Switch bot, their name and the turn mode.
+   * Stores nothing. Admin only.
+   */
+  async checkZulipAccount(account: {
+    serverUrl: string;
+    email: string;
+    apiKey: string;
+  }): Promise<Record<string, unknown>> {
+    return this.gateway('POST', '/collaborations/setup/zulip/account', {
+      server_url: account.serverUrl,
+      email: account.email,
+      api_key: account.apiKey,
+    });
+  }
+
+  /**
+   * `POST /gateway/collaborations` — connect a messaging app with the
+   * settings given, neither the default nor allowed to create channels.
+   * Admin only.
+   */
+  async connectMessagingApp(
+    bridgeType: string,
+    displayName: string,
+    connectionConfig: Record<string, unknown>
+  ): Promise<Record<string, unknown> & { bridge_id: string }> {
+    return this.gateway('POST', '/collaborations', {
+      bridge_type: bridgeType,
+      display_name: displayName,
+      connection_config: connectionConfig,
+      set_as_default: false,
+      channel_creation_enabled: false,
+    });
+  }
+
+  /** `DELETE /gateway/collaborations/{bridge_id}`, rooms on it and all. Admin only. */
+  async deleteMessagingApp(bridgeId: string): Promise<void> {
+    await this.gateway('DELETE', `/collaborations/${encodeURIComponent(bridgeId)}`);
+  }
+
+  /** `GET /gateway/collaborations`: every messaging app connected, by id and type. */
+  async messagingApps(): Promise<{ bridge_id: string; bridge_type: string }[]> {
+    return this.gateway('GET', '/collaborations');
+  }
+
   /** `GET /gateway/agents/{agent_id}`: the rooms the agent's detail lists. */
   async agentDetailRooms(agentId: string): Promise<AgentRoomMembership[]> {
     const detail = await this.gateway<{ rooms: RawAgentRoomMembership[] }>(

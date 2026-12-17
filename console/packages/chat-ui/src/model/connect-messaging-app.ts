@@ -217,7 +217,9 @@ export function isGuidedPlatform(key: string | null | undefined): key is GuidedP
  * on a server's own app they are, even where a shared app makes them optional. */
 export const GUIDE_REQUIRED_FIELDS: Record<GuidedPlatform, readonly string[]> = {
   slack: ['bot_token', 'app_token'],
-  zulip: ['server_url', 'bot_email', 'api_key'],
+  // The guide fills in the address only once everything the way chosen needs
+  // checks out: a bot made in Zulip, or the account and name Switch makes one with.
+  zulip: ['server_url'],
 };
 
 /** The fields the guide fills in itself, which the form does not ask for. */
@@ -230,5 +232,5 @@ export const GUIDE_FILLED_FIELDS: Record<GuidedPlatform, readonly string[]> = {
  * find it, so the form does not ask for them again below. */
 export const GUIDE_ASKED_FIELDS: Record<GuidedPlatform, readonly string[]> = {
   slack: ['bot_token', 'app_token'],
-  zulip: ['bot_email', 'api_key', 'owner_email', 'owner_api_key'],
+  zulip: ['bot_email', 'api_key', 'owner_email', 'owner_api_key', 'new_bot_name'],
 };

@@ -10,6 +10,8 @@ import {
 } from "@switch-console/chat-ui/client/decision-routing-wire";
 import type { RoomAutoRouteJson, RoomRoutingJson } from "@switch-console/chat-ui/client/room-settings-client";
 import {
+  zulipAccountBody,
+  zulipAccountCheckedFromJson,
   zulipAgentBotsBody,
   zulipBotBody,
   zulipBotCheckedFromJson,
@@ -19,6 +21,8 @@ import {
 import type { CustomConnectorFacts } from "@switch-console/chat-ui/contracts/connectors";
 import type {
   ZulipAccount,
+  ZulipAccountChecked,
+  ZulipAccountToCheck,
   ZulipBot,
   ZulipBotChecked,
   ZulipServerInfo,
@@ -1285,6 +1289,14 @@ export async function checkSlackTokens(
 export async function checkZulipServer(serverUrl: string): Promise<ZulipServerInfo> {
   return zulipServerInfoFromJson(
     await ownAppCheck<unknown>("/collaborations/setup/zulip/server", zulipServerBody(serverUrl)),
+  );
+}
+
+/** Whether a person's Zulip account can make the Switch bot, the person's name and the turn mode. A refusal says
+ * what is wrong with the account. */
+export async function checkZulipAccount(account: ZulipAccountToCheck): Promise<ZulipAccountChecked> {
+  return zulipAccountCheckedFromJson(
+    await ownAppCheck<unknown>("/collaborations/setup/zulip/account", zulipAccountBody(account)),
   );
 }
 

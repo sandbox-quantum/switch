@@ -177,3 +177,34 @@ export function readZuliprc(text: string, whose: ZuliprcOf): ZuliprcRead {
   if (site.kind === 'refused') return refused(site.reason);
   return { kind: 'read', zuliprc: { email, key, site: site.url } };
 }
+
+/** What Zulip refuses in a name (`UserProfile.NAME_INVALID_CHARS`), and its longest. */
+const NAME_REFUSED = new Set(['*', '`', '\\', '>', '"', '@']);
+const NAME_LIMIT = 100;
+
+function nameCharacterAllowed(character: string): boolean {
+  if (/[\p{Cc}\p{Cs}]/u.test(character)) return false;
+  const code = character.codePointAt(0) ?? 0;
+  return !(code >= 0xfdd0 && code <= 0xfdef) && (code & 0xfffe) !== 0xfffe;
+}
+
+/**
+ * Why Zulip would refuse `name` for the bot Switch makes, whatever else the
+ * organization holds, in the server's words; null where it takes it. The
+ * server checks again, and Zulip says whether another account holds the name.
+ */
+export function zulipBotNameRefusal(name: string): string | null {
+  const named = name.trim();
+  if (named === '') return "Give the bot a name: it's the name people tag to reach your agents.";
+  const characters = Array.from(named);
+  if (characters.length > NAME_LIMIT) {
+    return `The bot's name can be at most ${NAME_LIMIT} characters.`;
+  }
+  const refused = [...new Set(characters.filter((c) => NAME_REFUSED.has(c)))].sort();
+  if (refused.length > 0) return `Zulip doesn't allow ${refused.join(' ')} in a name.`;
+  if (!characters.every(nameCharacterAllowed)) {
+    return "The bot's name has a character Zulip doesn't allow in a name.";
+  }
+  if (/\|\p{Nd}+$/u.test(named)) return "Zulip doesn't allow a name that ends in | and a number.";
+  return null;
+}

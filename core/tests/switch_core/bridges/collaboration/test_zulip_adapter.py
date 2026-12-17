@@ -281,7 +281,7 @@ async def test_an_address_zulip_refuses_names_the_address_not_the_bot(
         await ZulipAdapter.server_info(SERVER, outbound_policy=OutboundPolicy.parse(""))
     assert str(refused.value) == (
         f"Zulip at {SERVER} answered: Invalid subdomain. Check the address: "
-        "it's the site in the bot's zuliprc."
+        "it's the one you open Zulip at."
     )
 
 

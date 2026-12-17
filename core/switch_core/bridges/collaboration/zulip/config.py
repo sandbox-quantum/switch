@@ -3,12 +3,14 @@ about the organization and the bot before it connects."""
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from switch_core.bridges.collaboration.models import BridgeConnectionConfig
 
@@ -24,6 +26,62 @@ MIN_VERSION = "11.0"
 GENERIC_BOT = 1
 
 TurnMode = Literal["live", "reactions"]
+
+#: What Zulip refuses in a name (`UserProfile.NAME_INVALID_CHARS`), its
+#: longest, and an ending it bans as looking like a mention's user id.
+NAME_REFUSED = frozenset('*`\\>"@')
+NAME_LIMIT = 100
+ENDS_LIKE_A_MENTION_ID = re.compile(r"\|\d+$")
+
+#: The connect form's field naming the bot Switch is to make with the
+#: person's own account, where nobody made one in Zulip
+#: (`ZulipAdapter.provision`). Never stored: the bot's email and key are.
+NEW_BOT_NAME = "new_bot_name"
+
+
+def printable(character: str) -> bool:
+    """Whether Zulip takes `character` in a name: anything but a control
+    character, half a surrogate pair, or a Unicode noncharacter."""
+    code = ord(character)
+    return (
+        unicodedata.category(character) not in ("Cc", "Cs")
+        and not 0xFDD0 <= code <= 0xFDEF
+        and code & 0xFFFE != 0xFFFE
+    )
+
+
+def name_refusal(name: str) -> str | None:
+    """Why Zulip would refuse `name` for a new bot whatever else the
+    organization holds (`check_full_name`), or None."""
+    named = name.strip()
+    if not named:
+        return "Give the bot a name: it's the name people tag to reach your agents."
+    if len(named) > NAME_LIMIT:
+        return f"The bot's name can be at most {NAME_LIMIT} characters."
+    refused = sorted({c for c in named if c in NAME_REFUSED})
+    if refused:
+        return f"Zulip doesn't allow {' '.join(refused)} in a name."
+    if not all(printable(c) for c in named):
+        return "The bot's name has a character Zulip doesn't allow in a name."
+    if ENDS_LIKE_A_MENTION_ID.search(named):
+        return "Zulip doesn't allow a name that ends in | and a number."
+    return None
+
+
+def _form_schema(schema: dict[str, Any]) -> None:
+    """The connect form asks for a bot's email and key only for a bot made
+    in Zulip: given a bot name and the person's own account instead, Switch
+    makes the bot."""
+    schema["required"] = ["server_url"]
+    schema["properties"][NEW_BOT_NAME] = {
+        "type": "string",
+        "title": "Bot name",
+        "description": (
+            "Leave the bot's email and key out and give this, with your own "
+            "account's email and key as the agent bots owner, for Switch to "
+            "make the Generic bot itself, owned by you."
+        ),
+    }
 
 
 def canonical_origin(value: str) -> str:
@@ -66,6 +124,8 @@ def _a_host_name(host: str, origin: str) -> bool:
 
 
 class ZulipConnectionConfig(BridgeConnectionConfig):
+    model_config = ConfigDict(hide_input_in_errors=True, json_schema_extra=_form_schema)
+
     server_url: str = Field(
         title="Server URL",
         description="Your Zulip organization's address, for example https://chat.example.com.",
@@ -149,6 +209,50 @@ class ZulipConnectionConfig(BridgeConnectionConfig):
         return self
 
 
+class ZulipNewBot(BaseModel):
+    """Connecting with Switch making the bot: the organization, the person's
+    own account, which makes it and goes on to make each agent's bot, and
+    the bot's name."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    server_url: str
+    owner_email: str
+    owner_api_key: str
+    new_bot_name: str
+
+    @field_validator("server_url")
+    @classmethod
+    def _an_https_origin(cls, value: str) -> str:
+        return canonical_origin(value)
+
+    @field_validator("owner_email")
+    @classmethod
+    def _an_email(cls, value: str) -> str:
+        email = value.strip()
+        if "@" not in email:
+            raise ValueError("Your account's email is the one in your zuliprc.")
+        return email
+
+    @field_validator("owner_api_key")
+    @classmethod
+    def _a_key(cls, value: str) -> str:
+        key = zuliprc_key(value)
+        if not key:
+            raise ValueError(
+                "Your account's API key is missing: it's the key in your zuliprc."
+            )
+        return key
+
+    @field_validator("new_bot_name")
+    @classmethod
+    def _a_name(cls, value: str) -> str:
+        refusal = name_refusal(value)
+        if refusal is not None:
+            raise ValueError(refusal)
+        return value.strip()
+
+
 def zuliprc_key(value: str) -> str:
     """The key, also when pasted as the zuliprc's `key=` line: a key is
     letters and digits, so never holds `=`."""
@@ -191,6 +295,15 @@ class ZulipSetupCheck:
     #: "live" where the organization lets anyone edit their messages at any
     #: time, so a turn's status message is edited as it moves; "reactions"
     #: everywhere else.
+    turn_mode: TurnMode
+
+
+@dataclass(frozen=True)
+class ZulipAccountCheck:
+    """A person's account, checked as the one Switch makes the bot with."""
+
+    server: ZulipServerInfo
+    full_name: str
     turn_mode: TurnMode
 
 

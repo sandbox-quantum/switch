@@ -103,6 +103,8 @@ from switch_core.gateway.schemas import (
     SlackTokensChecked,
     UnconfirmedLink,
     VerifyIdentitySessionRequest,
+    ZulipAccountChecked,
+    ZulipAccountCheckRequest,
     ZulipBotCheck,
     ZulipBotChecked,
     ZulipServerCheck,
@@ -449,6 +451,36 @@ async def check_zulip_server(
     except BridgeCredentialError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     return _server_checked(info)
+
+
+@router.post("/setup/zulip/account")
+async def check_zulip_account(
+    req: ZulipAccountCheckRequest,
+    _user: Annotated[User, Depends(require_tenant_admin)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
+    collab_lifecycle: Annotated[
+        CollaborationBridgeLifecycleService, Depends(get_collab_lifecycle)
+    ],
+) -> ZulipAccountChecked:
+    """Whether a person's Zulip email and key work and the account can make
+    the Switch bot (a person, not a guest, on a version of Zulip Switch
+    supports), with its name and how turns will show there. Stores nothing,
+    and never returns a key."""
+    _require_zulip(collab_lifecycle)
+    try:
+        checked = await ZulipAdapter.check_account(
+            req.server_url.strip(),
+            req.email.strip(),
+            req.api_key.get_secret_value().strip(),
+            outbound_policy=config.outbound_policy,
+        )
+    except BridgeCredentialError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return ZulipAccountChecked(
+        **_server_checked(checked.server).model_dump(),
+        full_name=checked.full_name,
+        turn_mode=checked.turn_mode,
+    )
 
 
 @router.post("/setup/zulip/check")

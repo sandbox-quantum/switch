@@ -16,6 +16,8 @@ import {
   roomTriageState,
 } from '@switch-console/chat-ui/client/room-settings-client';
 import {
+  zulipAccountBody,
+  zulipAccountCheckedFromJson,
   zulipAgentBotsBody,
   zulipBotBody,
   zulipBotCheckedFromJson,
@@ -45,6 +47,8 @@ import type {
 } from '@switch-console/chat-ui/contracts/room-settings';
 import type {
   ZulipAccount,
+  ZulipAccountChecked,
+  ZulipAccountToCheck,
   ZulipBot,
   ZulipBotChecked,
   ZulipServerInfo,
@@ -2984,6 +2988,27 @@ export async function checkZulipServer(
     ZULIP_SETUP_UNSUPPORTED
   );
   return zulipServerInfoFromJson(await res.json());
+}
+
+/**
+ * Whether a person's Zulip account, from their zuliprc, can make the Switch
+ * bot, the name Zulip gives the person, and how Switch will show progress in
+ * the organization. A refusal is raised with the server's own sentence. The
+ * key is not logged nor quoted in errors.
+ */
+export async function checkZulipAccount(
+  server: SwitchServer,
+  account: ZulipAccountToCheck
+): Promise<ZulipAccountChecked> {
+  // Asked only once the server check passed, so the route is there: a 404
+  // is the server's own sentence that it no longer offers Zulip.
+  const res = await ownAppCheck(
+    server,
+    '/collaborations/setup/zulip/account',
+    zulipAccountBody(account),
+    null
+  );
+  return zulipAccountCheckedFromJson(await res.json());
 }
 
 /**

@@ -3207,6 +3207,18 @@ class ZulipBotChecked(ZulipServerChecked):
     turn_mode: Literal["live", "reactions"]
 
 
+class ZulipAccountCheckRequest(BaseModel):
+    server_url: str
+    email: str
+    api_key: SecretStr
+
+
+class ZulipAccountChecked(ZulipServerChecked):
+    # The account as Zulip names it: whoever Switch makes the bot with.
+    full_name: str
+    turn_mode: Literal["live", "reactions"]
+
+
 # ── Data retention ──────────────────────────────────────────────────────────
 
 
