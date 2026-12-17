@@ -141,6 +141,12 @@ export type ProviderRuntimeEvent = EventBase &
          */
         errorKind?: TurnErrorKind;
         usage: TokenUsage[];
+        /**
+         * Messages steered into the turn that the provider never read because
+         * the turn was stopped or failed first. Left out when there were none,
+         * or when the provider can't tell.
+         */
+        unreadSteered?: number;
       }
     | { type: 'item.started'; turnId: string; item: ProviderItem }
     | { type: 'item.updated'; turnId: string; item: ProviderItem }

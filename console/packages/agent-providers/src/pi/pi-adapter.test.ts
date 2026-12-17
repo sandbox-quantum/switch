@@ -754,10 +754,35 @@ describe('a message sent while a turn runs', () => {
     await steer(adapter);
     await adapter.interruptTurn('s');
     await flush();
-    expect(eventsOf(events, 'turn.completed')).toMatchObject([{ outcome: 'interrupted' }]);
+    expect(eventsOf(events, 'turn.completed')).toMatchObject([
+      { outcome: 'interrupted', unreadSteered: 1 },
+    ]);
     expect(pi.commands('clear_queue')).toHaveLength(1);
     expect(pi.steering).toEqual([]);
     expect(pi.commands('prompt')).toHaveLength(1);
+  });
+
+  it('says how many went unread when Pi settles aborted before reading them', async () => {
+    const { adapter, events, pi } = await startTurn();
+    await steer(adapter);
+    await steer(adapter, 'and to ada');
+    pi.emitRecord({ type: 'agent_settled', aborted: true });
+    await flush();
+    expect(eventsOf(events, 'turn.completed')).toMatchObject([
+      { turnId: 't1', outcome: 'interrupted', unreadSteered: 2 },
+    ]);
+    expect(pi.commands('prompt')).toHaveLength(1);
+  });
+
+  it('claims none unread once Pi read what was steered', async () => {
+    const { adapter, events, pi } = await startTurn();
+    await steer(adapter);
+    pi.readSteered();
+    pi.emitRecord({ type: 'agent_settled', aborted: true });
+    await flush();
+    const [completed] = eventsOf(events, 'turn.completed');
+    expect(completed).toMatchObject({ outcome: 'interrupted' });
+    expect(completed).not.toHaveProperty('unreadSteered');
   });
 
   it('is taken back and refused when Pi settled as it arrived', async () => {

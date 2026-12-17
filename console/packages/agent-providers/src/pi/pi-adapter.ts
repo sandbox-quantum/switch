@@ -211,6 +211,8 @@ interface State {
    * settles before reading them.
    */
   steered: PiInput[];
+  /** Steered messages taken back out unread as the turn stopped or failed. */
+  droppedSteered: number;
   interrupted: boolean;
   stopping: boolean;
   /** Why the session cannot go on, which ends it with an error. */
@@ -413,6 +415,7 @@ export class PiAdapter implements ProviderAdapter {
       turn: null,
       queue: [],
       steered: [],
+      droppedSteered: 0,
       interrupted: false,
       stopping: false,
       fatal: undefined,
@@ -750,6 +753,9 @@ export class PiAdapter implements ProviderAdapter {
     }
     if (state.turn !== turnId) return;
     if (aborted || state.failure !== undefined || !cleared.length) {
+      // Stopped or failed before Pi read them: the room is told they were not read.
+      if (aborted || state.failure !== undefined)
+        state.droppedSteered += cleared.length || unread.length;
       this.settled(state, aborted);
       return;
     }
@@ -1322,6 +1328,8 @@ export class PiAdapter implements ProviderAdapter {
         this.emit(state, { type: 'item.completed', turnId, item: { ...item, status: 'failed' } });
     state.compaction = null;
     this.cancelApprovals(state);
+    const unreadSteered = state.droppedSteered + state.steered.length;
+    state.droppedSteered = 0;
     if (state.steered.length && state.client.isAlive) {
       // A stopped or failed turn's unread messages must not reach the next run.
       state.steered = [];
@@ -1336,6 +1344,7 @@ export class PiAdapter implements ProviderAdapter {
       outcome,
       ...(message ? { message } : {}),
       usage: state.usage,
+      ...(unreadSteered > 0 ? { unreadSteered } : {}),
     });
     this.emit(state, {
       type: 'session.state.changed',
