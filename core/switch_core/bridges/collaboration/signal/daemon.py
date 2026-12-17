@@ -154,6 +154,12 @@ _SLOWEST_UPLOAD_BYTES_PER_SECOND = 128 * 1024
 _server_daemons: dict[str, tuple[str, int]] = {}
 
 _BARE_UUID = re.compile(r"^[0-9a-f]{32}$")
+_PHONE_NUMBER = re.compile(r"\+?\d[\d\s().-]{5,}\d")
+
+
+def redact_numbers(text: str) -> str:
+    """`text` with anything that looks like a phone number taken out."""
+    return _PHONE_NUMBER.sub("[number]", text)
 
 
 def normalize_aci(value: str) -> str | None:
@@ -381,7 +387,9 @@ class SignalDaemon:
         timeout: float,
         answer_limit: int,
     ) -> object:
-        """Call `method` and return its result, or raise `SignalDaemonError`.
+        """Call `method` and return its result, or raise `SignalDaemonError`,
+        with signal-cli's reason less anything like a phone number: it names
+        recipients by number in some, and the error reaches logs.
 
         `account` is set last, so nothing in `params` can name another. A
         call for no account must not carry one in `params` either: a daemon
@@ -446,7 +454,7 @@ class SignalDaemon:
             code = error.get("code")
             raise SignalDaemonError(
                 code if isinstance(code, int) else 0,
-                str(error.get("message") or "no reason given"),
+                redact_numbers(str(error.get("message") or "no reason given")),
                 error.get("data"),
             )
         return body.get("result")

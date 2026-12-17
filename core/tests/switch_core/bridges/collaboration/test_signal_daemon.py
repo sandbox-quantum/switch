@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import traceback
 
 import httpx
 import pytest
@@ -124,6 +125,24 @@ async def test_json_rpc_errors_carry_code_message_and_data(fake: FakeSignalCli) 
     assert raised.value.data == {"response": {"timestamp": 1, "results": []}}
 
 
+async def test_an_error_naming_a_number_carries_none(fake: FakeSignalCli) -> None:
+    """signal-cli names a recipient by number in some errors
+    (`UntrustedIdentityException`). Nothing of the error carries it, so no
+    log line or traceback that shows the error does."""
+    fake.answer(
+        "send",
+        error=(-32603, f"Failed to send message: Untrusted identity: {NUMBER}", None),
+    )
+    with pytest.raises(SignalDaemonError) as raised:
+        await fake.daemon().for_account(ACI).call("send", {"recipient": [OTHER]})
+    shown = "".join(traceback.format_exception(raised.value))
+    for text in (raised.value.message, repr(raised.value), shown):
+        assert NUMBER.lstrip("+") not in text
+    assert (
+        raised.value.message == "Failed to send message: Untrusted identity: [number]"
+    )
+
+
 async def test_an_unknown_account_is_invalid_params(fake: FakeSignalCli) -> None:
     session = fake.daemon().for_account("11111111-2222-4333-8444-555555555555")
     with pytest.raises(SignalDaemonError) as raised:
@@ -192,7 +211,7 @@ async def test_linking_an_account_the_daemon_has_is_refused(
     with pytest.raises(SignalDaemonError) as refused:
         await fake.daemon().finish_link("sgnl://linkdevice?x", "Switch")
     assert refused.value.code == -1
-    assert refused.value.message.startswith(f"The user {NUMBER} already exists\n")
+    assert refused.value.message.startswith("The user [number] already exists\n")
 
 
 async def test_attachments_are_the_daemons_whichever_account_asks(
