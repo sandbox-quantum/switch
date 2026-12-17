@@ -1757,7 +1757,7 @@ def _status_tasks(
     the most recently finished first.
 
     A task at work says how long it has run, in whole minutes once it has run
-    one, then "Working", or "Waiting" in the background. A finished one says
+    one, and one in the background then says "Waiting". A finished one says
     how it ended ("OK", "Failed", ...), then how long it took from 5s on. A
     call that left work running in the background is listed as that work
     until it ends, and as done from then on.
@@ -1796,7 +1796,7 @@ def _status_tasks(
         task = _Task(
             job_id,
             title,
-            _running_state(seconds, "Waiting"),
+            _waiting_state(seconds),
             active=True,
             seconds=seconds,
             background=True,
@@ -1807,7 +1807,7 @@ def _status_tasks(
         task = _Task(
             item.item_id,
             _step_label(item, done=False),
-            _running_state(seconds, "Working"),
+            _minutes(seconds),
             active=True,
             seconds=seconds,
         )
@@ -1846,10 +1846,10 @@ def _status_tasks(
     return [task for _, task in active], [task for _, task in done]
 
 
-def _running_state(seconds: float | None, word: str) -> str:
-    """`2m · Working`, or the word alone under a minute."""
+def _waiting_state(seconds: float | None) -> str:
+    """`2m · Waiting`, or "Waiting" alone under a minute."""
     minutes = _minutes(seconds)
-    return f"{minutes} · {word}" if minutes else word
+    return f"{minutes} · Waiting" if minutes else "Waiting"
 
 
 def _took(seconds: float) -> str:
