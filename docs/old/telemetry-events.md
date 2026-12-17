@@ -1337,7 +1337,8 @@ reports as `other`.
 
 `copied_from` (`skill_duplicated`): `own` | `shared` | `kept_copy`.
 
-`skill_owner` (`skill_attached`): `self` | `other`.
+`skill_owner` (`skill_attached`): `self` | `other`. `self`: the skill belongs
+to the agent's owner.
 
 `sender_kind`: `user` | `member` | `bot` | `agent` | `platform` | `unknown`.
 `user` is a person on a messaging platform, `member` a person in Switch
@@ -1703,22 +1704,36 @@ gateway routes under `/gateway`
 - `room_schedule_removed` — delete one, or pause it (`PUT …/paused` or the
   agent's `pause_room_schedule`). Resuming reports nothing.
 
-**Skills** — `telemetry/skills.py`, called from `skills_service.py` and `gateway/skills.py`
-
-- `skill_created` — create a skill (`POST /gateway/skills`), import one (`POST /gateway/skills/import`, saving rather than preview), or have an agent save a new skill (`save_skill`).
-- `skill_updated` — edit a skill (`PATCH /gateway/skills/{id}` with a real change), reimport it (`POST /gateway/skills/{id}/reimport`, saving rather than preview), or have an agent overwrite an existing skill (`save_skill`).
-- `skill_deleted` — delete a skill (`DELETE /gateway/skills/{id}`).
-- `skill_shared` — share a private skill with the workspace (`POST /gateway/skills/{id}/share`).
-- `skill_unshared` — return a shared skill to private (`POST /gateway/skills/{id}/unshare`).
-- `skill_duplicated` — duplicate a skill into your Library (`POST /gateway/skills/{id}/duplicate`).
-- `skill_attached` — attach a skill to an agent (`POST /gateway/agents/{agent_id}/skills/{skill_id}`, an agent's `attach_skill`, or an owner approving a held attach).
-- `skill_detached` — detach a skill from an agent (`DELETE /gateway/agents/{agent_id}/skills/{skill_id}` or an agent's `detach_skill`).
-- `skill_removed_by_admin` — a workspace admin removing a shared skill from the workspace (`POST /gateway/skills/{id}/remove-from-workspace`).
-- `skill_sharing_setting_changed` — a workspace admin turning workspace skill sharing on or off (`PUT /gateway/skills/sharing-setting`).
-
 **Creating is intent; attaching is use.** Both are reported, and the distance
 between them is the signal: a library of references nobody ever attached says
 something quite different from one attached constantly.
+
+**Skills** — `telemetry/skills.py`, called from `skills_service.py` and
+`gateway/skills.py`
+
+- `skill_created` — create a skill (`POST /gateway/skills`), import one
+  (`POST /gateway/skills/import`, saving rather than preview), or have an
+  agent save a new skill (`save_skill`).
+- `skill_updated` — edit a skill (`PATCH /gateway/skills/{id}` with a real
+  change), reimport it (`POST /gateway/skills/{id}/reimport`, saving rather
+  than preview), or have an agent overwrite an existing skill (`save_skill`).
+- `skill_deleted` — delete a skill (`DELETE /gateway/skills/{id}`).
+- `skill_shared` — share a private skill with the workspace
+  (`POST /gateway/skills/{id}/share`).
+- `skill_unshared` — return a shared skill to private
+  (`POST /gateway/skills/{id}/unshare`).
+- `skill_duplicated` — duplicate a skill into your Library
+  (`POST /gateway/skills/{id}/duplicate`).
+- `skill_attached` — attach a skill to an agent
+  (`POST /gateway/agents/{agent_id}/skills/{skill_id}`, an agent's
+  `attach_skill`, or an owner approving a held attach).
+- `skill_detached` — detach a skill from an agent
+  (`DELETE /gateway/agents/{agent_id}/skills/{skill_id}` or an agent's
+  `detach_skill`).
+- `skill_removed_by_admin` — a workspace admin removing a shared skill from
+  the workspace (`POST /gateway/skills/{id}/remove-from-workspace`).
+- `skill_sharing_setting_changed` — a workspace admin turning workspace skill
+  sharing on or off (`PUT /gateway/skills/sharing-setting`).
 
 **Everything else with a lifecycle**
 

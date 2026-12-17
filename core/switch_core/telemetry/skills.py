@@ -47,18 +47,22 @@ def report_skill_created(
     telemetry: TelemetryService | None,
     skill: Skill,
     *,
-    file_count: int,
     file_paths: Iterable[str],
 ) -> None:
-    """Report a newly created or imported skill after commit."""
+    """Report a newly created or imported skill after commit.
+
+    `file_paths` is the companion files besides `SKILL.md`; `file_count`
+    includes `SKILL.md` (`1 + len(paths)`).
+    """
+    paths = tuple(file_paths)
     emit_after_commit(
         session,
         telemetry,
         "skill_created",
         {
             "origin": skill_origin(skill.source_kind),
-            "file_count": file_count,
-            "has_scripts": any(is_executable_skill_file(p) for p in file_paths),
+            "file_count": 1 + len(paths),
+            "has_scripts": any(is_executable_skill_file(p) for p in paths),
         },
     )
 
@@ -87,20 +91,26 @@ def report_skill_updated(
 def report_skill_deleted(
     session: AsyncSession,
     telemetry: TelemetryService | None,
-    skill: Skill,
     *,
+    was_shared: bool,
+    kept_copy: bool,
+    created_at: object,
     agent_count: int,
 ) -> None:
-    """Report a skill deleted by its owner after commit."""
+    """Report a skill deleted by its owner after commit.
+
+    Takes values captured from the live `Skill` row before `store.delete` so
+    nothing is read from a deleted instance.
+    """
     emit_after_commit(
         session,
         telemetry,
         "skill_deleted",
         {
-            "was_shared": skill.read_visibility == "public",
-            "kept_copy": skill.is_kept_copy,
+            "was_shared": was_shared,
+            "kept_copy": kept_copy,
             "agent_count": agent_count,
-            "age_days": age_days(skill.created_at),
+            "age_days": age_days(created_at),
         },
     )
 
