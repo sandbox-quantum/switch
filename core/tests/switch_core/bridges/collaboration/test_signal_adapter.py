@@ -9,6 +9,7 @@ import base64
 import hashlib
 import hmac
 import logging
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -49,6 +50,8 @@ from switch_core.bridges.collaboration.signal.adapter import (
     AccountHolder,
     SignalAdapter,
     SignalConnectionConfig,
+    _handle,
+    _profile_name,
 )
 from switch_core.bridges.collaboration.signal.daemon import (
     SignalDaemon,
@@ -458,24 +461,88 @@ class TestInbound:
             {"uuid": BOB, "givenName": "Bob plumber", "profile": None},
         ]
         b = await running()
-        fake.deliver(ACCOUNT, fake.message(ALICE, "one", name="Late payer"))
-        fake.deliver(ACCOUNT, fake.message(BOB, "two", name="Bob plumber"))
+        fake.deliver(ACCOUNT, fake.message(ALICE, "one", name="Alice Example"))
+        fake.deliver(ACCOUNT, fake.message(BOB, "two", name=None))
         await until(lambda: len(b.messages) == 2)
         assert [(m.sender_name, m.channel_name) for m in b.messages] == [
             ("AliceExample_aaaaaaaa", "Alice Example"),
             ("signal_bbbbbbbb", "signal_bbbbbbbb"),
         ]
 
-    async def test_a_phone_number_in_a_name_is_left_out(self, running: Open) -> None:
+    async def test_a_contact_saved_after_the_contacts_were_read_is_named_by_their_profile(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        """The phone's owner saves a teammate, or nicknames someone already
+        seen, after Switch last read the contacts: signal-cli's sourceName
+        is that label at once, and the name still comes from their profile."""
         b = await running()
-        b.fake.deliver(ACCOUNT, b.fake.message(BOB, "a", name="Bob 07700 900123"))
+        fake.deliver(ACCOUNT, fake.message(ALICE, "first", name="Alice Example"))
+        await until(lambda: b.messages)
+        assert b.adapter._contacts is not None
+        fake.accounts[ACCOUNT].contacts += [
+            {"uuid": STRANGER, "givenName": "Dana", "familyName": "lawyer"},
+            {"uuid": ALICE, "nickGivenName": "Late", "nickFamilyName": "payer"},
+        ]
+        fake.deliver(ACCOUNT, fake.message(STRANGER, "hello", name="Dana Smith"))
+        fake.deliver(ACCOUNT, fake.message(ALICE, "again", name="Alice Example"))
+        await until(lambda: len(b.messages) == 3)
+        assert [e["sourceName"] for e in fake.envelopes(ACCOUNT)][-2:] == [
+            "Dana lawyer",
+            "Late payer",
+        ]
+        assert [(m.sender_name, m.channel_name) for m in b.messages[1:]] == [
+            ("DanaSmith_cccccccc", "Dana Smith"),
+            ("AliceExample_aaaaaaaa", "Alice Example"),
+        ]
+        assert "lawyer" not in str(b.adapter._handles)
+        assert "payer" not in str(b.adapter._handles)
+
+    async def test_someone_outside_the_contacts_is_asked_for_once(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        b = await running()
+        for text in ("one", "two", "three"):
+            fake.deliver(ACCOUNT, fake.message(STRANGER, text, name="Dana Smith"))
+        await until(lambda: len(b.messages) == 3)
+        asked = [p for p in fake.sent("listContacts") if p.get("recipient")]
+        assert asked == [
+            {"recipient": [STRANGER], "allRecipients": True, "account": ACCOUNT}
+        ]
+        assert {m.sender_name for m in b.messages} == {"DanaSmith_cccccccc"}
+
+    @pytest.mark.parametrize(
+        ("raw", "name"),
+        [
+            ("Bob 07700 900123", "Bob"),
+            ("Bob 030/123456", "Bob"),
+            ("Bob 07700\u2013900123", "Bob"),
+            ("Bob 07700\u2014900123", "Bob"),
+            ("Bob 0770_0900_123", "Bob"),
+            ("Bob +44 (0) 7700.900.123", "Bob"),
+            ("Team 42", "Team 42"),
+            ("12/34", "12/34"),
+            ("030/123456", None),
+        ],
+    )
+    def test_a_phone_number_in_a_name_is_left_out(
+        self, raw: str, name: str | None
+    ) -> None:
+        assert _profile_name(raw) == name
+        handle = _handle(_profile_name(raw), BOB)
+        assert all(len(run) < 7 for run in re.findall(r"\d+", handle))
+
+    async def test_a_phone_number_in_a_name_never_reaches_the_room(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        b.fake.deliver(ACCOUNT, b.fake.message(BOB, "a", name="Bob 030/123456"))
         b.fake.deliver(ACCOUNT, b.fake.message(STRANGER, "b", name="Team 42"))
         await until(lambda: len(b.messages) == 2)
         assert [m.sender_name for m in b.messages] == [
             "Bob_bbbbbbbb",
             "Team42_cccccccc",
         ]
-        assert "900123" not in b.messages[0].model_dump_json()
+        assert "123456" not in b.messages[0].model_dump_json()
 
     async def test_nobody_is_named_while_the_contacts_cannot_be_read(
         self, running: Open, fake: FakeSignalCli
@@ -486,6 +553,46 @@ class TestInbound:
         fake.deliver(ACCOUNT, fake.message(ALICE, "hi", name="Maybe a nickname"))
         await until(lambda: b.messages)
         assert b.messages[0].sender_name == "signal_aaaaaaaa"
+
+    async def test_a_failing_contacts_read_is_not_asked_again_at_every_message(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        """A daemon timing out on listContacts while it still delivers would
+        otherwise hold every message up behind another ask, and log a
+        warning for each."""
+        b = await running()
+        await until(lambda: b.adapter._swept and not b.adapter._tasks)
+        fake.calls.clear()
+        b.adapter._contacts = None
+        fake.answer("listContacts", error=(-3, "IO error", None))
+        for text in ("one", "two", "three"):
+            fake.deliver(ACCOUNT, fake.message(ALICE, text))
+        await until(lambda: len(b.messages) == 3)
+        assert len(fake.sent("listContacts")) == 1
+        assert {m.sender_name for m in b.messages} == {"signal_aaaaaaaa"}
+
+        assert b.adapter._contacts_failed_at is not None
+        b.adapter._contacts_failed_at -= b.adapter.contacts_retry_seconds
+        fake.deliver(ACCOUNT, fake.message(ALICE, "four"))
+        await until(lambda: len(b.messages) == 4)
+        assert b.messages[-1].sender_name == "AliceExample_aaaaaaaa"
+
+    async def test_a_failing_profile_read_is_not_asked_again_at_every_message(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        b = await running()
+        fake.deliver(ACCOUNT, fake.message(ALICE, "contacts read"))
+        await until(lambda: b.messages)
+        fake.calls.clear()
+        fake.answer("listContacts", error=(-3, "IO error", None))
+        fake.deliver(ACCOUNT, fake.message(BOB, "one", name="Bob"))
+        fake.deliver(ACCOUNT, fake.message(STRANGER, "two", name="Dana"))
+        await until(lambda: len(b.messages) == 3)
+        assert len(fake.sent("listContacts")) == 1
+        assert [m.sender_name for m in b.messages[1:]] == [
+            "signal_bbbbbbbb",
+            "signal_cccccccc",
+        ]
 
     async def test_a_delete_for_everyone_is_carried_however_late_it_arrives(
         self, running: Open
@@ -528,6 +635,32 @@ class TestInbound:
         await until(lambda: len(b.messages) == 2)
         assert await b.adapter.home_deeplink() == "https://signal.me/#p/+15550100077"
         assert len(fake.sent("listAccounts")) == 2
+
+    async def test_a_new_number_is_still_followed_after_a_restart(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        """An own connection entered by its number starts after the phone
+        moved to a new one: the account its phone confirmed is found by its
+        ACI, under the new number."""
+        fake.accounts[ACCOUNT].number = "+15550100077"
+        b = await running()
+        assert b.adapter._session is not None
+        assert await b.adapter.attention() is None
+        assert await b.adapter.home_deeplink() == "https://signal.me/#p/+15550100077"
+        fake.deliver(ACCOUNT, fake.message(ALICE, "after the restart"))
+        await until(lambda: b.messages)
+
+    async def test_an_unconfirmed_account_is_not_followed_to_a_new_number(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        fake.accounts[ACCOUNT].number = "+15550100077"
+        state = confirmed_state()
+        state["confirmation"] = {**state["confirmation"], "confirmed_at": None}  # type: ignore[dict-item]
+        b = await running(state=state)
+        assert b.adapter._session is None
+        assert "Link the phone to the daemon again" in (
+            await b.adapter.attention() or ""
+        )
 
     async def test_a_command(self, running: Open) -> None:
         b = await running()
@@ -1755,6 +1888,56 @@ class TestGroups:
         await b.adapter._sweep_groups()
         assert f.sent("quitGroup") == []
 
+    def test_a_direct_chat_is_told_from_a_group_by_its_id(self) -> None:
+        adapter = SignalAdapter(
+            config=SignalConnectionConfig.model_validate(shared_config())
+        )
+        assert adapter.is_direct_chat(ALICE)
+        assert not adapter.is_direct_chat(GROUP_CHANNEL)
+
+    async def test_a_failed_rename_on_first_sight_still_relays_the_message(
+        self, running: Open
+    ) -> None:
+        """The first message in a bridged group after a restart lines its
+        room's name up, which reads and writes the database: a blip there
+        loses the name for now, never the message."""
+        b = await running(bridged=(GROUP_CHANNEL,))
+        await until(lambda: b.adapter._swept and not b.adapter._tasks)
+
+        async def failing_over(channel_id: str, old: str, new: str) -> None:
+            raise ConnectionError("database failing over")
+
+        b.adapter.set_channel_rename_handler(failing_over)
+        f = b.fake
+        f.group(ACCOUNT, GROUP, members=[ALICE], name="Team")
+        f.deliver(ACCOUNT, f.message(ALICE, "hello team", group_id=GROUP))
+        await until(lambda: b.messages)
+        assert [m.content for m in b.messages] == ["hello team"]
+
+    async def test_a_group_that_fails_in_the_sweep_leaves_the_rest_swept(
+        self, running: Open, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        b = await running()
+        await until(lambda: b.adapter._swept and not b.adapter._tasks)
+        f = b.fake
+        f.group(ACCOUNT, "Zmlyc3Q=", members=[STRANGER])
+        f.group(ACCOUNT, "c2Vjb25k", members=[STRANGER])
+        session = b.adapter._session
+        assert session is not None
+        real = session.call
+        timeouts = [httpx.ReadTimeout("no answer")]
+
+        async def call(method: str, params: Any, **kwargs: Any) -> object:
+            if method == "quitGroup" and timeouts:
+                raise timeouts.pop()
+            return await real(method, params, **kwargs)
+
+        monkeypatch.setattr(session, "call", call)
+        b.adapter._contacts = None
+        await b.adapter._sweep_groups()
+        assert [p["groupId"] for p in f.sent("quitGroup")] == ["c2Vjb25k"]
+        assert b.adapter._contacts is not None
+
 
 class TestWorking:
     async def test_typing_is_kept_up_while_the_turn_is_open(
@@ -2105,6 +2288,16 @@ class TestPeopleAndChannels:
         await b.adapter.forget_person(ALICE)
         assert ALICE not in b.adapter._handles
         assert handle not in b.adapter._people
+
+    async def test_erasing_a_person_drops_the_profile_switch_kept_for_them(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        b = await running()
+        fake.deliver(ACCOUNT, fake.message(STRANGER, "hello", name="Dana Smith"))
+        await until(lambda: b.messages)
+        assert STRANGER in b.adapter._recipients
+        await b.adapter.forget_person(STRANGER)
+        assert STRANGER not in b.adapter._recipients
 
     @pytest.mark.parametrize(
         ("config", "account"), [("shared", ACCOUNT), ("own", NUMBER)]

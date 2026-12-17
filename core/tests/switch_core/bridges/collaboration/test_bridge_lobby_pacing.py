@@ -21,6 +21,7 @@ from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.bridges.collaboration.inbound_limits import BridgeLimitReached
 from switch_core.bridges.collaboration.models import InboundCommand, InboundMessage
+from switch_core.clients.admin_messages import AdminMessageType
 from tests.switch_core.bridges.collaboration.lobby_pacing import with_lobby_pacing
 
 _DAY = 86400.0
@@ -369,3 +370,30 @@ async def test_a_notice_about_a_group_message_reaches_a_stranger_in_the_group() 
         ("C1", "C1:2"),
     ]
     assert len(bridge._lobby_notices_today_in_this_process) == 0
+
+
+async def test_a_notice_whose_sender_cant_be_looked_up_goes_in_the_channel(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Whether the sender is a linked member is a database read: a blip
+    there posts the notice in the channel, with a warning, and never takes
+    the message it is about down with it."""
+    bridge = _capped_direct_message_bridge(linked=frozenset())
+
+    async def database_down(external_user_id: str) -> bool:
+        raise ConnectionError("database failing over")
+
+    bridge._is_linked_member = database_down
+
+    with caplog.at_level(logging.WARNING):
+        await CollaborationCore._post_sender_notice(
+            bridge,
+            _message("channel_private", "someone"),
+            "Switch Trust redacted part of your message.",
+            AdminMessageType.TRUST_REDACTED,
+        )
+
+    adapter = bridge._adapter
+    assert adapter.notify_privately.await_count == 0
+    assert [c.args[0] for c in adapter.admin_message.await_args_list] == ["C1"]
+    assert "Could not tell whether someone is a linked member" in caplog.text

@@ -23,6 +23,7 @@ _PACING_METHODS = (
     "_lobby_notice_allowed_today",
     "_account_refusal_allowed",
     "_private_notice_is_to_a_new_contact",
+    "_sender_notice_is_to_a_new_contact",
     "_answer_channel_command",
 )
 

@@ -190,6 +190,9 @@ def _bridge(
     bridge._private_notice_is_to_a_new_contact = lambda sender_id: (
         CollaborationCore._private_notice_is_to_a_new_contact(bridge, sender_id)
     )
+    bridge._sender_notice_is_to_a_new_contact = lambda msg, message_type: (
+        CollaborationCore._sender_notice_is_to_a_new_contact(bridge, msg, message_type)
+    )
     bridge.relayed = relayed
     return bridge
 
