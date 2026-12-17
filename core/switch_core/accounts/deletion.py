@@ -183,6 +183,10 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     # Torn down first (`tear_down_machines`), then deleted with the account.
     ("cloud_machines", "owner_id"): "deleted",
     ("hosted_migrations", "owner_id"): "database cascades",
+    # A person's own updates of their cloud device go with them (and with the
+    # machine, torn down above); each press's audit row (`hosted.box_update_now`)
+    # names the box by keyed id and stays, as every audit row does.
+    ("box_update_requests", "requested_by"): "database cascades",
     ("machine_workspaces", "owner_id"): "deleted",
     ("invitations", "created_by"): "handed over",
     ("tenant_join_domains", "created_by"): "handed over",
