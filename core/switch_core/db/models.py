@@ -1652,6 +1652,12 @@ class Skill(TenantScoped, Base):
             "slug",
             name="uq_user_skills_tenant_owner_slug",
         ),
+        # A kept copy is someone else's content, held for the agents that had
+        # it: never shared again.
+        CheckConstraint(
+            "kept_from_skill_id IS NULL OR read_visibility = 'private'",
+            name="ck_user_skills_kept_private",
+        ),
         Index("ix_user_skills_tenant_read_visibility", "tenant_id", "read_visibility"),
         Index(
             "ix_user_skills_tenant_kept_from",
