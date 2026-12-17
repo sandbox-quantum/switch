@@ -28,6 +28,12 @@ export const PROTOCOL_VERSION = 2;
  */
 export const CONTROLLER_FEATURES = ['provider.login.browser', 'skills.isolated'] as const;
 /**
+ * Listed beside those only by a controller that delivers agent secrets: it
+ * keeps a sealing key and runs agents' sessions in its own process, as its
+ * own OS user, where the secrets it opens reach them.
+ */
+export const AGENT_SECRETS_FEATURE = 'agent.secrets';
+/**
  * What a Switch Cloud box's controller can do besides (`controller.features`).
  * `provider.model_logins`: it takes box model logins (`model:<model
  * provider>`), and signs a provider with no login of its own in with one.

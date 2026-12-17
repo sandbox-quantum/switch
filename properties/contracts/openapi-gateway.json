@@ -2,6 +2,157 @@
   "contract_version": 1,
   "openapi": "3.1.0",
   "paths": {
+    "/agent-secrets": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/agent-secrets/deliveries": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agent-secrets/requests": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/agent-secrets/requests/{request_id}/decline": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agent-secrets/{secret_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "secret_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agent-secrets/{secret_id}/expiry": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "secret_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agent-secrets/{secret_id}/grants/{agent_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "secret_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "secret_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agent-secrets/{secret_id}/note": {
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "secret_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
     "/agent-sessions/approvals": {
       "GET": {
         "has_request_body": false,
@@ -2247,6 +2398,22 @@
         ],
         "responses": [
           "200",
+          "422"
+        ]
+      }
+    },
+    "/hosted-machines/{machine_id}/update": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "machine_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "202",
           "422"
         ]
       }
@@ -5462,9 +5629,21 @@
     "/skills": {
       "GET": {
         "has_request_body": false,
-        "parameters": [],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_kept",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "required": false
+          }
+        ],
         "responses": [
-          "200"
+          "200",
+          "422"
         ]
       },
       "POST": {
@@ -5491,6 +5670,55 @@
         "parameters": [],
         "responses": [
           "200"
+        ]
+      }
+    },
+    "/skills/removal-notices": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/skills/removal-notices/{notice_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "notice_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/skills/sharing-setting": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "impact",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
         ]
       }
     },
@@ -5538,7 +5766,87 @@
         ]
       }
     },
+    "/skills/{skill_id}/duplicate": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
     "/skills/{skill_id}/reimport": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/skills/{skill_id}/removal-preview": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/skills/{skill_id}/remove-from-workspace": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/skills/{skill_id}/share": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/skills/{skill_id}/unshare": {
       "POST": {
         "has_request_body": false,
         "parameters": [
@@ -6426,5 +6734,5 @@
       }
     }
   },
-  "route_count": 439
+  "route_count": 459
 }

@@ -30,6 +30,7 @@ from switch_core.db.models import OrganizationMember, RoomAdmin, Tenant, TenantM
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
+from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.workspace_access import (
     RevokedAccess,
@@ -37,6 +38,7 @@ from switch_core.gateway.workspace_access import (
     revoke_workspace_access,
 )
 from switch_core.invitation_revocation import revoke_invitations_made_by
+from switch_core.skill_delivery import restart_agents_on_commit
 
 
 @dataclass(frozen=True)
@@ -270,7 +272,10 @@ async def _hand_over_to_heir(
     what the workspace may see to their `removal_heir`, or to
     `organization_heir` where it finds nobody, for `reason`. Returns the
     heir, or None when there is none, and how many of each kind passed to
-    them. With no heir, a private room still passes to someone in it."""
+    them. With no heir, a private room still passes to someone in it.
+
+    Their skills are not handed over: each stops being shared, and other
+    people's agents that use one keep a copy of it."""
     heir = (
         await removal_heir(session, tenant_id, user_id, actor_id, lock=True)
         or organization_heir
@@ -283,6 +288,10 @@ async def _hand_over_to_heir(
         actor_id=actor_id,
         reason=reason,
     )
+    # Their skills stay theirs and stop being shared: nobody is left who
+    # could change one. Other people's agents that use one keep a copy.
+    restart = await SkillStore().stop_sharing_for_owner(session, user_id, "owner_left")
+    await restart_agents_on_commit(session, tenant_id, restart)
     return heir, handed
 
 

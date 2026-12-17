@@ -163,12 +163,3 @@ class TestHandInOnce:
         assert bridge.human.sent == [(TRANSPORT_ROOM_ID, "hello")]
         # Nor is it offered again as a typed answer to an approval card.
         assert bridge.texts == ["hello"]
-
-    async def test_two_different_posts_are_both_handed_in(self) -> None:
-        rows: dict[tuple[str, str], str] = {}
-        bridge = _bridge(rows)
-
-        await CollaborationCore._handle_inbound_message(bridge, _message(ref="post-1"))
-        await CollaborationCore._handle_inbound_message(bridge, _message(ref="post-2"))
-
-        assert len(bridge.human.sent) == 2

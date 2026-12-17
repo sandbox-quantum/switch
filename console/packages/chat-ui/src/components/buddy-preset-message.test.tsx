@@ -217,6 +217,7 @@ describe('BuddyPresetMessage', () => {
       kickoff: null,
       agentChange: null,
       agentChangeSettled: null,
+      secretRequest: null,
       ui: null,
       uiAnswer: null,
       uiPress: null,

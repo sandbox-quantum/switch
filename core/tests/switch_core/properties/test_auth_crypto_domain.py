@@ -72,11 +72,14 @@ def test_key_rotation_decrypts_all_active_keys_and_rejects_retired_loudly(
     # New encryptions use the new primary key.
     ct_new = ring_rotated.encrypt(plaintext)
     assert ct_new.startswith(f"k1${new_primary_id}$")
+    assert ring_rotated.is_current(ct_new)
     assert ring_rotated.decrypt(ct_new) == plaintext
 
-    # Every ciphertext from every active key in the ring decrypts cleanly.
+    # Every ciphertext from every active key in the ring decrypts cleanly,
+    # and only ciphertexts under the current primary key report `is_current`.
     for kid, ct in ciphertexts_by_key.items():
         assert ring_rotated.decrypt(ct) == plaintext, kid
+        assert ring_rotated.is_current(ct) is (kid == new_primary_id), kid
 
     # Distinct purposes always derive distinct 32-byte keys for the same key id.
     derived = {ring_rotated.derive(p, new_primary_id) for p in Purpose}

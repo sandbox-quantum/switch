@@ -67,6 +67,12 @@ export const chatActivityItemSchema = z.object({
    * or `queued` behind it. Absent from a server that predates it.
    */
   delivery: z.enum(['steered', 'queued']).nullish(),
+  /**
+   * On a turn's own row, why it ended when Switch ended it: `device_update`
+   * when its cloud device was updated mid-reply. Absent from a server that
+   * predates it.
+   */
+  reason: z.string().nullish(),
   occurredAt: z.string(),
   createdAt: z.string(),
   updatedAt: z.string(),

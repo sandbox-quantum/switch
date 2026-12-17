@@ -2,6 +2,7 @@ import { format } from 'date-fns';
 import { ExternalLink, MoreHorizontal, Pencil, Plus, RotateCw, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { DeviceAgent, DeviceDetail, DevicesHost, DeviceWords } from '../contracts/devices';
+import { type CloudVersion, versionName } from '../model/cloud-update';
 import { cn } from '../model/cn';
 import {
   deviceState,
@@ -74,8 +75,12 @@ export function DeviceDetails({
   const placedState = placedAgents(managed, machine.id);
   const { machineConnection, machineKindLabel, machineNotices } = deviceState(host.words);
   const connection = machineConnection(machine);
-  const notices = machineNotices(machine);
   const removed = machine.state === 'revoked';
+  const cloudUpdate = removed ? null : host.cloudUpdate(machine);
+  // A cloud device's update section says what the controller release's notice would.
+  const notices = machineNotices(machine).filter(
+    (notice) => !(cloudUpdate && notice.key === 'release')
+  );
   const actions = host.useDeviceActions(machine, placedState);
   const Notice = host.Notice;
 
@@ -160,7 +165,11 @@ export function DeviceDetails({
         <div className="grid grid-cols-3 gap-4">
           <ConnectionCard machine={machine} words={host.words} />
           <SystemCard machine={machine} />
-          <SoftwareCard machine={machine} words={host.words} />
+          <SoftwareCard
+            machine={machine}
+            words={host.words}
+            cloudVersion={cloudUpdate?.version ?? null}
+          />
         </div>
       )}
       {machine.cloud && !removed && cloudMachine}
@@ -303,18 +312,35 @@ function SystemCard({ machine }: { machine: DeviceDetail }) {
   );
 }
 
-function SoftwareCard({ machine, words }: { machine: DeviceDetail; words: DeviceWords }) {
+/**
+ * The device's software. A Switch Cloud device whose server names its version
+ * shows that, the one its updates move, with no release badge: the Switch
+ * Cloud card says whether it is behind and updates it.
+ */
+function SoftwareCard({
+  machine,
+  words,
+  cloudVersion,
+}: {
+  machine: DeviceDetail;
+  words: DeviceWords;
+  cloudVersion: CloudVersion | null;
+}) {
   const release = deviceState(words).controllerRelease(machine);
   return (
     <Card title="Software">
       <dl>
         <Row label="Version">
-          <span title={release.title} className="flex flex-wrap items-center gap-1.5">
-            {machine.version ?? 'Not reported'}
-            {release.badge && (
-              <TonePill tone={release.badge.tone} dot={false} label={release.badge.label} />
-            )}
-          </span>
+          {cloudVersion ? (
+            versionName(cloudVersion)
+          ) : (
+            <span title={release.title} className="flex flex-wrap items-center gap-1.5">
+              {machine.version ?? 'Not reported'}
+              {release.badge && (
+                <TonePill tone={release.badge.tone} dot={false} label={release.badge.label} />
+              )}
+            </span>
+          )}
         </Row>
         {machine.updatedBy && (
           <Row label="Updates">

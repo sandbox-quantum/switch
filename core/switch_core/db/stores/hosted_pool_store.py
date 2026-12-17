@@ -38,7 +38,7 @@ REAPABLE: frozenset[str] = frozenset(
     {"image", "age", "size", "make_failed", "failed_before_owner"}
 )
 # The capabilities an operator may report; any other word is ignored.
-CAPABILITIES: frozenset[str] = frozenset({"box_keyed_names", "pool", "bind"})
+CAPABILITIES: frozenset[str] = frozenset({"box_keyed_names", "pool", "bind", "update"})
 # How long a waiting box may be claimed after it came up.
 FRESH_FOR = timedelta(hours=24)
 OPERATOR_ROW = "operator"

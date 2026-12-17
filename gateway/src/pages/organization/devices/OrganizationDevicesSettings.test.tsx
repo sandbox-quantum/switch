@@ -284,6 +284,39 @@ describe("OrganizationDevicesSettings", () => {
     expect(await menuOf("cloud-1", "cloud-1")).toEqual(["Details", "RemoveSwitch manages cloud devices."]);
   });
 
+  it.each([
+    ["0.3.0", "0.4.0", false, "Version: 0.3.0 · Update available (0.4.0)"],
+    [null, null, false, "Version: Update available"],
+    [null, null, true, "Version: Latest"],
+  ] as const)("shows an admin a cloud device's version (%s, %s, up to date %s) in its details, with no button", async (current, target, upToDate, line) => {
+    serve({
+      devices: [
+        {
+          ...device("cloud-1", { type: "cloud", kind: "ec2", can_remove: false }),
+          ...CORE,
+          cloud_version: {
+            current,
+            target,
+            up_to_date: upToDate,
+            on_hold: false,
+            update_available: !upToDate,
+            can_update: false,
+            busy_agents: 0,
+            update: null,
+          },
+        },
+      ],
+      managed_agents: [],
+    });
+    render(<OrganizationDevicesSettings organizationName="Acme" />);
+
+    fireEvent.click(within(await screen.findByTestId("row-cloud-1")).getByRole("button", { name: "Actions for cloud-1" }));
+    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Details" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByTestId("cloud-update").textContent).toBe(line);
+    expect(within(dialog).queryByRole("button", { name: "Update now" })).toBeNull();
+  });
+
   it("shows why the list could not load, with a retry", async () => {
     answerFetch({
       "GET /organizations/current/devices": [403, { detail: "Organization admin access required" }],

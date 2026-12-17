@@ -12,7 +12,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { MONO_SX } from "../../theme/format";
 import {
   DEFAULT_SKILL_LIMITS,
@@ -114,6 +114,10 @@ interface Props {
   limits?: SkillLimits;
   unchangedFiles?: Record<string, string>;
   disabled?: boolean;
+  /** Shows the files without any way to add, rename, remove or edit one. */
+  readOnly?: boolean;
+  /** A line above the files, such as a warning that some of them run. */
+  note?: ReactNode;
   onChange: (next: EditableCompanionFile[]) => void;
 }
 
@@ -123,6 +127,8 @@ export default function SkillFilesEditor({
   limits = DEFAULT_SKILL_LIMITS,
   unchangedFiles,
   disabled,
+  readOnly = false,
+  note,
   onChange,
 }: Props) {
   const [openIds, setOpenIds] = useState<Set<string>>(
@@ -314,6 +320,12 @@ export default function SkillFilesEditor({
     <Stack spacing={1.25}>
       <Box>
         <Typography variant="subtitle2">More files</Typography>
+        {readOnly ? (
+          <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
+            Other files the agent can read when it needs them.
+          </Typography>
+        ) : (
+          <>
         <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
           Notes, templates or examples the agent opens when it needs them.
         </Typography>
@@ -330,7 +342,11 @@ export default function SkillFilesEditor({
               ? fullTooltip
               : `${activeCount} of ${limits.maxExtraFiles} · ${formatSkillBytes(totalBytes)} of ${totalCapLabel} in total`}
         </Typography>
+          </>
+        )}
       </Box>
+
+      {note}
 
       {pendingReplaces.length > 0 && (
         <Alert
@@ -520,7 +536,7 @@ export default function SkillFilesEditor({
                         direction="row"
                         spacing={0.5}
                         className="row-actions"
-                        sx={{ display: { xs: "none", sm: "flex" } }}
+                        sx={{ display: readOnly ? "none" : { xs: "none", sm: "flex" } }}
                       >
                         {!isRenaming && (
                           <Button
@@ -556,7 +572,7 @@ export default function SkillFilesEditor({
                         size="small"
                         disabled={disabled}
                         aria-label={`Actions for ${row.path || "file"}`}
-                        sx={{ display: { xs: "inline-flex", sm: "none" } }}
+                        sx={{ display: readOnly ? "none" : { xs: "inline-flex", sm: "none" } }}
                         onClick={(e) => {
                           e.stopPropagation();
                           setMenuAnchor({ el: e.currentTarget, rowId: row.id });
@@ -595,7 +611,8 @@ export default function SkillFilesEditor({
                       multiline
                       minRows={6}
                       fullWidth
-                      placeholder="Write the file here…"
+                      placeholder={readOnly ? undefined : "Write the file here…"}
+                      slotProps={{ htmlInput: { readOnly } }}
                       onChange={(e) =>
                         onChange(
                           rows.map((r) =>
@@ -614,6 +631,7 @@ export default function SkillFilesEditor({
       )}
 
 
+      {!readOnly && (
       <Tooltip title={isFull ? fullTooltip : ""}>
         <Box
           role="group"
@@ -687,6 +705,7 @@ export default function SkillFilesEditor({
           />
         </Box>
       </Tooltip>
+      )}
 
       <Menu
         open={Boolean(menuAnchor)}
