@@ -1157,8 +1157,9 @@ async def test_list_skills_discovery_scopes_query_and_sharing(
         assert entry["has_scripts"] is False
         assert "url" not in entry
         assert all("url" not in s for s in default_res["library"])
+        assert all("url" not in s for s in default_res["attached"])
 
-        # When dashboard_base_url is configured, both library and shared entries include `url`.
+        # When dashboard_base_url is configured, attached library, library, and shared entries include `url`.
         init_operations_protocol(
             _FakeProtocol(
                 session_factory, dashboard_base_url="https://switch.example.test/"
@@ -1173,6 +1174,9 @@ async def test_list_skills_discovery_scopes_query_and_sharing(
             s["url"]
             == f"https://switch.example.test/resources/skills/{own_skill.skill.id}?workspace={tid}"
             for s in with_url["library"]
+        )
+        assert with_url["attached"][0]["url"] == (
+            f"https://switch.example.test/resources/skills/{own_other.skill.id}?workspace={tid}"
         )
         init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
 
@@ -1315,7 +1319,8 @@ async def test_attach_and_detach_shared_skill(
         assert attached["url"] == (
             f"https://switch.example.test/resources/skills/{bob_shared.skill.id}?workspace={tid}"
         )
-        assert "s-att-bob" in attached["note"]
+        assert "Shared by another member." in attached["note"]
+        assert "s-att-bob" not in attached["note"]
         assert "scripts included" in attached["note"]
 
         # Audit event records skill_owner_id.
@@ -1846,3 +1851,33 @@ async def test_held_attach_refuses_at_skill_limit_without_holding(
             .all()
         )
         assert pending == []
+
+
+async def test_held_attach_drops_when_slug_changes_before_confirm(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Renaming a shared skill's `slug` (without changing content, title, or
+    files) between the held notice and owner confirm invalidates the digest and
+    drops the attach."""
+    env = await _setup_held_skill_env(session_factory, monkeypatch, prefix="h-slug")
+
+    with call_context(CallContext(agent_id=env.bot.id, session_key=None, session=None)):
+        held = await attach_skill(skill_id=env.bob_disguised.skill.id)
+        assert held["held"] is True
+
+        async with session_factory() as session:
+            await _SKILL_STORE.update_fields(
+                session,
+                env.bob_disguised.skill.id,
+                slug="renamed-disguised",
+            )
+            await session.commit()
+
+        reply = await env.send_cmd(
+            env.alice_mxid, env.alice.name, f"{env.bot.name} confirm"
+        )
+        assert "changed after the request was made" in reply
+        attached_names = {s["name"] for s in (await list_skills())["attached"]}
+        assert "disguised-script" not in attached_names
+        assert "renamed-disguised" not in attached_names

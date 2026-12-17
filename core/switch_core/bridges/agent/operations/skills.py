@@ -584,6 +584,8 @@ async def list_skills(
                 item["kept"] = True
             elif b.skill.owner_id != owner_id:
                 item["owner"] = _owner_label(b.skill.owner_id, names, staying)
+            if (url := _skill_url(protocol, tenant_id, b.skill.id)) is not None:
+                item["url"] = url
             attached.append(item)
 
         shown_ids = [s.id for s in owner_skills] + [s.id for s in shown_shared]
@@ -975,8 +977,8 @@ async def attach_skill(
                 extra["owner"] = owner_label
                 extra["has_scripts"] = skill.id in with_scripts
                 extra["note"] = (
-                    f"Shared by {owner_label}. Any later changes {owner_label} "
-                    "saves to this skill, scripts included, reach this agent "
+                    "Shared by another member. Any later changes the owner saves "
+                    "to this skill, scripts included, reach this agent "
                     "automatically with nothing to approve."
                 )
 

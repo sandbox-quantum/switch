@@ -1635,6 +1635,7 @@ async def reopen_refusal(protocol: AgentCore, request: ChangeRequest) -> str | N
                 return f"{_code(request.agent_name)} already has this skill attached"
             bundle = await skill_store.load_bundle(session, skill)
             current_digest = skill_attach_digest(
+                slug=skill.slug,
                 title=skill.title,
                 content=bundle.content,
                 files=bundle.files,
