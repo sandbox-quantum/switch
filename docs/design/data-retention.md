@@ -359,8 +359,10 @@ shared claimant is a hint, not proof of a shared person.
      staged-upload guard as the hourly sweep but no grace period, because
      these files are known to have been attached.
 4. The page polls `GET /tenants/{id}/erasures` for progress, and re-reads the
-   people list once the last request finishes. On success the request records
-   `person_erasure.completed` with its counts.
+   people list once the last request finishes. Once everything in Switch is
+   erased, the request records `person_erasure.completed` with its counts and
+   `left_on_platform`: how many identities their platform could not forget,
+   which also fails the request (below).
 5. A failure before an identity's rows are deleted marks the request `failed`
    with the error. It is not retried, and since the identity is still there
    the admin can queue it again. A failure after also marks it `failed`,

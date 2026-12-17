@@ -34,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core import messaging_platforms
 from switch_core.archived_workspace import is_archived
+from switch_core.bridges.collaboration import platforms
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.bridges.collaboration.error_kind import NETWORK_EXCEPTIONS
@@ -640,7 +641,23 @@ class CollaborationBridgeLifecycleService:
         adapter_cls = self._adapter_registry.get(row.type)
         config_cls = self._config_registry.get(row.type)
         if adapter_cls is None or config_cls is None:
-            raise ValueError(f"Unknown bridge type: {row.type}")
+            shipped = platforms.shipped_adapter(row.type)
+            if shipped is None:
+                raise ValueError(f"Unknown bridge type: {row.type}")
+            if shipped.keeps_people_on_platform:
+                raise RuntimeError(
+                    f"Bridge {bridge_id} is on {row.type}, which this server "
+                    "doesn't offer, so identity "
+                    f"{external_user_id} could not be forgotten on its platform side"
+                )
+            logger.info(
+                "Bridge %s is on %s, which this server doesn't offer; its "
+                "platform side keeps nothing about identity %s to forget",
+                bridge_id,
+                row.type,
+                external_user_id,
+            )
+            return
         if not adapter_cls.keeps_people_on_platform:
             return
         logger.info(

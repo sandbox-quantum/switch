@@ -704,10 +704,10 @@ class TestLinkingAgain:
         """A link that stopped between registering the bridge and pointing
         the install at it left both: the next link points the install at
         that bridge, and never registers a second on the same account."""
+        install_id = await world.install(world.tenant_a, ACI_A, user_id=world.admin_a)
         stray = await world.shared_bridge(
             world.tenant_a, ACI_A, issued_at=datetime.now(UTC), confirmed=True
         )
-        install_id = await world.install(world.tenant_a, ACI_A, user_id=world.admin_a)
 
         flow_id = await linked(world, ACI_A)
 
@@ -717,6 +717,57 @@ class TestLinkingAgain:
         assert (await world.install_row(world.tenant_a, install_id)).bridge_id == stray
         assert world.lifecycle.registered == []
         assert world.lifecycle.restarted == [stray]
+
+    async def test_a_bridge_taken_that_will_not_restart_fails_the_link(
+        self, world: World
+    ) -> None:
+        """The admin is told the connection could not restart, not shown a
+        link that succeeded. The install points at the connection, so
+        restarting it is enough."""
+        install_id = await world.install(world.tenant_a, ACI_A, user_id=world.admin_a)
+        stray = await world.shared_bridge(
+            world.tenant_a, ACI_A, issued_at=datetime.now(UTC), confirmed=True
+        )
+
+        async def broken_restart(bridge_id: str) -> None:
+            raise RuntimeError("adapter would not start")
+
+        world.lifecycle.restart = broken_restart  # type: ignore[method-assign]
+
+        flow_id = await linked(world, ACI_A)
+
+        flow = await world.flow(world.tenant_a, flow_id)
+        assert flow.status == "failed"
+        assert flow.error is not None
+        assert "could not restart" in flow.error
+        assert flow.bridge_id is None
+        assert (await world.install_row(world.tenant_a, install_id)).bridge_id == stray
+        assert world.lifecycle.registered == []
+        assert ACI_A in world.fake.accounts
+
+    async def test_a_bridge_an_earlier_install_left_is_not_taken(
+        self, world: World
+    ) -> None:
+        """A connection older than the install is an earlier install's that
+        could not be removed: it is not the one this install is to point
+        at, so a new one is made and the old one stays out of the account."""
+        leftover = await world.shared_bridge(
+            world.tenant_a, ACI_A, issued_at=datetime.now(UTC), confirmed=True
+        )
+        install_id = await world.install(world.tenant_a, ACI_A, user_id=world.admin_a)
+
+        flow_id = await linked(world, ACI_A)
+
+        view = await world.links.read(tenant_id=world.tenant_a, flow_id=flow_id)
+        assert view.status == "linked"
+        assert view.bridge_id not in (None, leftover)
+        assert len(world.lifecycle.registered) == 1
+        assert world.lifecycle.restarted == []
+        pointed = (await world.install_row(world.tenant_a, install_id)).bridge_id
+        assert pointed == view.bridge_id
+        assert await world.installer.holder_of(world.tenant_a, ACI_A, leftover) == (
+            "another_connection"
+        )
 
     async def test_a_different_account_is_refused_and_deleted(
         self, world: World

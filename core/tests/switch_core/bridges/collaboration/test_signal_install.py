@@ -140,11 +140,11 @@ class TestWhoHoldsTheAccount:
     ) -> None:
         world = await make_world(rls_harness, fake)
         bridge_a = await _bridge(world, world.tenant_a, ACI_A)
-        bridge_b = await _bridge(world, world.tenant_b, ACI_B)
         await world.install(
             world.tenant_a, ACI_A, user_id=world.admin_a, bridge_id=bridge_a
         )
         await world.install(world.tenant_b, ACI_B, user_id=world.admin_b)
+        bridge_b = await _bridge(world, world.tenant_b, ACI_B)
         holder_of = world.installer.holder_of
 
         assert await holder_of(world.tenant_a, ACI_A.upper(), bridge_a) == (
@@ -164,6 +164,29 @@ class TestWhoHoldsTheAccount:
         assert await holder_of(world.tenant_a, ACI_A, old) == "another_connection"
         assert await holder_of(world.tenant_b, ACI_A, old) == ("another_connection"), (
             "another workspace's install of the account"
+        )
+
+    async def test_with_no_bridge_yet_only_the_one_made_for_the_install(
+        self, rls_harness: RLSHarness, fake: FakeSignalCli
+    ) -> None:
+        """While the install flow registers the install's connection, a
+        connection an earlier install left on the same account, still
+        running because removing it failed, must not take the account: it
+        would read it beside the new one, and delete it when removed."""
+        world = await make_world(rls_harness, fake)
+        leftover = await _bridge(world, world.tenant_a, ACI_A)
+        await world.install(world.tenant_a, ACI_A, user_id=world.admin_a)
+        holder_of = world.installer.holder_of
+
+        assert await holder_of(world.tenant_a, ACI_A, leftover) == (
+            "another_connection"
+        )
+
+        made = await _bridge(world, world.tenant_a, ACI_A)
+
+        assert await holder_of(world.tenant_a, ACI_A, made) == "this_connection"
+        assert await holder_of(world.tenant_a, ACI_A, leftover) == (
+            "another_connection"
         )
 
     async def test_nobody_once_the_install_has_ended(

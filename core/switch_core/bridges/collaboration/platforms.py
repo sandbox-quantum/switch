@@ -126,6 +126,12 @@ _ADAPTERS: dict[str, type[PlatformAdapter]] = {
 }
 
 
+def shipped_adapter(bridge_type: str) -> type[PlatformAdapter] | None:
+    """The adapter this build ships for `bridge_type`, whether or not its
+    flag offers it here; None for a type the build doesn't know."""
+    return _ADAPTERS.get(bridge_type)
+
+
 def is_shared_account(bridge_type: str, external_user_id: str) -> bool:
     """Whether an account on a platform is one several people post as (a
     Telegram group's anonymous admins, a Slack app, a Mattermost webhook),

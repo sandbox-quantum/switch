@@ -110,6 +110,7 @@ from switch_core.bridges.collaboration.signal.install import (
     PLATFORM,
     SignalInstaller,
     account_grant,
+    bridge_for_unpointed_install,
     overdue_unconfirmed_account,
 )
 from switch_core.bridges.collaboration.signal.sends import redact_numbers
@@ -980,11 +981,13 @@ class SignalLinks:
         """Build the install's bridge. A live install that points at none may
         already have one on the account, registered by a link that stopped
         before pointing the install at it; that one is taken, never a second
-        made beside it, which would read the same account."""
+        made beside it, which would read the same account. The flow records
+        it only once it has restarted, so a restart that fails fails the
+        flow."""
         if install_id is None:
             install_id = await self._record_install(link, account, created_by)
         else:
-            unpointed = await self._unpointed_bridge(link, account)
+            unpointed = await self._unpointed_bridge(link, install_id)
             if unpointed is not None:
                 await self._refuse_overdue(link, unpointed)
                 logger.warning(
@@ -994,29 +997,24 @@ class SignalLinks:
                     unpointed,
                     account.aci,
                 )
-                await self._point_at(link, account, install_id, unpointed, created_by)
+                async with tenant_session(
+                    self._session_factory, link.tenant_id
+                ) as session:
+                    await self._point_install(
+                        session, link, account, install_id, unpointed, created_by
+                    )
+                    await session.commit()
                 await self._relinked(link, unpointed)
                 return unpointed
         return await self._build_bridge(link, account, install_id, created_by)
 
-    async def _unpointed_bridge(
-        self, link: _Link, account: SignalAccount
-    ) -> str | None:
-        """The workspace's newest connection on the official app that reads
-        `account`, if any."""
+    async def _unpointed_bridge(self, link: _Link, install_id: str) -> str | None:
+        """The connection the install is to point at, if a link before this
+        one registered it (`bridge_for_unpointed_install`)."""
         async with tenant_session(self._session_factory, link.tenant_id) as session:
+            install = await self._installs.get(session, install_id=install_id)
             bridges = await self._bridges.get_all(session)
-        on_account = [
-            bridge
-            for bridge in bridges
-            if bridge.type == PLATFORM
-            and (bridge.connection_config or {}).get("event_delivery") == "shared"
-            and normalize_aci(str((bridge.connection_config or {}).get("account")))
-            == account.aci
-        ]
-        if not on_account:
-            return None
-        return max(on_account, key=lambda bridge: bridge.created_at).id
+        return bridge_for_unpointed_install(bridges, install)
 
     async def _refuse_overdue(self, link: _Link, bridge_id: str) -> None:
         """A connection whose phone never confirmed it in time keeps its old
@@ -1171,27 +1169,42 @@ class SignalLinks:
         """Point the install and the flow at the bridge, and record that the
         workspace connected the account."""
         async with tenant_session(self._session_factory, link.tenant_id) as session:
-            await self._installs.attach_bridge(
-                session, install_id=install_id, bridge_id=bridge_id
-            )
-            await record_audit_event(
-                session,
-                tenant_id=link.tenant_id,
-                actor_user_id=created_by,
-                action=AuditAction.MESSAGING_INSTALL_CONNECTED,
-                target_type="messaging_install",
-                target_id=install_id,
-                details={
-                    "platform": PLATFORM,
-                    "external_workspace_id": account.aci,
-                    "workspace_name": f"Signal account {account.aci[:8]}",
-                    "bridge_id": bridge_id,
-                    "scopes": "",
-                    "link_flow_id": link.id,
-                },
+            await self._point_install(
+                session, link, account, install_id, bridge_id, created_by
             )
             await self._flows.set_bridge(session, link.id, bridge_id)
             await session.commit()
+
+    async def _point_install(
+        self,
+        session: AsyncSession,
+        link: _Link,
+        account: SignalAccount,
+        install_id: str,
+        bridge_id: str,
+        created_by: str,
+    ) -> None:
+        """Point the install at the bridge, and record that the workspace
+        connected the account, in the caller's transaction."""
+        await self._installs.attach_bridge(
+            session, install_id=install_id, bridge_id=bridge_id
+        )
+        await record_audit_event(
+            session,
+            tenant_id=link.tenant_id,
+            actor_user_id=created_by,
+            action=AuditAction.MESSAGING_INSTALL_CONNECTED,
+            target_type="messaging_install",
+            target_id=install_id,
+            details={
+                "platform": PLATFORM,
+                "external_workspace_id": account.aci,
+                "workspace_name": f"Signal account {account.aci[:8]}",
+                "bridge_id": bridge_id,
+                "scopes": "",
+                "link_flow_id": link.id,
+            },
+        )
 
     async def _discard(
         self, link: _Link, account: SignalAccount, discard: _Discard
