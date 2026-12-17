@@ -30,9 +30,11 @@ from switch_core.bridges.collaboration.models import (
 )
 from switch_core.bridges.collaboration.signal import config as config_module
 from switch_core.bridges.collaboration.signal import daemon as daemon_module
+from switch_core.bridges.collaboration.signal.adapter import SignalAdapter
 from switch_core.bridges.collaboration.signal.daemon import (
     SignalAnswerLost,
     SignalAnswerTooLarge,
+    SignalAnswerUnreadable,
     SignalDaemon,
     SignalDaemonError,
 )
@@ -79,29 +81,49 @@ def _daemon(handler: Callable[[httpx.Request], httpx.Response]) -> SignalDaemon:
 
 
 class TestAnswers:
-    async def test_an_answer_over_the_limit_is_not_read_whole(self) -> None:
-        handed: list[int] = []
+    async def test_each_answer_is_read_only_as_far_as_its_call_can_answer(
+        self,
+    ) -> None:
+        """An answer is parsed whole once read, at many times its size, so a
+        daemon answering a small call with megabytes costs only what that
+        call can answer: a few KiB for its version, more for a send's
+        results or a list, and a file's size for a file."""
+        handed: list[str] = []
 
-        def chunks(count: int) -> Iterable[bytes]:
-            for _ in range(count):
-                handed.append(1)
+        def chunks(method: str) -> Iterable[bytes]:
+            for _ in range(256):
+                handed.append(method)
                 yield b"x" * 65536
 
         def handler(request: httpx.Request) -> httpx.Response:
-            body = json.loads(request.content)
-            count = 64 if body["method"] == "getAttachment" else 512
-            return httpx.Response(200, stream=_Body(chunks(count)))
+            method = json.loads(request.content)["method"]
+            return httpx.Response(200, stream=_Body(chunks(method)))
 
         daemon = _daemon(handler)
-        with pytest.raises(SignalAnswerTooLarge):
-            await daemon.call("version", {}, account=None, timeout=5)
-        assert len(handed) <= daemon_module.RPC_ANSWER_LIMIT // 65536 + 1
-        handed.clear()
+        session = daemon.for_account(ACCOUNT)
+        with pytest.raises(SignalAnswerTooLarge, match="over 65536 bytes"):
+            await daemon.version()
+        with pytest.raises(SignalAnswerTooLarge, match="over 1048576 bytes"):
+            await session.call("send", {"recipient": [ALICE], "message": "hi"})
+        with pytest.raises(SignalAnswerTooLarge, match="over 2097152 bytes"):
+            await session.call("listGroups", {})
         with pytest.raises(SignalAnswerTooLarge, match="over 1024 bytes"):
-            await daemon.for_account(ACCOUNT).call(
+            await session.call(
                 "getAttachment", {"id": "Ab12Cd34Ef56"}, answer_limit=1024
             )
-        assert len(handed) == 1
+        assert {m: handed.count(m) for m in dict.fromkeys(handed)} == {
+            "version": 2,
+            "send": 17,
+            "listGroups": 33,
+            "getAttachment": 1,
+        }
+
+    async def test_a_file_is_read_only_to_the_size_its_caller_gives(self) -> None:
+        daemon = _daemon(lambda request: httpx.Response(200, json={"result": {}}))
+        with pytest.raises(ValueError, match="getAttachment"):
+            await daemon.for_account(ACCOUNT).call(
+                "getAttachment", {"id": "Ab12Cd34Ef56"}
+            )
 
     async def test_a_compressed_answer_is_refused_never_inflated(self) -> None:
         body = json.dumps(
@@ -327,8 +349,25 @@ class TestSends:
     ) -> None:
         b = await running()
         _answer_rpc_with(b.fake, 504)
-        with pytest.raises(SignalAnswerLost):
+        with pytest.raises(SignalAnswerLost) as lost:
             await b.adapter.send_message(ALICE, "helper", "hi")
+        assert SignalAdapter.classify_refusal(lost.value) == "permanent"
+
+    @pytest.mark.parametrize(
+        "answer", ["compressed", "too_large", "not_json", "no_timestamp"]
+    )
+    async def test_a_send_whose_answer_cant_be_read_is_not_sent_again(
+        self, running: Open, answer: str
+    ) -> None:
+        """signal-cli answered, so the message went out: sending it again
+        would show it twice. "permanent" is what keeps the core from
+        trying it again."""
+        b = await running()
+        _answer_sends_unreadably(b.fake, answer)
+        with pytest.raises(SignalAnswerUnreadable) as unreadable:
+            await b.adapter.send_message(ALICE, "helper", "hi")
+        assert SignalAdapter.classify_refusal(unreadable.value) == "permanent"
+        assert len(b.fake.sent()) == 1
 
     async def test_a_file_over_the_cap_is_never_read_whole(self, running: Open) -> None:
         b = await running()
@@ -343,6 +382,38 @@ class TestSends:
                     source="Ab12Cd34Ef56.png",
                 )
             )
+
+
+def _answer_sends_unreadably(fake: FakeSignalCli, how: str) -> None:
+    """Every send carried out by signal-cli, and its answer one Switch can't
+    read: compressed by a proxy, over the size a send's answer is read to,
+    not JSON, or naming no timestamp."""
+    handle = fake.transport.handler
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        response: httpx.Response = await handle(request)  # type: ignore[misc]
+        if (
+            request.url.path != "/api/v1/rpc"
+            or json.loads(request.content)["method"] != "send"
+        ):
+            return response
+        if how == "compressed":
+            return httpx.Response(
+                200,
+                headers={"content-encoding": "gzip"},
+                content=gzip.compress(response.content),
+            )
+        if how == "too_large":
+            padded = {
+                **response.json(),
+                "pad": "x" * daemon_module.SEND_ANSWER_LIMIT,
+            }
+            return httpx.Response(200, json=padded)
+        if how == "not_json":
+            return httpx.Response(200, content=b"<html>Bad gateway</html>")
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}})
+
+    fake.transport.handler = handler  # type: ignore[assignment]
 
 
 def _answer_rpc_with(fake: FakeSignalCli, status: int) -> None:
@@ -440,7 +511,7 @@ class TestCards:
         )
         with pytest.raises(RichContentFailed):
             await b.adapter.post_rich(ALICE, "helper", card("Allow", "Deny"))
-        b.fake.unlink_device(ACCOUNT)
+        b.fake.accounts.pop(ACCOUNT)
         b.adapter._session = None
         with pytest.raises(RichContentFailed):
             await b.adapter.post_rich(ALICE, "helper", card("Allow", "Deny"))
@@ -452,6 +523,21 @@ class TestCards:
         _answer_rpc_with(b.fake, 504)
         with pytest.raises(SignalAnswerLost):
             await b.adapter.post_rich(ALICE, "helper", card("Allow", "Deny"))
+
+    @pytest.mark.parametrize(
+        "answer", ["compressed", "too_large", "not_json", "no_timestamp"]
+    )
+    async def test_a_card_whose_answer_cant_be_read_is_left_unsure(
+        self, running: Open, answer: str
+    ) -> None:
+        """Not `RichContentFailed`, which posts the card again: signal-cli
+        sent it before Switch found it couldn't read the answer."""
+        b = await running()
+        _answer_sends_unreadably(b.fake, answer)
+        with pytest.raises(SignalAnswerUnreadable) as unreadable:
+            await b.adapter.post_rich(ALICE, "helper", card("Allow", "Deny"))
+        assert SignalAdapter.classify_refusal(unreadable.value) == "permanent"
+        assert len(b.fake.sent()) == 1
 
 
 class TestDirectPrompts:
@@ -487,6 +573,43 @@ class TestDirectPrompts:
 
 
 class TestCheck:
+    async def test_a_huge_answer_to_the_check_is_refused_having_read_little(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Anyone setting up a connection can point the check at any daemon,
+        and an answer is parsed whole once read: its version and its
+        accounts are each read only a little way."""
+        handed: list[str] = []
+
+        def chunks(method: str) -> Iterable[bytes]:
+            for _ in range(256):
+                handed.append(method)
+                yield b"{}," * 21845 + b"{"
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            method = json.loads(request.content)["method"]
+            if method == "version" and huge == "accounts":
+                return httpx.Response(
+                    200,
+                    json={"jsonrpc": "2.0", "id": 1, "result": {"version": "0.14.11"}},
+                )
+            return httpx.Response(200, stream=_Body(chunks(method)))
+
+        def client(policy: OutboundPolicy, **kwargs: object) -> httpx.AsyncClient:
+            return httpx.AsyncClient(
+                transport=httpx.MockTransport(answer),
+                **kwargs,  # type: ignore[arg-type]
+            )
+
+        monkeypatch.setattr(daemon_module, "guarded_async_client", client)
+        for huge, method in (("version", "version"), ("accounts", "listAccounts")):
+            handed.clear()
+            with pytest.raises(BridgeCredentialError, match="over 65536 bytes"):
+                await config_module.check_own_daemon(
+                    "http://127.0.0.1:8080", None, OutboundPolicy.parse("127.0.0.0/8")
+                )
+            assert handed == [method, method]
+
     async def test_a_daemon_that_never_answers_is_said_so_in_time(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

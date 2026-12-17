@@ -50,7 +50,11 @@ async def test_account_is_applied_last_so_params_cannot_name_another(
 async def test_a_call_for_no_account_may_not_carry_one(fake: FakeSignalCli) -> None:
     with pytest.raises(ValueError, match="account="):
         await fake.daemon().call(
-            "listGroups", {"account": ACI}, account=None, timeout=5
+            "listGroups",
+            {"account": ACI},
+            account=None,
+            timeout=5,
+            answer_limit=daemon_module.LIST_ANSWER_LIMIT,
         )
     assert fake.calls == []
 
@@ -192,7 +196,9 @@ async def test_attachments_are_the_daemons_whichever_account_asks(
     """signal-cli keeps one attachments folder for every account."""
     fake.accounts[ACI].attachments["Ab12Cd34Ef56.png"] = b"\x89PNG"
     other = fake.daemon().for_account(OTHER)
-    result = await other.call("getAttachment", {"id": "Ab12Cd34Ef56.png"})
+    result = await other.call(
+        "getAttachment", {"id": "Ab12Cd34Ef56.png"}, answer_limit=1024
+    )
     assert result == {"data": "iVBORw=="}
 
 

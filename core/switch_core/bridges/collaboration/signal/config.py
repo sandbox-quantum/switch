@@ -335,7 +335,7 @@ async def _check_own_daemon(
                 f"{'.'.join(map(str, MIN_VERSION))} or later."
             )
         try:
-            accounts = await daemon.list_accounts()
+            accounts = await daemon.check_accounts()
         except SignalDaemonError as exc:
             if exc.code == METHOD_NOT_FOUND:
                 raise BridgeCredentialError(

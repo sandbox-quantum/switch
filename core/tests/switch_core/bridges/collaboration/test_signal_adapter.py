@@ -929,6 +929,37 @@ class TestConfirmation:
             "Disconnect Signal and connect it again to start over."
         )
 
+    async def test_nothing_is_sent_from_an_account_its_phone_hasnt_confirmed(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        """An edit can move a connection with rooms to another account on the
+        daemon, maybe someone's personal Signal: until its phone sends the
+        code, no agent writes from it, and a group it isn't in is not taken
+        for gone, which would unlink the room for good."""
+        fake.group(ACCOUNT, GROUP, members=[ALICE], member=False)
+        b = await running(state={}, bridged=(GROUP_CHANNEL,))
+        quiet = await running(listening=False, state=dict(b.adapter.adapter_state))
+        for adapter in (b.adapter, quiet.adapter):
+            for channel in (ALICE, GROUP_CHANNEL):
+                with pytest.raises(SignalRefused) as refused:
+                    await adapter.send_message(channel, "helper", "hi")
+                assert SignalAdapter.classify_refusal(refused.value) == "bounded"
+                assert not SignalAdapter.refused_as_gone(refused.value)
+                assert not refused.value.channel_reachable
+                assert refused.value.reason == (
+                    "this Signal account is waiting to be confirmed from its "
+                    "phone, and Switch sends nothing from it until then."
+                )
+            await adapter.notify_working(ALICE, "helper", None)
+        assert fake.sent() == [] and fake.sent("sendTyping") == []
+
+        confirmation = b.adapter.adapter_state["confirmation"]
+        assert isinstance(confirmation, dict)
+        fake.deliver(ACCOUNT, fake.note_to_self(ACCOUNT, str(confirmation["code"])))
+        await until(lambda: b.adapter._confirmed)
+        await b.adapter.send_message(ALICE, "helper", "hi")
+        assert [p["recipient"] for p in fake.sent()] == [[ALICE]]
+
     async def test_a_connection_from_an_earlier_release_stays_paused(
         self, running: Open, fake: FakeSignalCli
     ) -> None:
@@ -1145,6 +1176,55 @@ class TestStream:
         assert "Signal event stream for" in caplog.text
         assert "a fault nobody expected" in caplog.text
 
+    async def test_an_account_lost_while_its_code_is_saved_leaves_the_stream_running(
+        self, running: Open, fake: FakeSignalCli, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Looking for the account in the background, as the Messaging apps
+        page has it do, can drop the session while the stream is saving the
+        account's first code. The stream waits for the account, not dies."""
+        saving = asyncio.Event()
+        saved = asyncio.Event()
+        save_state = FastSignalAdapter._save_state
+
+        async def slow_save(self: FastSignalAdapter, **changes: object) -> None:
+            if "confirmation" in changes and not saved.is_set():
+                saving.set()
+                await saved.wait()
+            await save_state(self, **changes)
+
+        monkeypatch.setattr(FastSignalAdapter, "_save_state", slow_save)
+        b = await running(listening=False, state={})
+        b.adapter.set_listening(True)
+        b.adapter._listener = asyncio.create_task(b.adapter._listen())
+        b.adapter._listener.add_done_callback(b.adapter._listener_ended)
+        await asyncio.wait_for(saving.wait(), 2)
+
+        account = fake.accounts.pop(ACCOUNT)
+        assert not await b.adapter._resolve_account()
+        fake.accounts[ACCOUNT] = account
+        saved.set()
+
+        await until(lambda: fake.connected(ACCOUNT))
+        assert not b.adapter._listener.done()
+        assert b.adapter._stream_trouble is None
+
+    async def test_no_stream_opens_once_the_hold_lapsed_while_waiting_on_the_install(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        """Waiting for the install to hold the account again can outlast
+        this process's hold on the bridge: the hold is asked again before
+        the stream opens."""
+        b = await running(config=shared_config(), holder="nobody")
+        await until(lambda: len(b.holder_asked) >= 2)
+        b.holds = False
+        b.holder = "this_connection"
+        await until(lambda: len(b.holder_asked) >= 3)
+        await asyncio.sleep(0.05)
+        assert fake.stream_requests == []
+
+        b.holds = True
+        await until(lambda: fake.connected(ACCOUNT))
+
     async def test_an_unreachable_daemon_is_retried(
         self, running: Open, fake: FakeSignalCli
     ) -> None:
@@ -1251,7 +1331,7 @@ class TestDaemonTrouble:
 
         fake.secret = secret
         await until(lambda: b.adapter.adapter_state.get("stream_trouble") is None)
-        assert fake.connected(ACCOUNT)
+        await until(lambda: fake.connected(ACCOUNT))
         assert await b.adapter.attention() is None
         row = SimpleNamespace(id="bridge-1", adapter_state=b.saved[-1])
         assert await _attention(row, _OneBridge(quiet.adapter)) is None  # type: ignore[arg-type]
@@ -1283,6 +1363,73 @@ class TestDaemonTrouble:
         fake.unreachable = False
         await until(lambda: b.adapter.adapter_state.get("stream_trouble") is None)
         assert await b.adapter.attention() is None
+
+    async def test_a_stream_that_always_times_out_says_so_though_calls_work(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        """A proxy that buffers the event stream: calls are answered, but
+        nothing on the stream, keepalives included, ever arrives, and every
+        stream times out. Only the stream says whether it works."""
+        b = await running()
+        asked = len(fake.sent("listAccounts"))
+        _streams_time_out(fake, after=0.03)
+        await fake.drop_streams()
+        await until(
+            lambda: b.adapter.adapter_state.get("stream_trouble") == "unreachable"
+        )
+        assert len(fake.stream_requests) > b.adapter.stream_failures_before_attention
+        assert len(fake.sent("listAccounts")) == asked
+        assert "can't reach your signal-cli daemon" in (
+            await b.adapter.attention() or ""
+        )
+
+    @pytest.mark.parametrize("trouble", ["unauthorized", "unreachable"])
+    async def test_a_daemon_answering_without_the_account_says_only_link_again(
+        self, running: Open, fake: FakeSignalCli, trouble: str
+    ) -> None:
+        """The stream's earlier trouble is over once the daemon answers, and
+        what it says is that the account is gone: one note, to link again,
+        and not one to fix a secret or an address that now work."""
+        b = await running()
+        quiet = await running(listening=False)
+        secret = fake.secret
+        if trouble == "unauthorized":
+            fake.secret = "rotated-on-the-proxy"
+        else:
+            fake.unreachable = True
+        await fake.drop_streams()
+        await until(lambda: b.adapter.adapter_state.get("stream_trouble") == trouble)
+
+        fake.secret = secret
+        fake.unreachable = False
+        fake.unlink_device(ACCOUNT)
+        await until(lambda: "link_again" in b.adapter._attentions)
+        await until(lambda: b.adapter.adapter_state.get("stream_trouble") is None)
+        assert b.adapter._stream_failures == 0
+        note = await b.adapter.attention() or ""
+        assert "Link the phone to the daemon again" in note
+        assert "secret" not in note and "can't reach" not in note
+        row = SimpleNamespace(id="bridge-1", adapter_state=b.saved[-1])
+        quiet_note = (
+            await _attention(row, _OneBridge(quiet.adapter)) or ""  # type: ignore[arg-type]
+        )
+        assert "secret" not in quiet_note and "can't reach" not in quiet_note
+
+    async def test_a_stopped_stream_stays_said_when_the_daemon_lacks_the_account(
+        self, running: Open, fake: FakeSignalCli, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        b = await running()
+
+        async def broken(events: object) -> None:
+            raise RuntimeError("a fault nobody expected")
+
+        monkeypatch.setattr(b.adapter, "_read_stream", broken)
+        await fake.drop_streams()
+        await until(lambda: b.adapter.adapter_state.get("stream_trouble") == "stopped")
+        fake.unlink_device(ACCOUNT)
+        assert not await b.adapter._resolve_account()
+        assert b.adapter.adapter_state.get("stream_trouble") == "stopped"
+        assert "Restart this connection" in (await b.adapter.attention() or "")
 
     async def test_the_servers_daemon_refusing_is_not_the_workspaces(
         self, running: Open, fake: FakeSignalCli
@@ -1955,6 +2102,37 @@ class TestCards:
         holder.fake.deliver(ACCOUNT, holder.fake.message(STRANGER, None, pollVote=vote))
         await until(lambda: holder.interactions)
         assert holder.interactions[0].value == "ptok"
+
+
+class _TimesOut(httpx.AsyncByteStream):
+    """An event stream that sends nothing, as one a proxy buffers, until
+    it times out."""
+
+    def __init__(self, after: float) -> None:
+        self._after = after
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        await asyncio.sleep(self._after)
+        raise httpx.ReadTimeout("nothing arrived, not even a keepalive")
+        yield b""
+
+
+def _streams_time_out(fake: FakeSignalCli, *, after: float) -> None:
+    """Every event stream opens, then times out `after` seconds later;
+    calls are answered as ever."""
+    handle = fake.transport.handler
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/events":
+            fake.stream_requests.append(request)
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=_TimesOut(after),
+            )
+        return await handle(request)  # type: ignore[no-any-return,misc]
+
+    fake.transport.handler = handler  # type: ignore[assignment]
 
 
 class _OneBridge:

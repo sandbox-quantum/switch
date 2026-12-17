@@ -144,8 +144,8 @@ version of their own to them without also giving them a release of their own.
   by scanning a QR code with the team's phone, on the server's daemon
   (`signal.enabled` in the Helm chart, or the `signal` compose profile, run
   from the new `switch-signal-cli` image) or on a signal-cli daemon of their
-  own, and the connection relays nothing until that phone sends the code
-  Switch shows to Note to Self. Approvals and questions get Signal polls.
+  own, and the connection relays and sends nothing until the phone sends the
+  code Switch shows to Note to Self. Approvals and questions get Signal polls.
   Signal now has its own flag, `signal_messaging`: a server that offered it
   through `additional_messaging_platforms` adds that flag. A Signal
   connection made by an earlier release, with its allow-list, stays paused
