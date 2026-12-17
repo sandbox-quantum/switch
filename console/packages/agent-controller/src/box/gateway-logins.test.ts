@@ -824,6 +824,14 @@ describe('Claude Code on Amazon Bedrock on a box', () => {
     expect(credentialsCrossing(env)).toEqual([]);
   });
 
+  it('runs on the region’s Claude inference profile when the login names no model', () => {
+    const env = (region: string) =>
+      gatewayPlanFor(bedrock({ region }), quietCache())!.env(ENDPOINT, TOKEN).ANTHROPIC_MODEL;
+    expect(env('eu-west-1')).toBe('eu.anthropic.claude-sonnet-5');
+    expect(env('us-east-2')).toBe('us.anthropic.claude-sonnet-5');
+    expect(env('ap-northeast-1')).toBe('apac.anthropic.claude-sonnet-5');
+  });
+
   it('is not fronted in a region Bedrock doesn’t run in', () => {
     expect(gatewayPlanFor(bedrock({ region: 'eu-nowhere-9' }), quietCache())).toBeNull();
   });
