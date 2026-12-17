@@ -19,9 +19,12 @@ workspace's own daemon: that daemon and what is on it are the workspace's.
 
 How one link runs, and why in this order:
 
-1. The hourly cap (lower for the server's daemon, which every workspace
-   shares), then this workspace's pending link, both before anything asks
-   the daemon for a code.
+1. The hourly caps, then this workspace's pending link, all before anything
+   asks the daemon for a code. A workspace's cap is lower for the server's
+   daemon, which every workspace shares, and there one person also has a
+   cap across all their workspaces, so nobody keeps the daemon to
+   themselves by starting links from several. A sweep of the server's
+   daemon waiting for it holds new links there off until it has run.
 2. The daemon's lease. signal-cli keeps the links it has started in a map that
    is not safe for two at once, so one link holds the daemon from asking for
    a code until the daemon lets go of it, whatever happens to the flow.
@@ -114,6 +117,7 @@ from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import CollaborationBridge, MessagingLinkFlow
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
+from switch_core.db.stores.messaging_daemon_store import MessagingDaemonStore
 from switch_core.db.stores.messaging_install_store import (
     INSTALL_DISCONNECTED,
     MessagingInstallClaimedError,
@@ -123,6 +127,7 @@ from switch_core.db.stores.messaging_link_flow_store import (
     ENDED_FLOW_RETENTION,
     LINK_CANCELLED,
     LINK_LINKED,
+    LinkFlowNotFound,
     LinkFlowPending,
     LinkMode,
     MessagingLinkFlowStore,
@@ -132,7 +137,10 @@ from switch_core.db.stores.messaging_link_lease_store import (
     UPKEEP_HOLDER,
     MessagingLinkLeaseStore,
 )
-from switch_core.db.tenant_lookup import tenant_of_messaging_install
+from switch_core.db.tenant_lookup import (
+    tenant_of_messaging_install,
+    tenants_bindable_by_user,
+)
 from switch_core.outbound import OutboundPolicy
 from switch_core.shielded import finish_shielded
 from switch_core.tenant_context import tenant_scope
@@ -143,8 +151,10 @@ logger = logging.getLogger(__name__)
 #: app and to a daemon of its own. A link that fails or runs out counts too:
 #: each one is a code shown and a device the phone may add. Each link to the
 #: server's app holds the one daemon every workspace shares for up to two
-#: minutes, so its cap is the lower.
+#: minutes, so its cap is the lower, and one person may start only so many
+#: there in an hour across every workspace they can link in.
 OFFICIAL_LINKS_PER_HOUR = 4
+OFFICIAL_LINKS_PER_PERSON_PER_HOUR = 6
 OWN_LINKS_PER_HOUR = 10
 _HOUR = timedelta(hours=1)
 
@@ -252,6 +262,7 @@ class SignalLinks:
         session_factory: async_sessionmaker[AsyncSession],
         flows: MessagingLinkFlowStore,
         leases: MessagingLinkLeaseStore,
+        daemon_accounts: MessagingDaemonStore,
         installs: MessagingInstallStore,
         bridges: CollaborationBridgeStore,
         lifecycle: CollaborationBridgeLifecycleService,
@@ -262,6 +273,7 @@ class SignalLinks:
         self._session_factory = session_factory
         self._flows = flows
         self._leases = leases
+        self._daemon_accounts = daemon_accounts
         self._installs = installs
         self._bridges = bridges
         self._lifecycle = lifecycle
@@ -406,17 +418,19 @@ class SignalLinks:
                 older_than=ENDED_FLOW_RETENTION,
                 daemon_accounts=None,
             )
-            await self._refuse_over_cap(session, mode)
+            await self._refuse_over_cap(session, mode, user_id)
             await self._refuse_pending(session)
+            await self._refuse_while_sweep_waits(session, lease)
             taken = await self._leases.try_acquire(
                 session,
                 daemon=lease,
                 flow_id=flow_id,
                 holder=self._holder,
+                tenant_id=tenant_id,
                 ttl=START_LEASE_TTL,
             )
             if not taken:
-                raise await self._daemon_busy(session, lease)
+                raise await self._daemon_busy(session, lease, tenant_id)
             await session.commit()
 
         try:
@@ -474,32 +488,49 @@ class SignalLinks:
             link_uri,
         )
 
-    async def _daemon_busy(self, session: AsyncSession, lease: str) -> LinkBusy:
+    async def _daemon_busy(
+        self, session: AsyncSession, lease: str, tenant_id: str
+    ) -> LinkBusy:
         """Why the daemon's lease could not be taken, and when it frees. A
         link holds it until signal-cli stops waiting on its code, cancelled or
         not, which is up to `FINISH_LINK_TIMEOUT` after it was made; the
-        lease says when."""
+        lease says when. Another workspace's link is only called that when
+        the lease names another workspace."""
         held = await self._leases.held_for(session, lease)
         row = await self._leases.get(session, lease)
-        if row is not None and row.holder == UPKEEP_HOLDER:
+        daemon = (
+            "The server's Signal daemon"
+            if lease == SERVER_DAEMON
+            else "That Signal daemon"
+        )
+        if row is not None and held is not None and row.holder == UPKEEP_HOLDER:
             return LinkBusy(
                 "Switch is tidying up the server's Signal daemon. Try again in "
                 "a moment.",
                 reason="daemon",
                 retry_after_seconds=_seconds(held),
             )
-        ours = None if row is None else await self._flows.get(session, row.flow_id)
-        if ours is None:
-            daemon = (
-                "The server's Signal daemon"
-                if lease == SERVER_DAEMON
-                else "That Signal daemon"
+        if row is None or held is None:
+            return LinkBusy(
+                f"{daemon} is busy just now, and links one phone at a time. "
+                "Try again in a moment.",
+                reason="daemon",
+                retry_after_seconds=_seconds(held),
             )
+        if row.flow_tenant_id != tenant_id:
             return LinkBusy(
                 f"{daemon} is linking a phone for another workspace, and links "
                 "one phone at a time. A new code can be made as soon as it's "
                 "done.",
                 reason="daemon",
+                retry_after_seconds=_seconds(held),
+            )
+        ours = await self._flows.get(session, row.flow_id)
+        if ours is None:
+            return LinkBusy(
+                "Someone in this workspace is starting a Signal link just now. "
+                "Try again in a moment.",
+                reason="workspace",
                 retry_after_seconds=_seconds(held),
             )
         if ours.status == LINK_LINKED:
@@ -523,22 +554,71 @@ class SignalLinks:
             retry_after_seconds=frees,
         )
 
-    async def _refuse_over_cap(self, session: AsyncSession, mode: LinkMode) -> None:
+    async def _refuse_over_cap(
+        self, session: AsyncSession, mode: LinkMode, user_id: str
+    ) -> None:
         started = await self._flows.count_started_since(
             session, platform=PLATFORM, mode=mode, since=_HOUR
         )
-        if started < (
+        to = "to Switch's Signal app" if mode == "official" else "to your own daemon"
+        if started >= (
             OFFICIAL_LINKS_PER_HOUR if mode == "official" else OWN_LINKS_PER_HOUR
         ):
+            frees = await self._flows.until_one_frees(
+                session, platform=PLATFORM, mode=mode, since=_HOUR
+            )
+            raise LinkRateLimited(
+                f"This workspace started {started} Signal links {to} in the last "
+                "hour, which is as many as it may. Try again later.",
+                retry_after_seconds=_seconds(frees),
+            )
+        if mode != "official":
             return
-        frees = await self._flows.until_one_frees(
-            session, platform=PLATFORM, mode=mode, since=_HOUR
-        )
-        to = "to Switch's Signal app" if mode == "official" else "to your own daemon"
+        theirs = await self._started_by(user_id)
+        if len(theirs) < OFFICIAL_LINKS_PER_PERSON_PER_HOUR:
+            return
         raise LinkRateLimited(
-            f"This workspace started {started} Signal links {to} in the last "
-            "hour, which is as many as it may. Try again later.",
-            retry_after_seconds=_seconds(frees),
+            f"You started {len(theirs)} Signal links {to} in the last hour, "
+            "across your workspaces, which is as many as one person may. Try "
+            "again later.",
+            retry_after_seconds=_seconds_until(min(theirs) + _HOUR),
+        )
+
+    async def _started_by(self, user_id: str) -> list[datetime]:
+        """When each official link `user_id` started in the last hour was
+        started, in every workspace they can link in, each read with it
+        bound."""
+        started: list[datetime] = []
+        for tenant_id in await tenants_bindable_by_user(self._session_factory, user_id):
+            async with tenant_session(self._session_factory, tenant_id) as session:
+                started.extend(
+                    await self._flows.started_by_since(
+                        session,
+                        platform=PLATFORM,
+                        mode="official",
+                        user_id=user_id,
+                        since=_HOUR,
+                    )
+                )
+        return started
+
+    async def _refuse_while_sweep_waits(
+        self, session: AsyncSession, lease: str
+    ) -> None:
+        """A sweep of the server's daemon waiting for the link holding it to
+        let go: no new link starts there until it has run, so links cannot
+        keep it off the daemon."""
+        if lease != SERVER_DAEMON:
+            return
+        waits = await self._daemon_accounts.sweep_wanted_for(session, lease)
+        if waits is None:
+            return
+        held = await self._leases.held_for(session, lease)
+        raise LinkBusy(
+            "Switch is about to tidy up the server's Signal daemon, once the "
+            "link it is busy with is done. Try again in a few minutes.",
+            reason="daemon",
+            retry_after_seconds=min(_seconds(waits), _seconds(held) + 15),
         )
 
     async def _refuse_pending(self, session: AsyncSession) -> None:
@@ -736,15 +816,33 @@ class SignalLinks:
     async def _linked(self, link: _Link, account: SignalAccount) -> None:
         """Record the account at once, whatever happens next; refuse what an
         official link may not become before the flow counts as linked; then
-        make the install and bridge."""
-        async with tenant_session(self._session_factory, link.tenant_id) as session:
-            await self._flows.set_account(
-                session,
+        make the install and bridge. An account on the server's daemon is
+        also recorded apart from the flow, which its workspace may delete."""
+        if link.mode == "official":
+            async with self._session_factory() as session:
+                await self._daemon_accounts.record_linked(
+                    session, daemon=SERVER_DAEMON, aci=account.aci
+                )
+                await session.commit()
+        try:
+            async with tenant_session(self._session_factory, link.tenant_id) as session:
+                await self._flows.set_account(
+                    session,
+                    link.id,
+                    account_aci=account.aci,
+                    account_number=account.number,
+                )
+                await session.commit()
+        except LinkFlowNotFound:
+            logger.warning(
+                "Signal link %s linked account %s after its flow was deleted "
+                "with workspace %s; deleting what it made",
                 link.id,
-                account_aci=account.aci,
-                account_number=account.number,
+                account.aci,
+                link.tenant_id,
             )
-            await session.commit()
+            await self._discard(link, account, "unless_held")
+            return
 
         try:
             if link.mode == "official":
@@ -1009,8 +1107,8 @@ class SignalLinks:
         another workspace's holds unless this link `replaced` that copy: then
         that install is left to find its account gone and ask to be linked
         again. Never one on a workspace's own daemon, which is theirs to keep
-        or remove. A failure is left to the sweep, which finds the account on
-        this flow."""
+        or remove. A failure is left to the sweep, which finds the account in
+        Switch's record of the accounts its links made."""
         if link.mode == "own":
             logger.warning(
                 "Left Signal account %s that link %s made on workspace %s's own "

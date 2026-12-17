@@ -1065,7 +1065,9 @@ SIGNAL_ACCOUNTS_MISSING = _spec(
     "Installed Signal accounts the server's daemon did not list at the last "
     "health check. One missing at one check may be an account that failed to "
     "load as the daemon started; its workspace is told to link it again if it "
-    "is still missing at the next. Only reported while the daemon answers.",
+    "is still missing at the next. An account the upkeep deleted because its "
+    "phone never confirmed it is not counted. Only reported while the daemon "
+    "answers.",
 )
 # `reason` is `abandoned_link` (linked by a flow that ended with no install)
 # or `unconfirmed` (never confirmed from its phone in time).

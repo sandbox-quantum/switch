@@ -167,6 +167,11 @@ class TestEveryTableIsScopedUnlessItIsNamedGlobal:
             # Which link holds each messaging daemon now: one daemon serves
             # every workspace, so its lease is no one workspace's.
             "messaging_link_leases",
+            # What the shared daemon's upkeep keeps between passes, and which
+            # accounts on it a link of Switch's made: every workspace's, and
+            # the record has to outlive the workspace whose link made one.
+            "messaging_daemon_upkeep",
+            "messaging_daemon_accounts",
             # The hosted agents v2 warm pool: boxes owned by no person or
             # workspace until a claim makes one a person's `cloud_machines`
             # row, and the box operator's last report about itself.

@@ -194,6 +194,7 @@ from switch_core.db.stores.invitation_store import InvitationStore
 from switch_core.db.stores.join_domain_store import JoinDomainStore
 from switch_core.db.stores.media_store import MediaStore
 from switch_core.db.stores.message_store import MessageStore
+from switch_core.db.stores.messaging_daemon_store import MessagingDaemonStore
 from switch_core.db.stores.messaging_event_store import MessagingEventReceiptStore
 from switch_core.db.stores.messaging_install_store import MessagingInstallStore
 from switch_core.db.stores.messaging_link_flow_store import MessagingLinkFlowStore
@@ -1549,6 +1550,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             session_factory=session_factory,
             flows=MessagingLinkFlowStore(),
             leases=MessagingLinkLeaseStore(),
+            daemon_accounts=MessagingDaemonStore(),
             installs=MessagingInstallStore(),
             bridges=bridge_store,
             lifecycle=collab_lifecycle,
@@ -1556,14 +1558,16 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             holder=process_id,
         )
         device_links[SIGNAL_PLATFORM] = signal_links
-    if signal_installer is not None:
-        # One process polls the daemon and sweeps what links left behind.
+        # One process tidies what links leave behind, on any server that
+        # links phones; where the server runs its own daemon, it also polls
+        # the daemon and sweeps the accounts links left on it.
         signal_upkeep = SignalUpkeep(
-            daemon=signal_installer.daemon,
+            daemon=None if signal_installer is None else signal_installer.daemon,
             session_factory=session_factory,
             installs=MessagingInstallStore(),
             flows=MessagingLinkFlowStore(),
             leases=MessagingLinkLeaseStore(),
+            accounts=MessagingDaemonStore(),
         )
         own_signal_upkeep(ownership, signal_upkeep)
         metrics().register_observer(signal_upkeep.readings)

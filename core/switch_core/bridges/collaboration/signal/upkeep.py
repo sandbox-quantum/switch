@@ -1,49 +1,67 @@
-"""Looking after the server's Signal daemon: one process, every few minutes.
+"""Looking after Signal links on every server that offers Signal, and the
+server's own Signal daemon where it runs one: one process, every few minutes.
 
 Owned work (`ownership.py`), so one replica runs it however many there are.
+What a pass needs from the last one is in the database
+(`messaging_daemon_store.py`), not in memory, so a pass on a process that
+just took the work over, or took it back, carries on where the last left off.
 Each pass:
 
-1. **Ends abandoned links.** A link whose process died stops renewing its
-   heartbeat; past its expiry it is ended as expired, and a lease past its
-   expiry is removed. (A lapsed lease is already free to take; removing it
-   only tidies.) An official link the phone finished that still names no
-   connection after `UNBRIDGED_FOR` lost its process while making one: it is
-   given the connection its account's install has, or failed.
+1. **Ends abandoned links**, on any server. A link whose process died stops
+   renewing its heartbeat; past its expiry it is ended as expired, and a
+   lease past its expiry is removed. (A lapsed lease is already free to
+   take; removing it only tidies.) An official link the phone finished that
+   never named a connection after `UNBRIDGED_FOR` lost its process while
+   making one: it is given the connection its account's install has, or
+   failed. One whose connection was made and since disconnected is left as
+   it is. Where the server runs no daemon of its own, the pass then prunes
+   ended links (step 6) and stops.
 2. **Checks the installed accounts are on the daemon.** An installed account
    the daemon does not list may only have failed its check as the daemon
    started, so the first miss is the operator's: an error in the log and a
    metric. Still missing on the next pass, the workspace is told to link it
    again (`RELINK_NEEDED_SINCE` on the install, which the bridge's attention
    reads). The install stays active, so linking the same account again finds
-   it and refreshes it. An unreachable daemon is the operator's alone.
-3. **Deletes what Switch linked and nothing uses**, holding the daemon's link
-   lease throughout, so no link starts while it deletes, and under the
-   security model's rules:
-   - only an account a link flow of the official app recorded, so never one
-     Switch did not create. A phone can still finish a link after Switch
-     stopped waiting on it (the process stopped, and signal-cli kept the
-     code), which leaves an account no flow recorded: one that first shows up
-     on the daemon within `ATTRIBUTION_WINDOW` of exactly one official link
-     that ended with no account is recorded on that link, and is deleted
-     under these same rules once its grace passes;
+   it and refreshes it. An account this upkeep deleted as unconfirmed (step
+   5) is not missing: it is gone on purpose. An unreachable daemon is the
+   operator's alone.
+3. **Notes the listing**: an account not on the last listing showed up
+   between the two, which is what traces it to a link (step 4).
+4. **Deletes what Switch linked and nothing uses**, holding the daemon's link
+   lease throughout, so no link starts while it decides and deletes, and
+   under the security model's rules:
+   - only an account a link of the official app made, so never one Switch
+     did not create. Each such link records its account apart from its flow
+     and workspace (`messaging_daemon_accounts.linked_at`), so a workspace
+     deleted meanwhile does not hide it. A phone can still finish a link
+     after Switch stopped waiting on it (the process stopped, and
+     signal-cli kept the code), which leaves an account no link recorded:
+     one that showed up on the daemon when exactly one official link with
+     no account could have made it, and no link still waiting could have,
+     is recorded then, and deleted under these same rules once its grace
+     passes;
    - only with no active install anywhere: every workspace is read in turn,
      because a read with none bound sees nothing and would delete everything;
-   - only once every flow that linked it ended more than `ORPHAN_GRACE`
-     ago, and never while any link holds the daemon (a pass that finds the
-     lease taken deletes nothing);
+   - only once every flow that linked it ended, and it was recorded, more
+     than `ORPHAN_GRACE` ago;
+   - never while any link holds the daemon: a pass that finds the lease
+     taken waits for that link to let go, for up to `SWEEP_WAIT`, and no
+     new link starts meanwhile;
    - never on a pass whose reads look partial: the daemon listing an entry
      with no ACI, or a workspace that could not be read;
-   - and never more than `MAX_DELETIONS_PER_PASS` in a pass: a pass that
-     would delete more deletes none and says so.
-4. **Deletes accounts never confirmed from their phone** (the adapter's
+   - and never more than `MAX_DELETIONS_PER_PASS` in a pass, counting step 5
+     too: more due than that deletes the longest due and logs an error, and
+     later passes delete the rest.
+5. **Deletes accounts never confirmed from their phone** (the adapter's
    `CONFIRMATION_DEADLINE`): someone may have linked a personal Signal, and
    our copy of it is what receives their messages. Only where the account's
-   install belongs to that connection, in its workspace. The connection
-   stays, and tells its admin to disconnect and start over; linking the same
-   account again into it is refused, since its code would still be overdue.
-5. **Prunes ended links** after `ENDED_FLOW_RETENTION`, except an official
-   one whose account is still on the daemon: that row is what lets step 3
-   delete it once nothing holds it.
+   install belongs to that connection, in its workspace, and only while the
+   connection is still unconfirmed when it is deleted. The install is marked
+   (`UNCONFIRMED_DELETED_AT`) and the connection stays, telling its admin to
+   disconnect and start over; linking the same account again into it is
+   refused, since its code would still be overdue.
+6. **Prunes ended links** after `ENDED_FLOW_RETENTION`, except an official
+   one whose account is still on the daemon.
 """
 
 from __future__ import annotations
@@ -55,6 +73,7 @@ import uuid
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 import httpx
 from sqlalchemy import select
@@ -73,10 +92,12 @@ from switch_core.bridges.collaboration.signal.install import (
     ACCOUNT_MISSING_SINCE,
     PLATFORM,
     RELINK_NEEDED_SINCE,
+    UNCONFIRMED_DELETED_AT,
     overdue_unconfirmed_account,
 )
 from switch_core.db.models import CollaborationBridge, MessagingLinkFlow
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.messaging_daemon_store import MessagingDaemonStore
 from switch_core.db.stores.messaging_install_store import MessagingInstallStore
 from switch_core.db.stores.messaging_link_flow_store import (
     ENDED_FLOW_RETENTION,
@@ -114,8 +135,10 @@ HEARTBEAT_STALE = timedelta(seconds=60)
 #: How long after its link ended an account nothing uses is left alone.
 ORPHAN_GRACE = timedelta(hours=1)
 
-#: The most accounts one pass deletes. More than this at once is not what
-#: abandoned links look like, so the pass deletes none.
+#: The most accounts one pass deletes, of both kinds together. More due at
+#: once is not what abandoned links and forgotten confirmations look like, so
+#: the pass deletes the longest due, logs an error, and leaves the rest to
+#: later passes.
 MAX_DELETIONS_PER_PASS = 3
 
 #: How long an official link may stay linked naming no connection before its
@@ -127,17 +150,27 @@ UNBRIDGED_ERROR = (
     "Switch stopped while setting up this connection, so it wasn't made. Try again."
 )
 
-#: When an account the daemon gained can be the phone finishing a link Switch
-#: stopped waiting on: from its code being made until signal-cli gives up on
-#: it, plus one pass, since a pass is when the account is first seen.
-ATTRIBUTION_WINDOW = timedelta(seconds=FINISH_LINK_TIMEOUT + INTERVAL_SECONDS)
+#: How long after a link's code was made the phone can still finish it: until
+#: signal-cli gives up on the code.
+LINK_FINISHES_WITHIN = timedelta(seconds=FINISH_LINK_TIMEOUT + 5)
 
-#: How long an account first seen is tried against the links that ended: the
-#: link the phone finished may not be ended yet when it shows up.
+#: Listings further apart than this say too little of when an account showed
+#: up to trace it to one link: the process running the upkeep was gone for
+#: longer than a restart takes.
+TRACEABLE_GAP = timedelta(minutes=15)
+
+#: How long an account that showed up is tried against the links: the link
+#: the phone finished may still be waiting when it shows up.
 ATTRIBUTE_FOR = timedelta(minutes=15)
 
 #: How long a pass holds the daemon's link lease while it deletes.
 SWEEP_LEASE_TTL = timedelta(minutes=2)
+
+#: How long a pass that finds a link holding the daemon waits for it to let
+#: go, holding new links off meanwhile: a link holds it until signal-cli
+#: gives up on its code. And how often it asks while it waits.
+SWEEP_WAIT = timedelta(seconds=FINISH_LINK_TIMEOUT + 30)
+SWEEP_POLL_SECONDS = 5.0
 
 
 @dataclass
@@ -156,7 +189,7 @@ class UpkeepPass:
     daemon_busy: bool = False
     deleted_abandoned: list[str] = field(default_factory=list)
     deleted_unconfirmed: list[str] = field(default_factory=list)
-    refused: list[str] = field(default_factory=list)
+    deferred: list[str] = field(default_factory=list)
     pruned_links: int = 0
 
 
@@ -169,37 +202,44 @@ class _Install:
     platform_data: Mapping[str, object]
 
 
+_Reason = Literal["abandoned_link", "unconfirmed"]
+
+
 @dataclass(frozen=True)
 class _Deletion:
-    """An account to delete, and the workspace whose install must hold it
-    when it is deleted: none for an abandoned one."""
+    """An account to delete, why, and since when it has been due. An
+    unconfirmed one names the workspace whose install must hold it, and the
+    install and connection, re-read as it is deleted; an abandoned one names
+    none of them."""
 
     aci: str
-    holder: str | None
+    reason: _Reason
+    due_at: datetime
+    holder: _Install | None
 
 
 class SignalUpkeep:
     def __init__(
         self,
         *,
-        daemon: SignalDaemon,
+        daemon: SignalDaemon | None,
         session_factory: async_sessionmaker[AsyncSession],
         installs: MessagingInstallStore,
         flows: MessagingLinkFlowStore,
         leases: MessagingLinkLeaseStore,
+        accounts: MessagingDaemonStore,
     ) -> None:
+        """`daemon` is the server's own Signal daemon; None on a server that
+        runs none, where a pass only tidies links."""
         self._daemon = daemon
         self._session_factory = session_factory
         self._installs = installs
         self._flows = flows
         self._leases = leases
+        self._accounts = accounts
         self._running = False
         self._reachable: bool | None = None
         self._missing = 0
-        #: The ACIs the last listing named; None before this process read one.
-        self._listed: set[str] | None = None
-        #: When each account not on the listing before it first showed up.
-        self._appeared: dict[str, datetime] = {}
 
     def readings(self) -> Iterator[GaugeReading]:
         """Whether the daemon answered the last pass, and how many installed
@@ -213,15 +253,18 @@ class SignalUpkeep:
 
     async def run(self) -> None:
         """Pass after pass until cancelled. One pass failing is logged and
-        the next one runs on time."""
+        the next one runs on time. Each run starts afresh: what the last run
+        on this process saw may be stale by the time it runs here again."""
         self._running = True
+        self._reachable = None
+        self._missing = 0
         try:
             with no_tenant():
                 while True:
                     try:
                         await self.run_once()
                     except Exception:
-                        logger.exception("Signal daemon upkeep pass failed")
+                        logger.exception("Signal upkeep pass failed")
                     await asyncio.sleep(INTERVAL_SECONDS)
         finally:
             self._running = False
@@ -230,6 +273,11 @@ class SignalUpkeep:
     async def run_once(self) -> UpkeepPass:
         done = UpkeepPass()
         await self._end_abandoned_links(done)
+        if self._daemon is None:
+            await self._prune(None, done)
+            return done
+        async with self._session_factory() as session:
+            listed_at = await self._accounts.now(session)
         try:
             listing = await self._daemon.account_listing()
         except (SignalDaemonError, httpx.HTTPError) as exc:
@@ -242,7 +290,6 @@ class SignalUpkeep:
             )
             return done
         self._reachable = done.reachable = True
-        self._note_appearances(listing)
         installs, complete = await self._active_installs()
         await self._check_health(listing, installs, done)
         if listing.unreadable:
@@ -252,6 +299,7 @@ class SignalUpkeep:
                 listing.unreadable,
             )
             return done
+        await self._note_listing(listing, listed_at)
         if not complete:
             logger.error(
                 "Not every workspace's Signal install could be read; deleting "
@@ -259,7 +307,7 @@ class SignalUpkeep:
             )
             return done
         await self._prune(listing, done)
-        await self._sweep(listing, installs, done)
+        await self._sweep(self._daemon, listing, installs, done)
         return done
 
     # ── Links ────────────────────────────────────────────────────────────────
@@ -337,7 +385,9 @@ class SignalUpkeep:
 
     async def _active_installs(self) -> tuple[list[_Install], bool]:
         """Every workspace's live Signal install, each workspace read in turn,
-        and whether every one could be."""
+        and whether every one could be. Each workspace keeps only its own
+        rows: a connection row-level security does not apply to would hand
+        every workspace's back for each."""
         found: list[_Install] = []
         complete = True
         for tenant_id in sorted(await all_tenant_ids(self._session_factory)):
@@ -359,6 +409,7 @@ class SignalUpkeep:
                     platform_data=dict(row.platform_data),
                 )
                 for row in rows
+                if row.tenant_id == tenant_id
             )
         return found, complete
 
@@ -371,6 +422,8 @@ class SignalUpkeep:
         present = {account.aci for account in listing.accounts}
         now = datetime.now(UTC).isoformat()
         for install in installs:
+            if install.platform_data.get(UNCONFIRMED_DELETED_AT):
+                continue
             missed = install.platform_data.get(ACCOUNT_MISSING_SINCE)
             told = install.platform_data.get(RELINK_NEEDED_SINCE)
             if normalize_aci(install.aci) in present:
@@ -421,8 +474,15 @@ class SignalUpkeep:
 
     # ── Pruning ──────────────────────────────────────────────────────────────
 
-    async def _prune(self, listing: AccountListing, done: UpkeepPass) -> None:
-        on_daemon = frozenset(account.aci for account in listing.accounts)
+    async def _prune(self, listing: AccountListing | None, done: UpkeepPass) -> None:
+        """Ended links past their retention. Where the daemon's accounts are
+        not known (`listing` None: the server runs no daemon), an official
+        link that linked an account is kept."""
+        on_daemon = (
+            None
+            if listing is None
+            else frozenset(account.aci for account in listing.accounts)
+        )
         for tenant_id in sorted(await all_tenant_ids(self._session_factory)):
             async with tenant_session(self._session_factory, tenant_id) as session:
                 done.pruned_links += await self._flows.prune_ended(
@@ -435,50 +495,58 @@ class SignalUpkeep:
 
     # ── Deleting ─────────────────────────────────────────────────────────────
 
-    def _note_appearances(self, listing: AccountListing) -> None:
-        """Note when each account first shows up on the daemon, from the
-        second listing this process reads: what the first names may have been
-        there for any length of time."""
-        now = datetime.now(UTC)
-        listed = {account.aci for account in listing.accounts}
-        if self._listed is not None:
-            for aci in listed - self._listed:
-                self._appeared.setdefault(aci, now)
-        self._appeared = {
-            aci: at
-            for aci, at in self._appeared.items()
-            if aci in listed and now - at <= ATTRIBUTE_FOR
-        }
-        self._listed = listed
+    async def _note_listing(self, listing: AccountListing, listed_at: datetime) -> None:
+        async with self._session_factory() as session:
+            await self._accounts.note_listing(
+                session,
+                daemon=SERVER_DAEMON,
+                accounts=frozenset(account.aci for account in listing.accounts),
+                listed_at=listed_at,
+                traceable_within=TRACEABLE_GAP,
+            )
+            await session.commit()
 
     async def _sweep(
         self,
+        daemon: SignalDaemon,
         listing: AccountListing,
         installs: list[_Install],
         done: UpkeepPass,
     ) -> None:
         """Every deletion of the pass, holding the daemon's link lease, so no
-        link starts, and makes an account, between deciding and deleting."""
+        link starts, and makes an account, between deciding and deleting. A
+        pass that had to wait for the lease reads the daemon and the installs
+        again once it holds it."""
         sweep_id = f"upkeep-{uuid.uuid4()}"
-        async with self._session_factory() as session:
-            taken = await self._leases.try_acquire(
-                session,
-                daemon=SERVER_DAEMON,
-                flow_id=sweep_id,
-                holder=UPKEEP_HOLDER,
-                ttl=SWEEP_LEASE_TTL,
-            )
-            await session.commit()
+        taken = await self._take_lease(sweep_id)
         if not taken:
             done.daemon_busy = True
-            logger.info(
-                "A link holds the server's Signal daemon; deleting no accounts "
-                "this pass"
-            )
-            return
+            taken = await self._wait_for_lease(sweep_id)
+            if not taken:
+                logger.warning(
+                    "A link held the server's Signal daemon for all of %s; "
+                    "deleting no accounts this pass",
+                    SWEEP_WAIT,
+                )
+                return
         try:
-            await self._delete_abandoned(listing, installs, done)
-            await self._delete_unconfirmed(listing, installs, done)
+            if done.daemon_busy:
+                listing = await daemon.account_listing()
+                installs, complete = await self._active_installs()
+                if listing.unreadable or not complete:
+                    logger.error(
+                        "The second read of the Signal daemon and the installs "
+                        "looked partial; deleting nothing this pass"
+                    )
+                    return
+            await self._delete(
+                daemon,
+                [
+                    *await self._abandoned(listing, installs, done),
+                    *await self._unconfirmed(listing, installs),
+                ],
+                done,
+            )
         finally:
             async with self._session_factory() as session:
                 await self._leases.release(
@@ -489,12 +557,50 @@ class SignalUpkeep:
                 )
                 await session.commit()
 
-    async def _delete_abandoned(
+    async def _take_lease(self, sweep_id: str) -> bool:
+        async with self._session_factory() as session:
+            taken = await self._leases.try_acquire(
+                session,
+                daemon=SERVER_DAEMON,
+                flow_id=sweep_id,
+                holder=UPKEEP_HOLDER,
+                tenant_id=None,
+                ttl=SWEEP_LEASE_TTL,
+            )
+            await session.commit()
+        return taken
+
+    async def _wait_for_lease(self, sweep_id: str) -> bool:
+        """Wait for the link holding the daemon to let go, for up to
+        `SWEEP_WAIT`, holding new links off meanwhile; whether the lease was
+        taken. Links start again once it is, or once the wait is over."""
+        async with self._session_factory() as session:
+            await self._accounts.want_sweep(
+                session, daemon=SERVER_DAEMON, wait=SWEEP_WAIT
+            )
+            await session.commit()
+        logger.info(
+            "A link holds the server's Signal daemon; holding new links off "
+            "until it lets go, to delete what is due"
+        )
+        taken = False
+        try:
+            deadline = asyncio.get_running_loop().time() + SWEEP_WAIT.total_seconds()
+            while not taken and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(SWEEP_POLL_SECONDS)
+                taken = await self._take_lease(sweep_id)
+        finally:
+            async with self._session_factory() as session:
+                await self._accounts.sweep_started(session, daemon=SERVER_DAEMON)
+                await session.commit()
+        return taken
+
+    async def _abandoned(
         self,
         listing: AccountListing,
         installs: list[_Install],
         done: UpkeepPass,
-    ) -> None:
+    ) -> list[_Deletion]:
         installed = {normalize_aci(install.aci) for install in installs}
         # Every flow that linked each account, own ones included: an own
         # daemon's account is never on this one, but a flow touching the
@@ -506,109 +612,133 @@ class SignalUpkeep:
             aci = normalize_aci(flow.account_aci or "")
             if aci is not None:
                 recorded.setdefault(aci, []).append(flow)
+        async with self._session_factory() as session:
+            linked = await self._accounts.linked(session, daemon=SERVER_DAEMON)
+
+        def made_here(aci: str) -> bool:
+            return aci in linked or any(
+                flow.mode == "official" for flow in recorded.get(aci, [])
+            )
+
         unrecorded = [
             account
             for account in listing.accounts
-            if account.aci not in installed
-            and not any(
-                flow.mode == "official" for flow in recorded.get(account.aci, [])
-            )
+            if account.aci not in installed and not made_here(account.aci)
         ]
         attributed = await self._attribute(unrecorded, done)
         grace_from = datetime.now(UTC) - ORPHAN_GRACE
         candidates: list[_Deletion] = []
         for account in listing.accounts:
-            if account.aci in installed or account.aci in attributed:
+            if account.aci in installed or not made_here(account.aci):
                 continue
             flows = recorded.get(account.aci, [])
-            if not any(flow.mode == "official" for flow in flows):
-                continue
-            if any(
-                flow.status == LINK_WAITING or flow.updated_at > grace_from
-                for flow in flows
+            changed = [flow.updated_at for flow in flows]
+            if account.aci in linked:
+                changed.append(linked[account.aci])
+            if any(flow.status == LINK_WAITING for flow in flows) or any(
+                at > grace_from for at in changed
             ):
                 continue
-            candidates.append(_Deletion(aci=account.aci, holder=None))
+            candidates.append(
+                _Deletion(
+                    aci=account.aci,
+                    reason="abandoned_link",
+                    due_at=max(changed) + ORPHAN_GRACE,
+                    holder=None,
+                )
+            )
         unknown = len(unrecorded) - len(attributed)
         if unknown:
             logger.warning(
                 "The server's Signal daemon has %d account(s) with no install "
-                "that no link of Switch's made; leaving them alone",
+                "that no link of Switch's is known to have made; leaving them "
+                "alone",
                 unknown,
             )
-        await self._delete(candidates, "abandoned_link", done.deleted_abandoned, done)
+        return candidates
 
     async def _attribute(
         self, unrecorded: list[SignalAccount], done: UpkeepPass
     ) -> set[str]:
-        """Record each account no link recorded on the official link it can
-        only have come from: one that ended with no account, whose window
-        covers when the account first showed up, and that no other such
-        account could have come from. The ACIs recorded."""
-        appeared = [
-            (account, self._appeared[account.aci])
-            for account in unrecorded
-            if account.aci in self._appeared
-        ]
-        if not appeared:
+        """Record each account no link recorded as made by Switch when it can
+        only have come from one official link: one with no account that it
+        could have finished between the two listings the account showed up
+        between. While a link that could have made it still waits, it is
+        left for a later pass, since that link may yet record it or end;
+        when more than one could have, it is left alone for good. Only the
+        account is recorded, never on another workspace's link. The ACIs
+        recorded."""
+        if not unrecorded:
             return set()
-        ended = await self._flows.ended_without_account_across_workspaces(
+        async with self._session_factory() as session:
+            appeared = {
+                row.aci: row
+                for row in await self._accounts.appeared(
+                    session, daemon=SERVER_DAEMON, within=ATTRIBUTE_FOR
+                )
+            }
+        showed_up = [
+            (account.aci, appeared[account.aci])
+            for account in unrecorded
+            if account.aci in appeared
+        ]
+        if not showed_up:
+            return set()
+        links = await self._flows.without_account_across_workspaces(
             self._session_factory,
             platform=PLATFORM,
-            since=ATTRIBUTE_FOR + ATTRIBUTION_WINDOW,
+            since=ATTRIBUTE_FOR + TRACEABLE_GAP + LINK_FINISHES_WITHIN,
         )
-        matches = {
-            account.aci: [
+        matches: dict[str, list[MessagingLinkFlow]] = {}
+        for aci, row in showed_up:
+            assert row.listed_since is not None and row.appeared_after is not None
+            matches[aci] = [
                 flow
-                for flow in ended
-                if flow.created_at <= seen_at <= flow.created_at + ATTRIBUTION_WINDOW
+                for flow in links
+                if flow.created_at < row.listed_since
+                and flow.created_at + LINK_FINISHES_WITHIN > row.appeared_after
             ]
-            for account, seen_at in appeared
-        }
         claims: dict[str, int] = {}
         for flows in matches.values():
             for flow in flows:
                 claims[flow.id] = claims.get(flow.id, 0) + 1
         attributed: set[str] = set()
-        for account, _ in appeared:
-            flows = matches[account.aci]
-            if not flows:
+        for aci, _ in showed_up:
+            flows = matches[aci]
+            if not flows or any(flow.status == LINK_WAITING for flow in flows):
                 continue
-            del self._appeared[account.aci]
-            if len(flows) > 1 or claims[flows[0].id] > 1:
-                logger.warning(
-                    "Signal account %s showed up on the server's daemon when "
-                    "more than one link could have made it; leaving it alone",
-                    account.aci,
-                )
-                continue
-            (flow,) = flows
-            async with tenant_session(self._session_factory, flow.tenant_id) as session:
-                await self._flows.set_account(
-                    session,
-                    flow.id,
-                    account_aci=account.aci,
-                    account_number=account.number,
+            async with self._session_factory() as session:
+                if len(flows) > 1 or claims[flows[0].id] > 1:
+                    await self._accounts.give_up_tracing(
+                        session, daemon=SERVER_DAEMON, aci=aci
+                    )
+                    await session.commit()
+                    logger.warning(
+                        "Signal account %s showed up on the server's daemon when "
+                        "more than one link could have made it; leaving it alone",
+                        aci,
+                    )
+                    continue
+                await self._accounts.record_linked(
+                    session, daemon=SERVER_DAEMON, aci=aci
                 )
                 await session.commit()
-            attributed.add(account.aci)
-            done.attributed.append(account.aci)
+            (flow,) = flows
+            attributed.add(aci)
+            done.attributed.append(aci)
             logger.warning(
                 "Signal account %s showed up on the server's daemon after link "
-                "%s of workspace %s stopped waiting on the phone; recorded it on "
-                "that link, so it is deleted once nothing holds it",
-                account.aci,
+                "%s of workspace %s stopped waiting on the phone; recorded it as "
+                "Switch's, so it is deleted once nothing holds it",
+                aci,
                 flow.id,
                 flow.tenant_id,
             )
         return attributed
 
-    async def _delete_unconfirmed(
-        self,
-        listing: AccountListing,
-        installs: list[_Install],
-        done: UpkeepPass,
-    ) -> None:
+    async def _unconfirmed(
+        self, listing: AccountListing, installs: list[_Install]
+    ) -> list[_Deletion]:
         present = {account.aci for account in listing.accounts}
         holders = {normalize_aci(install.aci): install for install in installs}
         overdue_before = datetime.now(UTC) - CONFIRMATION_DEADLINE
@@ -642,58 +772,109 @@ class SignalUpkeep:
                         aci,
                     )
                     continue
-                candidates.append(_Deletion(aci=aci, holder=tenant_id))
-        await self._delete(candidates, "unconfirmed", done.deleted_unconfirmed, done)
+                candidates.append(
+                    _Deletion(
+                        aci=aci,
+                        reason="unconfirmed",
+                        due_at=_issued_at(bridge) + CONFIRMATION_DEADLINE,
+                        holder=install,
+                    )
+                )
+        return candidates
 
     async def _delete(
-        self,
-        candidates: list[_Deletion],
-        reason: str,
-        deleted: list[str],
-        done: UpkeepPass,
+        self, daemon: SignalDaemon, candidates: list[_Deletion], done: UpkeepPass
     ) -> None:
-        if not candidates:
-            return
-        acis = [candidate.aci for candidate in candidates]
-        if len(candidates) > MAX_DELETIONS_PER_PASS:
-            done.refused.extend(acis)
+        due = sorted(candidates, key=lambda candidate: candidate.due_at)
+        this_pass = due[:MAX_DELETIONS_PER_PASS]
+        later = due[MAX_DELETIONS_PER_PASS:]
+        if later:
+            done.deferred.extend(candidate.aci for candidate in later)
             logger.error(
-                "The Signal daemon upkeep would delete %d accounts (%s) in one "
-                "pass, more than the %d it may; deleting none. Check the "
-                "daemon and the install records: %s",
-                len(candidates),
-                reason,
+                "The Signal daemon upkeep has %d accounts to delete, more than "
+                "the %d one pass may; deleting the %d longest due now and the "
+                "rest on later passes. If that many is not expected, check the "
+                "daemon and the install records. Left for later: %s",
+                len(due),
                 MAX_DELETIONS_PER_PASS,
-                ", ".join(acis),
+                len(this_pass),
+                ", ".join(f"{c.aci} ({c.reason})" for c in later),
             )
-            return
-        for candidate in candidates:
-            holder = await tenant_of_messaging_install(
-                self._session_factory, PLATFORM, candidate.aci
-            )
-            if holder != candidate.holder:
-                logger.warning(
-                    "Not deleting Signal account %s (%s): its install changed "
-                    "hands during this pass (now workspace %s)",
-                    candidate.aci,
-                    reason,
-                    holder,
-                )
+        for candidate in this_pass:
+            if not await self._still_due(candidate):
                 continue
             try:
-                await self._daemon.delete_local_account_data(candidate.aci)
+                await daemon.delete_local_account_data(candidate.aci)
             except (SignalDaemonError, httpx.HTTPError):
                 logger.exception(
-                    "Could not delete Signal account %s (%s)", candidate.aci, reason
+                    "Could not delete Signal account %s (%s)",
+                    candidate.aci,
+                    candidate.reason,
                 )
                 continue
-            deleted.append(candidate.aci)
-            metrics().increment(SIGNAL_ACCOUNTS_DELETED, {"reason": reason})
+            if candidate.holder is not None:
+                await self._remember(
+                    candidate.holder,
+                    {UNCONFIRMED_DELETED_AT: datetime.now(UTC).isoformat()},
+                )
+                done.deleted_unconfirmed.append(candidate.aci)
+            else:
+                done.deleted_abandoned.append(candidate.aci)
+            metrics().increment(SIGNAL_ACCOUNTS_DELETED, {"reason": candidate.reason})
             logger.warning(
                 "Deleted Signal account %s from the server's daemon (%s)",
                 candidate.aci,
-                reason,
+                candidate.reason,
             )
+
+    async def _still_due(self, candidate: _Deletion) -> bool:
+        """Whether the account is still to be deleted, read again just before
+        it is: its install has not changed hands, and an unconfirmed one's
+        connection still waits on its phone."""
+        holder = await tenant_of_messaging_install(
+            self._session_factory, PLATFORM, candidate.aci
+        )
+        expected = None if candidate.holder is None else candidate.holder.tenant_id
+        if holder != expected:
+            logger.warning(
+                "Not deleting Signal account %s (%s): its install changed "
+                "hands during this pass (now workspace %s)",
+                candidate.aci,
+                candidate.reason,
+                holder,
+            )
+            return False
+        if candidate.holder is None or candidate.holder.bridge_id is None:
+            return True
+        async with tenant_session(
+            self._session_factory, candidate.holder.tenant_id
+        ) as session:
+            bridge = await session.get(
+                CollaborationBridge,
+                candidate.holder.bridge_id,
+                populate_existing=True,
+            )
+        if (
+            bridge is None
+            or overdue_unconfirmed_account(
+                bridge, datetime.now(UTC) - CONFIRMATION_DEADLINE
+            )
+            != candidate.aci
+        ):
+            logger.info(
+                "Not deleting Signal account %s: its connection was confirmed, "
+                "or is gone, since this pass read it",
+                candidate.aci,
+            )
+            return False
+        return True
+
+
+def _issued_at(bridge: CollaborationBridge) -> datetime:
+    """When the connection's confirmation code was made, as
+    `overdue_unconfirmed_account` read it."""
+    stored = (bridge.adapter_state or {})["confirmation"]
+    return datetime.fromisoformat(str(stored["issued_at"]))
 
 
 def own_signal_upkeep(ownership: Ownership, upkeep: SignalUpkeep) -> OwnedKind:

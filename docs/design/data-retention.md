@@ -204,22 +204,31 @@ What is deleted, for the official app:
   signal-cli shuts the account down and leaves its files). The phone keeps
   listing Switch as a linked device until someone removes it there.
 - **Deleting a workspace** and **purging an organization** delete its
-  account the same way, as part of ending its messaging installs.
+  account the same way, as part of ending its messaging installs. An account
+  one of its links left on the daemon with no install is the sweep's, below:
+  deleting the workspace doesn't hide it from the sweep.
 - **Erasing a person** forgets them (`removeContact --forget`) on that
   workspace's account only.
 - **The sweep** deletes accounts that a link started and nothing finished: the
   phone scanned the code, but no connection was made, or the phone never
   confirmed it within a day. It reads every workspace explicitly, since a
   plain read would see none of them and take every account for unclaimed; it
-  refuses a pass that would delete more than a few; and it never touches an
-  account Switch didn't create.
+  deletes only a few in a pass, the longest due first, and leaves the rest to
+  the next pass; and it never touches an account Switch didn't create. Which
+  accounts Switch's links made is recorded apart from the links and their
+  workspaces, so an account a link left behind is still deleted, after an
+  hour's grace, when its workspace has been deleted. The sweep waits for a link in progress to
+  finish, and no new link starts meanwhile, so links can't hold it off.
 
 Switch's own database holds a connection's stream position and its
 confirmation code in the bridge's `adapter_state`, which goes with the
 connection, and each link in `messaging_link_flows`: who started it, how it
 ended and the account it linked. The address a link's code shows and a
 workspace daemon's secret are never stored there. Link flows are deleted with
-their workspace.
+their workspace. For the whole server, `messaging_daemon_accounts` lists the
+accounts on the server's daemon by ACI, never by number, with when each
+showed up and whether a link of Switch's made it. A row is deleted once the
+daemon no longer has the account.
 
 ### Leftover operational records
 
@@ -279,7 +288,7 @@ below, in the order it is likely to be needed.
 | Message content and attachments | `messages`, `message_attachments`, `media_blobs` | Anything people write. Sender ids. |
 | Switch accounts | `users`, `oidc_identities`, `identity_sessions`, `tenant_members` | Name, email, IdP subject, IdP session id |
 | Chat-platform identities | `external_users`, `external_user_claims` | Platform user id and username |
-| Signal accounts (official app) | the Signal daemon's volume, outside the database | The account's keys, the contacts and groups synced from its phone, message metadata, attachments for an hour |
+| Signal accounts (official app) | the Signal daemon's volume, outside the database; `messaging_daemon_accounts` | The account's keys, the contacts and groups synced from its phone, message metadata, attachments for an hour. Its ACI, while the account is on the daemon |
 | Invitations | `invitations` | Invitee email |
 | Support requests | `support_requests` | Sender user id and when they wrote. The message itself is only e-mailed. |
 | Audit log | `audit_events` | Actor user id, target ids, details |

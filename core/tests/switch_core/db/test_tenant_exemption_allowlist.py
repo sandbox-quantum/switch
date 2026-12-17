@@ -117,7 +117,9 @@ _ALLOWED_MODULES = {
     # installs or deletes it, so it never takes or deletes another
     # workspace's; the upkeep pass enumerates the workspaces to read each
     # one's install with it bound, and asks the same before it deletes an
-    # account nobody claimed.
+    # account nobody claimed. A link to the server's daemon also reads the
+    # workspaces its admin can link in (`tenants_bindable_by_user`), each
+    # bound in turn, to hold one person to one hourly cap across them.
     "switch_core.bridges.collaboration.signal.linking",
     "switch_core.bridges.collaboration.signal.upkeep",
     # The erasure loop works every tenant's queue of person erasures:
@@ -399,11 +401,14 @@ _RAW_SESSION_FACTORY_MODULES = {
     # tables with no tenant and no policy (`rls_ddl.GLOBAL_TABLES`). One
     # process holds work for every tenant at once.
     "switch_core.ownership",
-    # Which link holds a messaging daemon (`messaging_link_leases`, in
-    # `rls_ddl.GLOBAL_TABLES`): the server's Signal daemon is shared by every
-    # workspace, so its lease belongs to none. A link releases it, and the
-    # Signal upkeep reads it and clears lapsed ones, on a session that touches
-    # only that table; each workspace's flows and installs are bound.
+    # Which link holds a messaging daemon (`messaging_link_leases`), and what
+    # its upkeep keeps between passes (`messaging_daemon_upkeep`,
+    # `messaging_daemon_accounts`), all in `rls_ddl.GLOBAL_TABLES`: the
+    # server's Signal daemon is shared by every workspace, so none of these
+    # belongs to one. A link releases the lease and records the account it
+    # made, and the Signal upkeep reads and writes all three, on sessions
+    # that touch only those tables; each workspace's flows and installs are
+    # bound.
     "switch_core.bridges.collaboration.signal.linking",
     "switch_core.bridges.collaboration.signal.upkeep",
     # The boot-time re-encryption sweep's per-tenant pass binds a tenant

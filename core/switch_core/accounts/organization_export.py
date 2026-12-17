@@ -278,6 +278,15 @@ EXCLUDED_TABLES: dict[str, str] = {
     "messaging_link_leases": (
         "Which link holds each messaging daemon now, for the whole server: leases."
     ),
+    "messaging_daemon_upkeep": (
+        "When the server's Signal daemon was last checked, for the whole "
+        "server: bookkeeping."
+    ),
+    "messaging_daemon_accounts": (
+        "Which Signal accounts are on the server's daemon, by id, and which a "
+        "link of Switch's made, for the whole server: kept so its upkeep can "
+        "delete what nothing uses."
+    ),
     "server_settings": (
         "Settings the operator sets for the whole server; they name no organization."
     ),

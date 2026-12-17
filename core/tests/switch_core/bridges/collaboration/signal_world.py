@@ -34,6 +34,7 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
+from switch_core.db.stores.messaging_daemon_store import MessagingDaemonStore
 from switch_core.db.stores.messaging_install_store import MessagingInstallStore
 from switch_core.db.stores.messaging_link_flow_store import MessagingLinkFlowStore
 from switch_core.db.stores.messaging_link_lease_store import MessagingLinkLeaseStore
@@ -174,6 +175,7 @@ class World:
     installs: MessagingInstallStore = field(default_factory=MessagingInstallStore)
     flows: MessagingLinkFlowStore = field(default_factory=MessagingLinkFlowStore)
     leases: MessagingLinkLeaseStore = field(default_factory=MessagingLinkLeaseStore)
+    daemon_accounts: MessagingDaemonStore = field(default_factory=MessagingDaemonStore)
 
     @property
     def factory(self) -> async_sessionmaker[AsyncSession]:
@@ -187,6 +189,7 @@ class World:
             session_factory=self.factory,
             flows=self.flows,
             leases=self.leases,
+            daemon_accounts=self.daemon_accounts,
             installs=self.installs,
             bridges=CollaborationBridgeStore(),
             lifecycle=self.lifecycle,  # type: ignore[arg-type]
@@ -416,6 +419,7 @@ async def make_world(harness: RLSHarness, fake: FakeSignalCli) -> World:
     installs = MessagingInstallStore()
     flows = MessagingLinkFlowStore()
     leases = MessagingLinkLeaseStore()
+    daemon_accounts = MessagingDaemonStore()
     installer = SignalInstaller(
         daemon=fake.daemon(), session_factory=harness.restricted, installs=installs
     )
@@ -424,6 +428,7 @@ async def make_world(harness: RLSHarness, fake: FakeSignalCli) -> World:
         session_factory=harness.restricted,
         flows=flows,
         leases=leases,
+        daemon_accounts=daemon_accounts,
         installs=installs,
         bridges=CollaborationBridgeStore(),
         lifecycle=lifecycle,  # type: ignore[arg-type]
@@ -436,6 +441,7 @@ async def make_world(harness: RLSHarness, fake: FakeSignalCli) -> World:
         installs=installs,
         flows=flows,
         leases=leases,
+        accounts=daemon_accounts,
     )
     return World(
         harness=harness,
@@ -451,4 +457,5 @@ async def make_world(harness: RLSHarness, fake: FakeSignalCli) -> World:
         installs=installs,
         flows=flows,
         leases=leases,
+        daemon_accounts=daemon_accounts,
     )
