@@ -38,11 +38,9 @@ from switch_core.db.models import (
 from switch_core.db.models import (
     agent_user_skills as agent_skills,
 )
-from switch_core.db.stores.skill_blob_store import (
-    PostgresSkillBlobStore,
-    SkillBlobStore,
-)
+from switch_core.db.stores.skill_blob_store import SkillBlobStore
 from switch_core.skill_access import can_read_skill
+from switch_core.skill_storage import get_skill_blob_store
 from switch_core.skill_validation import (
     frontmatter_for_others,
     is_executable_skill_file,
@@ -60,6 +58,10 @@ SkillVisibility = Literal["private", "public"]
 # Why a person holds a kept copy: the owner stopped sharing the skill, deleted
 # it (or their account), or was removed from the workspace.
 KeptReason = Literal["unshared", "deleted", "owner_left"]
+
+
+class SkillFilesMissingError(ValueError):
+    """One or more skill file blobs are missing or corrupt in storage."""
 
 
 def is_duplicate_slug_error(exc: IntegrityError) -> bool:
@@ -213,7 +215,9 @@ def _decode_bundle(
     for entry in sorted(manifest, key=lambda f: f.path):
         raw = blobs.get(entry.content_sha256)
         if raw is None:
-            raise ValueError(f"Missing blob for skill {skill.id} file {entry.path!r}")
+            raise SkillFilesMissingError(
+                f"Missing blob for skill {skill.id} file {entry.path!r}"
+            )
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError as exc:
@@ -248,7 +252,15 @@ def _usable_with_sharing_off() -> ColumnElement[bool]:
 
 class SkillStore:
     def __init__(self, blob_store: SkillBlobStore | None = None) -> None:
-        self._blobs: SkillBlobStore = blob_store or PostgresSkillBlobStore()
+        self._explicit_blobs: SkillBlobStore | None = blob_store
+
+    @property
+    def _blobs(self) -> SkillBlobStore:
+        return (
+            self._explicit_blobs
+            if self._explicit_blobs is not None
+            else get_skill_blob_store()
+        )
 
     async def _write_files(
         self,
@@ -262,9 +274,9 @@ class SkillStore:
             (SKILL_MAIN_PATH, content.encode("utf-8")),
             *((path, text.encode("utf-8")) for path, text in sorted(files.items())),
         ]
+        stored = await self._blobs.put_blobs(session, [raw for _, raw in all_files])
         manifest: list[SkillFile] = []
-        for path, raw in all_files:
-            digest, size = await self._blobs.put_blob(session, raw)
+        for (path, _raw), (digest, size) in zip(all_files, stored, strict=True):
             row = SkillFile(
                 skill_id=skill_id,
                 path=path,

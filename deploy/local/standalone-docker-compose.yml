@@ -243,6 +243,18 @@ services:
       # for you always uses the default: Console writes its `.env` afresh on
       # every start and does not set this.
       THIRD_PARTY_AVATARS_ENABLED:
+      # Optional S3 object storage for skill files (database by default). Bare
+      # keys so unset variables stay out of the container instead of passing "".
+      # To pass static AWS_* credentials, layer standalone-docker-compose.s3.yml.
+      SKILL_STORAGE:
+      SKILL_S3_BUCKET:
+      SKILL_S3_PREFIX:
+      SKILL_S3_REGION:
+      SKILL_S3_ENDPOINT_URL:
+      SKILL_S3_ADDRESSING_STYLE:
+      SKILL_S3_ALLOW_INSECURE_ENDPOINT:
+      SKILL_S3_KMS_KEY_ID:
+      SKILL_S3_CACHE_MAX_BYTES:
     depends_on:
       postgres:
         condition: service_healthy
