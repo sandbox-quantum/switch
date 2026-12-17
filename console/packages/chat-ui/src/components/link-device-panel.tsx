@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CircleCheck, Loader2, TriangleAlert } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type {
@@ -123,6 +123,10 @@ function useStalled(active: boolean, afterMs: number): boolean {
   return active && stalled;
 }
 
+function linkQueryKey(scope: string, platform: string, id: string | null) {
+  return ['device-link', scope, platform, id] as const;
+}
+
 /** Cancel a code nobody is left to scan, the panel having gone. */
 function cancelLeftBehind(host: DeviceLinkHost, platform: string, id: string): void {
   void host.cancelLink(platform, id).catch((cause: unknown) => {
@@ -241,9 +245,10 @@ export function LinkDevicePanel({
   const started = phase.kind === 'showing' ? phase.started : null;
   const deadline = phase.kind === 'showing' ? phase.deadline : 0;
   const linkId = started?.id ?? null;
+  const queryClient = useQueryClient();
 
   const query = useQuery({
-    queryKey: ['device-link', host.scope, platform, linkId],
+    queryKey: linkQueryKey(host.scope, platform, linkId),
     queryFn: () =>
       linkId === null
         ? Promise.reject(new Error('No link is under way.'))
@@ -345,7 +350,9 @@ export function LinkDevicePanel({
   };
 
   // Back to the start only once the server has stopped the code: the code
-  // stays on screen, with why, where it could not be.
+  // stays on screen, with why, where it could not be. The server answers the
+  // same for a link that had already ended, so the link is read back, and one
+  // the phone finished first stays on screen as linked.
   const cancel = async () => {
     const id = pending.current;
     if (id !== null) {
@@ -371,7 +378,27 @@ export function LinkDevicePanel({
         return;
       }
       if (!mounted.current) return;
+      let after: DeviceLink;
+      try {
+        after = await host.readLink(platform, id);
+      } catch (cause) {
+        if (!mounted.current) return;
+        // Polling carries on and shows whatever the link ended as.
+        setCancelling(false);
+        setCancelProblem(
+          host.describeError(
+            cause,
+            'Cancelled the code, but could not check whether the phone had already linked it; still checking.'
+          )
+        );
+        return;
+      }
+      if (!mounted.current) return;
       setCancelling(false);
+      if (after.status === 'linked') {
+        queryClient.setQueryData(linkQueryKey(host.scope, platform, id), after);
+        return;
+      }
     }
     setPhase({ kind: 'idle', error: null });
     onCancel?.();

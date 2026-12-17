@@ -1222,17 +1222,18 @@ class TestLinkingAnOwnConnectionAgain:
         )
 
     async def test_another_account_is_refused_and_left_on_the_daemon(
-        self, world: World, own: FakeSignalCli
+        self, world: World, own: FakeSignalCli, caplog: pytest.LogCaptureFixture
     ) -> None:
         bridge_id = await self._bridge(world, own, world.tenant_a)
         own.next_link = (ACI_B, NUMBER_B)
 
-        started = await world.links.start(
-            tenant_id=world.tenant_a,
-            user_id=world.admin_a,
-            target=OwnConnection(bridge_id=bridge_id),
-        )
-        await world.settle()
+        with caplog.at_level(logging.DEBUG):
+            started = await world.links.start(
+                tenant_id=world.tenant_a,
+                user_id=world.admin_a,
+                target=OwnConnection(bridge_id=bridge_id),
+            )
+            await world.settle()
 
         view = await world.links.read(tenant_id=world.tenant_a, flow_id=started.id)
         assert view.status == "failed"
@@ -1246,6 +1247,13 @@ class TestLinkingAnOwnConnectionAgain:
         assert world.lifecycle.restarted == []
         assert ACI_B in own.accounts
         assert own.sent("deleteLocalAccountData") == []
+        (refused,) = [r for r in caplog.records if "was refused" in r.getMessage()]
+        assert refused.getMessage() == (
+            f"Signal link {started.id} linked account {ACI_B} and was refused "
+            "(another_account)"
+        )
+        for number in (NUMBER_A, NUMBER_B):
+            assert number not in caplog.text, "a phone number reached the log"
 
     async def test_another_workspaces_connection_is_not_found(
         self, world: World, own: FakeSignalCli
