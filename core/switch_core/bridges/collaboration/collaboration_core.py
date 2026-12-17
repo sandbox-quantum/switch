@@ -3639,19 +3639,9 @@ class CollaborationCore:
                     msg.sender_name,
                     msg.channel_id,
                 )
-            elif msg.channel_type != "lobby" and (
+            elif msg.channel_type == "lobby" or not (
                 await self._sender_notice_is_to_a_new_contact(msg, message_type)
             ):
-                logger.info(
-                    "The %s notice for %s goes in channel %s: they aren't a "
-                    "linked member, and %s keeps messages to new contacts to "
-                    "its daily cap",
-                    message_type.value,
-                    msg.sender_name,
-                    msg.channel_id,
-                    self._adapter.platform_name,
-                )
-            else:
                 try:
                     await self._adapter.notify_privately(
                         channel_id=msg.channel_id,
@@ -3706,11 +3696,12 @@ class CollaborationCore:
         self, msg: InboundMessage, message_type: AdminMessageType
     ) -> bool:
         """`_private_notice_is_to_a_new_contact` for `_post_sender_notice`,
-        taken as so when it can't be told (the database briefly out): the
-        notice then goes in the channel, with a warning, rather than taking
-        the message down with it."""
+        saying why its notice goes in the channel when it does; taken as so
+        when it can't be told (the database briefly out): the notice then
+        goes in the channel, with a warning, rather than taking the message
+        down with it."""
         try:
-            return await self._private_notice_is_to_a_new_contact(msg.sender_id)
+            new_contact = await self._private_notice_is_to_a_new_contact(msg.sender_id)
         except Exception:
             logger.warning(
                 "Could not tell whether %s is a linked member: posting the %s "
@@ -3721,6 +3712,17 @@ class CollaborationCore:
                 exc_info=True,
             )
             return True
+        if new_contact:
+            logger.info(
+                "The %s notice for %s goes in channel %s: they aren't a "
+                "linked member, and %s keeps messages to new contacts to "
+                "its daily cap",
+                message_type.value,
+                msg.sender_name,
+                msg.channel_id,
+                self._adapter.platform_name,
+            )
+        return new_contact
 
     async def _private_notice_is_to_a_new_contact(self, sender_id: str) -> bool:
         """Whether a notice to `sender_id` by direct message would be one

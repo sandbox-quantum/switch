@@ -385,7 +385,7 @@ async def test_a_notice_whose_sender_cant_be_looked_up_goes_in_the_channel(
 
     bridge._is_linked_member = database_down
 
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.INFO):
         await CollaborationCore._post_sender_notice(
             bridge,
             _message("channel_private", "someone"),
@@ -397,3 +397,22 @@ async def test_a_notice_whose_sender_cant_be_looked_up_goes_in_the_channel(
     assert adapter.notify_privately.await_count == 0
     assert [c.args[0] for c in adapter.admin_message.await_args_list] == ["C1"]
     assert "Could not tell whether someone is a linked member" in caplog.text
+    assert "aren't a linked member" not in caplog.text
+
+
+async def test_a_notice_to_a_stranger_in_a_group_says_why_it_goes_in_the_channel(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    bridge = _capped_direct_message_bridge(linked=frozenset())
+
+    with caplog.at_level(logging.INFO):
+        await CollaborationCore._post_sender_notice(
+            bridge,
+            _message("channel_private", "stranger"),
+            "Switch Trust redacted part of your message.",
+            AdminMessageType.TRUST_REDACTED,
+        )
+
+    assert bridge._adapter.notify_privately.await_count == 0
+    assert "they aren't a linked member" in caplog.text
+    assert "Could not tell whether" not in caplog.text
