@@ -231,6 +231,8 @@ jobs:
               - 'scripts/release_charts.sh'
               - 'scripts/check_chart_decision.py'
               - 'scripts/check_chart_sign_in.py'
+              - 'scripts/check_chart_skill_storage.py'
+              - 'core/switch_core/config.py'
               - '.github/workflows/switch-release.yml'
             # What the deployment files promise about hardening (the gateway's
             # security headers, images pinned by digest, and the rest
@@ -690,6 +692,12 @@ jobs:
         # WorkOS mode signs in through AuthKit with the password form off by
         # default; each combination switch-core refuses fails the render.
         run: python3 scripts/check_chart_sign_in.py
+
+      - name: Skill S3 storage settings render as configured
+        # Off renders nothing; on wires SKILL_* / secretKeyRef AWS_*; bad
+        # combinations fail the render, and every emitted SKILL_* var matches
+        # a SwitchConfig field.
+        run: python3 scripts/check_chart_skill_storage.py
 
       - name: Hosted agents render only with what they need
         # Off sets no hosted setting; the example values give switch-core the

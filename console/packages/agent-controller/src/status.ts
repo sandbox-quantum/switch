@@ -28,6 +28,7 @@ import {
   type AgentAssignment,
   type AgentStatus,
   type Assignment,
+  AGENT_SECRETS_FEATURE,
   BOX_CONTROLLER_FEATURES,
   CONTROLLER_FEATURES,
   type Platform,
@@ -1553,6 +1554,8 @@ export class StatusCollector {
       updatedBy: UpdatedBy;
       /** Whether something starts this controller again once it ends (`RESTART_FEATURE`, else `UNSUPERVISED_FEATURE`). */
       supervised: boolean;
+      /** Whether it delivers agent secrets (`AGENT_SECRETS_FEATURE`). */
+      deliversSecrets: boolean;
       now: () => number;
       /** Told each agent's awake count from its health, for the box valve's floor. */
       onAgentAwake?: (agentId: string, awake: number) => void;
@@ -1700,6 +1703,7 @@ export class StatusCollector {
         features: [
           ...CONTROLLER_FEATURES,
           ...(box ? BOX_CONTROLLER_FEATURES : []),
+          ...(this.deps.deliversSecrets ? [AGENT_SECRETS_FEATURE] : []),
           this.deps.supervised ? RESTART_FEATURE : UNSUPERVISED_FEATURE,
         ],
       },

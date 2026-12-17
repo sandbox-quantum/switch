@@ -40,6 +40,7 @@
     "list_linked_rooms",
     "list_machines",
     "list_managed_agents",
+    "list_my_secrets",
     "list_participants",
     "list_reference_types",
     "list_references",
@@ -64,6 +65,7 @@
     "request_own_service",
     "request_own_settings",
     "request_room_settings",
+    "request_secret",
     "run_template",
     "save_skill",
     "save_template",
@@ -80,6 +82,16 @@
     "update_template"
   ],
   "gatewayRoutes": [
+    {
+      "route": "DELETE /gateway/agent-secrets/{secret_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "DELETE /gateway/agent-secrets/{secret_id}/grants/{agent_id}",
+      "auth": "session",
+      "flags": []
+    },
     {
       "route": "DELETE /gateway/agents/by-name/{agent_name}",
       "auth": "session",
@@ -336,6 +348,13 @@
       "flags": []
     },
     {
+      "route": "DELETE /gateway/skills/removal-notices/{notice_id}",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
       "route": "DELETE /gateway/skills/{skill_id}",
       "auth": "session",
       "flags": [
@@ -384,6 +403,21 @@
     },
     {
       "route": "DELETE /gateway/workspace/services/{service}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/agent-secrets",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/agent-secrets/deliveries",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/agent-secrets/requests",
       "auth": "session",
       "flags": []
     },
@@ -1098,7 +1132,28 @@
       ]
     },
     {
+      "route": "GET /gateway/skills/removal-notices",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "GET /gateway/skills/sharing-setting",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
       "route": "GET /gateway/skills/{skill_id}",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "GET /gateway/skills/{skill_id}/removal-preview",
       "auth": "session",
       "flags": [
         "skills"
@@ -1341,6 +1396,16 @@
     },
     {
       "route": "PATCH /gateway/tenants/{tenant_id}/members/{user_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/agent-secrets",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/agent-secrets/requests/{request_id}/decline",
       "auth": "session",
       "flags": []
     },
@@ -1679,6 +1744,13 @@
       "route": "POST /gateway/hosted-machines/{machine_id}/lifecycle",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "POST /gateway/hosted-machines/{machine_id}/update",
+      "auth": "session",
+      "flags": [
+        "box_cluster"
+      ]
     },
     {
       "route": "POST /gateway/hosted-network/report",
@@ -2115,7 +2187,35 @@
       ]
     },
     {
+      "route": "POST /gateway/skills/{skill_id}/duplicate",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
       "route": "POST /gateway/skills/{skill_id}/reimport",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "POST /gateway/skills/{skill_id}/remove-from-workspace",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "POST /gateway/skills/{skill_id}/share",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "POST /gateway/skills/{skill_id}/unshare",
       "auth": "session",
       "flags": [
         "skills"
@@ -2205,6 +2305,21 @@
     },
     {
       "route": "POST /gateway/users/{user_id}/unsuspend",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "PUT /gateway/agent-secrets/{secret_id}/expiry",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "PUT /gateway/agent-secrets/{secret_id}/grants/{agent_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "PUT /gateway/agent-secrets/{secret_id}/note",
       "auth": "session",
       "flags": []
     },
@@ -2377,6 +2492,13 @@
       "route": "PUT /gateway/service-connections/{service}/paste",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "PUT /gateway/skills/sharing-setting",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "PUT /gateway/tenants/{tenant_id}/budgets/{budget_id}",

@@ -9,6 +9,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
  */
 
 const h = vi.hoisted(() => ({
+  /** Whether the app runs as a packaged build (one run from a checkout isn't). */
+  packaged: { value: true },
   handlers: new Map<string, (arg?: unknown) => void>(),
   setFeedURL: vi.fn(),
   checkForUpdatesAndNotify: vi.fn(),
@@ -31,7 +33,9 @@ const h = vi.hoisted(() => ({
 
 vi.mock('electron', async () => {
   const { EventEmitter } = await import('node:events');
-  return { app: new EventEmitter() };
+  const app = new EventEmitter();
+  Object.defineProperty(app, 'isPackaged', { get: () => h.packaged.value });
+  return { app };
 });
 
 vi.mock('electron-updater', () => ({
@@ -85,7 +89,7 @@ import { app } from 'electron';
 import { events } from '@main/lib/events';
 import type * as AppIdentity from '@shared/app-identity';
 import { updateInstallFailedEvent } from '@shared/events/updateEvents';
-import { updateService } from './update-service';
+import { UpdateService, updateService } from './update-service';
 
 /** The app going down for the installer, as the service observes it. */
 function quitApp(): void {
@@ -149,6 +153,22 @@ beforeEach(() => {
   h.isTranslocated.mockReturnValue(false);
   h.pending.failWrite = false;
   h.pending.pendingWrite = null;
+});
+
+describe('a build run from a checkout', () => {
+  it('never checks for an update, so it never shows "Update failed"', async () => {
+    h.packaged.value = false;
+    try {
+      h.checkForUpdatesAndNotify.mockClear();
+      const service = new UpdateService();
+      await service.initialize();
+      await expect(service.checkForUpdates('user')).resolves.toBeNull();
+      expect(h.checkForUpdatesAndNotify).not.toHaveBeenCalled();
+      service.dispose();
+    } finally {
+      h.packaged.value = true;
+    }
+  });
 });
 
 describe('what a check reports', () => {

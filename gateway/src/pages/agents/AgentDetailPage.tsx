@@ -225,7 +225,11 @@ export default function AgentDetailPage() {
           <>
             <Divider />
             <Typography variant="h6">Skills</Typography>
-            <AgentSkillsSection agentId={agent.id} managedAgent={managedAgent} />
+            <AgentSkillsSection
+              agentId={agent.id}
+              agentName={agent.display_name || agent.name}
+              managedAgent={managedAgent}
+            />
           </>
         )}
         {agent.known_agent_type && (

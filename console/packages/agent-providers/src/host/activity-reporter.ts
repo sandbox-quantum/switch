@@ -88,6 +88,10 @@ export type Report =
 
 type Placement = Pick<ActivityRow, 'room_id' | 'thread_id' | 'message_id'>;
 
+type NoticeEvent = Omit<ServerEvent, 'body'> & {
+  body: Extract<ServerEvent['body'], { type: 'notice' }>;
+};
+
 const ENDED = new Set(['completed', 'interrupted', 'error']);
 
 const cursorSchema = z.strictObject({ through: z.number().int().nonnegative() });
@@ -95,6 +99,7 @@ const cursorSchema = z.strictObject({ through: z.number().int().nonnegative() })
 export class ActivityReporter {
   private runningTurn: string | null = null;
   private endedTurn: { turnId: string; sequence: number } | null = null;
+  private heldNotices: NoticeEvent[] = [];
 
   private constructor(private readonly journal: Journal<z.infer<typeof cursorSchema>>) {}
 
@@ -122,7 +127,8 @@ export class ActivityReporter {
 
   /**
    * Follow events already reported, without reporting them again, so a notice
-   * after a restart still knows which turn it belongs to.
+   * after a restart still knows which turn it belongs to, and one raised
+   * outside any turn (a session ended while idle) still waits for the next.
    */
   catchUp(events: ServerEvent[]): void {
     for (const event of events) this.track(event);
@@ -144,7 +150,23 @@ export class ActivityReporter {
       };
     };
     const noticeTurn = body.type === 'notice' ? this.noticeTurn(event.sequence) : null;
+    const held = body.type === 'turn.upsert' && body.status === 'running' ? this.heldNotices : [];
     this.track(event);
+    const noticeRow = (notice: NoticeEvent, turnId: string): Report => ({
+      kind: 'activity',
+      row: {
+        turn_id: turnId,
+        item_id: `notice:${notice.sequence}`,
+        kind: 'notice',
+        revision: 0,
+        status: notice.body.level,
+        title: truncate(notice.body.message, MAX_TITLE),
+        text: truncate(notice.body.message, MAX_TEXT),
+        command_id: null,
+        ...place(turnId),
+        occurred_at: notice.occurredAt,
+      },
+    });
     switch (body.type) {
       case 'turn.upsert': {
         const usage = ENDED.has(body.status) ? usageOf(body.turnId) : [];
@@ -167,6 +189,7 @@ export class ActivityReporter {
               ...(errorKind !== null ? { error_kind: errorKind } : {}),
             },
           },
+          ...held.map((notice) => noticeRow(notice, body.turnId)),
         ];
       }
       case 'item.upsert': {
@@ -199,26 +222,10 @@ export class ActivityReporter {
         ];
       }
       case 'notice': {
-        // A notice outside any turn (a model change, a room delivery problem)
-        // has no turn to be drawn in on a platform.
+        // A notice outside any turn (a model change, a session ended while
+        // idle) is drawn in the next turn to run instead.
         if (noticeTurn === null) return [];
-        return [
-          {
-            kind: 'activity',
-            row: {
-              turn_id: noticeTurn,
-              item_id: `notice:${event.sequence}`,
-              kind: 'notice',
-              revision: 0,
-              status: body.level,
-              title: truncate(body.message, MAX_TITLE),
-              text: truncate(body.message, MAX_TEXT),
-              command_id: null,
-              ...place(noticeTurn),
-              occurred_at: event.occurredAt,
-            },
-          },
-        ];
+        return [noticeRow({ ...event, body }, noticeTurn)];
       }
       case 'request.opened': {
         const { request } = body;
@@ -286,9 +293,12 @@ export class ActivityReporter {
 
   private track(event: ServerEvent): void {
     const body = event.body;
+    if (body.type === 'notice' && this.noticeTurn(event.sequence) === null)
+      this.heldNotices.push({ ...event, body });
     if (body.type !== 'turn.upsert') return;
     if (body.status === 'running') {
       this.runningTurn = body.turnId;
+      this.heldNotices = [];
       return;
     }
     if (body.status === 'queued') return;

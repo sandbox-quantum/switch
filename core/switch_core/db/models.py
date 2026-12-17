@@ -230,6 +230,12 @@ class Tenant(Base):
     services_on_by_default: Mapped[bool] = mapped_column(
         Boolean, server_default="true", nullable=False
     )
+    # "Members can share skills". Off hides, when skills are read, every skill
+    # that came from someone else, kept copies included; no row changes, so
+    # turning it back on restores them (`skill_access.can_read_skill`).
+    members_can_share_skills: Mapped[bool] = mapped_column(
+        Boolean, server_default="true", nullable=False
+    )
     # Nullable until every process writes it: a release from before
     # organizations creates workspaces without one.
     organization_id: Mapped[str | None] = mapped_column(
@@ -1020,6 +1026,121 @@ class BoxUpdateRecord(Base):
     woken_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class BoxUpdateRequest(Base):
+    """One press of Update on a cloud device by its owner
+    (`visibility.box_update_now`), and where it has got to: waiting for the
+    box's turns to end, putting it to sleep, the operator moving it to the
+    rollout's target, waking it and seeing it start on the new image. A
+    request asked again while it waits (to go now, or to keep waiting) is the
+    same row, so it counts once towards the daily limit.
+
+    Global, as `cloud_machines` is, and gone with its machine. At most one
+    request per machine is under way (`uq_box_update_request_active`). The
+    operator's `update` action for it is kept on the row too: its claim's
+    token only as a hash."""
+
+    __tablename__ = "box_update_requests"
+    __table_args__ = (
+        CheckConstraint(
+            "mode IN ('when_idle', 'now')", name="ck_box_update_request_mode"
+        ),
+        CheckConstraint(
+            "state IN ('waiting', 'still_busy', 'restarting', 'starting', "
+            "'ready_on_wake', "
+            "'done', 'failed')",
+            name="ck_box_update_request_state",
+        ),
+        CheckConstraint(
+            "phase IN ('forward', 'back')", name="ck_box_update_request_phase"
+        ),
+        CheckConstraint(
+            "action_result IS NULL OR action_result IN ('done', 'failed')",
+            name="ck_box_update_request_action_result",
+        ),
+        Index(
+            "uq_box_update_request_active",
+            "machine_id",
+            unique=True,
+            postgresql_where=text(
+                "state IN ('waiting', 'still_busy', 'restarting', 'starting', "
+                "'ready_on_wake')"
+            ),
+        ),
+        Index(
+            "ix_box_update_requests_machine_person",
+            "machine_id",
+            "requested_by",
+            "started_at",
+        ),
+        Index("ix_box_update_requests_state", "state"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    machine_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("cloud_machines.id", ondelete="CASCADE"), nullable=False
+    )
+    requested_by: Mapped[str] = mapped_column(
+        Text, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    mode: Mapped[str] = mapped_column(Text, nullable=False)
+    # Whether running turns may be stopped: only for `now`, and only when the
+    # person was shown that agents were busy (`seen_busy`).
+    may_interrupt: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    state: Mapped[str] = mapped_column(Text, nullable=False)
+    # `forward` to the target; `back` to `previous_image` after the box
+    # didn't start on the target.
+    phase: Mapped[str] = mapped_column(Text, nullable=False, server_default="forward")
+    # The rollout's target when pressed (`sha256:` and 12 hex characters),
+    # and what the box ran then (its full digest).
+    target_image: Mapped[str] = mapped_column(Text, nullable=False)
+    previous_image: Mapped[str | None] = mapped_column(Text)
+    # The box was asleep when it was moved: it isn't woken for it.
+    was_asleep: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false"
+    )
+    # The person asked from a dialog that showed no agent busy while one was
+    # replying, or one began before it restarted: it waits for the reply
+    # instead, and the device list says so.
+    downgraded: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false"
+    )
+    # When the person chose to stop replies, shown that agents were busy and
+    # with replies running: only turns running then are stopped; one that
+    # starts later was never warned of, and is waited for.
+    forced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Since when the rollout has been reported closed to presses for no
+    # explicit reason (canaries not yet proven again, say): it ends the
+    # request only once that has lasted, never on one report.
+    closed_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The team's alert its end owes (`raise` or `clear`), until raised:
+    # recorded with the end, so one that fails after the commit (or with no
+    # keyed-id key yet) is tried again by the next pass.
+    alert_due: Mapped[str | None] = mapped_column(Text)
+    # When its owner was emailed that it didn't finish: at most once.
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # A wake held while the box was being moved, owed once it's moved.
+    wake_held_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(Text)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    wait_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When Core asked the box to sleep for this phase, and when it woke it.
+    stopping_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    woken_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    # The operator's `update` action for the current phase.
+    action_id: Mapped[str | None] = mapped_column(Text)
+    action_claim: Mapped[str | None] = mapped_column(Text)
+    action_lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    action_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    action_result: Mapped[str | None] = mapped_column(Text)
+    action_failed_at: Mapped[str | None] = mapped_column(Text)
+
+
 class MachineWorkspace(TenantScoped, Base):
     """A workspace on its owner's cloud machine: the agent controller the
     machine runs for this workspace, enrolled with a one-time code minted here.
@@ -1646,6 +1767,27 @@ class Skill(TenantScoped, Base):
             "slug",
             name="uq_user_skills_tenant_owner_slug",
         ),
+        # A kept copy is someone else's content, held for the agents that had
+        # it: never shared again.
+        CheckConstraint(
+            "kept_from_skill_id IS NULL OR read_visibility = 'private'",
+            name="ck_user_skills_kept_private",
+        ),
+        Index("ix_user_skills_tenant_read_visibility", "tenant_id", "read_visibility"),
+        Index(
+            "ix_user_skills_tenant_kept_from",
+            "tenant_id",
+            "kept_from_skill_id",
+            postgresql_where=text("kept_from_skill_id IS NOT NULL"),
+        ),
+        CheckConstraint(
+            "read_visibility IN ('private', 'public')",
+            name="ck_user_skills_read_visibility",
+        ),
+        CheckConstraint(
+            "kept_reason IS NULL OR kept_reason IN ('unshared', 'deleted', 'owner_left')",
+            name="ck_user_skills_kept_reason",
+        ),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
@@ -1653,6 +1795,27 @@ class Skill(TenantScoped, Base):
     title: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     owner_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id"), nullable=False)
+    # `private` (the owner alone) or `public` (everyone in the workspace may
+    # read it and attach it to their agents). Only the owner ever writes.
+    read_visibility: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="private"
+    )
+    # A kept copy: the private row a person is given when the owner of a shared
+    # skill their agents use stops sharing it, deletes it or leaves. It exists
+    # only while an agent uses it and is never edited. `kept_from_skill_id` is
+    # set on every kept copy and has no foreign key: the source may be gone.
+    kept_from_skill_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    kept_from_owner_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey(
+            "users.id", name="fk_user_skills_kept_from_owner", ondelete="SET NULL"
+        ),
+        nullable=True,
+    )
+    kept_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    kept_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_kind: Mapped[str | None] = mapped_column(Text, nullable=True)
     imported_content_sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
     imported_at: Mapped[datetime | None] = mapped_column(
@@ -1668,18 +1831,36 @@ class Skill(TenantScoped, Base):
         nullable=False,
     )
 
+    @property
+    def write_visibility(self) -> str:
+        """Nobody but the owner ever edits a skill, shared or not."""
+        return "private"
+
+    @property
+    def is_kept_copy(self) -> bool:
+        return self.kept_from_skill_id is not None
+
 
 class SkillBlob(Base):
     """Content-addressed raw bytes for skill files, scoped per tenant."""
 
     __tablename__ = "skill_blobs"
-    __table_args__ = (Index("ix_skill_blobs_tenant_id", "tenant_id"),)
+    __table_args__ = (
+        Index("ix_skill_blobs_tenant_id", "tenant_id"),
+        CheckConstraint(
+            "(storage = 'db' AND data IS NOT NULL) OR (storage = 's3' AND data IS NULL)",
+            name="ck_skill_blobs_storage_data",
+        ),
+    )
 
     tenant_id: Mapped[str] = mapped_column(
         Text, ForeignKey("tenants.id"), primary_key=True, default=require_tenant_id
     )
     content_sha256: Mapped[str] = mapped_column(Text, primary_key=True)
-    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    storage: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="db", default="db"
+    )
+    data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -1725,6 +1906,44 @@ class SkillFile(TenantScoped, Base):
         server_default=func.now(),
         onupdate=func.now(),
         nullable=False,
+    )
+
+
+class SkillRemovalNotice(TenantScoped, Base):
+    """What a person is told after a workspace admin removed a skill they owned
+    or had on an agent. The skill's rows are gone, so the notice keeps its
+    name and the agents it came off, as of the removal."""
+
+    __tablename__ = "skill_removal_notices"
+    __table_args__ = (
+        Index("ix_skill_removal_notices_tenant_user", "tenant_id", "user_id"),
+        UniqueConstraint(
+            "tenant_id",
+            "user_id",
+            "skill_id",
+            name="uq_skill_removal_notices_tenant_user_skill",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey(
+            "users.id", name="fk_skill_removal_notices_user", ondelete="CASCADE"
+        ),
+        nullable=False,
+    )
+    # The removed skill's id; no foreign key, since the skill is gone.
+    skill_id: Mapped[str] = mapped_column(Text, nullable=False)
+    skill_title: Mapped[str] = mapped_column(Text, nullable=False)
+    skill_slug: Mapped[str] = mapped_column(Text, nullable=False)
+    was_owner: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # `[{"id", "name"}]`: this person's agents it came off.
+    agents: Mapped[list[dict[str, str]]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    removed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
 
@@ -4349,6 +4568,14 @@ class PendingAgentRequest(TenantScoped, Base):
         ),
         Index("ix_pending_agent_requests_tenant_id", "tenant_id"),
         Index("ix_pending_agent_requests_expires_at", "expires_at"),
+        Index(
+            "uq_pending_agent_requests_secret",
+            "tenant_id",
+            "kind",
+            "target_key",
+            unique=True,
+            postgresql_where=text("kind = 'secret'"),
+        ),
         ForeignKeyConstraint(
             ["tenant_id", "room_id"],
             ["rooms.tenant_id", "rooms.id"],
@@ -4358,10 +4585,12 @@ class PendingAgentRequest(TenantScoped, Base):
     )
 
     room_id: Mapped[str] = mapped_column(Text, nullable=False)
-    # "delete", "change" or "person_delete"
+    # "delete", "change", "person_delete" or "secret"
     kind: Mapped[str] = mapped_column(Text, nullable=False)
     # agent_id for "delete"; agent_name.lower() for "change"; agent id and
-    # the asking person, a line apart, for "person_delete"
+    # the asking person, a line apart, for "person_delete"; agent id and the
+    # secret's name lowered, a line apart, for "secret"
+    # (`agent_secrets/requests.py`)
     target_key: Mapped[str] = mapped_column(Text, nullable=False)
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(
@@ -5952,7 +6181,7 @@ class SealedProviderLogin(TenantScoped, Base):
     provider: Mapped[str] = mapped_column(Text, primary_key=True)
     revision: Mapped[int] = mapped_column(Integer, nullable=False)
     # `{alg, key_id, ephemeral_key, nonce, ciphertext}`; see
-    # `management/sealed_logins.py`.
+    # `sealed_envelope.py`.
     sealed: Mapped[dict] = mapped_column(JSONB, nullable=False)
     sealed_by: Mapped[str] = mapped_column(Text, ForeignKey("users.id"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
@@ -6684,6 +6913,171 @@ class ServiceTokenIssuance(TenantScoped, Base):
         DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class AgentSecret(TenantScoped, Base):
+    """A person's own secret, by the variable name it is delivered as.
+
+    Holds no value: each grant carries the value sealed to one machine's key
+    (`AgentSecretGrant`). `expires_at` is sealed into every grant too, so a
+    change to it takes them all away.
+    """
+
+    __tablename__ = "agent_secrets"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        UniqueConstraint(
+            "tenant_id", "owner_user_id", "name", name="uq_agent_secrets_owner_name"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(Text, nullable=False, default=_uuid)
+    owner_user_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey("users.id", name="fk_agent_secrets_owner", ondelete="CASCADE"),
+        nullable=False,
+    )
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    note: Mapped[str] = mapped_column(Text, nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+agent_secret_grant_revision_sequence = Sequence(
+    "agent_secret_grant_revision",
+    metadata=Base.metadata,
+    data_type=Integer,
+    start=1,
+    minvalue=1,
+    maxvalue=2**31 - 1,
+    cycle=False,
+)
+
+
+class AgentSecretGrant(TenantScoped, Base):
+    """A secret given to one agent on one machine, sealed to that machine's key.
+
+    `scope` is kept exactly as the owner's client sent it: the machine
+    rebuilds the AAD from its strings, so a changed byte would not open.
+    `name` repeats the secret's, so one agent is never given two values for
+    one variable, nor two names that differ only in case (one MCP server
+    name, and one variable on Windows). `revision` comes from `agent_secret_grant_revision` and
+    moves on every change.
+    """
+
+    __tablename__ = "agent_secret_grants"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        UniqueConstraint(
+            "tenant_id", "agent_id", "secret_id", name="uq_agent_secret_grants_agent"
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "secret_id"],
+            ["agent_secrets.tenant_id", "agent_secrets.id"],
+            name="fk_agent_secret_grants_secret",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "agent_id"],
+            ["agents.tenant_id", "agents.id"],
+            name="fk_agent_secret_grants_agent",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "controller_id"],
+            ["agent_controllers.tenant_id", "agent_controllers.id"],
+            name="fk_agent_secret_grants_controller",
+            ondelete="CASCADE",
+        ),
+        Index("ix_agent_secret_grants_secret", "tenant_id", "secret_id"),
+        Index("ix_agent_secret_grants_controller", "tenant_id", "controller_id"),
+        Index(
+            "uq_agent_secret_grants_agent_name",
+            "tenant_id",
+            "agent_id",
+            text("lower(name)"),
+            unique=True,
+        ),
+        CheckConstraint(
+            "delivery IN ('env', 'file')",
+            name="ck_agent_secret_grants_delivery",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(Text, nullable=False, default=_uuid)
+    secret_id: Mapped[str] = mapped_column(Text, nullable=False)
+    agent_id: Mapped[str] = mapped_column(Text, nullable=False)
+    controller_id: Mapped[str] = mapped_column(Text, nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    delivery: Mapped[str] = mapped_column(Text, nullable=False)
+    scope: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    # `{alg, key_id, ephemeral_key, nonce, ciphertext}`; see
+    # `sealed_envelope.py`.
+    sealed: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    revision: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        server_default=agent_secret_grant_revision_sequence.next_value(),
+    )
+    granted_by: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey(
+            "users.id", name="fk_agent_secret_grants_granted_by", ondelete="CASCADE"
+        ),
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class AgentSecretDelivery(TenantScoped, Base):
+    """A record that a machine delivered a secret into one agent session.
+
+    No foreign keys, so the record outlives the grant, the secret, the agent
+    and the person, as `ServiceTokenIssuance` does; pruned with those after
+    `service_token_retention_days`. Never holds a value.
+    """
+
+    __tablename__ = "agent_secret_deliveries"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        Index(
+            "ix_agent_secret_deliveries_owner",
+            "tenant_id",
+            "owner_user_id",
+            "delivered_at",
+        ),
+        Index("ix_agent_secret_deliveries_delivered_at", "tenant_id", "delivered_at"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, nullable=False, default=_uuid)
+    owner_user_id: Mapped[str] = mapped_column(Text, nullable=False)
+    agent_id: Mapped[str] = mapped_column(Text, nullable=False)
+    controller_id: Mapped[str] = mapped_column(Text, nullable=False)
+    secret_id: Mapped[str] = mapped_column(Text, nullable=False)
+    secret_name: Mapped[str] = mapped_column(Text, nullable=False)
+    grant_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    session_id: Mapped[str] = mapped_column(Text, nullable=False)
+    delivered_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 

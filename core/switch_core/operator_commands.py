@@ -39,6 +39,11 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.invite_mail import SmtpInviteMailer
 from switch_core.organization_admin_notices import OrganizationAdminNotices
 from switch_core.signals import SignalBus
+from switch_core.skill_storage import (
+    configure_skill_storage,
+    drain_skill_storage,
+    reset_skill_blob_store,
+)
 from switch_core.tenant_context import no_tenant
 
 
@@ -57,19 +62,32 @@ def print_refusal(refused: CommandRefused) -> None:
 
 @asynccontextmanager
 async def database(
-    config: SwitchConfig, *, restricted: bool
+    config: SwitchConfig,
+    *,
+    restricted: bool,
+    application_name: str | None = None,
 ) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     """Sessions on the server's database. With `restricted`, refuses a
     connection the tenant policies don't bind (`RuntimeRoleError`), as a
-    command must whose work relies on them to keep to one workspace."""
+    command must whose work relies on them to keep to one workspace.
+
+    For command processes only: replaces and resets the process-global skill
+    blob store.
+    """
     engine = create_engine_from_config(
-        config, connection_name(f"operator-command-{uuid.uuid4().hex[:8]}", "pool")
+        config,
+        application_name
+        or connection_name(f"operator-command-{uuid.uuid4().hex[:8]}", "pool"),
     )
     try:
         if restricted:
             await verify_restricted_role(engine)
-        yield create_session_factory(engine)
+        session_factory = create_session_factory(engine)
+        configure_skill_storage(config, session_factory)
+        yield session_factory
     finally:
+        await drain_skill_storage(timeout=None)
+        reset_skill_blob_store()
         await engine.dispose()
 
 

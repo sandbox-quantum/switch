@@ -29,6 +29,11 @@ describe('a service credential', () => {
     expect(redactions.text(`header ${encodeURIComponent(KEY)}`)).toBe('header [REDACTED]');
   });
 
+  it.each(['$&', '$$', '$`', "$'"])('renders a token holding %s exactly', (sequence) => {
+    const token = `example${sequence}token`;
+    expect(ServiceCredential.of(token).render('Bearer {token}')).toBe(`Bearer ${token}`);
+  });
+
   it('renders {token} as the whole token, and a key’s fields by name', () => {
     expect(ServiceCredential.of(OAUTH).render('Bearer {token}')).toBe(`Bearer ${OAUTH}`);
     const key = ServiceCredential.of(KEY);

@@ -34,6 +34,7 @@ function message(seq: number, extra: Partial<ChatMessage> = {}): ChatMessage {
     kickoff: null,
     agentChange: null,
     agentChangeSettled: null,
+    secretRequest: null,
     ui: null,
     uiAnswer: null,
     uiPress: null,

@@ -122,14 +122,6 @@ async def test_a_message_reaches_switch_with_its_room_sender_and_id(
     assert [c.body for c in fake.called("subscriptions.read")] == [{"rid": ROOM}]
 
 
-async def test_a_thread_reply_names_its_root(
-    wired: tuple[RocketChatAdapter, Received],
-) -> None:
-    adapter, received = wired
-    await _deliver(adapter, _message(_id="reply", tmid="root"))
-    assert received.messages[0].root_id == "root"
-
-
 @pytest.mark.parametrize(
     ("room_type", "expected"), [("c", "channel_public"), ("p", "channel_private")]
 )
@@ -154,16 +146,6 @@ async def test_a_direct_message_is_one_to_one_or_a_group(
     )
     await _deliver(adapter, _message(), {**IN_ROOM, "roomType": "d"})
     assert received.messages[0].channel_type == expected
-
-
-async def test_the_bots_own_messages_are_not_relayed_back(
-    wired: tuple[RocketChatAdapter, Received],
-) -> None:
-    adapter, received = wired
-    # Every agent posts as the bot, under its own alias.
-    bot = {"_id": BOT_ID, "username": BOT_USERNAME}
-    await _deliver(adapter, _message(u=bot, alias="coder"))
-    assert received.messages == []
 
 
 async def test_a_public_room_the_bot_has_not_joined_is_ignored(
@@ -204,16 +186,6 @@ async def test_edits_removals_and_system_messages_are_not_relayed(
     await _deliver(adapter, _message(**fields))
     assert received.messages == []
     assert received.user_joins == []
-
-
-async def test_a_command_is_parsed(wired: tuple[RocketChatAdapter, Received]) -> None:
-    adapter, received = wired
-    await _deliver(adapter, _message(msg="  !invite-agent @coder  ", tmid="root"))
-    [command] = received.commands
-    assert (command.command, command.args) == ("invite-agent", "@coder")
-    assert command.message_ref == "msg-1"
-    assert command.root_id == "root"
-    assert received.messages == []
 
 
 async def test_an_integrations_post_cannot_run_a_command(

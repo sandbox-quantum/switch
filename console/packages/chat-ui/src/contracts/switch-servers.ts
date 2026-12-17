@@ -6,6 +6,8 @@
  * containing only what the shared agent management UI needs.
  */
 
+import type { CloudVersion } from '../model/cloud-update';
+
 export type SwitchServer = {
   id: string;
   name: string;
@@ -104,6 +106,11 @@ export type CloudMachine = {
     waiting_for_room: boolean;
     from_pool?: boolean;
   } | null;
+  /**
+   * Its version and any update the owner asked for; absent from servers from
+   * before a cloud device could be updated on request.
+   */
+  version?: CloudVersion;
 };
 
 export type RemoteBridge = {

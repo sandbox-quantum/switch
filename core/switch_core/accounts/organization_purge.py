@@ -135,6 +135,7 @@ from switch_core.db.tenant_lookup import (
     tenants_of_organization,
     tenants_of_user,
 )
+from switch_core.skill_storage import best_effort_delete_workspace_skill_objects
 from switch_core.tenant_context import tenant_scope
 from switch_core.visibility.box_removal import removal_state
 from switch_core.visibility.hosted_migration import moving_refusals
@@ -221,6 +222,10 @@ class PurgePlan:
     trust_sessions: list[str]
     # Why the purge can't go ahead; empty when it can.
     refusals: list[str]
+    # Every workspace id the purge covers, including those already deleted by
+    # earlier runs (from ORGANIZATION_PURGE_STARTED records), so S3 skill
+    # object erasure runs on resumed runs too.
+    purged_workspace_ids: list[str] = field(default_factory=list)
 
     @property
     def deleted_accounts(self) -> list[Account]:
@@ -299,8 +304,10 @@ class OrganizationPurge:
         workspaces = []
         machine_ids: set[str] = set()
         trust_sessions: set[str] = set()
+        purged_workspace_ids: set[str] = set(tenant_ids)
         for record in records:
             trust_sessions.update(record.get("trust_sessions", []))
+            purged_workspace_ids.update(record.get("workspaces", []))
         for tenant_id in tenant_ids:
             async with tenant_session(self.session_factory, tenant_id) as session:
                 workspaces.append(await _contents(session, tenant_id))
@@ -368,6 +375,7 @@ class OrganizationPurge:
             workos_users=workos_users,
             trust_sessions=sorted(trust_sessions),
             refusals=refusals + machine_refusals,
+            purged_workspace_ids=sorted(purged_workspace_ids),
         )
 
     async def run(self, plan: PurgePlan, request: str) -> PurgeOutcome:
@@ -465,6 +473,7 @@ class OrganizationPurge:
             with tenant_scope(workspace.id):
                 await self._end_installs(workspace, outcome)
             await self._purge_workspace(workspace, members[workspace.id], request)
+            await best_effort_delete_workspace_skill_objects(workspace.id)
         outcome.finished = True
         return outcome
 
@@ -874,7 +883,10 @@ class OrganizationPurge:
                     "name": plan.name,
                     "workos_organization_id": plan.workos_organization_id,
                     "customer_id": plan.customer_id,
-                    "workspaces": [workspace.id for workspace in plan.workspaces],
+                    "workspaces": (
+                        plan.purged_workspace_ids
+                        or [workspace.id for workspace in plan.workspaces]
+                    ),
                     "accounts_to_delete": [
                         account.id for account in plan.deleted_accounts
                     ],
@@ -1029,7 +1041,10 @@ class OrganizationPurge:
                     "slug": plan.slug,
                     "workos_organization_id": plan.workos_organization_id,
                     "customer_id": plan.customer_id,
-                    "workspaces": [workspace.id for workspace in plan.workspaces],
+                    "workspaces": (
+                        plan.purged_workspace_ids
+                        or [workspace.id for workspace in plan.workspaces]
+                    ),
                     "request": request,
                     "boxes_awaiting_removal": boxes_awaiting_removal,
                 },
