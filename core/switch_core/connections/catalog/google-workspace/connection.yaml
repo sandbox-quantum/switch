@@ -1,6 +1,8 @@
 slug: google-workspace
 name: Google Workspace
 category: Productivity
+secondary_categories: [meetings]
+keywords: [drive, docs, sheets, slides, calendar]
 description: Work with Google Drive, Docs, Sheets, Slides and Calendar, as you.
 enabled: true
 publisher: Google

@@ -217,6 +217,43 @@ class TestConnections:
         assert disconnected["service"] == "github"
         assert 0 <= disconnected["age_days"] < 1
 
+    async def test_the_list_includes_ordered_taxonomy_categories_and_keywords(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+
+        async with harness.client() as client:
+            response = await client.get(
+                "/gateway/service-connections", cookies=cookies_for(owner)
+            )
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert [c["id"] for c in body["categories"]] == [
+            "docs_files",
+            "engineering",
+            "observability",
+            "projects",
+            "data",
+            "business",
+            "meetings",
+            "design",
+        ]
+        entries = {entry["slug"]: entry for entry in body["connections"]}
+        assert entries["github"]["categories"] == [
+            {"id": "engineering", "label": "Engineering"}
+        ]
+        assert entries["atlassian"]["categories"] == [
+            {"id": "projects", "label": "Projects"},
+            {"id": "docs_files", "label": "Docs & Files"},
+        ]
+        assert "wiki" in entries["atlassian"]["keywords"]
+        assert entries["google-workspace"]["categories"] == [
+            {"id": "docs_files", "label": "Docs & Files"},
+            {"id": "meetings", "label": "Meetings"},
+        ]
+        assert "calendar" in entries["google-workspace"]["keywords"]
+
 
 class TestGrants:
     async def test_a_new_grant_with_no_access_reads(

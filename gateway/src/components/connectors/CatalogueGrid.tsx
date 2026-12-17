@@ -96,7 +96,14 @@ export function matchesQuery(connector: CatalogueConnector, query: string): bool
   const needle = query.trim().toLocaleLowerCase();
   return (
     !needle ||
-    [connector.name, connector.category, connector.description, connector.publisher ?? ""]
+    [
+      connector.name,
+      connector.category,
+      ...(connector.categories?.map((c) => c.label) ?? []),
+      ...(connector.keywords ?? []),
+      connector.description,
+      connector.publisher ?? "",
+    ]
       .join(" ")
       .toLocaleLowerCase()
       .includes(needle)

@@ -1,6 +1,11 @@
 import { ArrowLeft, TriangleAlert } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { type ConnectorIcon, type ConnectorTag, TONE_BADGE } from '../contracts/connectors';
+import {
+  type CatalogCategory,
+  type ConnectorIcon,
+  type ConnectorTag,
+  TONE_BADGE,
+} from '../contracts/connectors';
 import { Alert, AlertDescription, AlertTitle } from '../primitives/alert';
 import { Badge } from '../primitives/badge';
 import { Button } from '../primitives/button';
@@ -96,25 +101,41 @@ export function ConnectorNotice({ children, action }: { children: ReactNode; act
  */
 export function ConnectorGeneral({
   category,
+  categories,
   facts,
   note,
   more,
 }: {
   category: string | null;
+  /** Resolved browse categories (primary first); falls back to `category` on older servers. */
+  categories?: readonly CatalogCategory[];
   facts: { label: string; value: ReactNode }[];
   note: string | null;
   /** More about it, under the facts; null for nothing more. */
   more: ReactNode;
 }) {
+  const categoryLabels =
+    categories && categories.length > 0
+      ? categories.map((item) => item.label)
+      : category
+        ? [category]
+        : [];
   return (
     <section className="flex flex-col gap-4">
       <h2 className="text-sm font-semibold text-foreground">General</h2>
       <div className="grid grid-cols-1 gap-6 sm:grid-cols-3">
-        {category && (
-          <Fact label="Category">
-            <span className="inline-flex items-center rounded-md border border-border px-2 py-0.5 text-sm">
-              {category}
-            </span>
+        {categoryLabels.length > 0 && (
+          <Fact label={categoryLabels.length > 1 ? 'Categories' : 'Category'}>
+            <div className="flex flex-wrap gap-1.5">
+              {categoryLabels.map((label) => (
+                <span
+                  key={label}
+                  className="inline-flex items-center rounded-md border border-border px-2 py-0.5 text-sm"
+                >
+                  {label}
+                </span>
+              ))}
+            </div>
           </Fact>
         )}
         {facts.map((fact) => (

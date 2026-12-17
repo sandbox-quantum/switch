@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import {
+  type CatalogCategory,
   type ConnectorCardView,
   type ConnectorsHost,
   type ConnectorsTab,
@@ -37,54 +38,104 @@ const TABS = [
 
 type ReleaseFilter = 'all' | 'stable' | 'beta';
 
-type CatalogGroupId =
-  | 'docs'
-  | 'engineering'
-  | 'observability'
-  | 'projects'
-  | 'data'
-  | 'business'
-  | 'meetings'
-  | 'other';
+const OTHER_CATEGORY: CatalogCategory = { id: 'other', label: 'Other' };
 
-/** Single source of truth used on both filter toggles and card/coming-soon chips. */
-const CATALOG_GROUPS: readonly { id: CatalogGroupId; label: string }[] = [
-  { id: 'docs', label: 'Docs & Files' },
+/**
+ * Legacy fallback taxonomy used only when talking to an older server that
+ * predates `categories` on `GET /service-connections`.
+ */
+const LEGACY_CATEGORIES: readonly CatalogCategory[] = [
+  { id: 'docs_files', label: 'Docs & Files' },
   { id: 'engineering', label: 'Engineering' },
   { id: 'observability', label: 'Observability' },
   { id: 'projects', label: 'Projects' },
   { id: 'data', label: 'Data' },
   { id: 'business', label: 'Business' },
-  { id: 'meetings', label: 'Meetings & Design' },
-  { id: 'other', label: 'Other' },
+  { id: 'meetings', label: 'Meetings' },
+  { id: 'design', label: 'Design' },
 ];
 
-const GROUP_LABEL: Record<CatalogGroupId, string> = Object.fromEntries(
-  CATALOG_GROUPS.map((g) => [g.id, g.label])
-) as Record<CatalogGroupId, string>;
+const LEGACY_CATEGORY_BY_ID = new Map<string, CatalogCategory>(
+  LEGACY_CATEGORIES.map((category) => [category.id, category])
+);
 
-const CATEGORY_TO_GROUP: Record<string, CatalogGroupId> = {
-  productivity: 'docs',
-  'knowledge base': 'docs',
-  'file storage': 'docs',
+const LEGACY_LABEL_TO_ID: Record<string, string> = {
+  'docs & files': 'docs_files',
+  productivity: 'docs_files',
+  'knowledge base': 'docs_files',
+  'file storage': 'docs_files',
+  engineering: 'engineering',
   'source control': 'engineering',
   deployment: 'engineering',
   observability: 'observability',
+  projects: 'projects',
   'project management': 'projects',
   data: 'data',
   analytics: 'data',
+  business: 'business',
   crm: 'business',
   'customer support': 'business',
   marketing: 'business',
   payments: 'business',
   'e-commerce': 'business',
   meetings: 'meetings',
-  design: 'meetings',
+  design: 'design',
 };
 
-function groupOf(card: ConnectorCardView): CatalogGroupId {
+function categoriesOf(card: ConnectorCardView): readonly CatalogCategory[] {
+  if (card.categories !== undefined) {
+    return card.categories.length > 0 ? card.categories : [OTHER_CATEGORY];
+  }
   const raw = (card.category ?? card.meta.split(' · ')[0] ?? '').trim().toLowerCase();
-  return CATEGORY_TO_GROUP[raw] ?? 'other';
+  const legacyId = LEGACY_LABEL_TO_ID[raw];
+  const resolved = legacyId ? LEGACY_CATEGORY_BY_ID.get(legacyId) : undefined;
+  return [resolved ?? OTHER_CATEGORY];
+}
+
+function primaryCategoryOf(card: ConnectorCardView): CatalogCategory {
+  return categoriesOf(card)[0] ?? OTHER_CATEGORY;
+}
+
+/**
+ * Ordered taxonomy for the filter bar: starts from the server's `categories`
+ * list (or legacy order on older servers), adds any extra category present on a
+ * card so new backend categories appear without a frontend release, and appends
+ * `Other` only when uncategorized cards exist.
+ */
+function resolveCatalogTaxonomy(
+  serverCategories: readonly CatalogCategory[] | undefined,
+  cards: readonly ConnectorCardView[]
+): CatalogCategory[] {
+  const ordered: CatalogCategory[] = [];
+  const indexById = new Map<string, number>();
+  const hasServerCategories = Boolean(serverCategories && serverCategories.length > 0);
+  const seed = hasServerCategories ? serverCategories! : LEGACY_CATEGORIES;
+  for (const category of seed) {
+    if (!indexById.has(category.id)) {
+      indexById.set(category.id, ordered.length);
+      ordered.push(category);
+    }
+  }
+  let hasOther = false;
+  for (const card of cards) {
+    for (const category of categoriesOf(card)) {
+      if (category.id === OTHER_CATEGORY.id) {
+        hasOther = true;
+        continue;
+      }
+      const existingIndex = indexById.get(category.id);
+      if (existingIndex === undefined) {
+        indexById.set(category.id, ordered.length);
+        ordered.push(category);
+      } else if (!hasServerCategories && card.categories !== undefined) {
+        // When root categories were not supplied, prefer the server's card-carried
+        // label over the static fallback so backend renames still show up.
+        ordered[existingIndex] = category;
+      }
+    }
+  }
+  if (hasOther) ordered.push(OTHER_CATEGORY);
+  return ordered;
 }
 
 function matchesRelease(card: ConnectorCardView, filter: ReleaseFilter): boolean {
@@ -107,6 +158,7 @@ export function toDiscoverText(query: string): string {
  */
 export function ConnectorsCatalog({
   cards,
+  categories,
   hasBetaInTab,
   notices,
   failure,
@@ -119,6 +171,8 @@ export function ConnectorsCatalog({
   host,
 }: {
   cards: ConnectorCardView[] | undefined;
+  /** Ordered browse taxonomy from `GET /service-connections`; falls back on older servers. */
+  categories?: readonly CatalogCategory[];
   /** Whether the unsearched tab contains any Beta connectors (keeps the stability filter visible while searching). */
   hasBetaInTab?: boolean;
   notices: ReactNode;
@@ -135,9 +189,7 @@ export function ConnectorsCatalog({
 }) {
   const { Search } = host;
   // Empty set === All; toggling off the last selected category reverts to All.
-  const [selectedGroups, setSelectedGroups] = useState<ReadonlySet<CatalogGroupId>>(
-    () => new Set()
-  );
+  const [selectedGroups, setSelectedGroups] = useState<ReadonlySet<string>>(() => new Set());
   const [release, setRelease] = useState<ReleaseFilter>('all');
 
   const builtPool = (cards ?? []).filter((view) => !view.comingSoon);
@@ -153,7 +205,7 @@ export function ConnectorsCatalog({
     if (!showStabilityFilter && query.trim() === '' && release !== 'all') setRelease('all');
   }, [showStabilityFilter, query, release]);
 
-  const toggleGroup = (id: CatalogGroupId) => {
+  const toggleGroup = (id: string) => {
     setSelectedGroups((current) => {
       const next = new Set(current);
       if (next.has(id)) next.delete(id);
@@ -168,18 +220,24 @@ export function ConnectorsCatalog({
   };
 
   const matchesGroups = (view: ConnectorCardView) =>
-    selectedGroups.size === 0 || selectedGroups.has(groupOf(view));
+    selectedGroups.size === 0 ||
+    categoriesOf(view).some((category) => selectedGroups.has(category.id));
 
+  const taxonomy = resolveCatalogTaxonomy(categories, cards ?? []);
   const releaseFilteredBuilt = builtPool.filter((view) => matchesRelease(view, release));
-  const populatedGroups = CATALOG_GROUPS.map((g) => ({
-    ...g,
-    count: releaseFilteredBuilt.filter((view) => groupOf(view) === g.id).length,
-    active: selectedGroups.has(g.id),
-  })).filter((g) => g.count > 0 || g.active);
+  const populatedGroups = taxonomy
+    .map((g) => ({
+      ...g,
+      count: releaseFilteredBuilt.filter((view) =>
+        categoriesOf(view).some((category) => category.id === g.id)
+      ).length,
+      active: selectedGroups.has(g.id),
+    }))
+    .filter((g) => g.count > 0 || g.active);
 
-  const distinctGroups = new Set(builtPool.map((view) => groupOf(view)));
+  const distinctGroups = new Set(builtPool.flatMap((view) => categoriesOf(view).map((c) => c.id)));
   const showCategoryPills = Boolean(
-    cards && ((cards.length > 0 && distinctGroups.size >= 2) || selectedGroups.size > 0)
+    cards && ((builtPool.length >= 2 && distinctGroups.size >= 2) || selectedGroups.size > 0)
   );
 
   const stableCount = builtPool.filter((view) => !view.beta && matchesGroups(view)).length;
@@ -443,7 +501,7 @@ function ConnectorGrid({
   onShowAllRelease: () => void;
   unfilteredCount: number;
   filtersActive: boolean;
-  selectedGroups: ReadonlySet<CatalogGroupId>;
+  selectedGroups: ReadonlySet<string>;
   onResetFilters: () => void;
   more: boolean;
   tab: ConnectorsTab;
@@ -526,12 +584,7 @@ function ConnectorGrid({
     (view) => view.quick === 'set_up' && view.slug.startsWith('google-')
   );
   const renderCard = (view: ConnectorCardView) => (
-    <ConnectorCard
-      key={view.slug}
-      card={view}
-      highlightGroup={selectedGroups.has(groupOf(view))}
-      host={host}
-    />
+    <ConnectorCard key={view.slug} card={view} selectedGroups={selectedGroups} host={host} />
   );
 
   const browseDiscoverTile = comingSoon.length === 0 &&
@@ -627,7 +680,7 @@ function ConnectorGrid({
                 <host.Icon slug={view.slug} name={view.name} size="sm" />
                 <span className="font-medium text-foreground">{view.name}</span>
                 <span aria-hidden>·</span>
-                <span>{GROUP_LABEL[groupOf(view)]}</span>
+                <span>{primaryCategoryOf(view).label}</span>
               </span>
             ))}
           </div>
@@ -680,15 +733,15 @@ function parsePeopleMeta(meta: string): {
  */
 function ConnectorCard({
   card,
-  highlightGroup,
+  selectedGroups,
   host,
 }: {
   card: ConnectorCardView;
-  highlightGroup: boolean;
+  selectedGroups: ReadonlySet<string>;
   host: ConnectorsHost;
 }) {
   const { quick } = card;
-  const groupLabel = GROUP_LABEL[groupOf(card)];
+  const cardCategories = categoriesOf(card);
   const { peopleCount, peopleLabel } = parsePeopleMeta(card.meta);
   // Skip the repetitive "Set up its app once..." sentence on cards that already
   // show the Set up button; the full note remains on hover and the detail page.
@@ -755,8 +808,19 @@ function ConnectorCard({
         {card.description}
       </span>
       <span className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-foreground-muted">
-        <span className={cn(highlightGroup && 'font-medium text-foreground-info')}>
-          {groupLabel}
+        <span className="inline-flex flex-wrap items-center">
+          {cardCategories.map((category, index) => (
+            <span key={category.id} className="inline-flex items-center">
+              {index > 0 && <span aria-hidden>,&nbsp;</span>}
+              <span
+                className={cn(
+                  selectedGroups.has(category.id) && 'font-medium text-foreground-info'
+                )}
+              >
+                {category.label}
+              </span>
+            </span>
+          ))}
         </span>
         {peopleCount !== null && peopleLabel && (
           <>

@@ -2560,6 +2560,10 @@ export interface OrganizationService {
   slug: string;
   name: string;
   category: string;
+  /** Resolved browse categories (primary first); absent from older servers. */
+  categories?: CatalogCategory[];
+  /** Search-only keywords for this connector; absent from older servers. */
+  keywords?: string[];
   description: string;
   /** Null: the organization has no say, and each workspace decides. */
   setting: OrganizationServiceSetting | null;
@@ -4765,11 +4769,21 @@ export interface WebAllowList {
 /** The level a person connects a service at. */
 export type ConnectLevel = "read" | "write";
 
+/** One browse category in the server's connector taxonomy. */
+export interface CatalogCategory {
+  id: string;
+  label: string;
+}
+
 export interface ServiceConnection {
   slug: string;
   name: string;
   /** Null for a custom connector filed under none. */
   category: string | null;
+  /** Resolved taxonomy categories (primary first); absent from older servers. */
+  categories?: CatalogCategory[];
+  /** Search-only keywords for this connector; absent from older servers. */
+  keywords?: string[];
   description: string;
   enabled: boolean;
   beta?: boolean;
@@ -4920,10 +4934,27 @@ export interface ServiceKeyForm {
   help_url: string | null;
 }
 
+export interface ServiceConnectionsCatalog {
+  connections: ServiceConnection[];
+  /** Ordered browse taxonomy from the server; empty on older servers. */
+  categories: CatalogCategory[];
+}
+
+/** Every catalog service, the person's connection to each, and the server's ordered category taxonomy. */
+export async function fetchServiceConnectionsCatalog(): Promise<ServiceConnectionsCatalog> {
+  const response = await jsonRequest<{
+    connections: ServiceConnection[];
+    categories?: CatalogCategory[];
+  }>("/service-connections", "GET");
+  return {
+    connections: response.connections,
+    categories: response.categories ?? [],
+  };
+}
+
 /** Every catalog service and the signed-in person's connection to it. */
 export async function fetchServiceConnections(): Promise<ServiceConnection[]> {
-  return (await jsonRequest<{ connections: ServiceConnection[] }>("/service-connections", "GET"))
-    .connections;
+  return (await fetchServiceConnectionsCatalog()).connections;
 }
 
 /** Why nobody in a workspace can use a service: `UnavailableCode` in

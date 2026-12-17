@@ -1,6 +1,7 @@
 slug: calendly
 name: Calendly
 category: Meetings
+keywords: [calendar, scheduling, booking]
 description: Look up event types, availability, contacts, and scheduled meetings, or schedule and manage events in Calendly as you.
 enabled: true
 publisher: Calendly

@@ -1,6 +1,7 @@
 slug: pagerduty
 name: PagerDuty
 category: Observability
+keywords: [incidents, on-call, alerts, paging]
 description: Look up and respond to PagerDuty incidents, on-call schedules and services, as you.
 enabled: true
 publisher: PagerDuty

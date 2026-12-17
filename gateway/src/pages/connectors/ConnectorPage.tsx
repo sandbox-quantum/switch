@@ -25,6 +25,7 @@ import LinkedText from "../../components/LinkedText";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import {
   ApiError,
+  type CatalogCategory,
   type ConnectedPerson,
   type GitHubAppUsed,
   type GitHubConnection,
@@ -38,7 +39,7 @@ import {
   fetchGitHubConnection,
   fetchAvatarSettings,
   fetchServiceAgents,
-  fetchServiceConnections,
+  fetchServiceConnectionsCatalog,
   fetchServiceInWorkspace,
   fetchSignInOutcome,
   loadAgents,
@@ -284,6 +285,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
   const admin = capabilities.administersWorkspace;
 
   const [connection, setConnection] = useState<ServiceConnection | null>(null);
+  const [categories, setCategories] = useState<CatalogCategory[]>([]);
   // The connectors that replace this one, by name, for its notice.
   const [replacements, setReplacements] = useState<{ slug: string; name: string }[]>([]);
   // The level the person picked to connect at; null until they pick one.
@@ -350,7 +352,8 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
 
   const load = useCallback(async () => {
     try {
-      const all = await fetchServiceConnections();
+      const { connections: all, categories: serverCategories } = await fetchServiceConnectionsCatalog();
+      setCategories(serverCategories);
       const found = all.find((entry) => entry.slug === connectorId);
       if (!found) {
         setMissing(true);
@@ -828,6 +831,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
 
       <ConnectorGeneral
         category={connection.category}
+        categories={connection.categories}
         // How one not built yet signs in, and for how long, is not known.
         facts={
           custom
@@ -1103,6 +1107,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
         <CustomConnectorEditDialog
           connector={{ ...connection, custom }}
           workspaceName={workspaceName}
+          categories={categories}
           onClose={() => setEditing(false)}
           onSaved={() => {
             setEditing(false);

@@ -1,6 +1,7 @@
 slug: launchdarkly
 name: LaunchDarkly
 category: Deployment
+keywords: [feature flags, experiments, rollouts]
 description: Inspect and manage LaunchDarkly feature flags, targeting rules, segments, experiments and AI configs across environments, as you.
 enabled: true
 feature_flag: beta_connectors

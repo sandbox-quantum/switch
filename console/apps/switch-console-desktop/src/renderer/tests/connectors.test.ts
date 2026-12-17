@@ -603,6 +603,32 @@ describe('the Yours and Discover tabs', () => {
     ]);
   });
 
+  it('searches by resolved taxonomy category labels and search keywords', () => {
+    const rich = [
+      entry({
+        slug: 'atlassian',
+        name: 'Atlassian',
+        category: 'Project management',
+        categories: [
+          { id: 'projects', label: 'Projects' },
+          { id: 'docs_files', label: 'Docs & Files' },
+        ],
+        keywords: ['jira', 'confluence', 'wiki'],
+      }),
+      entry({
+        slug: 'stripe',
+        name: 'Stripe',
+        category: 'Payments',
+        categories: [{ id: 'business', label: 'Business' }],
+        keywords: ['billing', 'invoices'],
+      }),
+    ];
+    expect(names(connectorsInTab(rich, 'discover', 'docs & files'))).toEqual(['Atlassian']);
+    expect(names(connectorsInTab(rich, 'discover', 'wiki'))).toEqual(['Atlassian']);
+    expect(names(connectorsInTab(rich, 'discover', 'billing'))).toEqual(['Stripe']);
+    expect(names(connectorsInTab(rich, 'discover', 'business'))).toEqual(['Stripe']);
+  });
+
   it('knows whether Discover has more than Yours for a search, coming soon included', () => {
     expect(moreOnDiscover(catalog, '')).toBe(true);
     expect(moreOnDiscover(catalog, 'notion')).toBe(true);

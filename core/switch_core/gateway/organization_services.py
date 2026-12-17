@@ -40,6 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.connections.broker import ServiceBroker, get_service_broker
 from switch_core.connections.loader import app_owner
+from switch_core.connections.taxonomy import resolve_categories
 from switch_core.db.audit import (
     OrganizationAuditAction,
     record_organization_audit_event,
@@ -365,6 +366,10 @@ async def list_organization_services(
                 "slug": definition.slug,
                 "name": definition.name,
                 "category": definition.category,
+                "categories": resolve_categories(
+                    definition.category, definition.secondary_categories
+                ),
+                "keywords": list(definition.keywords),
                 "description": definition.description,
                 "setting": None
                 if setting is None

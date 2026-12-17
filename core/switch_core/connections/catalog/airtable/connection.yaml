@@ -1,6 +1,8 @@
 slug: airtable
 name: Airtable
 category: Knowledge base
+secondary_categories: [data]
+keywords: [spreadsheet, database, tables, bases]
 description: Read and update records in the Airtable bases you share, as you.
 enabled: true
 publisher: Airtable

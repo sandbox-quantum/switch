@@ -6,6 +6,11 @@ import { featureFlagsChangedChannel } from '@shared/events/featureFlagEvents';
 
 /** The workspace's catalog, shared with an agent's Connections tab and Service access row. */
 export const catalogKey = (workspaceId: string) => ['workspace-service-connections', workspaceId];
+/** The workspace's catalog paired with the server's ordered category taxonomy. */
+export const catalogWithTaxonomyKey = (workspaceId: string) => [
+  'workspace-service-connections-catalog',
+  workspaceId,
+];
 const agentsKey = (workspaceId: string, service: string) => [
   'connection-agents',
   workspaceId,
@@ -19,6 +24,14 @@ export function useConnectorCatalog(workspaceId: string) {
   return useQuery({
     queryKey: catalogKey(workspaceId),
     queryFn: () => rpc.workspaces.getServiceConnections(workspaceId),
+    retry: false,
+  });
+}
+
+export function useConnectorCatalogWithTaxonomy(workspaceId: string) {
+  return useQuery({
+    queryKey: catalogWithTaxonomyKey(workspaceId),
+    queryFn: () => rpc.workspaces.getServiceConnectionsCatalog(workspaceId),
     retry: false,
   });
 }
@@ -81,6 +94,7 @@ export function useReloadConnectors(workspaceId: string): () => Promise<void> {
     await Promise.all(
       [
         catalogKey(workspaceId),
+        catalogWithTaxonomyKey(workspaceId),
         ['connection-agents', workspaceId],
         workspaceServicesKey(workspaceId),
         githubKey(workspaceId),

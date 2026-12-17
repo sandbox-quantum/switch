@@ -453,6 +453,7 @@ function stateCardView(
     description: connection.description,
     meta,
     category: connection.category,
+    categories: connection.categories,
     comingSoon: !connection.enabled,
     beta: Boolean(connection.beta),
     blocked: !connection.workspace_enabled || !connection.connectable,

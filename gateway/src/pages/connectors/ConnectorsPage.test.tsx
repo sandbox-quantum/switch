@@ -773,5 +773,139 @@ describe("the Connectors catalogue", () => {
     fireEvent.click(within(stillVisible).getByRole("button", { name: /^Docs & Files/ }));
     expect(screen.getByText("Datadog")).toBeTruthy();
   });
+
+  it("separates Meetings and Design into distinct category filters", async () => {
+    signedIn();
+    const gcal = serviceConnection({
+      slug: "google-calendar",
+      name: "Google Calendar",
+      category: "Meetings",
+    });
+    const canva = serviceConnection({
+      slug: "canva",
+      name: "Canva",
+      category: "Design",
+    });
+    answer({ "GET /service-connections": { connections: [gcal, canva] } });
+    renderPage();
+
+    expect(await screen.findByText("Google Calendar")).toBeTruthy();
+    const categories = screen.getByRole("group", { name: "Connector categories" });
+    const meetingsBtn = within(categories).getByRole("button", { name: /^Meetings\d/ });
+    const designBtn = within(categories).getByRole("button", { name: /^Design\d/ });
+
+    fireEvent.click(meetingsBtn);
+    expect(screen.getByText("Google Calendar")).toBeTruthy();
+    expect(screen.queryByText("Canva")).toBeNull();
+
+    fireEvent.click(meetingsBtn);
+    fireEvent.click(designBtn);
+    expect(screen.getByText("Canva")).toBeTruthy();
+    expect(screen.queryByText("Google Calendar")).toBeNull();
+  });
+
+  it("uses server-provided taxonomy, multi-category filtering, and search keywords", async () => {
+    signedIn();
+    const multi = serviceConnection({
+      slug: "atlassian",
+      name: "Atlassian",
+      category: "Project management",
+      categories: [
+        { id: "projects", label: "Projects" },
+        { id: "docs_files", label: "Docs & Files" },
+      ],
+      keywords: ["jira", "confluence", "wiki"],
+    });
+    const customDomain = serviceConnection({
+      slug: "snyk",
+      name: "Snyk",
+      category: "Security",
+      categories: [{ id: "security", label: "Security" }],
+      keywords: ["vulnerabilities", "sast"],
+    });
+    answer({
+      "GET /service-connections": {
+        categories: [
+          { id: "docs_files", label: "Docs & Files" },
+          { id: "projects", label: "Projects" },
+          { id: "security", label: "Security" },
+        ],
+        connections: [multi, customDomain],
+      },
+    });
+    renderPage();
+
+    expect(await screen.findByText("Snyk")).toBeTruthy();
+    const categories = screen.getByRole("group", { name: "Connector categories" });
+    // New backend category ("Security") renders dynamically without frontend hardcoding.
+    const securityBtn = within(categories).getByRole("button", { name: /^Security1/ });
+    const docsBtn = within(categories).getByRole("button", { name: /^Docs & Files1/ });
+    const projectsBtn = within(categories).getByRole("button", { name: /^Projects1/ });
+
+    // Multi-category connector appears under both its primary and secondary categories,
+    // highlighting only the matched category label on the card.
+    fireEvent.click(docsBtn);
+    expect(screen.getByText("Atlassian")).toBeTruthy();
+    expect(screen.queryByText("Snyk")).toBeNull();
+    const atlassianCard = screen.getByRole("button", { name: /^Atlassian/ });
+    expect(within(atlassianCard).getByText("Docs & Files").className).toContain("text-foreground-info");
+    expect(within(atlassianCard).getByText("Projects").className).not.toContain("text-foreground-info");
+
+    fireEvent.click(docsBtn);
+    fireEvent.click(projectsBtn);
+    expect(screen.getByText("Atlassian")).toBeTruthy();
+    expect(screen.queryByText("Snyk")).toBeNull();
+    expect(within(atlassianCard).getByText("Projects").className).toContain("text-foreground-info");
+    expect(within(atlassianCard).getByText("Docs & Files").className).not.toContain("text-foreground-info");
+
+    fireEvent.click(projectsBtn);
+    fireEvent.click(securityBtn);
+    expect(screen.getByText("Snyk")).toBeTruthy();
+    expect(screen.queryByText("Atlassian")).toBeNull();
+
+    // Reset filter and search by keyword ("wiki" -> Atlassian, "sast" -> Snyk).
+    fireEvent.click(securityBtn);
+    fireEvent.change(screen.getByLabelText("Search connectors"), { target: { value: "wiki" } });
+    expect(screen.getByText("Atlassian")).toBeTruthy();
+    expect(screen.queryByText("Snyk")).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Search connectors"), { target: { value: "sast" } });
+    expect(screen.getByText("Snyk")).toBeTruthy();
+    expect(screen.queryByText("Atlassian")).toBeNull();
+  });
+
+  it("hides category pills for a single multi-category connector and respects card-carried label renames", async () => {
+    signedIn();
+    const multi = serviceConnection({
+      slug: "atlassian",
+      name: "Atlassian",
+      category: "Project management",
+      categories: [
+        { id: "projects", label: "Work" },
+        { id: "docs_files", label: "Docs & Files" },
+      ],
+    });
+    const zoom = serviceConnection({
+      slug: "zoom",
+      name: "Zoom",
+      category: "Meetings",
+      categories: [{ id: "meetings", label: "Meetings" }],
+    });
+
+    // Only one connector -> no filter pill bar even though it spans 2 categories.
+    answer({ "GET /service-connections": { connections: [multi] } });
+    const first = renderPage();
+    expect(await screen.findByText("Atlassian")).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "Connector categories" })).toBeNull();
+    first.unmount();
+
+    // Two connectors without root `categories`: card-carried rename ("Work") overrides legacy "Projects".
+    answer({ "GET /service-connections": { connections: [multi, zoom] } });
+    renderPage();
+    expect(await screen.findByText("Zoom")).toBeTruthy();
+    const categories = screen.getByRole("group", { name: "Connector categories" });
+    expect(within(categories).getByRole("button", { name: /^Work1/ })).toBeTruthy();
+    expect(within(categories).queryByRole("button", { name: /^Projects/ })).toBeNull();
+  });
 });
 

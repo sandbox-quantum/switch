@@ -1,6 +1,8 @@
 slug: atlassian
 name: Atlassian
 category: Project management
+secondary_categories: [docs_files]
+keywords: [jira, confluence, wiki, issues, sprint]
 description: Read and update Jira issues and Confluence pages, as you.
 enabled: true
 publisher: Atlassian

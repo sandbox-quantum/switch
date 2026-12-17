@@ -38,9 +38,14 @@ export function connectorsInTab(
       (entry.replaced_by.length === 0 || isYours(entry)) &&
       (tab === 'discover' || isYours(entry)) &&
       (!needle ||
-        [entry.name, entry.publisher ?? '', entry.category ?? '', entry.description].some((text) =>
-          text.toLocaleLowerCase().includes(needle)
-        ))
+        [
+          entry.name,
+          entry.publisher ?? '',
+          entry.category ?? '',
+          ...(entry.categories?.map((c) => c.label) ?? []),
+          ...(entry.keywords ?? []),
+          entry.description,
+        ].some((text) => text.toLocaleLowerCase().includes(needle)))
   );
   return filterConnections(inTab, '');
 }

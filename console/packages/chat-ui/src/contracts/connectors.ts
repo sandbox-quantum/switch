@@ -34,6 +34,9 @@ export const TONE_BADGE = {
  */
 export type ConnectorQuickAction = 'connect' | 'connected' | ConnectorFix | null;
 
+/** One browse category from the server's connector taxonomy (`GET /service-connections`). */
+export type CatalogCategory = { id: string; label: string };
+
 /** One connector's card in the catalog, its state worded by the app. */
 export type ConnectorCardView = {
   slug: string;
@@ -41,8 +44,10 @@ export type ConnectorCardView = {
   description: string;
   /** The muted line beside its badge: its category, or more. */
   meta: string;
-  /** Raw catalog category used for grouping/filtering (falls back to `meta` when absent). */
+  /** Raw catalog category kept as a fallback when talking to an older server without `categories`. */
   category?: string | null;
+  /** Server-resolved browse categories (primary first); drives filter pills and card chips. */
+  categories?: readonly CatalogCategory[];
   /** Not built yet: listed in a section of its own, and opening nothing. */
   comingSoon: boolean;
   /** Active behind `beta_connectors`: shows a subtle Beta badge. */

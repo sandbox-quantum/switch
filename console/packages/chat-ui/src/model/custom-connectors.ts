@@ -81,7 +81,12 @@ export const SIGN_IN_LABEL: Record<CustomSignIn, string> = {
   none: 'None',
 };
 
-/** The categories Switch takes, as `Category` in core/switch_core/connections/loader.py lists them. */
+/**
+ * Fallback category labels used only when talking to an older server that
+ * predates `categories` on `GET /service-connections` (or in standalone tests).
+ * Kept on the legacy 16-value list so older servers never reject a submission
+ * with HTTP 422; newer servers supply their live `categories` taxonomy.
+ */
 export const CATEGORIES = [
   'Source control',
   'Project management',

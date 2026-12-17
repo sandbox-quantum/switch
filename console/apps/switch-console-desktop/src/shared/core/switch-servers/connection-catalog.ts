@@ -131,11 +131,22 @@ export const customConnectorSchema = z.object({
   can_change_audience: z.boolean(),
 });
 
+/** One browse category in the server's connector taxonomy. */
+export const catalogCategorySchema = z.object({
+  id: z.string(),
+  label: z.string(),
+});
+export type CatalogCategory = z.infer<typeof catalogCategorySchema>;
+
 export const connectionCatalogEntrySchema = z.object({
   slug: z.string(),
   name: z.string(),
   /** Null for a custom connector filed under none. */
   category: z.string().nullable(),
+  /** Resolved browse categories (primary first); absent from older servers. */
+  categories: z.array(catalogCategorySchema).optional(),
+  /** Search-only keywords; absent from older servers. */
+  keywords: z.array(z.string()).optional(),
   description: z.string(),
   /** Who makes the service (Atlassian for Jira); null when the catalog does not say. */
   publisher: z.string().nullable(),
@@ -357,6 +368,8 @@ export const serviceConnectionWireSchema = z.object({
   slug: z.string(),
   name: z.string(),
   category: z.string().nullable(),
+  categories: z.array(catalogCategorySchema).optional(),
+  keywords: z.array(z.string()).optional(),
   description: z.string(),
   enabled: z.boolean(),
   beta: z.boolean().default(false),
@@ -415,8 +428,15 @@ export type ServiceConnectionWire = z.infer<typeof serviceConnectionWireSchema>;
 
 /** `GET /service-connections`: every catalog service, with the person's connection to it. */
 export const serviceConnectionsSchema = z.object({
+  categories: z.array(catalogCategorySchema).optional(),
   connections: z.array(serviceConnectionWireSchema),
 });
+
+/** Catalog entries paired with the server's ordered browse taxonomy (empty on older servers). */
+export type ServiceConnectionsCatalog = {
+  connections: ConnectionCatalogEntry[];
+  categories: CatalogCategory[];
+};
 
 /** A tool a custom connector's server lists; `changes_data` unless it marks itself read-only. */
 export const customToolSchema = z.object({

@@ -1,6 +1,8 @@
 slug: notion
 name: Notion
 category: Knowledge base
+secondary_categories: [projects]
+keywords: [wiki, notes, docs, databases]
 description: Search, read and edit Notion pages, databases and comments, as you.
 enabled: true
 publisher: Notion

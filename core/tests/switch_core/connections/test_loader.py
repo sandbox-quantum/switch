@@ -3604,6 +3604,9 @@ def test_every_entry_that_runs_gws_pins_the_same_build():
 GOOGLE_PRODUCT_OWN = {
     "slug",
     "name",
+    "category",
+    "secondary_categories",
+    "keywords",
     "description",
     "links",
     "access",

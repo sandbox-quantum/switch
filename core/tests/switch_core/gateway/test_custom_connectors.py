@@ -423,6 +423,8 @@ async def test_a_connector_needs_no_description_or_category(world, session_facto
 
     item = (await _listed(world, ada))[slug]
     assert (item["description"], item["category"]) == ("", None)
+    assert item["categories"] == []
+    assert item["keywords"] == []
     agent = await _grant(session_factory, world.broker, ada, slug)
     assert await _servers(session_factory, world.broker, agent.id) == [
         {"name": slug, "url": URL, "headers": {}}
@@ -444,6 +446,38 @@ async def test_a_connector_needs_no_description_or_category(world, session_facto
         {"description": "", "category": None},
     )
     assert (cleared.json()["description"], cleared.json()["category"]) == ("", None)
+
+
+async def test_custom_connector_accepts_canonical_and_legacy_categories(
+    world, session_factory
+):
+    ada = await add_member(session_factory, "ada")
+    created = await world.call(
+        "POST", "/custom-connectors", ada, _body(category="Docs & Files")
+    )
+    assert created.status_code == 201, created.text
+    slug = created.json()["slug"]
+    assert (await _listed(world, ada))[slug]["categories"] == [
+        {"id": "docs_files", "label": "Docs & Files"}
+    ]
+
+    legacy = await world.call(
+        "PATCH", f"/custom-connectors/{slug}", ada, {"category": "CRM"}
+    )
+    assert legacy.status_code == 200, legacy.text
+    assert legacy.json()["category"] == "CRM"
+    assert (await _listed(world, ada))[slug]["categories"] == [
+        {"id": "business", "label": "Business"}
+    ]
+
+    canonical = await world.call(
+        "PATCH", f"/custom-connectors/{slug}", ada, {"category": "Business"}
+    )
+    assert canonical.status_code == 200, canonical.text
+    assert canonical.json()["category"] == "Business"
+    assert (await _listed(world, ada))[slug]["categories"] == [
+        {"id": "business", "label": "Business"}
+    ]
 
 
 async def test_a_key_connector_is_granted_with_its_key_without_allow_non_expiring_keys(

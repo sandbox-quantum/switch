@@ -16,10 +16,11 @@ import { matchesQuery } from "../../components/connectors/CatalogueGrid";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import {
+  type CatalogCategory,
   type ConnectLevel,
   type ServiceConnection,
   connectCustomConnector,
-  fetchServiceConnections,
+  fetchServiceConnectionsCatalog,
   fetchWorkspaceServices,
   setWorkspaceService,
 } from "../../data/api";
@@ -78,6 +79,7 @@ export default function ConnectorsPage() {
   const viewer = cardViewer(capabilities);
 
   const [connections, setConnections] = useState<ServiceConnection[] | null>(null);
+  const [categories, setCategories] = useState<CatalogCategory[]>([]);
   const [people, setPeople] = useState<Map<string, number> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [peopleError, setPeopleError] = useState<string | null>(null);
@@ -104,7 +106,9 @@ export default function ConnectorsPage() {
 
   const load = useCallback(async () => {
     try {
-      setConnections(await fetchServiceConnections());
+      const catalog = await fetchServiceConnectionsCatalog();
+      setConnections(catalog.connections);
+      setCategories(catalog.categories);
       setError(null);
     } catch (err) {
       setError(errorText(err));
@@ -273,6 +277,7 @@ export default function ConnectorsPage() {
       >
         <ConnectorsCatalog
           cards={cards}
+          categories={categories}
           hasBetaInTab={hasBetaInTab}
           notices={
             <>
@@ -404,6 +409,7 @@ export default function ConnectorsPage() {
         <CustomConnectorDialog
           admin={admin}
           workspaceName={workspaceName}
+          categories={categories}
           onClose={() => setAddingCustom(false)}
           onAdded={(added) => {
             setAddingCustom(false);
