@@ -29,7 +29,6 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.skill_blob_store import DefaultSkillBlobStore
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.skills import (
@@ -51,8 +50,6 @@ from switch_core.management.schemas import (
     stored_definition,
 )
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, SkillLimits, set_skill_limits
-from switch_core.skill_object_client import InMemoryObjectClient
-from switch_core.skill_storage import reset_skill_blob_store, set_skill_blob_store
 from switch_core.skill_validation import (
     MAX_SKILL_DESCRIPTION_CHARS,
     render_skill_markdown,
@@ -70,25 +67,6 @@ _AGENT_STORE = AgentStore()
 _USER_STORE = UserStore()
 
 
-@pytest.fixture(autouse=True, params=["database", "s3"])
-def _skill_storage_mode(request: pytest.FixtureRequest) -> Any:
-    if request.param == "s3":
-        set_skill_blob_store(
-            DefaultSkillBlobStore(
-                write_mode="s3",
-                object_client=InMemoryObjectClient(),
-                key_prefix="test-skills",
-                cache_max_bytes=4 * 1024 * 1024,
-            )
-        )
-    else:
-        reset_skill_blob_store()
-    try:
-        yield request.param
-    finally:
-        reset_skill_blob_store()
-
-
 class TestSkillValidation:
     def test_rejects_reserved_and_invalid_slugs(self) -> None:
         for bad in ["switch", "Bad_Slug", "../evil", "-leading", "has space"]:
@@ -97,6 +75,7 @@ class TestSkillValidation:
 
 
 class TestSkillsCRUDAndAttachments:
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_crud_multi_file_and_owner_isolation(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -179,6 +158,7 @@ class TestSkillsCRUDAndAttachments:
             assert resp.status_code == 204
             assert await list_skills(alice, session, _SKILL_STORE) == []
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_attach_detach_permissions_and_cascades(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -240,6 +220,7 @@ class TestSkillsCRUDAndAttachments:
             surviving = await get_skill(skill.id, alice, session, _SKILL_STORE)
             assert surviving.attached_agents == []
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_attached_skills_merge_into_assignment_and_respect_combined_cap(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -356,6 +337,7 @@ class TestSkillsCRUDAndAttachments:
             assert len(bumped) == 1
             assert bumped[0].revision == before_rev + 1
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_name_from_the_header_description_limit_and_blob_pruning(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -401,6 +383,7 @@ class TestSkillsCRUDAndAttachments:
             ).scalar_one()
             assert after_blobs == before_blobs - 1
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_e2e_lifecycle_create_attach_deliver_edit_detach(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -485,6 +468,7 @@ class TestSkillsCRUDAndAttachments:
             )
             assert await delivered_skills() == []
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_read_skill_operation_serves_builtin_and_library_skills_and_companion_files(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -560,6 +544,7 @@ class TestSkillsCRUDAndAttachments:
                 with pytest.raises(ValueError, match="not attached"):
                     await read_skill("nonexistent-skill")
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_binary_file_rejected_and_concurrent_blob_delete_preserved(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -636,6 +621,7 @@ class TestSkillsCRUDAndAttachments:
             assert bundle_b.files == shared_extra
             assert "# Body" in bundle_b.content
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_corrupt_skill_blob_is_skipped_without_stalling_other_agents(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -801,6 +787,7 @@ class TestSkillsPhase2RealApp:
             finally:
                 set_skill_limits(DEFAULT_SKILL_LIMITS)
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_import_reimport_preview_sha_body_cap_and_scripts_through_app(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -993,6 +980,7 @@ class TestSkillsPhase2RealApp:
             assert p4["edited_since_import"] is False
             assert len(p4["attached_agents"]) == 1
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_stored_unusual_frontmatter_is_skipped_at_delivery(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -1045,6 +1033,7 @@ class TestSkillsPhase2RealApp:
             res = await read_skill("healthy-skill")
             assert "Works fine." in res["content"]
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_noop_patch_and_concurrent_updates_never_500(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -1091,6 +1080,7 @@ class TestSkillsPhase2RealApp:
             r_after = await client.get(f"/gateway/skills/{skill_id}")
             assert r_after.status_code == 200
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_cross_workspace_404(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -1116,6 +1106,7 @@ class TestSkillsPhase2RealApp:
             assert (await client.get(f"/gateway/skills/{skill_id}")).status_code == 404
             tenant_ref[0] = main_tenant_id
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_legacy_disallowed_file_can_still_be_read_and_edited(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -1241,6 +1232,7 @@ class TestSkillsPhase2RealApp:
                 )
             ).status_code == 404
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_header_dos_deep_nesting_title_unicode_and_delivery_warning(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -1399,6 +1391,7 @@ class TestSkillsPhase2RealApp:
             assert r_det.status_code == 200
             assert r_det.json()["delivery_warning"]
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_concurrent_attach_respects_per_agent_limit(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -1449,6 +1442,7 @@ class TestSkillsPhase2RealApp:
                 request_max_bytes=4 * 1024 * 1024
             )
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_yaml_anchor_and_alias_bombs_rejected_before_compose_through_routes(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -1579,6 +1573,7 @@ class TestSkillsPhase2RealApp:
                 await read_skill("legacy-alias-bomb")
         assert _bomb_reached() == {"parse"}
 
+    @pytest.mark.usefixtures("skill_storage_mode")
     async def test_round2_over_limit_patch_crafted_imports_and_unicode_guards(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:

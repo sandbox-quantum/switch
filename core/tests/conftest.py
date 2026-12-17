@@ -45,10 +45,13 @@ from switch_core.db.base import Base
 from switch_core.db.engine import create_session_factory
 from switch_core.db.models import TENANT_ZERO_ID, Organization, Tenant
 from switch_core.db.runtime_role import grant_runtime_role
+from switch_core.db.stores.skill_blob_store import DefaultSkillBlobStore
 from switch_core.gateway import auth
 from switch_core.gateway.cloud_controllers import set_cloud_enrollment
 from switch_core.keys import Keyring
 from switch_core.messages.notify import MessageListener
+from switch_core.skill_object_client import InMemoryObjectClient
+from switch_core.skill_storage import reset_skill_blob_store, set_skill_blob_store
 from switch_core.tenant_context import tenant_scope
 from tests.db_buffer import db_buffer_on
 from tests.migration_templates import drop_templates
@@ -738,3 +741,30 @@ async def room_bells(postgres_schema: str) -> AsyncIterator[MessageListener]:
         yield listener
     finally:
         await listener.stop()
+
+
+@pytest.fixture(params=["database", "s3"])
+def skill_storage_mode(request: pytest.FixtureRequest) -> Iterator[str]:
+    """Runs a test twice: skill files kept in the database, then in S3.
+
+    S3 is the store the server uses, over an object client that keeps the
+    objects in memory, and without its delete worker. For a test that stores
+    a skill's files: mark it, its class or its module with
+    `pytest.mark.usefixtures("skill_storage_mode")`. A test that stores none
+    gains nothing from the second run.
+    """
+    if request.param == "s3":
+        set_skill_blob_store(
+            DefaultSkillBlobStore(
+                write_mode="s3",
+                object_client=InMemoryObjectClient(),
+                key_prefix="test-skills",
+                cache_max_bytes=4 * 1024 * 1024,
+            )
+        )
+    else:
+        reset_skill_blob_store()
+    try:
+        yield request.param
+    finally:
+        reset_skill_blob_store()
