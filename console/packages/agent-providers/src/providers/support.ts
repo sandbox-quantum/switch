@@ -25,7 +25,7 @@ import {
 } from '../model-key-login';
 import { MUSE_BASE_URL_ENV } from '../muse/muse-adapter';
 import { PI_BASE_URL_ENV } from '../pi/extension';
-import { PI_LOGIN_MODEL } from '../pi/sign-in';
+import { PI_LOGIN_MODEL, PI_LOGIN_PROVIDER } from '../pi/sign-in';
 import { parseVertexLogin, VERTEX_CREDENTIALS_FILE, vertexEnvironment } from '../vertex-login';
 import { defaultModel } from './default-models';
 
@@ -548,7 +548,11 @@ const PI_GATEWAY_PATHS: Readonly<Record<ModelProvider, string>> = {
   vertex: '',
 };
 
-/** The model a Pi session starts on, as Pi names models (`<Pi's provider>/<model>`). */
+/**
+ * The model a Pi session starts on, as Pi names models
+ * (`<Pi's provider>/<model>`), and Pi's provider alone, which the adapter puts
+ * in front of an agent's model given without one (`PI_LOGIN_PROVIDER`).
+ */
 function piLoginModel(login: {
   provider: ModelProvider;
   model?: string | undefined;
@@ -556,7 +560,7 @@ function piLoginModel(login: {
 }): Record<string, string> {
   const pi = PI_PROVIDERS[login.provider];
   const model = loginModel(login);
-  return { [PI_LOGIN_MODEL]: model ? `${pi}/${model}` : '' };
+  return { [PI_LOGIN_MODEL]: model ? `${pi}/${model}` : '', [PI_LOGIN_PROVIDER]: pi };
 }
 
 /**
@@ -1114,6 +1118,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'OPENAI_MODEL',
   'OPENROUTER_API_KEY',
   PI_LOGIN_MODEL,
+  PI_LOGIN_PROVIDER,
   ...Object.values(PI_BASE_URL_ENV),
   DSH_LOGIN_ROUTE,
 ];

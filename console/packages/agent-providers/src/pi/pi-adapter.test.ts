@@ -284,6 +284,43 @@ describe('starting a session', () => {
     );
   });
 
+  it('takes a model named without its provider as the given login’s, as the forms take one', async () => {
+    const env = {
+      HOME: home,
+      SWITCH_PI_LOGIN_MODEL: 'amazon-bedrock/eu.anthropic.claude-sonnet-5',
+      SWITCH_PI_LOGIN_PROVIDER: 'amazon-bedrock',
+    };
+    const { adapter, pi } = await start({ env, model: { id: 'eu.anthropic.claude-opus-5' } });
+    expect(pi.commands('set_model')[0]).toMatchObject({
+      provider: 'amazon-bedrock',
+      modelId: 'eu.anthropic.claude-opus-5',
+    });
+    // A model that names its provider is used as it is.
+    await adapter.setModel('s', { id: 'amazon-bedrock/eu.anthropic.claude-sonnet-5' });
+    expect(pi.commands('set_model').at(-1)).toMatchObject({
+      provider: 'amazon-bedrock',
+      modelId: 'eu.anthropic.claude-sonnet-5',
+    });
+    // And so on each turn that names one.
+    await adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't1',
+      text: 'go',
+      model: { id: 'eu.anthropic.claude-haiku-4-5-20251001-v1:0' },
+    });
+    await flush();
+    expect(pi.commands('set_model').at(-1)).toMatchObject({
+      provider: 'amazon-bedrock',
+      modelId: 'eu.anthropic.claude-haiku-4-5-20251001-v1:0',
+    });
+  });
+
+  it('still refuses a model without its provider where no login names one', async () => {
+    await expect(start({ model: { id: 'eu.anthropic.claude-opus-5' } })).rejects.toThrow(
+      'Pi names models provider/model; eu.anthropic.claude-opus-5 is not one.'
+    );
+  });
+
   it("refuses an MCP server that the user's Pi configuration would take for the session's", async () => {
     const agentDir = join(home, '.pi', 'agent');
     await mkdir(agentDir, { recursive: true });

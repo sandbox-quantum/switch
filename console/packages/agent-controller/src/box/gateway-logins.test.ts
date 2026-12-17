@@ -699,6 +699,7 @@ describe('a model provider key on a box, for every CLI and model provider it fro
       GOOGLE_CLOUD_PROJECT: 'example-project',
       GOOGLE_CLOUD_LOCATION: 'europe-west1',
       SWITCH_PI_LOGIN_MODEL: 'google-vertex/gemini-2.5-pro',
+      SWITCH_PI_LOGIN_PROVIDER: 'google-vertex',
     });
     expect(env('pi', 'amazon-bedrock')).toMatchObject({
       SWITCH_PI_AMAZON_BEDROCK_BASE_URL: ENDPOINT,

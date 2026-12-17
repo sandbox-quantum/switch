@@ -10,7 +10,7 @@ import {
   parseModelKeyLogin,
 } from './model-key-login';
 import { PI_BASE_URL_ENV } from './pi/extension';
-import { PI_LOGIN_MODEL } from './pi/sign-in';
+import { PI_LOGIN_MODEL, PI_LOGIN_PROVIDER } from './pi/sign-in';
 import { defaultModel } from './providers/default-models';
 import { providerRuntime } from './providers/registry';
 import {
@@ -242,6 +242,7 @@ describe("each CLI's variables for a model provider key", () => {
       GOOGLE_CLOUD_API_KEY: '',
       ...Object.fromEntries(Object.values(PI_BASE_URL_ENV).map((name) => [name, ''])),
       [PI_LOGIN_MODEL]: 'openai/gpt-5.6',
+      [PI_LOGIN_PROVIDER]: 'openai',
     });
     expect(
       providerLoginEnvironment(

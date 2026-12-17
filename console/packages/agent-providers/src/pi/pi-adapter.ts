@@ -41,7 +41,7 @@ import {
 } from './extension';
 import { piNodeProblem } from './node-version';
 import { PiRpcClient, type PiRecord } from './rpc-client';
-import { PI_LOGIN_MODEL, PI_SIGN_IN_REQUIRED } from './sign-in';
+import { PI_LOGIN_MODEL, PI_LOGIN_PROVIDER, PI_SIGN_IN_REQUIRED } from './sign-in';
 
 const PROVIDER = 'pi';
 const TITLE_LIMIT = 200;
@@ -179,6 +179,11 @@ interface State {
   pathEnv: Record<string, string>;
   runtimeMode: RuntimeMode;
   servers: SessionServer[];
+  /**
+   * Pi's id of the model provider of the login given to the machine, put in
+   * front of a model named without one; undefined without such a login.
+   */
+  loginProvider: string | undefined;
   turn: string | null;
   queue: ProviderSendTurnInput[];
   interrupted: boolean;
@@ -379,6 +384,7 @@ export class PiAdapter implements ProviderAdapter {
           connector: input.connectorMcpServers.includes(name),
         }))
         .sort((a, b) => b.prefix.length - a.prefix.length),
+      loginProvider: input.env[PI_LOGIN_PROVIDER] || undefined,
       turn: null,
       queue: [],
       interrupted: false,
@@ -546,21 +552,28 @@ export class PiAdapter implements ProviderAdapter {
   }
 
   /**
-   * Pi matches `provider/id` exactly. It records the choice in the session's
-   * own conversation, so a resume keeps it, and never in its `settings.json`.
+   * Pi matches `provider/id` exactly. A model named without its provider, as
+   * the sign-in forms take one, is the given login's provider's. Pi records
+   * the choice in the session's own conversation, so a resume keeps it, and
+   * never in its `settings.json`.
    */
   private async selectModel(state: State, model: ModelSelection): Promise<void> {
-    const slash = model.id.indexOf('/');
-    if (slash <= 0)
+    const id = model.id.trim();
+    const slash = id.indexOf('/');
+    const named = slash > 0 ? null : state.loginProvider;
+    if (slash <= 0 && !named)
       throw new ProviderSessionError(
         PROVIDER,
         state.id,
         `Pi names models provider/model; ${model.id} is not one.`
       );
-    await this.command(state, 'set_model', {
-      provider: model.id.slice(0, slash),
-      modelId: model.id.slice(slash + 1),
-    });
+    await this.command(
+      state,
+      'set_model',
+      named
+        ? { provider: named, modelId: id }
+        : { provider: id.slice(0, slash), modelId: id.slice(slash + 1) }
+    );
   }
 
   private drain(state: State): void {
