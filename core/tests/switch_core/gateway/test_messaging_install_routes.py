@@ -36,11 +36,11 @@ from switch_core.bridges.collaboration.device_links import (
     LinkUnreachable,
     LinkView,
     OwnConnection,
+    OwnDaemon,
 )
 from switch_core.bridges.collaboration.install import MessagingInstallError
 from switch_core.bridges.collaboration.install_service import ClaimLink
 from switch_core.db.models import User
-from switch_core.db.stores.messaging_link_flow_store import OwnDaemon
 from switch_core.gateway.messaging_installs import (
     LinkStart,
     OwnDaemonBody,

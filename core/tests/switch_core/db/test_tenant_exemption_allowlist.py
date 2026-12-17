@@ -119,7 +119,11 @@ _ALLOWED_MODULES = {
     # one's install with it bound, and asks the same before it deletes an
     # account nobody claimed. A link to the server's daemon also reads the
     # workspaces its admin can link in (`tenants_bindable_by_user`), each
-    # bound in turn, to hold one person to one hourly cap across them.
+    # bound in turn, to hold one person to one hourly cap across them. A
+    # shared connection asks the same (`holder_of`) before it opens its
+    # stream or deletes its account, so it never reads or deletes an account
+    # another workspace's install holds now.
+    "switch_core.bridges.collaboration.signal.install",
     "switch_core.bridges.collaboration.signal.linking",
     "switch_core.bridges.collaboration.signal.upkeep",
     # The erasure loop works every tenant's queue of person erasures:
