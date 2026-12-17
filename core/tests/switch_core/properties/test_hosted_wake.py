@@ -3,8 +3,11 @@
 
 Checks:
 1. `CloudMachineStore.stop` respects the stop-reason precedence lattice
-   (`admin` > `suspended` > `paused` > `migration` > `turned_off` > `owner`/`idle`)
-   so a lower-precedence stop never weakens a higher-precedence hold.
+   (`admin` > `suspended` > `paused` > {`migration`, `turned_off`} >
+   `owner`/`idle`) so a lower-precedence stop never weakens a higher-precedence
+   hold. A move's hold and a turn-off are peers: neither replaces the other,
+   so a turn-off isn't lost to a move (whose finish starts the box) and a
+   move's hold isn't loosened by a turn-off.
 2. `CloudMachineStore.start` always refuses (`CloudMachineConflict`) boxes held
    by `admin`, `suspended`, `paused`, or `migration`.
 3. `wake_controller_machine` against Postgres wakes an `idle`-sleeping box on
@@ -50,16 +53,29 @@ STOP_REASONS: tuple[StopReason, ...] = (
 )
 
 # Precedence tiers: a stop at rank r can only be replaced by a stop at rank >= r.
-# `idle` and `owner` share tier 0 (either can replace the other).
+# `idle` and `owner` share tier 0 (either can replace the other). `migration`
+# and `turned_off` share tier 1 but are peers, not interchangeable: within the
+# tier a stop is replaced only by the same reason (`PEERS`).
 STOP_RANK: dict[StopReason, int] = {
     "idle": 0,
     "owner": 0,
     "turned_off": 1,
-    "migration": 2,
-    "paused": 3,
-    "suspended": 4,
-    "admin": 5,
+    "migration": 1,
+    "paused": 2,
+    "suspended": 3,
+    "admin": 4,
 }
+PEERS: frozenset[StopReason] = frozenset({"turned_off", "migration"})
+
+
+def replaces(reason: StopReason, current: StopReason | None) -> bool:
+    """Whether a `reason` stop takes the place of a box's `current` one."""
+    if current is None:
+        return True
+    if STOP_RANK[reason] != STOP_RANK[current]:
+        return STOP_RANK[reason] > STOP_RANK[current]
+    return current not in PEERS or reason == current
+
 
 START_BLOCKED: frozenset[StopReason] = frozenset(
     {"admin", "suspended", "paused", "migration"}
@@ -99,14 +115,32 @@ def test_stop_reason_precedence_never_weakens_a_hold(
     now = datetime.now(UTC)
     max_rank = -1
     for reason in sequence:
+        before: StopReason | None = machine.stop_reason  # type: ignore[assignment]
         store.stop(machine, reason, now)
         assert machine.desired_state == "stopped"
         assert machine.stop_reason is not None
         current_rank = STOP_RANK[machine.stop_reason]  # type: ignore[index]
         assert current_rank >= max_rank
         max_rank = current_rank
-        if reason in STOP_REASONS and STOP_RANK[reason] >= max_rank:
-            assert machine.stop_reason == reason
+        assert machine.stop_reason == (reason if replaces(reason, before) else before)
+
+
+@pytest.mark.property("hosted.wake-respects-stop-and-deletion")
+@pytest.mark.parametrize(
+    ("first", "then"), [("turned_off", "migration"), ("migration", "turned_off")]
+)
+def test_a_moves_hold_and_a_turn_off_never_replace_each_other(
+    first: StopReason, then: StopReason
+) -> None:
+    """The example Hypothesis found against the total order this property
+    once assumed (`turned_off`, then `migration`), and its mirror: whichever
+    holds the box first stays."""
+    store = CloudMachineStore()
+    machine = _fake_machine()
+    now = datetime.now(UTC)
+    store.stop(machine, first, now)
+    store.stop(machine, then, now)
+    assert (machine.desired_state, machine.stop_reason) == ("stopped", first)
 
 
 @pytest.mark.property("hosted.wake-respects-stop-and-deletion")
