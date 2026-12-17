@@ -1485,6 +1485,15 @@ export function mapAgentProcess(input: {
     if (!health) return { process: 'starting', attached: false };
     switch (health.state) {
       case 'connected':
+        // Running, but a session of its own could not start: why, for its owner.
+        if (health.startFailure)
+          return {
+            process: 'running',
+            attached: input.relayAttached,
+            since: health.since,
+            reason: health.startFailure.kind === 'no_login' ? 'provider_login_missing' : 'internal',
+            detail: truncate(health.startFailure.detail),
+          };
         return { process: 'running', attached: input.relayAttached, since: health.since };
       case 'connecting':
         return { process: 'starting', attached: false, since: health.since };

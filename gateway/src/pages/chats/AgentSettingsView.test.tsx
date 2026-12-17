@@ -334,6 +334,33 @@ describe("AgentSettingsView", () => {
     expect(screen.queryByText(/Couldn't read/)).toBeNull();
   });
 
+  it("says why the agent can't start, while it can't, without the room seeing it", async () => {
+    const failing = managed({
+      status: {
+        agent_id: "agent-1",
+        applied_revision: 1,
+        process: "running",
+        attached: true,
+        sessions: { active: 0, ids: [] },
+        restarts_10m: 0,
+        oom_kills: 0,
+        since: "2026-12-17T10:00:00Z",
+        reason: "internal",
+        detail: "Pi names models provider/model; nope is not one.",
+      },
+    });
+    renderSettings(detail(), failing);
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "Can't start: Pi names models provider/model; nope is not one.",
+    );
+  });
+
+  it("says nothing of starting while the agent starts", async () => {
+    renderSettings(detail(), managed());
+    await screen.findByRole("button", { name: /^Advanced configuration/ });
+    expect(screen.queryByText(/Can't start/)).toBeNull();
+  });
+
   it("says under the model that Switch lists no models of the agent's device", async () => {
     const user = userEvent.setup();
     renderSettings(detail(), managed());

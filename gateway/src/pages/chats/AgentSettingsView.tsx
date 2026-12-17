@@ -1,5 +1,6 @@
 import "@switch-console/chat-ui/theme.css";
 import type { ManagedAgentDefinition, ManagedAgentView } from "@switch-console/chat-ui/client/agents-client";
+import { cantStartLine } from "@switch-console/chat-ui/model/agent-start-failure";
 import {
   AdvancedConfigDisclosure,
   summariseValues,
@@ -403,6 +404,7 @@ function AgentSettings({
           )
         }
         error={error}
+        notice={managed ? cantStartLine(managed.desired_state, managed.status) : null}
         identity={{
           avatar: canEdit ? (
             <AgentIconPicker
