@@ -1831,16 +1831,33 @@ def _status_tasks(
         ):
             continue
         outcome = _outcome(item, ended=ended)
+        took = step_seconds.get(item.item_id)
+        state = outcome.capitalize() if outcome else "Done"
+        if took is not None and took >= 5:
+            state += f" · {_took(took)}"
         task = _Task(
             item.item_id,
             _step_label(item, done=True),
-            outcome.capitalize() if outcome else "Done",
+            state,
             active=False,
             failed=outcome == "failed",
         )
         done.append(((rank.get(item.item_id, -1), position[item.item_id]), task))
     done.sort(key=lambda pair: pair[0], reverse=True)
     return [task for _, task in active], [task for _, task in done]
+
+
+def _took(seconds: float) -> str:
+    """How long a finished task took: `23s`, `1m23s`, `1m00s`."""
+    minutes, secs = divmod(int(seconds), 60)
+    return f"{minutes}m{secs:02d}s" if minutes else f"{secs}s"
+
+
+def _task_status(task: _Task) -> str:
+    """The glyph Slack draws for a task: background work waits (pending)."""
+    if task.background:
+        return "pending"
+    return "in_progress" if task.active else "complete"
 
 
 def _task_line(task: _Task) -> str:
@@ -1859,7 +1876,7 @@ def _task_card(task: _Task) -> dict[str, Any]:
     return {
         "task_id": _task_id(task.task_id),
         "title": _truncate(_task_line(task), _MAX_PLAN_TASK_TITLE),
-        "status": "in_progress" if task.active else "complete",
+        "status": _task_status(task),
     }
 
 
@@ -1939,7 +1956,9 @@ def _now_cards(
             {
                 "task_id": "switch-more-running",
                 "title": title,
-                "status": "in_progress",
+                "status": "pending"
+                if all(task.background for task in more_active)
+                else "in_progress",
                 "details": _hidden_tasks(more_active),
             }
         )
@@ -1974,8 +1993,9 @@ def _turn_card(
 ) -> dict[str, Any]:
     """The last card: how long the turn has run, how many messages it is
     answering, the tokens written once it has run a minute, and how many
-    tasks it has. It spins while anything is still at work, which keeps the
-    status's own glyph moving between two calls."""
+    tasks it has. It spins while the turn runs, which keeps the status's own
+    glyph moving between two calls, and waits (pending) once the turn is over
+    but work it started goes on in the background."""
     live = _live(items, turn)
     if elapsed_seconds is None:
         clock = None
@@ -1999,7 +2019,11 @@ def _turn_card(
             " · ".join(part for part in parts if part) or "Switch session",
             _MAX_PLAN_TASK_TITLE,
         ),
-        "status": "in_progress" if live else "complete",
+        "status": "complete"
+        if not live
+        else "pending"
+        if turn.status in TURN_ENDED
+        else "in_progress",
     }
 
 
