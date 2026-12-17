@@ -276,6 +276,7 @@ SHOULD_REACH = (
     "a foreign read refused",
     "a cross-workspace write refused",
     "a cross-workspace tool call refused",
+    "an attach to someone else's agent refused",
     "a taken name refused",
     "an attach refused at the limit",
     "a delivery after an edit",
@@ -880,6 +881,7 @@ class SkillsMachine(RuleBasedStateMachine):
             return
         if spec.owner != who.person:
             self._answered(what, response, 403, _NOT_THE_OWNER)
+            self._count("an attach to someone else's agent refused")
             return
         if self._own(who, skill) is None:
             self._answered(what, response, 404, _NO_SKILL)

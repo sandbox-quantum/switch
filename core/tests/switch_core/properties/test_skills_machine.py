@@ -276,6 +276,26 @@ def test_an_agent_acts_on_its_owners_other_agent_only_with_leave(
         assert world.worn == {("alice-two", notes), ("alice-one", plans)}
 
 
+@pytest.mark.property("skills.private-to-owner")
+def test_a_skill_goes_only_on_an_agent_of_whoever_attaches_it(
+    postgres_schema: str,
+) -> None:
+    """Bob and Alice are in one workspace. His own skill does not go on her
+    agent, where its text would be instructions to it: he is told the agent is
+    not his. Nor does the workspace administrator's."""
+    with a_world(postgres_schema) as world:
+        bobs = _then(world, world.create, BOB, "notes")
+        danas = _then(world, world.create, DANA, "plans")
+        for agent in ("alice-one", "alice-two"):
+            _then(world, world.attach, BOB, bobs, agent)
+            _then(world, world.attach, DANA, danas, agent)
+        assert world.reached["an attach to someone else's agent refused"] == 4
+        assert world.worn == set()
+        # On his own agent it goes.
+        _then(world, world.attach, BOB, bobs, "bob-one")
+        assert world.worn == {("bob-one", bobs)}
+
+
 @pytest.mark.property("skills.delivered-as-attached")
 def test_a_deleted_agent_takes_its_attachments_and_nothing_else(
     postgres_schema: str,
