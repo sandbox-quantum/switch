@@ -39,10 +39,12 @@ from .box_image_rollout import (
     Rollout,
     RolloutKube,
     RolloutSettings,
+    note_moved_back,
     rollout_pass,
     rollout_summary,
     summary_for_older_core,
 )
+from .box_image_update import BoxChanged
 from .box_names import (
     BOX_NAMESPACE_RE,
     KNOWN_BOX_NAMESPACE_RE,
@@ -98,7 +100,24 @@ FAILURES = ("name_refused", "policy_refused", "object_refused", "box_map_failed"
 # A bind's own failures (Core's contract): before B2, `bind_machine_mismatch` and `bind_closed` leave the pool box
 # reapable; `bind_owner_taken` should never happen, and Core alerts on it.
 BIND_FAILURES = ("bind_machine_mismatch", "bind_closed", "bind_owner_taken")
-POOL, BIND = "pool", "bind"
+POOL, BIND, UPDATE = "pool", "bind", "update"
+# Where an `update` action (a box moved at its owner's press) stopped: not this machine's live box, the rollout not
+# open to it (paused, stopped, canaries not yet proven, or no pass yet on this target), the box awake, the box changed
+# between the read and the write, an image to move back to that isn't allowed, or the cluster refusing.
+UPDATE_FAILURES = (
+    "update_not_mapped",
+    "update_rollout_closed",
+    "update_box_awake",
+    "update_box_changed",
+    "update_image_not_allowed",
+    "object_refused",
+)
+DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
+SHORT_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{12}")
+# A release name as the configuration gives it (`releases`): what a person sees as their cloud device's version.
+RELEASE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,31}")
+# The most release names Core takes with a claim (`image_names`): one more and it refuses the whole report.
+MAX_RELEASES = 32
 POOL_MAP_SECRET = "pool-map"  # in switch-hosted: pool box id -> namespace, add-only (P5-style)
 BOX_OWNERS_SECRET = (
     "box-owners"  # in switch-hosted: namespace -> user keyed id, add-only (P5-style)
@@ -123,7 +142,7 @@ class BoxMapConflict(Exception):
 
 class ProvisionFailed(Exception):
     def __init__(self, code: str):
-        if code not in FAILURES + BIND_FAILURES:
+        if code not in FAILURES + BIND_FAILURES + UPDATE_FAILURES:
             raise ValueError(f"not a failure code Core accepts: {code!r}")
         super().__init__(code)
         self.code = code
@@ -222,6 +241,9 @@ class OperatorConfig:
     earlier_box_cas: tuple[str, ...] = ()
     # The update pass: moving asleep boxes to `image` (`box_image_rollout`).
     rollout: RolloutConfig = field(default_factory=lambda: RolloutConfig())
+    # The release name of `image` and each of `allowed_images`, where the configuration gives one (`releases`), by
+    # image: reported to Core by digest, so a person sees their cloud device's version by name.
+    releases: Mapping[str, str] = field(default_factory=dict)
 
     def image_allowed(self, image: Any) -> bool:
         return (
@@ -255,7 +277,7 @@ def config_from(raw: Any, ca_cert: str, managed_settings: str) -> OperatorConfig
         raise ConfigError("the configuration must be an object")
     known = {
         "server_host", "server_cidrs", "server_url", "image", "storage_class", "proxy_host", "proxy_port", "zones", "sizes",
-        "ceiling", "default_size", "split", "allowed_images", "earlier_box_cas", "rollout",
+        "ceiling", "default_size", "split", "allowed_images", "earlier_box_cas", "rollout", "releases",
     }  # fmt: skip
     if "server_ip" in raw:
         raise ConfigError("server_ip is no longer read: give server_host and server_cidrs instead")
@@ -356,6 +378,32 @@ def config_from(raw: Any, ca_cert: str, managed_settings: str) -> OperatorConfig
         )
     if not managed_settings.lstrip().startswith("{"):
         raise ConfigError("the managed settings file must hold a JSON object")
+    releases = raw.get("releases", {})
+    if (
+        not isinstance(releases, dict)
+        or not all(
+            isinstance(name, str) and RELEASE_NAME_RE.fullmatch(name) for name in releases.values()
+        )
+        or not set(releases) <= {image, *allowed_raw}
+    ):
+        raise ConfigError(
+            "releases must map image or one of allowed_images to its release name (letters, digits and . _ + -,"
+            " at most 32)"
+        )
+    if len(releases) > MAX_RELEASES:
+        # Core takes no more with a claim, and refuses the whole report past it: the target's own name is kept, the
+        # rest up to the cap in order, and the team told.
+        kept = {image: releases[image]} if image in releases else {}
+        for name_image in sorted(releases):
+            if len(kept) >= MAX_RELEASES:
+                break
+            kept.setdefault(name_image, releases[name_image])
+        logger.error(
+            "Box operator ALERT: more release names than Core takes; dropped %d of %d",
+            len(releases) - len(kept),
+            len(releases),
+        )
+        releases = kept
     return OperatorConfig(
         server_host=server_host,
         server_cidrs=server_cidrs,
@@ -374,6 +422,7 @@ def config_from(raw: Any, ca_cert: str, managed_settings: str) -> OperatorConfig
         allowed_images=frozenset([image, *allowed_raw]),
         earlier_box_cas=tuple(earlier_cas),
         rollout=rollout_config_from(raw.get("rollout")),
+        releases=dict(releases),
     )
 
 
@@ -391,6 +440,13 @@ class ProvisionAction:
     namespace: str = ""
     box_keyed_id: str | None = None
     kind: str = "provision"  # `provision`, `pool` (make a pool box) or `bind` (give a waiting pool box to a person)
+    # An `update` (move an asleep box at its owner's press) only: `forward` to the configured target, or `back` to
+    # `image_digest`, the box's previous image, which must still be allowed. With `forward`, `target_image` (a short
+    # digest, from a Core that sends it) is the version the owner pressed for: the configured target when it still is,
+    # or that image if it's still allowed (the target moved on after the box began restarting).
+    direction: str | None = None
+    image_digest: str | None = None
+    target_image: str | None = None
 
     @classmethod
     def parse(cls, raw: Any) -> ProvisionAction:
@@ -401,8 +457,10 @@ class ProvisionAction:
         user, size = raw.get("user_keyed_id"), raw.get("size")
         claim_token = raw.get("claim_token")
         kind = raw.get("kind", "provision")
-        if kind not in ("provision", POOL, BIND):
+        if kind not in ("provision", POOL, BIND, UPDATE):
             raise ActionError("kind")
+        if kind == UPDATE:
+            return cls._parse_update(raw)
         if kind == POOL and user is None:
             user = ""  # a pool box has no person until it's bound
         if not isinstance(action_id, str) or not ACTION_ID_RE.fullmatch(action_id):
@@ -439,6 +497,53 @@ class ProvisionAction:
             if not isinstance(namespace, str) or namespace not in allowed:
                 raise ActionError("namespace")
         return cls(action_id, machine_id, user, size, claim_token, namespace, box_keyed_id, kind)
+
+    @classmethod
+    def _parse_update(cls, raw: dict) -> ProvisionAction:
+        """An `update`: a machine, the namespace Core says its box is in (checked against the box map before
+        anything is done), and which way. No person, no size."""
+        action_id, machine_id = raw.get("action_id"), raw.get("machine_id")
+        claim_token, namespace = raw.get("claim_token"), raw.get("namespace")
+        direction, digest = raw.get("direction"), raw.get("image_digest")
+        target = raw.get("target_image")
+        if not isinstance(action_id, str) or not ACTION_ID_RE.fullmatch(action_id):
+            raise ActionError("action_id")
+        if not isinstance(machine_id, str) or not MACHINE_ID_RE.fullmatch(machine_id):
+            raise ActionError("machine_id")
+        if not isinstance(claim_token, str) or not CLAIM_TOKEN_RE.fullmatch(claim_token):
+            raise ActionError("claim_token")
+        if not isinstance(namespace, str) or not NAMESPACE_RE.fullmatch(namespace):
+            raise ActionError("namespace")
+        if direction == "forward":
+            if digest is not None:
+                raise ActionError("image_digest")
+            if target is not None and (
+                not isinstance(target, str) or not SHORT_DIGEST_RE.fullmatch(target)
+            ):
+                raise ActionError("target_image")
+        elif direction == "back":
+            if not isinstance(digest, str) or not DIGEST_RE.fullmatch(digest):
+                raise ActionError("image_digest")
+        else:
+            raise ActionError("direction")
+        return cls(
+            action_id,
+            machine_id,
+            "",
+            None,
+            claim_token,
+            namespace,
+            None,
+            UPDATE,
+            direction,
+            digest,
+            target if direction == "forward" else None,
+        )
+
+
+def _digest_of(image: str) -> str:
+    """An image reference's digest (`sha256:…`), or "" for one pinned by none."""
+    return image.rsplit("@", 1)[1] if "@" in image else ""
 
 
 def namespace_for(user: str) -> str:
@@ -519,6 +624,17 @@ INVENTORY_KEYS = ("boxes_live", "ceiling", "boxes", "rollout")
 # the inventory kept, and that's how it's sent for INVENTORY_RETRY_S. So Core and the operator can be deployed in
 # either order.
 MOVABLE_KEY = "rollout_movable"
+# With it go whether the rollout's canaries are proven (`rollout_canaries_passed`), which Core offers an owner's update
+# on, and the configured release names by digest (`image_names`): a Core from before refuses them with the movable
+# list, and they're dropped with it.
+CANARIES_KEY = "rollout_canaries_passed"
+# Whether any canary boxes are configured: Core never offers an owner's update without them.
+CANARIES_CONFIGURED_KEY = "rollout_canaries_configured"
+# How many boxes a press moved back are held off the target (`Rollout.press_held`), for Core's gauge.
+PRESS_HELD_KEY = "rollout_press_held"
+NAMES_KEY = "image_names"
+# This build moves an asleep box at its owner's press (an `update` action); listed only with an update pass.
+UPDATE_READY = True
 PROBE_NAMESPACE = box_namespace("k1-0000000000000000")
 PROBE_MACHINE = "00000000-0000-4000-8000-000000000000"
 # Bumped with any change to what a box is made of; with the image digest, Core's `template_revision`. Core retires
@@ -554,6 +670,10 @@ ROLLOUT_RECHECK_S = 60.0
 # never on a box. It holds image digests, box namespaces and ages, nothing about a person.
 ROLLOUT_CONFIGMAP = "box-rollout"
 ROLLOUT_KEY = "state"
+# Beside it, the boxes a press moved back for the target (`Rollout.press_held`), as `{"image", "namespaces"}`: a key
+# of its own, so an older operator (which reads only `state`, and refuses any other shape there) never sees it. An
+# administrator clears a box by deleting it from this list (or the key); a new target clears them all.
+PRESS_HELD_DATA = "press_held"
 # The most boxes the saved progress names: well above any ceiling, so a corrupt one can't grow without bound.
 MAX_ROLLOUT_MOVED = 10_000
 
@@ -1597,8 +1717,11 @@ class OperatorKube(Protocol):
         str | None, str | None
     ]: ...  # the update pass's saved progress and its version, or (None, None)
     def write_rollout_state(
-        self, state: str, resource_version: str | None
+        self, state: str, resource_version: str | None, press_held: str | None = None
     ) -> str: ...  # made, or replaced at that version (BoxMapConflict on 409); the new version
+    def rollout_press_held(
+        self,
+    ) -> str | None: ...  # the boxes a press moved back, as saved, or None
 
 
 class Refused(Exception):
@@ -1704,6 +1827,8 @@ class BoxOperator:
             capabilities.append(BOX_KEYED_NAMES)
         if POOL_BIND_READY and self.t2_admitted():
             capabilities += [POOL, BIND]
+        if UPDATE_READY and self._rollout_kube is not None:
+            capabilities.append(UPDATE)
         report: dict[str, Any] = {
             "template_revision": template_revision(self._config),
             "capabilities": capabilities,
@@ -1714,6 +1839,12 @@ class BoxOperator:
                 if self._clock() >= self._movable_refused_until:
                     report["rollout"] = self._rollout_summary
                     report[MOVABLE_KEY] = sorted(self._rollout.movable)
+                    report[CANARIES_KEY] = self._update_open()
+                    report[CANARIES_CONFIGURED_KEY] = bool(self._config.rollout.canary)
+                    report[PRESS_HELD_KEY] = len(self._rollout.press_held)
+                    names = self.image_names()
+                    if names:
+                        report[NAMES_KEY] = names
                 else:
                     report["rollout"] = summary_for_older_core(self._rollout_summary)
         return report
@@ -1749,7 +1880,18 @@ class BoxOperator:
             logger.info(
                 "Core doesn't take the movable boxes or the critical stage; claiming without them for an hour."
             )
-            report = {k: v for k, v in report.items() if k != MOVABLE_KEY}
+            report = {
+                k: v
+                for k, v in report.items()
+                if k
+                not in (
+                    MOVABLE_KEY,
+                    CANARIES_KEY,
+                    CANARIES_CONFIGURED_KEY,
+                    PRESS_HELD_KEY,
+                    NAMES_KEY,
+                )
+            }
             if "rollout" in report:
                 report["rollout"] = summary_for_older_core(report["rollout"])
             try:
@@ -1780,6 +1922,8 @@ class BoxOperator:
             return True
         if action.kind == POOL:
             self.pool(action)
+        elif action.kind == UPDATE:
+            self.update(action)
         elif action.kind == BIND:
             self.bind(action)
         else:
@@ -2049,6 +2193,126 @@ class BoxOperator:
             )
             raise ProvisionFailed(refused)
 
+    # ---- a box moved at its owner's press ----
+
+    def image_names(self) -> dict[str, str]:
+        """The configured release names, by each image's digest (`sha256:…`), for Core's device list."""
+        return {
+            image.rsplit("@", 1)[1]: name
+            for image, name in sorted(self._config.releases.items())
+            if "@" in image
+        }
+
+    def _press_allowed(self) -> bool:
+        """What any move at an owner's press needs, whatever the target: an update pass, canaries configured, and
+        the rollout neither held, paused nor stopped."""
+        return (
+            self._rollout_kube is not None
+            and bool(self._config.rollout.canary)
+            and not self._rollout_held
+            and not self._config.rollout.paused
+            and self._rollout.stopped is None
+        )
+
+    def _update_open(self) -> bool:
+        """Whether a box may be moved at its owner's press now: the last update pass ran on the configured target,
+        found its canaries proven (so never with none configured), and the rollout is neither paused, stopped nor
+        held."""
+        return (
+            self._press_allowed()
+            and self._rollout.image == self._config.image
+            and self._rollout.canaries_passed
+        )
+
+    def update(self, action: ProvisionAction) -> None:
+        """Move one asleep box at its owner's press, through the same one write the update pass makes:
+
+        - The namespace must be the machine's live box in the box map.
+        - `forward`: to the configured target, only while the rollout is open to it (`_update_open`); or, when the
+          target moved on since its owner pressed, to the version pressed for, if still allowed and the rollout neither
+          paused, stopped nor held (`_press_allowed`). Never in the rollout's own watch: a press failing doesn't stop
+          the fleet's rollout.
+        - `back`: to the image Core names, only one still allowed and not the target. It's raised to the team (a
+          paging ALERT); the rollout goes on.
+        - Only while the box is asleep (read again just before the write, at the version read)."""
+        namespace = action.namespace
+        failed_at: str | None = None
+        try:
+            boxes, _ = self._cluster("object_refused", self._kube.box_map)
+            live = live_boxes(boxes, self._cluster("object_refused", self._removals))
+            if live.get(action.machine_id) != namespace or self._rollout_kube is None:
+                raise ProvisionFailed("update_not_mapped")
+            if action.direction == "back":
+                image = next(
+                    (
+                        i
+                        for i in sorted(self._config.allowed_images)
+                        if i.rsplit("@", 1)[1] == action.image_digest and i != self._config.image
+                    ),
+                    None,
+                )
+                if image is None:
+                    raise ProvisionFailed("update_image_not_allowed")
+            elif action.target_image is not None and not _digest_of(self._config.image).startswith(
+                action.target_image
+            ):
+                # The target moved on after Core began restarting the box: it finishes on the version its owner pressed
+                # for, so long as that's still allowed and the rollout neither paused, stopped, held nor without
+                # canaries, and the newer one is offered after.
+                if not self._press_allowed():
+                    raise ProvisionFailed("update_rollout_closed")
+                image = next(
+                    (
+                        i
+                        for i in sorted(self._config.allowed_images)
+                        if _digest_of(i).startswith(action.target_image)
+                    ),
+                    None,
+                )
+                if image is None:
+                    raise ProvisionFailed("update_rollout_closed")
+            else:
+                if not self._update_open():
+                    raise ProvisionFailed("update_rollout_closed")
+                image = self._config.image
+            sts = self._cluster("object_refused", self._rollout_kube.statefulset, namespace)
+            if sts is None:
+                raise ProvisionFailed("update_not_mapped")
+            spec = sts.get("spec") or {}
+            if spec.get("replicas") != 0:
+                raise ProvisionFailed("update_box_awake")
+            if not all(i == image for i in existing_images(sts)):
+                try:
+                    self._rollout_kube.update_image(namespace, image, sts)
+                except BoxChanged:
+                    raise ProvisionFailed("update_box_changed") from None
+                except HTTPError:
+                    raise ProvisionFailed("object_refused") from None
+            if action.direction == "back":
+                note_moved_back(self._rollout, namespace)
+            else:
+                # Pressed: Core watches its start now (and moves it back if it fails), so it leaves the rollout's own
+                # watch, even if the rollout's pass moved it while Core had it asleep for the press. A press never
+                # stops the fleet's rollout.
+                self._rollout.moved.pop(namespace, None)
+            self._save_rollout(self._clock())
+        except ProvisionFailed as failure:
+            failed_at = failure.code
+            logger.warning(
+                "Box not moved at its owner's press: action=%s failed at %s",
+                action.action_id,
+                failed_at,
+            )
+        result = "failed" if failed_at else "done"
+        self._core.result(action.action_id, action.claim_token, result, namespace, failed_at)
+        if not failed_at:
+            logger.info(
+                "Box moved at its owner's press: action=%s namespace=%s direction=%s",
+                action.action_id,
+                namespace,
+                action.direction,
+            )
+
     # ---- a box's rule out, kept to the current configuration ----
 
     def _egress_is_ours(self, namespace: str) -> bool:
@@ -2140,6 +2404,7 @@ class BoxOperator:
                 return  # unreadable progress: nothing moves until someone clears it
             boxes, _ = self._kube.box_map()
             live = sorted(set(live_boxes(boxes, self._removals()).values()))
+            self._read_press_held()
             settings = RolloutSettings(
                 image=self._config.image,
                 allowed=self._config.allowed_images,
@@ -2153,6 +2418,44 @@ class BoxOperator:
         except Exception as error:
             logger.warning("Box image update pass not run (%s).", type(error).__name__)
         self._save_rollout(now)
+
+    def _read_press_held(self) -> None:
+        """The boxes a press moved back, as saved (an administrator may have cleared some), for the current target
+        only: a list saved for another target is stale and dropped. A read that fails keeps what's held."""
+        try:
+            text = self._kube.rollout_press_held()
+        except Exception as error:
+            logger.warning("Boxes held off the update target not read (%s).", type(error).__name__)
+            return
+        if text is None:
+            if getattr(self, "_press_held_saved", None) is not None:
+                self._rollout.press_held = set()  # cleared by an administrator
+                self._press_held_saved = None
+            return
+        try:
+            raw = json.loads(text)
+            image, namespaces = raw["image"], raw["namespaces"]
+            if not isinstance(image, str) or not isinstance(namespaces, list):
+                raise ValueError
+            held = {
+                ns
+                for ns in namespaces
+                if isinstance(ns, str) and KNOWN_BOX_NAMESPACE_RE.fullmatch(ns)
+            }
+        except (ValueError, KeyError, TypeError):
+            logger.warning("Boxes held off the update target can't be read; keeping what's held.")
+            return
+        if image == self._config.image:  # saved for another target: stale, and dropped
+            self._rollout.press_held = held
+
+    def _press_held_text(self) -> str | None:
+        if not self._rollout.press_held:
+            return None
+        return json.dumps(
+            {"image": self._rollout.image, "namespaces": sorted(self._rollout.press_held)},
+            sort_keys=True,
+            separators=(",", ":"),
+        )
 
     def _load_rollout(self, now: float) -> None:
         """The progress a previous operator saved, read at the first pass. Progress that can't be read fails closed:
@@ -2195,12 +2498,23 @@ class BoxOperator:
         if not self._rollout_loaded or self._rollout_held:
             return  # held: the unreadable progress stays for someone to look at
         moved = {ns: (m.stage, m.ready) for ns, m in self._rollout.moved.items()}
-        shape = json.dumps([self._rollout.image, self._rollout.stopped, sorted(moved.items())])
+        shape = json.dumps(
+            [
+                self._rollout.image,
+                self._rollout.stopped,
+                sorted(moved.items()),
+                sorted(self._rollout.press_held),
+            ]
+        )
         if shape == getattr(self, "_rollout_shape", None):
             return
         text = rollout_to_json(self._rollout, now, self._wall())
         try:
-            self._rollout_version = self._kube.write_rollout_state(text, self._rollout_version)
+            held = self._press_held_text()
+            self._rollout_version = self._kube.write_rollout_state(
+                text, self._rollout_version, held
+            )
+            self._press_held_saved = held
             self._rollout_saved = text
             self._rollout_shape = shape
         except BoxMapConflict:

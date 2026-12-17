@@ -66,7 +66,7 @@
   --color-foreground-success: var(--sw-success-text);
   --color-border-success: var(--sw-success-border);
   --color-background-warning: var(--sw-warning-muted);
-  --color-foreground-warning: var(--sw-warning);
+  --color-foreground-warning: var(--sw-warning-text, var(--sw-warning));
   --color-border-warning: var(--sw-warning-border);
   --color-background-info: var(--sw-severity-info-muted);
   --color-foreground-info: var(--sw-severity-info);

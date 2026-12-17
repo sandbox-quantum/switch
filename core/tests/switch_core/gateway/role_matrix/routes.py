@@ -1568,6 +1568,12 @@ ROUTES: dict[str, Case] = {
         anyone(ok=404),
         why="Your own machine; nobody here has one.",
     ),
+    "POST /gateway/hosted-machines/{machine_id}/update": post(
+        f"{G}/hosted-machines/no-such-machine/update",
+        anyone(ok=404),
+        json={"mode": "when_idle", "seen_busy": False},
+        why="Your own machine; nobody here has one.",
+    ),
     "POST /gateway/hosted-machines/{machine_id}/lifecycle": post(
         f"{G}/hosted-machines/no-such-machine/lifecycle",
         anyone(ok=404),

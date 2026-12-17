@@ -372,6 +372,9 @@ class ServerAuditAction(StrEnum):
     # the deadline (`visibility/box_updates.py`). Machine, image and times only.
     HOSTED_BOX_UPDATE_NOTIFIED = "hosted.box_update_notified"
     HOSTED_BOX_UPDATE_STOPPED = "hosted.box_update_stopped"
+    # A box's owner pressed Update (`box_update_now`): who, the box's keyed id,
+    # the mode and what came of the press; and each update's outcome.
+    HOSTED_BOX_UPDATE_NOW = "hosted.box_update_now"
     # The operator destroyed those leftovers, and read each back as gone.
     HOSTED_MIGRATION_LEFTOVERS_DESTROYED = "hosted.migration_leftovers_destroyed"
     # The warm pool: a pool box given to its person (the claim), and one the

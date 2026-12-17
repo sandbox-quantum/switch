@@ -2251,6 +2251,22 @@
         ]
       }
     },
+    "/hosted-machines/{machine_id}/update": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "machine_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "202",
+          "422"
+        ]
+      }
+    },
     "/hosted-network/report": {
       "POST": {
         "has_request_body": true,
@@ -6567,5 +6583,5 @@
       }
     }
   },
-  "route_count": 448
+  "route_count": 449
 }

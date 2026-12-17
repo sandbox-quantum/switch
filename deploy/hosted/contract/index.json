@@ -1294,7 +1294,7 @@
     },
     {
       "path": "admission/good/provisioner-the-update-pass-s-progress-saved-put-configmap-box-rollout.json",
-      "sha256": "5385665a80581910e6291d28dd28e41661060ba3c3e6a78f74372542d1a79ba8"
+      "sha256": "89a6cde2009492e6e0886af68be63aba216aca90232ab94d6e280dd6eafa9ce7"
     },
     {
       "path": "admission/good/reaper-an-unclaimed-pool-box-s-namespace-deleted-delete-namespace-box-namespace.json",
@@ -1334,7 +1334,7 @@
     },
     {
       "path": "log-lines.json",
-      "sha256": "62e2e985ed59018815c60290c0b58c8a39a619f33c527771928a25609b725e3f"
+      "sha256": "16adf0a16d110002110fdb593489fad327880ea1e8e0048e97ccffb7f6a09f1f"
     },
     {
       "path": "rbac.json",

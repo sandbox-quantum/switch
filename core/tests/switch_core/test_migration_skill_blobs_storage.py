@@ -17,7 +17,7 @@ from tests.migration_templates import database_at
 _CORE = Path(__file__).resolve().parents[2]
 _DB = "migration_skill_blobs_storage"
 
-_BEFORE = "b7c3e9d14a62"
+_BEFORE = "b8d4f2a6c913"
 _UNDER_TEST = "a4d8e2f19c3b"
 
 
