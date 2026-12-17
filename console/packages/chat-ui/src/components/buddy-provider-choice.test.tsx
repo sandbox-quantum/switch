@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderChoice } from '../model/buddy-setup';
-import { modelKeyOn, providerLoginKinds } from '../model/provider-catalogue';
+import { fixedVertexRegion, modelKeyOn, providerLoginKinds } from '../model/provider-catalogue';
 import { registeredSupport } from '../model/registered-provider-support.testing';
 import { BuddyProviderChoice } from './buddy-provider-choice';
 
@@ -22,6 +22,7 @@ const CLAUDE: ProviderChoice = {
   browserNote: null,
   account: 'Claude',
   modelKey: null,
+  vertexRegion: null,
 };
 const CODEX: ProviderChoice = {
   ...CLAUDE,
@@ -155,6 +156,49 @@ describe('BuddyProviderChoice', () => {
     renderChoice(null, 'Your cloud box did not start.');
     expect(screen.getByRole('alert').textContent).toBe('Your cloud box did not start.');
     expect(card('Claude Code').disabled).toBe(false);
+  });
+
+  it('holds Antigravity’s Vertex AI login on Switch Cloud to global, says why, and starts with it', async () => {
+    const ANTIGRAVITY: ProviderChoice = {
+      ...CLAUDE,
+      id: 'antigravity',
+      name: 'Antigravity',
+      logins: [{ value: 'vertex', label: 'Vertex AI' }],
+      account: 'Google',
+      vertexRegion: fixedVertexRegion('antigravity', true),
+    };
+    const { onStart } = renderChoice(null, null, [ANTIGRAVITY]);
+    fireEvent.click(card('Antigravity'));
+    const region = screen.getByLabelText('Region') as HTMLInputElement;
+    expect(region.value).toBe('global');
+    expect(region.disabled).toBe(true);
+    expect(screen.getByText(fixedVertexRegion('antigravity', true)!.why)).toBeTruthy();
+    await userEvent.type(screen.getByLabelText('Google Cloud project'), 'my-project');
+    fireEvent.change(screen.getByLabelText('Service account key'), {
+      target: {
+        value: JSON.stringify({
+          type: 'service_account',
+          client_email: 'a@b.iam.gserviceaccount.com',
+          private_key: 'x',
+        }),
+      },
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Start with Antigravity' }));
+    expect(onStart).toHaveBeenCalledWith(
+      'antigravity',
+      expect.objectContaining({ source: 'vertex', region: 'global' })
+    );
+  });
+
+  it('lets Claude’s Vertex AI login name any region', async () => {
+    renderChoice(null, null, [{ ...CLAUDE, logins: [{ value: 'vertex', label: 'Vertex AI' }] }]);
+    fireEvent.click(card('Claude Code'));
+    const region = screen.getByLabelText('Region') as HTMLInputElement;
+    expect(region.disabled).toBe(false);
+    await userEvent.clear(region);
+    await userEvent.type(region, 'europe-west1');
+    expect(region.value).toBe('europe-west1');
+    expect(screen.queryByText(fixedVertexRegion('antigravity', true)!.why)).toBeNull();
   });
 
   it('gives Goose on Switch Cloud the model providers its gateway fronts, with its model, and nothing else', async () => {

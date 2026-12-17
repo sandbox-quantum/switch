@@ -69,6 +69,7 @@ export function BuddyLoginForm({
   account,
   kinds,
   modelKey = null,
+  vertexRegion,
   thisComputer,
   sealedNote,
   onStart,
@@ -82,6 +83,8 @@ export function BuddyLoginForm({
   kinds: LoginKindOption[];
   /** How it takes a model provider key here (`modelKeyOn`), where `kinds` offers one. */
   modelKey?: ModelKeySupport | null;
+  /** The one region a Vertex AI login may name here, and why (`fixedVertexRegion`); null where any may. */
+  vertexRegion: { region: string; why: string } | null;
   /** The app runs on a computer whose own Google sign-in it can send (Console), not in a browser. */
   thisComputer: boolean;
   /** What becomes of a login pasted or picked (`sealedLoginNote`). */
@@ -95,7 +98,8 @@ export function BuddyLoginForm({
   const [credential, setCredential] = useState('');
   const [vertexSource, setVertexSource] = useState<VertexSource>('key');
   const [project, setProject] = useState('');
-  const [region, setRegion] = useState(VERTEX_DEFAULT_REGION);
+  const [typedRegion, setRegion] = useState(VERTEX_DEFAULT_REGION);
+  const region = vertexRegion ? vertexRegion.region : typedRegion;
   const [file, setFile] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -261,24 +265,28 @@ export function BuddyLoginForm({
         </p>
       )}
       {value === 'vertex' && (
-        <div className="flex gap-2">
-          <label className="flex-1 space-y-1 text-xs text-foreground-muted">
-            <span>Google Cloud project</span>
-            <Input
-              aria-label="Google Cloud project"
-              placeholder="my-gcp-project"
-              value={project}
-              onChange={(event) => setProject(event.target.value)}
-            />
-          </label>
-          <label className="w-32 space-y-1 text-xs text-foreground-muted">
-            <span>Region</span>
-            <Input
-              aria-label="Region"
-              value={region}
-              onChange={(event) => setRegion(event.target.value)}
-            />
-          </label>
+        <div className="space-y-1">
+          <div className="flex gap-2">
+            <label className="flex-1 space-y-1 text-xs text-foreground-muted">
+              <span>Google Cloud project</span>
+              <Input
+                aria-label="Google Cloud project"
+                placeholder="my-gcp-project"
+                value={project}
+                onChange={(event) => setProject(event.target.value)}
+              />
+            </label>
+            <label className="w-32 space-y-1 text-xs text-foreground-muted">
+              <span>Region</span>
+              <Input
+                aria-label="Region"
+                value={region}
+                onChange={(event) => setRegion(event.target.value)}
+                disabled={Boolean(vertexRegion)}
+              />
+            </label>
+          </div>
+          {vertexRegion && <p className="text-xs text-foreground-muted">{vertexRegion.why}</p>}
         </div>
       )}
       {serviceAccountKey && (

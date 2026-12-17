@@ -7384,7 +7384,8 @@ version of their own to them without also giving them a release of their own.
 
 #### Added
 - **Antigravity can be given a Vertex AI login on Switch Cloud**, at
-  location `global` only, which the form fixes and says why. It is offered
+  location `global` only, which the form fixes and says why, switch-buddy's
+  Switch Cloud setup included. It is offered
   only for a box that says it can run it. The box's model login form says
   Antigravity uses a Vertex AI login only at `global`, and a provider signed
   in through a box model login offers **Use its own login** rather than Sign
