@@ -106,6 +106,34 @@ describe('SignalOwnAppGuide', () => {
     expect(screen.getAllByRole('radio', { name: '+15550100' })).toHaveLength(1);
   });
 
+  it('says the daemon may still add the phone after a code cancelled from here, until it is checked again', async () => {
+    let current: DeviceLink = { ...linkedNewPhone(), status: 'waiting_for_scan', account: null };
+    const host = fakeHost({
+      readLink: vi.fn(async () => current),
+      cancelLink: vi.fn(async () => {
+        current = { ...current, status: 'cancelled' };
+      }),
+    });
+    show(host);
+    await check();
+    await act(async () => fireEvent.click(screen.getByRole('radio', { name: 'Link a new phone' })));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Show the code' })));
+    await screen.findByRole('img', { name: 'QR code that links Signal' });
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' })));
+
+    expect(host.cancelLink).toHaveBeenCalledWith('signal', 'l-1');
+    expect(screen.queryByRole('img', { name: 'QR code that links Signal' })).toBeNull();
+    expect(screen.getByRole('note').textContent).toBe(
+      'This link was cancelled. If the phone scanned the code anyway, your daemon may still have added the account: check the daemon again to see it, and remove it there if you don’t want it.'
+    );
+    expect(screen.getByTestId('account').textContent).toBe('');
+
+    await check();
+
+    expect(screen.queryByRole('note')).toBeNull();
+  });
+
   it('hands back to the form where the server predates the check', async () => {
     const host = fakeHost({ checkDaemon: vi.fn(async () => null) });
     const { unavailable } = show(host);

@@ -1,4 +1,4 @@
-import { ExternalLink } from 'lucide-react';
+import { ExternalLink, TriangleAlert } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type {
   BridgeConfigField,
@@ -12,7 +12,7 @@ import { Field, FieldLabel } from '../primitives/field';
 import { Input } from '../primitives/input';
 import { RadioChoice, RadioGroup } from '../primitives/radio-group';
 import { Spinner } from '../primitives/spinner';
-import { type DeviceLinkHost, LinkDevicePanel } from './link-device-panel';
+import { cancelledText, type DeviceLinkHost, LinkDevicePanel } from './link-device-panel';
 import { GuideStatus, GuideStep } from './own-app-guide-parts';
 
 /** The choice that links a phone instead of picking one of the daemon's accounts. */
@@ -72,6 +72,9 @@ export function SignalOwnAppGuide({
   const [check, setCheck] = useState<Check>({ kind: 'idle' });
   const [choice, setChoice] = useState<string | null>(null);
   const [linked, setLinked] = useState<LinkedAccount[]>([]);
+  // A code cancelled from here: a phone mid-scan can still finish it, and
+  // Switch removes nothing from the workspace's own daemon.
+  const [cancelledLink, setCancelledLink] = useState(false);
 
   // What was checked no longer describes the daemon once its address or secret
   // changes, and neither does the account picked from it.
@@ -88,6 +91,7 @@ export function SignalOwnAppGuide({
     setCheck({ kind: 'idle' });
     setChoice(null);
     setLinked([]);
+    setCancelledLink(false);
     latestSetField.current('account', null);
   }, [stale]);
 
@@ -98,6 +102,7 @@ export function SignalOwnAppGuide({
     };
     setCheck({ kind: 'checking' });
     setChoice(null);
+    setCancelledLink(false);
     setField('account', null);
     try {
       const found = await host.checkDaemon(daemon);
@@ -117,6 +122,7 @@ export function SignalOwnAppGuide({
 
   const choose = (next: string) => {
     setChoice(next);
+    if (next === LINK_NEW) setCancelledLink(false);
     setField('account', next === LINK_NEW ? null : next);
   };
 
@@ -247,7 +253,10 @@ export function SignalOwnAppGuide({
                   }}
                   onLeftStarting={null}
                   onDone={null}
-                  onCancel={() => setChoice(null)}
+                  onCancel={(ended) => {
+                    setChoice(null);
+                    setCancelledLink(ended?.status === 'cancelled');
+                  }}
                   renderStart={({ begin, starting, problem }) => (
                     <div className="space-y-2">
                       <Button
@@ -263,6 +272,15 @@ export function SignalOwnAppGuide({
                     </div>
                   )}
                 />
+              )}
+              {cancelledLink && (
+                <p
+                  role="note"
+                  className="flex items-start gap-2 rounded-md border border-border bg-background-1 px-3 py-2 text-xs text-foreground"
+                >
+                  <TriangleAlert className="mt-px size-3.5 shrink-0 text-amber-500" />
+                  <span>{cancelledText({ kind: 'own-daemon', daemon: checked.daemon })}</span>
+                </p>
               )}
               {account === '' && choice !== LINK_NEW && (
                 <p className="text-xs text-foreground-muted">
