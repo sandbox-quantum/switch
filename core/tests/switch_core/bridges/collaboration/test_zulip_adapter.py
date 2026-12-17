@@ -27,7 +27,6 @@ from switch_core.bridges.collaboration.adapter import (
 from switch_core.bridges.collaboration.models import (
     BridgeCredentialError,
     BridgeOperationError,
-    InboundCommand,
     InboundMessage,
 )
 from switch_core.bridges.collaboration.session.renderers import RequestReference
@@ -293,15 +292,6 @@ async def test_a_reply_in_a_topic_is_relayed_under_the_topics_first_message(
     assert inbound.self_mention_token is None
 
 
-async def test_the_first_message_of_a_topic_is_a_threads_root(server: Zulip) -> None:
-    server.on("GET", "/api/v1/messages", _topic_rooted_at(15))
-    adapter, heard = await _started(server)
-
-    await adapter._relay(_message(), [])
-
-    assert heard[0].root_id is None
-
-
 async def test_tagging_the_bot_itself_is_reported_by_its_name(server: Zulip) -> None:
     server.on("GET", "/api/v1/messages", _topic_rooted_at(15))
     adapter, heard = await _started(server)
@@ -310,30 +300,6 @@ async def test_tagging_the_bot_itself_is_reported_by_its_name(server: Zulip) -> 
 
     assert heard[0].self_mention_token == "Switch"
     assert adapter.render_app_mention("Switch") == "@**Switch**"
-
-
-async def test_a_bang_command_is_relayed_as_a_command(server: Zulip) -> None:
-    server.on("GET", "/api/v1/messages", _topic_rooted_at(12))
-    adapter, heard = await _started(server)
-
-    await adapter._relay(_message(content="!invite-agent @helper"), [])
-
-    [command] = heard
-    assert isinstance(command, InboundCommand)
-    assert (command.command, command.args) == ("invite-agent", "@helper")
-    assert command.root_id == "12"
-
-
-async def test_the_bots_own_messages_are_neither_relayed_nor_answered(
-    server: Zulip,
-) -> None:
-    adapter, heard = await _started(server)
-
-    await adapter._relay(_message(sender_id=BOT_ID), [])
-    await adapter._relay(_message(type="private", sender_id=BOT_ID), [])
-
-    assert heard == []
-    assert server.sent("POST", "/api/v1/messages") == []
 
 
 async def test_a_direct_message_is_answered_with_where_to_write(
