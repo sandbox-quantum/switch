@@ -254,8 +254,8 @@ describe("DevicePage: updating a cloud device", () => {
     serveCloud(cloudVersion());
     renderAt("cloud-1");
 
-    expect(await screen.findByText(/^Version 0\.3\.0/)).toBeTruthy();
-    expect(screen.getByTestId("cloud-update").textContent).toContain("Version 0.3.0 · 0.4.0 is available");
+    expect(await screen.findByText(/^Version: 0\.3\.0/)).toBeTruthy();
+    expect(screen.getByTestId("cloud-update").textContent).toContain("Version: 0.3.0 · Update available (0.4.0)");
     expect(screen.getByRole("button", { name: "Update now" })).toBeTruthy();
     // Said once: no notice above the cards and no badge on the Software card's version.
     expect(screen.queryByText("Controller: behind")).toBeNull();
@@ -405,8 +405,55 @@ describe("DevicePage: updating a cloud device", () => {
     serveCloud(cloudVersion({ can_update: false }));
     renderAt("cloud-1");
 
-    expect(await screen.findByText(/^Version 0\.3\.0/)).toBeTruthy();
-    expect(screen.getByTestId("cloud-update").textContent).toContain("0.4.0 is available");
+    expect(await screen.findByText(/^Version: 0\.3\.0/)).toBeTruthy();
+    expect(screen.getByTestId("cloud-update").textContent).toContain("Update available (0.4.0)");
     expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
+  });
+
+  /** The Switch Cloud card's version line, and the Software card's Version row. */
+  async function versionWords() {
+    const line = (await screen.findByTestId("cloud-update")).querySelector("p")?.textContent;
+    const software = screen.getByText("Software").closest("section") as HTMLElement;
+    const row = within(software).getByText("Version").nextElementSibling?.textContent;
+    return { line, row };
+  }
+
+  it.each([
+    [
+      "named, on the newest version",
+      { current: "0.4.0", target: null, up_to_date: true, update_available: false, can_update: false },
+      "Version: 0.4.0 · Up to date",
+      "0.4.0",
+      false,
+    ],
+    ["named, with a newer version out", {}, "Version: 0.3.0 · Update available (0.4.0)", "0.3.0", true],
+    [
+      "unnamed, on the newest version",
+      { current: null, target: null, up_to_date: true, update_available: false, can_update: false },
+      "Version: Latest",
+      "Latest",
+      false,
+    ],
+    ["unnamed, with a newer version out", { current: null }, "Version: Update available (0.4.0)", "Update available", true],
+    ["unnamed, and so is the newer version", { current: null, target: null }, "Version: Update available", "Update available", true],
+    ["named, with the newer version unnamed", { target: null }, "Version: 0.3.0 · Update available", "0.3.0", true],
+  ] as const)("words the version %s", async (_case, extra, line, row, offered) => {
+    signedInAs("member");
+    serveCloud(cloudVersion(extra));
+    renderAt("cloud-1");
+
+    expect(await versionWords()).toEqual({ line, row });
+    expect(screen.getByTestId("cloud-update").textContent).not.toMatch(/older version|Latest.*Up to date|Update available.*Update available/);
+    expect(screen.queryByRole("button", { name: "Update now" }) !== null).toBe(offered);
+  });
+
+  it("asks to update to a version it has no name for without naming one", async () => {
+    signedInAs("member");
+    serveCloud(cloudVersion({ current: null, target: null }));
+    renderAt("cloud-1");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Update now" }));
+    expect(await screen.findByText("Update your cloud device?")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/older version|Update to /);
   });
 });

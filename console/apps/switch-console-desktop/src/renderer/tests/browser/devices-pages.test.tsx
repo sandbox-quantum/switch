@@ -400,25 +400,32 @@ async function cloudCard(
 const upToDate = { current: '0.4.0', target: null, up_to_date: true, update_available: false };
 
 it.each([
-  ['up-to-date', cloudVersion(upToDate), false, 'Version 0.4.0 · Up to date'],
-  ['update-available', cloudVersion(), false, 'Version 0.3.0 · 0.4.0 is available'],
+  ['up-to-date', cloudVersion(upToDate), false, 'Version: 0.4.0 · Up to date'],
+  ['update-available', cloudVersion(), false, 'Version: 0.3.0 · Update available (0.4.0)'],
+  ['no-name-latest', cloudVersion({ ...upToDate, current: null }), false, 'Version: Latest'],
   [
-    'older-version',
+    'no-name-update-available',
     cloudVersion({ current: null }),
     false,
-    'Version: an older version · 0.4.0 is available',
+    'Version: Update available (0.4.0)',
+  ],
+  [
+    'no-target-name',
+    cloudVersion({ current: null, target: null }),
+    false,
+    'Version: Update available',
   ],
   [
     'on-hold',
     cloudVersion({ on_hold: true, update_available: false, can_update: false }),
     false,
-    'Version 0.3.0 · An update is on hold',
+    'Version: 0.3.0 · An update is on hold',
   ],
   [
     'admin-no-button',
     cloudVersion({ can_update: false }),
     false,
-    'Version 0.3.0 · 0.4.0 is available',
+    'Version: 0.3.0 · Update available (0.4.0)',
   ],
   [
     'waiting',
@@ -435,7 +442,7 @@ it.each([
   ['still-busy', updating('still_busy', {}, { busy_agents: 1 }), false, 'Agents are still busy'],
   ['restarting', updating('restarting'), false, 'Restarting, a few minutes'],
   ['starting', updating('starting'), false, 'Starting on 0.4.0'],
-  ['done', updating('done', {}, upToDate), false, 'Version 0.4.0 · Up to date'],
+  ['done', updating('done', {}, upToDate), false, 'Version: 0.4.0 · Up to date'],
   [
     'failed',
     updating('failed', { error: 'start_failed' }),
@@ -464,7 +471,7 @@ it.each([
     false,
     'A newer version is being tested.',
   ],
-  ['asleep', cloudVersion(), true, 'Version 0.3.0 · 0.4.0 is available'],
+  ['asleep', cloudVersion(), true, 'Version: 0.3.0 · Update available (0.4.0)'],
   [
     'asleep-ready',
     updating('ready_on_wake', { was_asleep: true }, { update_available: false, can_update: false }),
@@ -474,6 +481,12 @@ it.each([
 ] as const)('shows the cloud device %s on its card', async (name, version, sleeping, text) => {
   const card = await cloudCard(version, { sleeping });
   expect(card.textContent).toContain(text);
+  expect(card.textContent).not.toMatch(/older version|Latest.*Up to date|Update to /);
+  // With no name for the version, the line is how it stands alone (beside Update now).
+  if (name.startsWith('no-'))
+    expect(
+      card.querySelector('[data-testid="cloud-update"]')?.textContent?.replace('Update now', '')
+    ).toBe(text);
   // The card's version says it: no controller Behind beside it.
   expect(card.textContent).not.toContain('Behind');
   if (name === 'admin-no-button') expect(button(card, 'Update now')).toBeUndefined();
