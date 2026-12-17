@@ -103,8 +103,11 @@ class FakeAccount:
     path: str
     #: listGroups items by group id.
     groups: dict[str, dict[str, Any]] = field(default_factory=dict)
-    #: listContacts items.
+    #: listContacts items. A direct send adds its recipient, as signal-cli
+    #: does (`_share_profile`).
     contacts: list[dict[str, Any]] = field(default_factory=list)
+    #: listDevices ids: the phone and signal-cli linked to it, unless set.
+    devices: list[int] = field(default_factory=lambda: [1, 2])
 
 
 class _SseStream(httpx.AsyncByteStream):
@@ -543,6 +546,7 @@ class FakeSignalCli:
                 ]
             else:
                 recipients = list(params.get("recipient") or [])
+                _share_profile(account, recipients)
             return {
                 "timestamp": self.timestamp(),
                 "results": [
@@ -584,6 +588,11 @@ class FakeSignalCli:
             return {"timestamp": self.timestamp(), "results": []}
         if method == "listContacts":
             return account.contacts
+        if method == "listDevices":
+            return [
+                {"id": d, "name": None, "createdTimestamp": 0, "lastSeenTimestamp": 0}
+                for d in account.devices
+            ]
         if method == "getAttachment":
             data = self.attachments.get(params["id"])
             if data is None:
@@ -602,6 +611,19 @@ class FakeSignalCli:
         if method in ("removeContact", "getUserStatus"):
             return []
         raise _RpcError(-32601, "Method not implemented")
+
+
+def _share_profile(account: FakeAccount, recipients: list[str]) -> None:
+    """What signal-cli 0.14.11 does on every direct send
+    (`SendHelper.sendMessage`): turns profile sharing on with the recipient,
+    which lists them among the account's contacts, with no name from the
+    phone."""
+    listed = {str(c.get("uuid")) for c in account.contacts}
+    for recipient in recipients:
+        if recipient not in listed:
+            account.contacts.append(
+                {"number": None, "uuid": recipient, "profileSharing": True}
+            )
 
 
 class _RpcError(Exception):

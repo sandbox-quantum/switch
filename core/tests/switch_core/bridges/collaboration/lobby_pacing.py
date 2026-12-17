@@ -22,6 +22,8 @@ _PACING_METHODS = (
     "_note_told",
     "_lobby_notice_allowed_today",
     "_account_refusal_allowed",
+    "_private_notice_is_to_a_new_contact",
+    "_answer_channel_command",
 )
 
 
@@ -29,13 +31,20 @@ async def _greets_everyone(external_user_id: str) -> bool:
     return True
 
 
+async def _nobody_is_linked(external_user_id: str) -> bool:
+    return False
+
+
 def with_lobby_pacing(bridge: Any) -> Any:
     bridge._lobby_notice_sent = {}
+    bridge._limit_notice_sent = {}
     bridge._lobby_notices_today_in_this_process = deque()
     bridge._lobby_cap_said_at = None
     bridge._account_refusals = {}
     if not hasattr(bridge, "_bridge_id"):
         bridge._bridge_id = "bridge-1"
+    if not hasattr(bridge, "_is_linked_member"):
+        bridge._is_linked_member = _nobody_is_linked
     adapter = bridge._adapter
     if not hasattr(adapter, "lobby_notice_every_seconds"):
         adapter.lobby_notice_every_seconds = PlatformAdapter.lobby_notice_every_seconds
@@ -43,6 +52,8 @@ def with_lobby_pacing(bridge: Any) -> Any:
         adapter.lobby_notices_per_day = PlatformAdapter.lobby_notices_per_day
     if not hasattr(adapter, "may_greet"):
         adapter.may_greet = _greets_everyone
+    if not hasattr(adapter, "private_notice_delivery"):
+        adapter.private_notice_delivery = PlatformAdapter.private_notice_delivery
     for name in _PACING_METHODS:
         setattr(bridge, name, getattr(CollaborationCore, name).__get__(bridge))
     return bridge

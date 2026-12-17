@@ -77,6 +77,7 @@ MESSAGING_METHODS = frozenset(
         "quitGroup",
         "listContacts",
         "getUserStatus",
+        "listDevices",
     }
 )
 

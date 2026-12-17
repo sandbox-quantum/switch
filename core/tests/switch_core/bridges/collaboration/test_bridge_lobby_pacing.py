@@ -31,9 +31,13 @@ def _bridge(
     every_seconds: float = 600.0,
     per_day: int | None = None,
     spared: frozenset[str] = frozenset(),
+    linked: frozenset[str] = frozenset(),
 ) -> Any:
     async def may_greet(external_user_id: str) -> bool:
         return external_user_id not in spared
+
+    async def is_linked_member(external_user_id: str) -> bool:
+        return external_user_id in linked
 
     adapter = SimpleNamespace(
         lobby_notice_every_seconds=every_seconds,
@@ -53,6 +57,7 @@ def _bridge(
             _bridge_type="signal",
             _channel_to_room={},
             _post_sender_notice=AsyncMock(),
+            _is_linked_member=is_linked_member,
         )
     )
     bridge._buddy_room_for_command = CollaborationCore._buddy_room_for_command.__get__(
@@ -65,6 +70,8 @@ def _ago(bridge: Any, seconds: float) -> None:
     """Move everything the bridge has noted `seconds` into the past."""
     for sender in bridge._lobby_notice_sent:
         bridge._lobby_notice_sent[sender] -= seconds
+    for key in bridge._limit_notice_sent:
+        bridge._limit_notice_sent[key] -= seconds
     sent = bridge._lobby_notices_today_in_this_process
     for index in range(len(sent)):
         sent[index] -= seconds
@@ -247,3 +254,118 @@ async def test_a_limit_in_the_lobby_keeps_to_the_cap_and_whom_the_adapter_spares
         for call in bridge._adapter.answer_command.await_args_list
     ]
     assert answered == ["U1"]
+
+
+async def test_a_linked_member_is_told_whatever_the_cap_and_whoever_is_spared() -> None:
+    """The cap and whom the adapter spares are for strangers: a linked
+    member is someone the bridge serves, told what became of their message
+    without spending the strangers' count."""
+    bridge = _bridge(
+        per_day=1,
+        spared=frozenset({"teammate"}),
+        linked=frozenset({"teammate", "member"}),
+    )
+
+    assert await bridge._lobby_notice_due("U1") is True
+    assert await bridge._lobby_notice_due("U2") is False
+    assert await bridge._lobby_notice_due("teammate") is True
+    assert await bridge._lobby_notice_due("member") is True
+    assert await bridge._account_refusal_allowed("member") is True
+    assert len(bridge._lobby_notices_today_in_this_process) == 1
+
+
+async def test_lobby_and_channel_limit_notices_keep_their_own_time() -> None:
+    """The hello in the direct chat does not silence a channel's limit
+    notice, one channel's limit notice does not silence another's, and none
+    of them silences the hello."""
+    bridge = _bridge(every_seconds=600.0)
+    reached = BridgeLimitReached("at the limit")
+    in_c2 = _message("channel_public", "U1").model_copy(update={"channel_id": "C2"})
+
+    assert await bridge._lobby_notice_due("U1") is True
+    for msg in (
+        _message("channel_public", "U1"),
+        in_c2,
+        _message("channel_public", "U1"),
+    ):
+        await CollaborationCore._tell_limit_reached(bridge, msg, reached)
+    await CollaborationCore._tell_limit_reached(
+        bridge, _message("channel_public", "U2"), reached
+    )
+
+    told = [
+        (call.args[0].sender_id, call.args[0].channel_id)
+        for call in bridge._post_sender_notice.await_args_list
+    ]
+    assert told == [("U1", "C1"), ("U1", "C2"), ("U2", "C1")]
+    assert await bridge._lobby_notice_due("U2") is True
+
+
+def _capped_direct_message_bridge(linked: frozenset[str]) -> Any:
+    """A bridge on an app like Signal: private notices go by direct
+    message, and messages to new contacts are kept to a daily cap."""
+
+    async def is_linked_member(external_user_id: str) -> bool:
+        return external_user_id in linked
+
+    async def answer_thread(channel_id: str, ref: str | None) -> str | None:
+        return ref
+
+    adapter = SimpleNamespace(
+        lobby_notice_every_seconds=_DAY,
+        lobby_notices_per_day=20,
+        private_notice_delivery="direct_message",
+        platform_name="Signal",
+        unlinkable_account_reason=lambda sender_id: None,
+        notify_privately=AsyncMock(),
+        admin_message=AsyncMock(return_value="C1:9"),
+        answer_thread=answer_thread,
+        answer_command=AsyncMock(),
+    )
+    bridge = with_lobby_pacing(
+        SimpleNamespace(
+            _adapter=adapter,
+            _bridge_type="signal",
+            _bridge_display_name="Signal",
+            _channel_to_room={},
+            _is_linked_member=is_linked_member,
+        )
+    )
+    bridge._post_sender_notice = CollaborationCore._post_sender_notice.__get__(bridge)
+    bridge._say_in_channel = CollaborationCore._say_in_channel.__get__(bridge)
+    return bridge
+
+
+async def test_a_notice_about_a_group_message_reaches_a_stranger_in_the_group() -> None:
+    """A direct message to someone who isn't linked would be a message to a
+    new contact, outside the day's cap and whom the adapter spares: in a
+    group their notice goes in the group. A linked member still hears it
+    privately."""
+    bridge = _capped_direct_message_bridge(linked=frozenset({"member"}))
+    adapter = bridge._adapter
+    reached = BridgeLimitReached("at the limit")
+
+    for sender in ("stranger", "member"):
+        await CollaborationCore._tell_limit_reached(
+            bridge, _message("channel_private", sender), reached
+        )
+    await CollaborationCore._tell_command_limit_reached(
+        bridge, _command("channel_private", "another"), reached
+    )
+    await CollaborationCore._tell_command_limit_reached(
+        bridge,
+        _command("channel_private", "member").model_copy(update={"channel_id": "C2"}),
+        reached,
+    )
+
+    assert [c.kwargs["user_id"] for c in adapter.notify_privately.await_args_list] == [
+        "member"
+    ]
+    assert [c.args[0].sender_id for c in adapter.answer_command.await_args_list] == [
+        "member"
+    ]
+    assert [(c.args[0], c.args[2]) for c in adapter.admin_message.await_args_list] == [
+        ("C1", "C1:1"),
+        ("C1", "C1:2"),
+    ]
+    assert len(bridge._lobby_notices_today_in_this_process) == 0

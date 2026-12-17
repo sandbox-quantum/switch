@@ -441,6 +441,94 @@ class TestInbound:
         label = b.adapter.known_user_label(ALICE, "signal_aaaaaaaa")
         assert label.display_name == "Signal user (no profile name)"
 
+    async def test_someone_the_phone_knows_is_named_by_their_own_profile_name(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        """signal-cli's sourceName is the nickname the phone's owner gave
+        someone, then their address-book name, before their profile name:
+        labels only the owner was meant to see."""
+        fake.accounts[ACCOUNT].contacts = [
+            {
+                "uuid": ALICE,
+                "givenName": "Ally",
+                "nickGivenName": "Late",
+                "nickFamilyName": "payer",
+                "profile": {"givenName": "Alice", "familyName": "Example"},
+            },
+            {"uuid": BOB, "givenName": "Bob plumber", "profile": None},
+        ]
+        b = await running()
+        fake.deliver(ACCOUNT, fake.message(ALICE, "one", name="Late payer"))
+        fake.deliver(ACCOUNT, fake.message(BOB, "two", name="Bob plumber"))
+        await until(lambda: len(b.messages) == 2)
+        assert [(m.sender_name, m.channel_name) for m in b.messages] == [
+            ("AliceExample_aaaaaaaa", "Alice Example"),
+            ("signal_bbbbbbbb", "signal_bbbbbbbb"),
+        ]
+
+    async def test_a_phone_number_in_a_name_is_left_out(self, running: Open) -> None:
+        b = await running()
+        b.fake.deliver(ACCOUNT, b.fake.message(BOB, "a", name="Bob 07700 900123"))
+        b.fake.deliver(ACCOUNT, b.fake.message(STRANGER, "b", name="Team 42"))
+        await until(lambda: len(b.messages) == 2)
+        assert [m.sender_name for m in b.messages] == [
+            "Bob_bbbbbbbb",
+            "Team42_cccccccc",
+        ]
+        assert "900123" not in b.messages[0].model_dump_json()
+
+    async def test_nobody_is_named_while_the_contacts_cannot_be_read(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        for _ in range(3):
+            fake.answer("listContacts", error=(-3, "IO error", None))
+        b = await running()
+        fake.deliver(ACCOUNT, fake.message(ALICE, "hi", name="Maybe a nickname"))
+        await until(lambda: b.messages)
+        assert b.messages[0].sender_name == "signal_aaaaaaaa"
+
+    async def test_a_delete_for_everyone_is_carried_however_late_it_arrives(
+        self, running: Open
+    ) -> None:
+        b = await running(bridged=(GROUP_CHANNEL,))
+        f = b.fake
+        f.group(ACCOUNT, GROUP, members=[ALICE, BOB])
+        late = int((datetime.now(UTC) - timedelta(days=8)).timestamp() * 1000)
+        f.deliver(
+            ACCOUNT,
+            f.message(ALICE, None, timestamp=late, remoteDelete={"timestamp": 12}),
+        )
+        f.deliver(
+            ACCOUNT,
+            f.message(
+                ALICE,
+                None,
+                group_id=GROUP,
+                timestamp=late + 1,
+                adminDelete={"targetAuthorUuid": BOB, "targetSentTimestamp": 13},
+            ),
+        )
+        await until(lambda: len(b.deleted) == 2)
+        assert [(d.channel_id, d.message_ref) for d in b.deleted] == [
+            (ALICE, f"12:{ALICE}"),
+            (GROUP_CHANNEL, f"13:{BOB}"),
+        ]
+        await asyncio.sleep(0.05)
+        assert b.texts() == []
+
+    async def test_events_under_the_accounts_new_number_are_taken(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        """The phone moved to a new number: signal-cli names the account's
+        events by it, on the stream opened by the account's ACI."""
+        b = await running()
+        fake.accounts[ACCOUNT].number = "+15550100077"
+        fake.deliver(ACCOUNT, fake.message(ALICE, "after the move"))
+        fake.deliver(ACCOUNT, fake.message(ALICE, "and again"))
+        await until(lambda: len(b.messages) == 2)
+        assert await b.adapter.home_deeplink() == "https://signal.me/#p/+15550100077"
+        assert len(fake.sent("listAccounts")) == 2
+
     async def test_a_command(self, running: Open) -> None:
         b = await running()
         b.fake.deliver(ACCOUNT, b.fake.message(STRANGER, "!link-account 4321"))
@@ -644,7 +732,9 @@ class TestInbound:
         """Every message to a new contact counts against the account with
         Signal, so only the core's capped lobby notice ever answers someone
         who isn't linked, the phone's own contacts included."""
-        fake.accounts[ACCOUNT].contacts = [{"number": None, "uuid": BOB}]
+        fake.accounts[ACCOUNT].contacts = [
+            {"number": None, "uuid": BOB, "givenName": "Bob"}
+        ]
         b = await running()
         for person in (STRANGER, BOB):
             for _ in range(2):
@@ -769,6 +859,42 @@ class TestConfirmation:
         await until(lambda: b.messages)
         assert [m.content for m in b.messages] == ["now relayed"]
         assert b.texts() == []
+
+    async def test_an_own_account_with_no_phone_needs_no_code(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        """Registered on signal-cli itself: no other device can send the code,
+        since signal-cli is never handed its own sends, and no personal phone
+        is in it."""
+        fake.accounts[ACCOUNT].devices = [1]
+        b = await running(state={})
+        assert b.adapter._confirmed
+        stored = b.adapter.adapter_state["confirmation"]
+        assert isinstance(stored, dict) and stored["confirmed_at"]
+        assert await b.adapter.attention() is None
+        fake.deliver(ACCOUNT, fake.message(ALICE, "relayed"))
+        await until(lambda: b.messages)
+
+    async def test_an_own_account_already_waiting_with_no_phone_is_let_go(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        fake.accounts[ACCOUNT].devices = [1]
+        state = confirmed_state()
+        state["confirmation"] = {**state["confirmation"], "confirmed_at": None}  # type: ignore[dict-item]
+        b = await running(state=state)
+        assert b.adapter._confirmed
+        assert await b.adapter.attention() is None
+
+    async def test_an_account_with_a_phone_or_on_the_official_app_needs_the_code(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        own = await running(state={})
+        assert not own.adapter._confirmed
+        await own.adapter.stop()
+        fake.accounts[ACCOUNT].devices = [1]
+        shared = await running(config=shared_config(), state={})
+        assert not shared.adapter._confirmed
+        assert "Note to Self" in (await shared.adapter.attention() or "")
 
     async def test_a_confirmation_of_another_account_does_not_count(
         self, running: Open
@@ -1539,9 +1665,13 @@ class TestGroups:
 
         f.group(ACCOUNT, GROUP, members=[ALICE, BOB], name="Team two")
         f.deliver(ACCOUNT, f.message(ALICE, None, group_id=GROUP, group_type="UPDATE"))
-        await until(lambda: b.user_joins and b.renames)
+        await until(lambda: b.user_joins and len(b.renames) == 2)
         assert [j.external_user_id for j in b.user_joins] == [BOB]
-        assert b.renames == [(GROUP_CHANNEL, "Team", "Team two")]
+        # First as it was seen, then the rename.
+        assert b.renames == [
+            (GROUP_CHANNEL, "Team", "Team"),
+            (GROUP_CHANNEL, "Team", "Team two"),
+        ]
 
         f.group(ACCOUNT, GROUP, members=[ALICE], name="Team two")
         f.deliver(ACCOUNT, f.message(ALICE, None, group_id=GROUP, group_type="UPDATE"))
@@ -1554,6 +1684,76 @@ class TestGroups:
         assert b.removed == [
             InboundChannelRemoved(channel_id=GROUP_CHANNEL, deleted=False)
         ]
+
+    async def test_what_changed_in_a_group_while_switch_was_stopped_is_caught_up(
+        self, running: Open
+    ) -> None:
+        """Bob left and the group was renamed while Switch wasn't reading.
+        The update arrives once it reads again, after signal-cli has taken
+        it in, so there is nothing to compare it with: the room is lined up
+        with the group as it is now, and its name said."""
+        b = await running(bridged=(GROUP_CHANNEL,))
+        await until(lambda: b.adapter._swept and not b.adapter._tasks)
+        syncs: list[list[str]] = []
+        b.adapter.set_member_sync_hooks(
+            bridged_channels=lambda: b.bridged, request_sync=syncs.append
+        )
+        f = b.fake
+        f.group(ACCOUNT, GROUP, members=[ALICE, STRANGER], name="Team two")
+        f.deliver(ACCOUNT, f.message(ALICE, None, group_id=GROUP, group_type="UPDATE"))
+        await until(lambda: b.renames)
+        assert b.renames == [(GROUP_CHANNEL, "Team two", "Team two")]
+        assert syncs == [[GROUP_CHANNEL]]
+
+        listing = await b.adapter.list_channel_members(
+            GROUP_CHANNEL, known_people=[ALICE]
+        )
+        assert listing is not None and listing.complete
+        assert listing.members == {ALICE: "", STRANGER: "signal_cccccccc"}
+        assert await b.adapter.list_channel_members(ALICE) is None
+        assert b.adapter.can_list_channel_members(GROUP_CHANNEL, "channel_private")
+        assert not b.adapter.can_list_channel_members(ALICE, "lobby")
+        f.group(ACCOUNT, GROUP, members=[ALICE], name="Team two", member=False)
+        assert await b.adapter.list_channel_members(GROUP_CHANNEL) is None
+
+    async def test_an_add_that_failed_on_the_way_is_decided_again_not_left(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        await until(lambda: b.adapter._swept and not b.adapter._tasks)
+        failures = [ConnectionError("database failing over")]
+
+        async def linked_member(aci: str) -> bool:
+            if failures:
+                raise failures.pop()
+            return aci in b.linked
+
+        b.adapter.set_linked_member_check(linked_member)
+        f = b.fake
+        f.group(ACCOUNT, GROUP, members=[ALICE, BOB], name="Launch")
+        f.deliver(ACCOUNT, f.message(ALICE, None, group_id=GROUP, group_type="UPDATE"))
+        f.deliver(ACCOUNT, f.message(BOB, "hello team", group_id=GROUP))
+        await until(lambda: b.messages)
+        assert [j.added_by_external_user_id for j in b.app_joins] == [ALICE]
+        assert [m.content for m in b.messages] == ["hello team"]
+        assert f.sent("quitGroup") == []
+
+    async def test_the_sweep_stays_in_a_group_whose_add_could_not_be_decided(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        await until(lambda: b.adapter._swept and not b.adapter._tasks)
+
+        async def linked_member(aci: str) -> bool:
+            raise ConnectionError("database down")
+
+        b.adapter.set_linked_member_check(linked_member)
+        f = b.fake
+        f.group(ACCOUNT, GROUP, members=[ALICE])
+        f.deliver(ACCOUNT, f.message(ALICE, None, group_id=GROUP, group_type="UPDATE"))
+        await until(lambda: GROUP in b.adapter._unsettled)
+        await b.adapter._sweep_groups()
+        assert f.sent("quitGroup") == []
 
 
 class TestWorking:
@@ -1843,10 +2043,30 @@ class TestPeopleAndChannels:
     async def test_the_phones_contacts_are_never_greeted(
         self, running: Open, fake: FakeSignalCli
     ) -> None:
-        fake.accounts[ACCOUNT].contacts = [{"number": ALICE_NUMBER, "uuid": ALICE}]
+        fake.accounts[ACCOUNT].contacts = [
+            {"number": ALICE_NUMBER, "uuid": ALICE, "givenName": "Alice"},
+            {"number": None, "uuid": BOB, "nickGivenName": "Bobby"},
+        ]
         b = await running()
         assert not await b.adapter.may_greet(ALICE)
+        assert not await b.adapter.may_greet(BOB)
         assert await b.adapter.may_greet(STRANGER)
+
+    async def test_who_signal_cli_lists_for_its_own_reasons_is_still_greeted(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        """signal-cli lists as a contact anyone whose chat has disappearing
+        messages on, and anyone the account has written to: the hello itself
+        makes the stranger one. Neither is someone the phone knows."""
+        fake.accounts[ACCOUNT].contacts = [
+            {"uuid": BOB, "messageExpirationTime": 604800, "profileSharing": False}
+        ]
+        b = await running()
+        await b.adapter.admin_message(STRANGER, b.adapter.lobby_notice("start"))
+        assert {c["uuid"] for c in fake.accounts[ACCOUNT].contacts} == {BOB, STRANGER}
+        b.adapter._contacts = None
+        assert await b.adapter.may_greet(STRANGER)
+        assert await b.adapter.may_greet(BOB)
 
     async def test_nobody_is_greeted_when_the_contacts_cannot_be_read(
         self, running: Open

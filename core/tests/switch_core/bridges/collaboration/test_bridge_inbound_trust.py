@@ -187,6 +187,9 @@ def _bridge(
     bridge._tell_message_refused = lambda msg, refused, room: (
         CollaborationCore._tell_message_refused(bridge, msg, refused, room)
     )
+    bridge._private_notice_is_to_a_new_contact = lambda sender_id: (
+        CollaborationCore._private_notice_is_to_a_new_contact(bridge, sender_id)
+    )
     bridge.relayed = relayed
     return bridge
 

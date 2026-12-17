@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 import pytest
 from sqlalchemy import select, update
 
@@ -707,16 +709,25 @@ async def test_a_card_settles_on_the_first_vote(
     assert await _state(session_factory) == ("answered", "allow", people.owner)
 
 
-async def test_a_vote_on_no_card_is_left_to_others(
-    service, session_factory, bridged, card, people
+async def test_a_vote_on_a_poll_that_names_no_card_is_refused_and_said(
+    service, session_factory, bridged, card, people, caplog
 ):
+    """A link prompt's poll, whose token only the process that sent it
+    held, or a card no longer kept: nothing else takes the vote up, so the
+    voter is told it changed nothing rather than left waiting."""
     answers = _answers(service, session_factory, bridged, people.owner)
 
-    assert await answers.for_press(_vote(bridged, ["1"], "1700000000.0777")) is None
-    assert (
-        await answers.for_press(_vote(bridged, ["1"], CARD_POST, channel_id="C-other"))
-        is None
-    )
+    with caplog.at_level(logging.WARNING):
+        unknown = await answers.for_press(_vote(bridged, ["1"], "1700000000.0777"))
+        elsewhere = await answers.for_press(
+            _vote(bridged, ["1"], CARD_POST, channel_id="C-other")
+        )
+
+    for refused, post in ((unknown, "1700000000.0777"), (elsewhere, CARD_POST)):
+        assert isinstance(refused, Refused)
+        assert (refused.handle, refused.card_ref) == (None, post)
+        assert "start again in Switch, or use the code" in refused.told()
+    assert "matches no card" in caplog.text
     # Taking a vote back sends no positions, and answers nothing.
     assert await answers.for_press(_vote(bridged, [], CARD_POST)) is None
     assert (await _state(session_factory))[0] == "open"
