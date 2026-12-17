@@ -60,7 +60,9 @@ Only workspace admins connect messaging apps.
    at a time, for every workspace on the server, and keeps waiting on a code
    for up to two minutes after it was made, even one you closed: until then
    Switch says how long before a new code can be made. A workspace can start
-   four links to the official app an hour.
+   four links to the official app an hour. If Signal refuses the link once
+   the phone has scanned the code, Switch says why: for example, that the
+   phone already has as many linked devices as Signal allows.
 3. Once the phone has scanned it, Switch shows a six-digit code. **On that same
    phone, send the code to Note to Self** in Signal. When it arrives the
    connection is confirmed and starts relaying.
@@ -144,8 +146,13 @@ have a secret, since a signal-cli anyone can reach with no secret is an open
 Signal account. Put TLS in front of the proxy, which speaks plain HTTP. A
 daemon with no secret is accepted only on a private host the server's operator
 allows (`OUTBOUND_ALLOWED_PRIVATE_HOSTS`, `switchCore.outbound.allowedPrivateHosts`
-in the Helm chart). The server's own Signal daemon is refused here: connect
-with the official app instead.
+in the Helm chart). That list is for the whole server, so on a server with
+more than one workspace, every workspace's admins can reach a daemon with no
+secret there: they can see its accounts and link phones to it. Switch refuses
+a daemon another connection already uses, but it knows a daemon only by the
+address entered, so the same daemon under another name or IP address isn't
+caught. We strongly recommend a secret wherever the daemon runs. The server's
+own Signal daemon is refused here: connect with the official app instead.
 
 ### Connect it
 
@@ -153,7 +160,8 @@ with the official app instead.
    `https://signal.example.com`, without `/api/v1/…`) and its secret, then
    **Check**. Switch says what is wrong if the daemon can't be reached,
    refuses the secret, answers only `localhost`, is older than 0.14.11, or was
-   started for one account.
+   started for one account. A daemon another connection already uses, in
+   your workspace or another, is refused before Switch asks it anything.
 2. **Which account?** Pick one of the accounts the daemon already has, or
    **Link a new phone**: **Show the code** shows the same QR code as the
    official app, run against your daemon. Scan it under **Signal → Settings →

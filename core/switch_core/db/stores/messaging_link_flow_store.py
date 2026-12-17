@@ -4,11 +4,12 @@ holds it (Signal): one row per attempt, in the workspace that made it.
 A flow is started by an admin's request and ends a minute or two later on
 whichever process is waiting on the phone, so every step that ends it is a
 conditional update from `waiting_for_scan`: of two processes racing to end
-one, exactly one does, and the other is told it lost. The address the code
-shows and an own daemon's address and secret are keyring-encrypted, and both
-are cleared as the flow ends. Ended flows are pruned after a few days
-(`prune_ended`), except an official link's whose account may still be on the
-server's daemon: that row is how the upkeep knows Switch made the account.
+one, exactly one does, and the other is told it lost. Neither the address
+the code shows nor an own daemon's address and secret are kept here: the
+process waiting on the phone holds them, and nothing else needs them. Ended
+flows are pruned after a few days (`prune_ended`), except an official link's
+whose account may still be on the server's daemon: that row is how the
+upkeep knows Switch made the account.
 
 Every method but the `…_across_workspaces` ones runs on the caller's
 session, bound to the workspace, and leaves the commit to the caller.
@@ -16,10 +17,8 @@ session, bound to the workspace, and leaves the commit to the caller.
 
 from __future__ import annotations
 
-import json
-from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Literal
+from typing import Literal
 
 from sqlalchemy import Interval, Update, delete, func, select, text, type_coerce, update
 from sqlalchemy.dialects.postgresql import insert
@@ -28,7 +27,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.db.models import MessagingLinkFlow, require_tenant_id
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.tenant_lookup import all_tenant_ids
-from switch_core.keys import Keyring
 
 LINK_WAITING = "waiting_for_scan"
 LINK_LINKED = "linked"
@@ -42,14 +40,6 @@ _ENDED_WITHOUT_LINKING = (LINK_FAILED, LINK_EXPIRED, LINK_CANCELLED)
 ENDED_FLOW_RETENTION = timedelta(days=3)
 
 LinkMode = Literal["official", "own"]
-
-
-@dataclass(frozen=True)
-class OwnDaemon:
-    """A workspace's own daemon, as an own link reaches it."""
-
-    daemon_url: str
-    daemon_secret: str | None
 
 
 class LinkFlowPending(RuntimeError):
@@ -75,9 +65,6 @@ class LinkFlowAccountMismatch(RuntimeError):
 
 
 class MessagingLinkFlowStore:
-    def __init__(self, keyring: Keyring) -> None:
-        self._keyring = keyring
-
     async def create_pending(
         self,
         session: AsyncSession,
@@ -86,8 +73,6 @@ class MessagingLinkFlowStore:
         platform: str,
         mode: LinkMode,
         created_by_user_id: str,
-        link_uri: str,
-        own_daemon: OwnDaemon | None,
         ttl: timedelta,
     ) -> MessagingLinkFlow:
         """Record a link waiting for its code to be scanned, expiring `ttl`
@@ -99,8 +84,6 @@ class MessagingLinkFlowStore:
         naming it, when another does. A flow still waiting past its expiry is
         expired first, since whatever waited on it is gone.
         """
-        if (mode == "own") != (own_daemon is not None):
-            raise ValueError("an own link names its daemon, and an official one none")
         await session.execute(
             _ending(LINK_EXPIRED, error=None).where(
                 MessagingLinkFlow.tenant_id == require_tenant_id(),
@@ -117,19 +100,6 @@ class MessagingLinkFlowStore:
                 mode=mode,
                 created_by_user_id=created_by_user_id,
                 status=LINK_WAITING,
-                encrypted_link_uri=self._keyring.encrypt(link_uri),
-                encrypted_own_daemon=(
-                    None
-                    if own_daemon is None
-                    else self._keyring.encrypt(
-                        json.dumps(
-                            {
-                                "daemon_url": own_daemon.daemon_url,
-                                "daemon_secret": own_daemon.daemon_secret,
-                            }
-                        )
-                    )
-                ),
                 expires_at=func.now() + ttl,
             )
             .on_conflict_do_nothing(
@@ -169,24 +139,6 @@ class MessagingLinkFlowStore:
             .execution_options(populate_existing=True)
         )
         return flow
-
-    def link_uri(self, flow: MessagingLinkFlow) -> str | None:
-        """The address the flow's code shows, or None once the flow ended."""
-        if flow.encrypted_link_uri is None:
-            return None
-        return self._keyring.decrypt(flow.encrypted_link_uri)
-
-    def own_daemon(self, flow: MessagingLinkFlow) -> OwnDaemon | None:
-        """The workspace daemon an own link runs against; None for an
-        official link."""
-        if flow.encrypted_own_daemon is None:
-            return None
-        stored: dict[str, Any] = json.loads(
-            self._keyring.decrypt(flow.encrypted_own_daemon)
-        )
-        return OwnDaemon(
-            daemon_url=stored["daemon_url"], daemon_secret=stored["daemon_secret"]
-        )
 
     async def heartbeat(self, session: AsyncSession, flow_id: str) -> bool:
         """Note that the process waiting on the phone is still there; whether
@@ -509,17 +461,9 @@ class MessagingLinkFlowStore:
 
 
 def _ending(status: str, *, error: str | None) -> Update:
-    """The update that ends a flow still waiting: its status, why, its code's
-    address cleared, since that links the account to whoever holds it, and an
-    own daemon's address and secret, which nothing needs once it ends."""
+    """The update that ends a flow still waiting: its status, and why."""
     return (
         update(MessagingLinkFlow)
         .where(MessagingLinkFlow.status == LINK_WAITING)
-        .values(
-            status=status,
-            error=error,
-            encrypted_link_uri=None,
-            encrypted_own_daemon=None,
-            updated_at=func.now(),
-        )
+        .values(status=status, error=error, updated_at=func.now())
     )

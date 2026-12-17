@@ -9,10 +9,16 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
+from unittest.mock import MagicMock
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.bridges.collaboration.lifecycle_service import (
+    CollaborationBridgeLifecycleService,
+)
+from switch_core.bridges.collaboration.signal.adapter import SignalAdapter
+from switch_core.bridges.collaboration.signal.config import SignalConnectionConfig
 from switch_core.bridges.collaboration.signal.install import SignalInstaller
 from switch_core.bridges.collaboration.signal.linking import SignalLinks
 from switch_core.bridges.collaboration.signal.upkeep import SignalUpkeep
@@ -26,16 +32,16 @@ from switch_core.db.models import (
     User,
 )
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.messaging_install_store import MessagingInstallStore
-from switch_core.db.stores.messaging_link_flow_store import (
-    MessagingLinkFlowStore,
-    OwnDaemon,
-)
+from switch_core.db.stores.messaging_link_flow_store import MessagingLinkFlowStore
 from switch_core.db.stores.messaging_link_lease_store import MessagingLinkLeaseStore
+from switch_core.db.stores.room_store import RoomStore
 from switch_core.keys import Keyring
 from switch_core.outbound import OutboundPolicy
 from tests.conftest import RLSHarness
+from tests.ownership import SoleOwner
 
 from .signal_fakes import FakeSignalCli
 
@@ -50,14 +56,43 @@ NUMBER_A = "+15550100001"
 NUMBER_B = "+15550100002"
 
 
+def _claims(
+    factory: async_sessionmaker[AsyncSession],
+) -> CollaborationBridgeLifecycleService:
+    """The real lifecycle, with Signal registered, for its claim checks."""
+    service = CollaborationBridgeLifecycleService(
+        bridge_store=CollaborationBridgeStore(),
+        external_user_store=MagicMock(),
+        bridge_message_map_store=MagicMock(),
+        room_store=RoomStore(),
+        agent_store=MagicMock(),
+        client_store=ClientStore(),
+        client_lifecycle=MagicMock(),
+        room_service=MagicMock(),
+        provisioning=MagicMock(),
+        session_factory=factory,
+        config=MagicMock(),
+        client_factory=MagicMock(),
+        session_activity_listener=MagicMock(),
+        session_activity_service=MagicMock(),
+        connections=MagicMock(),
+        ownership=SoleOwner(),
+        cursor_writer=SoleOwner.cursor_writer(factory),
+    )
+    service.register_adapter("signal", SignalAdapter, SignalConnectionConfig)
+    return service
+
+
 class FakeLifecycle:
     """Registers real bridge rows on a plain session, as the real lifecycle
     does, letting the tenant bound around the call decide where each lands;
     restarts and removes are recorded. With `register_gate` set, a register
-    waits for it, having set `registering`."""
+    waits for it, having set `registering`. Claims are checked by the real
+    lifecycle, against every workspace's stored connections."""
 
     def __init__(self, factory: async_sessionmaker[AsyncSession]) -> None:
         self._factory = factory
+        self._claims = _claims(factory)
         self.registered: list[dict[str, Any]] = []
         self.restarted: list[str] = []
         self.removed: list[str] = []
@@ -97,6 +132,21 @@ class FakeLifecycle:
     async def restart(self, bridge_id: str) -> None:
         self.restarted.append(bridge_id)
 
+    async def reject_held_claims(
+        self,
+        bridge_type: str,
+        *,
+        wanted_resource: str | None,
+        wanted_workspace: str | None,
+        exclude_bridge_id: str | None,
+    ) -> None:
+        await self._claims.reject_held_claims(
+            bridge_type,
+            wanted_resource=wanted_resource,
+            wanted_workspace=wanted_workspace,
+            exclude_bridge_id=exclude_bridge_id,
+        )
+
     def is_connected(self, bridge_id: str) -> bool:
         return True
 
@@ -122,9 +172,7 @@ class World:
     links: SignalLinks
     upkeep: SignalUpkeep
     installs: MessagingInstallStore = field(default_factory=MessagingInstallStore)
-    flows: MessagingLinkFlowStore = field(
-        default_factory=lambda: MessagingLinkFlowStore(KEYRING)
-    )
+    flows: MessagingLinkFlowStore = field(default_factory=MessagingLinkFlowStore)
     leases: MessagingLinkLeaseStore = field(default_factory=MessagingLinkLeaseStore)
 
     @property
@@ -218,12 +266,6 @@ class World:
                 platform="signal",
                 mode=mode,  # type: ignore[arg-type]
                 created_by_user_id=user_id,
-                link_uri="sgnl://linkdevice?uuid=old",
-                own_daemon=(
-                    OwnDaemon(daemon_url="http://127.0.0.1:8080", daemon_secret=None)
-                    if mode == "own"
-                    else None
-                ),
                 ttl=timedelta(seconds=90),
             )
             if aci is not None:
@@ -372,7 +414,7 @@ async def make_world(harness: RLSHarness, fake: FakeSignalCli) -> World:
         await session.commit()
     lifecycle = FakeLifecycle(harness.restricted)
     installs = MessagingInstallStore()
-    flows = MessagingLinkFlowStore(KEYRING)
+    flows = MessagingLinkFlowStore()
     leases = MessagingLinkLeaseStore()
     installer = SignalInstaller(
         daemon=fake.daemon(), session_factory=harness.restricted, installs=installs

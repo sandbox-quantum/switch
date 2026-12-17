@@ -25,14 +25,21 @@ How one link runs, and why in this order:
 2. The daemon's lease. signal-cli keeps the links it has started in a map that
    is not safe for two at once, so one link holds the daemon from asking for
    a code until the daemon lets go of it, whatever happens to the flow.
-3. `startLink`, then the flow row, committed, with the address the code shows
-   encrypted, and the lease held until signal-cli gives up on the code. A
-   process that stops waiting, or dies, leaves the lease to lapse then.
+3. `startLink`, then the flow row, committed, and the lease held until
+   signal-cli gives up on the code. A process that stops waiting, or dies,
+   leaves the lease to lapse then. The address the code shows stays in the
+   memory of the process waiting on it, never in the row.
 4. In the background, `finishLink`, which blocks while the phone scans, up to
    two minutes; the phone accepts the code for about ninety seconds, which is
    the flow's expiry. While it waits, the task renews the lease and the
    flow's heartbeat, so a sweep can tell a flow whose process died from one
-   still waiting. Once it returns, the lease goes.
+   still waiting. A renewal that fails is logged and the wait goes on: the
+   daemon may still link the phone, and the lease already holds until it
+   gives up. Once `finishLink` returns, the lease goes.
+
+An own link is refused before the daemon is asked anything when another
+connection, in this workspace or any other, already claims that daemon: the
+connection linked again is the one exception.
 
 Cancelling ends the flow at once, but signal-cli still holds the pending link
 and the phone can still finish it, so the task keeps the lease until
@@ -46,6 +53,7 @@ import asyncio
 import io
 import logging
 import math
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -69,8 +77,10 @@ from switch_core.bridges.collaboration.device_links import (
     LinkUnreachable,
     LinkView,
     OwnConnection,
+    OwnDaemon,
 )
 from switch_core.bridges.collaboration.lifecycle_service import (
+    BridgeClaimConflict,
     CollaborationBridgeLifecycleService,
 )
 from switch_core.bridges.collaboration.models import BridgeCredentialError
@@ -79,11 +89,13 @@ from switch_core.bridges.collaboration.signal.config import (
     SignalConnectionConfig,
     check_own_daemon,
     clean_daemon_url,
+    daemon_claim,
     find_account,
 )
 from switch_core.bridges.collaboration.signal.daemon import (
     FINISH_LINK_TIMEOUT,
     IO_ERROR,
+    USER_ERROR,
     SignalAccount,
     SignalDaemon,
     SignalDaemonError,
@@ -95,9 +107,9 @@ from switch_core.bridges.collaboration.signal.install import (
     PLATFORM,
     SignalInstaller,
     account_grant,
-    bridge_name,
     overdue_unconfirmed_account,
 )
+from switch_core.bridges.collaboration.signal.sends import redact_numbers
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import CollaborationBridge, MessagingLinkFlow
 from switch_core.db.session_scope import tenant_session
@@ -114,7 +126,6 @@ from switch_core.db.stores.messaging_link_flow_store import (
     LinkFlowPending,
     LinkMode,
     MessagingLinkFlowStore,
-    OwnDaemon,
 )
 from switch_core.db.stores.messaging_link_lease_store import (
     SERVER_DAEMON,
@@ -151,7 +162,22 @@ HEARTBEAT_SECONDS = 10.0
 LEASE_TTL = timedelta(seconds=45)
 START_LEASE_TTL = timedelta(seconds=60)
 
-_ALREADY_EXISTS = "user already exists"
+#: How signal-cli 0.14.11's `finishLink` words what is told apart here
+#: (`FinishLinkCommand`, `ProvisioningManagerImpl`). Its words are never
+#: shown as they come: they can carry the account's number and a path on
+#: the daemon's disk. An account it already has, named by its number or ACI
+#: (-1); no phone scanned the code in its ninety seconds (-3), or in
+#: signal-cli's own two minutes (-1); and what Signal's servers refused
+#: once the phone had scanned it (-3).
+_ALREADY_EXISTS = re.compile(r"The user \S+ already exists\b")
+_NO_SCAN = "Failed to receive provisioning message"
+_TIMED_OUT = "Link request timed out"
+_DEVICE_LIMIT = "Account has reached its linked device limit"
+_RATE_LIMITED = "Device linking rate limited"
+#: signal-cli's wrapping of a reason: `Link request error: <reason>
+#: (<exception>)`.
+_WRAPPED = re.compile(r"^Link request error: (?P<reason>.*?)(?: \(\w+\))?$")
+_QUOTED = re.compile(r'"[^"]*"')
 
 #: How long after a link's code was made its daemon may still be waiting on
 #: the phone, and so still holds its lease: `finishLink` starts as the flow
@@ -259,7 +285,6 @@ class SignalLinks:
     async def start(
         self, *, tenant_id: str, user_id: str, target: LinkTarget
     ) -> LinkStarted:
-        own_daemon: OwnDaemon | None = None
         relink: _Relink | None = None
         if target is None:
             daemon = self._official().daemon
@@ -268,7 +293,7 @@ class SignalLinks:
         else:
             if isinstance(target, OwnConnection):
                 target, relink = await self._own_connection(tenant_id, target)
-            own_daemon, daemon, lease = await self._own_daemon(target)
+            daemon, lease = await self._own_daemon(tenant_id, target, relink)
             mode = "own"
         flow_id = str(uuid.uuid4())
         try:
@@ -277,7 +302,6 @@ class SignalLinks:
                 user_id=user_id,
                 flow_id=flow_id,
                 mode=mode,
-                own_daemon=own_daemon,
                 daemon=daemon,
                 lease=lease,
             )
@@ -338,21 +362,32 @@ class SignalLinks:
             _Relink(bridge_id=bridge.id, account=config.account),
         )
 
-    async def _own_daemon(self, own: OwnDaemon) -> tuple[OwnDaemon, SignalDaemon, str]:
-        """The workspace's daemon as entered, trimmed, once it is checked as a
+    async def _own_daemon(
+        self, tenant_id: str, own: OwnDaemon, relink: _Relink | None
+    ) -> tuple[SignalDaemon, str]:
+        """A client for the workspace's daemon as entered, trimmed, once no
+        connection but the one `relink` links again claims it, refused as
+        registering a connection to it would be, and it is checked as a
         connection to it would be (allowed, reachable, recent and
-        multi-account); a client for it; and the name of its lease: its
-        origin, so two spellings of one daemon share one."""
+        multi-account); and the name of its lease: its origin, so two
+        spellings of one daemon share one."""
         try:
             url = clean_daemon_url(own.daemon_url)
             if url is None:
                 raise ValueError("enter the address your signal-cli daemon is at")
             lease = daemon_origin(url)
+            with tenant_scope(tenant_id):
+                await self._lifecycle.reject_held_claims(
+                    PLATFORM,
+                    wanted_resource=None,
+                    wanted_workspace=daemon_claim(url),
+                    exclude_bridge_id=None if relink is None else relink.bridge_id,
+                )
             await check_own_daemon(url, own.daemon_secret, self._policy)
             daemon = SignalDaemon.for_workspace(url, own.daemon_secret, self._policy)
-        except (BridgeCredentialError, ValueError) as exc:
+        except (BridgeClaimConflict, BridgeCredentialError, ValueError) as exc:
             raise LinkRefused(str(exc)) from exc
-        return OwnDaemon(daemon_url=url, daemon_secret=own.daemon_secret), daemon, lease
+        return daemon, lease
 
     async def _start(
         self,
@@ -361,7 +396,6 @@ class SignalLinks:
         user_id: str,
         flow_id: str,
         mode: LinkMode,
-        own_daemon: OwnDaemon | None,
         daemon: SignalDaemon,
         lease: str,
     ) -> tuple[LinkStarted, str]:
@@ -395,8 +429,6 @@ class SignalLinks:
                         platform=PLATFORM,
                         mode=mode,
                         created_by_user_id=user_id,
-                        link_uri=link_uri,
-                        own_daemon=own_daemon,
                         ttl=LINK_WINDOW,
                     )
                 except LinkFlowPending as pending:
@@ -540,7 +572,10 @@ class SignalLinks:
 
     async def _wait(self, link: _Link) -> None:
         """Wait for `finishLink`, keeping the lease and heartbeat, then end
-        the flow. Background work: a failure is logged, never raised."""
+        the flow. Background work: a failure is logged, never raised. One
+        renewal that fails does not end the wait: the daemon still holds the
+        code and may link the phone, and only this task can record what it
+        links."""
         finishing = asyncio.create_task(
             link.daemon.finish_link(link.link_uri, DEVICE_NAME)
         )
@@ -550,7 +585,17 @@ class SignalLinks:
                 done, _ = await asyncio.wait({finishing}, timeout=HEARTBEAT_SECONDS)
                 if finishing in done:
                     break
-                if not await self._beat(link) and not noticed:
+                try:
+                    waiting = await self._beat(link)
+                except Exception:
+                    logger.warning(
+                        "Could not renew the lease and heartbeat of Signal link "
+                        "%s; still waiting for the daemon",
+                        link.id,
+                        exc_info=True,
+                    )
+                    continue
+                if not waiting and not noticed:
                     noticed = True
                     logger.info(
                         "Signal link %s ended while the daemon still holds it; "
@@ -625,10 +670,10 @@ class SignalLinks:
         await self._linked(link, account)
 
     async def _refused(self, link: _Link, exc: SignalDaemonError) -> None:
-        if exc.code == IO_ERROR:
+        if _no_scan(exc):
             await self._end(link, "expired", error=None)
             return
-        if _ALREADY_EXISTS in exc.message.lower():
+        if exc.code == USER_ERROR and _ALREADY_EXISTS.match(exc.message):
             if link.mode == "official":
                 error = (
                     "That Signal account is already connected to Switch on this server."
@@ -644,8 +689,22 @@ class SignalLinks:
                     "Your daemon already has that Signal account. Pick it from "
                     "the daemon's accounts instead of linking it again."
                 )
+        elif exc.code == IO_ERROR and _DEVICE_LIMIT in exc.message:
+            error = (
+                "That phone already has as many linked devices as Signal "
+                "allows. Remove one under Signal → Settings → Linked devices, "
+                "then get a new code."
+            )
+        elif exc.code == IO_ERROR and _RATE_LIMITED in exc.message:
+            error = (
+                "Signal is limiting how often that phone can link devices. "
+                "Wait a while, then get a new code."
+            )
         else:
-            error = f"Signal refused the link: {exc.message}."
+            error = (
+                f"Signal couldn't finish linking the phone: {_said(exc)}. Get a "
+                "new code and try again."
+            )
         await self._end(link, "failed", error=error)
 
     async def _end(self, link: _Link, outcome: _Outcome, *, error: str | None) -> None:
@@ -655,7 +714,8 @@ class SignalLinks:
             else:
                 ended = await self._flows.fail(session, link.id, error=error or "")
             await session.commit()
-        logger.info(
+        logger.log(
+            logging.WARNING if outcome == "failed" else logging.INFO,
             "Signal link %s ended %s%s",
             link.id,
             outcome if ended is not None else f"{outcome} (it had already ended)",
@@ -931,7 +991,7 @@ class SignalLinks:
                 details={
                     "platform": PLATFORM,
                     "external_workspace_id": account.aci,
-                    "workspace_name": bridge_name(account),
+                    "workspace_name": f"Signal account {account.aci[:8]}",
                     "bridge_id": bridge.id,
                     "scopes": "",
                     "link_flow_id": link.id,
@@ -1048,6 +1108,25 @@ def _refuse_other_account(relink: _Relink, account: SignalAccount) -> None:
         f"{relink.account}.",
         discard="keep",
     )
+
+
+def _no_scan(exc: SignalDaemonError) -> bool:
+    """Whether signal-cli gave up on a code no phone scanned."""
+    if exc.code == IO_ERROR:
+        return _NO_SCAN in exc.message
+    return exc.code == USER_ERROR and exc.message.startswith(_TIMED_OUT)
+
+
+def _said(exc: SignalDaemonError) -> str:
+    """What signal-cli said, fit to show an admin: its first line, without
+    its wrapping, quoted paths or anything like a phone number."""
+    lines = exc.message.strip().splitlines()
+    said = lines[0] if lines else ""
+    wrapped = _WRAPPED.match(said)
+    if wrapped is not None:
+        said = wrapped["reason"]
+    said = redact_numbers(_QUOTED.sub("[path]", said)).strip().rstrip(".")
+    return said or f"no reason given (code {exc.code})"
 
 
 def _view(flow: MessagingLinkFlow, bridge: CollaborationBridge | None) -> LinkView:

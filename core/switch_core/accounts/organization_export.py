@@ -272,9 +272,8 @@ EXCLUDED_TABLES: dict[str, str] = {
     ),
     "messaging_link_flows": (
         "Messaging accounts being linked to Switch (Signal), each waiting "
-        "minutes for a phone to scan its code, with that code's address and "
-        "a workspace daemon's secret encrypted; the messaging apps they made "
-        "are in collaboration_bridges."
+        "minutes for a phone to scan its code, and the account each linked; "
+        "the messaging apps they made are in collaboration_bridges."
     ),
     "messaging_link_leases": (
         "Which link holds each messaging daemon now, for the whole server: leases."

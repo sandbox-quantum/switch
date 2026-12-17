@@ -1014,8 +1014,28 @@ class CollaborationBridgeLifecycleService:
         adapter_cls = self._adapter_registry.get(bridge_type)
         if adapter_cls is None:
             return
-        wanted_resource = adapter_cls.exclusive_resource(connection_config)
-        wanted_workspace = adapter_cls.claimed_workspace(connection_config)
+        await self.reject_held_claims(
+            bridge_type,
+            wanted_resource=adapter_cls.exclusive_resource(connection_config),
+            wanted_workspace=adapter_cls.claimed_workspace(connection_config),
+            exclude_bridge_id=exclude_bridge_id,
+        )
+
+    async def reject_held_claims(
+        self,
+        bridge_type: str,
+        *,
+        wanted_resource: str | None,
+        wanted_workspace: str | None,
+        exclude_bridge_id: str | None,
+    ) -> None:
+        """`reject_claim_conflict` for claims the caller already knows, as
+        the adapter would declare them: for asking before there is a whole
+        connection config, as a Signal daemon is checked before an account
+        on it is picked. The same refusals, in the same words.
+
+        Raises `BridgeClaimConflict`.
+        """
         if wanted_resource is None and wanted_workspace is None:
             return
         holder = (

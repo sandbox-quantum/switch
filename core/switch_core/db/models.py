@@ -3064,16 +3064,14 @@ class MessagingLinkFlow(TenantScoped, Base):
     A link is a request that starts it and a wait of a minute or two that may
     finish on any process, so the flow lives here rather than in the memory of
     the process that started it. `mode` is `official` for a link against the
-    server's own daemon and `own` for one against the workspace's own;
-    `encrypted_own_daemon` holds that daemon's address and secret, as one
-    keyring-encrypted JSON object, for an own link only and until it ends.
+    server's own daemon and `own` for one against the workspace's own. The
+    address the code shows, which links the account to whoever holds it
+    while it is live, and an own daemon's address and secret are not stored:
+    only the process waiting on the phone needs them.
 
     `status` moves from `waiting_for_scan` by conditional update only, so of
     two processes racing to end a flow exactly one does, and the partial
     unique index allows one flow waiting per workspace and platform.
-    `encrypted_link_uri`, the address the code shows, is keyring-encrypted and
-    cleared as the flow ends: anyone holding it while it is live can link the
-    account to their own device.
 
     `account_aci` and `account_number` are the account the link made, written
     as soon as the daemon reports it, whatever the flow's status by then, so a
@@ -3121,8 +3119,6 @@ class MessagingLinkFlow(TenantScoped, Base):
         nullable=True,
     )
     status: Mapped[str] = mapped_column(Text, nullable=False)
-    encrypted_link_uri: Mapped[str | None] = mapped_column(Text, nullable=True)
-    encrypted_own_daemon: Mapped[str | None] = mapped_column(Text, nullable=True)
     account_aci: Mapped[str | None] = mapped_column(Text, nullable=True)
     account_number: Mapped[str | None] = mapped_column(Text, nullable=True)
     bridge_id: Mapped[str | None] = mapped_column(Text, nullable=True)

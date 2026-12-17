@@ -49,6 +49,7 @@ from switch_core.bridges.collaboration.device_links import (
     LinkUnreachable,
     LinkView,
     OwnConnection,
+    OwnDaemon,
 )
 from switch_core.bridges.collaboration.install import MessagingInstallError
 from switch_core.bridges.collaboration.install_service import MessagingInstallService
@@ -60,7 +61,6 @@ from switch_core.db.models import MessagingInstall, Room, User, require_tenant_i
 from switch_core.db.stores.messaging_install_store import (
     MessagingInstallNotFound,
 )
-from switch_core.db.stores.messaging_link_flow_store import OwnDaemon
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.gateway.auth import (
     caller_principal,

@@ -24,13 +24,19 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, Protocol
 
-from switch_core.db.stores.messaging_link_flow_store import OwnDaemon
-
 LinkStatus = Literal["waiting_for_scan", "linked", "failed", "expired", "cancelled"]
 
 #: What another link holds: this workspace's pending link, or the daemon's
 #: one link at a time.
 LinkBusyReason = Literal["workspace", "daemon"]
+
+
+@dataclass(frozen=True)
+class OwnDaemon:
+    """A workspace's own daemon, as an own link reaches it."""
+
+    daemon_url: str
+    daemon_secret: str | None
 
 
 @dataclass(frozen=True)

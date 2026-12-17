@@ -1,5 +1,5 @@
-"""Link flows: one waiting per workspace, ended by exactly one process, their
-code's address and own daemon encrypted and cleared as they end, found across
+"""Link flows: one waiting per workspace, ended by exactly one process,
+keeping neither their code's address nor an own daemon's secret, found across
 every workspace by the sweep, and pruned once long ended unless their account
 may still be on the server's daemon.
 
@@ -34,14 +34,12 @@ from switch_core.db.stores.messaging_link_flow_store import (
     LinkFlowAccountMismatch,
     LinkFlowPending,
     MessagingLinkFlowStore,
-    OwnDaemon,
 )
-from tests.conftest import TEST_KEYRING, RLSHarness
+from tests.conftest import RLSHarness
 
 pytestmark = pytest.mark.no_ambient_tenant
 
 _TTL = timedelta(minutes=2)
-_URI = "sgnl://linkdevice?uuid=abc&pub_key=def"
 
 
 class _Fixture:
@@ -74,17 +72,15 @@ async def _start(
     user_id: str,
     *,
     platform: str = "signal",
-    own_daemon: OwnDaemon | None = None,
+    own: bool = False,
 ) -> MessagingLinkFlow:
     async with tenant_session(factory, tenant_id) as session:
         flow = await store.create_pending(
             session,
             flow_id=str(uuid.uuid4()),
             platform=platform,
-            mode="official" if own_daemon is None else "own",
+            mode="own" if own else "official",
             created_by_user_id=user_id,
-            link_uri=_URI,
-            own_daemon=own_daemon,
             ttl=_TTL,
         )
         await session.commit()
@@ -115,69 +111,46 @@ async def _bridge(owner: async_sessionmaker, tenant_id: str) -> str:
 
 
 class TestStartingALink:
-    async def test_a_flow_waits_with_its_address_encrypted(
-        self, rls_harness: RLSHarness
-    ) -> None:
+    async def test_a_flow_waits_until_its_expiry(self, rls_harness: RLSHarness) -> None:
         fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
+        store = MessagingLinkFlowStore()
 
         flow = await _start(
             store, rls_harness.restricted, fixture.tenant_a, fixture.user_id
         )
+        own = await _start(
+            store,
+            rls_harness.restricted,
+            fixture.tenant_b,
+            fixture.user_id,
+            own=True,
+        )
 
         assert flow.tenant_id == fixture.tenant_a
         assert flow.status == LINK_WAITING
-        assert flow.encrypted_link_uri is not None
-        assert _URI not in flow.encrypted_link_uri
-        assert store.link_uri(flow) == _URI
-        assert store.own_daemon(flow) is None
+        assert (flow.mode, own.mode) == ("official", "own")
         assert flow.expires_at > flow.created_at
 
-    async def test_an_own_link_keeps_its_daemon_encrypted(
+    async def test_a_flow_has_nowhere_to_keep_a_secret(
         self, rls_harness: RLSHarness
     ) -> None:
-        fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
-        daemon = OwnDaemon(
-            daemon_url="https://signal.example.test", daemon_secret="s" * 40
-        )
-
-        flow = await _start(
-            store,
-            rls_harness.restricted,
-            fixture.tenant_a,
-            fixture.user_id,
-            own_daemon=daemon,
-        )
-
-        assert flow.mode == "own"
-        assert flow.encrypted_own_daemon is not None
-        assert "s" * 40 not in flow.encrypted_own_daemon
-        assert store.own_daemon(flow) == daemon
-
-    async def test_the_mode_and_the_daemon_must_agree(
-        self, rls_harness: RLSHarness
-    ) -> None:
-        fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
-        async with tenant_session(rls_harness.restricted, fixture.tenant_a) as session:
-            with pytest.raises(ValueError):
-                await store.create_pending(
-                    session,
-                    flow_id=str(uuid.uuid4()),
-                    platform="signal",
-                    mode="own",
-                    created_by_user_id=fixture.user_id,
-                    link_uri=_URI,
-                    own_daemon=None,
-                    ttl=_TTL,
+        async with rls_harness.owner() as session:
+            columns = set(
+                await session.scalars(
+                    text(
+                        "SELECT column_name FROM information_schema.columns "
+                        "WHERE table_name = 'messaging_link_flows'"
+                    )
                 )
+            )
+        assert "account_aci" in columns
+        assert not {c for c in columns if "encrypted" in c or "secret" in c}
 
     async def test_a_second_link_in_the_workspace_is_refused_naming_the_first(
         self, rls_harness: RLSHarness
     ) -> None:
         fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
+        store = MessagingLinkFlowStore()
         first = await _start(
             store, rls_harness.restricted, fixture.tenant_a, fixture.user_id
         )
@@ -190,8 +163,6 @@ class TestStartingALink:
                     platform="signal",
                     mode="official",
                     created_by_user_id=fixture.user_id,
-                    link_uri=_URI,
-                    own_daemon=None,
                     ttl=_TTL,
                 )
             # The refusal leaves the transaction usable.
@@ -203,7 +174,7 @@ class TestStartingALink:
         self, rls_harness: RLSHarness
     ) -> None:
         fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
+        store = MessagingLinkFlowStore()
 
         async def start() -> str:
             try:
@@ -223,7 +194,7 @@ class TestStartingALink:
         self, rls_harness: RLSHarness
     ) -> None:
         fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
+        store = MessagingLinkFlowStore()
         await _start(store, rls_harness.restricted, fixture.tenant_a, fixture.user_id)
 
         await _start(store, rls_harness.restricted, fixture.tenant_b, fixture.user_id)
@@ -239,7 +210,7 @@ class TestStartingALink:
         self, rls_harness: RLSHarness
     ) -> None:
         fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
+        store = MessagingLinkFlowStore()
         stale = await _start(
             store, rls_harness.restricted, fixture.tenant_a, fixture.user_id
         )
@@ -259,14 +230,13 @@ class TestStartingALink:
             old = await store.get(session, stale.id)
         assert old is not None
         assert old.status == LINK_EXPIRED
-        assert old.encrypted_link_uri is None
         assert fresh.status == LINK_WAITING
 
     async def test_another_workspace_sees_no_flow(
         self, rls_harness: RLSHarness
     ) -> None:
         fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
+        store = MessagingLinkFlowStore()
         flow = await _start(
             store, rls_harness.restricted, fixture.tenant_a, fixture.user_id
         )
@@ -285,11 +255,11 @@ class TestEndingALink:
             ("cancel", LINK_CANCELLED),
         ],
     )
-    async def test_ending_clears_the_address_and_frees_the_workspace(
+    async def test_ending_frees_the_workspace(
         self, rls_harness: RLSHarness, end: str, status: str
     ) -> None:
         fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
+        store = MessagingLinkFlowStore()
         flow = await _start(
             store, rls_harness.restricted, fixture.tenant_a, fixture.user_id
         )
@@ -300,37 +270,11 @@ class TestEndingALink:
 
         assert ended is not None
         assert ended.status == status
-        assert ended.encrypted_link_uri is None
-        assert store.link_uri(ended) is None
         await _start(store, rls_harness.restricted, fixture.tenant_a, fixture.user_id)
-
-    async def test_ending_an_own_link_clears_its_daemon(
-        self, rls_harness: RLSHarness
-    ) -> None:
-        fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
-        flow = await _start(
-            store,
-            rls_harness.restricted,
-            fixture.tenant_a,
-            fixture.user_id,
-            own_daemon=OwnDaemon(
-                daemon_url="https://signal.example.test", daemon_secret="s3cret"
-            ),
-        )
-        assert flow.encrypted_own_daemon is not None
-
-        async with tenant_session(rls_harness.restricted, fixture.tenant_a) as session:
-            ended = await store.fail(session, flow.id, error="refused")
-            await session.commit()
-
-        assert ended is not None
-        assert ended.encrypted_own_daemon is None
-        assert store.own_daemon(ended) is None
 
     async def test_a_failure_says_why(self, rls_harness: RLSHarness) -> None:
         fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
+        store = MessagingLinkFlowStore()
         flow = await _start(
             store, rls_harness.restricted, fixture.tenant_a, fixture.user_id
         )
@@ -347,7 +291,7 @@ class TestEndingALink:
         self, rls_harness: RLSHarness
     ) -> None:
         fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
+        store = MessagingLinkFlowStore()
         flow = await _start(
             store, rls_harness.restricted, fixture.tenant_a, fixture.user_id
         )
@@ -368,7 +312,7 @@ class TestEndingALink:
         self, rls_harness: RLSHarness
     ) -> None:
         fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
+        store = MessagingLinkFlowStore()
         flow = await _start(
             store, rls_harness.restricted, fixture.tenant_a, fixture.user_id
         )
@@ -387,7 +331,7 @@ class TestEndingALink:
         self, rls_harness: RLSHarness
     ) -> None:
         fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
+        store = MessagingLinkFlowStore()
         flow = await _start(
             store, rls_harness.restricted, fixture.tenant_a, fixture.user_id
         )
@@ -404,7 +348,7 @@ class TestTheAccountAndTheBridge:
         """A phone that finished linking after the admin cancelled still made
         an account, and the sweep needs to find it."""
         fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
+        store = MessagingLinkFlowStore()
         flow = await _start(
             store, rls_harness.restricted, fixture.tenant_a, fixture.user_id
         )
@@ -424,7 +368,7 @@ class TestTheAccountAndTheBridge:
         self, rls_harness: RLSHarness
     ) -> None:
         fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
+        store = MessagingLinkFlowStore()
         flow = await _start(
             store, rls_harness.restricted, fixture.tenant_a, fixture.user_id
         )
@@ -444,7 +388,7 @@ class TestTheAccountAndTheBridge:
         self, rls_harness: RLSHarness
     ) -> None:
         fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
+        store = MessagingLinkFlowStore()
         bridge_id = await _bridge(rls_harness.owner, fixture.tenant_a)
         flow = await _start(
             store, rls_harness.restricted, fixture.tenant_a, fixture.user_id
@@ -463,7 +407,7 @@ class TestTheAccountAndTheBridge:
         self, rls_harness: RLSHarness
     ) -> None:
         fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
+        store = MessagingLinkFlowStore()
         bridge_id = await _bridge(rls_harness.owner, fixture.tenant_a)
         flow = await _start(
             store, rls_harness.restricted, fixture.tenant_a, fixture.user_id
@@ -489,7 +433,7 @@ class TestTheAccountAndTheBridge:
         self, rls_harness: RLSHarness
     ) -> None:
         fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
+        store = MessagingLinkFlowStore()
         flow = await _start(
             store, rls_harness.restricted, fixture.tenant_a, fixture.user_id
         )
@@ -509,7 +453,7 @@ class TestCountsAndTheSweep:
         self, rls_harness: RLSHarness
     ) -> None:
         fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
+        store = MessagingLinkFlowStore()
         for _ in range(2):
             flow = await _start(
                 store, rls_harness.restricted, fixture.tenant_a, fixture.user_id
@@ -555,7 +499,7 @@ class TestCountsAndTheSweep:
         """Expired flows with no bridge, from both workspaces; never a live
         one, one that became a bridge, or another platform's."""
         fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
+        store = MessagingLinkFlowStore()
         bridge_id = await _bridge(rls_harness.owner, fixture.tenant_a)
         abandoned = await _start(
             store, rls_harness.restricted, fixture.tenant_a, fixture.user_id
@@ -619,7 +563,7 @@ class TestCountsAndTheSweep:
 
     async def test_a_swept_flow_is_deleted(self, rls_harness: RLSHarness) -> None:
         fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
+        store = MessagingLinkFlowStore()
         flow = await _start(
             store, rls_harness.restricted, fixture.tenant_a, fixture.user_id
         )
@@ -655,11 +599,7 @@ class TestPruning:
             harness.restricted,
             tenant,
             fixture.user_id,
-            own_daemon=(
-                OwnDaemon(daemon_url="https://signal.example.test", daemon_secret=None)
-                if own
-                else None
-            ),
+            own=own,
         )
         async with tenant_session(harness.restricted, tenant) as session:
             if aci is not None:
@@ -681,7 +621,7 @@ class TestPruning:
         self, rls_harness: RLSHarness
     ) -> None:
         fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
+        store = MessagingLinkFlowStore()
         no_account = await self._ended(store, rls_harness, fixture, aci=None)
         own = await self._ended(store, rls_harness, fixture, aci="aci-own", own=True)
         listed = await self._ended(store, rls_harness, fixture, aci="aci-listed")
@@ -730,7 +670,7 @@ class TestPruning:
         self, rls_harness: RLSHarness
     ) -> None:
         fixture = await _two_tenants(rls_harness.owner)
-        store = MessagingLinkFlowStore(TEST_KEYRING)
+        store = MessagingLinkFlowStore()
         a = await self._ended(store, rls_harness, fixture, aci=None, days=0)
         b = await self._ended(
             store, rls_harness, fixture, aci=None, days=0, tenant_id=fixture.tenant_b

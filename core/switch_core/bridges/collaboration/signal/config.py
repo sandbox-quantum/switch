@@ -226,7 +226,13 @@ def claimed_daemon(config: SignalConnectionConfig) -> str | None:
     claims nothing here; its install row is the claim."""
     if config.shared or config.daemon_url is None:
         return None
-    return f"signal-cli daemon {daemon_origin(config.daemon_url)}"
+    return daemon_claim(config.daemon_url)
+
+
+def daemon_claim(daemon_url: str) -> str:
+    """The claim a connection to the daemon at `daemon_url` holds on the
+    whole server: its origin, so two spellings of one address are one."""
+    return f"signal-cli daemon {daemon_origin(daemon_url)}"
 
 
 def editable_keys(config: Mapping[str, object]) -> frozenset[str]:

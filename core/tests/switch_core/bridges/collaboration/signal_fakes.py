@@ -7,19 +7,24 @@ What it models, from signal-cli 0.14.11:
   ACI, -32602 for one it doesn't have, -32601 for `listAccounts` on a daemon
   started for one account, per-recipient send results, and the all-failed
   errors (-4, -5, -1 with `data.response`).
-- Server-Sent Events on `/api/v1/events?account=`: 400 without an account or
-  for one it doesn't have, ids of the form `<run>-<seq>`, a buffer replayed
-  after `Last-Event-ID` for that account only (everything buffered when the
-  id is from another run), and on-connection receiving: what is delivered
-  while no stream is open waits "on Signal's servers" until one opens.
+- Server-Sent Events on `/api/v1/events?account=`: 400 for an account it
+  doesn't have, and every account's events on a stream opened without one,
+  ids of the form `<run>-<seq>`, a buffer replayed after `Last-Event-ID` for
+  the stream's accounts only (everything buffered when the id is from
+  another run), and on-connection receiving: what is delivered while no
+  stream is open waits "on Signal's servers" until one opens.
   Keepalive comments (`--sse-keepalive-interval`) only when asked for
   (`keepalive_every`): without them an idle stream sends nothing at all.
 - The token proxy: 401 without the right Bearer token. And signal-cli's own
   Host rule (421), when asked to.
-- Linking: `startLink`, `finishLink` ("User already exists" for an account
-  it already has, unless that account's device was removed from the phone:
-  then signal-cli links it again over what it had), and
-  `deleteLocalAccountData`, which refuses without `ignoreRegistered`.
+- Linking: `startLink`, `finishLink` (signal-cli's own words for a code
+  nobody scanned, and for an account it already has, unless that account's
+  device was removed from the phone: then signal-cli links it again over
+  what it had), and `deleteLocalAccountData`, which refuses a registered
+  account without `ignoreRegistered` and, for an account the daemon doesn't
+  have, makes an empty one and deletes it, so it succeeds.
+- Attachments in one store every account shares, as signal-cli keeps one
+  `attachments` folder and fetches an id whichever account asks.
 
 `served_over_http` puts the same fake behind a real HTTP server on a loopback
 port, for tests that reach it the way Switch reaches signal-cli.
@@ -49,29 +54,66 @@ from switch_core.bridges.collaboration.signal.daemon import (
 DAEMON_URL = "http://signal-cli.test:8080"
 DAEMON_SECRET = "test-daemon-token-not-a-real-secret"
 
+#: Where Switch's image keeps signal-cli's accounts (`--config
+#: /var/lib/signal-cli`), as signal-cli names an account's file.
+DATA_PATH = "/var/lib/signal-cli/data"
+
+#: What signal-cli 0.14.11's `finishLink` answers, word for word
+#: (`FinishLinkCommand`, `ProvisioningManagerImpl.registerLinkedDevice`),
+#: as JSON-RPC (code, message).
+NO_SCAN = (
+    -3,
+    "Link request error: Failed to receive provisioning message (IOException)",
+)
+LINK_TIMED_OUT = (-1, "Link request timed out, please try again.")
+DEVICE_LIMIT = (
+    -3,
+    "Link request error: Account has reached its linked device limit (IOException)",
+)
+LINKING_RATE_LIMITED = (
+    -3,
+    "Link request error: Device linking rate limited; try again later (IOException)",
+)
+VERIFICATION_FAILED = (
+    -3,
+    "Link request error: Device verification failed (AuthorizationFailedException)",
+)
+
+
+def already_exists(identifier: str, account_path: str) -> str:
+    """signal-cli's refusal to link an account it has: `identifier` is the
+    number, or the ACI of an account without one."""
+    return (
+        f"The user {identifier} already exists\nDelete "
+        f'"{DATA_PATH}/{account_path}" before trying again.'
+    )
+
 
 @dataclass
 class FakeAccount:
     aci: str
     number: str | None
+    #: The daemon's downloaded attachments by id: the one store every
+    #: account shares (`FakeSignalCli.attachments`).
+    attachments: dict[str, bytes]
+    #: Its file under `DATA_PATH`, as signal-cli numbers them.
+    path: str
     #: listGroups items by group id.
     groups: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: listContacts items.
     contacts: list[dict[str, Any]] = field(default_factory=list)
-    #: Downloaded attachments by id.
-    attachments: dict[str, bytes] = field(default_factory=dict)
 
 
 class _SseStream(httpx.AsyncByteStream):
     def __init__(
         self,
         fake: FakeSignalCli,
-        aci: str,
+        acis: list[str],
         first: list[bytes],
         queue: asyncio.Queue[bytes | None],
     ) -> None:
         self._fake = fake
-        self._aci = aci
+        self._acis = acis
         self._first = first
         self._queue = queue
 
@@ -93,7 +135,8 @@ class _SseStream(httpx.AsyncByteStream):
             yield queued
 
     async def aclose(self) -> None:
-        self._fake._disconnect(self._aci, self._queue)
+        for aci in self._acis:
+            self._fake._disconnect(aci, self._queue)
 
 
 class FakeSignalCli:
@@ -110,6 +153,9 @@ class FakeSignalCli:
         self.multi_account = multi_account
         self.host_rule = host_rule
         self.accounts: dict[str, FakeAccount] = {}
+        #: Downloaded attachments by id, for every account.
+        self.attachments: dict[str, bytes] = {}
+        self._paths = itertools.count(412345)
         #: Every JSON-RPC call, as (method, params as sent).
         self.calls: list[tuple[str, dict[str, Any]]] = []
         #: Every call answered with a result, as (method, params as sent,
@@ -117,7 +163,8 @@ class FakeSignalCli:
         self.results: list[tuple[str, dict[str, Any], Any]] = []
         #: Every event-stream request.
         self.stream_requests: list[httpx.Request] = []
-        #: What `finishLink` links next; None makes it time out (-3).
+        #: What `finishLink` links next; None makes it give up on the code
+        #: as signal-cli does when no phone scans it (`NO_SCAN`).
         self.next_link: tuple[str, str | None] | None = None
         #: Accounts whose device the phone removed: Signal's servers refuse
         #: them, so `finishLink` links them again rather than refusing.
@@ -143,7 +190,12 @@ class FakeSignalCli:
     # ── Setting it up ────────────────────────────────────────────────────────
 
     def add_account(self, aci: str, number: str | None) -> FakeAccount:
-        account = FakeAccount(aci=aci, number=number)
+        account = FakeAccount(
+            aci=aci,
+            number=number,
+            attachments=self.attachments,
+            path=str(next(self._paths)),
+        )
         self.accounts[aci] = account
         return account
 
@@ -349,19 +401,21 @@ class FakeSignalCli:
     def _events(self, request: httpx.Request) -> httpx.Response:
         self.stream_requests.append(request)
         wanted = request.url.params.get("account")
-        if self.multi_account:
-            account = self._account(wanted) if wanted else None
+        if not self.multi_account:
+            acis = [next(iter(self.accounts))]
+        elif not wanted:
+            acis = list(self.accounts)
+        else:
+            account = self._account(wanted)
             if account is None:
                 return httpx.Response(400)
-        else:
-            account = next(iter(self.accounts.values()))
-        aci = account.aci
+            acis = [account.aci]
         first: list[bytes] = []
         last = request.headers.get("last-event-id")
         replay = [
             (event_id, payload)
             for event_id, owner, payload in self._buffer
-            if owner == aci
+            if owner in acis
         ]
         if last is not None and last.startswith(f"{self._run}-"):
             seq = int(last.split("-", 1)[1])
@@ -370,15 +424,16 @@ class FakeSignalCli:
             replay = []
         first.extend(_sse(event_id, payload) for event_id, payload in replay)
         queue: asyncio.Queue[bytes | None] = asyncio.Queue()
-        self._streams.setdefault(aci, []).append(queue)
-        for payload in self._pending.pop(aci, []):
-            event_id = f"{self._run}-{next(self._seq)}"
-            self._buffer.append((event_id, aci, payload))
-            first.append(_sse(event_id, payload))
+        for aci in acis:
+            self._streams.setdefault(aci, []).append(queue)
+            for payload in self._pending.pop(aci, []):
+                event_id = f"{self._run}-{next(self._seq)}"
+                self._buffer.append((event_id, aci, payload))
+                first.append(_sse(event_id, payload))
         return httpx.Response(
             200,
             headers={"content-type": "text/event-stream"},
-            stream=_SseStream(self, aci, first, queue),
+            stream=_SseStream(self, acis, first, queue),
         )
 
     def _account(self, identifier: str | None) -> FakeAccount | None:
@@ -422,15 +477,20 @@ class FakeSignalCli:
             return {"deviceLinkUri": "sgnl://linkdevice?uuid=fake&pub_key=fake"}
         if method == "finishLink":
             if self.next_link is None:
-                raise _RpcError(-3, "Link request error: timeout")
+                raise _RpcError(*NO_SCAN)
             aci, number = self.next_link
-            if aci in self.accounts and aci not in self.revoked:
-                raise _RpcError(-1, "User already exists")
+            held = self.accounts.get(aci)
+            if held is not None and aci not in self.revoked:
+                raise _RpcError(-1, already_exists(number or aci, held.path))
             self.revoked.discard(aci)
             self.add_account(aci, number)
             return {"number": number, "aci": aci}
         identifier = params.pop("account", None)
         account = self._account(identifier)
+        if account is None and method == "deleteLocalAccountData":
+            if identifier is None:
+                raise _RpcError(-32602, "Method requires account parameter")
+            return {}
         if account is None:
             if identifier is not None or len(self.accounts) != 1:
                 raise _RpcError(-32602, "Specified account does not exist")
@@ -442,7 +502,11 @@ class FakeSignalCli:
     ) -> Any:
         if method == "deleteLocalAccountData":
             if not params.get("ignoreRegistered"):
-                raise _RpcError(-1, "Not deleting account, it is still registered")
+                raise _RpcError(
+                    -1,
+                    "Not deleting account, it is still registered. Use "
+                    "--ignore-registered to delete it anyway.",
+                )
             del self.accounts[account.aci]
             return {}
         if method in ("send", "sendPollCreate"):
@@ -503,7 +567,7 @@ class FakeSignalCli:
         if method == "listContacts":
             return account.contacts
         if method == "getAttachment":
-            data = account.attachments.get(params["id"])
+            data = self.attachments.get(params["id"])
             if data is None:
                 raise _RpcError(
                     -1, f"Could not find attachment with ID: {params['id']}"

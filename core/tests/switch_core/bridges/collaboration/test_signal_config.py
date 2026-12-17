@@ -252,6 +252,66 @@ class TestVerifyOwn:
             await server.aclose()
             daemon_module._server_daemons.clear()
 
+    async def test_the_servers_daemon_under_another_name_is_refused(
+        self, fake: FakeSignalCli, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The server's daemon registered by a name, reached by an address
+        that name resolves to: a different origin, the same daemon."""
+
+        async def resolve(host: str, port: int) -> list[str]:
+            assert host == "server-signal.test"
+            return ["127.0.0.7"]
+
+        monkeypatch.setattr(daemon_module, "_resolve_any", resolve)
+        server = daemon_module.SignalDaemon.for_server(
+            "http://server-signal.test:8080", "a-server-token-that-is-long-enough"
+        )
+        try:
+            with pytest.raises(BridgeCredentialError, match="server's own"):
+                await SignalAdapter.verify_credentials(
+                    own_with(fake, daemon_url="http://127.0.0.7:8080"),
+                    outbound_policy=PRIVATE,
+                )
+            assert fake.calls == [], "the server's daemon is never asked"
+            await SignalAdapter.verify_credentials(
+                own_with(fake, daemon_url="http://127.0.0.7:8081"),
+                outbound_policy=PRIVATE,
+            )
+        finally:
+            await server.aclose()
+            daemon_module._server_daemons.clear()
+
+    async def test_a_server_daemon_name_that_does_not_resolve_is_said_so(
+        self,
+        fake: FakeSignalCli,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Its name is still refused by origin; an address it can't be
+        compared with is let through, with a warning."""
+
+        async def unresolvable(host: str, port: int) -> list[str]:
+            raise OSError("Name or service not known")
+
+        monkeypatch.setattr(daemon_module, "_resolve_any", unresolvable)
+        server = daemon_module.SignalDaemon.for_server(
+            "http://server-signal.test:8080", "a-server-token-that-is-long-enough"
+        )
+        try:
+            await SignalAdapter.verify_credentials(
+                own_with(fake, daemon_url="http://127.0.0.7:8080"),
+                outbound_policy=PRIVATE,
+            )
+            assert "Could not resolve the server's Signal daemon" in caplog.text
+            with pytest.raises(BridgeCredentialError, match="server's own"):
+                await SignalAdapter.verify_credentials(
+                    own_with(fake, daemon_url="http://server-signal.test:8080"),
+                    outbound_policy=OutboundPolicy.parse("server-signal.test"),
+                )
+        finally:
+            await server.aclose()
+            daemon_module._server_daemons.clear()
+
     async def test_shared_is_not_checked_here(self, fake: FakeSignalCli) -> None:
         await SignalAdapter.verify_credentials(shared(), outbound_policy=PRIVATE)
         assert fake.calls == []

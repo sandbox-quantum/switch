@@ -48,6 +48,7 @@ from switch_core.bridges.collaboration.own_app_setup import (
 from switch_core.bridges.collaboration.signal.config import (
     check_own_daemon,
     clean_daemon_url,
+    daemon_claim,
 )
 from switch_core.config import SwitchConfig
 from switch_core.db.audit import AuditAction, record_audit_event, seconds_since_last
@@ -442,7 +443,11 @@ async def check_signal_daemon(
     """Whether a workspace's own signal-cli daemon can be used, and the
     accounts it holds, so the admin picks one rather than typing it. Every
     refusal says, in plain words, what to fix: the address, the secret,
-    signal-cli's Host rule, its version, or that it runs for one account."""
+    signal-cli's Host rule, its version, or that it runs for one account.
+
+    A daemon another connection already uses, in this workspace or any
+    other, is refused before it is asked anything, in the words registering
+    a connection to it would get: its accounts are that connection's."""
     if collab_lifecycle.adapter_class("signal") is None:
         raise HTTPException(
             status_code=404, detail="This server does not offer Signal."
@@ -456,6 +461,15 @@ async def check_signal_daemon(
             status_code=422, detail="Enter the address your signal-cli daemon is at."
         )
     secret = (req.daemon_secret or "").strip() or None
+    try:
+        await collab_lifecycle.reject_held_claims(
+            "signal",
+            wanted_resource=None,
+            wanted_workspace=daemon_claim(daemon_url),
+            exclude_bridge_id=None,
+        )
+    except BridgeClaimConflict as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     try:
         checked = await check_own_daemon(daemon_url, secret, config.outbound_policy)
     except BridgeCredentialError as error:

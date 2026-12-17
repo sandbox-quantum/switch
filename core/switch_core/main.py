@@ -1547,7 +1547,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         signal_links = SignalLinks(
             installer=signal_installer,
             session_factory=session_factory,
-            flows=MessagingLinkFlowStore(config.keyring),
+            flows=MessagingLinkFlowStore(),
             leases=MessagingLinkLeaseStore(),
             installs=MessagingInstallStore(),
             bridges=bridge_store,
@@ -1562,7 +1562,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             daemon=signal_installer.daemon,
             session_factory=session_factory,
             installs=MessagingInstallStore(),
-            flows=MessagingLinkFlowStore(config.keyring),
+            flows=MessagingLinkFlowStore(),
             leases=MessagingLinkLeaseStore(),
         )
         own_signal_upkeep(ownership, signal_upkeep)
