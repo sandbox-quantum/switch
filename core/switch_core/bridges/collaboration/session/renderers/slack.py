@@ -1738,7 +1738,6 @@ class _Task:
     active: bool
     failed: bool = False
     seconds: float | None = None
-    details: str | None = None
     background: bool = False
 
 
@@ -1801,7 +1800,6 @@ def _status_tasks(
             active=True,
             seconds=seconds,
             background=True,
-            details=_task_details(starter) if starter else None,
         )
         active.append((position.get(starter.item_id, -1) if starter else -1, task))
     for item in _open_items(items, turn):
@@ -1812,7 +1810,6 @@ def _status_tasks(
             _minutes(seconds),
             active=True,
             seconds=seconds,
-            details=_task_details(item),
         )
         active.append((position[item.item_id], task))
     active.sort(key=lambda pair: pair[0], reverse=True)
@@ -1840,19 +1837,10 @@ def _status_tasks(
             outcome.capitalize() if outcome else "Done",
             active=False,
             failed=outcome == "failed",
-            details=_task_details(item),
         )
         done.append(((rank.get(item.item_id, -1), position[item.item_id]), task))
     done.sort(key=lambda pair: pair[0], reverse=True)
     return [task for _, task in active], [task for _, task in done]
-
-
-def _task_details(item: Item) -> str | None:
-    """What opens under a task's line: what main's status names the call by
-    (its command, the file it edits, or its tool), then anything it reported.
-    Hosts send no output for calls today, so it is usually the first alone."""
-    parts = [plain_text(item.title) if item.title else "", plain_text(item.text)]
-    return "\n".join(part for part in parts if part.strip()) or None
 
 
 def _task_line(task: _Task) -> str:
@@ -1860,28 +1848,18 @@ def _task_line(task: _Task) -> str:
 
 
 def _task_card(task: _Task) -> dict[str, Any]:
-    card: dict[str, Any] = {
+    return {
         "task_id": _task_id(task.task_id),
         "title": _truncate(_task_line(task), _MAX_PLAN_TASK_TITLE),
         "status": "in_progress" if task.active else "complete",
     }
-    if task.details:
-        card["details"] = _rich_text(
-            _truncate_prose(task.details, _MAX_PLAN_TASK_DETAILS)
-        )
-    return card
 
 
 def _hidden_tasks(tasks: list[_Task]) -> dict[str, Any]:
-    """The tasks a count stands for, one line each: the task's line, then
-    what it reported."""
-    lines = []
-    for task in tasks:
-        line = _task_line(task)
-        if task.details:
-            line += " — " + " ".join(task.details.split())
-        lines.append(_truncate(line, _MAX_PLAN_TASK_DETAILS))
-    return _rich_text("\n".join(lines))
+    """The tasks a count stands for, one line each."""
+    return _rich_text(
+        "\n".join(_truncate(_task_line(task), _MAX_PLAN_TASK_DETAILS) for task in tasks)
+    )
 
 
 def _status(
