@@ -359,7 +359,14 @@ export function useSharingState(workspaceId: string | null, sharing: boolean) {
     if (!workspaceId) return;
     void rpc.workspaces
       .dismissSkillRemovalNotice({ workspaceId, noticeId: notice.id })
-      .catch(() => undefined)
+      // Said, and the notice stays, rather than quietly staying put.
+      .catch((err: unknown) =>
+        toast({
+          title: "Couldn't dismiss the notice.",
+          description: failureText(err, 'Try again in a moment.'),
+          variant: 'destructive',
+        })
+      )
       .then(() => queryClient.invalidateQueries({ queryKey: removalNoticesKey(workspaceId) }));
   };
   return {

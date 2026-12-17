@@ -651,7 +651,7 @@ async def harness(
         )
 
         invites = InviteBus()
-        ephemeral = EphemeralBus()
+        ephemeral = EphemeralBus.local_only()
 
         resource_service = ResourceService(
             reference_store=session_env.reference_store,

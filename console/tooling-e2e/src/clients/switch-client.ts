@@ -80,6 +80,7 @@ export interface ManagedAgentDefinition {
 export interface AgentSummary {
   id: string;
   name: string;
+  displayName: string | null;
   createdAt: string;
 }
 
@@ -1367,6 +1368,14 @@ export class SwitchClient {
     return this.gateway('PUT', `/rooms/${roomId}/auto-route`, body);
   }
 
+  /** `PUT /gateway/rooms/{room_id}/routing`: set the room's message routing mode. */
+  async setRoomRouting(
+    roomId: string,
+    mode: 'auto_route' | 'follow_ups' | 'mentions_only' | 'default'
+  ): Promise<Record<string, unknown>> {
+    return this.gateway('PUT', `/rooms/${roomId}/routing`, { mode });
+  }
+
   /** `PATCH /gateway/rooms/{room_id}`: change who can read the room. */
   async setRoomReadVisibility(
     roomId: string,
@@ -1797,13 +1806,13 @@ export class SwitchClient {
   }
 
   async listAgents(): Promise<AgentSummary[]> {
-    const rows = await this.gateway<{ id: string; name: string; created_at: string }[]>(
-      'GET',
-      '/agents'
-    );
+    const rows = await this.gateway<
+      { id: string; name: string; display_name?: string | null; created_at: string }[]
+    >('GET', '/agents');
     return rows.map((row) => ({
       id: row.id,
       name: row.name,
+      displayName: row.display_name ?? null,
       createdAt: row.created_at,
     }));
   }
@@ -2048,6 +2057,70 @@ export class SwitchClient {
     return envelope.chat.roomId;
   }
 
+  /** `GET /gateway/chats` — chats the signed-in person is a member of. */
+  async listChats(): Promise<{ roomId: string; name: string }[]> {
+    const body = await this.gateway<{ chats: { roomId: string; name: string }[] }>('GET', '/chats');
+    return body.chats;
+  }
+
+  /** `GET /gateway/chats/{room_id}/messages` — messages of a chat the signed-in person is a member of. */
+  async chatMessages(roomId: string): Promise<{ body: string | null }[]> {
+    const body = await this.gateway<{ messages: { body: string | null }[] }>(
+      'GET',
+      `/chats/${encodeURIComponent(roomId)}/messages`
+    );
+    return body.messages;
+  }
+
+  /** `POST /gateway/chats/{room_id}/members` — admit a workspace member to a chat. */
+  async addChatMember(roomId: string, userId: string): Promise<void> {
+    await this.gateway<unknown>('POST', `/chats/${encodeURIComponent(roomId)}/members`, {
+      userId,
+    });
+  }
+
+  /** `DELETE /gateway/chats/{room_id}/members/{member_user_id}` — remove a member from a chat. */
+  async removeChatMember(roomId: string, userId: string): Promise<void> {
+    await this.gateway<unknown>(
+      'DELETE',
+      `/chats/${encodeURIComponent(roomId)}/members/${encodeURIComponent(userId)}`
+    );
+  }
+
+  /** `GET /gateway/chats/{room_id}/activity` — recorded session activity for a room. */
+  async roomActivity(roomId: string): Promise<{
+    items: {
+      turnId: string;
+      itemId: string;
+      kind: string;
+      revision: number;
+      status: string;
+      messageId: string | null;
+      delivery: string | null;
+    }[];
+  }> {
+    return this.gateway('GET', `/chats/${encodeURIComponent(roomId)}/activity`);
+  }
+
+  /** `GET /gateway/agent-sessions/approvals` — open approval requests for the signed-in owner. */
+  async openApprovals(): Promise<{ requestId: string; sessionId: string; state: string }[]> {
+    return this.gateway('GET', '/agent-sessions/approvals');
+  }
+
+  /** `POST /gateway/agent-sessions/{agent_id}/{session_id}/approvals/{request_id}/answer` */
+  async answerApproval(
+    agentId: string,
+    sessionId: string,
+    requestId: string,
+    answer: string
+  ): Promise<{ state: string; answer: string | null }> {
+    return this.gateway(
+      'POST',
+      `/agent-sessions/${encodeURIComponent(agentId)}/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(requestId)}/answer`,
+      { answer }
+    );
+  }
+
   /** `POST /gateway/chats/{room_id}/messages` — post into a chat as the signed-in person. */
   async sendChatMessage(roomId: string, body: string): Promise<void> {
     await this.gateway<unknown>('POST', `/chats/${encodeURIComponent(roomId)}/messages`, {
@@ -2131,6 +2204,31 @@ export class SwitchClient {
     const id = row.bridge_id ?? row.id;
     if (!id) throw new Error(`The ${type} collaboration bridge came back without an id`);
     return { id, displayName: row.display_name };
+  }
+
+  /** Find the Slack collaboration bridge whose workspace matches `teamId` (via `home_url`). */
+  async slackBridgeForWorkspace(teamId: string): Promise<{ id: string; displayName: string }> {
+    const rows = await this.gateway<
+      {
+        bridge_id?: string;
+        id?: string;
+        bridge_type: string;
+        display_name: string;
+        home_url?: string | null;
+      }[]
+    >('GET', '/collaborations');
+    const expectedHomeUrl = `slack://open?team=${teamId}`;
+    const match = rows.find(
+      (row) => row.bridge_type === 'slack' && row.home_url === expectedHomeUrl
+    );
+    if (!match) {
+      throw new Error(
+        `No Slack collaboration bridge registered for workspace '${teamId}' (expected home_url '${expectedHomeUrl}')`
+      );
+    }
+    const id = match.bridge_id ?? match.id;
+    if (!id) throw new Error(`The Slack bridge for '${teamId}' came back without an id`);
+    return { id, displayName: match.display_name };
   }
 
   /**
@@ -2447,6 +2545,22 @@ export class SwitchClient {
     }
   }
 
+  /** Like `agentAttempt`, also returning the raw response body text on error. */
+  async agentAttemptRaw(
+    agent: RegisteredAgent,
+    method: 'GET' | 'POST',
+    path: string,
+    body: unknown
+  ): Promise<{ status: number; detail: string; rawBody: string }> {
+    try {
+      await this.request(method, path, { token: agent.apiKey, body: body ?? undefined });
+      return { status: 200, detail: '', rawBody: '' };
+    } catch (error) {
+      if (!(error instanceof SwitchHttpError)) throw error;
+      return { status: error.status, detail: errorDetail(error.body), rawBody: error.body };
+    }
+  }
+
   // ── agent bridge: the operations front door ───────────────────────────────
 
   /**
@@ -2479,6 +2593,32 @@ export class SwitchClient {
       body: args,
     });
     return body.result;
+  }
+
+  /** `PUT /gateway/agents/{agent_id}/service-grants/{service}` — set a service grant on an agent. */
+  async setServiceGrant(
+    agentId: string,
+    service: string,
+    body: { access?: string; resources: Record<string, unknown> } = {
+      access: 'read',
+      resources: {},
+    }
+  ): Promise<void> {
+    await this.gateway<unknown>(
+      'PUT',
+      `/agents/${encodeURIComponent(agentId)}/service-grants/${encodeURIComponent(service)}`,
+      body
+    );
+  }
+
+  /** `GET /agents/{agent_id}/service-grants` — the service grants held by an agent. */
+  async agentServiceGrants(agent: RegisteredAgent): Promise<unknown[]> {
+    const body = await this.request<{ grants: unknown[] }>(
+      'GET',
+      `/agents/${encodeURIComponent(agent.id)}/service-grants`,
+      { token: agent.apiKey }
+    );
+    return body.grants;
   }
 
   /**

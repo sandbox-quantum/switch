@@ -130,6 +130,9 @@ export default function SkillDetailPage() {
   const [askOpen, setAskOpen] = useState(false);
   const [accessBusy, setAccessBusy] = useState(false);
   const [accessError, setAccessError] = useState<string | null>(null);
+  // Why reading the viewer's agents again, or Delete for everyone's counts, failed.
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [removeError, setRemoveError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [reimportOpen, setReimportOpen] = useState(false);
   const [reimportUnsavedOpen, setReimportUnsavedOpen] = useState(false);
@@ -147,6 +150,8 @@ export default function SkillDetailPage() {
     const seq = ++requestSeqRef.current;
     setLoading(true);
     setError(null);
+    setRefreshError(null);
+    setRemoveError(null);
     setGone(false);
     setAccessError(null);
     try {
@@ -192,6 +197,7 @@ export default function SkillDetailPage() {
     try {
       const data = await loadSkill(id);
       if (seq !== requestSeqRef.current) return;
+      setRefreshError(null);
       if (saveSeq !== saveSeqRef.current || dirtyRef.current) {
         setSkill((prev) =>
           prev
@@ -211,7 +217,9 @@ export default function SkillDetailPage() {
         setFileRows(webRowsFromFilesMap(data.files ?? {}));
       }
     } catch (err) {
-      if (seq === requestSeqRef.current && isSkillGone(err)) setGone(true);
+      if (seq !== requestSeqRef.current) return;
+      if (isSkillGone(err)) setGone(true);
+      else setRefreshError(err instanceof Error ? err.message : "Could not read the skill again.");
     }
   };
 
@@ -459,6 +467,7 @@ export default function SkillDetailPage() {
         admin={admin}
         onGone={() => setGone(true)}
         onChanged={() => void refreshAgents()}
+        refreshError={refreshError}
       />
     );
   }
@@ -531,7 +540,7 @@ export default function SkillDetailPage() {
                 Delete
               </Button>
               {admin && offersDeleteForEveryone(skill) && (
-                <RemoveFromWorkspaceButton skillId={skill.id} onRemoved={removed} />
+                <RemoveFromWorkspaceButton skillId={skill.id} onRemoved={removed} onError={setRemoveError} />
               )}
             </Stack>
           }
@@ -555,6 +564,7 @@ export default function SkillDetailPage() {
           sx={{ width: { xs: "100%", sm: 420 } }}
         />
         {accessError && <Alert severity="error">{accessError}</Alert>}
+        {removeError && <Alert severity="error">{removeError}</Alert>}
         <SharingLoadErrors settingError={settingError} noticesError={noticesError} onRetry={reload} />
         {shared && sharingOff && <SkillCallout icon={Lock}>{SHARED_WHILE_OFF_TEXT}</SkillCallout>}
         {shared && !sharingOff && (

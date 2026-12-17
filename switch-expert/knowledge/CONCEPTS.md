@@ -245,7 +245,9 @@ yours and private, and gets none of their updates.
 
 When the owner makes the skill private again, deletes it, or leaves the workspace, other
 people's agents that have it keep a read-only copy of the version they had. It gets no more
-updates, even if the skill is shared again, and once detached it can't be attached again.
+updates, and once detached it can't be attached again. If the owner shares the skill again,
+the agents still holding that copy go back to the live skill, with whatever changed meanwhile
+(unless one of them has since got another skill of the same name).
 
 A workspace admin can turn off **Members can share skills** (workspace settings › General):
 skills shared by other people, kept copies included, come off everyone's agents until it is

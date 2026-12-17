@@ -431,7 +431,7 @@ async def process_on(
         media_store=MediaStore(),
         listener=listener,
         invites=invites,
-        ephemeral=EphemeralBus(),
+        ephemeral=EphemeralBus.local_only(),
         room_cache=room_cache,
         message_observer=IgnoreParticipantMessages(),
         router=router,

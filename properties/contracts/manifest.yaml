@@ -1,0 +1,50 @@
+enabled_implementations:
+  - python
+
+contracts:
+  - id: session-v1
+    path: console/packages/shared/src/session-v1/examples.json
+    description: Session v1 wire contract frames (camelCase aliasing, bounds, strict validation)
+    runners:
+      python: core/tests/switch_core/sessions/test_contract_parity.py
+      typescript: console/packages/shared/src/session-v1/session-v1.test.ts
+  - id: addressing
+    path: properties/contracts/addressing-vectors.json
+    description: Language-agnostic addressing vectors (mention parsing and AddressingPolicy.allows evaluation)
+    runners:
+      python: core/tests/switch_core/properties/test_contracts.py
+  - id: crypto
+    path: properties/contracts/crypto-vectors.json
+    description: SECRET_KEYS HKDF purpose derivation, at-rest Fernet encryption/rotation, and legacy secret fallback vectors
+    runners:
+      python: core/tests/switch_core/properties/test_contracts.py
+  - id: bridge-format
+    path: properties/contracts/bridge-format-vectors.json
+    description: Platform markdown chunking and Slack markup translation round-trip vectors
+    runners:
+      python: core/tests/switch_core/properties/test_contracts.py
+  - id: wire-legacy
+    path: properties/contracts/wire-legacy.json
+    description: Legacy m.text, m.file/m.image, m.thread, and com.switch.edited_at wire payload shapes
+    runners:
+      python: core/tests/switch_core/properties/test_contracts.py
+  - id: mcp-tools
+    path: properties/contracts/mcp-tools.json
+    description: Registered agent operation / MCP tool names, descriptions, and parameter schemas
+    runners:
+      python: core/tests/switch_core/properties/test_contracts.py
+  - id: openapi-gateway
+    path: properties/contracts/openapi-gateway.json
+    description: Gateway HTTP API route contract (methods, parameters, request/response status schemas)
+    runners:
+      python: core/tests/switch_core/properties/test_contracts.py
+  - id: openapi-agent
+    path: properties/contracts/openapi-agent.json
+    description: Agent Bridge HTTP API route contract (methods, parameters, request/response status schemas)
+    runners:
+      python: core/tests/switch_core/properties/test_contracts.py
+  - id: db-triggers
+    path: properties/contracts/db-triggers.json
+    description: Database Alembic head revision, required NOTIFY channels, triggers, functions, and writer-announces setting
+    runners:
+      python: core/tests/switch_core/properties/test_contracts.py

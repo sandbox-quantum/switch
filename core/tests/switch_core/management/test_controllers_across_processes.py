@@ -129,8 +129,14 @@ async def _until(stream: Any, event: str) -> dict[str, Any]:
 
 @pytest.fixture
 async def processes(
-    postgres_url: str, session_factory: SessionFactory
+    postgres_url: str,
+    session_factory: SessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[tuple[Harness, Harness]]:
+    # Patch WATCH_SECONDS before starting `process.run()`, otherwise the first
+    # `_watch_forever` sleep uses the production 15s interval and can outlast
+    # `MOVE_GRACE` in lease-expiry tests.
+    monkeypatch.setattr(connection_rows, "WATCH_SECONDS", 0.2)
     harnesses = [
         build_harness(
             session_factory,

@@ -13,6 +13,7 @@ import hashlib
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import (
@@ -497,3 +498,22 @@ async def test_a_skill_whose_header_cant_be_rewritten_is_skipped_not_the_others(
             await _STORE.list_bundles_for_agents(
                 session, [grace_bot.id], sharing_on=True, skip_invalid=False
             )
+
+
+async def test_the_database_refuses_a_shared_kept_copy(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A kept copy is someone else's content, held for the agents that had it:
+    the database itself won't let it be shared."""
+    async with session_factory() as session:
+        ada, _grace, _ada_bot, grace_bot = await _people(session)
+        skill = await _shared_skill(session, ada, grace_bot)
+        await session.commit()
+        await _unshare(session, skill.id)
+        await session.commit()
+        [kept] = await _delivered(session, grace_bot)
+        copy = await _STORE.get(session, kept.skill.id)
+        assert copy is not None
+        copy.read_visibility = "public"
+        with pytest.raises(IntegrityError, match="ck_user_skills_kept_private"):
+            await session.flush()

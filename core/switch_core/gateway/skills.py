@@ -935,11 +935,16 @@ async def _find_available_slug(
     return f"{base_slug[:54]}-copy", existing
 
 
-async def _slug_taken_detail(session: AsyncSession, existing: Skill, slug: str) -> str:
+async def _slug_taken_detail(
+    session: AsyncSession, store: SkillStore, existing: Skill, slug: str
+) -> str:
     """Why ``slug`` is not free for the caller, who owns ``existing``."""
     if not existing.is_kept_copy:
         return f"You already have a skill named '{slug}'"
-    # A kept copy is in no list, so say what is holding the name.
+    # A kept copy is in no list, so say what is holding the name; whose it
+    # was is someone else's to tell only while sharing is on.
+    if not await store.sharing_on(session):
+        return "A copy you kept of someone else's skill uses this short name."
     owner_id = existing.kept_from_owner_id
     name = (
         (await _user_store.names_by_id(session, {owner_id})).get(owner_id)
@@ -954,6 +959,14 @@ _KEPT_COPY_READ_ONLY = (
     "A kept copy can't be changed. Duplicate it to your Library and change "
     "the duplicate."
 )
+
+
+async def _kept_copy_refused(session: AsyncSession, store: SkillStore) -> HTTPException:
+    """The answer to changing a kept copy: hidden (404) while sharing is off,
+    as every read of it is, and read-only (409) while it is on."""
+    if not await store.sharing_on(session):
+        return _skill_not_found()
+    return HTTPException(status_code=409, detail=_KEPT_COPY_READ_ONLY)
 
 
 def _name_locked_detail(slug: str) -> str:
@@ -1235,7 +1248,7 @@ async def import_skill(
     if explicit_slug and taken_by is not None:
         raise HTTPException(
             status_code=409,
-            detail=await _slug_taken_detail(session, taken_by, final_slug),
+            detail=await _slug_taken_detail(session, store, taken_by, final_slug),
         )
 
     tenant_id = require_tenant_id()
@@ -1293,7 +1306,7 @@ async def reimport_skill(
     is_kept_copy = existing_bundle.skill.is_kept_copy
     await session.commit()
     if is_kept_copy:
-        raise HTTPException(status_code=409, detail=_KEPT_COPY_READ_ONLY)
+        raise await _kept_copy_refused(session, store)
 
     imported, opts = await _parse_import_request(request, caller_id=user.id)
     confirm = _parse_bool_flag(opts.get("confirm"))
@@ -1546,7 +1559,7 @@ async def create_skill(
     if existing is not None:
         raise HTTPException(
             status_code=409,
-            detail=await _slug_taken_detail(session, existing, body.slug),
+            detail=await _slug_taken_detail(session, store, existing, body.slug),
         )
     description = body.description
     try:
@@ -1674,6 +1687,9 @@ async def unshare_skill(
         bundle = await _require_owned_bundle(
             session, store, skill_id, user, for_update=True
         )
+        if bundle.skill.is_kept_copy:
+            # Someone else's content, never the holder's to share or not.
+            raise await _kept_copy_refused(session, store)
         if bundle.skill.read_visibility == "public":
             kept = await store.keep_copies_for_others(session, bundle.skill, "unshared")
             await store.set_read_visibility(session, bundle.skill, "private")
@@ -1883,7 +1899,7 @@ async def update_skill(
         )
         skill = bundle.skill
         if skill.is_kept_copy:
-            raise HTTPException(status_code=409, detail=_KEPT_COPY_READ_ONLY)
+            raise await _kept_copy_refused(session, store)
 
         effective_slug = body.slug
         if effective_slug is None and body.content is not None:
@@ -1978,7 +1994,7 @@ async def update_skill(
             if clash is not None and clash.id != skill.id:
                 raise HTTPException(
                     status_code=409,
-                    detail=await _slug_taken_detail(session, clash, next_slug),
+                    detail=await _slug_taken_detail(session, store, clash, next_slug),
                 )
             attached_agents = await store.list_skill_agents(session, skill.id)
             for attached_agent in attached_agents:
@@ -2067,6 +2083,8 @@ async def delete_skill(
         skill = await _require_owned_skill(
             session, store, skill_id, user, for_update=True
         )
+        if skill.is_kept_copy and not await store.sharing_on(session):
+            raise _skill_not_found()
         if skill.is_kept_copy and await store.list_skill_agents(session, skill.id):
             raise HTTPException(
                 status_code=409,

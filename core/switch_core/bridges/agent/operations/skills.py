@@ -905,6 +905,14 @@ async def attach_skill(
 
         if slug is not None:
             own_skill = await _SKILL_STORE.get_by_owner_slug(session, owner_id, slug)
+            # A kept copy is someone else's content: hidden while sharing is off,
+            # as the attach route hides it.
+            if (
+                own_skill is not None
+                and own_skill.is_kept_copy
+                and not await _SKILL_STORE.sharing_on(session)
+            ):
+                own_skill = None
             if own_skill is None:
                 raise ValueError(
                     f"Skill {slug!r} not found in your owner's Library. "
@@ -1077,7 +1085,8 @@ async def attach_skill(
 
 @gated_operation(SKILL_LIBRARY_OPERATIONS)
 async def detach_skill(name: str, agent_name: str | None = None) -> dict[str, Any]:
-    """Detach a Library skill (own or shared) from yourself or another managed agent.
+    """Detach a skill from yourself or another managed agent. The skill may be
+    one of your owner's or one someone in the workspace shares.
 
     Owner-only: only your owner may ask you to detach a skill. The skill stays
     in its owner's Library. Detaching from another agent requires 'Can manage
@@ -1106,17 +1115,15 @@ async def detach_skill(name: str, agent_name: str | None = None) -> dict[str, An
         )
         target = await _resolve_target_agent(session, caller, owner_id, agent_name)
 
+        # The skill of that short name on the target agent: the owner's own, or
+        # one someone shares (the owner may also have a private skill of that
+        # name, which is not the one attached).
         attached_skills = await _SKILL_STORE.list_agent_skills(
             session, target.id, sharing_on=True
         )
         skill = next((s for s in attached_skills if s.slug == slug), None)
         if skill is None:
-            skill = await _SKILL_STORE.get_by_owner_slug(session, owner_id, slug)
-        if skill is None:
-            raise ValueError(
-                f"Skill {slug!r} is not attached to {target.name} and was not "
-                "found in your owner's Library."
-            )
+            raise ValueError(f"Skill {slug!r} is not attached to {target.name}.")
 
         removed = await _SKILL_STORE.detach_from_agent(session, target.id, skill.id)
         if removed:

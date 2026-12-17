@@ -11,7 +11,7 @@ properties:
     formality: semi-formal
     levels: [code, system]
     owner: platform
-    status: proposed
+    status: checked
     notes: >
       Checked at the system level by `src/fast/replica-connections.ts` in the
       end-to-end harness, on the two-replica lane: an agent's socket claims a

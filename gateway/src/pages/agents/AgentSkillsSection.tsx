@@ -99,7 +99,8 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
   const [detachOpen, setDetachOpen] = useState(false);
   const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
 
-  const { sharingOff, settingError, notices, noticesError, dismiss, reload } = useSkillSharingState();
+  const { sharingOff, settingError, notices, noticesError, dismissError, dismiss, retryDismiss, reload } =
+    useSkillSharingState();
   const requestSeqRef = useRef(0);
   const listedOnce = useRef(false);
 
@@ -205,7 +206,13 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
         its next message.
       </Typography>
 
-      <SharingLoadErrors settingError={settingError} noticesError={noticesError} onRetry={reload} />
+      <SharingLoadErrors
+        settingError={settingError}
+        noticesError={noticesError}
+        dismissError={dismissError}
+        onRetry={reload}
+        onRetryDismiss={retryDismiss}
+      />
       {sharingOff && <Alert severity="info">{SHARING_OFF_LINE}</Alert>}
 
       {error && (

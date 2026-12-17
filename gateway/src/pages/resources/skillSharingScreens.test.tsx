@@ -6,6 +6,7 @@ import { type Answer, answerFetch as answer } from "../../test/answerFetch";
 import AgentSkillsSection from "../agents/AgentSkillsSection";
 import AttachSkillDialog from "./AttachSkillDialog";
 import SkillDetailPage from "./SkillDetailPage";
+import SkillsTab from "./SkillsTab";
 
 const auth = vi.hoisted(() => ({ admin: false }));
 vi.mock("../../data/AuthContext", () => ({
@@ -689,5 +690,77 @@ describe("attaching from the skill page (picker and + Attach chip)", () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.getByRole("heading", { name: "Release notes (latest)" })).toBeTruthy();
     expect(screen.getByText("Scout")).toBeTruthy();
+  });
+});
+
+describe("when something the page does in place fails", () => {
+  const notice = {
+    id: "n1",
+    skill_id: "s9",
+    skill_title: "Postmortem",
+    skill_slug: "postmortem",
+    was_owner: false,
+    agents: [],
+    removed_at: "2026-12-14T10:00:00+00:00",
+  };
+
+  it("says a notice couldn't be dismissed, shows it again, and retries the dismiss", async () => {
+    const calls = answer({
+      "GET /skills": [200, []],
+      "GET /skills/sharing-setting": [200, { members_can_share_skills: true }],
+      "GET /skills/removal-notices": [200, [notice]],
+      "DELETE /skills/removal-notices/n1": [
+        [500, { detail: "Server error" }],
+        [204, null],
+      ],
+    });
+    render(
+      <MemoryRouter>
+        <SkillsTab refreshKey={0} />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+    const line = await screen.findByText("Couldn't dismiss the notice: Server error");
+    expect(await screen.findByRole("button", { name: "Dismiss" })).toBeTruthy();
+    // Retry on that line tries the dismiss again, and the line goes once it works.
+    const retry = within(line.closest('[role="alert"]') as HTMLElement).getByRole("button", { name: "Retry" });
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.queryByText("Couldn't dismiss the notice: Server error")).toBeNull());
+    await waitFor(() => expect(calls.filter((call) => call.method === "DELETE")).toHaveLength(2));
+  });
+
+  it("says Delete for everyone's counts couldn't be read below the header, not in it", async () => {
+    auth.admin = true;
+    answer({
+      "GET /skills/s1": [200, theirs()],
+      "GET /skills/s1/removal-preview": [404, { detail: "Skill not found" }],
+    });
+    openSkill();
+    const button = await screen.findByRole("button", { name: "Delete for everyone…" });
+    fireEvent.click(button);
+    const alert = await screen.findByText("Skill not found");
+    expect(button.parentElement?.contains(alert)).toBe(false);
+  });
+
+  it("says the skill couldn't be read again after attaching it", async () => {
+    answer({
+      "GET /skills/s1": [
+        [200, theirs()],
+        [500, { detail: "Server error" }],
+      ],
+      "GET /management/agents": [
+        200,
+        [{ agent_id: "a1", name: "Scout", display_name: null, controller_supports_skills: true, can_edit: true }],
+      ],
+      "GET /agents/a1/skills": [200, []],
+      "POST /agents/a1/skills/s1": [200, theirs()],
+    });
+    openSkill();
+    fireEvent.click(await screen.findByRole("button", { name: "Attach to agent…" }));
+    const box = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Scout" });
+    await waitFor(() => expect(box.disabled).toBe(false));
+    fireEvent.click(box);
+    fireEvent.click(screen.getByRole("button", { name: "Attach to 1 agent" }));
+    await screen.findByText("Server error");
   });
 });
