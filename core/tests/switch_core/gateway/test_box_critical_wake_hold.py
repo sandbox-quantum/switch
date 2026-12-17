@@ -172,3 +172,23 @@ def test_a_box_whose_wake_is_held_reads_as_starting_not_removed() -> None:
     assert CloudMachineState.of(held).starting
     held.wake_held_at = None
     assert not CloudMachineState.of(held).starting
+
+
+async def test_the_old_image_alert_clears_once_the_box_is_deleted(
+    harness: Harness,
+    reported: RecordingSink,  # noqa: F811
+) -> None:
+    machine_id, controller_id = await _asleep_box(harness)
+    now = datetime.now(UTC)
+    await _message(harness, controller_id, now)
+    await release_held_wakes(harness.session_factory, now + CRITICAL_WAKE_HOLD)
+    async with harness.session_factory() as session:
+        assert await open_alerts(session, (Condition.BOX_WOKEN_ON_OLD_IMAGE,))
+    await _update(
+        harness.session_factory, machine_id, state="deleted", desired_state="deleted"
+    )
+    await release_held_wakes(
+        harness.session_factory, now + CRITICAL_WAKE_HOLD + timedelta(minutes=1)
+    )
+    async with harness.session_factory() as session:
+        assert await open_alerts(session, (Condition.BOX_WOKEN_ON_OLD_IMAGE,)) == []

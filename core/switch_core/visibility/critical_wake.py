@@ -186,7 +186,9 @@ async def _alerts(
                         CloudMachine.id,
                         CloudMachine.box_generation,
                         CloudMachine.heartbeat,
-                    ).where(CloudMachine.backend == "box")
+                    ).where(
+                        CloudMachine.backend == "box", CloudMachine.state != "deleted"
+                    )
                 )
             ).all()
             await session.commit()
