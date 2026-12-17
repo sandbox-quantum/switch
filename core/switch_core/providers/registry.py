@@ -256,6 +256,13 @@ class AgentProvider:
     `newAgentAutoApproveOnCloud` on the provider's runtime is the same, which a
     test holds this to."""
 
+    steers_mid_turn: bool = False
+    """Whether a message sent while its agent works can reach the running turn
+    (its adapter steers). Where it can't, every such message waits for the
+    turn to end, whatever the agent's `mid_turn_delivery` says, so the setting
+    is not offered as a choice. Switch Console's `steersMidTurn` on the
+    provider's runtime is the same, which a test holds this to."""
+
     variant: ProviderVariant | None = None
     """What it is while the variant's flag is on. Read it through
     `provider_with_flags`, as `offered_providers` does."""
@@ -287,6 +294,7 @@ class AgentProvider:
 AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
     AgentProvider(
         id="claude",
+        steers_mid_turn=True,
         label="Claude Code",
         sign_in_command="claude auth login",
         flag=None,
@@ -333,6 +341,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
     ),
     AgentProvider(
         id="codex",
+        steers_mid_turn=True,
         label="Codex",
         sign_in_command="codex login",
         flag=None,
@@ -356,6 +365,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
     ),
     AgentProvider(
         id="opencode",
+        steers_mid_turn=True,
         label="OpenCode",
         sign_in_command="opencode auth login",
         flag=None,
@@ -389,6 +399,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
     ),
     AgentProvider(
         id="antigravity",
+        steers_mid_turn=True,
         label="Antigravity",
         sign_in_command="agy acp --login",
         flag=None,
@@ -501,6 +512,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
     ),
     AgentProvider(
         id="pi",
+        steers_mid_turn=True,
         label="Pi",
         # Never Pi's own `/login`: it offers a Claude Pro or Max subscription.
         sign_in_command=None,

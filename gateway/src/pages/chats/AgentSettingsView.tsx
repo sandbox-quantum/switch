@@ -476,6 +476,7 @@ function AgentSettings({
             {agent.mid_turn_delivery !== undefined && (
               <MidTurnDeliverySetting
                 steer={agent.mid_turn_delivery === "steer"}
+                cannotSteer={agent.steers_mid_turn === false}
                 disabled={!canEdit || saveNow.pending}
                 onChange={(mode) =>
                   void saveNow.run(

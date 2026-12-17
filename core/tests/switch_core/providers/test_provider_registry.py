@@ -266,6 +266,7 @@ class TestANewProvider:
             "cloud": None,
             "local_sign_in": False,
             "model_key": None,
+            "steers_mid_turn": False,
         }
         assert advanced.json()["providers"]["newcli"] == {"fields": []}
 

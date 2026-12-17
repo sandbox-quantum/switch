@@ -188,6 +188,14 @@ export interface ProviderRuntime extends ProviderSupport {
    * `providers/registry.py`. Read it through `newAgentPermissions`.
    */
   newAgentAutoApproveOnCloud: boolean;
+  /**
+   * Whether a message sent while its agent works can reach the running turn:
+   * its adapter's `capabilities.steering` on the CLI Switch installs. Where it
+   * can't, every such message waits for the turn to end, whatever the agent's
+   * `mid_turn_delivery` says. The same as `steers_mid_turn` in switch-core's
+   * `providers/registry.py`.
+   */
+  steersMidTurn: boolean;
   createAdapter(options: ProviderRuntimeOptions): ProviderAdapter;
   /** Whether the CLI is signed in, answered without signing it in. */
   checkSignIn(input: SignInCheckInput): Promise<ProviderReadiness>;
@@ -278,6 +286,7 @@ export function acpProviderRuntime(
     ...(hooks.nativeSkillsDirUsable ? { nativeSkillsDirUsable: hooks.nativeSkillsDirUsable } : {}),
     ...(hooks.skillsDirLayout ? { skillsDirLayout: hooks.skillsDirLayout } : {}),
     defaultBinary: hooks.defaultBinary,
+    steersMidTurn: hooks.capabilities.steering,
     createAdapter: ({ binaryPath, logger }: ProviderRuntimeOptions) =>
       createAcpAdapter(hooks, { binaryPath, logger }),
     checkSignIn: (input: SignInCheckInput) => checkAcpSignIn(hooks, input),
@@ -307,6 +316,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     selfUpdateOffEnv: {},
     unsupportedPlatforms: {},
     ...REVIEWED_AUTO_MODE,
+    steersMidTurn: true,
     createAdapter: ({ binaryPath, logger }) =>
       createClaudeAdapter({ claudeExecutablePath: binaryPath, ...(logger ? { logger } : {}) }),
     checkSignIn: checkClaudeSignIn,
@@ -322,6 +332,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     selfUpdateOffEnv: {},
     unsupportedPlatforms: {},
     ...REVIEWED_AUTO_MODE,
+    steersMidTurn: true,
     createAdapter: ({ binaryPath, logger }) =>
       createCodexAdapter({ binaryPath, ...(logger ? { logger } : {}) }),
     checkSignIn: checkCodexSignIn,
@@ -337,6 +348,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     // OpenCode's auto mode answers every permission ask itself, as its own
     // `--auto` does: no person and no classifier sees a command first.
     ...OPT_IN_AUTO_MODE,
+    steersMidTurn: true,
     createAdapter: ({ binaryPath, logger, skill, serviceSkills, agentSkills }) =>
       createOpencodeRuntimeAdapter({
         binaryPath,
@@ -393,6 +405,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     // much on a Switch Cloud box, where it works in the box's own workspace;
     // on a person's own computer it keeps asking.
     newAgentAutoApproveOnCloud: true,
+    steersMidTurn: true,
     createAdapter: ({ binaryPath, logger }) =>
       createPiAdapter({ binaryPath, ...(logger ? { logger } : {}) }),
     checkSignIn: checkPiSignIn,
@@ -421,6 +434,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     selfUpdateOffEnv: { MUSE_NO_AUTO_UPDATE: '1' },
     unsupportedPlatforms: {},
     ...REVIEWED_AUTO_MODE,
+    steersMidTurn: false,
     createAdapter: ({ binaryPath, logger }) =>
       createMuseAdapter({ binaryPath, ...(logger ? { logger } : {}) }),
     checkSignIn: checkMuseSignIn,

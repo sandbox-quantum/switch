@@ -661,6 +661,7 @@ class TestManagedAgents:
                 "cloud",
                 "local_sign_in",
                 "model_key",
+                "steers_mid_turn",
             }
             assert (
                 entry["supports_auto_mode"]

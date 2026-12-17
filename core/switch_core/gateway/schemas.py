@@ -567,6 +567,10 @@ class AgentSummary(BaseModel):
     # exactly that, and per-agent reads would make it a request storm.
     addressing_policy: AddressingPolicy | None = None
     mid_turn_delivery: Literal["steer", "queue"] = "steer"
+    # Whether the agent's CLI can take a message into a running turn at all:
+    # false where `mid_turn_delivery` changes nothing (every such message
+    # waits for the turn to end), null for an agent of no known provider.
+    steers_mid_turn: bool | None = None
 
 
 class AgentToolSummary(BaseModel):

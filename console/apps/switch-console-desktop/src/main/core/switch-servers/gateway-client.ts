@@ -2236,6 +2236,7 @@ type AgentSummaryJson = {
   known_agent_options?: Record<string, unknown> | null;
   addressing_policy?: AddressingPolicy | null;
   mid_turn_delivery?: 'steer' | 'queue';
+  steers_mid_turn?: boolean | null;
   icon_url?: string | null;
   created_at: string;
 };
@@ -2256,6 +2257,7 @@ function toRemoteAgentSummary(json: AgentSummaryJson): RemoteAgentSummary {
     knownAgentOptions: json.known_agent_options ?? null,
     addressingPolicy: json.addressing_policy ?? null,
     midTurnDelivery: json.mid_turn_delivery,
+    steersMidTurn: json.steers_mid_turn ?? null,
     iconUrl: json.icon_url ?? null,
     createdAt: json.created_at,
   };

@@ -7,6 +7,7 @@ import {
   Typography,
 } from "@mui/material";
 import { useState } from "react";
+import { MID_TURN_CANNOT_STEER as CANNOT_STEER_NOTE } from "@switch-console/chat-ui/components/agent-permissions";
 import { type AgentDetail, updateAgentMidTurnDelivery } from "../../data/api";
 
 /**
@@ -27,6 +28,8 @@ export default function MidTurnDeliverySection({
   const [error, setError] = useState<string | null>(null);
 
   if (agent.mid_turn_delivery === undefined) return null;
+  // Its CLI can't take a message into a running turn, so the choice changes nothing.
+  const cannotSteer = agent.steers_mid_turn === false;
 
   const toggle = async (steer: boolean) => {
     setSaving(true);
@@ -55,20 +58,26 @@ export default function MidTurnDeliverySection({
         <FormControlLabel
           control={
             <Switch
-              checked={agent.mid_turn_delivery === "steer"}
-              disabled={!canEdit || saving}
+              checked={!cannotSteer && agent.mid_turn_delivery === "steer"}
+              disabled={cannotSteer || !canEdit || saving}
               onChange={(e) => void toggle(e.target.checked)}
             />
           }
           label="Steer into the running turn"
         />
         <Typography variant="body2" sx={{ color: "text.secondary" }}>
-          A message sent while the agent is working reaches the running
-          turn instead of waiting for it to end, whoever sent it and from
-          wherever. The agent reads it at its next step: Claude Code after the
-          tool call or answer in progress. Agents whose CLI cannot steer always
-          queue. Off: messages from rooms wait for the turn to end.
-          {!canEdit && " Only the agent's owner can change this."}
+          {cannotSteer ? (
+            CANNOT_STEER_NOTE
+          ) : (
+            <>
+              A message sent while the agent is working reaches the running
+              turn instead of waiting for it to end, whoever sent it and from
+              wherever. The agent reads it at its next step: Claude Code after
+              the tool call or answer in progress. Agents whose CLI cannot steer
+              always queue. Off: messages from rooms wait for the turn to end.
+              {!canEdit && " Only the agent's owner can change this."}
+            </>
+          )}
         </Typography>
       </Stack>
     </>

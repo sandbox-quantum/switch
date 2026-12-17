@@ -19,7 +19,8 @@ def capabilities_wire(provider: AgentProvider) -> dict[str, Any]:
     it: the logins it can be given (with the model providers a `model-key`
     one can be for), its browser sign-in, Switch Cloud (without its egress
     hosts, which only the deployment needs) and sending this computer's
-    sign-in."""
+    sign-in, and whether a message sent while its agent works can reach the
+    running turn."""
     cloud = provider.cloud
     return {
         "login_kinds": list(provider.login_kinds),
@@ -49,6 +50,7 @@ def capabilities_wire(provider: AgentProvider) -> dict[str, Any]:
                 "base_url": provider.model_key.base_url,
             }
         ),
+        "steers_mid_turn": provider.steers_mid_turn,
     }
 
 

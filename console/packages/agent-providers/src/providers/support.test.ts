@@ -19,8 +19,22 @@ describe("each provider's capabilities", () => {
       new_agent_auto_mode: runtime.newAgentAutoMode,
       new_agent_auto_approve: runtime.newAgentAutoApprove,
       new_agent_auto_approve_on_cloud: runtime.newAgentAutoApproveOnCloud,
+      steers_mid_turn: runtime.steersMidTurn,
     });
     expect(Object.fromEntries(PROVIDER_RUNTIMES.map((r) => [r.id, served(r)]))).toEqual(registered);
+  });
+
+  it('say a provider steers exactly where its adapter does', () => {
+    for (const runtime of PROVIDER_RUNTIMES) {
+      const adapter = runtime.createAdapter({
+        binaryPath: undefined,
+        logger: undefined,
+        skill: '',
+        serviceSkills: [],
+        agentSkills: [],
+      });
+      expect(runtime.steersMidTurn, runtime.id).toBe(adapter.capabilities.steering);
+    }
   });
 
   it('agree with one another', () => {
