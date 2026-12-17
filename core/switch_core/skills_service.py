@@ -1,5 +1,8 @@
 """Shared Library skill attachment rules and controller change notifications.
 
+The notifications go through `skill_delivery`, which holds the one registered
+notifier; this module keeps the signatures the agent tools and routes use.
+
 Used by gateway routes and agent MCP skill tools so every path enforces the
 same built-in name clash check, per-agent skill cap, revision bump, and
 controller nudge behaviour.
@@ -7,52 +10,43 @@ controller nudge behaviour.
 
 from __future__ import annotations
 
-from typing import Protocol
-
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core import skill_delivery
 from switch_core.db.models import Agent, Skill, require_tenant_id
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
-from switch_core.db.stores.skill_store import SkillStore
+from switch_core.db.stores.skill_store import (
+    KeptCopyNotAttachable,
+    SkillStore,
+    built_in_skill_names,
+)
+from switch_core.skill_delivery import (
+    SkillsChangeNotifier as SkillsChangeNotifier,
+)
+from switch_core.skill_delivery import (
+    set_skills_change_notifier as set_skills_change_notifier,
+)
 from switch_core.skill_limits import get_skill_limits
 
 _SKILL_STORE = SkillStore()
 _DEFINITION_STORE = AgentDefinitionStore()
 
 
-class SkillsChangeNotifier(Protocol):
-    async def agent_skills_changed(
-        self, session: AsyncSession, tenant_id: str, agent_ids: list[str]
-    ) -> dict[str, int]: ...
-
-    def nudge_controllers(self, tenant_id: str, revisions: dict[str, int]) -> None: ...
-
-
 class SkillAttachConflictError(ValueError):
-    """Raised when attaching a Library skill clashes with a built-in skill name."""
+    """Raised when attaching a Library skill clashes with the name of a built-in
+    skill or of another skill already on the agent."""
 
 
 class SkillAttachLimitError(ValueError):
     """Raised when attaching a Library skill would exceed MAX_SKILLS."""
 
 
-_skills_change_notifier: SkillsChangeNotifier | None = None
-
-
-def set_skills_change_notifier(notifier: SkillsChangeNotifier | None) -> None:
-    """Register the management-layer notifier for skill attachment/edit changes."""
-    global _skills_change_notifier
-    _skills_change_notifier = notifier
-
-
 async def notify_agent_skills_changed(
     session: AsyncSession, agent_ids: list[str]
 ) -> dict[str, int]:
     """Bump managed agent definitions and controller revisions before commit."""
-    if _skills_change_notifier is None or not agent_ids:
-        return {}
-    return await _skills_change_notifier.agent_skills_changed(
+    return await skill_delivery.notify_agent_skills_changed(
         session, require_tenant_id(), agent_ids
     )
 
@@ -60,10 +54,9 @@ async def notify_agent_skills_changed(
 def nudge_after_commit(
     revisions: dict[str, int], *, tenant_id: str | None = None
 ) -> None:
-    if _skills_change_notifier is not None and revisions:
-        _skills_change_notifier.nudge_controllers(
-            tenant_id if tenant_id is not None else require_tenant_id(), revisions
-        )
+    skill_delivery.nudge_controllers(
+        tenant_id if tenant_id is not None else require_tenant_id(), revisions
+    )
 
 
 async def check_attach_skill_to_agent(
@@ -77,23 +70,28 @@ async def check_attach_skill_to_agent(
     """Validate whether `skill` can be attached to `agent_id`.
 
     Returns True if a new attachment would be added, False if already attached.
-    Raises SkillAttachConflictError or SkillAttachLimitError if refused.
+    Raises SkillAttachConflictError, SkillAttachLimitError or
+    KeptCopyNotAttachable if refused.
     """
-    existing = await store.list_agent_skills(session, agent_id)
+    # Everything attached, hidden by sharing off or not: the limit and the
+    # short names have to hold when sharing is turned back on.
+    existing = await store.list_agent_skills(session, agent_id, sharing_on=True)
     if any(s.id == skill.id for s in existing):
         return False
+    if skill.is_kept_copy:
+        raise KeptCopyNotAttachable
+    # Two people's skills can share a short name; one agent can't have both,
+    # and neither may silently replace the other.
+    if any(s.slug == skill.slug for s in existing):
+        raise SkillAttachConflictError(
+            f"This agent already has a skill called '{skill.slug}'."
+        )
 
     def_row = await definition_store.get_for_agent(
         session, require_tenant_id(), agent_id
     )
-    system_names = (
-        {
-            str(s.get("name") or "")
-            for s in (def_row.definition.get("skills") or [])
-            if isinstance(s, dict) and s.get("name")
-        }
-        if def_row is not None and isinstance(def_row.definition, dict)
-        else set()
+    system_names = built_in_skill_names(
+        def_row.definition if def_row is not None else None
     )
     if skill.slug in system_names:
         raise SkillAttachConflictError(
@@ -135,6 +133,12 @@ async def attach_skill_to_agent_checked(
     ).scalar_one_or_none()
     if locked_agent is None:
         raise ValueError(f"Agent not found: {agent_id}")
+    if skill.is_kept_copy:
+        # Decided before any skill lock: a kept copy is never attached anew,
+        # and locking it here would take a copy before the originals.
+        if await store.is_attached(session, agent_id, skill.id):
+            return False
+        raise KeptCopyNotAttachable
     locked_skill = (
         await session.execute(
             select(Skill)
@@ -144,6 +148,10 @@ async def attach_skill_to_agent_checked(
     ).scalar_one_or_none()
     if locked_skill is None:
         raise ValueError(f"Skill not found: {skill.id}")
+    # The agent's kept copies after it and the skill: a share moving the
+    # agent off one of them at this moment then lands before the name check
+    # below, or waits for this attach and sees what it added.
+    await store.lock_kept_copies(session, agent_id)
 
     would_add = await check_attach_skill_to_agent(
         session,

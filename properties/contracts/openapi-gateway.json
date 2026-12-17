@@ -5462,9 +5462,21 @@
     "/skills": {
       "GET": {
         "has_request_body": false,
-        "parameters": [],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_kept",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "required": false
+          }
+        ],
         "responses": [
-          "200"
+          "200",
+          "422"
         ]
       },
       "POST": {
@@ -5491,6 +5503,55 @@
         "parameters": [],
         "responses": [
           "200"
+        ]
+      }
+    },
+    "/skills/removal-notices": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/skills/removal-notices/{notice_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "notice_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/skills/sharing-setting": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "query",
+            "name": "impact",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PUT": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
         ]
       }
     },
@@ -5538,7 +5599,87 @@
         ]
       }
     },
+    "/skills/{skill_id}/duplicate": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
     "/skills/{skill_id}/reimport": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/skills/{skill_id}/removal-preview": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/skills/{skill_id}/remove-from-workspace": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/skills/{skill_id}/share": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/skills/{skill_id}/unshare": {
       "POST": {
         "has_request_body": false,
         "parameters": [
@@ -6426,5 +6567,5 @@
       }
     }
   },
-  "route_count": 439
+  "route_count": 448
 }

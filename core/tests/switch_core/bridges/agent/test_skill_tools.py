@@ -975,3 +975,117 @@ async def test_central_limits_and_singular_copy_enforced(
                 await attach_skill("lim-skill")
     finally:
         set_skill_limits(DEFAULT_SKILL_LIMITS)
+
+
+async def test_tools_follow_skill_sharing(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A skill someone else shares is listed only while sharing is on, and a
+    copy kept after they stopped sharing it can't be saved over or attached."""
+    _owner, mgr, peer = await _seed_owner_agents(session_factory, owner_name="s-shr")
+    async with session_factory() as session:
+        bob = await add_user(session, name="s-shr-bob")
+        shared = await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="standup",
+                title="Standup",
+                description="Write the standup.",
+                owner_id=bob.id,
+                read_visibility="public",
+            ),
+            content="---\nname: standup\ndescription: Write the standup.\n---\n",
+        )
+        await _SKILL_STORE.attach_to_agent(session, mgr.id, shared.skill.id)
+        await session.commit()
+    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+
+    async def set_sharing(on: bool) -> None:
+        async with session_factory() as session:
+            await _SKILL_STORE.set_sharing_on(session, on)
+            await session.commit()
+
+    with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
+        assert [s["name"] for s in (await list_skills())["attached"]] == ["standup"]
+        await set_sharing(False)
+        assert (await list_skills())["attached"] == []
+        await set_sharing(True)
+
+        async with session_factory() as session:
+            skill = await _SKILL_STORE.get(session, shared.skill.id, for_update=True)
+            assert skill is not None
+            await _SKILL_STORE.keep_copies_for_others(session, skill, "unshared")
+            skill.read_visibility = "private"
+            await session.commit()
+        listed = await list_skills()
+        [kept] = listed["attached"]
+        # Ada's Library doesn't offer the copy she keeps.
+        assert listed["library"] == []
+        with pytest.raises(ValueError, match="can't be changed"):
+            await save_skill(name=kept["name"], content="# Mine now\n")
+        # On the agent that has it already, attaching it again changes nothing.
+        again = await attach_skill(name=kept["name"])
+        assert (again["agent_id"], again["already_attached"]) == (mgr.id, True)
+        # While sharing is off the copy is hidden: not found, on that agent or
+        # another, rather than "already attached" with its id.
+        await set_sharing(False)
+        with pytest.raises(ValueError, match="not found"):
+            await attach_skill(name=kept["name"])
+        enable_agent_management(object())  # type: ignore[arg-type]
+        try:
+            with pytest.raises(ValueError, match="not found"):
+                await attach_skill(name=kept["name"], agent_name=peer.name)
+        finally:
+            disable_agent_management()
+        await set_sharing(True)
+        enable_agent_management(object())  # type: ignore[arg-type]
+        try:
+            with pytest.raises(ValueError, match="Duplicate it"):
+                await attach_skill(name=kept["name"], agent_name=peer.name)
+        finally:
+            disable_agent_management()
+
+
+async def test_detach_takes_off_the_attached_skill_of_that_name_even_someone_elses(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Bob's shared `standup` is on the agent; its owner also has a private
+    `standup` of their own, not attached. Detaching `standup` takes Bob's off,
+    and leaves the owner's skill where it was."""
+    owner, mgr, _peer = await _seed_owner_agents(session_factory, owner_name="s-det")
+    async with session_factory() as session:
+        bob = await add_user(session, name="s-det-bob")
+        shared = await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="standup",
+                title="Standup",
+                owner_id=bob.id,
+                read_visibility="public",
+            ),
+            content="# Bob's\n",
+        )
+        own = await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="standup",
+                title="Mine",
+                owner_id=owner.id,
+            ),
+            content="# Mine\n",
+        )
+        await _SKILL_STORE.attach_to_agent(session, mgr.id, shared.skill.id)
+        await session.commit()
+    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+
+    with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
+        detached = await detach_skill("standup")
+        assert (detached["skill_id"], detached["attached"]) == (shared.skill.id, False)
+        assert (await list_skills())["attached"] == []
+        with pytest.raises(ValueError, match="not attached"):
+            await detach_skill("standup")
+    async with session_factory() as session:
+        assert await _SKILL_STORE.get(session, own.skill.id) is not None

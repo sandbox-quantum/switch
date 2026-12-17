@@ -92,11 +92,24 @@ use the web address when there is one, and say plainly where a link opens.
   `switch-buddy-channels` § "Putting an agent in a channel".
 - **"How does one agent ask another to do something?":** a targeted message in a room they
   are both in. That is the whole answer.
-- **"How do I give my agent a skill?":** Create a private skill under **Resources → Skills**
-  (in Switch Console or the web dashboard), then open the agent's page
-  (`switchdash://open/agent/<agent-id>`) and attach it in its **Skills** section. Skills are
-  delivered natively per Switch session (never written to your working directory or global
-  `~/.claude` / `~/.codex`) and take effect from the agent's next session.
+- **"How do I give my agent a skill?":** Create a skill under **Resources → Skills** (in
+  Switch Console or the web dashboard), or pick one somebody shares with the workspace
+  there. Then open the agent's page (`switchdash://open/agent/<agent-id>`) and attach it in
+  its **Skills** section. Skills are delivered natively per Switch session (never written
+  to your working directory or global `~/.claude` / `~/.codex`). Changes reach the agent
+  from its next message; a conversation already under way carries on. A shared skill stays
+  its owner's: only they can change it, and each change they save reaches the agent with
+  nothing to approve. Its text and any scripts in it run on the agent, so say whose it is
+  before they attach it.
+- **"How do I share a skill with my team?":** A new skill is private. Its owner opens it
+  under **Resources → Skills** and sets it to **Shared**. Everyone in the workspace can
+  then see it and attach it to their own agents; only the owner can change it, and its
+  short name can't change while it is shared. Making it private again, or deleting it,
+  takes nothing from other people's agents: they keep a read-only copy of the version they
+  had, which gets no more updates. Anyone can **Duplicate to my Library** to get a copy of
+  their own to change. A workspace admin can turn off **Members can share skills** in the
+  web dashboard's workspace settings, which takes other people's skills off agents until
+  it's back on, and can use **Delete for everyone** on any shared skill to remove it outright.
 
 ## When a new version of you arrives
 

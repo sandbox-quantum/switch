@@ -258,6 +258,9 @@
       "slug",
       "title"
     ],
+    "switch_core.gateway.skills.SkillSharingSetting": [
+      "members_can_share_skills"
+    ],
     "switch_core.gateway.skills.SkillUpdateRequest": [
       "content",
       "description",

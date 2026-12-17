@@ -230,6 +230,12 @@ class Tenant(Base):
     services_on_by_default: Mapped[bool] = mapped_column(
         Boolean, server_default="true", nullable=False
     )
+    # "Members can share skills". Off hides, when skills are read, every skill
+    # that came from someone else, kept copies included; no row changes, so
+    # turning it back on restores them (`skill_access.can_read_skill`).
+    members_can_share_skills: Mapped[bool] = mapped_column(
+        Boolean, server_default="true", nullable=False
+    )
     # Nullable until every process writes it: a release from before
     # organizations creates workspaces without one.
     organization_id: Mapped[str | None] = mapped_column(
@@ -1646,6 +1652,27 @@ class Skill(TenantScoped, Base):
             "slug",
             name="uq_user_skills_tenant_owner_slug",
         ),
+        # A kept copy is someone else's content, held for the agents that had
+        # it: never shared again.
+        CheckConstraint(
+            "kept_from_skill_id IS NULL OR read_visibility = 'private'",
+            name="ck_user_skills_kept_private",
+        ),
+        Index("ix_user_skills_tenant_read_visibility", "tenant_id", "read_visibility"),
+        Index(
+            "ix_user_skills_tenant_kept_from",
+            "tenant_id",
+            "kept_from_skill_id",
+            postgresql_where=text("kept_from_skill_id IS NOT NULL"),
+        ),
+        CheckConstraint(
+            "read_visibility IN ('private', 'public')",
+            name="ck_user_skills_read_visibility",
+        ),
+        CheckConstraint(
+            "kept_reason IS NULL OR kept_reason IN ('unshared', 'deleted', 'owner_left')",
+            name="ck_user_skills_kept_reason",
+        ),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
@@ -1653,6 +1680,27 @@ class Skill(TenantScoped, Base):
     title: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     owner_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id"), nullable=False)
+    # `private` (the owner alone) or `public` (everyone in the workspace may
+    # read it and attach it to their agents). Only the owner ever writes.
+    read_visibility: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="private"
+    )
+    # A kept copy: the private row a person is given when the owner of a shared
+    # skill their agents use stops sharing it, deletes it or leaves. It exists
+    # only while an agent uses it and is never edited. `kept_from_skill_id` is
+    # set on every kept copy and has no foreign key: the source may be gone.
+    kept_from_skill_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    kept_from_owner_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey(
+            "users.id", name="fk_user_skills_kept_from_owner", ondelete="SET NULL"
+        ),
+        nullable=True,
+    )
+    kept_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    kept_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_kind: Mapped[str | None] = mapped_column(Text, nullable=True)
     imported_content_sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
     imported_at: Mapped[datetime | None] = mapped_column(
@@ -1667,6 +1715,15 @@ class Skill(TenantScoped, Base):
         onupdate=func.now(),
         nullable=False,
     )
+
+    @property
+    def write_visibility(self) -> str:
+        """Nobody but the owner ever edits a skill, shared or not."""
+        return "private"
+
+    @property
+    def is_kept_copy(self) -> bool:
+        return self.kept_from_skill_id is not None
 
 
 class SkillBlob(Base):
@@ -1725,6 +1782,44 @@ class SkillFile(TenantScoped, Base):
         server_default=func.now(),
         onupdate=func.now(),
         nullable=False,
+    )
+
+
+class SkillRemovalNotice(TenantScoped, Base):
+    """What a person is told after a workspace admin removed a skill they owned
+    or had on an agent. The skill's rows are gone, so the notice keeps its
+    name and the agents it came off, as of the removal."""
+
+    __tablename__ = "skill_removal_notices"
+    __table_args__ = (
+        Index("ix_skill_removal_notices_tenant_user", "tenant_id", "user_id"),
+        UniqueConstraint(
+            "tenant_id",
+            "user_id",
+            "skill_id",
+            name="uq_skill_removal_notices_tenant_user_skill",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey(
+            "users.id", name="fk_skill_removal_notices_user", ondelete="CASCADE"
+        ),
+        nullable=False,
+    )
+    # The removed skill's id; no foreign key, since the skill is gone.
+    skill_id: Mapped[str] = mapped_column(Text, nullable=False)
+    skill_title: Mapped[str] = mapped_column(Text, nullable=False)
+    skill_slug: Mapped[str] = mapped_column(Text, nullable=False)
+    was_owner: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # `[{"id", "name"}]`: this person's agents it came off.
+    agents: Mapped[list[dict[str, str]]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    removed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
 

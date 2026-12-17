@@ -309,7 +309,10 @@ contracts:
     # confirmation), configurable skill limits (`GET /skills/limits`), and
     # source_kind/edited_since_import/delivery_warning fields on skills.
     #
-    # Revision 18 adds `destructive_mode` and `allowed_destructive_tools` to
+    # Revision 18 adds sharing a Library skill with the workspace: the
+    # `share`, `unshare` and `duplicate` routes of a skill, the `scope` of
+    # the skills list, and the owner, sharing and kept-copy fields on a skill.
+    # It also adds `destructive_mode` and `allowed_destructive_tools` to
     # `GrantBody` for 3-tier Read / Write / Destructive connector grants.
     #
     # A strict request body changing is the change most easily missed, so

@@ -37,7 +37,11 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.skill_store import SKILL_MAIN_PATH, SkillStore
+from switch_core.db.stores.skill_store import (
+    SKILL_MAIN_PATH,
+    KeptCopyNotAttachable,
+    SkillStore,
+)
 from switch_core.feature_flags import skills_enabled
 from switch_core.skill_validation import (
     extract_frontmatter_description,
@@ -300,9 +304,13 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
         # Library skills only when the deployment has skills on; a template's
         # own skills (switch-buddy's) are read either way.
         bundles = (
-            (await _SKILL_STORE.list_bundles_for_agents(session, [agent_id])).get(
-                agent_id, []
-            )
+            (
+                await _SKILL_STORE.list_bundles_for_agents(
+                    session,
+                    [agent_id],
+                    sharing_on=await _SKILL_STORE.sharing_on(session),
+                )
+            ).get(agent_id, [])
             if flag_on
             else []
         )
@@ -358,7 +366,10 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
             }
 
         if not flag_on:
-            attached_lib = await _SKILL_STORE.list_agent_skills(session, agent_id)
+            # Only to say why: every attachment, whatever sharing hides.
+            attached_lib = await _SKILL_STORE.list_agent_skills(
+                session, agent_id, sharing_on=True
+            )
             if any(s.slug == slug for s in attached_lib):
                 raise ValueError(
                     f"Skill {slug!r} cannot be read because Skills are turned off on this Switch server."
@@ -401,9 +412,13 @@ async def list_skills() -> dict[str, Any]:
             if def_row is not None and isinstance(def_row.definition, dict)
             else []
         )
-        bundles = (await _SKILL_STORE.list_bundles_for_agents(session, [agent_id])).get(
-            agent_id, []
-        )
+        bundles = (
+            await _SKILL_STORE.list_bundles_for_agents(
+                session,
+                [agent_id],
+                sharing_on=await _SKILL_STORE.sharing_on(session),
+            )
+        ).get(agent_id, [])
 
         attached: list[dict[str, Any]] = []
         seen_names: set[str] = set()
@@ -447,7 +462,11 @@ async def list_skills() -> dict[str, Any]:
                 }
             )
 
-        owner_skills = await _SKILL_STORE.list_for_user(session, owner_id)
+        # The owner's own skills, without the copies they keep of skills other
+        # people stopped sharing: those can't be changed or attached again.
+        owner_skills = await _SKILL_STORE.list_readable(
+            session, owner_id, include_shared=False
+        )
         file_counts = await _SKILL_STORE.file_counts(
             session, [s.id for s in owner_skills]
         )
@@ -521,6 +540,11 @@ async def save_skill(
         agent_name = agent.display_name or agent.name
 
         existing = await _SKILL_STORE.get_by_owner_slug(session, owner_id, slug)
+        if existing is not None and existing.is_kept_copy:
+            raise ValueError(
+                f"{slug!r} is a copy your owner keeps of a skill someone else "
+                "stopped sharing, and it can't be changed. Save under another name."
+            )
         existing_attached_ids: list[str] = []
         if existing is not None:
             existing = await _SKILL_STORE.get(session, existing.id, for_update=True)
@@ -686,17 +710,28 @@ async def attach_skill(name: str, agent_name: str | None = None) -> dict[str, An
         target = await _resolve_target_agent(session, caller, owner_id, agent_name)
 
         skill = await _SKILL_STORE.get_by_owner_slug(session, owner_id, slug)
+        # A kept copy is someone else's content: hidden while sharing is off,
+        # as the attach route hides it.
+        if (
+            skill is not None
+            and skill.is_kept_copy
+            and not await _SKILL_STORE.sharing_on(session)
+        ):
+            skill = None
         if skill is None:
             raise ValueError(f"Skill {slug!r} not found in your owner's Library.")
 
         warning = await _controller_needs_update_warning(session, target.id)
-        added = await attach_skill_to_agent_checked(
-            session,
-            target.id,
-            skill,
-            store=_SKILL_STORE,
-            definition_store=_DEFINITION_STORE,
-        )
+        try:
+            added = await attach_skill_to_agent_checked(
+                session,
+                target.id,
+                skill,
+                store=_SKILL_STORE,
+                definition_store=_DEFINITION_STORE,
+            )
+        except KeptCopyNotAttachable as exc:
+            raise ValueError(str(exc)) from exc
         if not added:
             result: dict[str, Any] = {
                 "skill_id": skill.id,
@@ -744,7 +779,8 @@ async def attach_skill(name: str, agent_name: str | None = None) -> dict[str, An
 
 @gated_operation(SKILL_LIBRARY_OPERATIONS)
 async def detach_skill(name: str, agent_name: str | None = None) -> dict[str, Any]:
-    """Detach a Library skill from yourself or another managed agent.
+    """Detach a skill from yourself or another managed agent. The skill may be
+    one of your owner's or one someone in the workspace shares.
 
     Owner-only: only your owner may ask you to detach a skill. The skill stays
     in your owner's Library. Detaching from another agent requires 'Can manage
@@ -773,9 +809,15 @@ async def detach_skill(name: str, agent_name: str | None = None) -> dict[str, An
         )
         target = await _resolve_target_agent(session, caller, owner_id, agent_name)
 
-        skill = await _SKILL_STORE.get_by_owner_slug(session, owner_id, slug)
+        # The skill of that short name on the target agent: the owner's own, or
+        # one someone shares (the owner may also have a private skill of that
+        # name, which is not the one attached).
+        attached = await _SKILL_STORE.list_agent_skills(
+            session, target.id, sharing_on=await _SKILL_STORE.sharing_on(session)
+        )
+        skill = next((s for s in attached if s.slug == slug), None)
         if skill is None:
-            raise ValueError(f"Skill {slug!r} not found in your owner's Library.")
+            raise ValueError(f"Skill {slug!r} is not attached to {target.name}.")
 
         removed = await _SKILL_STORE.detach_from_agent(session, target.id, skill.id)
         if removed:

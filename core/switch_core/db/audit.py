@@ -138,6 +138,14 @@ class AuditAction(StrEnum):
     OWNERSHIP_TRANSFERRED = "ownership.transferred"
     ROOM_ADMIN_ADDED = "room_admin.added"
     ROOM_ADMIN_REMOVED = "room_admin.removed"
+    # A workspace admin turned "Members can share skills" on or off
+    # (`details.agents_resynced`: the agents told to fetch their skills again).
+    SKILL_SHARING_ENABLED = "skill_sharing.enabled"
+    SKILL_SHARING_DISABLED = "skill_sharing.disabled"
+    # A workspace admin removed a shared skill from the workspace, with every
+    # copy kept of it. The details name its files and their hashes, never the
+    # content.
+    SKILL_REMOVED_BY_ADMIN = "skill.removed_by_admin"
     RETENTION_POLICY_SET = "retention_policy.set"
     RETENTION_POLICY_CLEARED = "retention_policy.cleared"
     PERSON_ERASURE_REQUESTED = "person_erasure.requested"

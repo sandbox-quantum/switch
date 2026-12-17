@@ -209,9 +209,9 @@ unavailable is worse than silence. If someone asks directly, one line, then move
 
 A **skill** is a reusable `SKILL.md` playbook you write once under **Resources → Skills** (in
 Switch Console or the web dashboard) and attach to any of your managed agents on the agent's
-**Skills** tab. Skills are private to you and never touch your working directory or your own
-skill folders (`~/.claude`, `~/.codex`, `~/.agents` and the like). Changes take effect from the
-agent's next session.
+**Skills** tab. Skills never touch your working directory or your own skill folders
+(`~/.claude`, `~/.codex`, `~/.agents` and the like). Changes reach the agent from its next
+message; a conversation already under way carries on.
 
 **How an agent gets them.** Each agent loads Switch skills the way its own CLI loads skills:
 listed by description, with the full text read only when the task needs it, and any scripts
@@ -231,3 +231,21 @@ with a skill named `switch-<service>`, for example `switch-github`, loaded like 
    Switch's.
 
 A connection's `switch-<service>` skill is never replaced this way.
+
+A skill is private until its owner **shares** it with the workspace, on the skill's page.
+Everyone in the workspace can then see it and attach it to their own managed agents. Only
+the owner can change it, and every change they save reaches all the agents that have it,
+other people's included, with nothing to approve: a skill's text and any scripts in it run
+on those agents. To change someone else's skill, **Duplicate to my Library**: the copy is
+yours and private, and gets none of their updates.
+
+When the owner makes the skill private again, deletes it, or leaves the workspace, other
+people's agents that have it keep a read-only copy of the version they had. It gets no more
+updates, and once detached it can't be attached again. If the owner shares the skill again,
+the agents still holding that copy go back to the live skill, with whatever changed meanwhile
+(unless one of them has since got another skill of the same name).
+
+A workspace admin can turn off **Members can share skills** (workspace settings › General):
+skills shared by other people, kept copies included, come off everyone's agents until it is
+turned back on, and nothing is deleted. An admin can also use **Delete for everyone** on any shared
+skill, which deletes it and every copy kept of it, off every agent.

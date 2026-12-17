@@ -1,4 +1,4 @@
-import { ArrowLeft, RefreshCw, Trash2 } from "lucide-react";
+import { ArrowLeft, Lock, RefreshCw, Trash2, Users } from "lucide-react";
 import {
   Alert,
   Box,
@@ -14,12 +14,23 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { useCallback, useEffect, useState } from "react";
-import { Link as RouterLink, useBlocker, useNavigate, useParams } from "react-router";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useBlocker, useLocation, useNavigate, useParams } from "react-router";
+import { AccessSelect } from "../../components/AccessControls";
+import ConfirmDialog from "../../components/ConfirmDialog";
 import PageHeader from "../../components/PageHeader";
-import { agentPath } from "../../data/agentPaths";
-import { type SkillDetail, deleteSkill, loadSkill, updateSkill } from "../../data/api";
-import { MONO_SX, formatDateTime } from "../../theme/format";
+import { useAuth } from "../../data/AuthContext";
+import SuccessSnackbar from "../../components/SuccessSnackbar";
+import {
+  type SkillDetail,
+  deleteSkill,
+  loadSkill,
+  shareSkill,
+  unshareSkill,
+  updateSkill,
+} from "../../data/api";
+import type { AccessLevel } from "../../data/visibility";
+import { MONO_SX } from "../../theme/format";
 import {
   parseSkillFrontmatter,
   setFrontmatterKeyInPlace,
@@ -38,7 +49,49 @@ import {
   formatSkillBytes,
   utf8ByteLength,
 } from "./skillFiles";
+import SkillReadOnlyView from "./SkillReadOnlyView";
+import {
+  SKILLS_PATH,
+  type SkillPageState,
+  canEdit,
+  isShared,
+  SHARED_WHILE_OFF_TEXT,
+  SHARING_OFF_REASON,
+  isSkillGone,
+  offersDeleteForEveryone,
+  othersAgents,
+  othersText,
+} from "./skillSharing";
+import {
+  SkillAgentChips,
+  SkillCallout,
+  type SkillQuestion,
+  SkillUnavailable,
+  RemoveFromWorkspaceButton,
+  SharingLoadErrors,
+  SkillWhen,
+  deleteQuestion,
+  makePrivateQuestion,
+  shareQuestion,
+  useSkillSharingState,
+} from "./skillSharingParts";
 import { useSkillLimits } from "./useSkillLimits";
+
+/** A skill is private or shared; the dashboard's "read-only" level is the shared one. */
+const ACCESS_LEVELS: AccessLevel[] = ["private", "read_only"];
+const ACCESS_LABELS = { private: "Private (only me)", read_only: "Shared" };
+const ACCESS_HELPERS = {
+  private: "Only you can see it or attach it.",
+  read_only: "Everyone in the workspace can see it and attach it to their agents. Only you can change it.",
+};
+
+/** What the owner is asked before a skill's reach changes, and what to say if it fails. */
+type Asked = { kind: "share" | "private" | "delete"; question: SkillQuestion };
+const ASK_FAILED = {
+  share: "Could not share the skill.",
+  private: "Could not make the skill private.",
+  delete: "Could not delete the skill.",
+};
 
 function filesMapsEqual(a: Record<string, string>, b: Record<string, string>): boolean {
   const keysA = Object.keys(a);
@@ -50,13 +103,20 @@ function filesMapsEqual(a: Record<string, string>, b: Record<string, string>): b
 export default function SkillDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
+  const pageState = location.state as SkillPageState | null;
   const limits = useSkillLimits();
   const [skill, setSkill] = useState<SkillDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Deleted, or no longer shared with this viewer.
+  const [gone, setGone] = useState(false);
+  const admin = useAuth().capabilities.administersWorkspace;
+  const { sharingOff, settingError, notices, noticesError, reload } = useSkillSharingState();
+  const [notice, setNotice] = useState<string | null>(null);
 
   const [title, setTitle] = useState("");
-  const [slug, setSlug] = useState("");
+  const [typedSlug, setSlug] = useState("");
   const [description, setDescription] = useState("");
   const [content, setContent] = useState("");
   const [fileRows, setFileRows] = useState<EditableCompanionFile[]>([]);
@@ -64,17 +124,33 @@ export default function SkillDetailPage() {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [asked, setAsked] = useState<Asked | null>(null);
+  const [askOpen, setAskOpen] = useState(false);
+  const [accessBusy, setAccessBusy] = useState(false);
+  const [accessError, setAccessError] = useState<string | null>(null);
+  // Why reading the viewer's agents again, or Delete for everyone's counts, failed.
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [removeError, setRemoveError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [reimportOpen, setReimportOpen] = useState(false);
   const [reimportUnsavedOpen, setReimportUnsavedOpen] = useState(false);
 
+  // The page stays mounted when a duplicate opens its copy, so an answer about
+  // the skill it showed before can arrive late. Only the latest load is taken.
+  const requestSeqRef = useRef(0);
+
   const fetchDetail = useCallback(async () => {
     if (!id) return;
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     setError(null);
+    setRefreshError(null);
+    setRemoveError(null);
+    setGone(false);
+    setAccessError(null);
     try {
       const data = await loadSkill(id);
+      if (seq !== requestSeqRef.current) return;
       setSkill(data);
       setTitle(data.title);
       setSlug(data.slug);
@@ -83,15 +159,66 @@ export default function SkillDetailPage() {
       setFileRows(webRowsFromFilesMap(data.files ?? {}));
       setDirty(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not load skill.");
+      if (seq !== requestSeqRef.current) return;
+      if (isSkillGone(err)) setGone(true);
+      else setError(err instanceof Error ? err.message : "Could not load skill.");
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) setLoading(false);
     }
   }, [id]);
 
   useEffect(() => {
+    // Another skill starts clean: nothing said or asked about the last one carries over.
+    setSkill(null);
+    setSaving(false);
+    setSaved(false);
+    setSaveError(null);
+    setAsked(null);
+    setAskOpen(false);
+    setAccessBusy(false);
+    setDeleting(false);
+    setReimportOpen(false);
+    setReimportUnsavedOpen(false);
     void fetchDetail();
   }, [fetchDetail]);
+
+  /** Which of the viewer's agents have a skill they can't edit, read again in place. */
+  const refreshAgents = async () => {
+    if (!id) return;
+    // Dropped if the page has started loading again since, for this skill or another.
+    const seq = requestSeqRef.current;
+    try {
+      const data = await loadSkill(id);
+      if (seq === requestSeqRef.current) {
+        setSkill(data);
+        setRefreshError(null);
+      }
+    } catch (err) {
+      if (seq !== requestSeqRef.current) return;
+      if (isSkillGone(err)) setGone(true);
+      else setRefreshError(err instanceof Error ? err.message : "Could not read the skill again.");
+    }
+  };
+
+  // What the page that led here had to say is said once, then forgotten, so a
+  // reload doesn't say it again.
+  const arrivedWith = pageState?.notice;
+  useEffect(() => {
+    if (!arrivedWith) return;
+    setNotice(arrivedWith);
+    navigate(location.pathname + location.search, {
+      replace: true,
+      state: { ...pageState, notice: undefined },
+    });
+    // Only a new notice matters; the rest is read as it stands then.
+  }, [arrivedWith]);
+
+  // While a skill is shared its short name is other people's agents' name for
+  // it, so nothing here may change it: not the field, not the SKILL.md header.
+  const locked = skill !== null && isShared(skill);
+  const slug = locked ? skill.slug : typedSlug;
+  const writtenName = locked ? parseSkillFrontmatter(content).name : null;
+  const nameMismatch = locked && writtenName !== null && writtenName !== skill.slug;
 
   const nameError = validateSkillNameInput(slug);
   const descriptionError = validateSkillDescriptionInput(description);
@@ -110,7 +237,12 @@ export default function SkillDetailPage() {
   const mainTooBig = !contentUnchanged && mainBytes > limits.maxSkillBytes;
   const filesHaveErrors = hasWebCompanionFileErrors(fileRows, content, limits, skill?.files);
   const formValid =
-    !nameError && !descriptionError && Boolean(content.trim()) && !mainTooBig && !filesHaveErrors;
+    !nameError &&
+    !nameMismatch &&
+    !descriptionError &&
+    Boolean(content.trim()) &&
+    !mainTooBig &&
+    !filesHaveErrors;
   const hasNetChanges =
     skill !== null &&
     (title !== skill.title ||
@@ -148,13 +280,13 @@ export default function SkillDetailPage() {
     setSaved(false);
     const parsed = parseSkillFrontmatter(next);
     if (parsed.hasFrontmatter) {
-      if (parsed.name !== null) setSlug(parsed.name);
+      if (parsed.name !== null && !locked) setSlug(parsed.name);
       if (parsed.description !== null) setDescription(parsed.description);
     }
   };
 
   const handleBack = () => {
-    navigate("/resources?tab=skills");
+    navigate(SKILLS_PATH);
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -217,18 +349,60 @@ export default function SkillDetailPage() {
     return () => window.removeEventListener("beforeunload", refuseUnload);
   }, [dirty]);
 
-  const handleDelete = async () => {
-    if (!id) return;
-    setDeleting(true);
+  const ask = (kind: Asked["kind"], question: SkillQuestion) => {
+    setAsked({ kind, question });
+    setAskOpen(true);
+  };
+
+  /** The form keeps what was typed: only the skill's reach changed. */
+  const reachChanged = (updated: SkillDetail) => {
+    setSkill(updated);
+    setAccessError(null);
+    // Unlocked again, the short name follows the SKILL.md header as it does for any private skill.
+    if (!isShared(updated)) setSlug(parseSkillFrontmatter(content).name ?? updated.slug);
+  };
+
+  const handleAccessChange = async (level: AccessLevel) => {
+    if (!skill || !id) return;
+    const share = level !== "private";
+    if (share === isShared(skill)) return;
+    if (share) {
+      ask("share", shareQuestion(skill));
+      return;
+    }
+    const question = makePrivateQuestion(skill);
+    if (question) {
+      ask("private", question);
+      return;
+    }
+    // Nobody else has it, so there is nothing to warn about.
+    setAccessBusy(true);
+    setAccessError(null);
     try {
-      await deleteSkill(id);
-      setDirty(false);
-      navigate("/resources?tab=skills", { replace: true });
+      reachChanged(await unshareSkill(id));
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : "Could not delete skill.");
-      setDeleteOpen(false);
+      setAccessError(formatSkillApiError(err, ASK_FAILED.private));
     } finally {
+      setAccessBusy(false);
+    }
+  };
+
+  /** Does what was asked. A failure is thrown for the dialog to show, and it stays open. */
+  const handleAnswer = async () => {
+    if (!id || !asked) return;
+    const { kind } = asked;
+    if (kind === "delete") setDeleting(true);
+    try {
+      if (kind === "delete") {
+        await deleteSkill(id);
+        setDirty(false);
+        navigate(SKILLS_PATH, { replace: true });
+      } else {
+        reachChanged(kind === "share" ? await shareSkill(id) : await unshareSkill(id));
+      }
+    } catch (err) {
       setDeleting(false);
+      throw new Error(formatSkillApiError(err, ASK_FAILED[kind]));
     }
   };
 
@@ -240,12 +414,18 @@ export default function SkillDetailPage() {
     );
   }
 
+  if (gone) {
+    // Removed by an admin says so; anything else may simply be private now.
+    const removed = notices.find((notice) => notice.skill_id === id);
+    return <SkillUnavailable removedAt={removed?.removed_at} />;
+  }
+
   if (error || !skill) {
     return (
       <Stack spacing={2}>
         <Button
           startIcon={<ArrowLeft size="1em" />}
-          onClick={() => navigate("/resources?tab=skills")}
+          onClick={() => navigate(SKILLS_PATH)}
           sx={{ alignSelf: "flex-start" }}
         >
           Back to skills
@@ -254,6 +434,26 @@ export default function SkillDetailPage() {
       </Stack>
     );
   }
+
+  if (!canEdit(skill)) {
+    return (
+      <SkillReadOnlyView
+        skill={skill}
+        fromAgent={pageState?.fromAgent}
+        admin={admin}
+        onGone={() => setGone(true)}
+        onChanged={() => void refreshAgents()}
+        refreshError={refreshError}
+      />
+    );
+  }
+
+  const removed = (message: string) => {
+    setDirty(false);
+    navigate(SKILLS_PATH, { replace: true, state: { notice: message } satisfies SkillPageState });
+  };
+
+  const shared = isShared(skill);
 
   return (
     <Stack spacing={3} sx={{ maxWidth: 920 }}>
@@ -287,17 +487,46 @@ export default function SkillDetailPage() {
                 color="error"
                 variant="outlined"
                 startIcon={<Trash2 size="1em" />}
-                onClick={() => setDeleteOpen(true)}
+                onClick={() => ask("delete", deleteQuestion(skill))}
               >
                 Delete
               </Button>
+              {admin && offersDeleteForEveryone(skill) && (
+                <RemoveFromWorkspaceButton skillId={skill.id} onRemoved={removed} onError={setRemoveError} />
+              )}
             </Stack>
           }
         />
-        <Typography variant="caption" sx={{ color: "text.secondary" }}>
-          Private skill · Updated {formatDateTime(skill.updated_at)}
+        <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
+          Owned by you · updated <SkillWhen iso={skill.updated_at} />
         </Typography>
       </Box>
+
+      <Stack spacing={1.5}>
+        {/* Sharing is its own step, asked about and applied at once: it is not part of Save. */}
+        <AccessSelect
+          value={shared ? "read_only" : "private"}
+          onChange={(level) => void handleAccessChange(level)}
+          levels={ACCESS_LEVELS}
+          optionLabels={ACCESS_LABELS}
+          helpers={sharingOff && !shared ? { private: SHARING_OFF_REASON } : ACCESS_HELPERS}
+          // Off, a private skill can't be shared; one already shared can
+          // still be made private.
+          disabled={accessBusy || (sharingOff && !shared)}
+          sx={{ width: { xs: "100%", sm: 420 } }}
+        />
+        {accessError && <Alert severity="error">{accessError}</Alert>}
+        {removeError && <Alert severity="error">{removeError}</Alert>}
+        <SharingLoadErrors settingError={settingError} noticesError={noticesError} onRetry={reload} />
+        {shared && sharingOff && <SkillCallout icon={Lock}>{SHARED_WHILE_OFF_TEXT}</SkillCallout>}
+        {shared && !sharingOff && (
+          <SkillCallout icon={Users}>
+            {/* The Access helper above says who can see and change it; this is the rest. */}
+            <strong>Changes you save reach their agents too</strong>
+            {skill.has_scripts ? ", scripts included." : "."}
+          </SkillCallout>
+        )}
+      </Stack>
 
       <form onSubmit={handleSave}>
         <Stack spacing={2.5}>
@@ -321,10 +550,14 @@ export default function SkillDetailPage() {
               value={slug}
               onChange={(e) => handleSlugChange(e.target.value)}
               error={Boolean(nameError)}
-              helperText={nameError ?? "Synced with frontmatter name (max 64 chars)."}
+              helperText={
+                locked
+                  ? "Locked while the skill is shared: it's the skill's name on other people's agents. Make it private to change it."
+                  : (nameError ?? "Synced with frontmatter name (max 64 chars).")
+              }
               required
               fullWidth
-              slotProps={{ htmlInput: { style: { fontFamily: "monospace" } } }}
+              slotProps={{ htmlInput: { readOnly: locked, style: { fontFamily: "monospace" } } }}
             />
           </Stack>
           <TextField
@@ -341,9 +574,17 @@ export default function SkillDetailPage() {
             value={content}
             disabled={saving}
             onChange={(e) => handleContentChange(e.target.value)}
-            error={mainTooBig}
+            error={mainTooBig || nameMismatch}
             helperText={
-              mainTooBig
+              nameMismatch ? (
+                <>
+                  The name in SKILL.md must stay{" "}
+                  <Box component="code" sx={MONO_SX}>
+                    {skill.slug}
+                  </Box>{" "}
+                  while the skill is shared.
+                </>
+              ) : mainTooBig
                 ? `SKILL.md is ${formatSkillBytes(mainBytes)}. It can be up to ${formatSkillBytes(limits.maxSkillBytes)}: move some detail into another file.`
                 : `Up to ${formatSkillBytes(limits.maxSkillBytes)}.`
             }
@@ -384,31 +625,29 @@ export default function SkillDetailPage() {
       <Divider />
 
       <Stack spacing={1.5}>
-        <Typography variant="h6">
-          Attached agents ({skill.attached_agents.length})
-        </Typography>
+        <Typography variant="h6">Attached agents</Typography>
+        <Typography variant="subtitle2">Yours</Typography>
         {skill.attached_agents.length === 0 ? (
           <Typography variant="body2" sx={{ color: "text.secondary" }}>
-            Not attached to any agent yet. Open one of your agents to attach this skill.
+            None of your agents yet. Open an agent&apos;s Skills section to attach it.
           </Typography>
         ) : (
-          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
-            {skill.attached_agents.map((agent) => (
-              <Chip
-                key={agent.id}
-                component={RouterLink}
-                to={agentPath(agent.id)}
-                clickable
-                label={
-                  agent.controller_supports_skills === false
-                    ? `${agent.display_name || agent.name} · not active yet`
-                    : agent.display_name || agent.name
-                }
-                color={agent.controller_supports_skills === false ? "warning" : "default"}
-                variant="outlined"
-              />
-            ))}
-          </Stack>
+          <SkillAgentChips agents={skill.attached_agents} />
+        )}
+        {/* Counts only: other people's agents are not the owner's to see. */}
+        {shared && (
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
+            {othersAgents(skill) > 0 ? (
+              <>
+                Other people&apos;s:{" "}
+                <Box component="strong" sx={{ color: "text.primary" }}>
+                  {othersText(skill, { other: false })}
+                </Box>
+              </>
+            ) : (
+              "No one else has attached it yet."
+            )}
+          </Typography>
         )}
       </Stack>
 
@@ -432,31 +671,17 @@ export default function SkillDetailPage() {
         </DialogActions>
       </Dialog>
 
-      <Dialog
-        open={deleteOpen}
-        onClose={() => {
-          if (!deleting) setDeleteOpen(false);
-        }}
-        maxWidth="xs"
-        fullWidth
-      >
-        <DialogTitle>Delete skill</DialogTitle>
-        <DialogContent>
-          <Typography variant="body2">
-            {skill.attached_agents.length > 0
-              ? `Delete "${skill.title}" and detach it from ${skill.attached_agents.length} ${skill.attached_agents.length === 1 ? "agent" : "agents"}?`
-              : `Delete "${skill.title}"? This cannot be undone.`}
-          </Typography>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setDeleteOpen(false)} disabled={deleting}>
-            Cancel
-          </Button>
-          <Button color="error" variant="contained" onClick={handleDelete} disabled={deleting}>
-            {deleting ? "Deleting…" : "Delete"}
-          </Button>
-        </DialogActions>
-      </Dialog>
+      {asked && (
+        <ConfirmDialog
+          open={askOpen}
+          title={asked.question.title}
+          description={asked.question.description}
+          confirmLabel={asked.question.confirmLabel}
+          tone={asked.question.tone}
+          onConfirm={handleAnswer}
+          onClose={() => setAskOpen(false)}
+        />
+      )}
 
       <Dialog
         open={reimportUnsavedOpen}
@@ -484,6 +709,8 @@ export default function SkillDetailPage() {
           </Button>
         </DialogActions>
       </Dialog>
+
+      <SuccessSnackbar message={notice} onClose={() => setNotice(null)} />
 
       {reimportOpen && (
         <ImportSkillDialog

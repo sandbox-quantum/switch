@@ -177,6 +177,7 @@ EXPORTED: dict[str, Scope] = {
     "skills": "workspace",
     "user_skills": "workspace",
     "skill_files": "workspace",
+    "skill_removal_notices": "workspace",
     "skill_blobs": "workspace",
     "templates": "workspace",
     "template_installs": "workspace",

@@ -132,6 +132,7 @@ from switch_core.db.stores.hosted_machine_store import lock_claims
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.retention_store import RetentionStore
 from switch_core.db.stores.skill_blob_store import PostgresSkillBlobStore
+from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.invitation_revocation import revoke_invitations_made_by
 from switch_core.organization_admin_notices import (
@@ -140,6 +141,7 @@ from switch_core.organization_admin_notices import (
     OrganizationAdminNotices,
     Person,
 )
+from switch_core.skill_delivery import restart_agents_on_commit
 from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.visibility.hosted_migration import (
     hand_over_leftovers,
@@ -187,6 +189,11 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     ("agents", "owner_id"): "deleted",
     ("skills", "created_by"): "cleared",
     ("user_skills", "owner_id"): "deleted",
+    # A copy somebody else kept of this person's shared skill stays theirs; the
+    # pointer back to the original owner goes with the account.
+    ("user_skills", "kept_from_owner_id"): "database clears",
+    # What they were told about a skill a workspace admin removed goes with them.
+    ("skill_removal_notices", "user_id"): "database cascades",
     ("rooms", "created_by"): "cleared",
     ("rooms", "owner_id"): "cleared",
     ("rooms", "frozen_by"): "database clears",
@@ -1690,6 +1697,10 @@ class AccountDeletion:
             .values(created_by=None)
         )
         tenant_id = require_tenant_id()
+        # Other people whose agents use a skill of theirs keep a copy of it
+        # before the skills go; those agents carry on as they were.
+        restart = await SkillStore().stop_sharing_for_owner(session, user_id, "deleted")
+        await restart_agents_on_commit(session, tenant_id, restart)
         skill_blob_rows = await session.execute(
             select(SkillFile.content_sha256)
             .join(Skill, Skill.id == SkillFile.skill_id)
