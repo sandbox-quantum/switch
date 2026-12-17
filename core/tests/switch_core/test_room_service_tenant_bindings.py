@@ -65,6 +65,7 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.client_store import ClientStore
+from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.tenant_store import TenantStore
 from switch_core.room_service import (
@@ -938,7 +939,12 @@ class _ScopedFakeSession:
     async def scalar(self, *_: Any) -> int:
         return 0
 
-    async def get(self, model: Any, ident: str) -> Any:
+    async def execute(self, *_args: Any, **_kwargs: Any) -> Any:
+        return None
+
+    async def get(
+        self, model: Any, ident: str, *, populate_existing: bool = False
+    ) -> Any:
         return self._rows.get((model, ident))
 
 
@@ -1534,3 +1540,48 @@ class TestRoomGroupFilingCrossTenantIsolation:
                 acting_is_admin=True,
             )
         assert rows[(Room, "room-zero")].group_id == "group-zero"
+
+    async def test_room_group_store_refuses_cross_tenant_groups(self) -> None:
+        _, _, seen_tenants, _, rows = self._make_service()
+        rows[(Room, "room-tenantless")] = SimpleNamespace(
+            id="room-tenantless",
+            name="Room X",
+            group_id=None,
+        )
+        session = _ScopedFakeSession(seen_tenants, rows)
+        group_store = RoomGroupStore()
+
+        with tenant_scope(TENANT_ZERO_ID):
+            assert (
+                await group_store.get(session, "group-zero")
+                is rows[(RoomGroup, "group-zero")]
+            )  # type: ignore[arg-type]
+            for bad_group in ("group-b", "group-tenantless", "no-such-group"):
+                assert await group_store.get(session, bad_group) is None  # type: ignore[arg-type]
+                with pytest.raises(
+                    ValueError, match=f"Parent group not found: {bad_group}"
+                ):
+                    await group_store.create(
+                        session,  # type: ignore[arg-type]
+                        name="Child",
+                        description=None,
+                        color=None,
+                        parent_group_id=bad_group,
+                    )
+                with pytest.raises(
+                    ValueError, match=f"Room group not found: {bad_group}"
+                ):
+                    await group_store.update_fields(
+                        session,  # type: ignore[arg-type]
+                        bad_group,
+                        name="Renamed",
+                    )
+                assert await group_store.delete(session, bad_group) is False  # type: ignore[arg-type]
+
+            with pytest.raises(ValueError, match="Room not found: room-tenantless"):
+                await RoomStore().set_group(
+                    session,  # type: ignore[arg-type]
+                    "room-tenantless",
+                    "group-zero",
+                    acting_is_admin=True,
+                )

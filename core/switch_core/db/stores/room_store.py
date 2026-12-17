@@ -1842,7 +1842,7 @@ class RoomStore:
         room itself is the caller's job."""
         tenant_id = require_tenant_id()
         room = await session.get(Room, room_id)
-        if room is None or getattr(room, "tenant_id", tenant_id) != tenant_id:
+        if room is None or getattr(room, "tenant_id", None) != tenant_id:
             raise ValueError(f"Room not found: {room_id}")
         if group_id is not None and group_id != room.group_id:
             require_group_filing(acting_is_admin)
@@ -1864,8 +1864,8 @@ class RoomStore:
         """Assign many rooms to a group (or `None` for standalone) in one UPDATE.
 
         Putting rooms in a group needs a workspace admin
-        (`require_group_filing`). The caller is responsible for validating the
-        group and authorizing the rooms. Returns the number of rows updated.
+        (`require_group_filing`). The caller is responsible for authorizing the
+        rooms. Returns the number of rows updated.
         """
         tenant_id = require_tenant_id()
         if group_id is not None:

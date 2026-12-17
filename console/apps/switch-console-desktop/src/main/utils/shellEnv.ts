@@ -67,7 +67,12 @@ function isSocketFile(filePath: string): boolean {
     if (stats.isSymbolicLink() || !stats.isSocket()) {
       return false;
     }
-    if (stats.uid !== currentUid || (stats.mode & 0o002) !== 0) {
+    if (stats.uid !== currentUid) {
+      return false;
+    }
+    // Reject world-writable sockets when the parent directory is accessible to
+    // other users (macOS launchd creates `Listeners` as 0666 inside a 0700 dir).
+    if ((dirStats.mode & 0o077) !== 0 && (stats.mode & 0o002) !== 0) {
       return false;
     }
 

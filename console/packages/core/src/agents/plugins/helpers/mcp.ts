@@ -24,7 +24,9 @@ function getNestedValue(obj: Record<string, unknown>, path: string): unknown {
 
 function setNestedValue(obj: Record<string, unknown>, path: string, value: unknown): void {
   const keys = path.split('.');
-  if (!keys.every(isSafeKey)) return;
+  if (!keys.every(isSafeKey)) {
+    throw new Error(`Unsafe nested key path: ${path}`);
+  }
   const last = keys.pop()!;
   const target = keys.reduce<Record<string, unknown>>((cur, key) => {
     if (!Object.hasOwn(cur, key) || cur[key] == null || typeof cur[key] !== 'object') {

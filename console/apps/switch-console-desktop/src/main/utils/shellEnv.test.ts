@@ -188,4 +188,26 @@ describe.skipIf(process.platform === 'win32')('detectSshAuthSock on POSIX', () =
 
     expect(detectSshAuthSock()).toBeUndefined();
   });
+
+  it('accepts a 0666 socket inside a 0700 user-owned directory (macOS launchd pattern)', async () => {
+    const agentDir = path.join(fakeTmp, 'ssh-0123456789');
+    fs.mkdirSync(agentDir, { mode: 0o700 });
+    fs.chmodSync(agentDir, 0o700);
+    const sockPath = path.join(agentDir, 'agent.100');
+    servers.push(await listenUnixSocket(sockPath));
+    fs.chmodSync(sockPath, 0o666);
+
+    expect(detectSshAuthSock()).toBe(sockPath);
+  });
+
+  it('rejects a world-writable socket inside a traversable (0755) directory', async () => {
+    const agentDir = path.join(fakeTmp, 'ssh-0123456789');
+    fs.mkdirSync(agentDir, { mode: 0o755 });
+    fs.chmodSync(agentDir, 0o755);
+    const sockPath = path.join(agentDir, 'agent.100');
+    servers.push(await listenUnixSocket(sockPath));
+    fs.chmodSync(sockPath, 0o666);
+
+    expect(detectSshAuthSock()).toBeUndefined();
+  });
 });

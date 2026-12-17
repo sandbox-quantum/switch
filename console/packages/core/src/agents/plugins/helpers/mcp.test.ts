@@ -271,7 +271,9 @@ describe('createMcpAdapter prototype pollution protection', () => {
       });
       const fs = createMemoryFs({ 'mcp.json': jsonFile({}) });
 
-      await adapter.writeServers(fs, [{ name: 'test', command: 'npx' }]);
+      await expect(adapter.writeServers(fs, [{ name: 'test', command: 'npx' }])).rejects.toThrow(
+        /Unsafe nested key path/
+      );
       await adapter.removeServer(fs, 'test');
 
       expect(({} as Record<string, unknown>).polluted).toBeUndefined();
