@@ -687,13 +687,14 @@ def test_a_cluster_without_the_list_grant_gets_exactly_todays_reads(
         assert server.count("get_scale") == 40 and server.count("get") == 40
 
     server.list_allowed = (
-        True  # once granted, the next try lists, and the round reads no box by name
+        True  # once granted, the next try lists, and the round reads no steady box by name
     )
     server.box(ns(5))["status"]["readyReplicas"] = 1  # the box started above has come up
     clock.now += RETRY_REFUSED_S
     server.calls.clear()
     workers.run_round()
-    assert server.calls == [("list", "")]
+    # Only the box that came up, last reported provisioning, is confirmed by name before it's reported running.
+    assert server.calls[0] == ("list", "") and {n for _, n in server.by_name()} == {ns(5)}
 
 
 class Codes:
@@ -1067,3 +1068,157 @@ def test_a_woken_box_is_running_within_one_fast_pass_of_coming_ready():
     clock.now += 2
     workers.fast_tick(tick())
     assert _reports(core, 4)[-1] == "running"
+
+
+# ---- a box woken after the list was taken, then put back to sleep within the minute ----
+
+
+def _scale_writes(server: ApiServer, i: int) -> int:
+    return sum(1 for kind, n in server.calls if kind == "patch_scale" and n == ns(i))
+
+
+@pytest.mark.parametrize("woken_by", ["round", "fast pass"])
+def test_a_box_woken_since_the_list_then_put_to_sleep_is_never_stopped_from_the_list(woken_by):
+    """The lane: the list is taken while box 4 sleeps; it's woken (by a full round or a fast pass); within the minute
+    Core asks it to sleep again. The list still says asleep, so deciding on it reported `stopped` at once, with the pod
+    running, and wrote the scale-down a minute later. Any state that differs from the last one reported is confirmed
+    by name; a box written since the list is read by name; and the scale-down is written in the next fast pass."""
+    boxes, box_map, core = fleet(20, asleep=frozenset({4}))
+    core.listed[4]["desired_state"] = "stopped"
+    clock = Clock()
+    server = ApiServer(boxes)
+    workers = Workers(core, ScalerKube(server, clock), lambda: box_map, SCALER)
+    tick = _Ticks()
+    workers.run_round()  # the list: box 4 asleep
+    workers.fast_tick(tick())
+    _wants(core, 4, "running")
+    if woken_by == "round":
+        clock.now += 10
+        workers.run_round()
+    else:
+        workers.fast_tick(tick())
+    box = server.box(ns(4))
+    assert box["spec"]["replicas"] == 1
+    box["status"] = {"readyReplicas": 1, "replicas": 1}  # up and running
+    clock.now += 2
+    workers.fast_tick(tick())
+    workers.run_round()
+    assert _reports(core, 4)[-1] == "running"
+    # Core asks it to sleep, inside the list's minute. A full round may come before the fast pass sees it.
+    _wants(core, 4, "stopped")
+    server.calls.clear()
+    clock.now += 10
+    workers.run_round()
+    assert "stopped" not in _reports(core, 4)[-1:]
+    workers.fast_tick(tick())
+    assert box["spec"]["replicas"] == 0 and _scale_writes(server, 4) == 1
+    assert _reports(core, 4)[-1] == "stopping"
+    for _ in range(3):
+        clock.now += 2
+        workers.fast_tick(tick())
+        workers.run_round()
+        assert _reports(core, 4)[-1] == "stopping"  # its pod is still there
+    box["status"] = {"readyReplicas": 0, "replicas": 0}
+    workers.fast_tick(tick())
+    assert _reports(core, 4)[-1] == "stopped"
+
+
+def test_a_round_on_a_list_from_before_a_scale_down_written_in_a_fast_pass_reads_by_name():
+    boxes, box_map, core = fleet(20)
+    clock = Clock()
+    server = ApiServer(boxes)
+    workers = Workers(core, ScalerKube(server, clock), lambda: box_map, SCALER)
+    tick = _Ticks()
+    workers.run_round()
+    workers.fast_tick(tick())
+    _wants(core, 6, "stopped")
+    workers.fast_tick(tick())  # scaled down by the fast pass
+    server.box(ns(6))["status"] = {"readyReplicas": 0, "replicas": 1}
+    server.calls.clear()
+    clock.now += 10
+    workers.run_round()  # the list still says running: box 6 is read by name, and only it
+    assert {n for _, n in server.by_name()} == {ns(6)}
+    assert _reports(core, 6)[-1] == "stopping"
+
+
+def test_a_list_begun_before_a_wake_and_handed_over_after_it_never_reports_the_box_stopped():
+    """As on the lane, with the list in the background: a LIST begins while box 4 sleeps, the box is woken while it
+    runs, and the list is handed over after, still saying asleep. Core then asks the box to sleep: it's confirmed by
+    name, scaled down in that round, and `stopped` only once its pod is gone."""
+    boxes, box_map, core = fleet(20, asleep=frozenset({4}))
+    core.listed[4]["desired_state"] = "stopped"
+    clock = Clock()
+    server = SlowServer(boxes)
+    kube = ScalerKube(server)
+    kube._lister = BoxLister(
+        kube.open_list, clock, every_s=LIST_EVERY_S, stale_s=LIST_STALE_S, background=True
+    )
+    workers = Workers(core, kube, lambda: box_map, SCALER)
+    tick = _Ticks()
+    workers.run_round()
+    workers.fast_tick(tick())
+    clock.now += LIST_EVERY_S
+    server.go.clear()
+    server.listing.clear()
+    workers.run_round()  # the next list begins, box 4 asleep
+    assert server.listing.wait(5)
+    snapshot_of_4 = copy.deepcopy(server.box(ns(4)))
+    _wants(core, 4, "running")
+    workers.fast_tick(tick())  # woken while the list runs
+    box = server.box(ns(4))
+    assert box["spec"]["replicas"] == 1
+    box["status"] = {"readyReplicas": 1, "replicas": 1}
+    # The list answers as of when it began: box 4 asleep.
+    server.objects[(ns(4), "box")] = snapshot_of_4
+    server.go.set()
+    kube._lister.wait(10)
+    server.objects[(ns(4), "box")] = box
+    workers.fast_tick(tick())
+    assert _reports(core, 4)[-1] == "running"
+    _wants(core, 4, "stopped")
+    clock.now += 10
+    workers.run_round()  # on the list from before the wake
+    assert _reports(core, 4)[-1] != "stopped"
+    assert box["spec"]["replicas"] == 0  # scaled down now, not a minute later
+    clock.now += 10
+    workers.run_round()
+    assert _reports(core, 4)[-1] == "stopping"
+    box["status"] = {"readyReplicas": 0, "replicas": 0}
+    workers.fast_tick(tick())
+    assert _reports(core, 4)[-1] == "stopped"
+
+
+def test_a_box_written_since_the_list_began_is_read_by_name_even_with_no_report_to_compare():
+    """Core didn't take the box's last report (so there's nothing to compare the list with): a box this scaler wrote
+    after the list began is still never decided on the list."""
+    boxes, box_map, core = fleet(20, asleep=frozenset({4}))
+    core.listed[4]["desired_state"] = "stopped"
+    clock = Clock()
+    server = SlowServer(boxes)
+    kube = ScalerKube(server)
+    kube._lister = BoxLister(
+        kube.open_list, clock, every_s=LIST_EVERY_S, stale_s=LIST_STALE_S, background=True
+    )
+    workers = Workers(core, kube, lambda: box_map, SCALER)
+    tick = _Ticks()
+    workers.run_round()
+    workers.fast_tick(tick())
+    clock.now += LIST_EVERY_S
+    server.go.clear()
+    server.listing.clear()
+    workers.run_round()
+    assert server.listing.wait(5)
+    asleep = copy.deepcopy(server.box(ns(4)))
+    _wants(core, 4, "running")
+    workers.fast_tick(tick())  # woken while the list runs
+    box = server.box(ns(4))
+    box["status"] = {"readyReplicas": 1, "replicas": 1}
+    server.objects[(ns(4), "box")] = asleep
+    server.go.set()
+    kube._lister.wait(10)
+    server.objects[(ns(4), "box")] = box
+    _wants(core, 4, "stopped")
+    workers._observed.clear()  # no report taken to compare with
+    clock.now += 10
+    workers.run_round()
+    assert _reports(core, 4)[-1] == "stopping" and box["spec"]["replicas"] == 0

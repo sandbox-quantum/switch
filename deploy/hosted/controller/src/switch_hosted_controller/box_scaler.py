@@ -633,9 +633,16 @@ def reconcile_once(
             if reported_missing is not None:
                 reported_missing.pop(machine_id, None)  # there again: a later loss is reported anew
             action, observed = _decide(kube, namespace, desired, replicas, ready)
-            if (action or observed in ("provisioning", "stopping")) and _listed(kube, namespace):
-                # From the LIST, which can be a minute old: a box to be written, or one changing state (coming up or
-                # going down, whose report Core waits on), is read again by name and decided on that.
+            reported = _reported_state(last_observed, machine_id)
+            changing = (
+                action
+                or observed in ("provisioning", "stopping")
+                or (reported is not None and reported != observed)
+            )
+            if changing and _listed(kube, namespace):
+                # From the LIST, which can be a minute old: a box to be written, one changing state (coming up or
+                # going down, whose report Core waits on), or one the list shows other than it was last reported (woken
+                # or stopped since the list began), is read again by name and decided on that.
                 replicas, ready = kube.scale_now(namespace)  # type: ignore[attr-defined]
                 action, observed = _decide(kube, namespace, desired, replicas, ready)
             if action == "scale_up":
@@ -876,6 +883,12 @@ def run(
         sleep(interval)
 
 
+def _reported_state(last_observed: dict[str, str] | None, machine_id: str) -> str | None:
+    """The state last reported to Core for the box and taken (`_report_key`'s first part), or None."""
+    key = None if last_observed is None else last_observed.get(machine_id)
+    return None if key is None else key.split("@", 1)[0].split(":", 1)[0]
+
+
 def _decide(
     kube: Any, namespace: str, desired: str, replicas: int, ready: int
 ) -> tuple[str | None, str]:
@@ -1000,12 +1013,23 @@ class KubeApi:
     def from_listing(self, namespace: str) -> bool:
         """Whether `scale` answers this box from the round's LIST, so a write needs a fresh read first."""
         listed = getattr(self, "_listed", None)
-        return listed is not None and namespace in listed
+        return (
+            listed is not None and namespace in listed and not self._written_since_list(namespace)
+        )
+
+    def _written_since_list(self, namespace: str) -> bool:
+        """Whether this scaler wrote the box's replicas at or after the LIST behind the round's snapshot began: the
+        snapshot may show it as it was before (a box woken or stopped while the LIST ran)."""
+        lister = getattr(self, "_lister", None)
+        written = getattr(self, "_written_at", {}).get(namespace)
+        listed_at = lister.listed_at if lister is not None else None
+        return written is not None and (listed_at is None or written >= listed_at)
 
     def scale(self, namespace: str) -> tuple[int, int]:
         listed = getattr(self, "_listed", None)
         sts = None if listed is None else listed.get(namespace)
-        if sts is None:  # not listed (no LIST this round, or a box made since): read by name
+        if sts is None or self._written_since_list(namespace):
+            # Not listed (no LIST this round, or a box made since), or written since the LIST began: read by name.
             return self.scale_now(namespace)
         spec = int((sts.get("spec") or {}).get("replicas") or 0)
         ready = int((sts.get("status") or {}).get("readyReplicas") or 0)
@@ -1045,6 +1069,18 @@ class KubeApi:
         return self._template_images.get(namespace)
 
     def set_replicas(self, namespace: str, replicas: int) -> None:
+        lister = getattr(self, "_lister", None)
+        if lister is not None:
+            written: dict[str, float] | None = getattr(self, "_written_at", None)
+            if written is None:
+                written = {}
+                self._written_at = written
+            listed_at = lister.listed_at
+            for gone in [
+                ns for ns, at in written.items() if listed_at is not None and at < listed_at
+            ]:
+                del written[gone]  # the snapshot now begins after that write: it shows it
+            written[namespace] = lister.now()
         self._call(
             "PATCH",
             f"/apis/apps/v1/namespaces/{namespace}/statefulsets/{BOX}/scale",

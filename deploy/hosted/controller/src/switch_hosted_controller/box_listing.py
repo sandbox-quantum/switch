@@ -312,6 +312,16 @@ class BoxLister:
         self._served = True
         return self._serve(now)
 
+    @property
+    def listed_at(self) -> float | None:
+        """When the LIST behind the snapshot `read` last answered with began, on this lister's clock (a box written
+        at or after it may be older in the snapshot than in the cluster); None without one."""
+        with self._lock:
+            return self._read_at if self._snapshot is not None else None
+
+    def now(self) -> float:
+        return self._clock()
+
     def wait(self, timeout: float | None = None) -> None:
         """Until the LIST running in the background, if any, has finished (for tests and a clean stop)."""
         thread = self._thread
