@@ -18,10 +18,11 @@ from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import exc as sa_exc
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.collaboration import lifecycle_service as lifecycle_module
+from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.bridges.collaboration.models import BridgeCredentialError
 from switch_core.db.models import CollaborationBridge, Room, Tenant
@@ -381,6 +382,65 @@ async def test_a_bridge_that_crashed_after_its_adapter_started_stops_it(
 
         assert len(started) == 2
         assert stopped == [started[0]]
+    finally:
+        await service.stop_all()
+
+
+async def test_a_crashed_bridges_adapter_saves_its_state_as_it_stops(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The database blipped after a Signal adapter had handled some events.
+    The stream position it saves as it stops has to land, or the bridge
+    tried in its place reads those events again: stopped while the bridge
+    is still its running one, as a deliberate stop does."""
+    monkeypatch.setattr(lifecycle_module, "STOP_GRACE_SECONDS", 0.01)
+    saves: list[BaseException | None] = []
+    failures = [BridgeCredentialError("refused")]
+
+    class _Keeping(_StubAdapter):
+        persists_adapter_state = True
+
+        def __init__(self, *, config: object) -> None:
+            PlatformAdapter.__init__(self)
+            self._config = config
+
+        async def stop(self, *a: object, **k: object) -> None:
+            try:
+                await self.save_adapter_state({"position": "after"})
+            except Exception as exc:
+                saves.append(exc)
+                return
+            saves.append(None)
+
+    async def start(self: CollaborationCore) -> None:
+        await self._adapter.start()  # type: ignore[call-arg]
+        if failures:
+            raise failures.pop(0)
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(lifecycle_module.CollaborationCore, "start", start)
+    bridge_id = await _bridge(session_factory)
+    service = _service(session_factory)
+    service.register_adapter("mattermost", _Keeping, _StubConfig)
+    # The only process holds every bridge, surely.
+    monkeypatch.setattr(service._owned, "surely_holds", lambda key: True, raising=False)
+    try:
+        await service.start(bridge_id)
+        for _ in range(100):
+            if saves:
+                break
+            await asyncio.sleep(0.01)
+
+        assert saves == [None]
+        async with session_factory() as session:
+            stored = await session.scalar(
+                select(CollaborationBridge.adapter_state).where(
+                    CollaborationBridge.id == bridge_id
+                )
+            )
+        assert stored == {"position": "after"}
+        assert service._running(bridge_id) is None
     finally:
         await service.stop_all()
 

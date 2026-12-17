@@ -122,11 +122,11 @@ from switch_core.bridges.collaboration.signal.config import (
 )
 from switch_core.bridges.collaboration.signal.daemon import (
     INVALID_PARAMS,
-    RPC_ANSWER_LIMIT,
     STREAM_READ_TIMEOUT,
     SignalAccountSession,
     SignalAnswerLost,
     SignalAnswerTooLarge,
+    SignalAnswerUnreadable,
     SignalDaemon,
     SignalDaemonError,
     SignalDaemonUnauthorized,
@@ -246,6 +246,19 @@ AccountHolder = Literal["this_connection", "nobody", "another_connection"]
 
 #: What a `getAttachment` answer carries besides the file's base64.
 _ATTACHMENT_ANSWER_OVERHEAD = 4096
+
+#: The calls that send something to someone from the account.
+_SENDS = frozenset(
+    {
+        "send",
+        "sendReaction",
+        "sendReceipt",
+        "sendTyping",
+        "remoteDelete",
+        "sendPollCreate",
+        "sendPollTerminate",
+    }
+)
 
 
 class SignalAccountUnavailable(BridgeOperationError):
@@ -488,13 +501,19 @@ class SignalAdapter(PlatformAdapter):
     def classify_refusal(cls, exc: BaseException) -> RefusalKind:
         """An unregistered recipient or a group the account is out of is
         "permanent", so the room isn't held retrying it; an announcement-only
-        group "bounded"; a rate limit or a failure on the way "transient"."""
+        group "bounded"; a rate limit or a failure on the way "transient".
+        A call signal-cli may have carried out already is "permanent" too:
+        its answer was lost on the way (`SignalAnswerLost`) or could not be
+        read once it came (`SignalAnswerUnreadable`), and making it again
+        could post the same message twice."""
         seen: BaseException | None = exc
         while seen is not None:
             if isinstance(seen, RichContentThrottled | SignalThrottled):
                 return "transient"
             if isinstance(seen, SignalRefused):
                 return seen.kind
+            if isinstance(seen, SignalAnswerLost | SignalAnswerUnreadable):
+                return "permanent"
             seen = seen.__cause__
         return "transient"
 
@@ -924,11 +943,12 @@ class SignalAdapter(PlatformAdapter):
                 )
                 self._use_account(self._config.account, self._config.number)
                 return True
-            self._account_missing()
             self._session = None
+            await self._account_missing()
             return False
         self._attentions.pop("link_again", None)
         self._use_account(found.aci, found.number or self._config.number)
+        await self._daemon_answered(has_account=True)
         return True
 
     def _use_account(self, aci: str, number: str | None) -> None:
@@ -1004,7 +1024,7 @@ class SignalAdapter(PlatformAdapter):
                 self._config.account,
             )
 
-    def _account_missing(self) -> None:
+    async def _account_missing(self) -> None:
         """An own connection's daemon has lost the account: unlinked from the
         phone, or its files gone."""
         if self._config.shared:
@@ -1023,24 +1043,59 @@ class SignalAdapter(PlatformAdapter):
         logger.warning(
             "Own signal-cli daemon no longer has account %s", self._config.account
         )
+        await self._daemon_answered(has_account=False)
+
+    async def _daemon_answered(self, *, has_account: bool) -> None:
+        """An own daemon answered whether it has the account, so it takes
+        Switch's secret and Host, and a note saying it doesn't is wrong now.
+        Without the account, linking it again (`link_again`) is the one thing
+        to do and the stream can't open until then, so no note about the
+        stream stands beside it and its failures start over. With it, whether
+        the stream works is the stream's to show (`_stream_open`): the
+        daemon answering a call says nothing about its event stream. A stream
+        that stopped stays said. Kept by the listening copy, which stores
+        what quiet copies say."""
+        if self._config.shared or not self._listening:
+            return
+        if not has_account:
+            self._stream_failures = 0
+        stale = (
+            {"unauthorized", "host_refused"}
+            if has_account
+            else {"unauthorized", "host_refused", "unreachable"}
+        )
+        stored = self.adapter_state.get("stream_trouble")
+        if self._stream_trouble in stale or (
+            self._stream_trouble is None and stored in stale
+        ):
+            logger.info(
+                "Own signal-cli daemon answered for account %s; its stream is no "
+                "longer said to be %s",
+                self._config.account,
+                self._stream_trouble or stored,
+            )
+            await self._set_stream_trouble(None)
 
     # ── The confirmation ─────────────────────────────────────────────────────
 
     async def _load_confirmation(self) -> None:
         """Run if the phone confirmed this account; otherwise make a code for
         it to send, and stay paused until it does. An own daemon's account
-        with no phone at all is confirmed as it is (`_only_on_signal_cli`)."""
+        with no phone at all is confirmed as it is (`_only_on_signal_cli`).
+        Nothing is taken from it once the account changed while it ran
+        (`_use_account`): that one is loaded afresh."""
+        aci = self._aci
         stored = self.adapter_state.get("confirmation")
         if (
             isinstance(stored, Mapping)
-            and stored.get("account") == self._aci
+            and stored.get("account") == aci
             and isinstance(stored.get("code"), str)
         ):
             confirmation: dict[str, object] = dict(stored)
         else:
             confirmation = {
                 "code": f"{secrets.randbelow(1_000_000):06d}",
-                "account": self._aci,
+                "account": aci,
                 "issued_at": datetime.now(UTC).isoformat(),
                 "confirmed_at": None,
             }
@@ -1049,10 +1104,14 @@ class SignalAdapter(PlatformAdapter):
             logger.info(
                 "Signal account %s is registered on signal-cli itself, with no "
                 "other device to send a code from; taken as confirmed",
-                self._aci,
+                aci,
             )
+        if self._aci != aci:
+            return
         if confirmation != stored:
             await self._save_state(confirmation=confirmation)
+        if self._aci != aci:
+            return
         self._confirmed = bool(confirmation.get("confirmed_at"))
         self._confirmation_loaded = True
 
@@ -1155,13 +1214,14 @@ class SignalAdapter(PlatformAdapter):
         while True:
             self._stream_opened = False
             try:
-                await self._until_held()
-                await self._until_installed()
+                await self._until_clear_to_read()
                 if self._session is None and not await self._resolve_account():
                     await asyncio.sleep(backoff)
                     backoff = min(backoff * 2, self.max_backoff_seconds * 10)
                     continue
-                assert self._session is not None
+                session = self._session
+                if session is None:
+                    continue
                 if not self._confirmation_loaded:
                     try:
                         await self._load_confirmation()
@@ -1174,10 +1234,17 @@ class SignalAdapter(PlatformAdapter):
                         await asyncio.sleep(backoff)
                         backoff = min(backoff * 2, self.max_backoff_seconds)
                         continue
+                    # Looking for the account in the background
+                    # (`_look_for_account_soon`) may have dropped or
+                    # replaced the session meanwhile.
+                    if self._session is not session:
+                        continue
+                if not self.still_holds():
+                    continue
                 if self._confirmed:
                     self._schedule_sweep()
                 async with contextlib.aclosing(
-                    self._session.events(self._last_event_id)
+                    session.events(self._last_event_id)
                 ) as events:
                     await self._read_stream(events)
             except asyncio.CancelledError:
@@ -1185,8 +1252,8 @@ class SignalAdapter(PlatformAdapter):
             except SignalDaemonError as exc:
                 logger.warning("Signal event stream failed: %s", exc)
                 if exc.code == 400 and not self._config.shared:
-                    self._account_missing()
                     self._session = None
+                    await self._account_missing()
                 else:
                     await self._stream_failed(exc)
             except httpx.ReadTimeout as exc:
@@ -1213,9 +1280,7 @@ class SignalAdapter(PlatformAdapter):
         reach here, and would otherwise stay open on them for good."""
         account = self._aci
         opened_at = time.monotonic()
-        # An own daemon is asked at the first check too: its answer, while
-        # the stream is still open, is the first sign the stream works.
-        checked_at = opened_at - self.account_check_seconds
+        checked_at = opened_at
         reading = asyncio.create_task(_next_event(events))
         try:
             while True:
@@ -1247,8 +1312,7 @@ class SignalAdapter(PlatformAdapter):
                         and now - checked_at >= self.account_check_seconds
                     ):
                         checked_at = now
-                        if await self._check_account(account) and not reading.done():
-                            await self._stream_open()
+                        await self._check_account(account)
                     continue
                 event = reading.result()
                 if event is None:
@@ -1265,12 +1329,14 @@ class SignalAdapter(PlatformAdapter):
             reading.cancel()
             await asyncio.gather(reading, return_exceptions=True)
 
-    async def _check_account(self, account: str | None) -> bool:
-        """Whether an own daemon says it still has the account an open stream
-        is for (`_resolve_account`, which drops the session when it is gone).
-        After the phone unlinks the device, signal-cli keeps the stream going
-        on keepalives, and only its account list says the account is gone. A
-        failure to ask is logged and the stream left open."""
+    async def _check_account(self, account: str | None) -> None:
+        """Ask an own daemon whether it still has the account an open stream
+        is for (`_resolve_account`, which drops the session when it is gone,
+        and the stream with it). After the phone unlinks the device,
+        signal-cli keeps the stream going on keepalives, and only its account
+        list says the account is gone. Its answer says nothing of whether the
+        stream works, which only the stream shows (`_stream_open`). A failure
+        to ask is logged and the stream left open."""
         try:
             await self._resolve_account()
         except (SignalDaemonError, httpx.HTTPError, OutboundURLRefused) as exc:
@@ -1279,8 +1345,6 @@ class SignalAdapter(PlatformAdapter):
                 account,
                 exc,
             )
-            return False
-        return self._session is not None and self._aci == account
 
     async def _stream_failed(self, exc: Exception) -> None:
         """A try to open or read the stream failed. A refused secret or Host
@@ -1295,22 +1359,22 @@ class SignalAdapter(PlatformAdapter):
             await self._set_stream_trouble("unreachable")
 
     async def _stream_open(self) -> None:
-        """The stream carried an event, stayed open long enough to count as
-        open (`stream_settles_seconds`), or its own daemon answered for the
-        account while it was open."""
+        """The stream carried an event, or stayed open long enough to count
+        as open (`stream_settles_seconds`): only the stream itself says it
+        works."""
         self._stream_opened = True
         self._stream_failures = 0
+        if self._stream_trouble is not None:
+            logger.info(
+                "The Signal event stream for %s is open again",
+                self._aci or self._config.account,
+            )
         await self._set_stream_trouble(None)
 
     async def _set_stream_trouble(self, trouble: str | None) -> None:
         if trouble != self._stream_trouble:
             self._stream_trouble = trouble
-            if trouble is None:
-                logger.info(
-                    "The Signal event stream for %s is open again",
-                    self._aci or self._config.account,
-                )
-            else:
+            if trouble is not None:
                 logger.error(
                     "The Signal event stream for %s can't be opened (%s); nothing "
                     "sent to the account reaches Switch until it is. Trying again",
@@ -1353,6 +1417,17 @@ class SignalAdapter(PlatformAdapter):
         ):
             return None
         return _STREAM_NOTES.get(trouble)
+
+    async def _until_clear_to_read(self) -> None:
+        """Wait until this process surely holds the bridge (`_until_held`)
+        and, on the official app, its install holds the account
+        (`_until_installed`), both in one go: waiting on the install can
+        outlast the hold, so the hold is asked again after it."""
+        while True:
+            await self._until_held()
+            await self._until_installed()
+            if self.still_holds():
+                return
 
     async def _until_held(self) -> None:
         """Wait, with no stream open, until this process surely holds the
@@ -2198,20 +2273,44 @@ class SignalAdapter(PlatformAdapter):
         method: str,
         params: Mapping[str, object],
         *,
-        answer_limit: int = RPC_ANSWER_LIMIT,
+        answer_limit: int | None = None,
     ) -> object:
+        """A call on the account (`SignalAccountSession.call`). Nothing is
+        sent to anyone from an account still waiting for its phone's
+        confirmation (`_refuse_unconfirmed_send`)."""
         await self._find_lost_account(every=RELINK_CHECK_SECONDS)
+        if method in _SENDS:
+            self._refuse_unconfirmed_send()
         try:
             result = await self._account_session().call(
                 method, params, answer_limit=answer_limit
             )
         except SignalDaemonError as exc:
             if exc.code == INVALID_PARAMS:
-                self._account_missing()
+                await self._account_missing()
             raise
         # The daemon answered for the account, so it has it again.
         self._attentions.pop("link_again", None)
         return result
+
+    def _refuse_unconfirmed_send(self) -> None:
+        """Refuse to send from an account its phone hasn't confirmed: it may
+        be someone's personal Signal, linked by mistake, or an account an
+        edit just moved the connection to. Read from the stored state
+        (`_awaited_confirmation`), which a quiet copy has too. Bounded and
+        not gone, so a room is told and stays linked."""
+        if self._awaited_confirmation() is None:
+            return
+        raise SignalRefused(
+            f"Signal account {self._aci} hasn't been confirmed from its phone",
+            reason=(
+                "this Signal account is waiting to be confirmed from its phone, "
+                "and Switch sends nothing from it until then."
+            ),
+            channel_reachable=False,
+            kind="bounded",
+            gone=False,
+        )
 
     def _target(self, channel_id: str) -> dict[str, object]:
         group_id = _group_id(channel_id)
@@ -2262,7 +2361,7 @@ class SignalAdapter(PlatformAdapter):
         try:
             sent = read_send_result(result)
         except ValueError as exc:
-            raise BridgeOperationError(str(exc)) from exc
+            raise SignalAnswerUnreadable(0, str(exc), None) from exc
         failed = sent.failed
         token = next((r.token for r in failed if r.token), None)
         if token:
@@ -2836,7 +2935,8 @@ class SignalAdapter(PlatformAdapter):
         """Post a card's text. What surely sent nothing is raised as
         `RichContentFailed` (or `RichContentThrottled`), so the card is posted
         again; only a send that may have gone out is raised as itself: an
-        answer lost on the way, or one that named no timestamp."""
+        answer lost on the way, or one signal-cli gave that Switch couldn't
+        read (compressed, too large, not JSON, or naming no timestamp)."""
         try:
             return await self._send_text(channel_id, body, thread_root_id)
         except MessagePartlySent as partial:
@@ -2853,7 +2953,7 @@ class SignalAdapter(PlatformAdapter):
             raise RichContentThrottled(
                 retry_after=busy.retry_after, text=fallback
             ) from busy
-        except SignalAnswerLost:
+        except (SignalAnswerLost, SignalAnswerUnreadable):
             raise
         except (SignalDaemonError, SignalAccountUnavailable, ValueError) as error:
             raise RichContentFailed(

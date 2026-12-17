@@ -22,7 +22,10 @@ enough of them would leave no connection for a send.
 
 Nothing a daemon answers is taken whole on trust, since a workspace's own
 daemon can answer anything: answers must come unencoded (no gzip to inflate),
-and are read up to a size (`RPC_ANSWER_LIMIT`, `EVENT_LIMIT`).
+and each is read only as far as its call can answer (`answer_limit_of`; an
+event, `EVENT_LIMIT`). An answer refused for either came after signal-cli
+carried the call out, so it is `SignalAnswerUnreadable`: a send may have
+gone out.
 
 What a bridge may do with an account goes through `for_account`, which is
 limited to messaging: linking, deleting or re-registering an account is the
@@ -103,10 +106,36 @@ FINISH_LINK_TIMEOUT = 120.0
 #: or load balancer that dropped it.
 STREAM_READ_TIMEOUT = 45.0
 
-#: The most an answer to a call may be, unless the call says otherwise
-#: (`getAttachment` is sized to the file cap). signal-cli's answers are
-#: small, a group or contact list being the largest.
-RPC_ANSWER_LIMIT = 16 * 1024 * 1024
+#: The most an answer to a call is read to. An answer is parsed whole once
+#: read, which takes many times its size in memory, so each call is read
+#: only as far as signal-cli can answer it: little for its version and the
+#: link calls; one result per recipient for anything that sends, a group
+#: having at most 1000 members; a list of the accounts, groups or contacts
+#: it has. A file (`getAttachment`) is sized by its caller to the file cap.
+SMALL_ANSWER_LIMIT = 64 * 1024
+SEND_ANSWER_LIMIT = 1024 * 1024
+LIST_ANSWER_LIMIT = 2 * 1024 * 1024
+_ANSWER_LIMITS: Mapping[str, int] = {
+    "version": SMALL_ANSWER_LIMIT,
+    "startLink": SMALL_ANSWER_LIMIT,
+    "finishLink": SMALL_ANSWER_LIMIT,
+    "deleteLocalAccountData": SMALL_ANSWER_LIMIT,
+    "removeContact": SMALL_ANSWER_LIMIT,
+    "listDevices": SMALL_ANSWER_LIMIT,
+    "getUserStatus": SMALL_ANSWER_LIMIT,
+    "send": SEND_ANSWER_LIMIT,
+    "sendReaction": SEND_ANSWER_LIMIT,
+    "sendReceipt": SEND_ANSWER_LIMIT,
+    "sendTyping": SEND_ANSWER_LIMIT,
+    "remoteDelete": SEND_ANSWER_LIMIT,
+    "sendPollCreate": SEND_ANSWER_LIMIT,
+    "sendPollTerminate": SEND_ANSWER_LIMIT,
+    "updateGroup": SEND_ANSWER_LIMIT,
+    "quitGroup": SEND_ANSWER_LIMIT,
+    "listAccounts": LIST_ANSWER_LIMIT,
+    "listGroups": LIST_ANSWER_LIMIT,
+    "listContacts": LIST_ANSWER_LIMIT,
+}
 #: The most one line, and one event, of an event stream may be. An event is
 #: a message's envelope, never its files.
 EVENT_LIMIT = 4 * 1024 * 1024
@@ -163,7 +192,13 @@ class SignalAnswerLost(SignalDaemonError):
     still have gone out."""
 
 
-class SignalAnswerTooLarge(SignalDaemonError):
+class SignalAnswerUnreadable(SignalDaemonError):
+    """signal-cli answered a call, so carried it out, but the answer is not
+    one Switch reads: compressed, over the size it is read to, or not a
+    JSON-RPC answer. A send may have gone out."""
+
+
+class SignalAnswerTooLarge(SignalAnswerUnreadable):
     """The daemon's answer to a call was over the size it is read to; the
     rest of it was not read."""
 
@@ -195,6 +230,16 @@ class AccountListing:
 
     accounts: list[SignalAccount]
     unreadable: int
+
+
+def answer_limit_of(method: str) -> int:
+    """The most `method`'s answer is read to (`_ANSWER_LIMITS`). Raises
+    `ValueError` for a call whose answer its caller sizes (`getAttachment`)
+    or that has no size here."""
+    limit = _ANSWER_LIMITS.get(method)
+    if limit is None:
+        raise ValueError(f"No answer size for signal-cli's {method}; pass one")
+    return limit
 
 
 def daemon_origin(url: str) -> str:
@@ -323,7 +368,7 @@ class SignalDaemon:
         *,
         account: str | None,
         timeout: float,
-        answer_limit: int = RPC_ANSWER_LIMIT,
+        answer_limit: int,
     ) -> object:
         """Call `method` and return its result, or raise `SignalDaemonError`.
 
@@ -332,7 +377,8 @@ class SignalDaemon:
         holding exactly one account would take it as that one's.
 
         An answer over `answer_limit` bytes raises `SignalAnswerTooLarge`
-        without the rest of it being read.
+        without the rest of it being read; one compressed, or not a JSON-RPC
+        answer, raises `SignalAnswerUnreadable`.
         """
         payload: dict[str, object] = dict(params)
         if account is None:
@@ -373,13 +419,13 @@ class SignalDaemon:
         try:
             body = json.loads(content)
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise SignalDaemonError(
+            raise SignalAnswerUnreadable(
                 response.status_code,
                 f"signal-cli answered {method} with something that is not JSON",
                 None,
             ) from exc
         if not isinstance(body, dict):
-            raise SignalDaemonError(
+            raise SignalAnswerUnreadable(
                 response.status_code,
                 f"signal-cli answered {method} with a JSON-RPC body that is not an object",
                 None,
@@ -430,7 +476,13 @@ class SignalDaemon:
                 yield event
 
     async def version(self) -> str:
-        result = await self.call("version", {}, account=None, timeout=_RPC_TIMEOUT)
+        result = await self.call(
+            "version",
+            {},
+            account=None,
+            timeout=_RPC_TIMEOUT,
+            answer_limit=answer_limit_of("version"),
+        )
         version = result.get("version") if isinstance(result, dict) else None
         if not isinstance(version, str):
             raise SignalDaemonError(0, "signal-cli did not say its version", result)
@@ -439,8 +491,24 @@ class SignalDaemon:
     async def list_accounts(self) -> list[SignalAccount]:
         return (await self.account_listing()).accounts
 
+    async def check_accounts(self) -> list[SignalAccount]:
+        """The accounts, for the check anyone setting up a connection can run
+        against any daemon (`check_own_daemon`): read only to
+        `SMALL_ANSWER_LIMIT`, some hundreds of accounts, more than a
+        workspace's own daemon holds."""
+        return (await self._account_listing(SMALL_ANSWER_LIMIT)).accounts
+
     async def account_listing(self) -> AccountListing:
-        result = await self.call("listAccounts", {}, account=None, timeout=_RPC_TIMEOUT)
+        return await self._account_listing(answer_limit_of("listAccounts"))
+
+    async def _account_listing(self, answer_limit: int) -> AccountListing:
+        result = await self.call(
+            "listAccounts",
+            {},
+            account=None,
+            timeout=_RPC_TIMEOUT,
+            answer_limit=answer_limit,
+        )
         if not isinstance(result, list):
             raise SignalDaemonError(0, "signal-cli listed no accounts", result)
         accounts: list[SignalAccount] = []
@@ -465,7 +533,11 @@ class SignalDaemon:
 
     async def start_link(self) -> str:
         result = await self.call(
-            "startLink", {}, account=None, timeout=_START_LINK_TIMEOUT
+            "startLink",
+            {},
+            account=None,
+            timeout=_START_LINK_TIMEOUT,
+            answer_limit=answer_limit_of("startLink"),
         )
         uri = result.get("deviceLinkUri") if isinstance(result, dict) else None
         if not isinstance(uri, str) or not uri:
@@ -478,6 +550,7 @@ class SignalDaemon:
             {"deviceLinkUri": link_uri, "deviceName": device_name},
             account=None,
             timeout=FINISH_LINK_TIMEOUT,
+            answer_limit=answer_limit_of("finishLink"),
         )
         if not isinstance(result, dict):
             raise SignalDaemonError(
@@ -508,6 +581,7 @@ class SignalDaemon:
                 {"ignoreRegistered": True},
                 account=account,
                 timeout=_RPC_TIMEOUT,
+                answer_limit=answer_limit_of("deleteLocalAccountData"),
             )
         except SignalDaemonError as exc:
             if exc.code != INVALID_PARAMS:
@@ -526,6 +600,7 @@ class SignalDaemon:
             {"recipient": recipient, "forget": True},
             account=account,
             timeout=_RPC_TIMEOUT,
+            answer_limit=answer_limit_of("removeContact"),
         )
 
     def for_account(self, account: str) -> SignalAccountSession:
@@ -547,10 +622,13 @@ class SignalAccountSession:
         params: Mapping[str, object],
         *,
         timeout: float = _RPC_TIMEOUT,
-        answer_limit: int = RPC_ANSWER_LIMIT,
+        answer_limit: int | None = None,
     ) -> object:
         """A messaging call for this account. A send carrying files waits as
-        long as uploading them at `_SLOWEST_UPLOAD_BYTES_PER_SECOND` takes."""
+        long as uploading them at `_SLOWEST_UPLOAD_BYTES_PER_SECOND` takes.
+        Its answer is read to `answer_limit` where the caller sizes it
+        (`getAttachment`, to the file cap), and to what the call can answer
+        (`answer_limit_of`) otherwise."""
         if method not in MESSAGING_METHODS:
             raise PermissionError(
                 f"A Signal bridge may not call {method}: only messaging calls "
@@ -568,7 +646,9 @@ class SignalAccountSession:
             params,
             account=self.account,
             timeout=timeout,
-            answer_limit=answer_limit,
+            answer_limit=answer_limit_of(method)
+            if answer_limit is None
+            else answer_limit,
         )
 
     def events(self, last_event_id: str | None) -> AsyncGenerator[SignalEvent]:
@@ -593,7 +673,7 @@ def _refuse_encoded(response: httpx.Response, method: str) -> None:
     passes, httpx has nothing to decode, so its bytes are the bytes sent."""
     encoding = response.headers.get("content-encoding", "").strip().lower()
     if encoding not in ("", "identity"):
-        raise SignalDaemonError(
+        raise SignalAnswerUnreadable(
             response.status_code,
             f"The Signal daemon answered {method} compressed ({encoding}), "
             "which Switch doesn't read. Turn compression off in the proxy in "

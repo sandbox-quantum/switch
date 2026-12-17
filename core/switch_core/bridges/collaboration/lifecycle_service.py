@@ -1892,7 +1892,6 @@ class CollaborationBridgeLifecycleService:
                 await workspace_consumer.start(cursors)
             except Exception as exc:
                 logger.exception("Bridge %s crashed", bridge_id)
-                self._bridges.pop(bridge_id, None)
                 self._tasks.pop(bridge_id, None)
                 self._held_resources.pop(bridge_id, None)
                 self._running_workspaces.pop(bridge_id, None)
@@ -1904,12 +1903,16 @@ class CollaborationBridgeLifecycleService:
                     await endpoint.withdraw()
                 # What the bridge started, its platform connection above all,
                 # would otherwise run on beside the bridge tried in its place.
+                # Stopped while still registered, as `_stop_locked` does, so
+                # what its adapter saves as it stops is saved.
                 try:
                     await collaboration_core.stop()
                 except Exception:
                     logger.exception(
                         "Could not stop bridge %s after it crashed", bridge_id
                     )
+                if self._bridges.get(bridge_id) is collaboration_core:
+                    del self._bridges[bridge_id]
                 # A failure before the adapter came up never connected at all.
                 self._connected.discard(bridge_id)
                 # Resolved here rather than inside the argument lists below,

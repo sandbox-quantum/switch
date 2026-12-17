@@ -71,7 +71,9 @@ Only workspace admins connect messaging apps.
 
 Until the code arrives, the connection is **paused**: Switch drops every
 message sent to the account, and they are not delivered later. It remembers
-no one who wrote and sends no hellos. You can
+no one who wrote and sends nothing from the account: an agent's reply or a
+scheduled message in one of its rooms doesn't go out, and the room is told
+once. You can
 close the dialog meanwhile: the connection shows the code until it is
 confirmed. If the phone doesn't confirm within a day, Switch deletes its
 copy of the account, and the connection says so and stops showing the code;
@@ -131,7 +133,9 @@ Use either:
   - doesn't time out a long request: linking a phone holds one open for up
     to two minutes, and a message with a large file waits until signal-cli
     has uploaded it;
-  - doesn't compress what it sends back. Switch refuses a compressed answer.
+  - doesn't compress what it sends back. Switch can't read a compressed
+    answer, and doesn't send again a message whose answer it couldn't read,
+    since signal-cli may have sent it.
 
   Switch's image runs signal-cli with these options, which we recommend:
   `--scrub-log --trust-new-identities always` (before `daemon`), then `daemon
@@ -174,14 +178,18 @@ own Signal daemon is refused here: connect with the official app instead.
    Linked devices → Link new device**.
 3. **Connect.** The connection then waits for the phone's confirmation, as
    the official app does: it shows a code to send to Note to Self from that
-   phone, and drops messages until it arrives. An account registered on the
-   daemon itself, with no phone and no other device linked, has nothing to
-   send the code from, so it is confirmed as soon as it connects.
+   phone, and neither relays nor sends anything until it arrives. An
+   account registered on the daemon itself, with no phone and no other
+   device linked, has nothing to send the code from, so it is confirmed as
+   soon as it connects.
 
 The address, secret and account can be changed later, and are checked again
-when you do. If your daemon refuses the secret, answers only `localhost`, or
-can't be reached for about a minute, the connection says so, and Switch keeps
-trying until it gets through. If your daemon loses the account (it was
+when you do. A new account is confirmed from its own phone, as at first, and
+the connection neither relays nor sends anything until it is. If your daemon
+refuses the secret, answers only `localhost`, can't be reached for about a
+minute, or sends nothing on its event stream for a few minutes (as behind a
+proxy that buffers it), the connection says so, and Switch keeps trying until
+it gets through. If your daemon loses the account (it was
 unlinked from the phone, or its files are gone), the connection says so within
 a few minutes and offers **Link again**: it shows a QR code run against your
 daemon, with the address and secret the connection already has, and the
@@ -261,9 +269,9 @@ the official app.
 - **Working state.** While an agent works on a message, Switch reacts to it
   with 👀, marks it read and shows Signal's typing indicator, sent again
   every 10 seconds for up to 15 minutes. The reaction is taken back when the
-  agent is done. A turn with no Signal message to react to (asked from
-  Console, or by a schedule) shows the typing indicator once. There is no
-  status message.
+  agent is done. A turn with no Signal message to react to (one started by
+  a schedule, or whose question hasn't reached Signal yet) shows the typing
+  indicator once. There is no status message.
 - **Approvals and questions are polls where they fit.** A card is posted as
   text with its numbered options. When it takes one choice of 2 to 10
   options, a Signal poll follows it, in groups and in direct chats: a vote
