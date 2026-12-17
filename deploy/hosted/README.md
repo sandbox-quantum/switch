@@ -263,7 +263,14 @@ first read after a restart included. It has no readiness probe.
 
 ## The egress login shards
 
-With `SWITCH_EGRESS_LAYOUT=sharded`, the egress generator puts every box's
+By default (`SWITCH_EGRESS_LAYOUT` unset, or `auto`) the egress generator
+writes the `shared` layout: every box's login reaches exactly what it did with
+`per-box`, through one set of rules per kind of box, so `squid-boxes` stays
+small. It needs nothing new in the cluster. Once squid says it reads the login
+shards (below), it moves to `sharded` by itself. Naming a layout keeps it to
+exactly that one.
+
+In the `sharded` layout, the egress generator puts every box's
 proxy login hash, and the group rules its logins join, in 32 Secrets in
 `egress-proxy`, `squid-passwd-0` to `squid-passwd-31` (`egress_lists.py`). A
 new box's hash goes only there, so squid must read them, or a new box reaches
@@ -279,8 +286,9 @@ nothing. The generator writes them only once squid has said it does:
   on each shard (the contract's `rbac.json` lists every name).
 
 Until `squid-reads` says 32, the generator writes the shared layout instead,
-with every hash line in `squid-passwd`, and logs `Egress ALERT: the sharded
-layout, but squid hasn't said it reads the 32 login shards`. If the shards
+with every hash line in `squid-passwd`. With `sharded` named, it also logs
+`Egress ALERT: the sharded layout, but squid hasn't said it reads the 32 login
+shards`; by default that's the usual case and isn't an alert. If the shards
 already hold logins by then, it writes nothing at all, with the same alert:
 it never cuts a box off and never keeps a removed one. Put `squid-reads`
 right, or move off the layout with `unsharding`.

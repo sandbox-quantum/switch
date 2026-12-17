@@ -929,7 +929,7 @@ def test_main_uses_the_fresh_token_client_and_reads_through_the_api(tmp_path, mo
     assert egress_lists.main(env, sa_dir=tmp_path) == 0
     assert isinstance(seen["kube"]._call.__self__, workers_main.InClusterKubeApi)
     assert seen["proxy"] == "squid.egress-proxy.svc:3128"
-    assert seen["layout"] == "per-box"  # nothing changes until the layout is switched
+    assert seen["layout"] == "auto"  # shared, then sharded once squid reads the shards
     for layout in ("shared", "sharded", "unsharding", "per-box"):
         assert egress_lists.main({**env, "SWITCH_EGRESS_LAYOUT": layout}, sa_dir=tmp_path) == 0
         assert seen["layout"] == layout

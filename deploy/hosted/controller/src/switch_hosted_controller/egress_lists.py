@@ -76,6 +76,9 @@ SQUID_BOXES_DIR = "/etc/squid/boxes"
 LAYOUT_PER_BOX, LAYOUT_SHARED, LAYOUT_SHARDED = "per-box", "shared", "sharded"
 LAYOUT_UNSHARDING = "unsharding"  # the way out of `sharded`
 LAYOUTS = (LAYOUT_PER_BOX, LAYOUT_SHARED, LAYOUT_SHARDED, LAYOUT_UNSHARDING)
+# The default (`SWITCH_EGRESS_LAYOUT` unset): `shared`, which needs nothing new in the cluster, and `sharded` by itself
+# once squid says it reads every login shard (`sharded_proven`). Resolved by `run` each pass.
+LAYOUT_AUTO = "auto"
 # The sharded layout: every box's hash lines, and the group rules its logins join, spread over this many Secrets
 # (`squid-passwd-0` to `squid-passwd-31` in egress-proxy) by a hash of the box's id, so neither `squid-boxes` nor any
 # one Secret grows with every box. squid reads them all from `SQUID_PASSWD_DIR`. 32 keeps the fullest at about half
@@ -1888,7 +1891,8 @@ def run(
     # Leaving `sharded` any way but `unsharding` would leave the shards' rules and hash lines in place, so a box
     # removed since would keep its login, and a box made while sharded would get a new one: refused until they're
     # empty. Checked once a process; only `sharded` and `unsharding` write the shards.
-    shards_checked = layout in (LAYOUT_SHARDED, LAYOUT_UNSHARDING)
+    shards_checked = layout in (LAYOUT_SHARDED, LAYOUT_UNSHARDING, LAYOUT_AUTO)
+    auto_said: str | None = None  # the layout `auto` last said it chose
     # What each pass learned about the logins: the next reads and hashes only new, changed and due ones.
     cache = LoginCache(clock)
     while not stop():
@@ -1938,12 +1942,17 @@ def run(
                         sleep(check)
                         continue
                     beyond_logged = None
-                    this_pass = layout
-                    if layout == LAYOUT_SHARDED and not sharded_proven(kube):
+                    this_pass = LAYOUT_SHARDED if layout == LAYOUT_AUTO else layout
+                    if this_pass == LAYOUT_SHARDED and not sharded_proven(kube):
                         # Never a pass that could leave a box reaching nothing: `shared` instead, which keeps every
                         # hash line in `squid-passwd`, and only while the shards hold nothing (else nothing at all).
+                        # Asked for by name, that pages; by default (`auto`) it's the usual case, and pages only when
+                        # the shards hold logins squid no longer says it reads.
                         left = shards_left(kube)
-                        if unproven_logged is None or now - unproven_logged >= interval:
+                        quiet = layout == LAYOUT_AUTO and not left
+                        if quiet:
+                            unproven_logged = None
+                        elif unproven_logged is None or now - unproven_logged >= interval:
                             logger.error(
                                 "Egress ALERT: the sharded layout, but squid hasn't said it reads the %d login shards"
                                 " (%s); %s",
@@ -1960,6 +1969,15 @@ def run(
                         this_pass = LAYOUT_SHARED
                     else:
                         unproven_logged = None
+                    if layout == LAYOUT_AUTO and this_pass != auto_said:
+                        logger.info(
+                            "Egress: the %s layout (%s).",
+                            this_pass,
+                            "squid reads the login shards"
+                            if this_pass == LAYOUT_SHARDED
+                            else "squid hasn't said it reads the login shards",
+                        )
+                        auto_said = this_pass
                     reconcile_once(kube, boxes, proxy, rules=rules, layout=this_pass, cache=cache)
                 except Exception as error:
                     logger.error("Egress: pass failed (%s); retrying", type(error).__name__)
@@ -1979,7 +1997,8 @@ ENV_DEFAULT_SPLIT = "SWITCH_EGRESS_DEFAULT_SPLIT"
 # `true`: every box with a login gets the open web (`BoxEgress.open_web`); `false` or unset, the per-box allow-lists.
 ENV_OPEN = "SWITCH_EGRESS_OPEN"
 ENV_PROXY = "SWITCH_EGRESS_PROXY"  # host:port of squid, as boxes reach it
-# `per-box` (or unset), `shared`, `sharded` or `unsharding` (`reconcile_once`). `sharded` only once the cluster makes and
+# `auto` (or unset): `shared`, then `sharded` by itself once squid says it reads the login shards. Or exactly one of
+# `per-box`, `shared`, `sharded` or `unsharding` (`reconcile_once`). `sharded` only once the cluster makes and
 # mounts every login shard Secret and squid reads them: their hash lines with `squid-passwd`'s, their rules after the
 # boxes' files; squid's wrapper then says so in `squid-reads` (`sharded_proven`), and until it does the generator writes
 # the shared layout instead, with an alert. Leave it by `unsharding`, for a pass, before the cluster stops reading them: `per-box` or `shared` writes
@@ -2006,9 +2025,10 @@ def flagged_providers_from_env(env: Mapping[str, str]) -> bool:
 
 
 def layout_from_env(env: Mapping[str, str]) -> str:
-    value = env.get(ENV_LAYOUT, LAYOUT_PER_BOX).strip() or LAYOUT_PER_BOX
-    if value not in LAYOUTS:
-        raise EgressConfigError(f"{ENV_LAYOUT} must be one of {', '.join(LAYOUTS)}")
+    """`SWITCH_EGRESS_LAYOUT`, or `auto` when unset (`LAYOUT_AUTO`). Any layout named is kept to exactly."""
+    value = env.get(ENV_LAYOUT, LAYOUT_AUTO).strip() or LAYOUT_AUTO
+    if value not in (*LAYOUTS, LAYOUT_AUTO):
+        raise EgressConfigError(f"{ENV_LAYOUT} must be one of {', '.join((*LAYOUTS, LAYOUT_AUTO))}")
     return value
 
 
