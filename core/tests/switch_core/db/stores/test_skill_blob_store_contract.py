@@ -113,7 +113,17 @@ async def test_the_same_bytes_twice_are_one_blob(
 async def test_another_workspace_has_its_own_copy_or_none(
     store: SkillBlobStore, session_factory: async_sessionmaker[AsyncSession]
 ) -> None:
-    digest = await _put(store, session_factory, _SCRIPT)
+    # This workspace's copy is one a skill uses.
+    async with session_factory() as session:
+        ada = await add_user(session, name="ada-two-workspaces")
+        await SkillStore(blob_store=store).create_with_files(
+            session,
+            Skill(owner_id=ada.id, slug="collect", title="Collect"),
+            content="# Steps\n\nRun it.\n",
+            files={"scripts/collect.sh": _SCRIPT.decode()},
+        )
+        await session.commit()
+    digest = _sha256(_SCRIPT)
     # Read it here first, so a store that remembers what it read has it.
     assert await _read(store, session_factory, digest) == _SCRIPT
 
@@ -126,7 +136,9 @@ async def test_another_workspace_has_its_own_copy_or_none(
         async with session_factory() as session:
             assert await store.get_blob(session, digest) is None
             assert await store.get_blobs(session, [digest]) == {}
-        # The other workspace stores the same bytes, then drops them.
+        # The other workspace stores the same bytes, twice, then drops them:
+        # no skill of its own uses them.
+        assert await _put(store, session_factory, _SCRIPT) == digest
         assert await _put(store, session_factory, _SCRIPT) == digest
         assert await _read(store, session_factory, digest) == _SCRIPT
         async with session_factory() as session:
