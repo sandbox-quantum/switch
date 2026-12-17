@@ -61,7 +61,10 @@ version of their own to them without also giving them a release of their own.
   models. The box's Vertex AI login is offered to Antigravity only with
   `additional_agent_providers` on, and its form says Antigravity uses it only
   at `global`. A provider signed in through a box model login offers **Use
-  its own login** there, rather than a Sign in beside "Signed in".
+  its own login** there, rather than a Sign in beside "Signed in". Removing
+  the Vertex AI login given to Antigravity takes back that login alone, and
+  leaves a Google sign-in the box keeps; only a Remove with no given login
+  left signs it out.
 - **One Slack app can serve a whole Enterprise org.** A Switch app made
   org-ready in Slack and installed across the org works in every workspace it
   is added to: Switch names the workspace on the Slack calls that need one,

@@ -170,7 +170,12 @@ export const antigravityAcp: AcpProviderHooks = {
   // is not known to hold for its other sign-ins.
   listsItsModels: (binaryPath, env) =>
     !isLegacyAntigravityRuntime(binaryPath) && (signsInWithAdc(env) || onAntigravityGateway(env)),
-  explainFailure: (message) => (NO_MODELS.test(message) ? ANTIGRAVITY_VERTEX_NO_MODELS : undefined),
+  // On a gateway agy runs on the list Switch gives it and asks Google for none,
+  // so a Google role is not why it has no models.
+  explainFailure: (message, env) =>
+    NO_MODELS.test(message) && !onAntigravityGateway(env)
+      ? ANTIGRAVITY_VERTEX_NO_MODELS
+      : undefined,
   launch: antigravityLaunch,
   nativeSkillsDir: true,
   nativeSkillsLiveChecked: true,

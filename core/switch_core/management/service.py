@@ -2496,10 +2496,12 @@ class ManagementService:
         provider: str,
     ) -> None:
         """Take the provider login back, and have the controller check the
-        provider again, which stops using it. On a box, a provider whose login
-        the box keeps itself rather than being given it (`kept_on_box`:
-        Cursor's and Antigravity's) has the box sign it out instead
-        (`provider.sign_out`), which checks it again too."""
+        provider again, which stops using it. On a box, a provider whose
+        sign-in the box keeps itself (`kept_on_box`: Cursor's and
+        Antigravity's) and that Switch gave no login to take back has the box
+        sign it out instead (`provider.sign_out`), which checks it again too.
+        A login Switch gave such a provider (Antigravity's Vertex AI login) is
+        taken back alone, leaving the sign-in the box keeps."""
         controller = await self._sealing_target(
             session, tenant_id, owner_id, controller_id, provider
         )
@@ -2510,7 +2512,8 @@ class ManagementService:
             session, tenant_id, controller_id, provider
         )
         kept = (
-            not model_login
+            not removed
+            and not model_login
             and kept_on_box(provider)
             and await on_box(session, tenant_id, controller.id)
         )

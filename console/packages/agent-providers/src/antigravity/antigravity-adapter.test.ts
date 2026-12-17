@@ -78,6 +78,7 @@ vi.mock('node:child_process', () => ({
 }));
 const { ANTIGRAVITY_VERTEX_NO_MODELS, antigravityAcp, createAntigravityAdapter } =
   await import('./antigravity-adapter');
+const { antigravityGatewayEnvironment } = await import('./gateway');
 beforeEach(() => {
   servers.length = 0;
   spawned.length = 0;
@@ -916,14 +917,26 @@ it('starts a session agy offered no models when no model was asked for', async (
 it('explains agy’s own words for a model list Google refused', () => {
   expect(
     antigravityAcp.explainFailure!(
-      'Failed to send user message: fetching BAIC default config: PERMISSION_DENIED (code 403)'
+      'Failed to send user message: fetching BAIC default config: PERMISSION_DENIED (code 403)',
+      {}
     )
   ).toBe(ANTIGRAVITY_VERTEX_NO_MODELS);
   // agy says this for any sign-in that could not list models, so it is not taken for Vertex AI.
   expect(
-    antigravityAcp.explainFailure!('Error: timed out waiting for available models')
+    antigravityAcp.explainFailure!('Error: timed out waiting for available models', {})
   ).toBeUndefined();
-  expect(antigravityAcp.explainFailure!('Quota exceeded')).toBeUndefined();
+  expect(antigravityAcp.explainFailure!('Quota exceeded', {})).toBeUndefined();
+});
+
+it('gives no Google role as the reason a session on a gateway has no models', () => {
+  const said = 'Antigravity offered no models for this session, so it cannot run gemini-4-neon.';
+  expect(antigravityAcp.explainFailure!(said, {})).toBe(ANTIGRAVITY_VERTEX_NO_MODELS);
+  expect(
+    antigravityAcp.explainFailure!(
+      said,
+      antigravityGatewayEnvironment('http://127.0.0.1:8091', 'agent-token')
+    )
+  ).toBeUndefined();
 });
 
 describe('trying a Vertex AI login', () => {

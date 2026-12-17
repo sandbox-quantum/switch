@@ -1489,6 +1489,21 @@ describe('Gemini on Vertex AI as Antigravity calls it', () => {
       expect(upstream.seen[0]!.headers['accept-encoding']).toBe('identity');
     });
 
+    it('counts the wait from when the call came, not from when the credential was had', async () => {
+      token = kept.mint('agent-g', {
+        ...vertexRoute(),
+        credential: async () => {
+          await delay(WAIT_MS - 30);
+          return { header: 'authorization', value: 'Bearer fake-google-access-token' };
+        },
+      });
+      upstream.respond = answerAfter(WAIT_MS + 3 * EVERY_MS, 200, EVENT);
+      const answer = await stream();
+      expect(answer.status).toBe(200);
+      expect(answer.firstChunkAt).toBeLessThan(WAIT_MS + EVERY_MS);
+      expect(answer.body.endsWith(EVENT)).toBe(true);
+    });
+
     it('ends with the provider’s error as one last event', async () => {
       const said = { code: 429, message: 'Resource exhausted.', status: 'RESOURCE_EXHAUSTED' };
       for (const body of [JSON.stringify({ error: said }), JSON.stringify([{ error: said }])]) {

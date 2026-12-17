@@ -884,7 +884,7 @@ export class ProviderGateway {
       const credential = await credentialFor(async () => {});
       let status: number;
       if (!route.rejected) {
-        status = await this.forward(req, res, target(credential), keepAlive);
+        status = await this.forward(req, res, target(credential), keepAlive ? started : null);
       } else {
         if (keepAlive) throw new Error('A kept-alive route is never one whose credential renews.');
         // A renewable credential: the body is held, so a refused call can be sent again.
@@ -917,14 +917,15 @@ export class ProviderGateway {
 
   /**
    * Streams the call upstream and the answer back, kept alive while the
-   * provider is slow to start it where `keepAlive` says (`relayKeptAlive`);
-   * resolves with the provider's status.
+   * provider is slow to start it where the route says, counting from when
+   * the call came (`keptAliveFrom`, `relayKeptAlive`); resolves with the
+   * provider's status.
    */
   private async forward(
     req: IncomingMessage,
     res: ServerResponse,
     target: { url: URL; method: string; headers: OutgoingHttpHeaders },
-    keepAlive: boolean
+    keptAliveFrom: number | null
   ): Promise<number> {
     let upstream: Awaited<ReturnType<UpstreamSend>>;
     try {
@@ -950,7 +951,8 @@ export class ProviderGateway {
       (await body) instanceof BodyTooLarge
         ? new Refusal(413, 'body_too_large')
         : new Refusal(502, 'upstream_failed');
-    if (keepAlive) return this.relayKeptAlive(res, upstream.response, failed);
+    if (keptAliveFrom !== null)
+      return this.relayKeptAlive(res, upstream.response, failed, keptAliveFrom);
     let response: IncomingMessage;
     try {
       response = await upstream.response;
@@ -969,19 +971,25 @@ export class ProviderGateway {
    * as the Gemini API words one (`{"error": {...}}`), as does a success that
    * isn't a plain event stream, which agy could not read after the comments.
    * An answer that comes in time is passed back as it is, its status included.
+   * The wait counts from when the call came (`since`), so the time spent
+   * getting the credential and reaching the provider is not added to it.
    */
   private async relayKeptAlive(
     res: ServerResponse,
     pending: Promise<IncomingMessage>,
-    failed: () => Promise<Refusal>
+    failed: () => Promise<Refusal>,
+    since: number
   ): Promise<number> {
     let beat: NodeJS.Timeout | undefined;
-    const early = setTimeout(() => {
-      if (res.headersSent || res.destroyed) return;
-      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
-      res.write(SSE_KEEPALIVE);
-      beat = setInterval(() => res.write(SSE_KEEPALIVE), this.limits.sseKeepaliveEveryMs);
-    }, this.limits.sseKeepaliveAfterMs);
+    const early = setTimeout(
+      () => {
+        if (res.headersSent || res.destroyed) return;
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        res.write(SSE_KEEPALIVE);
+        beat = setInterval(() => res.write(SSE_KEEPALIVE), this.limits.sseKeepaliveEveryMs);
+      },
+      Math.max(0, this.limits.sseKeepaliveAfterMs - (this.now() - since))
+    );
     const stop = () => {
       clearTimeout(early);
       clearInterval(beat);
