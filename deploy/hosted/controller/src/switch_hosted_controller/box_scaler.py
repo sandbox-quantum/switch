@@ -1099,7 +1099,11 @@ def _report_missing(
     core: Any, raw: dict[str, Any], reported: dict[str, int] | None, why: str
 ) -> None:
     """One `box_missing` report for this machine at this revision; never raises."""
-    machine_id, revision = str(raw.get("machine_id", "")), raw.get("revision")
+    try:
+        machine_id = str(UUID(str(raw.get("machine_id", ""))))
+    except ValueError:
+        return
+    revision = raw.get("revision")
     if not isinstance(revision, int) or isinstance(revision, bool):
         return
     if reported is not None and reported.get(machine_id) == revision:

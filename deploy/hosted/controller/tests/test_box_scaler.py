@@ -636,3 +636,23 @@ def test_scale_and_set_replicas_name_a_user_box_namespace_only():
         ),
     ]
 
+
+def test_core_api_observe_validates_machine_id_as_uuid():
+    from switch_hosted_controller.box_scaler import CoreApi
+
+    paths = []
+    api = CoreApi("https://core.example.invalid", "t")
+    api._call = lambda path, body=None: paths.append(path)  # type: ignore[method-assign,assignment,misc,return-value]
+    api.observe(M, "running", 3)
+    assert paths == [f"/machines/{M}/observation"]
+    for bad_id in (
+        "../custom_endpoint",
+        "11111111-1111-1111-1111-111111111111/../../custom",
+        "not-a-uuid",
+        "",
+    ):
+        with pytest.raises(ValueError):
+            api.observe(bad_id, "running", 3)
+    assert paths == [f"/machines/{M}/observation"]
+
+
