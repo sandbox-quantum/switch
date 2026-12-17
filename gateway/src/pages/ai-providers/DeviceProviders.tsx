@@ -184,6 +184,7 @@ export function providerRows(
         Boolean(device.public_key) &&
         (browserSignInOffer(can, cloud, device.browser_sign_in).kind !== null ||
           providerLoginKinds(can, false, cloud).length > 0),
+      givesOwnLogin: onBoxLogin,
       // Not installed too: a CLI installed since is found at once rather than at the next check.
       canRecheck: true,
       canRemove: given.includes(report.provider) || (report.installed && keptOnDevice),

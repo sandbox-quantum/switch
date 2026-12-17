@@ -32,6 +32,7 @@ function row(extra: Partial<MachineProviderRow> = {}): MachineProviderRow {
     source: null,
     checked: { label: '5 min ago', title: 'yesterday' },
     canGive: true,
+    givesOwnLogin: false,
     canRecheck: true,
     canRemove: false,
     ...extra,
@@ -250,6 +251,27 @@ describe('MachineProvidersTable', () => {
     await userEvent.click(within(claude!).getByRole('button', { name: /^Sign in$/ }));
     await userEvent.click(screen.getByRole('button', { name: 'the login form' }));
     expect(screen.queryByRole('button', { name: 'the login form' })).toBeNull();
+  });
+
+  it('says Use its own login, not Sign in, for a provider signed in on a box model login', async () => {
+    renderWith(
+      <MachineProvidersTable
+        access={ONLINE}
+        machineName="Switch Cloud"
+        rows={[
+          row({
+            signIn: { tone: 'ok', label: 'Signed in', detail: null },
+            source: "Uses the box's Vertex AI login",
+            givesOwnLogin: true,
+          }),
+        ]}
+        host={host()}
+      />
+    );
+    const [claude] = screen.getAllByRole('row').slice(1);
+    expect(within(claude!).queryByRole('button', { name: /^Sign in$/ })).toBeNull();
+    await userEvent.click(within(claude!).getByRole('button', { name: 'Use its own login' }));
+    expect(screen.getByRole('button', { name: 'the login form' })).toBeTruthy();
   });
 
   it('says Checking… after a removal until the machine reports a check made since', async () => {

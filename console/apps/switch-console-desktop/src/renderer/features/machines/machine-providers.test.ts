@@ -77,6 +77,7 @@ describe("a provider's row on a Switch Cloud box with model logins", () => {
     const row = providerRow(goose({ boxModelLogin: 'anthropic' }), box, now, [], on, anthropic);
     expect(row.source).toBe("Uses the box's Anthropic login");
     expect(row.canGive).toBe(true);
+    expect(row.givesOwnLogin).toBe(true);
     expect(row.canRemove).toBe(false);
   });
 
@@ -90,6 +91,7 @@ describe("a provider's row on a Switch Cloud box with model logins", () => {
   it('reads as before with no box login that fits, or none offered', () => {
     expect(providerRow(goose(), box, now, [], on, []).source).toBe('Sent from Switch Console');
     expect(providerRow(goose(), box, now, [], on, []).canGive).toBe(false);
+    expect(providerRow(goose(), box, now, [], on, []).givesOwnLogin).toBe(false);
     // Claude Code signs in with the box's Anthropic, Vertex AI or Bedrock login, not Groq.
     const groqOnly = boxModelLogins([{ provider: 'model:groq', revision: 1, updatedAt: null }]);
     const claude = providerRow(goose({ provider: 'claude' }), box, now, [], on, groqOnly);

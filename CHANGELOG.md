@@ -60,7 +60,8 @@ version of their own to them without also giving them a release of their own.
   holds the login's region to `global`, where Google serves its Gemini
   models. The box's Vertex AI login is offered to Antigravity only with
   `additional_agent_providers` on, and its form says Antigravity uses it only
-  at `global`.
+  at `global`. A provider signed in through a box model login offers **Use
+  its own login** there, rather than a Sign in beside "Signed in".
 - **One Slack app can serve a whole Enterprise org.** A Switch app made
   org-ready in Slack and installed across the org works in every workspace it
   is added to: Switch names the workspace on the Slack calls that need one,
@@ -7385,7 +7386,9 @@ version of their own to them without also giving them a release of their own.
 - **Antigravity can be given a Vertex AI login on Switch Cloud**, at
   location `global` only, which the form fixes and says why. It is offered
   only for a box that says it can run it. The box's model login form says
-  Antigravity uses a Vertex AI login only at `global`.
+  Antigravity uses a Vertex AI login only at `global`, and a provider signed
+  in through a box model login offers **Use its own login** rather than Sign
+  in.
 
 #### Changed
 - **The note before Google's unverified-app warning names the link to

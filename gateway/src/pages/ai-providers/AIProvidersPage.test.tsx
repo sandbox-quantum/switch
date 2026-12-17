@@ -762,6 +762,7 @@ describe("AIProvidersPage: a Switch Cloud box's model logins", () => {
 
     await waitFor(() => expect(providerRow("Antigravity").textContent).toContain("Uses the box's Vertex AI login"));
     expect(within(providerRow("Antigravity")).queryByRole("button", { name: /Remove/ })).toBeNull();
+    expect(within(providerRow("Antigravity")).getByRole("button", { name: "Use its own login" })).toBeTruthy();
   });
 
   it("says the box login the box reported a provider runs on, past a refused first one", async () => {
@@ -814,7 +815,8 @@ describe("AIProvidersPage: a Switch Cloud box's model logins", () => {
     await waitFor(() => expect(providerRow("Claude Code").textContent).toContain("Uses the box's Anthropic login"));
     expect(providerRow("Goose").textContent).toContain("Uses the box's Anthropic login");
     // Signed in through the box's login, a provider can still be given its own, which comes first.
-    expect(within(providerRow("Goose")).getByRole("button", { name: /^Sign in$/ })).toBeTruthy();
+    expect(within(providerRow("Goose")).getByRole("button", { name: "Use its own login" })).toBeTruthy();
+    expect(within(providerRow("Goose")).queryByRole("button", { name: /^Sign in$/ })).toBeNull();
   });
 
   it("says a provider with its own login uses that, not the box's", async () => {

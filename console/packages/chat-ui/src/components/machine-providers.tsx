@@ -40,6 +40,8 @@ export type MachineProviderRow = {
   /** When the machine last checked it: in a few words, in full for its hover title, and as an ISO time (`at`). */
   checked: { label: string; title: string; at?: string } | null;
   canGive: boolean;
+  /** It runs on a box model login, so signing it in gives it a login of its own, used in that one's place. */
+  givesOwnLogin: boolean;
   canRecheck: boolean;
   /** Switch holds a login for it on this machine, which can be taken back from here. */
   canRemove: boolean;
@@ -326,7 +328,7 @@ function ProviderRow({
                 }}
               >
                 <KeyRound className="size-3.5" />
-                Sign in
+                {row.givesOwnLogin ? 'Use its own login' : 'Sign in'}
               </Button>
             )}
             {actionable && row.canRecheck && (
