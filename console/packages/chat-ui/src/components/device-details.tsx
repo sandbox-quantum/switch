@@ -2,7 +2,7 @@ import { format } from 'date-fns';
 import { ExternalLink, MoreHorizontal, Pencil, Plus, RotateCw, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { DeviceAgent, DeviceDetail, DevicesHost, DeviceWords } from '../contracts/devices';
-import { type CloudVersion, releaseName } from '../model/cloud-update';
+import { type CloudVersion, versionName } from '../model/cloud-update';
 import { cn } from '../model/cn';
 import {
   deviceState,
@@ -332,7 +332,7 @@ function SoftwareCard({
       <dl>
         <Row label="Version">
           {cloudVersion ? (
-            releaseName(cloudVersion.current)
+            versionName(cloudVersion)
           ) : (
             <span title={release.title} className="flex flex-wrap items-center gap-1.5">
               {machine.version ?? 'Not reported'}
