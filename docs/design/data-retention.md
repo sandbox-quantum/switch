@@ -216,9 +216,10 @@ What is deleted, for the official app:
 
 Switch's own database holds a connection's stream position and its
 confirmation code in the bridge's `adapter_state`, which goes with the
-connection, and each link in `messaging_link_flows`, whose link address is
-encrypted and cleared when the link ends. Link flows are deleted with their
-workspace.
+connection, and each link in `messaging_link_flows`: who started it, how it
+ended and the account it linked. The address a link's code shows and a
+workspace daemon's secret are never stored there. Link flows are deleted with
+their workspace.
 
 ### Leftover operational records
 

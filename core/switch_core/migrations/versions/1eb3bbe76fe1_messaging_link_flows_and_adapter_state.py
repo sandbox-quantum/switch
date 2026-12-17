@@ -7,9 +7,9 @@ phone that holds them (Signal), where there is no bot to install:
   (a stream position, a confirmation it waits for), apart from the
   connection config an admin edits. Written only while the process that
   writes it holds the bridge, and never by an edit.
-- `messaging_link_flows`: one link in progress or ended, per workspace, with
-  the address its code shows and an own daemon's secret keyring-encrypted.
-  A partial unique index allows one flow waiting per workspace and platform.
+- `messaging_link_flows`: one link in progress or ended, per workspace. It
+  keeps neither the address its code shows nor an own daemon's secret. A
+  partial unique index allows one flow waiting per workspace and platform.
 - `messaging_link_leases`: which link holds each daemon now, one at a time.
   Global, carrying no tenant and no policy (`db/rls_ddl.py`, GLOBAL_TABLES):
   one daemon serves every workspace.
@@ -93,8 +93,6 @@ def upgrade() -> None:
             nullable=True,
         ),
         sa.Column("status", sa.Text(), nullable=False),
-        sa.Column("encrypted_link_uri", sa.Text(), nullable=True),
-        sa.Column("encrypted_own_daemon", sa.Text(), nullable=True),
         sa.Column("account_aci", sa.Text(), nullable=True),
         sa.Column("account_number", sa.Text(), nullable=True),
         sa.Column("bridge_id", sa.Text(), nullable=True),

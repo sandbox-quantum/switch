@@ -14,6 +14,7 @@ waiting on a code, whatever becomes of the process.
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -29,6 +30,7 @@ from switch_core.bridges.collaboration.device_links import (
     LinkRefused,
     LinkUnreachable,
     OwnConnection,
+    OwnDaemon,
 )
 from switch_core.bridges.collaboration.signal import daemon as daemon_module
 from switch_core.bridges.collaboration.signal import linking as linking_module
@@ -44,7 +46,6 @@ from switch_core.bridges.collaboration.signal.linking import (
 )
 from switch_core.db.models import AuditEvent, CollaborationBridge, MessagingLinkLease
 from switch_core.db.session_scope import tenant_session
-from switch_core.db.stores.messaging_link_flow_store import OwnDaemon
 from switch_core.db.stores.messaging_link_lease_store import UPKEEP_HOLDER
 from switch_core.gateway.collaborations import check_signal_daemon
 from switch_core.gateway.messaging_installs import (
@@ -59,7 +60,14 @@ from switch_core.outbound import OutboundPolicy
 from switch_core.tenant_context import tenant_scope
 from tests.conftest import RLSHarness
 
-from .signal_fakes import FakeSignalCli
+from .signal_fakes import (
+    DATA_PATH,
+    DEVICE_LIMIT,
+    LINK_TIMED_OUT,
+    LINKING_RATE_LIMITED,
+    VERIFICATION_FAILED,
+    FakeSignalCli,
+)
 from .signal_world import (
     ACI_A,
     ACI_B,
@@ -150,22 +158,25 @@ class TestOfficialLink:
         }
         assert bridge.display_name == NUMBER_A
         assert (await world.lease()) is None
-        flow = await world.flow(world.tenant_a, started.id)
-        assert flow.encrypted_link_uri is None
 
     async def test_it_is_audited_from_start_to_connection(self, world: World) -> None:
         await linked(world, ACI_A)
         async with tenant_session(world.factory, world.tenant_a) as session:
-            actions = [
-                (event.action, event.actor_user_id)
-                for event in await session.scalars(
+            events = list(
+                await session.scalars(
                     select(AuditEvent).order_by(AuditEvent.occurred_at)
                 )
-            ]
-        assert actions == [
+            )
+        assert [(event.action, event.actor_user_id) for event in events] == [
             ("messaging_install.started", world.admin_a),
             ("messaging_install.connected", world.admin_a),
         ]
+        connected = events[-1].details
+        assert connected["external_workspace_id"] == ACI_A
+        assert connected["workspace_name"] == "Signal account aaaaaaaa"
+        assert NUMBER_A not in str(connected), (
+            "audit rows outlive the account, so they keep no phone number"
+        )
 
     async def test_an_account_with_no_number_is_named_by_its_aci(
         self, world: World
@@ -215,14 +226,34 @@ class TestOfficialLink:
         assert ACI_A not in world.fake.accounts
 
 
+async def refused_with(world: World, code: int, message: str) -> Any:
+    """The flow of an official link whose `finishLink` signal-cli answers
+    with that JSON-RPC error."""
+    world.fake.answer("finishLink", error=(code, message, None))
+    flow_id = await link(world, world.tenant_a, world.admin_a)
+    await world.settle()
+    return await world.flow(world.tenant_a, flow_id)
+
+
 class TestOutcomes:
-    async def test_a_code_nobody_scans_expires(self, world: World) -> None:
+    """What becomes of a link `finishLink` refuses, told apart by
+    signal-cli's own words, which never reach the admin as they are."""
+
+    async def test_a_code_nobody_scans_expires(
+        self, world: World, caplog: pytest.LogCaptureFixture
+    ) -> None:
         world.fake.next_link = None
-        flow_id = await link(world, world.tenant_a, world.admin_a)
-        await world.settle()
+        with caplog.at_level(logging.INFO, logger=linking_module.__name__):
+            flow_id = await link(world, world.tenant_a, world.admin_a)
+            await world.settle()
         flow = await world.flow(world.tenant_a, flow_id)
         assert (flow.status, flow.error) == ("expired", None)
         assert (await world.lease()) is None
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    async def test_signal_clis_own_timeout_expires_too(self, world: World) -> None:
+        flow = await refused_with(world, *LINK_TIMED_OUT)
+        assert (flow.status, flow.error) == ("expired", None)
 
     async def test_an_account_the_daemon_already_has_is_refused_in_plain_words(
         self, world: World
@@ -237,13 +268,63 @@ class TestOutcomes:
             "That Signal account is already connected to Switch on this server."
         )
 
-    async def test_another_refusal_says_what_signal_said(self, world: World) -> None:
-        world.fake.answer("finishLink", error=(-1, "Device limit reached", None))
+    async def test_a_numberless_account_the_daemon_has_is_refused_the_same(
+        self, world: World
+    ) -> None:
+        world.fake.add_account(ACI_A, None)
+        world.fake.next_link = (ACI_A, None)
         flow_id = await link(world, world.tenant_a, world.admin_a)
         await world.settle()
         flow = await world.flow(world.tenant_a, flow_id)
+        assert flow.error == (
+            "That Signal account is already connected to Switch on this server."
+        )
+
+    async def test_a_phone_at_its_linked_device_limit_is_told_so(
+        self, world: World
+    ) -> None:
+        flow = await refused_with(world, *DEVICE_LIMIT)
         assert flow.status == "failed"
-        assert flow.error is not None and "Device limit reached" in flow.error
+        assert flow.error == (
+            "That phone already has as many linked devices as Signal allows. "
+            "Remove one under Signal → Settings → Linked devices, then get a "
+            "new code."
+        )
+
+    async def test_signals_linking_rate_limit_is_told_so(self, world: World) -> None:
+        flow = await refused_with(world, *LINKING_RATE_LIMITED)
+        assert flow.status == "failed"
+        assert flow.error == (
+            "Signal is limiting how often that phone can link devices. Wait a "
+            "while, then get a new code."
+        )
+
+    async def test_another_failure_after_the_scan_says_why_in_plain_words(
+        self, world: World, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.INFO, logger=linking_module.__name__):
+            flow = await refused_with(world, *VERIFICATION_FAILED)
+        assert flow.status == "failed"
+        assert flow.error == (
+            "Signal couldn't finish linking the phone: Device verification "
+            "failed. Get a new code and try again."
+        )
+        (ended,) = [r for r in caplog.records if "ended failed" in r.getMessage()]
+        assert ended.levelno == logging.WARNING
+
+    async def test_what_signal_cli_says_is_never_shown_as_it_comes(
+        self, world: World
+    ) -> None:
+        flow = await refused_with(
+            world,
+            -1,
+            f'Could not link {NUMBER_B}: "{DATA_PATH}/412345" is locked\nsecond line',
+        )
+        assert flow.status == "failed"
+        assert flow.error == (
+            "Signal couldn't finish linking the phone: Could not link [number]: "
+            "[path] is locked. Get a new code and try again."
+        )
 
     async def test_a_daemon_that_will_not_start_a_link_is_a_refusal(
         self, world: World
@@ -454,26 +535,46 @@ class TestCancelling:
 
 
 class TestAWaitThatFails:
-    async def test_the_daemon_stays_taken_while_signal_cli_still_waits(
-        self, world: World, monkeypatch: pytest.MonkeyPatch
+    async def test_a_heartbeat_that_fails_keeps_waiting_on_the_phone(
+        self,
+        world: World,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """The database failing under the heartbeat ends the wait, but not
-        signal-cli's: the lease stays until it gives up on the code."""
+        """The database failing under the heartbeat does not end the wait:
+        signal-cli still holds the code and may link the phone, and only the
+        waiting task can record what it links. The lease holds meanwhile,
+        until signal-cli gives up on the code."""
         world.fake.link_gate = asyncio.Event()
+        world.fake.next_link = (ACI_A, NUMBER_A)
+        failed = asyncio.Event()
 
         async def broken(link: object) -> bool:
+            failed.set()
             raise RuntimeError("database went away")
 
         monkeypatch.setattr(world.links, "_beat", broken)
-        flow_id = await link(world, world.tenant_a, world.admin_a)
-        await world.settle()
+        with caplog.at_level(logging.WARNING, logger=linking_module.__name__):
+            flow_id = await link(world, world.tenant_a, world.admin_a)
+            await asyncio.wait_for(failed.wait(), 5)
+            await asyncio.sleep(linking_module.HEARTBEAT_SECONDS * 3)
 
-        flow = await world.flow(world.tenant_a, flow_id)
-        assert flow.status == "failed"
-        async with world.factory() as session:
-            held = await world.leases.held_for(session, "server")
-        assert held is not None and held > timedelta(seconds=100)
-        world.fake.link_gate.set()
+            assert (
+                await world.flow(world.tenant_a, flow_id)
+            ).status == "waiting_for_scan"
+            async with world.factory() as session:
+                held = await world.leases.held_for(session, "server")
+            assert held is not None and held > timedelta(seconds=100)
+
+            world.fake.link_gate.set()
+            await world.settle()
+
+        view = await world.links.read(tenant_id=world.tenant_a, flow_id=flow_id)
+        assert view.status == "linked"
+        assert view.bridge_id is not None
+        assert ACI_A in world.fake.accounts
+        assert (await world.lease()) is None
+        assert any("Could not renew" in r.getMessage() for r in caplog.records)
 
 
 class TestLinkingAgain:
@@ -662,34 +763,67 @@ class TestOwnDaemon:
         assert await world.active_installs(world.tenant_a) == []
         assert world.lifecycle.registered == []
         assert world.fake.calls == [], "the server's daemon is not touched"
-        flow = await world.flow(world.tenant_a, flow_id)
-        assert flow.encrypted_own_daemon is None, "its secret goes as it ends"
         async with world.factory() as session:
             assert await world.leases.get(session, OWN_URL) is None
 
-    async def test_the_daemon_is_kept_encrypted_only_while_the_link_waits(
+    async def test_an_account_the_daemon_already_has_is_picked_not_linked(
         self, world: World, own: FakeSignalCli
     ) -> None:
-        own.link_gate = asyncio.Event()
+        own.add_account(ACI_B, NUMBER_B)
+        own.next_link = (ACI_B, NUMBER_B)
         flow_id = await link(
             world,
             world.tenant_a,
             world.admin_a,
             target=OwnDaemon(daemon_url=OWN_URL, daemon_secret=own.secret),
         )
-        await own.finishing.wait()
-        flow = await world.flow(world.tenant_a, flow_id)
-        assert world.flows.own_daemon(flow) == OwnDaemon(
-            daemon_url=OWN_URL, daemon_secret=own.secret
-        )
-        assert own.secret is not None
-        assert own.secret not in str(flow.encrypted_own_daemon)
-
-        await world.links.cancel(tenant_id=world.tenant_a, flow_id=flow_id)
-
-        assert world.flows.own_daemon(await world.flow(world.tenant_a, flow_id)) is None
-        own.link_gate.set()
         await world.settle()
+        flow = await world.flow(world.tenant_a, flow_id)
+        assert flow.status == "failed"
+        assert flow.error == (
+            "Your daemon already has that Signal account. Pick it from the "
+            "daemon's accounts instead of linking it again."
+        )
+
+    @pytest.mark.parametrize(
+        "spelling", [OWN_URL, f"{OWN_URL}/", "HTTP://127.0.0.1:8080"]
+    )
+    async def test_a_daemon_another_workspace_connected_is_refused_unasked(
+        self, world: World, own: FakeSignalCli, spelling: str
+    ) -> None:
+        await world.own_bridge(
+            world.tenant_b, account=NUMBER_B, daemon_url=OWN_URL, secret=own.secret
+        )
+        with pytest.raises(LinkRefused) as refused:
+            await link(
+                world,
+                world.tenant_a,
+                world.admin_a,
+                target=OwnDaemon(daemon_url=spelling, daemon_secret=own.secret),
+            )
+        assert str(refused.value) == (
+            "signal-cli daemon http://127.0.0.1:8080 is already claimed by a "
+            "signal bridge on this instance and cannot be shared. This is an "
+            "instance-wide limit, not specific to your workspace; an operator "
+            "can see which bridge holds it."
+        )
+        assert own.calls == [], "their daemon is never asked for its accounts"
+        assert await world.flows_of(world.tenant_a) == []
+
+    async def test_a_daemon_this_workspace_connected_names_that_connection(
+        self, world: World, own: FakeSignalCli
+    ) -> None:
+        await world.own_bridge(
+            world.tenant_a, account=NUMBER_A, daemon_url=OWN_URL, secret=own.secret
+        )
+        with pytest.raises(LinkRefused, match="'Team Signal' already uses"):
+            await link(
+                world,
+                world.tenant_a,
+                world.admin_a,
+                target=OwnDaemon(daemon_url=OWN_URL, daemon_secret=own.secret),
+            )
+        assert own.calls == []
 
     async def test_an_own_daemon_has_its_own_lease(
         self, world: World, own: FakeSignalCli
@@ -810,8 +944,27 @@ class TestLinkingAnOwnConnectionAgain:
         assert await world.active_installs(world.tenant_a) == []
         assert ACI_A in own.accounts
         assert world.fake.calls == [], "the server's daemon is not touched"
-        flow = await world.flow(world.tenant_a, started.id)
-        assert world.flows.own_daemon(flow) is None
+
+    async def test_an_account_the_daemon_still_has_needs_only_a_restart(
+        self, world: World, own: FakeSignalCli
+    ) -> None:
+        bridge_id = await self._bridge(world, own, world.tenant_a)
+        own.add_account(ACI_A, NUMBER_A)
+        own.next_link = (ACI_A, NUMBER_A)
+
+        started = await world.links.start(
+            tenant_id=world.tenant_a,
+            user_id=world.admin_a,
+            target=OwnConnection(bridge_id=bridge_id),
+        )
+        await world.settle()
+
+        view = await world.links.read(tenant_id=world.tenant_a, flow_id=started.id)
+        assert view.status == "failed"
+        assert view.error == (
+            "Your daemon already has the Signal account that phone holds, so it "
+            "doesn't need linking again. Restart this connection to pick it up."
+        )
 
     async def test_another_account_is_refused_and_left_on_the_daemon(
         self, world: World, own: FakeSignalCli
@@ -884,19 +1037,20 @@ class TestAServerWithoutADaemon:
         return world.links_for("process-1", server_daemon=False)
 
     def _gateway(
-        self, links: SignalLinks
+        self, world: World, links: SignalLinks
     ) -> tuple[dict[str, SignalLinks], SimpleNamespace]:
         lifecycle = SimpleNamespace(
             adapter_class=lambda platform: (
                 SignalAdapter if platform == "signal" else None
-            )
+            ),
+            reject_held_claims=world.lifecycle.reject_held_claims,
         )
         return {"signal": links}, lifecycle
 
     async def test_an_own_daemon_is_checked_linked_and_its_account_handed_back(
         self, world: World, own: FakeSignalCli, links: SignalLinks
     ) -> None:
-        device_links, lifecycle = self._gateway(links)
+        device_links, lifecycle = self._gateway(world, links)
         checked = await check_signal_daemon(
             SignalDaemonCheck(daemon_url=OWN_URL, daemon_secret=own.secret),
             None,  # type: ignore[arg-type]
@@ -945,7 +1099,7 @@ class TestAServerWithoutADaemon:
     async def test_the_servers_own_app_is_refused_in_plain_words(
         self, world: World, links: SignalLinks
     ) -> None:
-        device_links, lifecycle = self._gateway(links)
+        device_links, lifecycle = self._gateway(world, links)
         with tenant_scope(world.tenant_a), pytest.raises(HTTPException) as refused:
             await begin_link(
                 "signal",
@@ -963,6 +1117,56 @@ class TestAServerWithoutADaemon:
         )
         assert await world.flows_of(world.tenant_a) == []
         assert world.fake.calls == []
+
+    async def _check(self, world: World, links: SignalLinks, tenant_id: str) -> Any:
+        _, lifecycle = self._gateway(world, links)
+        with tenant_scope(tenant_id):
+            return await check_signal_daemon(
+                SignalDaemonCheck(daemon_url=OWN_URL, daemon_secret=None),
+                None,  # type: ignore[arg-type]
+                SimpleNamespace(outbound_policy=PRIVATE),  # type: ignore[arg-type]
+                lifecycle,  # type: ignore[arg-type]
+            )
+
+    async def test_a_daemon_another_workspace_connected_is_never_listed(
+        self, world: World, links: SignalLinks
+    ) -> None:
+        theirs = FakeSignalCli(secret=None)
+        theirs.add_account(ACI_B, NUMBER_B)
+        await world.own_bridge(
+            world.tenant_b, account=NUMBER_B, daemon_url=OWN_URL, secret=None
+        )
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(
+                daemon_module,
+                "guarded_async_client",
+                lambda policy, **kwargs: theirs.client(**kwargs),
+            )
+            with pytest.raises(HTTPException) as refused:
+                await self._check(world, links, world.tenant_a)
+            assert refused.value.status_code == 422
+            assert refused.value.detail == (
+                "signal-cli daemon http://127.0.0.1:8080 is already claimed by a "
+                "signal bridge on this instance and cannot be shared. This is an "
+                "instance-wide limit, not specific to your workspace; an "
+                "operator can see which bridge holds it."
+            )
+            assert theirs.calls == [], "their accounts are never asked for"
+
+    async def test_a_daemon_this_workspace_connected_names_that_connection(
+        self, world: World, own: FakeSignalCli, links: SignalLinks
+    ) -> None:
+        await world.own_bridge(
+            world.tenant_a, account=NUMBER_A, daemon_url=OWN_URL, secret=own.secret
+        )
+        with pytest.raises(HTTPException) as refused:
+            await self._check(world, links, world.tenant_a)
+        assert refused.value.status_code == 422
+        assert refused.value.detail.startswith(
+            "'Team Signal' already uses signal-cli daemon http://127.0.0.1:8080 "
+            "on this instance, and a workspace can be connected only once."
+        )
+        assert own.calls == []
 
     async def test_a_link_whose_process_died_does_not_hold_the_workspace(
         self, world: World, own: FakeSignalCli, links: SignalLinks

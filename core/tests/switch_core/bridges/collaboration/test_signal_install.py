@@ -209,8 +209,12 @@ class TestOwnDaemonCheck:
         policy: OutboundPolicy = PRIVATE,
         offered: bool = True,
     ) -> Any:
+        async def unclaimed(bridge_type: str, **claims: Any) -> None:
+            """No connection claims any daemon here."""
+
         lifecycle = SimpleNamespace(
-            adapter_class=lambda platform: SignalAdapter if offered else None
+            adapter_class=lambda platform: SignalAdapter if offered else None,
+            reject_held_claims=unclaimed,
         )
         return await check_signal_daemon(
             SignalDaemonCheck(daemon_url=url, daemon_secret=secret),

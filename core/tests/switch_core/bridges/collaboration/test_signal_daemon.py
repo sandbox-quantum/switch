@@ -4,6 +4,7 @@ how it reads the event stream."""
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
@@ -20,7 +21,7 @@ from switch_core.bridges.collaboration.signal.daemon import (
 )
 from switch_core.outbound import OutboundPolicy, OutboundURLRefused
 
-from .signal_fakes import DAEMON_URL, FakeSignalCli
+from .signal_fakes import DAEMON_SECRET, DAEMON_URL, FakeSignalCli
 
 ACI = "0b6c1a52-1d3c-4f0e-9a51-6f1b2a3c4d5e"
 OTHER = "9f8e7d6c-5b4a-4321-8fed-cba987654321"
@@ -140,12 +141,36 @@ async def test_delete_local_account_data_ignores_registration(
     assert ACI not in fake.accounts
 
 
+async def test_deleting_an_account_the_daemon_lacks_succeeds(
+    fake: FakeSignalCli,
+) -> None:
+    """signal-cli makes an empty account to delete, so asking again after
+    the account went is no error."""
+    gone = "11111111-2222-4333-8444-555555555555"
+    await fake.daemon().delete_local_account_data(gone)
+    assert fake.answered("deleteLocalAccountData") == [
+        ({"ignoreRegistered": True, "account": gone}, {})
+    ]
+
+
 async def test_linking_an_account_the_daemon_has_is_refused(
     fake: FakeSignalCli,
 ) -> None:
     fake.next_link = (ACI, NUMBER)
-    with pytest.raises(SignalDaemonError, match="already exists"):
+    with pytest.raises(SignalDaemonError) as refused:
         await fake.daemon().finish_link("sgnl://linkdevice?x", "Switch")
+    assert refused.value.code == -1
+    assert refused.value.message.startswith(f"The user {NUMBER} already exists\n")
+
+
+async def test_attachments_are_the_daemons_whichever_account_asks(
+    fake: FakeSignalCli,
+) -> None:
+    """signal-cli keeps one attachments folder for every account."""
+    fake.accounts[ACI].attachments["Ab12Cd34Ef56.png"] = b"\x89PNG"
+    other = fake.daemon().for_account(OTHER)
+    result = await other.call("getAttachment", {"id": "Ab12Cd34Ef56.png"})
+    assert result == {"data": "iVBORw=="}
 
 
 async def test_linking_a_numberless_account(fake: FakeSignalCli) -> None:
@@ -198,6 +223,31 @@ async def test_a_stream_for_no_account_is_refused(fake: FakeSignalCli) -> None:
     with pytest.raises(ValueError):
         async for _ in fake.daemon().events("", None):
             pass
+    assert fake.stream_requests == [], "never opened: it would carry every account"
+
+
+async def test_signal_cli_streams_every_account_to_a_request_naming_none(
+    fake: FakeSignalCli,
+) -> None:
+    """What `SignalDaemon.events` refuses to open, as signal-cli serves it."""
+    fake.deliver(ACI, fake.message(OTHER, "for the first"))
+    fake.deliver(OTHER, fake.message(ACI, "for the other"))
+    async with (
+        fake.client() as http,
+        http.stream(
+            "GET",
+            f"{DAEMON_URL}/api/v1/events",
+            headers={"Authorization": f"Bearer {DAEMON_SECRET}"},
+        ) as response,
+    ):
+        assert response.status_code == 200
+        accounts: list[str] = []
+        async for line in response.aiter_lines():
+            if line.startswith("data:"):
+                accounts.append(json.loads(line[5:])["account"])
+            if len(accounts) == 2:
+                break
+    assert sorted(accounts) == sorted([NUMBER, OTHER])
 
 
 async def test_a_stream_for_an_unknown_account_fails(fake: FakeSignalCli) -> None:
