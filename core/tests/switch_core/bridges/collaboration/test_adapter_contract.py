@@ -10,12 +10,13 @@ focused on platform-specific quirks instead of repeating identical assertions.
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 from unittest.mock import AsyncMock
 
 import discord
+import httpx
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -31,7 +32,20 @@ from switch_core.bridges.collaboration.google_chat.adapter import (
     GoogleChatAdapter,
     GoogleChatConnectionConfig,
 )
+from switch_core.bridges.collaboration.matrix.adapter import (
+    MatrixAdapter,
+    MatrixConnectionConfig,
+)
 from switch_core.bridges.collaboration.models import InboundCommand, InboundMessage
+from switch_core.bridges.collaboration.rocketchat.adapter import (
+    RocketChatAdapter,
+    RocketChatConnectionConfig,
+)
+from switch_core.bridges.collaboration.rocketchat.realtime import MY_MESSAGES
+from switch_core.bridges.collaboration.signal.adapter import (
+    SignalAdapter,
+    SignalConnectionConfig,
+)
 from switch_core.bridges.collaboration.slack.adapter import (
     SlackAdapter,
     SlackConnectionConfig,
@@ -44,8 +58,46 @@ from switch_core.bridges.collaboration.telegram.adapter import (
     TelegramAdapter,
     TelegramConnectionConfig,
 )
+from switch_core.bridges.collaboration.zulip import adapter as zulip_module
+from switch_core.bridges.collaboration.zulip.adapter import (
+    ZulipAdapter,
+    ZulipConnectionConfig,
+)
+from switch_core.outbound import OutboundPolicy
 
 from .agent_senders import every_sender_an_agent
+from .matrix_fakes import (
+    ALICE as MATRIX_ALICE,
+)
+from .matrix_fakes import (
+    BOT as MATRIX_BOT,
+)
+from .matrix_fakes import (
+    ROOM as MATRIX_ROOM,
+)
+from .matrix_fakes import (
+    FakeHomeserver,
+    Recorder,
+    batch,
+    make_adapter,
+    message_event,
+)
+from .matrix_fakes import (
+    start as start_matrix_adapter,
+)
+from .rocketchat_fakes import (
+    BOT_ID as RC_BOT_ID,
+)
+from .rocketchat_fakes import (
+    BOT_USERNAME as RC_BOT_USERNAME,
+)
+from .rocketchat_fakes import (
+    ROOM as RC_ROOM,
+)
+from .rocketchat_fakes import (
+    FakeRocketChat,
+    started_adapter,
+)
 
 
 @dataclass
@@ -63,7 +115,7 @@ class AdapterContractHarness:
     channel_name: str | None
     sender_id: str
     sender_name: str
-    expected_self_mention_token: str
+    expected_self_mention_token: str | None
     expected_top_level_ref: str
     expected_reply_ref: str
     expected_reply_root_id: str
@@ -73,8 +125,8 @@ class AdapterContractHarness:
     # Actions that feed real platform-native events into the adapter.
     send_top_level: Callable[[str], Awaitable[None]]
     send_reply: Callable[[str], Awaitable[None]]
-    send_self_mention: Callable[[str], Awaitable[None]]
-    send_other_mention: Callable[[str], Awaitable[None]]
+    send_self_mention: Callable[[str], Awaitable[None]] | None
+    send_other_mention: Callable[[str], Awaitable[None]] | None
     send_command: Callable[[str], Awaitable[None]]
     send_own_bot: Callable[[], Awaitable[None]] | None
     send_duplicate: Callable[[], Awaitable[None]] | None
@@ -84,6 +136,7 @@ class AdapterContractHarness:
     expected_self_mention_content: str | None = None
     expected_command_channel_type: str | None = None
     expected_command_root_id: str | None = None
+    cleanup: Callable[[], Awaitable[None]] | None = None
 
 
 # ── Slack harness ────────────────────────────────────────────────────────────
@@ -1013,7 +1066,483 @@ def _google_chat_harness() -> AdapterContractHarness:
     )
 
 
-_FACTORIES: dict[str, Callable[[], AdapterContractHarness]] = {
+# ── Matrix harness ───────────────────────────────────────────────────────────
+
+
+async def _matrix_harness(monkeypatch: pytest.MonkeyPatch) -> AdapterContractHarness:
+    homeserver = FakeHomeserver()
+    homeserver.state[(MATRIX_ROOM, "m.room.name", "")] = {"name": "Ops"}
+    homeserver.account_data["com.switch.matrix.sync.bridge-1"] = {"next_batch": "s1"}
+    adapter = make_adapter(monkeypatch, homeserver)
+    recorder = Recorder()
+    await start_matrix_adapter(adapter, recorder)
+    # Wait for the initial empty sync so subsequent batches are numbered cleanly.
+    sync_count = 1
+    await homeserver.until_syncs(sync_count)
+    next_batch = 2
+
+    async def deliver(events: list[dict[str, Any]]) -> None:
+        nonlocal sync_count, next_batch
+        homeserver.queue(batch(f"s{next_batch}", events))
+        next_batch += 1
+        sync_count += 1
+        await homeserver.until_syncs(sync_count)
+
+    async def send_top_level(text: str) -> None:
+        await deliver([message_event("$m1", text)])
+
+    async def send_reply(text: str) -> None:
+        await deliver(
+            [
+                message_event(
+                    "$r1",
+                    text,
+                    **{
+                        "m.relates_to": {
+                            "rel_type": "m.thread",
+                            "event_id": "$root",
+                            "is_falling_back": True,
+                            "m.in_reply_to": {"event_id": "$latest"},
+                        }
+                    },
+                )
+            ]
+        )
+
+    async def send_self_mention(body: str) -> None:
+        await deliver(
+            [
+                message_event(
+                    "$sm1",
+                    f"Switch Bot: {body}",
+                    **{"m.mentions": {"user_ids": [MATRIX_BOT]}},
+                )
+            ]
+        )
+
+    async def send_other_mention(body: str) -> None:
+        await deliver([message_event("$om1", f"@other {body}")])
+
+    next_cmd = 0
+
+    async def send_command(text: str) -> None:
+        nonlocal next_cmd
+        next_cmd += 1
+        thread = {"m.relates_to": {"rel_type": "m.thread", "event_id": "$root"}}
+        await deliver([message_event(f"$c{next_cmd}", text, **thread)])
+
+    async def send_own_bot() -> None:
+        await deliver([message_event("$mine", "an agent's reply", sender=MATRIX_BOT)])
+
+    async def send_duplicate() -> None:
+        event = message_event("$twice", "hello")
+        await deliver([event, event])
+
+    return AdapterContractHarness(
+        name="matrix",
+        adapter=adapter,
+        messages=recorder.messages,
+        commands=recorder.commands,
+        channel_id=MATRIX_ROOM,
+        channel_type="channel_private",
+        channel_name="Ops",
+        sender_id=MATRIX_ALICE,
+        sender_name="alice",
+        expected_self_mention_token="switch-bot",
+        expected_top_level_ref="$m1",
+        expected_reply_ref="$r1",
+        expected_reply_root_id="$root",
+        expected_command_channel_id=MATRIX_ROOM,
+        expected_command_ref="$c1",
+        send_top_level=send_top_level,
+        send_reply=send_reply,
+        send_self_mention=send_self_mention,
+        send_other_mention=send_other_mention,
+        send_command=send_command,
+        send_own_bot=send_own_bot,
+        send_duplicate=send_duplicate,
+        expected_command_root_id="$root",
+        cleanup=adapter.stop,
+    )
+
+
+# ── Rocket.Chat harness ──────────────────────────────────────────────────────
+
+
+async def _rocketchat_harness(
+    monkeypatch: pytest.MonkeyPatch,
+) -> AdapterContractHarness:
+    fake = FakeRocketChat()
+    adapter = await started_adapter(fake, monkeypatch)
+    messages: list[InboundMessage] = []
+    commands: list[InboundCommand] = []
+
+    async def on_message(msg: InboundMessage) -> None:
+        messages.append(msg)
+
+    async def on_command(cmd: InboundCommand) -> None:
+        commands.append(cmd)
+
+    adapter._on_message = on_message
+    adapter._on_command = on_command
+
+    ada = {"_id": "ada-id", "username": "ada", "name": "Ada Person"}
+    in_room = {"roomParticipant": True, "roomType": "c", "roomName": "general"}
+
+    def make_msg(**fields: Any) -> dict[str, Any]:
+        return {
+            "_id": "msg-1",
+            "rid": RC_ROOM,
+            "msg": "hello",
+            "ts": {"$date": 1793472333154},
+            "u": ada,
+            "_updatedAt": {"$date": 1793472333176},
+            "mentions": [],
+            **fields,
+        }
+
+    async def deliver(message: dict[str, Any]) -> None:
+        await adapter._on_realtime_event(
+            "stream-room-messages", MY_MESSAGES, [message, in_room]
+        )
+
+    async def send_top_level(text: str) -> None:
+        await deliver(make_msg(_id="msg-1", msg=text))
+
+    async def send_reply(text: str) -> None:
+        await deliver(make_msg(_id="reply-1", msg=text, tmid="root"))
+
+    async def send_self_mention(body: str) -> None:
+        await deliver(
+            make_msg(
+                _id="sm-1",
+                msg=f"hi @{RC_BOT_USERNAME} {body}",
+                mentions=[{"_id": RC_BOT_ID}],
+            )
+        )
+
+    async def send_other_mention(body: str) -> None:
+        await deliver(make_msg(_id="om-1", msg=f"hi @other {body}"))
+
+    next_cmd = 0
+
+    async def send_command(text: str) -> None:
+        nonlocal next_cmd
+        next_cmd += 1
+        await deliver(make_msg(_id=f"cmd-{next_cmd}", msg=text, tmid="root"))
+
+    async def send_own_bot() -> None:
+        bot = {"_id": RC_BOT_ID, "username": RC_BOT_USERNAME}
+        await deliver(make_msg(_id="bot-1", u=bot, alias="coder"))
+
+    async def send_duplicate() -> None:
+        await deliver(make_msg(_id="dup-1", msg="once"))
+        await deliver(make_msg(_id="dup-1", msg="once"))
+
+    return AdapterContractHarness(
+        name="rocketchat",
+        adapter=adapter,
+        messages=messages,
+        commands=commands,
+        channel_id=RC_ROOM,
+        channel_type="channel_public",
+        channel_name="general",
+        sender_id="ada-id",
+        sender_name="ada",
+        expected_self_mention_token=RC_BOT_USERNAME,
+        expected_top_level_ref="msg-1",
+        expected_reply_ref="reply-1",
+        expected_reply_root_id="root",
+        expected_command_channel_id=RC_ROOM,
+        expected_command_ref="cmd-1",
+        send_top_level=send_top_level,
+        send_reply=send_reply,
+        send_self_mention=send_self_mention,
+        send_other_mention=send_other_mention,
+        send_command=send_command,
+        send_own_bot=send_own_bot,
+        send_duplicate=send_duplicate,
+        expected_command_root_id="root",
+        cleanup=adapter.stop,
+    )
+
+
+# ── Zulip harness ────────────────────────────────────────────────────────────
+
+
+async def _zulip_harness(monkeypatch: pytest.MonkeyPatch) -> AdapterContractHarness:
+    bot_id = 10
+    person_id = 9
+    stream_id = 6
+    posted: list[httpx.Request] = []
+    topic_root = 15
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/api/v1/messages":
+            posted.append(request)
+            return httpx.Response(200, json={"result": "success", "msg": "", "id": 99})
+        if request.method == "GET" and request.url.path == "/api/v1/users/me":
+            return httpx.Response(
+                200,
+                json={
+                    "result": "success",
+                    "msg": "",
+                    "user_id": bot_id,
+                    "full_name": "Switch",
+                    "is_bot": True,
+                },
+            )
+        if (
+            request.method == "GET"
+            and request.url.path == f"/api/v1/streams/{stream_id}"
+        ):
+            return httpx.Response(
+                200,
+                json={
+                    "result": "success",
+                    "msg": "",
+                    "stream": {
+                        "stream_id": stream_id,
+                        "name": "ops",
+                        "invite_only": False,
+                    },
+                },
+            )
+        if request.method == "GET" and request.url.path == f"/api/v1/users/{person_id}":
+            return httpx.Response(
+                200,
+                json={
+                    "result": "success",
+                    "msg": "",
+                    "user": {"user_id": person_id, "is_bot": False},
+                },
+            )
+        if request.method == "GET" and request.url.path == "/api/v1/messages":
+            return httpx.Response(
+                200,
+                json={
+                    "result": "success",
+                    "msg": "",
+                    "messages": [{"id": topic_root, "subject": "deploys"}],
+                },
+            )
+        raise AssertionError(f"unexpected request: {request.method} {request.url}")
+
+    def make_client(
+        config: ZulipConnectionConfig, policy: OutboundPolicy
+    ) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            base_url=config.server_url,
+            auth=(config.bot_email, config.api_key),
+            transport=httpx.MockTransport(handler),
+        )
+
+    monkeypatch.setattr(zulip_module, "_client", make_client)
+
+    adapter = ZulipAdapter(
+        config=ZulipConnectionConfig.model_validate(
+            {
+                "server_url": "https://chat.example.com",
+                "bot_email": "switch-bot@chat.example.com",
+                "api_key": "placeholder-zulip-key",
+            }
+        )
+    )
+    every_sender_an_agent(adapter)
+    adapter.set_listening(False)
+    adapter.set_outbound_policy(OutboundPolicy.parse(""))
+
+    messages: list[InboundMessage] = []
+    commands: list[InboundCommand] = []
+
+    async def on_message(msg: InboundMessage) -> None:
+        messages.append(msg)
+
+    async def on_command(cmd: InboundCommand) -> None:
+        commands.append(cmd)
+
+    async def ignore(_: Any) -> None:
+        return None
+
+    await adapter.start(on_message, on_command, ignore, ignore, ignore)
+
+    def make_msg(**fields: Any) -> dict[str, Any]:
+        return {
+            "id": 15,
+            "type": "stream",
+            "stream_id": stream_id,
+            "display_recipient": "ops",
+            "subject": "deploys",
+            "sender_id": person_id,
+            "sender_full_name": "Test Person",
+            "sender_email": "user9@chat.example.com",
+            "content": "hello",
+            **fields,
+        }
+
+    async def send_top_level(text: str) -> None:
+        nonlocal topic_root
+        topic_root = 15
+        await adapter._relay(make_msg(id=15, content=text), [])
+
+    async def send_reply(text: str) -> None:
+        nonlocal topic_root
+        topic_root = 12
+        await adapter._relay(make_msg(id=16, subject="incident", content=text), [])
+
+    async def send_self_mention(body: str) -> None:
+        nonlocal topic_root
+        topic_root = 20
+        await adapter._relay(
+            make_msg(id=20, subject="mention", content=f"@**Switch** {body}"),
+            ["mentioned"],
+        )
+
+    async def send_other_mention(body: str) -> None:
+        nonlocal topic_root
+        topic_root = 21
+        await adapter._relay(
+            make_msg(id=21, subject="other", content=f"@**helper** {body}"), []
+        )
+
+    next_cmd = 30
+
+    async def send_command(text: str) -> None:
+        nonlocal topic_root, next_cmd
+        topic_root = 12
+        next_cmd += 1
+        await adapter._relay(
+            make_msg(id=next_cmd, subject="cmd-topic", content=text), []
+        )
+
+    async def send_own_bot() -> None:
+        await adapter._relay(make_msg(sender_id=bot_id), [])
+        await adapter._relay(make_msg(type="private", sender_id=bot_id), [])
+        assert posted == []
+
+    return AdapterContractHarness(
+        name="zulip",
+        adapter=adapter,
+        messages=messages,
+        commands=commands,
+        channel_id=str(stream_id),
+        channel_type="channel_public",
+        channel_name="ops",
+        sender_id=str(person_id),
+        sender_name="Test Person",
+        expected_self_mention_token="Switch",
+        expected_top_level_ref="15",
+        expected_reply_ref="16",
+        expected_reply_root_id="12",
+        expected_command_channel_id=str(stream_id),
+        expected_command_ref="31",
+        send_top_level=send_top_level,
+        send_reply=send_reply,
+        send_self_mention=send_self_mention,
+        send_other_mention=send_other_mention,
+        send_command=send_command,
+        send_own_bot=send_own_bot,
+        send_duplicate=None,
+        expected_command_root_id="12",
+        cleanup=adapter.stop,
+    )
+
+
+# ── Signal harness ───────────────────────────────────────────────────────────
+
+
+async def _signal_harness(monkeypatch: pytest.MonkeyPatch) -> AdapterContractHarness:
+    account = "+15550000001"
+    alice = "+919812345678"
+    alice_uuid = "0f6c2a1e-3b4d-4e5f-8a9b-0c1d2e3f4a5b"
+
+    adapter = SignalAdapter(
+        config=SignalConnectionConfig.model_validate(
+            {
+                "daemon_url": "http://localhost:8080",
+                "account": account,
+                "allowed_senders": f"{alice}, {account}",
+                "default_agent": "claude",
+            }
+        )
+    )
+    every_sender_an_agent(adapter)
+    adapter.set_outbound_policy(OutboundPolicy.parse(""))
+    adapter.set_listening(False)
+
+    messages: list[InboundMessage] = []
+    commands: list[InboundCommand] = []
+
+    async def on_message(msg: InboundMessage) -> None:
+        messages.append(msg)
+
+    async def on_command(cmd: InboundCommand) -> None:
+        commands.append(cmd)
+
+    async def ignore(_: Any) -> None:
+        return None
+
+    await adapter.start(on_message, on_command, ignore, ignore, ignore)
+
+    def received(text: str, *, ts: int, **data: Any) -> dict[str, Any]:
+        return {
+            "jsonrpc": "2.0",
+            "method": "receive",
+            "params": {
+                "account": account,
+                "envelope": {
+                    "source": alice,
+                    "sourceNumber": alice,
+                    "sourceUuid": alice_uuid,
+                    "sourceName": "Alice",
+                    "timestamp": ts,
+                    "dataMessage": {"timestamp": ts, "message": text, **data},
+                },
+            },
+        }
+
+    async def send_top_level(text: str) -> None:
+        await adapter.handle_event(received(text, ts=1_699_999_999_000))
+
+    async def send_reply(text: str) -> None:
+        quote = {"id": 1_699_000_000_000, "authorNumber": account, "text": "earlier"}
+        await adapter.handle_event(received(text, ts=1_699_999_999_100, quote=quote))
+
+    next_cmd_ts = 1_699_999_999_200
+
+    async def send_command(text: str) -> None:
+        nonlocal next_cmd_ts
+        next_cmd_ts += 1
+        await adapter.handle_event(received(text, ts=next_cmd_ts))
+
+    return AdapterContractHarness(
+        name="signal",
+        adapter=adapter,
+        messages=messages,
+        commands=commands,
+        channel_id=alice,
+        channel_type="direct",
+        channel_name=None,
+        sender_id=alice,
+        sender_name="Alice",
+        expected_self_mention_token=None,
+        expected_top_level_ref=f"1699999999000:{alice}",
+        expected_reply_ref=f"1699999999100:{alice}",
+        expected_reply_root_id=f"1699000000000:{account}",
+        expected_command_channel_id=alice,
+        expected_command_ref=f"1699999999201:{alice}",
+        send_top_level=send_top_level,
+        send_reply=send_reply,
+        send_self_mention=None,
+        send_other_mention=None,
+        send_command=send_command,
+        send_own_bot=None,
+        send_duplicate=None,
+        cleanup=adapter.stop,
+    )
+
+
+_SYNC_FACTORIES: dict[str, Callable[[], AdapterContractHarness]] = {
     "slack": _slack_harness,
     "discord": _discord_harness,
     "teams": _teams_harness,
@@ -1021,10 +1550,41 @@ _FACTORIES: dict[str, Callable[[], AdapterContractHarness]] = {
     "google_chat": _google_chat_harness,
 }
 
+_ASYNC_FACTORIES: dict[
+    str, Callable[[pytest.MonkeyPatch], Awaitable[AdapterContractHarness]]
+] = {
+    "matrix": _matrix_harness,
+    "rocketchat": _rocketchat_harness,
+    "zulip": _zulip_harness,
+    "signal": _signal_harness,
+}
 
-@pytest.fixture(params=list(_FACTORIES))
-def harness(request: pytest.FixtureRequest) -> AdapterContractHarness:
-    return _FACTORIES[request.param]()
+_ALL_ADAPTERS: list[str] = [*_SYNC_FACTORIES, *_ASYNC_FACTORIES]
+_SELF_MENTION_ADAPTERS: list[str] = [n for n in _ALL_ADAPTERS if n != "signal"]
+_OWN_BOT_ADAPTERS: list[str] = [
+    n for n in _ALL_ADAPTERS if n not in {"teams", "signal"}
+]
+_DEDUPE_ADAPTERS: list[str] = [n for n in _ALL_ADAPTERS if n not in {"zulip", "signal"}]
+
+
+async def _build_harness(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> AdapterContractHarness:
+    if name in _SYNC_FACTORIES:
+        return _SYNC_FACTORIES[name]()
+    return await _ASYNC_FACTORIES[name](monkeypatch)
+
+
+@pytest.fixture(params=_ALL_ADAPTERS)
+async def harness(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[AdapterContractHarness]:
+    h = await _build_harness(request.param, monkeypatch)
+    try:
+        yield h
+    finally:
+        if h.cleanup is not None:
+            await h.cleanup()
 
 
 # ── Contract tests ───────────────────────────────────────────────────────────
@@ -1047,6 +1607,7 @@ async def test_inbound_message_bridged_with_channel_sender_and_content(
     assert msg.message_ref == harness.expected_top_level_ref
     assert msg.root_id is None
     assert msg.self_mention_token is None
+    assert msg.sender_is_app is False
 
 
 @pytest.mark.asyncio
@@ -1067,18 +1628,26 @@ async def test_inbound_reply_sets_root_id_and_top_level_has_none(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("name", _SELF_MENTION_ADAPTERS)
 async def test_self_mention_token_set_when_bot_mentioned_and_none_otherwise(
-    harness: AdapterContractHarness,
+    name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    await harness.send_self_mention("please help")
-    await harness.send_other_mention("please help")
+    h = await _build_harness(name, monkeypatch)
+    try:
+        assert h.send_self_mention is not None
+        assert h.send_other_mention is not None
+        await h.send_self_mention("please help")
+        await h.send_other_mention("please help")
 
-    assert len(harness.messages) == 2
-    tagged, other = harness.messages
-    assert tagged.self_mention_token == harness.expected_self_mention_token
-    if harness.expected_self_mention_content is not None:
-        assert tagged.content == harness.expected_self_mention_content
-    assert other.self_mention_token is None
+        assert len(h.messages) == 2
+        tagged, other = h.messages
+        assert tagged.self_mention_token == h.expected_self_mention_token
+        if h.expected_self_mention_content is not None:
+            assert tagged.content == h.expected_self_mention_content
+        assert other.self_mention_token is None
+    finally:
+        if h.cleanup is not None:
+            await h.cleanup()
 
 
 @pytest.mark.asyncio
@@ -1094,6 +1663,7 @@ async def test_bang_command_routes_to_on_command_and_non_command_stays_message(
     assert cmd.args == "@helper now"
     assert cmd.channel_id == harness.expected_command_channel_id
     assert cmd.message_ref == harness.expected_command_ref
+    assert cmd.sender_name == harness.sender_name
     if harness.expected_command_channel_type is not None:
         assert cmd.channel_type == harness.expected_command_channel_type
     if harness.expected_command_root_id is not None:
@@ -1106,36 +1676,76 @@ async def test_bang_command_routes_to_on_command_and_non_command_stays_message(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "name",
-    [
-        name
-        for name, factory in _FACTORIES.items()
-        if factory().send_own_bot is not None
-    ],
-)
-async def test_own_bot_message_is_dropped(name: str) -> None:
-    h = _FACTORIES[name]()
-    assert h.send_own_bot is not None
-    await h.send_own_bot()
-    assert h.messages == []
-    assert h.commands == []
+@pytest.mark.parametrize("name", _OWN_BOT_ADAPTERS)
+async def test_own_bot_message_is_dropped(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = await _build_harness(name, monkeypatch)
+    try:
+        assert h.send_own_bot is not None
+        await h.send_own_bot()
+        assert h.messages == []
+        assert h.commands == []
+    finally:
+        if h.cleanup is not None:
+            await h.cleanup()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "name",
-    [
-        name
-        for name, factory in _FACTORIES.items()
-        if factory().send_duplicate is not None
-    ],
-)
-async def test_duplicate_message_id_is_deduplicated(name: str) -> None:
-    h = _FACTORIES[name]()
-    assert h.send_duplicate is not None
-    await h.send_duplicate()
-    assert len(h.messages) == 1
+@pytest.mark.parametrize("name", _DEDUPE_ADAPTERS)
+async def test_duplicate_message_id_is_deduplicated(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = await _build_harness(name, monkeypatch)
+    try:
+        assert h.send_duplicate is not None
+        await h.send_duplicate()
+        assert len(h.messages) == 1
+    finally:
+        if h.cleanup is not None:
+            await h.cleanup()
+
+
+def _translation_adapter(name: str) -> PlatformAdapter:
+    if name in _SYNC_FACTORIES:
+        return _SYNC_FACTORIES[name]().adapter
+    if name == "matrix":
+        return MatrixAdapter(
+            config=MatrixConnectionConfig(
+                homeserver_url="https://matrix.example.org",
+                bot_user_id=MATRIX_BOT,
+                access_token="placeholder-matrix-token",
+            )
+        )
+    if name == "rocketchat":
+        return RocketChatAdapter(
+            config=RocketChatConnectionConfig(
+                server_url="https://chat.example.org",
+                bot_user_id=RC_BOT_ID,
+                personal_access_token="placeholder-rc-token",
+            )
+        )
+    if name == "zulip":
+        return ZulipAdapter(
+            config=ZulipConnectionConfig.model_validate(
+                {
+                    "server_url": "https://chat.example.com",
+                    "bot_email": "switch-bot@chat.example.com",
+                    "api_key": "placeholder-zulip-key",
+                }
+            )
+        )
+    if name == "signal":
+        return SignalAdapter(
+            config=SignalConnectionConfig.model_validate(
+                {
+                    "daemon_url": "http://localhost:8080",
+                    "account": "+15550000001",
+                    "allowed_senders": "+919812345678",
+                }
+            )
+        )
+    raise AssertionError(f"unknown adapter {name}")
 
 
 _PLAIN_TEXT = st.text(
@@ -1148,13 +1758,13 @@ _PLAIN_TEXT = st.text(
 ).filter(lambda s: s.strip() != "")
 
 
-@pytest.mark.parametrize("name", list(_FACTORIES))
+@pytest.mark.parametrize("name", _ALL_ADAPTERS)
 @settings(max_examples=25, deadline=None)
 @given(text=_PLAIN_TEXT)
 def test_plain_text_survives_outbound_and_inbound_translation(
     name: str, text: str
 ) -> None:
-    adapter = _FACTORIES[name]().adapter
+    adapter = _translation_adapter(name)
     translated = adapter.translate_outbound(text)
     roundtripped = adapter.translate_inbound(translated)
     assert roundtripped.strip() == text.strip()
