@@ -364,6 +364,30 @@ class TestOutcomes:
                 "left on device (FileSystemException)",
                 "[path]: No space left on device",
             ),
+            (
+                -3,
+                "Link request error: Failed to initialize pool: "
+                f"jdbc:sqlite:{DATA_PATH}/412345.d/account.db (SQLiteException)",
+                "Failed to initialize pool: jdbc:sqlite:[path]",
+            ),
+            (
+                -3,
+                f"Link request error: file:{DATA_PATH}/412345.d/account.db is "
+                "locked (IOException)",
+                "file:[path] is locked",
+            ),
+            (
+                -3,
+                f"Link request error: file://{DATA_PATH}/412345.d/account.db is "
+                "locked (IOException)",
+                "file://[path] is locked",
+            ),
+            (
+                -3,
+                "Link request error: Failed to connect to "
+                "https://chat.signal.org/v1/devices (IOException)",
+                "Failed to connect to https://chat.signal.org/v1/devices",
+            ),
         ],
     )
     async def test_what_signal_cli_says_is_never_shown_as_it_comes(
@@ -598,6 +622,30 @@ class TestCancelling:
         assert view.error == (
             f"The phone finished linking after this link ended. {REMOVE_DEVICE}"
         )
+
+    async def test_a_cancelled_link_refused_as_the_phone_finished_says_why(
+        self, world: World
+    ) -> None:
+        """Cancelled as the phone finished, then refused before it counted
+        as linked: the account goes, so the flow still says so."""
+        await linked(world, ACI_A)
+        world.fake.link_gate = asyncio.Event()
+        world.fake.next_link = (ACI_B, None)
+        flow_id = await link(world, world.tenant_a, world.admin_a)
+        await world.fake.finishing.wait()
+
+        await world.links.cancel(tenant_id=world.tenant_a, flow_id=flow_id)
+        world.fake.link_gate.set()
+        await world.settle()
+
+        view = await world.links.read(tenant_id=world.tenant_a, flow_id=flow_id)
+        assert view.status == "cancelled"
+        assert view.error == (
+            "This workspace's Signal connection uses a different account. "
+            f"Disconnect Signal first to switch accounts. {REMOVE_DEVICE}"
+        )
+        assert ACI_B not in world.fake.accounts
+        assert ACI_A in world.fake.accounts
 
     async def test_a_cancelled_link_of_the_account_the_workspace_holds_keeps_it(
         self, world: World
