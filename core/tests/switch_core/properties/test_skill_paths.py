@@ -374,9 +374,9 @@ def test_an_accepted_path_is_one_every_computer_can_hold() -> None:
 
     check()
     # A validator that refused everything would pass the above.
-    examples = sum(seen.values())
-    assert seen["accepted"] >= examples // 100, f"too few accepted: {dict(seen)}"
-    assert seen["refused"] >= examples // 100, f"too few refused: {dict(seen)}"
+    floor = max(1, sum(seen.values()) // 20)
+    assert seen["accepted"] >= floor, f"too few accepted: {dict(seen)}"
+    assert seen["refused"] >= floor, f"too few refused: {dict(seen)}"
 
 
 @pytest.mark.property("skills.accepted-paths-are-safe")
@@ -423,6 +423,10 @@ def test_a_skill_never_holds_two_names_for_one_file() -> None:
         assert clash is None, f"accepted together: {clash}"
 
     check()
+    # A set accepted beside a kept file is the rare outcome, as few as 1
+    # example in 13, so its floor is lower than the others'.
     examples = sum(seen[outcome] for outcome in ("accepted", "refused"))
-    for outcome in ("accepted", "refused", "accepted with a kept file"):
-        assert seen[outcome] >= examples // 100, f"too few {outcome}: {dict(seen)}"
+    one_in = {"accepted": 20, "refused": 20, "accepted with a kept file": 40}
+    for outcome, share in one_in.items():
+        floor = max(1, examples // share)
+        assert seen[outcome] >= floor, f"too few {outcome}: {dict(seen)}"

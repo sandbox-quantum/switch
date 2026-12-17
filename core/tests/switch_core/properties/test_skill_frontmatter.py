@@ -715,9 +715,13 @@ def test_a_saved_skill_is_delivered_and_keeps_what_the_save_does_not_own() -> No
 
     check()
     # A save that refused everything, or never edited, would pass the above.
+    # A header saved as written is the rare outcome, as few as 1 example in 17,
+    # so its floor is lower than the others'.
     examples = sum(seen[outcome] for outcome in ("saved", "refused"))
-    for outcome in ("saved", "refused", "as written", "edited"):
-        assert seen[outcome] >= examples // 100, f"too few {outcome}: {dict(seen)}"
+    one_in = {"saved": 20, "refused": 20, "as written": 40, "edited": 20}
+    for outcome, share in one_in.items():
+        floor = max(1, examples // share)
+        assert seen[outcome] >= floor, f"too few {outcome}: {dict(seen)}"
 
 
 # ── Saves that broke it ──────────────────────────────────────────────────────
