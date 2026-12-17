@@ -1093,6 +1093,75 @@ class TestConfirmation:
         await b.adapter.send_message(ALICE, "helper", "hi")
         assert [p["recipient"] for p in fake.sent()] == [[ALICE]]
 
+    async def test_nothing_is_sent_after_an_edit_before_the_new_accounts_code_is_saved(
+        self, running: Open, fake: FakeSignalCli, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An edit restarts the connection on another account, and the row
+        still holds the old account's confirmation until the new account's
+        first code is saved. Confirmed for the old account is not confirmed
+        for this one, so nothing goes out meanwhile."""
+        saving = asyncio.Event()
+        saved = asyncio.Event()
+        save_state = FastSignalAdapter._save_state
+
+        async def slow_save(self: FastSignalAdapter, **changes: object) -> None:
+            if "confirmation" in changes and not saved.is_set():
+                saving.set()
+                await saved.wait()
+            await save_state(self, **changes)
+
+        monkeypatch.setattr(FastSignalAdapter, "_save_state", slow_save)
+        state = confirmed_state()
+        state["confirmation"] = {**state["confirmation"], "account": OTHER_ACCOUNT}  # type: ignore[dict-item]
+        b = await running(listening=False, state=state)
+        b.adapter.set_listening(True)
+        b.adapter._listener = asyncio.create_task(b.adapter._listen())
+        b.adapter._listener.add_done_callback(b.adapter._listener_ended)
+        await asyncio.wait_for(saving.wait(), 2)
+        try:
+            with pytest.raises(SignalRefused) as refused:
+                await b.adapter.send_message(ALICE, "helper", "hi")
+            assert SignalAdapter.classify_refusal(refused.value) == "bounded"
+            assert not SignalAdapter.refused_as_gone(refused.value)
+        finally:
+            saved.set()
+        await until(lambda: fake.connected(ACCOUNT))
+        assert fake.sent() == []
+
+    @pytest.mark.parametrize("official", [False, True], ids=["own", "official"])
+    @pytest.mark.parametrize("stored", ["no confirmation", "the old account's"])
+    async def test_a_quiet_copy_sends_nothing_without_this_accounts_confirmation(
+        self, running: Open, fake: FakeSignalCli, official: bool, stored: str
+    ) -> None:
+        """A quiet copy reads the row once, at start. One that read it before
+        the listening copy saved a code holds no confirmation at all, or,
+        after an edit, the old account's. Neither lets it send, a link
+        prompt or a reply, until it is handed this account's confirmation."""
+        state: dict[str, object] = {}
+        if stored == "the old account's":
+            state = confirmed_state()
+            state["confirmation"] = {
+                **state["confirmation"],  # type: ignore[dict-item]
+                "account": OTHER_ACCOUNT,
+            }
+        fake.group(ACCOUNT, GROUP, members=[ALICE])
+        quiet = await running(
+            config=shared_config() if official else None,
+            listening=False,
+            state=state,
+        )
+        assert quiet.adapter._aci == ACCOUNT
+        for channel in (ALICE, GROUP_CHANNEL):
+            with pytest.raises(SignalRefused) as refused:
+                await quiet.adapter.send_message(channel, "helper", "hi")
+            assert SignalAdapter.classify_refusal(refused.value) == "bounded"
+            assert not SignalAdapter.refused_as_gone(refused.value)
+        assert fake.sent() == []
+
+        quiet.adapter.observe_adapter_state(confirmed_state())
+        await quiet.adapter.send_message(ALICE, "helper", "hi")
+        assert [p["recipient"] for p in fake.sent()] == [[ALICE]]
+
     async def test_a_connection_from_an_earlier_release_stays_paused(
         self, running: Open, fake: FakeSignalCli
     ) -> None:

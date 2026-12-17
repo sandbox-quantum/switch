@@ -110,11 +110,15 @@ STREAM_READ_TIMEOUT = 45.0
 #: read, which takes many times its size in memory, so each call is read
 #: only as far as signal-cli can answer it: little for its version and the
 #: link calls; one result per recipient for anything that sends, a group
-#: having at most 1000 members; a list of the accounts, groups or contacts
-#: it has. A file (`getAttachment`) is sized by its caller to the file cap.
+#: having at most 1000 members; a list of the accounts it has; and its
+#: contacts and groups, which grow with the account: a contact is a few
+#: hundred bytes with its profile, and everyone the account ever wrote to is
+#: one, and a full group is some tens of KiB. A file (`getAttachment`) is
+#: sized by its caller to the file cap.
 SMALL_ANSWER_LIMIT = 64 * 1024
 SEND_ANSWER_LIMIT = 1024 * 1024
 LIST_ANSWER_LIMIT = 2 * 1024 * 1024
+CONTACTS_AND_GROUPS_ANSWER_LIMIT = 16 * 1024 * 1024
 _ANSWER_LIMITS: Mapping[str, int] = {
     "version": SMALL_ANSWER_LIMIT,
     "startLink": SMALL_ANSWER_LIMIT,
@@ -133,8 +137,8 @@ _ANSWER_LIMITS: Mapping[str, int] = {
     "updateGroup": SEND_ANSWER_LIMIT,
     "quitGroup": SEND_ANSWER_LIMIT,
     "listAccounts": LIST_ANSWER_LIMIT,
-    "listGroups": LIST_ANSWER_LIMIT,
-    "listContacts": LIST_ANSWER_LIMIT,
+    "listGroups": CONTACTS_AND_GROUPS_ANSWER_LIMIT,
+    "listContacts": CONTACTS_AND_GROUPS_ANSWER_LIMIT,
 }
 #: The most one line, and one event, of an event stream may be. An event is
 #: a message's envelope, never its files.
