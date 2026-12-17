@@ -1058,6 +1058,12 @@ class PlatformAdapter(ABC):
     #: (`set_adapter_state_persister`) before `start`.
     persists_adapter_state: ClassVar[bool] = False
 
+    #: Whether the platform side of a bridge keeps something about people that
+    #: `forget_person` deletes. An erasure then has it done even where the
+    #: bridge isn't running, by an adapter built from the bridge's row and
+    #: never started, which `forget_person` must work on.
+    keeps_people_on_platform: ClassVar[bool] = False
+
     def __init__(self) -> None:
         # Whether this process holds the bridge: see
         # `keeps_quiet_unless_listening`. Set by the lifecycle before `start`.
@@ -1649,8 +1655,9 @@ class PlatformAdapter(ABC):
         """Forget what the platform side of this bridge keeps about a person
         whose identity here was erased: a contact a linked device stored, say.
         Only this bridge's own account. Default is a no-op, for a platform
-        that keeps nothing of the kind on Switch's side. Raise when it could
-        not be done, so the erasure reports it."""
+        that keeps nothing of the kind on Switch's side; one that does sets
+        `keeps_people_on_platform`. Raise when it could not be done, so the
+        erasure reports it."""
         return None
 
     async def withdraw(self) -> None:

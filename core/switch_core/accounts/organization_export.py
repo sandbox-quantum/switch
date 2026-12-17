@@ -382,8 +382,8 @@ EXCLUDED_COLUMNS: dict[str, dict[str, str]] = {
         ),
         "adapter_state": (
             "What the messaging app's connection keeps between runs (where it "
-            "had read its platform's events to, a confirmation it waits for): "
-            "plumbing."
+            "had read its platform's events to, a confirmation it waits for, "
+            "hashes of the chats it has told something once): plumbing."
         ),
     },
     "messaging_installs": {"encrypted_bot_token": _CREDENTIAL},

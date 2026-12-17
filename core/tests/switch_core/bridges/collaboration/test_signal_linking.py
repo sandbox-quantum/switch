@@ -231,6 +231,32 @@ class TestOfficialLink:
         assert await world.active_installs(world.tenant_a) == []
         assert ACI_A not in world.fake.accounts
 
+    async def test_a_bridge_its_install_cant_point_at_goes_with_the_install(
+        self, world: World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The bridge registered, then pointing the install at it failed: the
+        bridge must not run on with no install pointing at it, beside the
+        next link's."""
+
+        async def refuse(*args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("the database went away")
+
+        monkeypatch.setattr(world.installs, "attach_bridge", refuse)
+        flow_id = await linked(world, ACI_A)
+
+        flow = await world.flow(world.tenant_a, flow_id)
+        assert flow.status == "failed"
+        assert flow.error is not None and "the database went away" in flow.error
+        assert await world.active_installs(world.tenant_a) == []
+        assert len(world.lifecycle.registered) == 1
+        assert len(world.lifecycle.removed) == 1
+        async with tenant_session(world.factory, world.tenant_a) as session:
+            assert (
+                await session.get(CollaborationBridge, world.lifecycle.removed[0])
+                is None
+            )
+        assert ACI_A not in world.fake.accounts
+
 
 async def refused_with(world: World, code: int, message: str) -> Any:
     """The flow of an official link whose `finishLink` signal-cli answers
@@ -671,6 +697,26 @@ class TestLinkingAgain:
         assert not await world.installer.relink_needed(world.tenant_a, ACI_A)
         assert world.lifecycle.restarted == [first_view.bridge_id]
         assert len(world.lifecycle.registered) == 1
+
+    async def test_a_bridge_already_on_the_account_is_taken_not_doubled(
+        self, world: World
+    ) -> None:
+        """A link that stopped between registering the bridge and pointing
+        the install at it left both: the next link points the install at
+        that bridge, and never registers a second on the same account."""
+        stray = await world.shared_bridge(
+            world.tenant_a, ACI_A, issued_at=datetime.now(UTC), confirmed=True
+        )
+        install_id = await world.install(world.tenant_a, ACI_A, user_id=world.admin_a)
+
+        flow_id = await linked(world, ACI_A)
+
+        view = await world.links.read(tenant_id=world.tenant_a, flow_id=flow_id)
+        assert view.status == "linked"
+        assert view.bridge_id == stray
+        assert (await world.install_row(world.tenant_a, install_id)).bridge_id == stray
+        assert world.lifecycle.registered == []
+        assert world.lifecycle.restarted == [stray]
 
     async def test_a_different_account_is_refused_and_deleted(
         self, world: World

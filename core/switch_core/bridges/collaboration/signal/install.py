@@ -10,8 +10,11 @@ account, and a second one lets a workspace hold one Signal install.
 
 Every shared Signal bridge runs on the one daemon, handed to it as it starts
 (`attach_if_shared`), and may start only for its tenant's live install of its
-account (`workspace_of_bridge`). Disconnecting deletes the daemon's copy of
-the account (`release`); so does the bridge's own `withdraw`.
+account (`workspace_of_bridge`). It asks again before each time it opens the
+account's stream, and before it deletes the account (`holder_of`), since a
+bridge can outlive its install. Disconnecting deletes the daemon's copy of
+the account (`release`); so does the bridge's own `withdraw`, unless another
+connection's install holds the account by then.
 """
 
 from __future__ import annotations
@@ -34,7 +37,10 @@ from switch_core.bridges.collaboration.install import (
     WebhookEndpoint,
     WebhookPayloadError,
 )
-from switch_core.bridges.collaboration.signal.adapter import SignalAdapter
+from switch_core.bridges.collaboration.signal.adapter import (
+    AccountHolder,
+    SignalAdapter,
+)
 from switch_core.bridges.collaboration.signal.daemon import (
     SignalAccount,
     SignalDaemon,
@@ -44,6 +50,7 @@ from switch_core.bridges.collaboration.signal.daemon import (
 from switch_core.db.models import CollaborationBridge
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.messaging_install_store import MessagingInstallStore
+from switch_core.db.tenant_lookup import tenant_of_messaging_install
 
 logger = logging.getLogger(__name__)
 
@@ -217,11 +224,39 @@ class SignalInstaller(MessagingAppInstaller):
 
     def attach_if_shared(self, adapter: PlatformAdapter) -> None:
         """Bridge-starting listener: hand a connection on the official app
-        the server's daemon, and the way to ask whether its account must be
-        linked again."""
+        the server's daemon, the way to ask whether its account must be
+        linked again, and the way to ask who holds it."""
         if isinstance(adapter, SignalAdapter) and adapter.on_server_daemon:
             adapter.attach_shared_connection(self._daemon)
             adapter.set_relink_check(self.relink_needed)
+            adapter.set_install_check(self.holder_of)
+
+    async def holder_of(
+        self, tenant_id: str, account: str, bridge_id: str
+    ) -> AccountHolder:
+        """Who holds `account` now, as `tenant_id`'s connection `bridge_id`
+        sees it: that connection, while its tenant's live install of the
+        account points at it, or at no bridge yet, as while the install flow
+        registers it (the start guard's rule); nobody; or another connection.
+        Read across workspaces, since the account can be linked into
+        another."""
+        aci = normalize_aci(account)
+        if aci is None:
+            raise ValueError(f"Not a Signal account ACI: {account!r}")
+        holder = await tenant_of_messaging_install(self._session_factory, PLATFORM, aci)
+        if holder is None:
+            return "nobody"
+        if holder != tenant_id:
+            return "another_connection"
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            install = await self._installs.get_for_workspace(
+                session, platform=PLATFORM, external_workspace_id=aci
+            )
+        if install is None:
+            return "nobody"
+        if install.bridge_id in (None, bridge_id):
+            return "this_connection"
+        return "another_connection"
 
     async def relink_needed(self, tenant_id: str, account: str) -> bool:
         """Whether the health check found `tenant_id`'s account gone from the
