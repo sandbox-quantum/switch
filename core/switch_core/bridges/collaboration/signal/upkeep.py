@@ -27,10 +27,15 @@ Each pass:
    operator's alone.
 3. **Notes the listing**: an account not on the last listing showed up
    between the two, which is what traces it to a link (step 4). An account
-   gone from it is forgotten, except that the record of one a link of
-   Switch's made is kept for `LINKED_KEPT_MISSING`: an account that failed
-   its check as the daemon started is still on the volume, and back once
-   the daemon restarts.
+   gone from it is forgotten only once it has been gone for
+   `KEPT_MISSING`: an account that failed its check as the daemon started
+   is still on the volume, and back once the daemon restarts, neither new
+   nor forgotten. One no workspace installed is the operator's when it
+   first goes (step 2 tells them of installed ones): a warning naming it,
+   since the record that a link of Switch's made it is what lets step 4
+   delete it once it is back. Not one Switch deleted (a disconnect, a link
+   it stopped waiting on, steps 4 and 5), which counts as missing from then
+   on.
 4. **Deletes what Switch linked and nothing uses**, holding the daemon's link
    lease throughout, so no link starts while it decides and deletes, and
    under the security model's rules:
@@ -167,9 +172,10 @@ TRACEABLE_GAP = timedelta(minutes=15)
 #: the phone finished may still be waiting when it shows up.
 ATTRIBUTE_FOR = timedelta(minutes=15)
 
-#: How long the record that a link of Switch's made an account is kept while
-#: no listing names the account: as long as an ended link is.
-LINKED_KEPT_MISSING = ENDED_FLOW_RETENTION
+#: How long Switch keeps what it knows of an account on the daemon, that a
+#: link of its made it included, while no listing names the account: as long
+#: as an ended link is.
+KEPT_MISSING = ENDED_FLOW_RETENTION
 
 #: How long a pass holds the daemon's link lease while it deletes.
 SWEEP_LEASE_TTL = timedelta(minutes=2)
@@ -193,6 +199,7 @@ class UpkeepPass:
     missing: list[str] = field(default_factory=list)
     relink_needed: list[str] = field(default_factory=list)
     recovered: list[str] = field(default_factory=list)
+    left_out: list[str] = field(default_factory=list)
     attributed: list[str] = field(default_factory=list)
     daemon_busy: bool = False
     deleted_abandoned: list[str] = field(default_factory=list)
@@ -307,7 +314,7 @@ class SignalUpkeep:
                 listing.unreadable,
             )
             return done
-        await self._note_listing(listing, listed_at)
+        await self._note_listing(listing, listed_at, installs, done)
         if not complete:
             logger.error(
                 "Not every workspace's Signal install could be read; deleting "
@@ -453,14 +460,17 @@ class SignalUpkeep:
                 await self._remember(install, {ACCOUNT_MISSING_SINCE: now})
                 logger.error(
                     "The server's Signal daemon does not have account %s, which "
-                    "workspace %s installed. It may have failed its check as the "
-                    "daemon started: restart the daemon. Its log won't show this "
-                    "ACI, since it masks numbers and ids to their last two "
+                    "workspace %s installed. Find its line in the daemon's log "
+                    "(the Signal docs' operator runbook, 'An account missing from "
+                    "the daemon'), and restart the daemon only if the account "
+                    "failed to load as the daemon started: a restart takes Signal "
+                    "down for every workspace, and an account Signal no longer "
+                    "accepts has to be linked again instead. The log won't show "
+                    "this ACI, since it masks numbers and ids to their last two "
                     "characters (--scrub-log) and names an account by its number: "
                     "find the ACI in the daemon's data/accounts.json for the "
-                    "number to look for (the Signal docs' operator runbook, "
-                    "'An account missing from the daemon'). The workspace is told "
-                    "to link it again if it is still missing on the next check.",
+                    "number to look for. The workspace is told to link it again "
+                    "if it is still missing on the next check.",
                     install.aci,
                     install.tenant_id,
                 )
@@ -507,17 +517,40 @@ class SignalUpkeep:
 
     # ── Deleting ─────────────────────────────────────────────────────────────
 
-    async def _note_listing(self, listing: AccountListing, listed_at: datetime) -> None:
+    async def _note_listing(
+        self,
+        listing: AccountListing,
+        listed_at: datetime,
+        installs: list[_Install],
+        done: UpkeepPass,
+    ) -> None:
+        """Note the listing, and warn of the accounts no workspace installed
+        that it is the first to leave out: installed ones are the health
+        check's."""
         async with self._session_factory() as session:
-            await self._accounts.note_listing(
+            left_out = await self._accounts.note_listing(
                 session,
                 daemon=SERVER_DAEMON,
                 accounts=frozenset(account.aci for account in listing.accounts),
                 listed_at=listed_at,
                 traceable_within=TRACEABLE_GAP,
-                forget_linked_after=LINKED_KEPT_MISSING,
+                forget_missing_after=KEPT_MISSING,
             )
             await session.commit()
+        installed = {normalize_aci(install.aci) for install in installs}
+        done.left_out = sorted(aci for aci in left_out if aci not in installed)
+        if done.left_out:
+            logger.warning(
+                "The server's Signal daemon no longer lists account(s) %s, which "
+                "no workspace has installed. Find each one's line in the "
+                "daemon's log (the Signal docs' operator runbook, 'An account "
+                "missing from the daemon'), and if one failed to load as the "
+                "daemon started, restart the daemon within %s: Switch forgets "
+                "an account the daemon has left out for that long, and no "
+                "longer deletes one its links made if it comes back.",
+                ", ".join(done.left_out),
+                KEPT_MISSING,
+            )
 
     async def _sweep(
         self,
@@ -825,6 +858,11 @@ class SignalUpkeep:
                     candidate.reason,
                 )
                 continue
+            async with self._session_factory() as session:
+                await self._accounts.note_deleted(
+                    session, daemon=SERVER_DAEMON, aci=candidate.aci
+                )
+                await session.commit()
             if candidate.holder is not None:
                 await self._remember(
                     candidate.holder,

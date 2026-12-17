@@ -410,9 +410,10 @@ _RAW_SESSION_FACTORY_MODULES = {
     # `messaging_daemon_accounts`), all in `rls_ddl.GLOBAL_TABLES`: the
     # server's Signal daemon is shared by every workspace, so none of these
     # belongs to one. A link releases the lease and records the account it
-    # made, and the Signal upkeep reads and writes all three, on sessions
-    # that touch only those tables; each workspace's flows and installs are
-    # bound.
+    # made, disconnecting notes the account it deleted, and the Signal upkeep
+    # reads and writes all three, on sessions that touch only those tables;
+    # each workspace's flows and installs are bound.
+    "switch_core.bridges.collaboration.signal.install",
     "switch_core.bridges.collaboration.signal.linking",
     "switch_core.bridges.collaboration.signal.upkeep",
     # The boot-time re-encryption sweep's per-tenant pass binds a tenant

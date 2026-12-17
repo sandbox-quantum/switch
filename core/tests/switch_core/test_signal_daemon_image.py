@@ -6,7 +6,8 @@ the promises its docs make, read from the files themselves: that a stopped
 daemon is started again under compose, that signal-cli's log masks the numbers
 and ids it names, that the probes' /healthz is answered by signal-cli rather
 than by the proxy alone, and that a build for any platform but linux/amd64 is
-refused. And that a pull request changing only these files still runs them.
+refused. And that a pull request changing only these files still runs them,
+or only the Signal docs, whose runbook headings test_signal_upkeep.py reads.
 """
 
 import re
@@ -19,6 +20,7 @@ _IMAGE = _ROOT / "deploy/shared_resources/signal-cli"
 _IMAGE_FILES = ("Caddyfile", "Dockerfile", "entrypoint.sh")
 _COMPOSE = _ROOT / "deploy/local"
 _COMPOSE_FILES = ("docker-compose.yml", "standalone-docker-compose.yml")
+_SIGNAL_DOCS = _ROOT / "docs/messaging-platforms/signal.md"
 
 
 def _caddy_block(caddyfile: str, opener: str) -> str:
@@ -93,14 +95,17 @@ def _flat(entries: list[object]) -> list[str]:
 
 def test_a_change_to_these_files_alone_runs_these_tests() -> None:
     """PR CI runs core/tests only when a path in its `backend` filter
-    changes, so every file read here has to be one of them."""
+    changes, so every file read here has to be one of them, and so does the
+    Signal docs page that test_signal_upkeep.py reads."""
     workflow = yaml.safe_load((_ROOT / ".github/workflows/pr-ci.yml").read_text())
     [step] = [
         s for s in workflow["jobs"]["changes"]["steps"] if s.get("id") == "filter"
     ]
     backend = _flat(yaml.safe_load(step["with"]["filters"])["backend"])
-    read = [_IMAGE / name for name in _IMAGE_FILES] + [
-        _COMPOSE / name for name in _COMPOSE_FILES
+    read = [
+        *(_IMAGE / name for name in _IMAGE_FILES),
+        *(_COMPOSE / name for name in _COMPOSE_FILES),
+        _SIGNAL_DOCS,
     ]
     for path in read:
         relative = path.relative_to(_ROOT).as_posix()

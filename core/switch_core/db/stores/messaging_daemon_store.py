@@ -6,8 +6,10 @@ on one process at a time, and the process can change, so what one pass
 needs from the last is here rather than in memory: when the daemon was last
 listed, when each account on it first showed up, and which a link of
 Switch's made. That last is also what lets the sweep delete an account a
-link left behind after the link's flow, or its whole workspace, is gone, so
-it outlives a listing or two that leave the account out.
+link left behind after the link's flow, or its whole workspace, is gone.
+Each outlives a listing or two that leave the account out, so an account
+the daemon failed to load as it started is neither new nor forgotten when
+it is back.
 
 Both tables are deployment-wide (`db/rls_ddl.py`, GLOBAL_TABLES): the session
 needs no workspace bound. Times are the database's, so every process agrees
@@ -39,20 +41,22 @@ class MessagingDaemonStore:
         accounts: frozenset[str],
         listed_at: datetime,
         traceable_within: timedelta,
-        forget_linked_after: timedelta,
-    ) -> None:
+        forget_missing_after: timedelta,
+    ) -> frozenset[str]:
         """Note the daemon listing `accounts`, asked for at `listed_at` by the
-        database's clock (`now`, read before asking).
+        database's clock (`now`, read before asking); the accounts this is
+        the first listing to leave out.
 
         An account not seen before showed up since the last listing: noted
         as appearing after it, unless there was none or it is further back
         than `traceable_within`, when nothing can be said of when it came.
-        An account no longer listed is forgotten, with what was known of it.
-        One a link of Switch's made is only noted as missing, and forgotten
-        once no listing has named it for `forget_linked_after`: a daemon
-        leaves out an account that failed its check as it started, whose
-        files are still on its volume. Listed again, it is no longer
-        missing. One a link recorded after `listed_at` the listing was too
+        An account no longer listed is only noted as missing, and forgotten,
+        with what was known of it, once no listing has named it for
+        `forget_missing_after`: a daemon leaves out an account that failed
+        its check as it started, whose files are still on its volume, and
+        lists it again once restarted. Named by a listing asked for after it
+        went missing, it is no longer missing, and keeps when it first
+        showed up. One a link recorded after `listed_at` the listing was too
         early to see, and is neither.
 
         Takes the daemon's row for update first, so two processes noting at
@@ -100,29 +104,29 @@ class MessagingDaemonStore:
             .where(
                 MessagingDaemonAccount.daemon == daemon,
                 MessagingDaemonAccount.aci.in_(sorted(accounts)),
-                MessagingDaemonAccount.missing_since.is_not(None),
+                MessagingDaemonAccount.missing_since < listed_at,
             )
             .values(missing_since=None)
         )
-        await session.execute(
+        missed = await session.execute(
             update(MessagingDaemonAccount)
             .where(
                 MessagingDaemonAccount.daemon == daemon,
                 MessagingDaemonAccount.aci.not_in(sorted(accounts)),
-                MessagingDaemonAccount.linked_at < listed_at,
+                MessagingDaemonAccount.linked_at.is_(None)
+                | (MessagingDaemonAccount.linked_at < listed_at),
                 MessagingDaemonAccount.missing_since.is_(None),
             )
             .values(missing_since=listed_at)
+            .returning(MessagingDaemonAccount.aci)
         )
+        left_out = frozenset(missed.scalars())
         await session.execute(
             delete(MessagingDaemonAccount).where(
                 MessagingDaemonAccount.daemon == daemon,
                 MessagingDaemonAccount.aci.not_in(sorted(accounts)),
-                MessagingDaemonAccount.linked_at.is_(None)
-                | (
-                    MessagingDaemonAccount.missing_since
-                    <= listed_at - forget_linked_after
-                ),
+                MessagingDaemonAccount.missing_since
+                <= listed_at - forget_missing_after,
             )
         )
         await session.execute(
@@ -130,6 +134,7 @@ class MessagingDaemonStore:
             .where(MessagingDaemonUpkeep.daemon == daemon)
             .values(listed_at=listed_at)
         )
+        return left_out
 
     async def appeared(
         self, session: AsyncSession, *, daemon: str, within: timedelta
@@ -180,6 +185,24 @@ class MessagingDaemonStore:
                     "missing_since": None,
                 },
             )
+        )
+
+    async def note_deleted(
+        self, session: AsyncSession, *, daemon: str, aci: str
+    ) -> None:
+        """Note that Switch deleted the account from the daemon, now: no
+        listing that leaves it out is news from here on, and it is forgotten
+        as one missing since now. Should the daemon have held it unloaded, so
+        that the deletion found nothing, a listing asked for later that
+        names it brings it back."""
+        await session.execute(
+            update(MessagingDaemonAccount)
+            .where(
+                MessagingDaemonAccount.daemon == daemon,
+                MessagingDaemonAccount.aci == aci,
+                MessagingDaemonAccount.missing_since.is_(None),
+            )
+            .values(missing_since=func.now())
         )
 
     async def linked(

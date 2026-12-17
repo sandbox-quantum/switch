@@ -36,6 +36,7 @@ from switch_core.bridges.collaboration.signal.install import (
     UNCONFIRMED_DELETED_AT,
 )
 from switch_core.bridges.collaboration.signal.upkeep import (
+    KEPT_MISSING,
     MAX_DELETIONS_PER_PASS,
     UNBRIDGED_ERROR,
     SignalUpkeep,
@@ -47,6 +48,7 @@ from switch_core.db.models import (
     MessagingDaemonUpkeep,
 )
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.messaging_install_store import INSTALL_DISCONNECTED
 from switch_core.db.stores.messaging_link_lease_store import UPKEEP_HOLDER
 from switch_core.observability.catalogue import (
     SIGNAL_ACCOUNTS_DELETED,
@@ -57,7 +59,16 @@ from switch_core.observability.metrics import MetricsRegistry, install, uninstal
 from tests.conftest import RLSHarness
 
 from .signal_fakes import FakeSignalCli
-from .signal_world import ACI_A, ACI_B, ACI_C, ACI_D, NUMBER_A, World, make_world
+from .signal_world import (
+    ACI_A,
+    ACI_B,
+    ACI_C,
+    ACI_D,
+    NUMBER_A,
+    NUMBER_B,
+    World,
+    make_world,
+)
 
 _SIGNAL_DOCS = (
     Path(__file__).resolve().parents[5] / "docs/messaging-platforms/signal.md"
@@ -192,7 +203,9 @@ class TestHealth:
     ) -> None:
         """The daemon's log masks numbers and ids, so the ACI can't be
         searched for there: the error says so and names the runbook step
-        that matches the two."""
+        that matches the two. That comes before any restart, which takes
+        Signal down for every workspace and helps only an account that
+        failed to load."""
         await world.install(world.tenant_a, ACI_A, user_id=world.admin_a)
         caplog.set_level(logging.ERROR, logger=upkeep_module.__name__)
 
@@ -207,6 +220,46 @@ class TestHealth:
         step = re.search(r"'(An account missing from the daemon)'", error)
         assert step, error
         assert f"\n### {step[1]}\n" in _SIGNAL_DOCS.read_text()
+        assert error.index(step[0]) < error.index("restart"), error
+        assert "restart the daemon only if" in error, error
+
+    async def test_an_account_no_workspace_installed_is_the_operators_when_it_goes(
+        self, world: World, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """No install misses it, so nothing else tells of it, and once the
+        daemon has left it out for `KEPT_MISSING` Switch forgets that a link
+        of its made it. Named by its ACI alone, once, with the runbook step
+        that finds it in the daemon's log and the time left to restart."""
+        world.fake.add_account(ACI_A, NUMBER_A)
+        world.fake.add_account(ACI_B, NUMBER_B)
+        async with world.factory() as session:
+            await world.daemon_accounts.record_linked(
+                session, daemon="server", aci=ACI_A
+            )
+            await session.commit()
+        await world.install(world.tenant_b, ACI_B, user_id=world.admin_b)
+        assert (await world.upkeep.run_once()).left_out == []
+        caplog.set_level(logging.WARNING, logger=upkeep_module.__name__)
+
+        world.fake.accounts.clear()
+        done = await world.upkeep.run_once()
+
+        assert done.left_out == [ACI_A], "the installed one is the health check's"
+        assert done.missing == [ACI_B]
+        [warning] = [
+            record.getMessage()
+            for record in caplog.records
+            if record.levelno == logging.WARNING and ACI_A in record.getMessage()
+        ]
+        assert ACI_B not in warning
+        assert NUMBER_A not in warning
+        assert str(KEPT_MISSING) in warning
+        step = re.search(r"'(An account missing from the daemon)'", warning)
+        assert step, warning
+        assert f"\n### {step[1]}\n" in _SIGNAL_DOCS.read_text()
+        assert ACI_A in await linked_by_switch(world)
+
+        assert (await world.upkeep.run_once()).left_out == [], "only once"
 
     async def test_an_account_on_the_daemon_is_left_as_it_is(
         self, world: World
@@ -290,6 +343,61 @@ class TestHealth:
         assert sorted((install.tenant_id, install.aci) for install in installs) == (
             sorted([(world.tenant_a, ACI_A), (world.tenant_b, ACI_B)])
         )
+
+
+class TestAccountsSwitchDeleted:
+    """An account Switch deleted from the daemon, that no workspace holds
+    after: the daemon leaving it out is what Switch asked for, so nobody is
+    told to look into it. What is known of it is kept as long as of any
+    account the daemon leaves out, should the daemon have held it unloaded,
+    so that the deletion found nothing."""
+
+    async def _linked(self, world: World, aci: str) -> None:
+        world.fake.add_account(aci, NUMBER_A)
+        async with world.factory() as session:
+            await world.daemon_accounts.record_linked(session, daemon="server", aci=aci)
+            await session.commit()
+
+    async def test_on_disconnect(self, world: World) -> None:
+        await self._linked(world, ACI_A)
+        install_id = await world.install(world.tenant_a, ACI_A, user_id=world.admin_a)
+        await world.upkeep.run_once()
+
+        await world.installer.release(external_workspace_id=ACI_A)
+        async with tenant_session(world.factory, world.tenant_a) as session:
+            await world.installs.end(
+                session, install_id=install_id, status=INSTALL_DISCONNECTED
+            )
+            await session.commit()
+
+        assert deleted(world.fake) == [ACI_A]
+        assert (await world.upkeep.run_once()).left_out == []
+        assert ACI_A in await linked_by_switch(world)
+
+    async def test_once_a_link_it_stopped_waiting_on_made_it(
+        self, world: World
+    ) -> None:
+        world.fake.link_gate = asyncio.Event()
+        world.fake.next_link = (ACI_A, NUMBER_A)
+        started = await world.links.start(
+            tenant_id=world.tenant_a, user_id=world.admin_a, target=None
+        )
+        await world.fake.finishing.wait()
+        await world.links.cancel(tenant_id=world.tenant_a, flow_id=started.id)
+        world.fake.link_gate.set()
+        await world.settle()
+
+        assert deleted(world.fake) == [ACI_A]
+        assert (await world.upkeep.run_once()).left_out == []
+        assert ACI_A in await linked_by_switch(world)
+
+    async def test_by_the_sweep(self, world: World) -> None:
+        await self._linked(world, ACI_A)
+        await date_record(world, ACI_A, timedelta(hours=2))
+        assert (await world.upkeep.run_once()).deleted_abandoned == [ACI_A]
+
+        assert (await world.upkeep.run_once()).left_out == []
+        assert ACI_A in await linked_by_switch(world)
 
 
 class TestAbandonedLinks:
@@ -893,6 +1001,46 @@ class TestAccountsALinkLeftBehind:
             *await world.flows_of(world.tenant_b),
         ]
         assert [flow.account_aci for flow in flows] == [None, None]
+
+    async def test_not_one_given_up_on_that_the_daemon_left_out_for_a_while(
+        self, world: World
+    ) -> None:
+        """Two links could have made it, so it was left alone for good. Then
+        the daemon failed to load it as it restarted, and listed it again
+        once restarted: it did not just show up, so a link that ended
+        meanwhile is not taken for the one that made it."""
+        await world.upkeep.run_once()
+        earlier = [
+            await world.ended_flow(
+                tenant_id,
+                None,
+                user_id=admin,
+                status="expired",
+                ago=timedelta(seconds=60),
+            )
+            for tenant_id, admin in (
+                (world.tenant_a, world.admin_a),
+                (world.tenant_b, world.admin_b),
+            )
+        ]
+        world.fake.add_account(ACI_A, None)
+        assert (await world.upkeep.run_once()).attributed == []
+        for flow_id in earlier:
+            await world.date_flow(flow_id, timedelta(hours=1))
+
+        account = world.fake.accounts.pop(ACI_A)
+        assert (await world.upkeep.run_once()).left_out == [ACI_A]
+        await world.ended_flow(
+            world.tenant_a,
+            None,
+            user_id=world.admin_a,
+            status="expired",
+            ago=timedelta(seconds=30),
+        )
+        world.fake.accounts[ACI_A] = account
+
+        assert (await world.upkeep.run_once()).attributed == []
+        assert ACI_A not in await linked_by_switch(world)
 
     async def test_not_one_already_there_at_the_first_listing(
         self, world: World

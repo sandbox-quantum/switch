@@ -1,8 +1,8 @@
 """What Switch keeps about a shared daemon apart from any workspace: when
-each account on it showed up, which a link of Switch's made (kept through
-listings that leave the account out for a while), and a sweep waiting for
-it. Read and written on the restricted role with no workspace
-bound, as the deployment-wide tables they are."""
+each account on it showed up and which a link of Switch's made, kept through
+listings that leave the account out for a while, and a sweep waiting for it.
+Read and written on the restricted role with no workspace bound, as the
+deployment-wide tables they are."""
 
 from __future__ import annotations
 
@@ -33,17 +33,19 @@ async def _now(harness: RLSHarness) -> datetime:
 
 async def _note(
     harness: RLSHarness, daemon: str, accounts: set[str], listed_at: datetime
-) -> None:
+) -> frozenset[str]:
+    """Note the listing; the accounts it is the first to leave out."""
     async with harness.restricted() as session:
-        await MessagingDaemonStore().note_listing(
+        left_out = await MessagingDaemonStore().note_listing(
             session,
             daemon=daemon,
             accounts=frozenset(accounts),
             listed_at=listed_at,
             traceable_within=_GAP,
-            forget_linked_after=_FORGET,
+            forget_missing_after=_FORGET,
         )
         await session.commit()
+    return left_out
 
 
 async def _rows(harness: RLSHarness, daemon: str) -> dict[str, MessagingDaemonAccount]:
@@ -87,15 +89,63 @@ async def test_listings_too_far_apart_trace_nothing(rls_harness: RLSHarness) -> 
     assert (await _rows(rls_harness, daemon))["aci-new"].appeared_after is None
 
 
-async def test_an_account_gone_from_the_daemon_is_forgotten(
+async def test_an_account_gone_from_the_daemon_is_forgotten_after_a_while(
     rls_harness: RLSHarness,
 ) -> None:
     daemon = _daemon()
     await _note(rls_harness, daemon, {"aci-1"}, await _now(rls_harness))
 
-    await _note(rls_harness, daemon, set(), await _now(rls_harness))
+    missed = await _now(rls_harness)
+    assert await _note(rls_harness, daemon, set(), missed) == {"aci-1"}
+    assert (await _rows(rls_harness, daemon))["aci-1"].missing_since == missed
+    assert (
+        await _note(rls_harness, daemon, set(), missed + _FORGET - timedelta(minutes=1))
+        == frozenset()
+    ), "only the first listing to leave it out says so"
 
+    await _note(rls_harness, daemon, set(), missed + _FORGET)
     assert await _rows(rls_harness, daemon) == {}
+
+
+async def test_back_from_a_miss_an_account_keeps_when_it_showed_up(
+    rls_harness: RLSHarness,
+) -> None:
+    """A daemon that failed to load an account as it started lists it again
+    once restarted: it did not just show up, so it is not traced to a link
+    again, whether it was there from the start, given up on, or still being
+    traced."""
+    daemon = _daemon()
+    store = MessagingDaemonStore()
+    first = await _now(rls_harness)
+    await _note(rls_harness, daemon, {"aci-old"}, first)
+    second = await _now(rls_harness)
+    await _note(rls_harness, daemon, {"aci-old", "aci-given-up", "aci-new"}, second)
+    async with rls_harness.restricted() as session:
+        await store.give_up_tracing(session, daemon=daemon, aci="aci-given-up")
+        await session.commit()
+    before = {
+        aci: (row.listed_since, row.appeared_after)
+        for aci, row in (await _rows(rls_harness, daemon)).items()
+    }
+
+    await _note(rls_harness, daemon, set(), await _now(rls_harness))
+    await _note(
+        rls_harness,
+        daemon,
+        {"aci-old", "aci-given-up", "aci-new"},
+        await _now(rls_harness),
+    )
+
+    rows = await _rows(rls_harness, daemon)
+    assert {
+        aci: (row.listed_since, row.appeared_after) for aci, row in rows.items()
+    } == before
+    assert {row.missing_since for row in rows.values()} == {None}
+    async with rls_harness.restricted() as session:
+        appeared = await store.appeared(
+            session, daemon=daemon, within=timedelta(minutes=5)
+        )
+    assert [row.aci for row in appeared] == ["aci-new"]
 
 
 async def test_one_a_link_made_outlives_listings_that_leave_it_out_for_a_while(
@@ -112,7 +162,7 @@ async def test_one_a_link_made_outlives_listings_that_leave_it_out_for_a_while(
         await session.commit()
 
     missed = await _now(rls_harness)
-    await _note(rls_harness, daemon, set(), missed)
+    assert await _note(rls_harness, daemon, set(), missed) == {"aci-1"}
     assert (await _rows(rls_harness, daemon))["aci-1"].missing_since == missed
     await _note(rls_harness, daemon, set(), missed + _FORGET - timedelta(minutes=1))
     assert (await _rows(rls_harness, daemon))["aci-1"].missing_since == missed
@@ -149,6 +199,35 @@ async def test_listed_or_linked_again_it_is_no_longer_missing(
     )
 
 
+async def test_one_switch_deleted_is_missing_from_then_on(
+    rls_harness: RLSHarness,
+) -> None:
+    """No listing leaving it out is news, and one asked for before the
+    deletion, which still named it, does not bring it back. One asked for
+    after that names it does: the daemon held it unloaded, so the deletion
+    found nothing."""
+    daemon = _daemon()
+    store = MessagingDaemonStore()
+    before = await _now(rls_harness)
+    await _note(rls_harness, daemon, {"aci-1"}, before)
+    async with rls_harness.restricted() as session:
+        await store.record_linked(session, daemon=daemon, aci="aci-1")
+        await store.note_deleted(session, daemon=daemon, aci="aci-1")
+        await session.commit()
+    deleted_at = (await _rows(rls_harness, daemon))["aci-1"].missing_since
+    assert deleted_at is not None
+
+    await _note(rls_harness, daemon, {"aci-1"}, before)
+    assert (await _rows(rls_harness, daemon))["aci-1"].missing_since == deleted_at
+    assert await _note(rls_harness, daemon, set(), await _now(rls_harness)) == (
+        frozenset()
+    )
+    assert (await _rows(rls_harness, daemon))["aci-1"].missing_since == deleted_at
+
+    await _note(rls_harness, daemon, {"aci-1"}, await _now(rls_harness))
+    assert (await _rows(rls_harness, daemon))["aci-1"].missing_since is None
+
+
 async def test_one_a_link_recorded_after_the_listing_was_asked_for_is_kept(
     rls_harness: RLSHarness,
 ) -> None:
@@ -161,7 +240,7 @@ async def test_one_a_link_recorded_after_the_listing_was_asked_for_is_kept(
         await store.record_linked(session, daemon=daemon, aci="aci-new")
         await session.commit()
 
-    await _note(rls_harness, daemon, set(), listed_at)
+    assert await _note(rls_harness, daemon, set(), listed_at) == frozenset()
 
     async with rls_harness.restricted() as session:
         assert set(await store.linked(session, daemon=daemon)) == {"aci-new"}
