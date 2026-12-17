@@ -331,7 +331,11 @@ async def record_target(
     """Keep a target Core has seen, the first time it does (its order is
     when), with its urgency: the configuration's (`HOSTED_BOX_UPDATE`) wins,
     then the operator's own (`rollout.urgency`, with its health question),
-    then low for one only seen. Only the latest `MAX_TARGETS` stay."""
+    then low for one only seen. Only the latest `MAX_TARGETS` stay.
+
+    The configuration naming an earlier target again (a rollback, say) puts
+    it last, as the operator's own history does: the targets that came
+    between are behind it, so a box on it isn't counted as missing them."""
     if severity not in SEVERITIES:
         raise ValueError("not an update severity")
     digest = image.rsplit("@", 1)[-1][: len("sha256:") + 12]
@@ -344,6 +348,10 @@ async def record_target(
         named_by=source,
     )
     if source == "config":
+        # Only the configuration moves a target last: it names one target at a
+        # time, where the operator's may lag behind it for a while.
+        newest = select(func.max(BoxUpdateTarget.first_seen_at)).scalar_subquery()
+        again = BoxUpdateTarget.first_seen_at < newest
         statement = statement.on_conflict_do_update(
             index_elements=["digest"],
             set_={
@@ -351,10 +359,15 @@ async def record_target(
                 "severity": statement.excluded.severity,
                 "published_at": statement.excluded.published_at,
                 "named_by": source,
+                "first_seen_at": case(
+                    (again, statement.excluded.first_seen_at),
+                    else_=BoxUpdateTarget.first_seen_at,
+                ),
             },
             where=(BoxUpdateTarget.severity != statement.excluded.severity)
             | (BoxUpdateTarget.published_at != statement.excluded.published_at)
-            | (BoxUpdateTarget.named_by != source),
+            | (BoxUpdateTarget.named_by != source)
+            | again,
         )
     elif source == "operator":
         statement = statement.on_conflict_do_update(

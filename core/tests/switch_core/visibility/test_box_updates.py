@@ -7,6 +7,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import (
@@ -1059,7 +1060,6 @@ class _TurnStartsBeforeTheLock:
         self.under_lock: list[bool] = []
 
     async def __call__(self, machine_id: str, now: datetime) -> TurnActivity:
-        from sqlalchemy import text
 
         async with self.session_factory() as session:
             free = await session.scalar(
@@ -1546,6 +1546,58 @@ async def test_the_update_history_is_kept_in_order_and_capped(
     assert [t.severity for t in seen if t.digest == f"sha256:{'1' * 12}"] == [
         "critical"
     ]
+
+
+async def test_a_target_named_again_comes_after_the_ones_between(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A rollback: the configuration names an earlier target again after a
+    critical one. The critical one is behind it now, so a box on the earlier
+    target isn't counted as missing a critical update (as in the operator's
+    history), and naming it again later moves nothing."""
+    from switch_core.db.stores.box_update_store import record_target, seen_targets
+    from switch_core.visibility.critical_wake import behind_on_critical
+
+    async def name(image: str, severity: str, at: datetime) -> list:
+        async with session_factory() as session:
+            await record_target(
+                session,
+                image=image,
+                severity=severity,
+                published_at=T0,
+                source="config",
+                now=at,
+            )
+            await session.commit()
+            return await seen_targets(session)
+
+    a, b = f"sha256:{'1' * 12}", f"sha256:{'2' * 12}"
+    await name(U1_IMAGE, "high", T0)
+    seen = await name(U2_IMAGE, "critical", T0 + timedelta(hours=1))
+    assert [t.digest for t in seen] == [a, b]
+    assert behind_on_critical(seen, f"sha256:{'1' * 64}", None)
+    seen = await name(U1_IMAGE, "high", T0 + timedelta(hours=2))
+    assert [t.digest for t in seen] == [b, a]
+    assert not behind_on_critical(seen, f"sha256:{'1' * 64}", None)
+    seen = await name(U1_IMAGE, "high", T0 + timedelta(hours=3))
+    async with session_factory() as session:
+        kept = await session.scalar(
+            text("SELECT first_seen_at FROM box_update_targets WHERE digest = :d"),
+            {"d": a},
+        )
+    assert kept == T0 + timedelta(hours=2)
+    # The operator still reporting the critical target moves nothing.
+    async with session_factory() as session:
+        await record_target(
+            session,
+            image=b,
+            severity="critical",
+            published_at=T0,
+            source="operator",
+            now=T0 + timedelta(hours=4),
+        )
+        await session.commit()
+        assert [t.digest for t in await seen_targets(session)] == [b, a]
 
 
 async def test_the_operator_s_urgency_names_its_own_target(
