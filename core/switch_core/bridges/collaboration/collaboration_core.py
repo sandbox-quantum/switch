@@ -2284,7 +2284,9 @@ class CollaborationCore:
         bridge bot with username == agent name, so a bridged agent's bot
         account resolves here — letting us keep it out of the external-user
         path while leaving third-party bots and humans alone."""
-        async with self._session_factory() as session:
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
             agent = await self._agent_store.get_by_name(session, name)
         return agent is not None
 

@@ -265,6 +265,29 @@ class TestBridgeLevelWorkBindsTheBridgesTenant:
 
         assert seen == [BRIDGE_TENANT]
 
+    async def test_the_registered_agent_check_binds_it(self) -> None:
+        """Whether a username is one of this bridge's agents is a question about
+        the bridge's tenant, so an agent of the same name in another tenant does
+        not cause a person's message or join here to be dropped as an echo."""
+        seen: list[str | None] = []
+        bridge = self._bridge_with_store(seen)
+
+        class _ScopedAgentStore:
+            async def get_by_name(self, session: Any, name: str) -> Any:
+                agents = {
+                    (BRIDGE_TENANT, "worker"): SimpleNamespace(name="worker"),
+                    ("tenant-other", "alice"): SimpleNamespace(name="alice"),
+                }
+                return agents.get((current_tenant_id(), name))
+
+        bridge._agent_store = _ScopedAgentStore()  # type: ignore[assignment]
+
+        with tenant_scope("tenant-other"):
+            assert await bridge._is_registered_agent("alice") is False
+            assert await bridge._is_registered_agent("worker") is True
+
+        assert seen == [BRIDGE_TENANT, BRIDGE_TENANT]
+
     async def test_the_identity_task_unbinds_and_then_binds_it(self) -> None:
         """The provisioning task is spawned from `CollaborationCore.start`; it must
         not keep whatever created it, and the read it does must still be the
