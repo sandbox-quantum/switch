@@ -256,6 +256,34 @@ class TestHandingOver:
         assert taken is not None and taken.active
         await _eventually(lambda: platform.listening == [taken.adapter])
 
+    async def test_what_the_last_holder_posted_is_not_posted_again(
+        self,
+        postgres_url: str,
+        session_factory: async_sessionmaker[AsyncSession],
+        processes: list[Process],
+        platform: Platform,
+        bridge: Bridge,
+    ) -> None:
+        """A holder that died after posting a message and before storing how
+        far it had got leaves the message for the next holder to read again.
+        Its claim on the post is what stops the second one."""
+        posted = await say_in_room(session_factory, bridge, "posted before it died")
+        async with session_factory() as session:
+            session.add(
+                BridgeMessageMap(
+                    bridge_id=bridge.bridge_id,
+                    external_channel_id=CHANNEL,
+                    transport_event_id=posted,
+                    external_post_id="post-from-the-last-holder",
+                )
+            )
+            await session.commit()
+
+        await _boot_two(postgres_url, session_factory, processes)
+        await say_in_room(session_factory, bridge, "said after")
+
+        assert await _posted(platform, 1) == ["said after"]
+
     async def test_a_post_the_last_holder_claimed_and_never_sent_is_posted(
         self,
         postgres_url: str,

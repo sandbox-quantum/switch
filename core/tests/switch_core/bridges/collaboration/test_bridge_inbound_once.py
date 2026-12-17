@@ -10,9 +10,13 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.bridges.collaboration.models import InboundMessage
+from switch_core.trust.client import NullTrustClient
+
+TRANSPORT_ROOM_ID = "!matrix:switch.local"
 
 
 class _Session:
@@ -85,3 +89,77 @@ class TestAlreadyHandedIn:
 
         assert await bridge._already_handed_in(_message(ref="")) is False
         assert bridge._bridge_message_map_store.lookups == []
+
+
+class _HumanActor:
+    client_id = "alice-client"
+    transport_user_id = "@ext_alice:switch.local"
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, str]] = []
+        self.admitted: list[str | None] = []
+
+    async def admit_media(self, sizes: list[int]) -> None:
+        return None
+
+    def admit_message(self, authored: str | None, room_id: str) -> None:
+        self.admitted.append(authored)
+
+    async def send_message(self, room_id: str, content: str, **_kw: object) -> str:
+        self.sent.append((room_id, content))
+        return f"$event-{len(self.sent)}"
+
+
+class _Adapter:
+    def translate_inbound(self, content: str) -> str:
+        return content
+
+
+def _bridge(rows: dict[tuple[str, str], str]) -> SimpleNamespace:
+    human = _HumanActor()
+    texts: list[str] = []
+
+    async def _no(*_a: object, **_k: object) -> Any:
+        return None
+
+    async def _not_an_agent(_name: str) -> bool:
+        return False
+
+    async def _ensure_human_in_room(**_kw: object) -> _HumanActor:
+        return human
+
+    async def _text_answer(msg: InboundMessage) -> None:
+        texts.append(msg.content)
+
+    async def _record_message_map(**kwargs: str) -> None:
+        rows[("bridge-1", kwargs["external_post_id"])] = kwargs["external_channel_id"]
+
+    bridge = _checker(rows)
+    vars(bridge).update(
+        _repair_placeholder_username=_no,
+        _is_registered_agent=_not_an_agent,
+        _ensure_human_in_room=_ensure_human_in_room,
+        _record_message_map=_record_message_map,
+        _adapter=_Adapter(),
+        _handle_text_answer=_text_answer,
+        _channel_to_room={"chan-1": ("room-uuid", TRANSPORT_ROOM_ID)},
+        _channel_locks={},
+        _trust_client=NullTrustClient(),
+        _room_tenant=AsyncMock(return_value="tenant-1"),
+    )
+    bridge.human = human
+    bridge.texts = texts
+    return bridge
+
+
+class TestHandInOnce:
+    async def test_a_second_copy_of_a_post_is_not_a_second_message(self) -> None:
+        rows: dict[tuple[str, str], str] = {}
+        bridge = _bridge(rows)
+
+        await CollaborationCore._handle_inbound_message(bridge, _message())
+        await CollaborationCore._handle_inbound_message(bridge, _message())
+
+        assert bridge.human.sent == [(TRANSPORT_ROOM_ID, "hello")]
+        # Nor is it offered again as a typed answer to an approval card.
+        assert bridge.texts == ["hello"]
