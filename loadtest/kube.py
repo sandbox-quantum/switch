@@ -180,9 +180,16 @@ class Kube:
             timeout=120,
         )  # fmt: skip
         if out.returncode != 0:
+            # The command's own last line: its import warnings come before
+            # it, and kubectl's line about the exit code after.
+            said = [
+                line.strip()
+                for line in out.stderr.decode(errors="replace").splitlines()
+                if line.strip() and not line.startswith("command terminated")
+            ]
             raise RuntimeError(
                 f"switch-accounts {args[0] if args else ''}: "
-                f"{out.stderr.decode(errors='replace').strip()[-300:]}"
+                f"{said[-1][:300] if said else f'exit code {out.returncode}'}"
             )
         return out.stdout.decode()
 
