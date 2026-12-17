@@ -145,10 +145,15 @@ function stallText(target: DeviceLinkTarget): string {
 }
 
 /** What a person is told about a link that was cancelled: a phone mid-scan can still finish it. */
-function cancelledText(target: DeviceLinkTarget): string {
-  return target.kind === 'official'
-    ? 'This link was cancelled. If the phone scanned the code anyway, remove Switch from its linked devices.'
-    : 'This link was cancelled. If the phone scanned the code anyway, your daemon may still have added the account.';
+export function cancelledText(target: DeviceLinkTarget): string {
+  switch (target.kind) {
+    case 'official':
+      return 'This link was cancelled. If the phone scanned the code anyway, remove Switch from its linked devices.';
+    case 'own-daemon':
+      return 'This link was cancelled. If the phone scanned the code anyway, your daemon may still have added the account: check the daemon again to see it, and remove it there if you don’t want it.';
+    case 'own-connection':
+      return 'This link was cancelled. If the phone scanned the code anyway, your daemon may still have added the account.';
+  }
 }
 
 /**
@@ -234,14 +239,23 @@ export function LinkDevicePanel({
   onLeftStarting: (() => void) | null;
   /** Ends the flow once it is done, from a Done button; null to draw none. */
   onDone: ((link: DeviceLink) => void) | null;
-  /** Cancels back to the start, from a Cancel button; null to draw none. */
-  onCancel: (() => void) | null;
+  /**
+   * Cancels back to the start, from a Cancel button; null to draw none. Given
+   * what the link ended as once the server cancelled its code, or null where
+   * no code was left to cancel.
+   */
+  onCancel: ((ended: DeviceLink | null) => void) | null;
 }) {
   const label = host.platformLabel(platform);
   const copy = deviceLinkCopy(platform, label);
   const [phase, setPhase] = useState<LinkPhase>({ kind: 'idle', error: null });
   const [cancelling, setCancelling] = useState(false);
   const [cancelProblem, setCancelProblem] = useState<string | null>(null);
+  // A code the server cancelled that has not yet been read back, so whether
+  // the phone linked it first is not known: Cancel, or the next poll, reads
+  // it again. The ref is what settles it, so it settles once.
+  const [checking, setChecking] = useState<string | null>(null);
+  const unsettled = useRef<string | null>(null);
   const started = phase.kind === 'showing' ? phase.started : null;
   const deadline = phase.kind === 'showing' ? phase.deadline : 0;
   const linkId = started?.id ?? null;
@@ -280,8 +294,8 @@ export function LinkDevicePanel({
     latest.current = { host, platform, onLeftStarting, starting };
   });
   useEffect(() => {
-    pending.current = waiting && !lapsed ? linkId : null;
-  }, [waiting, lapsed, linkId]);
+    pending.current = waiting && !lapsed && checking !== linkId ? linkId : null;
+  }, [waiting, lapsed, linkId, checking]);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -313,6 +327,18 @@ export function LinkDevicePanel({
     reported.current = link.id;
     onLinked(link);
   }, [link, target, onLinked]);
+
+  // A poll that lands while a cancelled code is unsettled is its read-back.
+  useEffect(() => {
+    if (checking === null || link === undefined || link.id !== checking) return;
+    if (link.status === 'waiting_for_scan' || unsettled.current !== checking) return;
+    unsettled.current = null;
+    setChecking(null);
+    setCancelling(false);
+    if (link.status === 'linked') return;
+    setPhase({ kind: 'idle', error: null });
+    onCancel?.(link);
+  }, [checking, link, onCancel]);
 
   const begin = async () => {
     setPhase({ kind: 'starting' });
@@ -349,6 +375,33 @@ export function LinkDevicePanel({
     }
   };
 
+  const readBack = async (id: string) => {
+    let after: DeviceLink;
+    try {
+      after = await host.readLink(platform, id);
+    } catch (cause) {
+      if (!mounted.current || unsettled.current !== id) return;
+      setCancelling(false);
+      setCancelProblem(
+        host.describeError(
+          cause,
+          'Cancelled the code, but could not check whether the phone had already linked it; still checking.'
+        )
+      );
+      return;
+    }
+    if (!mounted.current || unsettled.current !== id) return;
+    unsettled.current = null;
+    setChecking(null);
+    setCancelling(false);
+    if (after.status === 'linked') {
+      queryClient.setQueryData(linkQueryKey(host.scope, platform, id), after);
+      return;
+    }
+    setPhase({ kind: 'idle', error: null });
+    onCancel?.(after);
+  };
+
   // Back to the start only once the server has stopped the code: the code
   // stays on screen, with why, where it could not be. The server answers the
   // same for a link that had already ended, so the link is read back, and one
@@ -378,30 +431,20 @@ export function LinkDevicePanel({
         return;
       }
       if (!mounted.current) return;
-      let after: DeviceLink;
-      try {
-        after = await host.readLink(platform, id);
-      } catch (cause) {
-        if (!mounted.current) return;
-        // Polling carries on and shows whatever the link ended as.
-        setCancelling(false);
-        setCancelProblem(
-          host.describeError(
-            cause,
-            'Cancelled the code, but could not check whether the phone had already linked it; still checking.'
-          )
-        );
-        return;
-      }
-      if (!mounted.current) return;
-      setCancelling(false);
-      if (after.status === 'linked') {
-        queryClient.setQueryData(linkQueryKey(host.scope, platform, id), after);
-        return;
-      }
+      unsettled.current = id;
+      setChecking(id);
+      await readBack(id);
+      return;
+    }
+    const cancelled = unsettled.current;
+    if (cancelled !== null) {
+      setCancelling(true);
+      setCancelProblem(null);
+      await readBack(cancelled);
+      return;
     }
     setPhase({ kind: 'idle', error: null });
-    onCancel?.();
+    onCancel?.(null);
   };
 
   if (phase.kind !== 'showing' || started === null) {
@@ -452,6 +495,21 @@ export function LinkDevicePanel({
         <Loader2 className="size-4 animate-spin" />
         Cancelling the code…
       </p>
+    );
+  }
+
+  // The server stopped the code, so it is not offered for a scan any more.
+  if (checking === linkId && status !== 'linked') {
+    return withStatus(
+      'Code cancelled. Checking whether the phone linked it first.',
+      <div className="flex flex-col gap-3">
+        <p className="flex items-center gap-2 text-sm">
+          <Loader2 className="size-4 animate-spin" />
+          Code cancelled. Checking whether the phone linked it first…
+        </p>
+        {cancelFailed}
+        {cancelButton && <div className="flex gap-2">{cancelButton}</div>}
+      </div>
     );
   }
 

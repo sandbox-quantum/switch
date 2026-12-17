@@ -183,7 +183,10 @@ own Signal daemon is refused here: connect with the official app instead.
 2. **Which account?** Pick one of the accounts the daemon already has, or
    **Link a new phone**: **Show the code** shows the same QR code as the
    official app, run against your daemon. Scan it under **Signal → Settings →
-   Linked devices → Link new device**.
+   Linked devices → Link new device**. A phone that was already scanning
+   when you cancel the code can still finish linking, and Switch removes
+   nothing from your daemon, so the guide says to **Check** again to see the
+   account and to remove it from the daemon if you don't want it.
 3. **Connect.** The connection then waits for the phone's confirmation, as
    the official app does: it shows a code to send to Note to Self from that
    phone, and neither relays nor sends anything until it arrives. An
