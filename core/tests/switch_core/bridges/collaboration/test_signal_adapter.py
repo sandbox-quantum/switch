@@ -1711,9 +1711,9 @@ class TestDaemonTrouble:
             lambda: b.adapter.adapter_state.get("stream_trouble") == "unreachable"
         )
         assert b.adapter._stream_failures >= b.adapter.stream_failures_before_attention
-        assert "can't reach your signal-cli daemon" in (
-            await b.adapter.attention() or ""
-        )
+        note = await b.adapter.attention() or ""
+        assert "can't reach your signal-cli daemon" in note
+        assert "buffering" not in note
         fake.unreachable = False
         await until(lambda: b.adapter.adapter_state.get("stream_trouble") is None)
         assert await b.adapter.attention() is None
@@ -1728,16 +1728,61 @@ class TestDaemonTrouble:
         asked = len(fake.sent("listAccounts"))
         _streams_time_out(fake, after=0.03)
         await fake.drop_streams()
+        await until(lambda: b.adapter.adapter_state.get("stream_trouble") == "silent")
+        assert len(fake.stream_requests) > b.adapter.stream_failures_before_attention
+        assert len(fake.sent("listAccounts")) == asked
+        note = await b.adapter.attention() or ""
+        assert "event stream sends nothing" in note
+        assert "turn buffering off for /api/v1/events" in note
+        assert "can't reach" not in note
+
+    @pytest.mark.parametrize(
+        ("trouble", "said"),
+        [("unreachable", "can't reach"), ("silent", "event stream sends nothing")],
+    )
+    async def test_a_new_holder_says_the_stored_trouble_until_its_stream_works(
+        self,
+        running: Open,
+        fake: FakeSignalCli,
+        monkeypatch: pytest.MonkeyPatch,
+        trouble: str,
+        said: str,
+    ) -> None:
+        """Seeing either took minutes of failed streams: a holder that takes
+        over keeps saying it until its own stream shows it works."""
+        monkeypatch.setattr(FastSignalAdapter, "stream_settles_seconds", 60.0)
+        b = await running(state={**confirmed_state(), "stream_trouble": trouble})
+        assert said in (await b.adapter.attention() or "")
+        fake.deliver(ACCOUNT, fake.message(ALICE, "it works"))
+        await until(lambda: b.adapter.adapter_state.get("stream_trouble") is None)
+        assert await b.adapter.attention() is None
+
+    async def test_a_stream_never_answered_is_a_daemon_switch_cant_reach(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        """A stream whose answer never comes times out too, but nothing was
+        answered for a proxy to buffer: that daemon is one Switch can't
+        reach, as one that refuses the connection is."""
+        b = await running()
+        handle = fake.transport.handler
+
+        async def never_answered(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/v1/events":
+                fake.stream_requests.append(request)
+                await asyncio.sleep(0.03)
+                raise httpx.ReadTimeout("no answer", request=request)
+            return await handle(request)  # type: ignore[no-any-return,misc]
+
+        fake.transport.handler = never_answered  # type: ignore[assignment]
+        await fake.drop_streams()
         await until(
             lambda: b.adapter.adapter_state.get("stream_trouble") == "unreachable"
         )
-        assert len(fake.stream_requests) > b.adapter.stream_failures_before_attention
-        assert len(fake.sent("listAccounts")) == asked
-        assert "can't reach your signal-cli daemon" in (
-            await b.adapter.attention() or ""
-        )
+        note = await b.adapter.attention() or ""
+        assert "can't reach your signal-cli daemon" in note
+        assert "buffering" not in note
 
-    @pytest.mark.parametrize("trouble", ["unauthorized", "unreachable"])
+    @pytest.mark.parametrize("trouble", ["unauthorized", "unreachable", "silent"])
     async def test_a_daemon_answering_without_the_account_says_only_link_again(
         self, running: Open, fake: FakeSignalCli, trouble: str
     ) -> None:
@@ -1747,8 +1792,11 @@ class TestDaemonTrouble:
         b = await running()
         quiet = await running(listening=False)
         secret = fake.secret
+        handle = fake.transport.handler
         if trouble == "unauthorized":
             fake.secret = "rotated-on-the-proxy"
+        elif trouble == "silent":
+            _streams_time_out(fake, after=0.03)
         else:
             fake.unreachable = True
         await fake.drop_streams()
@@ -1756,6 +1804,7 @@ class TestDaemonTrouble:
 
         fake.secret = secret
         fake.unreachable = False
+        fake.transport.handler = handle
         fake.unlink_device(ACCOUNT)
         await until(lambda: "link_again" in b.adapter._attentions)
         await until(lambda: b.adapter.adapter_state.get("stream_trouble") is None)
@@ -1763,11 +1812,49 @@ class TestDaemonTrouble:
         note = await b.adapter.attention() or ""
         assert "Link the phone to the daemon again" in note
         assert "secret" not in note and "can't reach" not in note
+        assert "buffering" not in note
         row = SimpleNamespace(id="bridge-1", adapter_state=b.saved[-1])
         quiet_note = (
             await _attention(row, _OneBridge(quiet.adapter)) or ""  # type: ignore[arg-type]
         )
         assert "secret" not in quiet_note and "can't reach" not in quiet_note
+        assert "buffering" not in quiet_note
+
+    async def test_the_daemon_answering_again_is_logged_by_aci_not_number(
+        self, running: Open, fake: FakeSignalCli, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        b = await running()
+        secret = fake.secret
+        fake.secret = "rotated-on-the-proxy"
+        await fake.drop_streams()
+        await until(
+            lambda: b.adapter.adapter_state.get("stream_trouble") == "unauthorized"
+        )
+        fake.secret = secret
+        with caplog.at_level(logging.DEBUG):
+            assert await b.adapter._resolve_account()
+        assert f"Own signal-cli daemon answered for account {ACCOUNT}" in caplog.text
+        assert NUMBER not in caplog.text
+
+    async def test_an_account_not_found_yet_is_never_logged_by_its_number(
+        self, running: Open, fake: FakeSignalCli, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """An own connection entered by its number has no ACI until its
+        daemon answers: the log names it by its bridge."""
+        fake.unreachable = True
+        with caplog.at_level(logging.DEBUG):
+            b = await running()
+            await until(
+                lambda: b.adapter.adapter_state.get("stream_trouble") == "unreachable"
+            )
+        assert b.adapter._aci is None
+        assert f"Could not find Signal account [number] of bridge {BRIDGE}" in (
+            caplog.text
+        )
+        assert f"event stream for [number] of bridge {BRIDGE} can't be opened" in (
+            caplog.text
+        )
+        assert NUMBER not in caplog.text
 
     async def test_a_stopped_stream_stays_said_when_the_daemon_lacks_the_account(
         self, running: Open, fake: FakeSignalCli, monkeypatch: pytest.MonkeyPatch
@@ -2801,7 +2888,11 @@ class TestHealth:
         assert attention is not None
         assert "SIGNAL_DAEMON_URL" in attention
         # Disconnecting works without the daemon, and leaves the account.
-        assert "disconnect it under Installed apps" in attention
+        assert "Installed apps" not in attention
+        assert "Disconnect… in its menu under Messaging apps on the dashboard" in (
+            attention
+        )
+        assert "Disconnect app… on Console's Messaging apps card" in attention
         assert "the operator has to" in attention
         # Linking again would not help: the server has no daemon to link to.
         assert await b.adapter.attention_action() is None
@@ -2908,6 +2999,29 @@ class TestHealth:
         b.holder = "this_connection"
         await until(lambda: fake.connected(ACCOUNT))
         assert "no longer reads" not in (await b.adapter.attention() or "")
+
+    @pytest.mark.parametrize("holder", ["nobody", "another_connection"])
+    async def test_quiet_copies_say_a_lost_install_until_it_is_back(
+        self, running: Open, fake: FakeSignalCli, holder: AccountHolder
+    ) -> None:
+        """Only the listening copy asks who holds the account; the gateway
+        asks whichever copy serves the request, and a quiet copy says what
+        the holder stored."""
+        b = await running(config=shared_config(), holder=holder)
+        quiet = await running(config=shared_config(), listening=False)
+        await until(lambda: b.adapter.adapter_state.get("install_missing") is True)
+        row = SimpleNamespace(id=BRIDGE, adapter_state=b.saved[-1])
+        note = await _attention(row, _OneBridge(quiet.adapter))  # type: ignore[arg-type]
+        assert note is not None and "no longer reads" in note
+
+        b.holder = "this_connection"
+        await until(lambda: fake.connected(ACCOUNT))
+        assert b.adapter.adapter_state.get("install_missing") is False
+        row = SimpleNamespace(id=BRIDGE, adapter_state=b.saved[-1])
+        assert "no longer reads" not in (
+            await _attention(row, _OneBridge(quiet.adapter)) or ""  # type: ignore[arg-type]
+        )
+        assert quiet.saved == []
 
 
 class TestNumberless:

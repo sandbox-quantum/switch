@@ -952,7 +952,7 @@ class SignalLinks:
             "Signal link %s linked account %s and was refused: %s",
             link.id,
             account.aci,
-            error,
+            redact_numbers(error),
         )
         if goes:
             await self._delete(link, account)
