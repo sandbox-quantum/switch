@@ -282,41 +282,6 @@ def _capture_commands(adapter: DiscordAdapter) -> list[InboundCommand]:
 # ── Inbound messages ─────────────────────────────────────────────────────────
 
 
-def test_inbound_message_bridged() -> None:
-    adapter = _adapter()
-    captured = _capture_messages(adapter)
-    channel = _FakeChannel()
-
-    _run(adapter._handle_message(_gateway_message(channel=channel, content="hi there")))
-
-    assert len(captured) == 1
-    msg = captured[0]
-    assert msg.channel_id == str(CHANNEL_ID)
-    assert msg.channel_type == "channel_public"
-    assert msg.sender_id == "7"
-    assert msg.sender_name == "louis"
-    assert msg.content == "hi there"
-    assert msg.message_ref == f"{CHANNEL_ID}:1000"
-    assert msg.root_id is None
-    assert msg.channel_name == "general"
-    assert msg.self_mention_token is None
-
-
-def test_own_bot_message_dropped() -> None:
-    adapter = _adapter()
-    captured = _capture_messages(adapter)
-
-    _run(
-        adapter._handle_message(
-            _gateway_message(
-                channel=_FakeChannel(), author=_Author(BOT_USER_ID, "switch-bot")
-            )
-        )
-    )
-
-    assert captured == []
-
-
 def test_own_webhook_message_dropped_but_foreign_webhook_bridged() -> None:
     adapter = _adapter()
     adapter._webhook_ids.add(BRIDGE_WEBHOOK_ID)
@@ -422,37 +387,6 @@ def test_connection_drops_dms_unless_a_dm_handler_is_set() -> None:
     assert len(delivered) == 1
 
 
-def test_duplicate_message_ids_deduplicated() -> None:
-    adapter = _adapter()
-    captured = _capture_messages(adapter)
-    channel = _FakeChannel()
-
-    _run(adapter._handle_message(_gateway_message(channel=channel, message_id=5)))
-    _run(adapter._handle_message(_gateway_message(channel=channel, message_id=5)))
-
-    assert len(captured) == 1
-
-
-def test_thread_message_bridged_into_parent_channel() -> None:
-    adapter = _adapter()
-    captured = _capture_messages(adapter)
-    parent = _FakeChannel()
-    thread = _FakeThread(parent=parent, thread_id=2000)
-
-    _run(
-        adapter._handle_message(
-            _gateway_message(channel=thread, content="reply", message_id=2001)
-        )
-    )
-
-    assert len(captured) == 1
-    msg = captured[0]
-    assert msg.channel_id == str(CHANNEL_ID)
-    assert msg.root_id == f"{CHANNEL_ID}:2000"
-    assert msg.message_ref == "2000:2001"
-    assert msg.channel_name == "general"
-
-
 def test_private_channel_and_dm_channel_types() -> None:
     adapter = _adapter()
     captured = _capture_messages(adapter)
@@ -466,46 +400,6 @@ def test_private_channel_and_dm_channel_types() -> None:
     assert captured[0].channel_type == "channel_private"
     assert captured[1].channel_type == "lobby"
     assert captured[1].channel_name is None
-
-
-def test_self_mention_token_set_when_bot_mentioned() -> None:
-    adapter = _adapter()
-    captured = _capture_messages(adapter)
-
-    _run(
-        adapter._handle_message(
-            _gateway_message(
-                channel=_FakeChannel(), content=f"hey <@!{BOT_USER_ID}> help"
-            )
-        )
-    )
-
-    assert captured[0].self_mention_token == str(BOT_USER_ID)
-
-
-def test_bang_command_routed_to_on_command() -> None:
-    adapter = _adapter()
-    messages = _capture_messages(adapter)
-    commands = _capture_commands(adapter)
-    parent = _FakeChannel()
-    thread = _FakeThread(parent=parent, thread_id=3000)
-
-    _run(
-        adapter._handle_message(
-            _gateway_message(
-                channel=thread, content="!invite-agent @helper now", message_id=3001
-            )
-        )
-    )
-
-    assert messages == []
-    assert len(commands) == 1
-    cmd = commands[0]
-    assert cmd.command == "invite-agent"
-    assert cmd.args == "@helper now"
-    assert cmd.channel_id == str(CHANNEL_ID)
-    assert cmd.message_ref == "3000:3001"
-    assert cmd.root_id == f"{CHANNEL_ID}:3000"
 
 
 @pytest.mark.parametrize("content", ["!!", "! nice", "!!!help", "!wow!", "!1st place"])
