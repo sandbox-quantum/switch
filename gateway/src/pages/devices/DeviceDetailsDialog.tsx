@@ -14,6 +14,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
+import { CloudUpdateSection } from "@switch-console/chat-ui/components/cloud-update";
 import type { ReactNode } from "react";
 import type { WorkspaceDevice } from "../../data/management";
 import { EM_DASH, absoluteTitle, formatRelative } from "../../theme/format";
@@ -59,6 +60,19 @@ export default function DeviceDetailsDialog({
             <Section title="State">
               <Typography variant="body2">{connectionDetail(device)}</Typography>
             </Section>
+            {device.cloud_version && (
+              <Section title="Version">
+                {/* Seen here, never updated from here: only its owner may, from their own Devices page. */}
+                <CloudUpdateSection
+                  version={{ ...device.cloud_version, can_update: false }}
+                  sleeping={device.cloud_rest?.sleeping ?? false}
+                  layout="panel"
+                  start={async () => ({ kind: "refused", refusal: "not_owner" })}
+                  onChanged={() => {}}
+                  notify={() => {}}
+                />
+              </Section>
+            )}
             <Section title="Controller">
               <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
                 <Typography variant="body2">{controller.running ?? EM_DASH}</Typography>

@@ -112,7 +112,7 @@ const SwitchBuddyPanel = observer(function SwitchBuddyPanel() {
                   title: 'You pick where switch-buddy runs as you set it up.',
                 }
           }
-          sections={agentSections(serviceConnections, undefined)}
+          sections={agentSections(serviceConnections, undefined, null)}
           selected={null}
           onSelect={null}
           onOpenMachine={null}

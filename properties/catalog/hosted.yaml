@@ -213,7 +213,8 @@ properties:
     statement: >
       A box's image changes only while the box is scaled to zero, and Core
       stops a box for an update without cutting into a turn, unless the
-      update's deadline and cut-in grace have passed.
+      update's deadline and cut-in grace have passed, or the box's owner
+      pressed Update now after being shown that its agents were busy.
     kind: safety
     formality: semi-formal
     levels: [code, system]
@@ -238,7 +239,11 @@ properties:
       change only in a write that finds the box at zero replicas and leaves
       it there. Core's update stops are held against the turns the run
       recorded, allowed during one only for a critical update past its
-      deadline's 15-minute cut-in.
+      deadline's 15-minute cut-in. An owner's Update now is audited apart
+      (`hosted.box_update_now`), so the history check doesn't hold it to the
+      sweep's rule; `test_hosted_update_now.py` checks that it stops a turn
+      only when the person's dialog showed agents busy, and never a turn
+      that started after a press that didn't.
   - id: hosted.claim-settles
     title: A wanted box becomes ready or fails
     statement: >

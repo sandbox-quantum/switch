@@ -218,6 +218,9 @@ _PEOPLE = {
     "bob.smith": "U0BOB",
     "carol-x": "W0CAROL",
 }
+_AGENT_GROUPS = {
+    "opsbot": "S0OPSBOT",
+}
 
 
 def _slack() -> SlackAdapter:
@@ -227,9 +230,12 @@ def _slack() -> SlackAdapter:
         )
     )
     adapter.set_tenant_id("tenant-1")
+    adapter._bot_user_id = "U0BOT"
     for name, user_id in _PEOPLE.items():
         adapter._remember_mention_target(name, user_id)
         adapter._user_cache[user_id] = SlackUser(name=name, display_name=name)
+    for name, group_id in _AGENT_GROUPS.items():
+        adapter._agent_group_ids[name] = group_id
     return adapter
 
 
@@ -258,7 +264,8 @@ _SEGMENT = st.one_of(
 _URL = st.tuples(
     st.sampled_from(["https://docs.example.com", "https://en.example.org"]),
     st.lists(_SEGMENT, max_size=3),
-).map(lambda u: "/".join([u[0], *u[1]]))
+    st.sampled_from(["", "?a=1&b=2"]),
+).map(lambda u: "/".join([u[0], *u[1]]) + u[2])
 _LINK = st.tuples(
     st.text(alphabet="abc xyz019", min_size=1, max_size=12).map(str.strip).filter(bool),
     _URL,
@@ -270,7 +277,19 @@ _LINK = st.tuples(
 # decoded on Slack, a known gap: `_render_outbound` keeps entities, because
 # escaped labels are inlined into the bodies it translates.)
 _MARKUP = st.sampled_from(
-    ["<@U0ALICE>", "<https://a.example|b>", "<!here>", "<#C1>", "a<b", "x & y"]
+    [
+        "<@U0ALICE>",
+        "<@U0ADMIN1234>",
+        "<https://a.example|b>",
+        "<!here>",
+        "<!here|here>",
+        "<!channel>",
+        "<!subteam^S0123456>",
+        "<!subteam^S0123456|@oncall>",
+        "<#C1>",
+        "a<b",
+        "x & y",
+    ]
 )
 
 
@@ -324,12 +343,20 @@ def test_a_link_in_a_body_is_one_slack_link_to_its_url(body: str) -> None:
     note(f"sent to Slack: {sent!r}")
 
     for label, url in re.findall(r"\[([^\]]+)\]\((https://\S+?)\)(?=\s|$)", body):
-        assert f"<{url}|{label}>" in sent, f"[{label}]({url}) is not a Slack link"
+        escaped_url = url.replace("&", "&amp;")
+        assert f"<{escaped_url}|{label}>" in sent, (
+            f"[{label}]({url}) is not a Slack link"
+        )
 
 
-# What the translation writes on Slack: a mention of a known person, and a
-# link.
-_WRITTEN = re.compile(r"<@[UW][A-Z0-9]+>|<https://[^|>\s]+\|[^>]+>")
+# What the translation writes on Slack: a mention of a known person, a known
+# agent user-group mention, or a link. Unknown `<@U...>` and `<!subteam^...>`
+# tokens are NOT matched, so an unescaped raw mention in the body fails.
+_KNOWN_USERS = "|".join(map(re.escape, _PEOPLE.values()))
+_KNOWN_GROUPS = "|".join(map(re.escape, _AGENT_GROUPS.values()))
+_WRITTEN = re.compile(
+    rf"<@(?:{_KNOWN_USERS})>|<!subteam\^(?:{_KNOWN_GROUPS})>|<https://[^|>\s]+\|[^>]+>"
+)
 
 
 @pytest.mark.property("bridge.slack-markup-roundtrip")
@@ -345,3 +372,43 @@ def test_only_the_translation_writes_slack_markup(body: str) -> None:
     # Slack's format asks for every `&` escaped; a bare one reads as text
     # today, so the round trip alone does not see it.
     assert not re.search(r"&(?!(?:amp|lt|gt);)", sent), "a bare & sent to Slack"
+
+
+@pytest.mark.property("bridge.slack-markup-roundtrip")
+@settings(_many())
+@given(
+    label=st.text(
+        alphabet=st.characters(
+            codec="utf-8",
+            categories=["L", "N"],
+            include_characters=" <>&",
+        ),
+        min_size=1,
+        max_size=24,
+    )
+    .map(str.strip)
+    .filter(bool),
+)
+def test_escaped_labels_agent_groups_and_app_mentions_survive_slack_translation(
+    label: str,
+) -> None:
+    """An already-escaped display label is not double-escaped, agent groups
+    resolve to `<!subteam^...>`, and the app's own mention stays live while
+    arbitrary `<@U...>` text stays escaped."""
+    adapter = _slack()
+    escaped_label = adapter.escape_label_for_body(label)
+    assert isinstance(escaped_label, str)
+    assert "<" not in escaped_label and ">" not in escaped_label
+    assert not re.search(r"&(?!(?:amp|lt|gt);)", escaped_label)
+    assert adapter.translate_inbound(escaped_label).replace("\u200b", "") == label
+    body = (
+        f"*{escaped_label}* ask @opsbot or "
+        f"{adapter.render_app_mention('U0BOT')} not <@U0STRANGER>"
+    )
+    sent = adapter.translate_outbound(body)
+
+    assert f"*{escaped_label}*" in sent
+    assert "<!subteam^S0OPSBOT>" in sent
+    assert "<@U0BOT>" in sent
+    assert "&lt;@U0STRANGER&gt;" in sent
+    assert "<@U0STRANGER>" not in sent

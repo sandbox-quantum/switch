@@ -51,7 +51,6 @@ from switch_core.gateway.cloud_controllers import (
     set_cloud_enrollment,
     set_pending_replies,
 )
-from switch_core.gateway.skills import set_skills_change_notifier
 from switch_core.management.agent_operations import ManagementAgentOperations
 from switch_core.management.auth import ManagementAuthenticator
 from switch_core.management.bindings import load_bindings
@@ -73,6 +72,7 @@ from switch_core.process_lease import ProcessLease
 from switch_core.providers.hosted import load_hosted_settings, tenant_allowed
 from switch_core.quotas import UNLIMITED, CreationQuotas
 from switch_core.signals import SignalBus
+from switch_core.skill_delivery import set_skills_change_notifier
 from switch_core.telemetry import TelemetryService
 from switch_core.user_changes import UserChangePublisher
 

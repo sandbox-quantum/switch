@@ -68,6 +68,22 @@ async function takesDeviceId(server: SwitchServer): Promise<boolean> {
   return compatibility.kind === 'compatible' && compatibility.revision >= DEVICE_ID_REVISION;
 }
 
+/** The first gateway API revision that keeps agent secrets. */
+export const AGENT_SECRETS_REVISION = 20;
+
+/**
+ * Whether the server keeps agent secrets, which this computer's controller
+ * opens with the key Console hands it.
+ */
+export async function servesAgentSecrets(server: SwitchServer): Promise<boolean> {
+  const compatibility = gatewayCompatibility(
+    server.name,
+    (await fetchMe(server)).server,
+    THIS_CONSOLE
+  );
+  return compatibility.kind === 'compatible' && compatibility.revision >= AGENT_SECRETS_REVISION;
+}
+
 /** The management routes, through the signed-in session of the workspace the controller belongs to. */
 export const gatewayManagementPort: ManagementPort = {
   enroll: async (workspaceId, body) => {

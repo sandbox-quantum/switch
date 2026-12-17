@@ -267,7 +267,7 @@ it('truncates long titles and texts', async () => {
   expect(row!.text.endsWith('…')).toBe(true);
 });
 
-it('reports a notice in the running turn, and in a turn that just ended', async () => {
+it('reports a notice in the running turn, in a turn that just ended, and one before any turn in the next', async () => {
   const lines = await reporter();
   const reported = [
     event(1, notice('Before any turn')),
@@ -279,6 +279,7 @@ it('reports a notice in the running turn, and in a turn that just ended', async 
   ].flatMap((e) => lines.reports(e, originOf, noUsage, noKind));
   const notices = rows(reported).filter((row) => row.kind === 'notice');
   expect(notices).toEqual([
+    expect.objectContaining({ item_id: 'notice:1', turn_id: 'turn', title: 'Before any turn' }),
     {
       turn_id: 'turn',
       item_id: 'notice:3',
@@ -293,6 +294,26 @@ it('reports a notice in the running turn, and in a turn that just ended', async 
     },
     expect.objectContaining({ item_id: 'notice:5', turn_id: 'turn', title: 'The turn failed' }),
   ]);
+});
+
+it('holds a notice raised while idle through a restart, and draws it in the next turn', async () => {
+  const lines = await reporter();
+  lines.catchUp([
+    event(1, turn('running')),
+    event(2, turn('completed')),
+    event(4, notice('The secret EXAMPLE_KEY was revoked, so this session was ended.')),
+  ]);
+  expect(lines.reports(event(5, notice('Model changed')), originOf, noUsage, noKind)).toEqual([]);
+  const reported = rows(lines.reports(event(6, turn('running')), originOf, noUsage, noKind));
+  expect(reported.map((row) => [row.item_id, row.turn_id, row.title])).toEqual([
+    ['turn', 'turn', ''],
+    ['notice:4', 'turn', 'The secret EXAMPLE_KEY was revoked, so this session was ended.'],
+    ['notice:5', 'turn', 'Model changed'],
+  ]);
+  expect(reported[1]).toMatchObject(placed);
+  expect(
+    lines.reports(event(7, turn('running')), originOf, noUsage, noKind).map((r) => r.kind)
+  ).toEqual(['activity']);
 });
 
 it('knows the running turn after a restart from the events it already reported', async () => {
