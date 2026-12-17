@@ -147,6 +147,13 @@ def test_the_probes_ask_the_proxy_and_never_need_the_token() -> None:
     assert "initialDelaySeconds" not in container["livenessProbe"]
 
 
+def test_a_slow_daemon_can_be_given_longer_to_start() -> None:
+    container = signal_objects(
+        render(*ON, "--set", "signal.startupProbe.failureThreshold=240")
+    )["Deployment"]["spec"]["template"]["spec"]["containers"][0]
+    assert container["startupProbe"]["failureThreshold"] == 240
+
+
 def test_the_pod_is_unprivileged_and_writes_only_its_volumes() -> None:
     pod = signal_objects(render(*ON))["Deployment"]["spec"]["template"]["spec"]
     assert pod["automountServiceAccountToken"] is False
@@ -311,6 +318,7 @@ TESTS: list[Callable[[], None]] = [
     test_on_runs_one_daemon_and_points_switch_core_at_it,
     test_the_image_is_the_first_party_one_and_lands_on_amd64,
     test_the_probes_ask_the_proxy_and_never_need_the_token,
+    test_a_slow_daemon_can_be_given_longer_to_start,
     test_the_pod_is_unprivileged_and_writes_only_its_volumes,
     test_the_volume_outlives_the_release,
     test_velero_leaves_the_volume_out_of_backups,

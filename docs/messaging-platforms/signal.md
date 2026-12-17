@@ -372,7 +372,9 @@ linked again.
 The official app is one signal-cli daemon per server, holding every
 workspace's linked account. Setting the daemon's address and token on
 switch-core is what offers the official Signal app to every workspace.
-Signal also needs `signal_messaging` in `FEATURE_FLAGS_ENABLED`.
+Signal also needs `signal_messaging` in `FEATURE_FLAGS_ENABLED`. Without it,
+no workspace can connect, and switch-core logs a warning at startup; the
+daemon's upkeep still runs on the accounts already on it.
 
 ### Turning it on
 
@@ -472,8 +474,9 @@ which are deleted an hour after download.
 - The chart's probes ask `/healthz`, which signal-cli answers once it has
   loaded every account and is listening; until then the proxy answers 502.
   Loading takes longer the more accounts the daemon holds, so the startup
-  probe allows five minutes. A daemon that stops answering fails the
-  liveness probe and is restarted.
+  probe allows five minutes, and `signal.startupProbe.failureThreshold`
+  (60 tries, 5 seconds apart) gives a large daemon longer. A daemon that
+  stops answering fails the liveness probe and is restarted.
 - An outage of the server's daemon is the operator's, not each workspace's:
   a connection on the official app doesn't raise an attention when the daemon
   is down or doesn't list its account. switch-core logs it as an error and
@@ -482,6 +485,35 @@ which are deleted an hour after download.
   account is still missing.
 - Strangers' messages that make no room are counted in
   `switch.messaging.events_ignored` with reason `not_linked_member`.
+
+### An account missing from the daemon
+
+When the daemon doesn't list an account a workspace installed, switch-core
+logs an error naming the account's ACI and the workspace. If it is still
+missing on the next check, a few minutes later, the workspace is asked to
+link again.
+
+The daemon's log won't show that ACI. `--scrub-log` masks numbers and ids to
+their last two digits or characters, and signal-cli names an account by its
+number. To find the account's lines:
+
+1. Look the ACI up in `accounts.json` on the running daemon:
+
+   ```bash
+   kubectl exec deploy/<release>-signal -- \
+     grep -i -B3 -A1 '<ACI>' /var/lib/signal-cli/data/accounts.json
+   ```
+
+   (with compose, `docker compose exec signal grep …`). Nothing found means
+   the account's files are gone, and the workspace has to link again.
+2. Note the last two digits of the entry's `number`, and look for them in
+   the daemon's log:
+   - `Failed to load +*********67: … (AccountCheckException)`: its check
+     failed as the daemon started, often because Signal didn't answer.
+     Restart the daemon.
+   - `Ignoring +*********67: … (NotRegisteredException)`: Signal no longer
+     accepts the linked device, usually because it was removed on the phone.
+     The workspace links again.
 
 ### Captchas and rate limits
 

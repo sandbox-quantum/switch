@@ -237,7 +237,10 @@ linked. The address a link's code shows and a workspace daemon's secret are
 never stored there. Link flows are deleted with their workspace. For the whole
 server, `messaging_daemon_accounts` lists the accounts on the server's daemon
 by ACI, never by number, with when each showed up and whether a link of
-Switch's made it. A row is deleted once the daemon no longer has the account.
+Switch's made it. A row is deleted once the daemon no longer lists the
+account. One a link of Switch's made is kept until the daemon has left it out
+for three days, since a daemon leaves out an account that failed its check
+as it started, and the sweep needs the row to delete it once it is back.
 
 ### Leftover operational records
 
@@ -297,7 +300,7 @@ below, in the order it is likely to be needed.
 | Message content and attachments | `messages`, `message_attachments`, `media_blobs` | Anything people write. Sender ids. |
 | Switch accounts | `users`, `oidc_identities`, `identity_sessions`, `tenant_members` | Name, email, IdP subject, IdP session id |
 | Chat-platform identities | `external_users`, `external_user_claims` | Platform user id and username |
-| Signal accounts (official app) | the Signal daemon's volume, outside the database; `messaging_daemon_accounts` | The account's keys, the contacts and groups synced from its phone, the numbers, profile names and keys of everyone who wrote to the account or shares a group with it (kept until the account is disconnected; erasure reaches only people Switch knows), message metadata, attachments for an hour. Its ACI, while the account is on the daemon |
+| Signal accounts (official app) | the Signal daemon's volume, outside the database; `messaging_daemon_accounts` | The account's keys, the contacts and groups synced from its phone, the numbers, profile names and keys of everyone who wrote to the account or shares a group with it (kept until the account is disconnected; erasure reaches only people Switch knows), message metadata, attachments for an hour. Its ACI, while the account is on the daemon (one Switch's links made, for three days after) |
 | Invitations | `invitations` | Invitee email |
 | Support requests | `support_requests` | Sender user id and when they wrote. The message itself is only e-mailed. |
 | Audit log | `audit_events` | Actor user id, target ids, details |

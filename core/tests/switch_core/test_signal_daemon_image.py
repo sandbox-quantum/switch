@@ -6,7 +6,7 @@ the promises its docs make, read from the files themselves: that a stopped
 daemon is started again under compose, that signal-cli's log masks the numbers
 and ids it names, that the probes' /healthz is answered by signal-cli rather
 than by the proxy alone, and that a build for any platform but linux/amd64 is
-refused.
+refused. And that a pull request changing only these files still runs them.
 """
 
 import re
@@ -16,6 +16,9 @@ import yaml
 
 _ROOT = Path(__file__).resolve().parents[3]
 _IMAGE = _ROOT / "deploy/shared_resources/signal-cli"
+_IMAGE_FILES = ("Caddyfile", "Dockerfile", "entrypoint.sh")
+_COMPOSE = _ROOT / "deploy/local"
+_COMPOSE_FILES = ("docker-compose.yml", "standalone-docker-compose.yml")
 
 
 def _caddy_block(caddyfile: str, opener: str) -> str:
@@ -35,8 +38,8 @@ def _caddy_block(caddyfile: str, opener: str) -> str:
 def test_compose_starts_a_stopped_daemon_again() -> None:
     """The entrypoint exits when signal-cli or the proxy stops, running out of
     heap included, so that the container is started again."""
-    for name in ("docker-compose.yml", "standalone-docker-compose.yml"):
-        compose = yaml.safe_load((_ROOT / "deploy/local" / name).read_text())
+    for name in _COMPOSE_FILES:
+        compose = yaml.safe_load((_COMPOSE / name).read_text())
         assert compose["services"]["signal"].get("restart") == "unless-stopped", name
 
 
@@ -72,3 +75,34 @@ def test_a_build_for_another_platform_is_refused() -> None:
     first_stage = dockerfile.split("\nFROM ", 2)[1]
     assert "ARG TARGETARCH" in first_stage
     assert re.search(r'if \[ "\$TARGETARCH" != amd64 \]; then', first_stage)
+
+
+def _glob(pattern: str) -> re.Pattern[str]:
+    """A paths-filter glob: `**` crosses directories, `*` does not."""
+    parts = (re.escape(part).replace(r"\*", "[^/]*") for part in pattern.split("**"))
+    return re.compile(".*".join(parts))
+
+
+def _flat(entries: list[object]) -> list[str]:
+    return [
+        path
+        for entry in entries
+        for path in (_flat(entry) if isinstance(entry, list) else [str(entry)])
+    ]
+
+
+def test_a_change_to_these_files_alone_runs_these_tests() -> None:
+    """PR CI runs core/tests only when a path in its `backend` filter
+    changes, so every file read here has to be one of them."""
+    workflow = yaml.safe_load((_ROOT / ".github/workflows/pr-ci.yml").read_text())
+    [step] = [
+        s for s in workflow["jobs"]["changes"]["steps"] if s.get("id") == "filter"
+    ]
+    backend = _flat(yaml.safe_load(step["with"]["filters"])["backend"])
+    read = [_IMAGE / name for name in _IMAGE_FILES] + [
+        _COMPOSE / name for name in _COMPOSE_FILES
+    ]
+    for path in read:
+        relative = path.relative_to(_ROOT).as_posix()
+        assert path.is_file(), relative
+        assert any(_glob(p).fullmatch(relative) for p in backend), relative

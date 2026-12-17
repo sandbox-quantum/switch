@@ -248,7 +248,7 @@ from switch_core.delivery.router import (
 )
 from switch_core.delivery.send_ceilings import SendCeilings
 from switch_core.delivery.send_limits import SendLimits
-from switch_core.feature_flags import CUSTOM_CONNECTORS
+from switch_core.feature_flags import CUSTOM_CONNECTORS, SIGNAL_MESSAGING
 from switch_core.gateway.app import create_gateway_app
 from switch_core.gateway.auth import hash_password
 from switch_core.gateway.cloud_controllers import revoke_machine_controller
@@ -717,6 +717,39 @@ async def _drain_telemetry(
             await http_client.aclose()
         except Exception:
             logger.warning("Telemetry HTTP client did not close.", exc_info=True)
+
+
+def _signal_upkeep(
+    *,
+    links: SignalLinks | None,
+    installer: SignalInstaller | None,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> SignalUpkeep | None:
+    """What tidies up after Signal links, on any server that links phones,
+    and looks after the server's own daemon wherever it runs one: whether or
+    not Signal is offered, since the accounts already on it still need their
+    health checked and the abandoned and unconfirmed ones deleted. A daemon
+    with Signal not offered is one no workspace can connect to, so it is
+    logged as a warning."""
+    if links is None and installer is None:
+        return None
+    if links is None:
+        logger.warning(
+            "SIGNAL_DAEMON_URL is set, but the %s feature flag is off, so no "
+            "workspace can connect Signal through the server's daemon. Its "
+            "upkeep still runs on the accounts already on it. Add %s to "
+            "FEATURE_FLAGS_ENABLED to offer Signal, or unset SIGNAL_DAEMON_URL.",
+            SIGNAL_MESSAGING,
+            SIGNAL_MESSAGING,
+        )
+    return SignalUpkeep(
+        daemon=None if installer is None else installer.daemon,
+        session_factory=session_factory,
+        installs=MessagingInstallStore(),
+        flows=MessagingLinkFlowStore(),
+        leases=MessagingLinkLeaseStore(),
+        accounts=MessagingDaemonStore(),
+    )
 
 
 def _organization_directory(
@@ -1558,17 +1591,12 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             holder=process_id,
         )
         device_links[SIGNAL_PLATFORM] = signal_links
-        # One process tidies what links leave behind, on any server that
-        # links phones; where the server runs its own daemon, it also polls
-        # the daemon and sweeps the accounts links left on it.
-        signal_upkeep = SignalUpkeep(
-            daemon=None if signal_installer is None else signal_installer.daemon,
-            session_factory=session_factory,
-            installs=MessagingInstallStore(),
-            flows=MessagingLinkFlowStore(),
-            leases=MessagingLinkLeaseStore(),
-            accounts=MessagingDaemonStore(),
-        )
+    signal_upkeep = _signal_upkeep(
+        links=signal_links,
+        installer=signal_installer,
+        session_factory=session_factory,
+    )
+    if signal_upkeep is not None:
         own_signal_upkeep(ownership, signal_upkeep)
         metrics().register_observer(signal_upkeep.readings)
 

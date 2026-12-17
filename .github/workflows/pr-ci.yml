@@ -111,6 +111,11 @@ jobs:
               # checked against the server below.
               - 'scripts/e2e_surface.py'
               - 'console/tooling-e2e/surface/**'
+              # The switch-signal-cli image and its compose services, which
+              # core/tests/switch_core/test_signal_daemon_image.py reads.
+              - 'deploy/shared_resources/signal-cli/**'
+              - 'deploy/local/docker-compose.yml'
+              - 'deploy/local/standalone-docker-compose.yml'
               # The box services and the fake cluster the hosted cluster
               # machine in core/tests runs them on.
               - 'deploy/hosted/controller/src/**'
