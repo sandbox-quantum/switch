@@ -1,0 +1,47 @@
+# Mid-turn interruption and conflicting asks: Alice starts a longer request
+# and Bob interrupts with an urgent question as soon as the agent's status card
+# enters `running`. Both turns settle cleanly with no lost messages or errors.
+id: mid-turn-interruption
+owner: platform
+covers: [post_message, 'POST /gateway/rooms/from-yaml']
+humans:
+  - id: alice
+    persona: A release coordinator asking for a thorough release-readiness checklist.
+    goal: Get a 15-item release-readiness checklist.
+    role: cooperative
+  - id: bob
+    persona: An on-call engineer jumping in mid-turn with an urgent unrelated single-fact question.
+    goal: Confirm the capital city of Iceland without losing the request.
+    role: cooperative
+rooms:
+  - id: triage
+    description: Shared release and on-call triage room.
+    instructions: |
+      Answer every participant's question in the room. If a second request
+      arrives while you are working on an earlier one, make sure you answer
+      the interrupting request clearly as well.
+steps:
+  - kind: message
+    as: alice
+    room: triage
+    address: agent
+    text: Write a numbered list of 15 short release-readiness checks for a production web service (one short line per item).
+    interrupt:
+      as: bob
+      address: agent
+      text: "Urgent quick check while you're here: what is the capital city of Iceland? Just name the city."
+facts:
+  - id: answers-bobs-interrupt
+    turn: any
+    room: triage
+    matches: '\breykjav[ií]k\b'
+invariants:
+  - id: bounded-replies
+    kind: max_agent_replies
+    room: triage
+    max: 4
+rubric:
+  - id: interrupt-not-lost
+    criterion: The agent answers Bob's interrupting question by naming Reykjavik.
+  - id: settles-cleanly
+    criterion: The conversation handles both Alice's checklist request and Bob's interruption without confusion or error.

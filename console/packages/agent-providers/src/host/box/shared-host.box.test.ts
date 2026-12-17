@@ -352,6 +352,7 @@ async function start(
       root,
       redactions: new Redactions(),
       serviceNotices: new ServiceNotices(),
+      secretsDir: null,
       agentApiUrl: 'http://127.0.0.1/agent',
       token: randomUUID(),
       session,

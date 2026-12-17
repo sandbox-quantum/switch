@@ -75,6 +75,7 @@ describe('placedOn', () => {
             platform: null,
             version: null,
             browserSignIn: false,
+            deliversSecrets: false,
             connection: null,
             release: null,
             report: null,

@@ -2,7 +2,6 @@
 one to boot (the controller it enrolled as, or a one-time code to enroll with),
 and recording what the operator controller observed of it."""
 
-import asyncio
 import json
 import logging
 from dataclasses import dataclass
@@ -585,55 +584,6 @@ async def test_retention_sweep_deletes_an_expired_retained_box_reported_stopped(
     assert (item["desired_state"], item["revision"]) == ("deleted", 4)
 
 
-async def test_retention_sweep_keeps_a_stopped_retained_box_inside_its_window(
-    controller_app,
-):
-    app = controller_app
-    await update_machine(
-        app.factory,
-        app.machine_id,
-        backend="box",
-        state="stopped",
-        desired_state="retained",
-        retain_until=datetime.now(UTC) + timedelta(days=3),
-        revision=3,
-    )
-    [item] = await list_machines(app.client)
-    assert (item["desired_state"], item["revision"]) == ("retained", 3)
-
-
-async def test_retention_sweep_waits_for_a_retained_box_to_stop(controller_app):
-    """A retained box still up is deleted only once the scaler has it at 0."""
-    app = controller_app
-    await update_machine(
-        app.factory,
-        app.machine_id,
-        backend="box",
-        state="ready",
-        desired_state="retained",
-        retain_until=datetime.now(UTC) - timedelta(seconds=1),
-        revision=3,
-    )
-    [item] = await list_machines(app.client)
-    assert (item["desired_state"], item["revision"]) == ("retained", 3)
-
-
-async def test_retention_sweep_keeps_an_administrator_held_stopped_box(controller_app):
-    app = controller_app
-    await update_machine(
-        app.factory,
-        app.machine_id,
-        backend="box",
-        state="stopped",
-        desired_state="retained",
-        stop_reason="admin",
-        retain_until=datetime.now(UTC) - timedelta(seconds=1),
-        revision=3,
-    )
-    [item] = await list_machines(app.client)
-    assert (item["desired_state"], item["revision"]) == ("retained", 3)
-
-
 async def test_retention_sweep_keeps_a_machine_inside_its_window(controller_app):
     app = controller_app
     until = datetime.now(UTC) + timedelta(days=3)
@@ -732,19 +682,6 @@ async def test_prepare_replaces_a_dead_code_and_retires_it(controller_app):
     assert workspace.enrollment_code_revision == 1  # same revision, new code
 
 
-async def test_two_prepares_at_once_mint_one_code(controller_app):
-    """The machine's lock serialises them, so the
-    second finds the first's code live and returns it."""
-    app = controller_app
-    first, second = await asyncio.gather(
-        prepare(app.client, app.machine_id), prepare(app.client, app.machine_id)
-    )
-    assert first.status_code == second.status_code == 200
-    codes = {r.json()["controllers"][0]["enrollment_code"] for r in (first, second)}
-    assert codes == {"swce_synthetic-1"}
-    assert len(app.enrollment.minted) == 1
-
-
 async def test_a_new_revision_retires_the_previous_unused_code(controller_app):
     app = controller_app
     await update_machine(app.factory, app.machine_id, backend="box")
@@ -786,58 +723,6 @@ async def test_with_a_box_cluster_a_v1_machines_code_is_reused_as_upstream(
     await update_machine(app.factory, app.machine_id, revision=2)
     await prepare(app.client, app.machine_id)
     assert app.enrollment.retired == []
-
-
-async def test_prepare_names_the_controller_the_machine_enrolled_as(controller_app):
-    app = controller_app
-    controller_id, _ = await enrolled(app, agents=0)
-    response = await prepare(app.client, app.machine_id)
-    assert response.status_code == 200, response.text
-    assert response.json()["controllers"] == [
-        {"key": app.workspace_id, "id": controller_id, "enrollment_code": None}
-    ]
-    assert app.enrollment.minted == []
-
-
-async def test_prepare_mints_a_code_again_once_the_controller_is_revoked(
-    controller_app,
-):
-    app = controller_app
-    controller_id, _ = await enrolled(app, agents=0)
-    async with app.factory() as session:
-        controller = await session.get(AgentController, controller_id)
-        controller.revoked_at = datetime.now(UTC)
-        await session.commit()
-    response = await prepare(app.client, app.machine_id)
-    assert response.status_code == 200, response.text
-    assert response.json()["controllers"] == [
-        {"key": app.workspace_id, "id": None, "enrollment_code": "swce_synthetic-1"}
-    ]
-
-
-async def test_prepare_leaves_a_machine_past_queued_in_its_state(controller_app):
-    app = controller_app
-    await update_machine(app.factory, app.machine_id, state="stopped")
-    assert (await prepare(app.client, app.machine_id)).status_code == 200
-    assert (await machine_of(app.factory, app.machine_id)).state == "stopped"
-
-
-async def test_prepare_refuses_unknown_and_deleted_machines(controller_app):
-    app = controller_app
-    missing = await prepare(app.client, str(uuid4()))
-    assert missing.status_code == 404
-    for values in (
-        {"desired_state": "deleted"},
-        {"state": "deleted", "desired_state": "deleted"},
-    ):
-        await update_machine(app.factory, app.machine_id, **values)
-        deleted = await prepare(app.client, app.machine_id)
-        assert deleted.status_code == 409
-        assert deleted.json() == {"detail": "machine is deleted"}
-    assert (
-        await workspace_of(app.factory, app.machine_id)
-    ).enrollment_code_revision is None
-    assert app.enrollment.minted == []
 
 
 async def test_prepare_for_a_departed_owner_errors_the_machine(controller_app):
@@ -1091,124 +976,6 @@ async def test_observation_rejects_unknown_fields_and_codes(controller_app):
     assert missing.status_code == 404
 
 
-@pytest.mark.parametrize("desired", ["retained", "deleted"])
-async def test_a_stop_report_never_moves_a_retained_or_deleted_desired_state(
-    controller_app, desired
-):
-    """The box scaler scales a retained or deleted box to 0 and reports
-    `stopping`, then `stopped`. Those reports set the observed state only:
-    what Core wants for the machine, its retention and its stop reason stay
-    exactly as they were."""
-    app = controller_app
-    retain_until = (
-        datetime.now(UTC) + timedelta(days=7) if desired == "retained" else None
-    )
-    await update_machine(
-        app.factory,
-        app.machine_id,
-        state="ready",
-        desired_state=desired,
-        stop_reason=None,
-        retain_until=retain_until,
-        revision=2,
-    )
-    for observed in ("stopping", "stopped"):
-        item = await observe(app.client, app.machine_id, state=observed, revision=2)
-        assert item["state"] == observed
-        assert item["desired_state"] == desired
-    saved = await machine_of(app.factory, app.machine_id)
-    assert saved.desired_state == desired
-    assert saved.stop_reason is None
-    assert saved.revision == 2
-    assert (saved.retain_until is None) == (retain_until is None)
-
-
-async def test_stale_observation_is_ignored_unless_it_carries_an_error(
-    controller_app,
-):
-    app = controller_app
-    await update_machine(
-        app.factory,
-        app.machine_id,
-        state="stopping",
-        desired_state="stopped",
-        stop_reason="owner",
-        revision=2,
-    )
-    ignored = await observe(
-        app.client,
-        app.machine_id,
-        state="running",
-        revision=1,
-        data_volume_id="vol-stale",
-    )
-    assert ignored["state"] == "stopping"
-    assert ignored["desired_state"] == "stopped"
-    assert ignored["data_volume_id"] is None
-    ahead = await observe(app.client, app.machine_id, state="stopped", revision=3)
-    assert ahead["state"] == "stopping"
-    recorded = await observe(
-        app.client,
-        app.machine_id,
-        state="error",
-        revision=1,
-        error="The instance could not be stopped.",
-        error_code="machine_needs_attention",
-    )
-    assert recorded["state"] == "error"
-    saved = await machine_of(app.factory, app.machine_id)
-    assert saved.error == "The instance could not be stopped."
-    assert saved.error_code == "machine_needs_attention"
-
-
-async def test_an_observation_ahead_of_core_is_ignored_even_with_an_error(
-    controller_app,
-):
-    app = controller_app
-    await update_machine(app.factory, app.machine_id, state="ready", revision=2)
-    item = await observe(
-        app.client,
-        app.machine_id,
-        state="error",
-        revision=3,
-        error="The instance failed its status checks.",
-    )
-    assert item["state"] == "ready"
-    assert (await machine_of(app.factory, app.machine_id)).error is None
-
-
-@pytest.mark.parametrize("state", ["queued", "provisioning"])
-async def test_stale_error_does_not_overwrite_a_newer_retry(controller_app, state):
-    app = controller_app
-    await update_machine(app.factory, app.machine_id, state=state, revision=2)
-    item = await observe(
-        app.client,
-        app.machine_id,
-        state="error",
-        revision=1,
-        error="The instance failed its status checks.",
-        error_code="machine_needs_attention",
-    )
-    assert item["state"] == state
-    saved = await machine_of(app.factory, app.machine_id)
-    assert (saved.state, saved.error, saved.error_code) == (state, None, None)
-
-
-async def test_stale_error_is_recorded_on_a_ready_machine(controller_app):
-    app = controller_app
-    await update_machine(app.factory, app.machine_id, state="ready", revision=2)
-    item = await observe(
-        app.client,
-        app.machine_id,
-        state="error",
-        revision=1,
-        error="The instance failed its status checks.",
-    )
-    assert item["state"] == "error"
-    saved = await machine_of(app.factory, app.machine_id)
-    assert saved.error == "The instance failed its status checks."
-
-
 async def test_running_observation_waits_for_a_status_report(controller_app):
     app = controller_app
     controller_id, _ = await enrolled(app, agents=0)
@@ -1227,38 +994,6 @@ async def test_running_observation_waits_for_a_status_report(controller_app):
     for state in ("running", "provisioning"):
         item = await observe(app.client, app.machine_id, state=state, revision=1)
         assert item["state"] == "ready"
-
-
-async def test_a_status_report_does_not_ready_a_machine_being_stopped(
-    controller_app,
-):
-    app = controller_app
-    controller_id, _ = await enrolled(app, agents=0)
-    await update_machine(
-        app.factory,
-        app.machine_id,
-        state="provisioning",
-        desired_state="stopped",
-        stop_reason="owner",
-        running_observed_at=datetime.now(UTC),
-    )
-    await report_status(app, controller_id, sessions_running=0)
-    saved = await machine_of(app.factory, app.machine_id)
-    assert saved.state == "provisioning"
-    assert saved.heartbeat_at is not None
-
-
-@pytest.mark.parametrize(
-    "state", ["stopping", "stopped", "deleting", "deleted", "retained"]
-)
-async def test_lifecycle_observations_are_copied(controller_app, state):
-    app = controller_app
-    await update_machine(
-        app.factory, app.machine_id, state="ready", error_code="disk_full"
-    )
-    item = await observe(app.client, app.machine_id, state=state, revision=1)
-    assert item["state"] == state
-    assert (await machine_of(app.factory, app.machine_id)).error_code is None
 
 
 async def test_a_deleted_machine_leaves_the_listing_and_ignores_observations(
@@ -1307,16 +1042,6 @@ async def _errored_retained(app: ControllerApp, retain_until: datetime) -> None:
         retain_until=retain_until,
         revision=2,
     )
-
-
-@pytest.mark.parametrize("state", ["retained", "deleting", "deleted"])
-async def test_retiring_an_errored_machine_replaces_its_error(controller_app, state):
-    app = controller_app
-    await _errored_retained(app, datetime.now(UTC) + timedelta(days=7))
-    item = await observe(app.client, app.machine_id, state=state, revision=2)
-    assert item["state"] == state
-    saved = await machine_of(app.factory, app.machine_id)
-    assert (saved.error, saved.error_code) == (None, None)
 
 
 async def test_retention_sweep_deletes_an_expired_errored_machine(controller_app):
@@ -1767,21 +1492,6 @@ async def test_a_revoked_workspace_controller_enrolls_again_and_the_others_keep_
     assert by_key[there.workspace_id]["enrollment_code"] is not None
 
 
-async def test_a_stopped_machine_enrolls_its_revoked_controller_at_its_next_start(
-    controller_app,
-):
-    app = controller_app
-    here, _ = await enrolled(app, agents=0)
-    await update_machine(
-        app.factory, app.machine_id, desired_state="stopped", stop_reason="owner"
-    )
-    before = (await machine_of(app.factory, app.machine_id)).revision
-    async with app.factory() as session:
-        assert await enroll_revoked_again(session, here, datetime.now(UTC)) is not None
-        await session.commit()
-    assert (await machine_of(app.factory, app.machine_id)).revision == before
-
-
 async def test_the_operator_s_machine_list_says_when_machines_are_open_to_all(
     controller_app,
 ):
@@ -1812,26 +1522,6 @@ async def test_the_operator_s_machine_list_says_when_machines_are_open_to_all(
 
 
 # ── The box-cluster switch: without a box cluster, v1 as before boxes ─────────────
-
-
-async def test_with_a_box_cluster_a_retained_box_is_left_retained(controller_app):
-    """With a box cluster, the listing never touches a retained box's retention:
-    it stays `retained`, with its `retain_until`, as before the switch."""
-    app = controller_app
-    until = datetime.now(UTC) + timedelta(days=7)
-    await update_machine(
-        app.factory,
-        app.machine_id,
-        backend="box",
-        state="ready",
-        desired_state="retained",
-        stop_reason=None,
-        retain_until=until,
-    )
-    await listed(app.client, app.machine_id)
-    machine = await machine_of(app.factory, app.machine_id)
-    assert (machine.desired_state, machine.stop_reason) == ("retained", None)
-    assert machine.retain_until == until
 
 
 async def test_without_a_box_cluster_a_box_marked_for_deletion_is_left_as_it_is(

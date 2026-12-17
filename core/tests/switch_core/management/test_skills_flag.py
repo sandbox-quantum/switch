@@ -80,6 +80,7 @@ async def test_flag_gates_attached_library_skills_but_not_template_skills(
     assert delivered == expected
     # Nothing is deleted while the flag is off.
     async with harness.session_factory() as session:
-        assert [s.slug for s in await store.list_agent_skills(session, agent_id)] == [
-            "release-checklist"
-        ]
+        assert [
+            s.slug
+            for s in await store.list_agent_skills(session, agent_id, sharing_on=True)
+        ] == ["release-checklist"]

@@ -12,10 +12,15 @@ that finishes after a newer change, a row read from another tenant. A
 hand-written case rarely thinks of them. A generator, a state machine or a
 model checker does.
 
-This is a preference, not a rule. A one-line fix with an obvious unit test does
-not need a state machine. But a fix for a race, a lost or duplicated message, a
-cross-tenant read or a stale cache should come with a check that would have
-found it.
+**Default-on rule for stateful and distributed paths:** If a change touches
+`delivery/`, `transport/`, `signals`, `ownership`/leases,
+`bridges/collaboration/`, `session_activity/`, `retention`, `authz`/tenancy, or
+`deploy/hosted/`, check `properties/catalog/` first and add or extend a
+property, state machine, or fast-lane scenario — or state explicitly in the PR
+why a unit test suffices. A fix for a race, a lost or duplicated message, a
+cross-tenant read, or a stale cache must come with a check that would have found
+it. Pure single-function logic (parsing, formatting, error mapping) can still
+use a unit test.
 
 The design behind all of this is `docs/design/property-testing-v1.md`. The
 catalog and how to add to it are in `properties/README.md`.
