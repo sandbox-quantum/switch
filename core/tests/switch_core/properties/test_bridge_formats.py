@@ -279,6 +279,7 @@ _LINK = st.tuples(
 _MARKUP = st.sampled_from(
     [
         "<@U0ALICE>",
+        "<@U0ADMIN1234>",
         "<https://a.example|b>",
         "<!here>",
         "<!here|here>",
@@ -348,10 +349,13 @@ def test_a_link_in_a_body_is_one_slack_link_to_its_url(body: str) -> None:
         )
 
 
-# What the translation writes on Slack: a mention of a known person, an agent
-# user-group mention, or a link.
+# What the translation writes on Slack: a mention of a known person, a known
+# agent user-group mention, or a link. Unknown `<@U...>` and `<!subteam^...>`
+# tokens are NOT matched, so an unescaped raw mention in the body fails.
+_KNOWN_USERS = "|".join(map(re.escape, _PEOPLE.values()))
+_KNOWN_GROUPS = "|".join(map(re.escape, _AGENT_GROUPS.values()))
 _WRITTEN = re.compile(
-    r"<@[UW][A-Z0-9]+>|<!subteam\^[A-Z0-9]+>|<https://[^|>\s]+\|[^>]+>"
+    rf"<@(?:{_KNOWN_USERS})>|<!subteam\^(?:{_KNOWN_GROUPS})>|<https://[^|>\s]+\|[^>]+>"
 )
 
 
