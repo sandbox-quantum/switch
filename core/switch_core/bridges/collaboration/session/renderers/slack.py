@@ -1957,31 +1957,36 @@ def _now_cards(
     tasks: int,
 ) -> list[dict[str, Any]]:
     """What the expanded status shows: the tasks at work that the header does
-    not name, then those done, each as one card opening to the list, then the
+    not name, then those done, each as one card (`_tasks_card`), then the
     turn's own card (`_turn_card`), which counts `tasks`."""
     cards: list[dict[str, Any]] = []
     if active:
-        count = len(active)
         cards.append(
-            {
-                "task_id": "switch-running",
-                "title": f"{count} more running task{'' if count == 1 else 's'}",
-                "status": "in_progress",
-                "details": _task_list(active),
-            }
+            _tasks_card("switch-running", active, "more running", "in_progress")
         )
     if done:
-        count = len(done)
-        cards.append(
-            {
-                "task_id": "switch-done",
-                "title": f"{count} completed task{'' if count == 1 else 's'}",
-                "status": "complete",
-                "details": _task_list(done),
-            }
-        )
+        cards.append(_tasks_card("switch-done", done, "completed", "complete"))
     cards.append(_turn_card(items, turn, elapsed_seconds, tasks))
     return cards
+
+
+def _tasks_card(
+    task_id: str, tasks: list[_Task], counted: str, status: str
+) -> dict[str, Any]:
+    """One card for `tasks`: a lone task as its own line, several counted
+    ("3 completed tasks") and opening to the list of them."""
+    if len(tasks) == 1:
+        return {
+            "task_id": task_id,
+            "title": _truncate(_task_line(tasks[0]), _MAX_PLAN_TASK_TITLE),
+            "status": status,
+        }
+    return {
+        "task_id": task_id,
+        "title": f"{len(tasks)} {counted} tasks",
+        "status": status,
+        "details": _task_list(tasks),
+    }
 
 
 def _turn_card(

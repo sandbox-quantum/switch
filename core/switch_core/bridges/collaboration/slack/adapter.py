@@ -994,10 +994,10 @@ class SlackAdapter(PlatformAdapter):
     #: limited at 100+/min and redraws nothing, so the clock ticks in the one
     #: message without disturbing what is open in front of a reader.
     redraws_for_elapsed_time: ClassVar[bool] = True
-    #: A status is redrawn at most every five seconds, except when more comes
+    #: A status is redrawn at most every ten seconds, except when more comes
     #: to be at work (`at_work`), so a busy turn does not spend the
     #: workspace's edits.
-    status_spacing_seconds: ClassVar[float | None] = 5.0
+    status_spacing_seconds: ClassVar[float | None] = 10.0
     supports_activity_reactions: ClassVar[bool] = True
     supports_queue_reaction: ClassVar[bool] = True
     recovers_uncertain_posts: ClassVar[bool] = True
