@@ -1,6 +1,6 @@
 ---
 name: switch-buddy-connectors
-description: Connecting services (GitHub, Atlassian/Jira, Google, Linear, etc.), granting services to agents, onboarding connector recommendations, machine logins, and Console-run server connectors.
+description: Connecting services (GitHub, Atlassian/Jira, Google, Linear, etc.), granting services to agents, API keys as agent secrets, onboarding connector recommendations, machine logins, and Console-run server connectors.
 ---
 
 # Services & connectors
@@ -77,6 +77,23 @@ The connectors to offer after the work question, best first. Offer only those
 
 Never suggest a service Switch has no connector for (Figma, HubSpot): say the machine's
 own access may cover it ("Access the machine already has" below).
+
+## Keys for a service with no connector
+
+When a service has no Switch connector but takes an API key or token (Holded, Stripe, a
+company API and the like), the agent gets the key as a **secret**, never pasted in chat:
+- **The agent asks:** it calls `request_secret(name, purpose)`. The owner answers in the
+  chat: a form under the notice in Switch Console, or the Answer button on Slack and
+  Discord. On other platforms they answer in Console.
+- **The owner adds it first:** the agent's Secrets tab in Console → Add secret, then give
+  it to the agent. Offer this when you set up an agent that will need a key.
+- **What the agent gets:** an environment variable, or a file in `$SWITCH_SECRETS_DIR`
+  when the value has several lines, a key block or JSON. Switch picks from the value. A
+  secret given while a session runs arrives as the file `$SWITCH_SECRETS_DIR/<NAME>` with
+  no restart; never ask for `!reset`. `list_my_secrets` shows the names it has.
+- Only the agent's owner can give it a secret. The value is sealed to that agent's machine,
+  and the owner can set an expiry or revoke it in the Secrets tab, which stops sessions
+  using it.
 
 ## Access the machine already has
 

@@ -3,7 +3,7 @@ import { CornerUpLeft, Loader2, RotateCw, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { Fragment, type ReactNode, useEffect, useState } from 'react';
 import type { ChatApproval } from '../contracts/activity';
-import type { ChatAgent, ChatKickoff, ChatMessage } from '../contracts/chats';
+import type { ChatAgent, ChatKickoff, ChatMessage, ChatSecretRequest } from '../contracts/chats';
 import {
   awaitingAgentStart,
   chatAgentNaming,
@@ -59,6 +59,7 @@ import { ChatAttachments } from './chat-attachments';
 import { type ChatEntrance, Entrance, useEntranceHeld } from './chat-entrance';
 import { MentionMark } from './mention-mark';
 import { MessageCard } from './message-card';
+import { SecretRequestCard, type SecretRequestAnswer } from './secret-request-card';
 import { TypedMessage } from './typed-message';
 
 /**
@@ -100,6 +101,68 @@ function Separator({ children, className }: { children: ReactNode; className?: s
       <span className="h-px flex-1 bg-border" />
       {children}
       <span className="h-px flex-1 bg-border" />
+    </div>
+  );
+}
+
+/**
+ * Switch's notices about an agent's secret request, drawn from what they carry
+ * rather than their text, which is written for the agent and the platforms:
+ * the request as a card, answerable by its owner where the app can seal
+ * (`ChatHost.AnswerSecretRequest`), and the answer folded into that card. An
+ * answer whose request is not loaded is a line saying who answered.
+ */
+function SecretRequestRow({
+  id,
+  className,
+  serverId,
+  message,
+  request,
+  agent,
+  answer,
+  folded,
+}: {
+  id: string;
+  className: string;
+  serverId: string;
+  message: ChatMessage;
+  request: ChatSecretRequest & { agentId: string };
+  agent: ChatAgent | null;
+  answer: SecretRequestAnswer | null;
+  folded: boolean;
+}) {
+  const { AnswerSecretRequest } = useChatHost();
+  const asker = requestAsker(agent, request.agentId);
+  if (request.state !== 'asked') {
+    if (folded) return null;
+    const owner = asker.ownedByViewer ? 'You' : (asker.ownerName ?? 'Its owner');
+    return (
+      <p id={id} className={cn('text-center text-xs text-foreground-muted', className)}>
+        {owner} {request.state === 'granted' ? 'gave' : 'declined'} the secret {asker.name} asked
+        for
+      </p>
+    );
+  }
+  return (
+    <div id={id} className={className}>
+      {AnswerSecretRequest && asker.ownedByViewer ? (
+        <AnswerSecretRequest
+          serverId={serverId}
+          agentId={request.agentId}
+          requestId={request.requestId}
+          askedAt={message.sentAt}
+          expiresAt={request.expiresAt}
+          answer={answer}
+          asker={asker}
+        />
+      ) : (
+        <SecretRequestCard
+          asker={asker}
+          answer={answer}
+          expiresAt={request.expiresAt}
+          state={{ kind: 'notice' }}
+        />
+      )}
     </div>
   );
 }
@@ -387,6 +450,14 @@ export const ChatTimelineView = observer(function ChatTimelineView({
         message.threadRootId,
         (agentChangeAnswers.get(message.threadRootId) ?? 0) + 1
       );
+  /** How each secret request was answered, by request, from Switch's word to the agent. */
+  const secretAnswers = new Map<string, SecretRequestAnswer>();
+  /** The secret requests whose notice is loaded, which then says how each was answered. */
+  const secretAsks = new Set<string>();
+  for (const { secretRequest, sentAt } of timeline.messages)
+    if (secretRequest?.state === 'asked') secretAsks.add(secretRequest.requestId);
+    else if (secretRequest)
+      secretAnswers.set(secretRequest.requestId, { state: secretRequest.state, at: sentAt });
   /**
    * Each card's answer, by card, from the first press posted under it: the
    * press reaches the timeline before the card's own read says it is answered.
@@ -655,6 +726,17 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                   </div>
                 </AgentRow>
               </Entrance>
+            ) : message.secretRequest?.agentId ? (
+              <SecretRequestRow
+                id={messageAnchorId(message.messageId)}
+                className={spacing()}
+                serverId={serverId}
+                message={message}
+                request={{ ...message.secretRequest, agentId: message.secretRequest.agentId }}
+                agent={agentOf(message.secretRequest.agentId)}
+                answer={secretAnswers.get(message.secretRequest.requestId) ?? null}
+                folded={secretAsks.has(message.secretRequest.requestId)}
+              />
             ) : message.body.includes('\n') || message.agentChange ? (
               // Multi-line / list system notices (such as held-change confirmations)
               // render left-aligned in a subtle card so bullets and wrapped lines

@@ -1,6 +1,6 @@
 {
   "contract_version": 1,
-  "tool_count": 77,
+  "tool_count": 79,
   "tools": [
     {
       "description": "Add one or more people to an existing room by name.\n\nUnlike `invite_agent_to_room` (which adds agents), this adds people. How\na person is named depends on where the room lives (`get_room_detail`\nsays):\n\n- A room on a messaging app: each person is added to its channel there\n  and joined to the Switch room. Name them by their username on that app,\n  or the e-mail address of their account there (not on Discord, which\n  never shares e-mail addresses); their Switch name does not resolve. They\n  must already be known to that bridge, e.g. have signed into the\n  workspace. Your owner's usernames are in `get_my_context`\n  (`messaging_apps`, `your_usernames`).\n- A room on no messaging app, read in Switch Console and the dashboard:\n  each person must already be a member of the workspace. Name them by the\n  e-mail address of their Switch account, or their Switch name exactly.\n  Someone not in the workspace yet has to be invited to it first.\n\nA direct or group conversation on a messaging app is refused: who is in\nit is fixed there. A one-to-one Switch chat you are in takes people, and\nbecomes a group chat.\n\nArgs:\n    room_id: The Switch room id (UUID string).\n    user_names: The people to add, named as above.\n\nReturns:\n    `{\"ok\": bool, \"added\": [...], \"unresolved\": [...]}`. `unresolved`\n    lists names that matched nobody, or in a room on no messaging app more\n    than one person — they were skipped, not added. `ok` is true only when\n    every requested name was added.",
@@ -1319,6 +1319,15 @@
       }
     },
     {
+      "description": "List the secrets your owner gave you: each one's name, how it is\ndelivered and when it expires. Never a value.\n\nYour owner adds a secret in Switch Console and gives it to you there;\nnothing here reads or sets one. Only secrets given to you on the machine\nthat runs you now are listed, and an expired one is not.\n\nEach delivery mode:\n- \"env\": an environment variable of that name in sessions started after\n  it was given.\n- \"file\": a file of that name, in a private folder for the session; the\n  session is told its path.\nYou use the value in your own code and commands; never post, print or\ncopy it.\n\nReturns:\n    {secrets: [{name, delivery, expires_at}]}. `expires_at` is ISO-8601,\n    or null for a secret that does not expire.",
+      "name": "list_my_secrets",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
       "description": "List agents and users in the connected room.\n\nArgs:\n    (none) — operates on the session's currently connected room. Call\n    connect_to_room first.\n\nReturns:\n    List of {id, name, type, status, alias} dicts for each participant.\n    `status` and `alias` are null when unset.",
       "name": "list_participants",
       "parameters": {
@@ -1974,6 +1983,28 @@
             "type": "boolean"
           }
         },
+        "type": "object"
+      }
+    },
+    {
+      "description": "Ask your owner for a secret (an API key, a password) you need. This\nonly asks: no Switch tool takes, reads or returns a value.\n\nThe room you are connected to (connect to one first) is told that you\nasked your owner for a secret, with no name and no purpose; only your\nowner sees those, and only your owner can answer, in the chat itself: in\nSwitch Console they get a form under the request notice, and on Slack and\nDiscord the notice has an Answer button that opens one. Tell your owner to\nfill in that form, and never to paste the key into the chat.\nSwitch makes it a file when the value has several lines, a key block or\nJSON, and an environment variable otherwise. The Slack\nand Discord form is weaker than Console: the value passes through the\nchat platform and Switch's server before it is sealed. When\nthey answer, you get a message addressed to you naming the request id;\nthen call `list_my_secrets`. A secret given while a session runs reaches\nit without a restart, as the file $SWITCH_SECRETS_DIR/<NAME> (one given\nas a variable is a variable only in later sessions); never ask your\nowner to !reset for it. Asking again for the same name while a request waits\nreturns that request, and moves it to the room you ask in now, which is\ntold of it; one nobody answers lapses after a week.\n\nArgs:\n    name: The variable name you want it as, e.g. EXAMPLE_API_KEY\n        (letters, digits and _, not starting with a digit; not SWITCH_*).\n    purpose: What you need it for, in a sentence, for your owner.\n\nReturns:\n    {status: \"pending\", request_id, tell_owner}, where `tell_owner` is\n    what to say to your owner, or {status: \"granted\", name, delivery}\n    when you already hold a secret by that name (`delivery` as\n    `list_my_secrets` gives it).",
+      "name": "request_secret",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "purpose": {
+            "title": "Purpose",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "purpose"
+        ],
         "type": "object"
       }
     },

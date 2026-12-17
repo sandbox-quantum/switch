@@ -105,6 +105,7 @@ function message(seq: number, second: number, body: string, agentId: string | nu
     kickoff: null,
     agentChange: null,
     agentChangeSettled: null,
+    secretRequest: null,
     ui: null,
     uiAnswer: null,
     uiPress: null,
