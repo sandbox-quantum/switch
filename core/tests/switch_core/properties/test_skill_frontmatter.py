@@ -471,6 +471,20 @@ _BODIES = st.sampled_from(
 )
 
 
+def _takes_the_next_list(entries: list[Entry], at: int) -> bool:
+    """Whether the name or description at `at` opens with a key that has
+    nothing after it, and the next entry that is not a comment or a gap is a
+    `- ` line, which YAML reads as that key's."""
+    what, lines = entries[at]
+    if what == "other" or not lines[0].split("#")[0].rstrip().endswith(":"):
+        return False
+    for _, following in entries[at + 1 :]:
+        if all(not line.strip() or line.startswith("#") for line in following):
+            continue
+        return following[0].startswith("-")
+    return False
+
+
 @st.composite
 def _headers(draw: st.DrawFn, save: tuple[str, str, bool]) -> list[Entry]:
     """Any header: some keys, comments and gaps, now and then a line a header
@@ -486,19 +500,13 @@ def _headers(draw: st.DrawFn, save: tuple[str, str, bool]) -> list[Entry]:
         times = draw(st.sampled_from([0, 1, 1, 1, 1, 1, 1, 2]))
         entries += [(what, draw(_owned(what, wanted))) for _ in range(times)]
     ordered = list(draw(st.permutations(entries)))
-    # A line starting `- ` right after a key with nothing after it on its
-    # line, or after that key's list, is part of the list, not a line of its
-    # own, so where the key is the name or the description the save replaces
-    # it. Which entry such a line belongs to is what the checks below are
-    # told, so that order is not drawn.
-    assume(
-        not any(
-            what != "other"
-            and lines[0].split("#")[0].rstrip().endswith(":")
-            and following[1][0].startswith("-")
-            for (what, lines), following in zip(ordered, ordered[1:])
-        )
-    )
+    # A line starting `- ` after a key with nothing after it on its line, or
+    # after that key's list, with only comments and blank lines between, is
+    # part of the list, not a line of its own, so where the key is the name
+    # or the description the save replaces it. Which entry such a line
+    # belongs to is what the checks below are told, so that order is not
+    # drawn.
+    assume(not any(_takes_the_next_list(ordered, at) for at in range(len(ordered))))
     return ordered
 
 
