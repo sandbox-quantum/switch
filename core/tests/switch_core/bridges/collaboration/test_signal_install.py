@@ -100,10 +100,11 @@ class TestRelease:
         fake: FakeSignalCli,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """signal-cli could not load the account to delete it, and doesn't
-        hold it: nothing was deleted. The disconnect goes ahead and says so,
-        the operator is warned by ACI alone, and the account is kept for the
-        upkeep to delete once the daemon lists it again."""
+        """signal-cli could not open the account's files to delete them, and
+        doesn't hold it: nothing was deleted. The disconnect goes ahead and
+        says so, the operator is warned by ACI alone and sent first to
+        removing the files by hand, and the account is kept for the upkeep
+        to delete."""
         world = await make_world(rls_harness, fake)
         fake.answer("deleteLocalAccountData", error=_COULD_NOT_LOAD)
         caplog.set_level(logging.WARNING, logger=signal_install_module.__name__)
@@ -111,6 +112,7 @@ class TestRelease:
         left = await world.installer.release(external_workspace_id=ACI_A)
 
         assert left is not None and "may still be on the daemon" in left
+        assert "Switch or the server's operator deletes it" in left
         row = await _daemon_row(world, ACI_A)
         assert row is not None and row.delete_on_sight_since is not None
         assert row.linked_at is not None, "Switch's, for the sweep"
@@ -120,9 +122,13 @@ class TestRelease:
             if record.levelno == logging.WARNING and ACI_A in record.getMessage()
         ]
         assert NUMBER_A not in warning
-        step = re.search(r"'(An account missing from the daemon)'", warning)
-        assert step, warning
-        assert f"\n### {step[1]}\n" in _SIGNAL_DOCS.read_text()
+        sections = re.findall(r"'([A-Z][^']+)'", warning)
+        assert sections == [
+            "A corrupt account stops the daemon",
+            "An account missing from the daemon",
+        ], warning
+        for section in sections:
+            assert f"\n### {section}\n" in _SIGNAL_DOCS.read_text()
 
     async def test_a_refusal_keeps_the_disconnect_from_succeeding(
         self, fake: FakeSignalCli
@@ -302,8 +308,8 @@ class TestDisconnecting:
     async def test_disconnecting_one_the_daemon_could_not_load_says_so(
         self, rls_harness: RLSHarness, fake: FakeSignalCli
     ) -> None:
-        """The install ends, since the account is deleted once the daemon
-        lists it again, but the admin isn't told it was deleted."""
+        """The install ends, since the upkeep deletes the account later, but
+        the admin isn't told it was deleted."""
         world = await make_world(rls_harness, fake)
         fake.next_link = (ACI_A, NUMBER_A)
         await world.links.start(

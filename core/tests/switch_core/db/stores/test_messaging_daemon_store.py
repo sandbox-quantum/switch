@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from switch_core.db.models import MessagingDaemonAccount
 from switch_core.db.stores.messaging_daemon_store import MessagingDaemonStore
@@ -286,6 +286,60 @@ async def test_one_switch_ended_and_the_daemon_could_not_delete_is_kept_until_it
     assert row.missing_since is not None
     await _note(rls_harness, daemon, set(), row.missing_since + _FORGET)
     assert await _rows(rls_harness, daemon) == {}
+
+
+async def test_a_marked_one_is_asked_again_once_unasked_for_long_enough(
+    rls_harness: RLSHarness,
+) -> None:
+    """The longest unasked first. Marked again as Switch asks again, it waits
+    its turn anew; deleted, or linked again, it is not asked again."""
+    daemon = _daemon()
+    store = MessagingDaemonStore()
+    wait = timedelta(hours=1)
+    for aci in ("aci-1", "aci-2", "aci-3"):
+        async with rls_harness.restricted() as session:
+            await store.mark_delete_on_sight(session, daemon=daemon, aci=aci)
+            await session.commit()
+
+    async def marked() -> list[str]:
+        async with rls_harness.restricted() as session:
+            return await store.marked_to_delete(
+                session, daemon=daemon, unasked_for=wait
+            )
+
+    async def date(aci: str, ago: timedelta) -> None:
+        async with rls_harness.owner() as session:
+            await session.execute(
+                update(MessagingDaemonAccount)
+                .where(
+                    MessagingDaemonAccount.daemon == daemon,
+                    MessagingDaemonAccount.aci == aci,
+                )
+                .values(
+                    delete_on_sight_since=MessagingDaemonAccount.delete_on_sight_since
+                    - ago
+                )
+            )
+            await session.commit()
+
+    assert await marked() == []
+    await date("aci-1", wait)
+    await date("aci-2", 2 * wait)
+    await date("aci-3", wait - timedelta(minutes=1))
+    assert await marked() == ["aci-2", "aci-1"]
+
+    async with rls_harness.restricted() as session:
+        await store.mark_delete_on_sight(session, daemon=daemon, aci="aci-2")
+        await store.note_deleted(session, daemon=daemon, aci="aci-1")
+        await session.commit()
+    await date("aci-3", timedelta(minutes=1))
+    assert await marked() == ["aci-3"]
+    async with rls_harness.restricted() as session:
+        await store.record_linked(session, daemon=daemon, aci="aci-3")
+        await session.commit()
+    assert await marked() == []
+    await date("aci-2", wait)
+    assert await marked() == ["aci-2"]
 
 
 async def test_one_marked_with_nothing_known_of_it_is_recorded_as_switchs(

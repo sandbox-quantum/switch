@@ -218,12 +218,11 @@ class SignalInstaller(MessagingAppInstaller):
         """Delete the daemon's copy of the account: its keys, sessions and
         messages, and note that Switch deleted it, so the upkeep does not
         take the daemon leaving it out for a fault. Already gone counts as
-        done. A daemon that could not load the account, and does not hold
-        it, deletes nothing: the disconnect goes ahead, the account is
-        marked for the upkeep to delete once the daemon lists it again, and
-        the operator is warned and the admin told. Any other failure leaves
-        the keys on the daemon and refuses the disconnect, to be tried
-        again."""
+        done. A daemon that could not open the account's files, and does
+        not hold it, deletes nothing: the disconnect goes ahead, the account
+        is marked for the upkeep to delete (`mark_delete_on_sight`), and the
+        operator is warned and the admin told. Any other failure leaves the
+        keys on the daemon and refuses the disconnect, to be tried again."""
         try:
             deletion = await self._daemon.delete_local_account_data(
                 external_workspace_id
@@ -248,20 +247,22 @@ class SignalInstaller(MessagingAppInstaller):
                 await session.commit()
             logger.warning(
                 "The server's Signal daemon deleted nothing of Signal account %s "
-                "as its install ended: it could not load the account and does "
-                "not hold it, so the account's keys may still be on its volume. "
-                "Switch deletes it once the daemon lists it again, however long "
-                "that takes. To delete it sooner, see the Signal docs' operator "
-                "runbook, 'An account missing from the daemon'.",
+                "as its install ended: it could not open the account's files, "
+                "so its keys may still be on the daemon's volume, and its next "
+                "restart may fail on them for every workspace. Remove them by "
+                "hand as in the Signal docs' operator runbook, 'A corrupt "
+                "account stops the daemon', and see 'An account missing from "
+                "the daemon' there; a restart is enough only if the failure was "
+                "transient. Switch keeps asking the daemon to delete the "
+                "account until it does.",
                 external_workspace_id,
             )
             return (
-                "The server's Signal daemon couldn't load this account to "
-                "delete it, so Switch's copy of the account may still be on the "
-                "daemon. Switch deletes it once the daemon loads the account "
-                "again. The server's operator is warned in Switch's log and can "
-                "delete it sooner. Remove Switch under Linked devices on the "
-                "phone too."
+                "The server's Signal daemon couldn't open this account's files "
+                "to delete them, so Switch's copy of the account may still be "
+                "on the daemon. Switch or the server's operator deletes it, and "
+                "the operator is warned in Switch's log. Remove Switch under "
+                "Linked devices on the phone too."
             )
         async with self._session_factory() as session:
             await self._daemon_accounts.note_deleted(

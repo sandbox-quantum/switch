@@ -36,6 +36,7 @@ from switch_core.bridges.collaboration.signal.install import (
     UNCONFIRMED_DELETED_AT,
 )
 from switch_core.bridges.collaboration.signal.upkeep import (
+    ASK_AGAIN_AFTER,
     KEPT_MISSING,
     MAX_DELETIONS_PER_PASS,
     UNBRIDGED_ERROR,
@@ -145,6 +146,28 @@ async def date_missing(world: World, aci: str, ago: timedelta) -> None:
             .values(missing_since=MessagingDaemonAccount.missing_since - ago)
         )
         await session.commit()
+
+
+async def date_marked(world: World, aci: str, ago: timedelta) -> None:
+    """Move when Switch last asked the daemon to delete the account back."""
+    async with world.harness.owner() as session:
+        await session.execute(
+            update(MessagingDaemonAccount)
+            .where(MessagingDaemonAccount.aci == aci)
+            .values(
+                delete_on_sight_since=MessagingDaemonAccount.delete_on_sight_since - ago
+            )
+        )
+        await session.commit()
+
+
+def runbook_sections(warning: str) -> list[str]:
+    """The Signal docs' sections a warning names, in order; each one there."""
+    sections = re.findall(r"'([A-Z][^']+)'", warning)
+    docs = _SIGNAL_DOCS.read_text()
+    for section in sections:
+        assert f"\n### {section}\n" in docs, section
+    return sections
 
 
 async def daemon_row(world: World, aci: str) -> MessagingDaemonAccount | None:
@@ -438,7 +461,7 @@ class TestAccountsTheDaemonCouldNotDelete:
     """Switch ended an account the daemon held unloaded and could not load
     to delete, so its files may still be on the volume: never forgotten,
     however long the daemon leaves it out, and deleted once the daemon lists
-    it again."""
+    it again, or once asking again while it does not deletes it."""
 
     async def _disconnected_unloaded(self, world: World) -> FakeAccount:
         """Workspace A's account, which the daemon stopped listing, then
@@ -527,9 +550,10 @@ class TestAccountsTheDaemonCouldNotDelete:
             for record in caplog.records
             if record.levelno == logging.WARNING and ACI_A in record.getMessage()
         ]
-        step = re.search(r"'(An account missing from the daemon)'", warning)
-        assert step, warning
-        assert f"\n### {step[1]}\n" in _SIGNAL_DOCS.read_text()
+        assert runbook_sections(warning) == [
+            "A corrupt account stops the daemon",
+            "An account missing from the daemon",
+        ], warning
         row = await daemon_row(world, ACI_A)
         assert row is not None and row.delete_on_sight_since is not None
         await date_missing(world, ACI_A, KEPT_MISSING + timedelta(days=30))
@@ -539,6 +563,123 @@ class TestAccountsTheDaemonCouldNotDelete:
         world.fake.accounts[ACI_A] = unloaded[0]
         await date_record(world, ACI_A, timedelta(hours=2))
         assert (await world.upkeep.run_once()).deleted_abandoned == [ACI_A]
+
+    async def test_once_its_files_are_moved_off_the_volume_it_is_forgotten(
+        self,
+        world: World,
+        registry: MetricsRegistry,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The operator moved the account's files out by hand, so no listing
+        names it again. Asked again, signal-cli makes an empty account in
+        their place and deletes that: the mark goes, and the row with it
+        once it has been gone a while."""
+        await self._disconnected_unloaded(world)
+        caplog.set_level(logging.WARNING, logger=upkeep_module.__name__)
+        caplog.clear()
+        assert (await world.upkeep.run_once()).deleted_unlisted == []
+        assert deleted(world.fake) == [ACI_A], "asked again only after a while"
+
+        await date_marked(world, ACI_A, ASK_AGAIN_AFTER)
+        done = await world.upkeep.run_once()
+
+        assert done.deleted_unlisted == [ACI_A]
+        assert deleted(world.fake) == [ACI_A, ACI_A]
+        assert deletions(registry) == {"delete_on_sight": 1}
+        row = await daemon_row(world, ACI_A)
+        assert row is not None and row.delete_on_sight_since is None
+        [warning] = [
+            record.getMessage()
+            for record in caplog.records
+            if record.levelno == logging.WARNING and ACI_A in record.getMessage()
+        ]
+        assert NUMBER_A not in warning
+        await date_missing(world, ACI_A, KEPT_MISSING)
+        await world.upkeep.run_once()
+        assert await daemon_row(world, ACI_A) is None
+
+    async def test_a_transient_failure_is_asked_again_until_it_deletes(
+        self, world: World, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """signal-cli could not take the account's files for a moment, at
+        the disconnect and again the first time it is asked again. Asked
+        again no sooner than `ASK_AGAIN_AFTER`, it deletes them. Still not
+        deleting is no news to the operator, who was warned already."""
+        await self._disconnected_unloaded(world)
+        caplog.set_level(logging.INFO, logger=upkeep_module.__name__)
+        caplog.clear()
+        world.fake.answer("deleteLocalAccountData", error=_COULD_NOT_LOAD)
+        await date_marked(world, ACI_A, ASK_AGAIN_AFTER)
+
+        first = await world.upkeep.run_once()
+
+        assert first.deleted_unlisted == []
+        assert deleted(world.fake) == [ACI_A, ACI_A]
+        assert not [
+            record
+            for record in caplog.records
+            if record.levelno >= logging.WARNING and ACI_A in record.getMessage()
+        ]
+        row = await daemon_row(world, ACI_A)
+        assert row is not None and row.delete_on_sight_since is not None
+        await world.upkeep.run_once()
+        assert deleted(world.fake) == [ACI_A, ACI_A], "not asked again yet"
+
+        await date_marked(world, ACI_A, ASK_AGAIN_AFTER)
+        assert (await world.upkeep.run_once()).deleted_unlisted == [ACI_A]
+        row = await daemon_row(world, ACI_A)
+        assert row is not None and row.delete_on_sight_since is None
+
+    async def test_never_asked_again_while_a_workspace_installed_it(
+        self, world: World
+    ) -> None:
+        await self._disconnected_unloaded(world)
+        await world.install(world.tenant_b, ACI_A, user_id=world.admin_b)
+        await date_marked(world, ACI_A, ASK_AGAIN_AFTER)
+
+        done = await world.upkeep.run_once()
+
+        assert done.deleted_unlisted == []
+        assert deleted(world.fake) == [ACI_A], "only the disconnect's"
+
+    async def test_never_asked_again_while_a_link_holds_the_daemon(
+        self, world: World
+    ) -> None:
+        await self._disconnected_unloaded(world)
+        await date_marked(world, ACI_A, ASK_AGAIN_AFTER)
+        async with world.factory() as session:
+            assert await world.leases.try_acquire(
+                session,
+                daemon="server",
+                flow_id="busy",
+                holder="process-2",
+                tenant_id=None,
+                ttl=timedelta(seconds=60),
+            )
+            await session.commit()
+
+        done = await world.upkeep.run_once()
+
+        assert done.daemon_busy
+        assert deleted(world.fake) == [ACI_A], "only the disconnect's"
+
+    async def test_asking_again_counts_toward_a_passs_deletions(
+        self, world: World
+    ) -> None:
+        await self._disconnected_unloaded(world)
+        await date_marked(world, ACI_A, ASK_AGAIN_AFTER)
+        abandoned = [ACI_B, ACI_C, ACI_D][:MAX_DELETIONS_PER_PASS]
+        for aci in abandoned:
+            world.fake.add_account(aci, None)
+            await world.ended_flow(
+                world.tenant_a, aci, user_id=world.admin_a, ago=timedelta(hours=2)
+            )
+
+        first = await world.upkeep.run_once()
+
+        assert sorted(first.deleted_abandoned) == sorted(abandoned)
+        assert first.deleted_unlisted == []
+        assert (await world.upkeep.run_once()).deleted_unlisted == [ACI_A]
 
 
 class TestAbandonedLinks:

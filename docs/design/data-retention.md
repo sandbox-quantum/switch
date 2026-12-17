@@ -207,8 +207,9 @@ What is deleted, for the official app:
   listing Switch as a linked device until someone removes it there. If
   signal-cli doesn't hold the account loaded and can't load it to delete it,
   nothing is deleted: the install still ends, the admin is told, switch-core
-  logs a warning naming the ACI, and the sweep deletes the account once the
-  daemon lists it again.
+  logs a warning naming the ACI, and the sweep keeps asking signal-cli to
+  delete the account until it does: about once an hour while the daemon
+  leaves it out, and when the daemon lists it.
 - **Deleting a workspace** and **purging an organization** delete its
   account the same way, as part of ending its messaging installs. An account
   one of its links left on the daemon with no install is the sweep's, below:

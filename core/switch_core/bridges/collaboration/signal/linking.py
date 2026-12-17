@@ -1298,13 +1298,35 @@ class SignalLinks:
     async def _delete(self, link: _Link, account: SignalAccount) -> None:
         """Delete the server daemon's copy of an account a link made. A
         failure is left to the sweep, which finds the account in Switch's
-        record of the accounts its links made."""
+        record of the accounts its links made. A daemon that could not open
+        the account's files deleted nothing: the account is marked for the
+        sweep to delete (`mark_delete_on_sight`), and the operator warned."""
         try:
-            await link.daemon.delete_local_account_data(account.aci)
+            deletion = await link.daemon.delete_local_account_data(account.aci)
         except (SignalDaemonError, httpx.HTTPError):
             logger.exception(
                 "Could not delete Signal account %s that link %s made; the sweep "
                 "tries again",
+                account.aci,
+                link.id,
+            )
+            return
+        if deletion == "not_held":
+            async with self._session_factory() as session:
+                await self._daemon_accounts.mark_delete_on_sight(
+                    session, daemon=SERVER_DAEMON, aci=account.aci
+                )
+                await session.commit()
+            logger.warning(
+                "The server's Signal daemon deleted nothing of Signal account %s "
+                "that link %s made: it could not open the account's files, so "
+                "its keys may still be on the daemon's volume, and its next "
+                "restart may fail on them for every workspace. Remove them by "
+                "hand as in the Signal docs' operator runbook, 'A corrupt "
+                "account stops the daemon', and see 'An account missing from "
+                "the daemon' there; a restart is enough only if the failure was "
+                "transient. Switch keeps asking the daemon to delete the "
+                "account until it does.",
                 account.aci,
                 link.id,
             )

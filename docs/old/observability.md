@@ -494,7 +494,9 @@ neither.
 
 `switch.signal.accounts.deleted` counts accounts the upkeep deleted from the
 daemon, by `reason`: `abandoned_link` for one a link made that never became an
-install, `unconfirmed` for one its phone never confirmed in time. It deletes at
+install, `unconfirmed` for one its phone never confirmed in time,
+`delete_on_sight` for one Switch ended that the daemon could not delete then,
+deleted when the upkeep asked again while the daemon left it out. It deletes at
 most a few in a pass, the longest due first; with more due, it logs an error
 and leaves the rest to later passes. A pass that finds a link holding the
 daemon waits for it, holding new links off, and logs a warning if it gave up
