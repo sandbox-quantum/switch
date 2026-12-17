@@ -75,6 +75,7 @@ from switch_core.bridges.collaboration.discord.connection import DiscordConnecti
 from switch_core.bridges.collaboration.discord.gateway import DiscordGatewayClient
 from switch_core.bridges.collaboration.discord.install import DiscordAppInstaller
 from switch_core.bridges.collaboration.install import (
+    LINKED_PLATFORMS,
     MessagingInstallerRegistry,
     events_path,
     public_url,
@@ -1522,8 +1523,14 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         collab_lifecycle.add_bridge_starting_listener(signal_installer.attach_if_shared)
         installers.register(signal_installer)
 
+    register_platforms(collab_lifecycle, config.feature_flags)
+    # Also where a platform installed by link is offered without its app: an
+    # install linked while the app ran is still listed and disconnected.
     install_service: MessagingInstallService | None = None
-    if installers.platforms():
+    if installers.platforms() or any(
+        collab_lifecycle.adapter_class(platform) is not None
+        for platform in LINKED_PLATFORMS
+    ):
         install_service = MessagingInstallService(
             session_factory=session_factory,
             store=MessagingInstallStore(),
@@ -1541,7 +1548,6 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # Linking a phone runs wherever Signal is offered: to a workspace's own
     # daemon on any such server, and to the official app only where this
     # server runs a daemon of its own.
-    register_platforms(collab_lifecycle, config.feature_flags)
     device_links: dict[str, DeviceLinks] = {}
     signal_links: SignalLinks | None = None
     if collab_lifecycle.adapter_class(SIGNAL_PLATFORM) is not None:

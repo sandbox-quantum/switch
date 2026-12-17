@@ -759,7 +759,9 @@ class SignalAdapter(PlatformAdapter):
                 "Signal connections changed: Switch now needs a Signal number "
                 "kept for it, confirmed from its phone, and no longer uses an "
                 "allow-list. This connection was set up before that and is "
-                "paused. Disconnect it and connect Signal again."
+                "paused. Disconnect it and connect Signal again. Its rooms stay "
+                "in Switch, no longer linked to Signal, and their messages up "
+                "to then are deleted 30 days later."
             )
             logger.error(
                 "Signal connection set up by an earlier release is paused until "
@@ -772,8 +774,10 @@ class SignalAdapter(PlatformAdapter):
                     "This Signal connection uses this server's official Signal "
                     "app, which is not turned on here, so it is paused. Ask the "
                     "server's operator to set SIGNAL_DAEMON_URL and "
-                    "SIGNAL_DAEMON_SECRET, or disconnect it and connect your "
-                    "own signal-cli instead."
+                    "SIGNAL_DAEMON_SECRET, or disconnect it under Installed "
+                    "apps and connect your own signal-cli instead. With the app "
+                    "off, disconnecting can't delete Switch's copy of the "
+                    "account from the daemon that held it: the operator has to."
                 )
                 logger.error(
                     "Signal connection on the official app is paused: this "

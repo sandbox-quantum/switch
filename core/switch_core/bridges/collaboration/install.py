@@ -695,6 +695,13 @@ class MessagingAppInstaller(ABC):
         """
 
 
+#: The platforms installed by linking a phone (`installs_by_link`), named
+#: here as well as on their installers: an install linked while this server
+#: ran the platform's app outlives that app being turned off, and is still
+#: ended without its installer (`MessagingInstallerRegistry.gone_by_link`).
+LINKED_PLATFORMS = frozenset({"signal"})
+
+
 class MessagingInstallerRegistry:
     """The installers this deployment has app credentials for.
 
@@ -726,3 +733,10 @@ class MessagingInstallerRegistry:
 
     def platforms(self) -> list[str]:
         return sorted(self._installers)
+
+    def gone_by_link(self, platform: str) -> bool:
+        """Whether `platform` is installed by linking a phone and this server
+        no longer runs its app. Its installs still end, with nothing to let
+        go of the account with: the daemon that held it is not this
+        server's any more."""
+        return platform not in self._installers and platform in LINKED_PLATFORMS

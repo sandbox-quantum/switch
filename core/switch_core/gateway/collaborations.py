@@ -49,6 +49,7 @@ from switch_core.bridges.collaboration.signal.config import (
     check_own_daemon,
     clean_daemon_url,
     daemon_claim,
+    stored_before_v5,
 )
 from switch_core.config import SwitchConfig
 from switch_core.db.audit import AuditAction, record_audit_event, seconds_since_last
@@ -1994,16 +1995,24 @@ async def delete_bridge(
 
     rooms = await room_store.get_by_bridge(session, bridge_id)
     tenant_id = bridge.tenant_id
+    # A Signal connection stored by an earlier release can't be changed into
+    # one this release runs, only deleted, so its rooms are kept, detached,
+    # as disconnecting an install keeps them (`remove`).
+    keeps_rooms = bridge.type == "signal" and stored_before_v5(
+        bridge.connection_config or {}
+    )
     details = {
         "type": bridge.type,
         "display_name": bridge.display_name,
-        "rooms_deleted": len(rooms),
+        "rooms_deleted": 0 if keeps_rooms else len(rooms),
+        "rooms_detached": len(rooms) if keeps_rooms else 0,
     }
     # Not held across the deletes, which open their own sessions and call Matrix.
     await session.commit()
     # The channels stay: the bot may already have lost its access to them.
-    for room in rooms:
-        await room_service.delete_room(room.id, retire_channel=False)
+    if not keeps_rooms:
+        for room in rooms:
+            await room_service.delete_room(room.id, retire_channel=False)
 
     await collab_lifecycle.remove(bridge_id)
     await record_audit_event(

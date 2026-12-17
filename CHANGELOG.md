@@ -149,7 +149,8 @@ version of their own to them without also giving them a release of their own.
   Signal now has its own flag, `signal_messaging`: a server that offered it
   through `additional_messaging_platforms` adds that flag. A Signal
   connection made by an earlier release, with its allow-list, stays paused
-  until it is connected again.
+  until it is connected again; disconnecting it keeps its rooms, no longer
+  linked to Signal.
 
 #### Changed
 - **Beta connectors are gated behind `beta_connectors`.** Stripe, Marketo,

@@ -209,6 +209,11 @@ What is deleted, for the official app:
   account the same way, as part of ending its messaging installs. An account
   one of its links left on the daemon with no install is the sweep's, below:
   deleting the workspace doesn't hide it from the sweep.
+- **With the official app turned off** (`SIGNAL_DAEMON_URL` unset), all three
+  still end the install and remove its connection, but nothing reaches the
+  daemon, so the account stays on it. The admin who disconnects is told so,
+  a purge lists it among its warnings, and switch-core logs a warning; the
+  operator deletes the account on the daemon.
 - **Erasing a person** forgets them (`removeContact --forget`) on that
   workspace's account only, whether or not the connection is running where
   the erasure runs. If that fails, the erasure request says so. Only people

@@ -5,6 +5,7 @@ through the install service, and the own-daemon check the guided form asks.
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
+from switch_core.bridges.collaboration import install_service as install_service_module
 from switch_core.bridges.collaboration.install import MessagingInstallError
 from switch_core.bridges.collaboration.install_service import (
     MessagingInstallerRegistry,
@@ -205,7 +207,7 @@ class TestDisconnecting:
         )
         await world.settle()
         (install,) = await world.active_installs(world.tenant_a)
-        service = _service(world)
+        service = _service(world, _registered(world))
 
         fake.answer("deleteLocalAccountData", error=(-1, "Disk full", None))
         with pytest.raises(MessagingInstallError):
@@ -222,21 +224,77 @@ class TestDisconnecting:
         assert ACI_A not in fake.accounts
         assert world.lifecycle.removed == [install.bridge_id]
 
+    async def test_with_the_app_turned_off_it_ends_and_says_what_stays(
+        self,
+        rls_harness: RLSHarness,
+        fake: FakeSignalCli,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The operator turned the official app off after the workspace
+        linked: the install still ends and its connection goes, and the
+        admin is told the old daemon keeps its copy of the account."""
+        world = await make_world(rls_harness, fake)
+        fake.next_link = (ACI_A, NUMBER_A)
+        await world.links.start(
+            tenant_id=world.tenant_a, user_id=world.admin_a, target=None
+        )
+        await world.settle()
+        (install,) = await world.active_installs(world.tenant_a)
+        service = _service(world, MessagingInstallerRegistry())
+
+        with caplog.at_level(logging.WARNING, logger=install_service_module.__name__):
+            ended = await service.disconnect(
+                tenant_id=world.tenant_a, install_id=install.id
+            )
+
+        assert ended.status == "disconnected"
+        assert world.lifecycle.removed == [install.bridge_id]
+        assert ACI_A in fake.accounts
+        assert fake.sent("deleteLocalAccountData") == []
+        assert "was not deleted" in (service.left_behind("signal") or "")
+        assert any(
+            "without its app" in record.getMessage() for record in caplog.records
+        )
+
+    async def test_another_platform_without_its_app_is_still_refused(
+        self, rls_harness: RLSHarness, fake: FakeSignalCli
+    ) -> None:
+        world = await make_world(rls_harness, fake)
+        install_id = await world.install(world.tenant_a, "T0001", user_id=world.admin_a)
+        async with tenant_session(world.factory, world.tenant_a) as session:
+            install = await world.installs.get(session, install_id=install_id)
+            install.platform = "slack"
+            await session.commit()
+        service = _service(world, MessagingInstallerRegistry())
+
+        with pytest.raises(MessagingInstallError, match="no slack app"):
+            await service.disconnect(tenant_id=world.tenant_a, install_id=install_id)
+        assert service.left_behind("slack") is None
+        assert (await world.install_row(world.tenant_a, install_id)).status == (
+            "active"
+        )
+
     async def test_a_link_platform_has_no_sign_in(
         self, rls_harness: RLSHarness, fake: FakeSignalCli
     ) -> None:
         world = await make_world(rls_harness, fake)
         with pytest.raises(MessagingInstallError, match="linking a phone"):
-            await _service(world).begin(
+            await _service(world, _registered(world)).begin(
                 None,  # type: ignore[arg-type]
                 platform="signal",
                 user_id=world.admin_a,
             )
 
 
-def _service(world: World) -> MessagingInstallService:
+def _registered(world: World) -> MessagingInstallerRegistry:
     installers = MessagingInstallerRegistry()
     installers.register(world.installer)
+    return installers
+
+
+def _service(
+    world: World, installers: MessagingInstallerRegistry
+) -> MessagingInstallService:
     service = MessagingInstallService(
         session_factory=world.factory,
         store=MessagingInstallStore(),
@@ -389,6 +447,6 @@ class TestTheServersApp:
         self, rls_harness: RLSHarness, fake: FakeSignalCli
     ) -> None:
         world = await make_world(rls_harness, fake)
-        service = _service(world)
+        service = _service(world, _registered(world))
         with pytest.raises(MessagingInstallError):
             service._redirect_uri("slack")

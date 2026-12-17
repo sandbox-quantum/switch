@@ -20,6 +20,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.accounts import organization_purge
+from switch_core.accounts.account_reset import refuse_installs_it_cannot_end
+from switch_core.accounts.deletion import AccountDeletionRefused
 from switch_core.accounts.organization_purge import OrganizationPurge, PurgeRefused
 from switch_core.accounts.purge_elsewhere import PurgeElsewhere
 from switch_core.bridges.collaboration.install import MessagingInstallerRegistry
@@ -308,6 +310,67 @@ async def test_found_by_slug_or_workos_id(
         assert "nobody" in str(refused)
     else:
         raise AssertionError("an unknown organization was found")
+
+
+async def _signal_install(
+    session_factory: async_sessionmaker[AsyncSession], tenant_id: str, owner_id: str
+) -> None:
+    async with tenant_session(session_factory, tenant_id) as session:
+        session.add(
+            MessagingInstall(
+                platform="signal",
+                external_workspace_id=f"aci-{tenant_id}",
+                scopes="",
+                status="active",
+                installed_by_user_id=owner_id,
+            )
+        )
+        await session.commit()
+
+
+async def test_a_linked_install_whose_app_is_off_ends_and_says_what_stays(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The server's Signal daemon was turned off after the workspace linked
+    an account: the purge ends the install without it, and says the old
+    daemon keeps its copy, rather than refusing or failing part-way."""
+    organization_id, (workspace,) = await _organization(session_factory, 1)
+    alice = await _person(session_factory, "alice", [workspace], organization_id)
+    await _signal_install(session_factory, workspace, alice)
+    purge, installer, _ = _purge(session_factory)
+
+    await refuse_installs_it_cannot_end(session_factory, purge, [workspace])
+    outcome = await purge.run(await purge.plan(organization_id), "TICKET-8")
+
+    assert outcome.finished
+    assert installer.released == []
+    assert outcome.ended_installs == [f"signal aci-{workspace}"]
+    (warning,) = outcome.warnings
+    assert warning.startswith(f"signal aci-{workspace} in workspace {workspace}: ")
+    assert "was not deleted" in warning
+    assert await _count(session_factory, Tenant, Tenant.id == workspace) == 0
+
+
+async def test_another_platform_without_its_app_still_refuses_a_reset(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    _, (workspace,) = await _organization(session_factory, 1)
+    alice = await _person(session_factory, "alice", [workspace], None)
+    async with tenant_session(session_factory, workspace) as session:
+        session.add(
+            MessagingInstall(
+                platform="discord",
+                external_workspace_id="G-1",
+                scopes="",
+                status="active",
+                installed_by_user_id=alice,
+            )
+        )
+        await session.commit()
+    purge, _, _ = _purge(session_factory)
+
+    with pytest.raises(AccountDeletionRefused, match="Discord, which this server"):
+        await refuse_installs_it_cannot_end(session_factory, purge, [workspace])
 
 
 async def test_a_purge_deletes_everything_and_withdraws_it_outside_first(

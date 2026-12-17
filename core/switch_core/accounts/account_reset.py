@@ -265,16 +265,24 @@ async def refuse_installs_it_cannot_end(
     tenant_ids: list[str],
 ) -> None:
     """Refuse a messaging install in a workspace to purge that the purge could
-    not end on this server."""
+    not end on this server. One installed by link whose app is turned off
+    here is ended without it (`end_at_platform`), so it refuses nothing."""
     platforms = purge.installers.platforms()
     for tenant_id in tenant_ids:
         async with tenant_session(session_factory, tenant_id) as scoped:
-            platform = await scoped.scalar(
-                select(MessagingInstall.platform).where(
-                    MessagingInstall.tenant_id == tenant_id,
-                    MessagingInstall.status == INSTALL_ACTIVE,
-                    MessagingInstall.platform.not_in(platforms),
-                )
+            platform = next(
+                (
+                    platform
+                    for platform in await scoped.scalars(
+                        select(MessagingInstall.platform).where(
+                            MessagingInstall.tenant_id == tenant_id,
+                            MessagingInstall.status == INSTALL_ACTIVE,
+                            MessagingInstall.platform.not_in(platforms),
+                        )
+                    )
+                    if not purge.installers.gone_by_link(platform)
+                ),
+                None,
             )
             if platform is not None:
                 tenant = await scoped.get(Tenant, tenant_id)

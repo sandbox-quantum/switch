@@ -311,3 +311,92 @@ def test_the_refusal_says_what_disconnecting_does_on_each_platform(
     assert "W1" in refusal
     assert said in refusal
     assert unsaid not in refusal
+
+
+async def _make_signal_bridge(session: AsyncSession, config: dict[str, object]) -> str:
+    client = Client(
+        transport_user_id=f"@bridge-{uuid.uuid4().hex[:12]}:test",
+        display_name="bridge client",
+        type="bridge",
+    )
+    session.add(client)
+    await session.flush()
+    bridge = CollaborationBridge(
+        type="signal",
+        display_name="Signal",
+        client_id=client.id,
+        status="active",
+        connection_config=config,
+    )
+    session.add(bridge)
+    await session.flush()
+    return bridge.id
+
+
+_OWN_DAEMON = {"daemon_url": "http://127.0.0.1:8080", "account": "+15550100001"}
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {**_OWN_DAEMON, "allowed_senders": ["+15550100002"]},
+        _OWN_DAEMON,
+    ],
+    ids=["legacy-keys", "no-event-delivery"],
+)
+async def test_a_signal_connection_from_an_earlier_release_keeps_its_rooms(
+    session_factory: async_sessionmaker[AsyncSession], config: dict[str, object]
+) -> None:
+    """It can't be changed into one this release runs, only deleted, and the
+    upgrade guide promises its rooms stay: detached, as an install's are when
+    it is disconnected (`remove`), never deleted."""
+    async with session_factory() as session:
+        bridge_id = await _make_signal_bridge(session, config)
+        room_id = await _make_room(session, bridge_id=bridge_id)
+        await session.commit()
+
+    room_service = _RecordingRoomService()
+    lifecycle = _RecordingLifecycle()
+    async with session_factory() as session:
+        result = await delete_bridge(
+            bridge_id,
+            session,
+            _BRIDGE_STORE,
+            _ROOM_STORE,
+            room_service,  # type: ignore[arg-type]
+            _INSTALL_STORE,
+            lifecycle,  # type: ignore[arg-type]
+            await _make_admin(session),
+        )
+
+    assert result == {"ok": True}
+    assert room_service.deleted == []
+    assert lifecycle.removed == [bridge_id]
+    async with session_factory() as session:
+        assert await _ROOM_STORE.get(session, room_id) is not None
+
+
+async def test_a_signal_connection_of_this_release_deletes_its_rooms(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        bridge_id = await _make_signal_bridge(
+            session, {**_OWN_DAEMON, "event_delivery": "own_connection"}
+        )
+        room_id = await _make_room(session, bridge_id=bridge_id)
+        await session.commit()
+
+    room_service = _RecordingRoomService()
+    async with session_factory() as session:
+        await delete_bridge(
+            bridge_id,
+            session,
+            _BRIDGE_STORE,
+            _ROOM_STORE,
+            room_service,  # type: ignore[arg-type]
+            _INSTALL_STORE,
+            _RecordingLifecycle(),  # type: ignore[arg-type]
+            await _make_admin(session),
+        )
+
+    assert room_service.deleted == [room_id]

@@ -273,6 +273,26 @@ class MessagingLinkFlowStore:
         )
         return failed
 
+    async def explain_unlinked(
+        self, session: AsyncSession, flow_id: str, *, error: str
+    ) -> MessagingLinkFlow | None:
+        """Say why on a flow cancelled or expired while the phone was linking,
+        once Switch has deleted the account it made; None unless it ended so
+        and recorded that account."""
+        explained: MessagingLinkFlow | None = await session.scalar(
+            update(MessagingLinkFlow)
+            .where(
+                MessagingLinkFlow.id == flow_id,
+                MessagingLinkFlow.tenant_id == require_tenant_id(),
+                MessagingLinkFlow.status.in_((LINK_CANCELLED, LINK_EXPIRED)),
+                MessagingLinkFlow.account_aci.is_not(None),
+            )
+            .values(error=error, updated_at=func.now())
+            .returning(MessagingLinkFlow)
+            .execution_options(populate_existing=True)
+        )
+        return explained
+
     async def waiting(
         self, session: AsyncSession, *, platform: str
     ) -> MessagingLinkFlow | None:
