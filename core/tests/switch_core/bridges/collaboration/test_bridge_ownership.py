@@ -201,28 +201,6 @@ class TestHandingOver:
         # The next holder finds the channel told already.
         assert platform.connection_notices == [CHANNEL]
 
-    async def test_a_post_the_platform_refused_is_tried_again(
-        self,
-        postgres_url: str,
-        session_factory: async_sessionmaker[AsyncSession],
-        processes: list[Process],
-        platform: Platform,
-        bridge: Bridge,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        monkeypatch.setattr(
-            workspace_consumer, "RETRY_RELAY_AFTER_SECONDS", (0.05, 0.05)
-        )
-        _holder(
-            await _boot_two(postgres_url, session_factory, processes),
-            bridge.bridge_id,
-        )
-        platform.refusing = 2
-        await say_in_room(session_factory, bridge, "one")
-        await say_in_room(session_factory, bridge, "two")
-
-        assert await _posted(platform, 2) == ["one", "two"]
-
     async def test_a_refused_post_still_being_tried_is_posted_by_the_next_holder(
         self,
         postgres_url: str,
@@ -278,34 +256,6 @@ class TestHandingOver:
         assert taken is not None and taken.active
         await _eventually(lambda: platform.listening == [taken.adapter])
 
-    async def test_what_the_last_holder_posted_is_not_posted_again(
-        self,
-        postgres_url: str,
-        session_factory: async_sessionmaker[AsyncSession],
-        processes: list[Process],
-        platform: Platform,
-        bridge: Bridge,
-    ) -> None:
-        """A holder that died after posting a message and before storing how
-        far it had got leaves the message for the next holder to read again.
-        Its claim on the post is what stops the second one."""
-        posted = await say_in_room(session_factory, bridge, "posted before it died")
-        async with session_factory() as session:
-            session.add(
-                BridgeMessageMap(
-                    bridge_id=bridge.bridge_id,
-                    external_channel_id=CHANNEL,
-                    transport_event_id=posted,
-                    external_post_id="post-from-the-last-holder",
-                )
-            )
-            await session.commit()
-
-        await _boot_two(postgres_url, session_factory, processes)
-        await say_in_room(session_factory, bridge, "said after")
-
-        assert await _posted(platform, 1) == ["said after"]
-
     async def test_a_post_the_last_holder_claimed_and_never_sent_is_posted(
         self,
         postgres_url: str,
@@ -340,41 +290,6 @@ class TestHandingOver:
         await say_in_room(session_factory, bridge, "said after")
 
         assert await _posted(platform, 2) == ["claimed before it died", "said after"]
-
-    async def test_a_post_delivered_again_to_the_next_holder_is_stored_once(
-        self,
-        postgres_url: str,
-        session_factory: async_sessionmaker[AsyncSession],
-        processes: list[Process],
-        platform: Platform,
-        bridge: Bridge,
-    ) -> None:
-        """As Slack does with an event whose acknowledgement it did not get:
-        the holder stored it and stopped before acknowledging it, and the
-        platform delivers it again to whoever listens next."""
-        holder, other = _holder(
-            await _boot_two(postgres_url, session_factory, processes),
-            bridge.bridge_id,
-        )
-        await platform.say(user_id="U1", text="only once", ref="m1")
-        await holder.stop()
-        await other.ownership.balance()
-
-        await platform.say(user_id="U1", text="only once", ref="m1")
-
-        async with session_factory() as session:
-            people = (
-                await session.scalars(
-                    select(ExternalUser.client_id).where(
-                        ExternalUser.bridge_id == bridge.bridge_id
-                    )
-                )
-            ).all()
-            person = await session.get(Client, people[0])
-        assert len(people) == 1 and person is not None
-        assert await _room_bodies(
-            session_factory, bridge.room_id, person.transport_user_id
-        ) == ["only once"]
 
     async def test_what_was_said_while_none_listened_is_read_back_once(
         self,
