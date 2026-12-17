@@ -1609,6 +1609,29 @@ _SWITCH_TOOLS: dict[str, tuple[str, str]] = {
     "read_skill": ("Reading a skill", "Read a skill"),
 }
 
+# Switch's tools for reading and writing the conversation itself: routine
+# enough to leave out of the status unless one takes a while.
+_ROUTINE_SWITCH_TOOLS = frozenset(
+    {
+        "post_message",
+        "send_targeted_message",
+        "send_attachment",
+        "download_attachment",
+        "read_context",
+    }
+)
+_ROUTINE_SHOWN_FROM_SECONDS = 5
+
+
+def _routine(item: Item, seconds: float | None) -> bool:
+    """A routine Switch call that has not yet taken long enough to show."""
+    tool = item.tool or ""
+    if not tool.startswith("mcp__switch__"):
+        return False
+    if tool.removeprefix("mcp__switch__") not in _ROUTINE_SWITCH_TOOLS:
+        return False
+    return seconds is None or seconds < _ROUTINE_SHOWN_FROM_SECONDS
+
 
 def _demangled(name: str) -> str:
     """A tool's name as words: `getJiraIssue` and `get_jira_issue` as
@@ -1760,7 +1783,8 @@ def _status_tasks(
     one, and one in the background then says "Waiting". A finished one says
     how it ended ("OK", "Failed", ...), then how long it took from 5s on. A
     call that left work running in the background is listed as that work
-    until it ends, and as done from then on.
+    until it ends, and as done from then on. Posting to or reading the
+    conversation is left out unless it takes 5s or more.
     """
     ended = turn.status in TURN_ENDED
     position = {item.item_id: index for index, item in enumerate(items)}
@@ -1804,6 +1828,8 @@ def _status_tasks(
         active.append((position.get(starter.item_id, -1) if starter else -1, task))
     for item in _open_items(items, turn):
         seconds = step_seconds.get(item.item_id)
+        if _routine(item, seconds):
+            continue
         task = _Task(
             item.item_id,
             _step_label(item, done=False),
@@ -1832,6 +1858,8 @@ def _status_tasks(
             continue
         outcome = _outcome(item, ended=ended)
         took = step_seconds.get(item.item_id)
+        if _routine(item, took):
+            continue
         state = outcome.capitalize() if outcome else "OK"
         if took is not None and took >= 5:
             state += f" · {_took(took)}"
