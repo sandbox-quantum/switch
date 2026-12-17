@@ -1746,6 +1746,7 @@ class _Task:
     active: bool
     failed: bool = False
     seconds: float | None = None
+    details: str | None = None
 
 
 def _minutes(seconds: float | None) -> str | None:
@@ -1800,7 +1801,14 @@ def _status_tasks(
         else:
             title = what or "Untitled task"
         seconds = step_seconds.get(starter.item_id) if starter else None
-        task = _Task(job_id, title, "Waiting", active=True, seconds=seconds)
+        task = _Task(
+            job_id,
+            title,
+            "Waiting",
+            active=True,
+            seconds=seconds,
+            details=_task_details(starter) if starter else None,
+        )
         active.append((position.get(starter.item_id, -1) if starter else -1, task))
     for item in _open_items(items, turn):
         seconds = step_seconds.get(item.item_id)
@@ -1810,6 +1818,7 @@ def _status_tasks(
             _minutes(seconds),
             active=True,
             seconds=seconds,
+            details=_task_details(item),
         )
         active.append((position[item.item_id], task))
     active.sort(key=lambda pair: pair[0], reverse=True)
@@ -1837,19 +1846,45 @@ def _status_tasks(
             outcome.capitalize() if outcome else "Done",
             active=False,
             failed=outcome == "failed",
+            details=_task_details(item),
         )
         done.append(((rank.get(item.item_id, -1), position[item.item_id]), task))
     done.sort(key=lambda pair: pair[0], reverse=True)
     return [task for _, task in active], [task for _, task in done]
 
 
+def _task_details(item: Item) -> str | None:
+    """What a call reported, as the card under its line shows it."""
+    return plain_text(item.text) if item.text else None
+
+
+def _task_line(task: _Task) -> str:
+    return " · ".join(part for part in (task.title, task.state) if part)
+
+
 def _task_card(task: _Task) -> dict[str, Any]:
-    title = " · ".join(part for part in (task.title, task.state) if part)
-    return {
+    card: dict[str, Any] = {
         "task_id": _task_id(task.task_id),
-        "title": _truncate(title, _MAX_PLAN_TASK_TITLE),
+        "title": _truncate(_task_line(task), _MAX_PLAN_TASK_TITLE),
         "status": "in_progress" if task.active else "complete",
     }
+    if task.details:
+        card["details"] = _rich_text(
+            _truncate_prose(task.details, _MAX_PLAN_TASK_DETAILS)
+        )
+    return card
+
+
+def _hidden_tasks(tasks: list[_Task]) -> dict[str, Any]:
+    """The tasks a count stands for, one line each: the task's line, then
+    what it reported."""
+    lines = []
+    for task in tasks:
+        line = _task_line(task)
+        if task.details:
+            line += " — " + " ".join(task.details.split())
+        lines.append(_truncate(line, _MAX_PLAN_TASK_DETAILS))
+    return _rich_text("\n".join(lines))
 
 
 def _now_cards(
@@ -1874,7 +1909,12 @@ def _now_cards(
         if minutes := _minutes(oldest):
             title += f" · {minutes}"
         cards.append(
-            {"task_id": "switch-more-running", "title": title, "status": "in_progress"}
+            {
+                "task_id": "switch-more-running",
+                "title": title,
+                "status": "in_progress",
+                "details": _hidden_tasks(more_active),
+            }
         )
     more_done = done[len(shown_done) :]
     if more_done:
@@ -1884,7 +1924,12 @@ def _now_cards(
         if failed:
             title += f" · {failed} failed"
         cards.append(
-            {"task_id": "switch-more-done", "title": title, "status": "complete"}
+            {
+                "task_id": "switch-more-done",
+                "title": title,
+                "status": "complete",
+                "details": _hidden_tasks(more_done),
+            }
         )
     cards.append(_turn_card(items, turn, elapsed_seconds, len(active) + len(done)))
     return cards
