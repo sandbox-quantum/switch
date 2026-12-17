@@ -142,7 +142,9 @@ def _why_not_kept(lines: list[str], name: str) -> str | None:
     for event in yaml.parse(header, Loader=_YAML):
         if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None):
             return "has an anchor or an alias, which can expand without limit"
-    root = yaml.compose(header, Loader=_YAML)
+    # Read as an agent reads the file, with the line break after the last
+    # line: a `|` name there ends with one.
+    root = yaml.compose(header + "\n", Loader=_YAML)
     if (
         not isinstance(root, yaml.MappingNode)
         or root.flow_style
@@ -196,7 +198,7 @@ def _description_kept(save: _Save, description: str) -> str:
         return ""
     if save.header is None:
         return save.name
-    written = yaml.compose("\n".join(_as_written(save)), Loader=_YAML)
+    written = yaml.compose("\n".join(_as_written(save)) + "\n", Loader=_YAML)
     return (_text_at(written, "description") or "").strip() or save.name
 
 
@@ -204,7 +206,7 @@ def _check_only_its_own_lines_changed(save: _Save, saved: str) -> str:
     """Hold a stored file against the generated one it came from. Returns
     which way it was stored: "as written" or "edited"."""
     lines, after = _split(saved)
-    header = yaml.compose("\n".join(lines), Loader=_YAML)
+    header = yaml.compose("\n".join(lines) + "\n", Loader=_YAML)
     description = validate_skill_description(save.description)
     assert (_text_at(header, "description") or "").strip() == _description_kept(
         save, description
@@ -308,6 +310,7 @@ def _as_wanted(key: str, wanted: str) -> st.SearchStrategy[tuple[str, ...]]:
             (f"{key}:   {wanted}   # with a comment",),
             (f'"{key}": {wanted}',),
             (f"{key}: >-", f"  {wanted}"),
+            (f"{key}: |", f"  {wanted}"),
         ]
     )
 
@@ -773,6 +776,17 @@ def test_a_value_that_keeps_its_last_blank_line_keeps_it_through_an_edit(
     assert saved is not None
     lines, _ = _split(saved)
     assert lines == ["name: notes", "description: new", *header[1:]]
+
+
+def test_a_name_written_as_a_block_at_the_end_of_the_header_is_rewritten() -> None:
+    """`name: |` with the name on the line below reads as the name and a line
+    break, as the file is read, so the save writes the name line again
+    rather than keep it as a match."""
+    content = "---\ndescription: d\nname: |\n  notes\n---\n# Hi\n"
+    saved = _saved(_Save("notes", "d", True, content))
+    assert saved is not None
+    lines, _ = _split(saved)
+    assert lines == ["description: d", "name: notes"]
 
 
 def test_clearing_the_description_of_a_header_without_one_changes_nothing() -> None:

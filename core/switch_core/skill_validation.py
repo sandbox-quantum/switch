@@ -442,13 +442,18 @@ def _compose_and_verify_frontmatter(
         return {}
     _check_frontmatter_bounds(raw_header)
     limits = get_skill_limits()
+    # Read as it stands in the file, where a line break follows its last
+    # line: a `|` value there (`name: |` and the name below) ends with one,
+    # as an agent reading the file sees it, so it is not taken for the bare
+    # name.
+    as_in_the_file = raw_header + "\n"
     try:
-        for event in yaml.parse(raw_header, Loader=_YAML_LOADER):
+        for event in yaml.parse(as_in_the_file, Loader=_YAML_LOADER):
             if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None):
                 raise ValueError(
                     "SKILL.md frontmatter cannot use YAML anchors or aliases"
                 )
-        node = yaml.compose(raw_header, Loader=_YAML_LOADER)
+        node = yaml.compose(as_in_the_file, Loader=_YAML_LOADER)
     except (yaml.YAMLError, RecursionError) as exc:
         raise ValueError(f"Invalid YAML frontmatter in SKILL.md: {exc}") from exc
     if node is None:
