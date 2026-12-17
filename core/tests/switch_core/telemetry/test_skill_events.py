@@ -903,12 +903,14 @@ async def _noop_agent_tool_refused_non_owner(
             await save_skill(name=_SEED_SLUG, content="# Refused\n")
 
 
-async def _noop_create_slug_taken(
+async def _noop_create_slug_taken_precheck(
     sf: async_sessionmaker[AsyncSession],
     _telemetry: TelemetryService,
     sink: RecordingSink,
     _monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Covers the route's pre-check refusal before `store_new_skill` runs;
+    # registered-then-rolled-back delivery is covered by the rollback tests below.
     async with sf() as session:
         ada = await _add_member(session, "ada-dup-slug")
         await _seed_skill(session, ada)
@@ -1126,7 +1128,7 @@ _NOTHING_SENT_CASES: list[
         ],
     ]
 ] = [
-    ("create_slug_taken", _noop_create_slug_taken),
+    ("create_slug_taken_precheck", _noop_create_slug_taken_precheck),
     ("import_preview", _noop_import_preview),
     ("reimport_preview", _noop_reimport_preview),
     ("patch_no_change", _noop_patch_no_change),
