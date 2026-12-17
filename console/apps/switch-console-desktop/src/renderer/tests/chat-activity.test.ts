@@ -117,6 +117,7 @@ function turnOf(items: ChatActivityItem[], status: TurnActivity['status']): Turn
     startedAt: '2026-01-01T00:00:00Z',
     items,
     requests: [],
+    stopReason: null,
   };
 }
 
@@ -182,6 +183,7 @@ describe('placeTurns', () => {
     startedAt: '2026-01-01T00:00:00Z',
     items: [],
     requests: [],
+    stopReason: null,
   });
   const ids = (placed: Map<string, TurnActivity[]>) =>
     Object.fromEntries([...placed].map(([at, turns]) => [at, turns.map((each) => each.turnId)]));
@@ -459,6 +461,7 @@ describe('foldTurnEndNotices', () => {
     startedAt: '2026-01-01T00:00:00Z',
     items: [],
     requests: [],
+    stopReason: null,
   });
   const interrupted = 'I finished without replying. The turn was interrupted: Claude turn ended';
 

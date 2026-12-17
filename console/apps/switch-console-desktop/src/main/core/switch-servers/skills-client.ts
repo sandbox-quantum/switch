@@ -14,6 +14,7 @@ import type {
   LibrarySkillChanges,
   LibrarySkillDetail,
   LibrarySkillInput,
+  LibrarySkillKept,
   LibrarySkillSummary,
   SkillImportConfirmation,
   SkillImportOutcome,
@@ -21,6 +22,11 @@ import type {
   SkillReimportConfirmation,
   SkillReimportOutcome,
   SkillReimportResult,
+  SkillListScope,
+  SkillRemovalNotice,
+  SkillRemovalPreview,
+  SkillRemovalResult,
+  SkillSharingSetting,
 } from '@shared/core/switch-servers/skills';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import { gatewayFetch } from './gateway-client';
@@ -38,7 +44,20 @@ type SkillSummaryJson = {
   description: string;
   owner_id: string;
   owner_name?: string | null;
+  owner_in_workspace?: boolean;
+  read_visibility?: string;
+  can_edit?: boolean;
+  has_scripts?: boolean;
   attached_agents_count?: number;
+  others_agents_count?: number | null;
+  others_people_count?: number | null;
+  kept?: {
+    owner_name?: string | null;
+    owner_in_workspace?: boolean;
+    kept_at?: string | null;
+    reason?: string | null;
+  } | null;
+  hidden_by_sharing_off?: boolean;
   file_count?: number;
   source_kind?: string | null;
   imported_at?: string | null;
@@ -111,6 +130,22 @@ type ReimportResultJson = SkillDetailJson & {
   skipped_files?: { path: string; reason: string }[];
 };
 
+const KEPT_REASONS = ['unshared', 'deleted', 'owner_left'] as const;
+
+function mapKept(kept: SkillSummaryJson['kept']): LibrarySkillKept | null {
+  if (!kept) return null;
+  return {
+    ownerName: kept.owner_name ?? null,
+    ownerInWorkspace: kept.owner_in_workspace !== false,
+    keptAt: kept.kept_at ?? null,
+    reason: KEPT_REASONS.find((reason) => reason === kept.reason) ?? null,
+  };
+}
+
+/**
+ * A server from before sharing sends none of the sharing fields, and every
+ * skill it lists is the caller's own private one: the defaults say that.
+ */
 function mapSummary(r: SkillSummaryJson): LibrarySkillSummary {
   return {
     id: r.id,
@@ -119,7 +154,15 @@ function mapSummary(r: SkillSummaryJson): LibrarySkillSummary {
     description: r.description,
     ownerId: r.owner_id,
     ownerName: r.owner_name ?? null,
+    ownerInWorkspace: r.owner_in_workspace !== false,
+    readVisibility: r.read_visibility === 'public' ? 'public' : 'private',
+    canEdit: r.can_edit !== false,
+    hasScripts: r.has_scripts === true,
     attachedAgentsCount: r.attached_agents_count ?? 0,
+    othersAgentsCount: r.others_agents_count ?? null,
+    othersPeopleCount: r.others_people_count ?? null,
+    kept: mapKept(r.kept),
+    hiddenBySharingOff: r.hidden_by_sharing_off === true,
     fileCount: r.file_count ?? 1,
     sourceKind: r.source_kind ?? null,
     importedAt: r.imported_at ?? null,
@@ -249,8 +292,22 @@ export async function fetchSkillLimits(server: SwitchServer): Promise<SkillLimit
   }
 }
 
-export async function fetchSkills(server: SwitchServer): Promise<LibrarySkillSummary[]> {
-  const res = await gatewayFetch(server, '/skills', { authenticated: true });
+/**
+ * The caller's skills, or with `scope` "all" those plus every skill shared
+ * with the workspace. Leave `scope` out for a server that can't share: it
+ * lists the caller's own either way.
+ */
+export async function fetchSkills(
+  server: SwitchServer,
+  scope?: SkillListScope,
+  /** Add the copies the caller keeps of skills other people stopped sharing. For the Library list only. */
+  includeKept = false
+): Promise<LibrarySkillSummary[]> {
+  const query = new URLSearchParams();
+  if (scope) query.set('scope', scope);
+  if (includeKept) query.set('include_kept', 'true');
+  const path = query.size > 0 ? `/skills?${query.toString()}` : '/skills';
+  const res = await gatewayFetch(server, path, { authenticated: true });
   return ((await res.json()) as SkillSummaryJson[]).map(mapSummary);
 }
 
@@ -305,6 +362,111 @@ export async function updateSkill(
 
 export async function deleteSkill(server: SwitchServer, skillId: string): Promise<void> {
   await gatewayFetch(server, `/skills/${encodeURIComponent(skillId)}`, {
+    method: 'DELETE',
+    authenticated: true,
+  });
+}
+
+async function postSkillAction(
+  server: SwitchServer,
+  skillId: string,
+  action: 'share' | 'unshare' | 'duplicate'
+): Promise<LibrarySkillDetail> {
+  const res = await gatewayFetch(server, `/skills/${encodeURIComponent(skillId)}/${action}`, {
+    method: 'POST',
+    authenticated: true,
+    long: true,
+  });
+  return mapDetail((await res.json()) as SkillDetailJson);
+}
+
+/** Let everyone in the workspace see the skill and attach it to their agents. */
+export const shareSkill = (server: SwitchServer, skillId: string) =>
+  postSkillAction(server, skillId, 'share');
+
+/** Make the skill private again. Other people's agents keep a copy that gets no updates. */
+export const unshareSkill = (server: SwitchServer, skillId: string) =>
+  postSkillAction(server, skillId, 'unshare');
+
+/** A private skill of the caller's own with the same files as one they can read. */
+export const duplicateSkill = (server: SwitchServer, skillId: string) =>
+  postSkillAction(server, skillId, 'duplicate');
+
+/** Whether the workspace lets members share skills. */
+export async function fetchSkillSharingSetting(server: SwitchServer): Promise<SkillSharingSetting> {
+  const res = await gatewayFetch(server, '/skills/sharing-setting', { authenticated: true });
+  const body = (await res.json()) as { members_can_share_skills: boolean };
+  return { membersCanShareSkills: body.members_can_share_skills };
+}
+
+/** How many agents of how many people removing the skill would take it off. Workspace admins only. */
+export async function fetchSkillRemovalPreview(
+  server: SwitchServer,
+  skillId: string
+): Promise<SkillRemovalPreview> {
+  const res = await gatewayFetch(server, `/skills/${encodeURIComponent(skillId)}/removal-preview`, {
+    authenticated: true,
+  });
+  const body = (await res.json()) as { title: string; agents_count: number; people_count: number };
+  return { title: body.title, agentsCount: body.agents_count, peopleCount: body.people_count };
+}
+
+/** Delete a shared skill and every copy kept of it, off every agent. Workspace admins only. */
+export async function removeSkillFromWorkspace(
+  server: SwitchServer,
+  skillId: string
+): Promise<SkillRemovalResult> {
+  const res = await gatewayFetch(
+    server,
+    `/skills/${encodeURIComponent(skillId)}/remove-from-workspace`,
+    { method: 'POST', authenticated: true, long: true }
+  );
+  const body = (await res.json()) as {
+    agents_count: number;
+    people_count: number;
+    source_deleted: boolean;
+    owner_kept?: boolean;
+    owner_name?: string | null;
+  };
+  return {
+    agentsCount: body.agents_count,
+    peopleCount: body.people_count,
+    sourceDeleted: body.source_deleted,
+    ownerKept: body.owner_kept === true,
+    ownerName: body.owner_name ?? null,
+  };
+}
+
+/** The caller's notices of skills a workspace admin removed, newest first. */
+export async function fetchSkillRemovalNotices(
+  server: SwitchServer
+): Promise<SkillRemovalNotice[]> {
+  const res = await gatewayFetch(server, '/skills/removal-notices', { authenticated: true });
+  const rows = (await res.json()) as {
+    id: string;
+    skill_id: string;
+    skill_title: string;
+    skill_slug: string;
+    was_owner: boolean;
+    agents: { id: string; name: string }[];
+    removed_at: string;
+  }[];
+  return rows.map((r) => ({
+    id: r.id,
+    skillId: r.skill_id,
+    skillTitle: r.skill_title,
+    skillSlug: r.skill_slug,
+    wasOwner: r.was_owner,
+    agents: r.agents,
+    removedAt: r.removed_at,
+  }));
+}
+
+export async function dismissSkillRemovalNotice(
+  server: SwitchServer,
+  noticeId: string
+): Promise<void> {
+  await gatewayFetch(server, `/skills/removal-notices/${encodeURIComponent(noticeId)}`, {
     method: 'DELETE',
     authenticated: true,
   });

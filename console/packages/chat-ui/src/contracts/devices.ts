@@ -1,5 +1,6 @@
 import type { ComponentType } from 'react';
 import type { MachineRest } from '../model/cloud-machine-state';
+import type { CloudUpdateOutcome, CloudUpdateRequest, CloudVersion } from '../model/cloud-update';
 import type { Tone } from '../primitives/tone-pill';
 
 /** What a device is to the app showing it: this computer, one of its SSH hosts, or neither. */
@@ -139,6 +140,19 @@ export type DeviceActions = {
 };
 
 /**
+ * A Switch Cloud device's version as its machine has it, and updating it:
+ * `start` asks the server, `onChanged` reads the machines list again.
+ */
+export type DeviceCloudUpdate = {
+  version: CloudVersion;
+  sleeping: boolean;
+  start: (request: CloudUpdateRequest) => Promise<CloudUpdateOutcome>;
+  onChanged: () => void;
+  /** Shows a short toast, as the app shows them: once an update is done. */
+  notify: (text: string) => void;
+};
+
+/**
  * What the devices list and a device's page ask of the app: its wording, the
  * actions on a device, opening a device or an agent, and the pieces of its own
  * UI they draw.
@@ -156,4 +170,10 @@ export type DevicesHost = {
   newAgent: ((machine: DeviceDetail) => void) | null;
   AgentAvatar: ComponentType<{ agent: DeviceAgent; size: number }>;
   Notice: ComponentType<{ notice: DeviceNotice }>;
+  /**
+   * A device's version and updating it, when it is the person's Switch Cloud
+   * device and its server says what version it runs; null otherwise. Where
+   * there is one, it stands in for the controller release's badge.
+   */
+  cloudUpdate: (machine: DeviceDetail) => DeviceCloudUpdate | null;
 };

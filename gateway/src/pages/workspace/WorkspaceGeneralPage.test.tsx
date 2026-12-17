@@ -17,6 +17,7 @@ vi.mock("../../data/AuthContext", () => ({
       canManageDataProtection: false,
       canDeleteWorkspace: false,
       membersFromDirectory: auth.membersFromDirectory,
+      features: {},
     },
     recheck: async () => {},
   }),

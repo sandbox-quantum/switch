@@ -164,7 +164,7 @@ class TestSkillsCRUDAndAttachments:
             assert alice_list[0].file_count == 2
 
             with pytest.raises(HTTPException) as exc:
-                await get_skill(created.id, bob, session, _SKILL_STORE, _USER_STORE)
+                await get_skill(created.id, bob, session, _SKILL_STORE)
             assert exc.value.status_code == 404
 
             with pytest.raises(HTTPException) as exc:
@@ -233,9 +233,7 @@ class TestSkillsCRUDAndAttachments:
             )
             assert [s.id for s in agent_skills] == [skill.id]
 
-            detail = await get_skill(
-                skill.id, alice, session, _SKILL_STORE, _USER_STORE
-            )
+            detail = await get_skill(skill.id, alice, session, _SKILL_STORE)
             assert [a.id for a in detail.attached_agents] == [agent.id]
 
             # Detach removes it from the agent but keeps the skill in Library.
@@ -257,9 +255,7 @@ class TestSkillsCRUDAndAttachments:
             )
             await _AGENT_STORE.delete(session, agent.id)
             await session.commit()
-            surviving = await get_skill(
-                skill.id, alice, session, _SKILL_STORE, _USER_STORE
-            )
+            surviving = await get_skill(skill.id, alice, session, _SKILL_STORE)
             assert surviving.attached_agents == []
 
     async def test_attached_skills_merge_into_assignment_and_respect_combined_cap(
@@ -342,7 +338,9 @@ class TestSkillsCRUDAndAttachments:
             assert exc.value.status_code == 422
 
             # Assignment entry merges system + rendered Library skill with frontmatter & files.
-            attached = await _SKILL_STORE.list_bundles_for_agents(session, [agent.id])
+            attached = await _SKILL_STORE.list_bundles_for_agents(
+                session, [agent.id], sharing_on=True
+            )
             wire_attached = [
                 {
                     "name": b.skill.slug,
@@ -461,7 +459,7 @@ class TestSkillsCRUDAndAttachments:
 
             async def delivered_skills() -> list[dict[str, object]]:
                 attached = await _SKILL_STORE.list_bundles_for_agents(
-                    session, [agent.id]
+                    session, [agent.id], sharing_on=True
                 )
                 wire = [
                     {
@@ -732,7 +730,7 @@ class TestSkillsCRUDAndAttachments:
             await session.flush()
 
             loaded = await _SKILL_STORE.list_bundles_for_agents(
-                session, [agent_bad.id, agent_good.id]
+                session, [agent_bad.id, agent_good.id], sharing_on=True
             )
             assert agent_bad.id not in loaded
             assert [b.skill.slug for b in loaded[agent_good.id]] == ["good-skill"]

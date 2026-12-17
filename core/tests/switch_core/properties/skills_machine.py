@@ -187,7 +187,11 @@ _AT_THE_LIMIT = (
     "(including built-in template skills)"
 )
 _NOT_WORN = "Skill {!r} is not attached to this agent"
-_NOT_IN_THE_LIBRARY = "Skill {!r} not found in your owner's Library."
+_NOT_IN_THE_LIBRARY = (
+    "Skill {!r} not found in your owner's Library. To attach a skill someone "
+    "shares, pass its 'skill_id' from list_skills(scope='shared')."
+)
+_NOT_ATTACHED = "Skill {!r} is not attached to {}."
 _NOT_THE_OWNERS_AGENT = "Managed agent {!r} not found for your owner."
 _MAY_NOT_MANAGE = (
     "Agent {0} is not allowed to manage agents. Ask your owner to enable 'can "
@@ -1076,9 +1080,12 @@ class SkillsMachine(RuleBasedStateMachine):
         if refusal is not None:
             self._told(what, refused, refusal)
             return
+        # The tool looks for the name among what the agent wears, not in the
+        # owner's library, so a skill the agent does not wear is not found
+        # whether or not the owner has one of that name.
         skill = self._named(spec.workspace, spec.owner, name)
-        if skill is None:
-            self._told(what, refused, (ValueError, _NOT_IN_THE_LIBRARY.format(name)))
+        if skill is None or (target, skill.id) not in self.worn:
+            self._told(what, refused, (ValueError, _NOT_ATTACHED.format(name, target)))
             return
         self._told(what, refused, None)
         assert answer == {
@@ -1088,10 +1095,9 @@ class SkillsMachine(RuleBasedStateMachine):
             "agent_name": target,
             "attached": False,
         }, f"{what}: {answer}"
-        if (target, skill.id) in self.worn:
-            self.worn.discard((target, skill.id))
-            if target != agent:
-                self._count("a tool acting on another agent of the owner")
+        self.worn.discard((target, skill.id))
+        if target != agent:
+            self._count("a tool acting on another agent of the owner")
 
     @rule(agent=st.sampled_from(sorted(AGENTS)), name=st.sampled_from(NAMES))
     def agent_reads(self, agent: str, name: str) -> None:

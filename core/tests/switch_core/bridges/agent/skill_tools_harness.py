@@ -55,9 +55,13 @@ class FakeProtocol:
         session_factory: async_sessionmaker[AsyncSession],
         *,
         skills_on: bool = True,
+        dashboard_base_url: str | None = None,
     ) -> None:
         self.session_factory = session_factory
-        self.config = SimpleNamespace(feature_flags={"skills": skills_on})
+        self.config = SimpleNamespace(
+            feature_flags={"skills": skills_on},
+            dashboard_base_url=dashboard_base_url,
+        )
         self.agent_store = AgentStore()
         self.room_store = RoomStore()
 

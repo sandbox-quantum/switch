@@ -63,6 +63,7 @@ GATES = {require_box_cluster, require_box_cluster_here}
 # them from it can't pass for "nothing new", and a route added or dropped
 # without meaning to fails here too.
 NEW_ROUTES = {
+    ("gateway", "POST", "/hosted-machines/{machine_id}/update"),
     (
         "agent_bridge",
         "POST",
@@ -140,11 +141,20 @@ NOT_BOX_ROUTES = {
     ("gateway", "GET", "/skills"),
     ("gateway", "POST", "/skills"),
     ("gateway", "GET", "/skills/limits"),
+    ("gateway", "GET", "/skills/sharing-setting"),
+    ("gateway", "PUT", "/skills/sharing-setting"),
+    ("gateway", "GET", "/skills/removal-notices"),
+    ("gateway", "DELETE", "/skills/removal-notices/{notice_id}"),
+    ("gateway", "GET", "/skills/{skill_id}/removal-preview"),
+    ("gateway", "POST", "/skills/{skill_id}/remove-from-workspace"),
     ("gateway", "POST", "/skills/import"),
     ("gateway", "GET", "/skills/{skill_id}"),
     ("gateway", "PATCH", "/skills/{skill_id}"),
     ("gateway", "DELETE", "/skills/{skill_id}"),
     ("gateway", "POST", "/skills/{skill_id}/reimport"),
+    ("gateway", "POST", "/skills/{skill_id}/share"),
+    ("gateway", "POST", "/skills/{skill_id}/unshare"),
+    ("gateway", "POST", "/skills/{skill_id}/duplicate"),
     ("gateway", "GET", "/agents/{agent_id}/skills"),
     ("gateway", "POST", "/agents/{agent_id}/skills/{skill_id}"),
     ("gateway", "DELETE", "/agents/{agent_id}/skills/{skill_id}"),
@@ -318,6 +328,8 @@ PREFIX_AUTH = [
     ("/tenants/", require_workspace_admin),
     # Agent management's box-only routes: the owner's own session.
     ("/management/controllers/", get_current_user),
+    # A cloud device's owner updating it now: their own session.
+    ("/hosted-machines/", get_current_user),
 ]
 
 

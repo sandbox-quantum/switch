@@ -177,6 +177,7 @@ EXPORTED: dict[str, Scope] = {
     "skills": "workspace",
     "user_skills": "workspace",
     "skill_files": "workspace",
+    "skill_removal_notices": "workspace",
     "skill_blobs": "workspace",
     "templates": "workspace",
     "template_installs": "workspace",
@@ -268,6 +269,10 @@ EXCLUDED_TABLES: dict[str, str] = {
     "box_update_records": (
         "When a person's hosted box was told of and stopped for an image "
         "update: global, as cloud_machines is, and operational."
+    ),
+    "box_update_requests": (
+        "When a person pressed Update on their hosted box and how it went: "
+        "global, as cloud_machines is, and operational."
     ),
     "hosted_operator_reports": "The hosted box operator's report about itself.",
     "hosted_pool_boxes": "Warm-pool boxes that belong to no one yet.",

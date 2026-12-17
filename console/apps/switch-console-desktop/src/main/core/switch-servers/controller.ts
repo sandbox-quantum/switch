@@ -1,3 +1,4 @@
+import type { CloudUpdateRequest } from '@switch-console/chat-ui/model/cloud-update';
 import type { Result } from '@switch-console/shared';
 import { z } from 'zod';
 import { propagateServerApiUrl } from '@main/core/agents/propagate-server-api-url';
@@ -36,6 +37,7 @@ import {
 } from '@main/core/workspaces/workspaces-store';
 import { events } from '@main/lib/events';
 import { log } from '@main/lib/logger';
+import { cloudUpdateRequestSchema } from '@shared/core/cloud-agents/cloud-agents';
 import { HostUnreachableError } from '@shared/core/remote-hosts/reachability';
 import type {
   ConnectorAppManagement,
@@ -122,6 +124,7 @@ import {
   fetchAgentIconChoices,
   fetchAvatarSettings,
   cloudMachineLifecycle,
+  updateCloudMachine,
   ensureCloudMachine,
   listCloudMachines,
   wakeCloudMachine,
@@ -675,6 +678,14 @@ export const switchServersController = createRPCController({
       withReachableServerWorkspaceSession(serverId, (server) =>
         cloudMachineLifecycle(server, machineId, checked, revision)
       )
+    );
+  },
+
+  /** Update the caller's cloud device now, or once its agents finish. */
+  updateCloudMachine: (serverId: string, machineId: string, request: CloudUpdateRequest) => {
+    const checked = cloudUpdateRequestSchema.parse(request);
+    return withReachableServerWorkspaceSession(serverId, (server) =>
+      updateCloudMachine(server, machineId, checked)
     );
   },
 
