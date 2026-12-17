@@ -40,6 +40,7 @@
     "list_linked_rooms",
     "list_machines",
     "list_managed_agents",
+    "list_my_secrets",
     "list_participants",
     "list_reference_types",
     "list_references",
@@ -64,6 +65,7 @@
     "request_own_service",
     "request_own_settings",
     "request_room_settings",
+    "request_secret",
     "run_template",
     "save_skill",
     "save_template",
@@ -80,6 +82,16 @@
     "update_template"
   ],
   "gatewayRoutes": [
+    {
+      "route": "DELETE /gateway/agent-secrets/{secret_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "DELETE /gateway/agent-secrets/{secret_id}/grants/{agent_id}",
+      "auth": "session",
+      "flags": []
+    },
     {
       "route": "DELETE /gateway/agents/by-name/{agent_name}",
       "auth": "session",
@@ -391,6 +403,21 @@
     },
     {
       "route": "DELETE /gateway/workspace/services/{service}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/agent-secrets",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/agent-secrets/deliveries",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/agent-secrets/requests",
       "auth": "session",
       "flags": []
     },
@@ -1373,6 +1400,16 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/agent-secrets",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/agent-secrets/requests/{request_id}/decline",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/agent-sessions/{agent_id}/{session_id}/approvals/{request_id}/answer",
       "auth": "session",
       "flags": []
@@ -2265,6 +2302,21 @@
     },
     {
       "route": "POST /gateway/users/{user_id}/unsuspend",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "PUT /gateway/agent-secrets/{secret_id}/expiry",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "PUT /gateway/agent-secrets/{secret_id}/grants/{agent_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "PUT /gateway/agent-secrets/{secret_id}/note",
       "auth": "session",
       "flags": []
     },

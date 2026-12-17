@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Command, Session, Snapshot } from '@switch-console/shared/session-v1';
@@ -15,12 +15,17 @@ import {
 import type { ProviderRuntimeEvent } from '../events';
 import { stubSwitchFetch } from '../testing/agent-sessions-server';
 import { abandonWaits, announcing, changed, until } from '../testing/until';
+import { SDK_SESSIONS_DIR_ENV } from './launch';
 import type * as processFence from './process-fence';
 import { Redactions } from './redaction';
 import { ServiceNotices } from './service-notices';
 import { connectParent, type ParentChannel } from './session-channel';
+import type * as sessionSecretFiles from './session-secret-files';
+import { createSessionSecretsDir, sessionSecretsDir } from './session-secret-files';
+import { sharedConfigSchema } from './shared-config';
 import {
   actedInSwitch,
+  hostSessionProcess,
   parkAfterMs,
   READ_ONLY_SWITCH_TOOLS,
   RESET_HOLD_MS,
@@ -28,6 +33,7 @@ import {
   sessionBusy,
 } from './shared-host';
 import { hostParked } from './shared-state';
+import type * as vendorMcp from './vendor-mcp';
 
 // Every step here writes the session journal and flushes it to disk, and
 // Windows runners take many times longer over that. The waits have no deadline
@@ -36,6 +42,36 @@ vi.setConfig({ testTimeout: 30_000 });
 
 // These providers run in-process; the OS probe is covered by process-fence
 // tests and need not spawn ps in this harness.
+/** Set to make removing a session's secret files fail, as a folder another user can reach does. */
+const secretFiles = vi.hoisted(() => ({ removal: null as Error | null }));
+vi.mock('./session-secret-files', async (original) => {
+  const actual = await original<typeof sessionSecretFiles>();
+  return {
+    ...actual,
+    removeSessionSecretsAt: async (...args: Parameters<typeof actual.removeSessionSecretsAt>) => {
+      if (secretFiles.removal) throw secretFiles.removal;
+      return actual.removeSessionSecretsAt(...args);
+    },
+  };
+});
+/** Every vendor server set a host closed. */
+const closedVendorServers = vi.hoisted(() => ({ count: 0 }));
+vi.mock('./vendor-mcp', async (original) => {
+  const actual = await original<typeof vendorMcp>();
+  return {
+    ...actual,
+    startVendorServers: async (...args: Parameters<typeof actual.startVendorServers>) => {
+      const servers = await actual.startVendorServers(...args);
+      return {
+        ...servers,
+        close: async () => {
+          closedVendorServers.count++;
+          await servers.close();
+        },
+      };
+    },
+  };
+});
 vi.mock('./process-fence', async (original) => ({
   ...(await original<typeof processFence>()),
   ownProcessGroup: async () => null,
@@ -53,6 +89,7 @@ const roots: string[] = [];
 afterEach(async () => {
   try {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
   } finally {
@@ -185,6 +222,8 @@ async function start(
     continuing?: ConversationHistoryTurn[];
     /** The provider takes a message into its running turn, as Claude Code does. */
     steering?: boolean;
+    /** The session's secrets folder, made by its launch. */
+    secretsDir?: string;
   } = {}
 ): Promise<Harness> {
   const parent = fakeParent();
@@ -341,6 +380,7 @@ async function start(
       root,
       redactions: new Redactions(),
       serviceNotices: new ServiceNotices(),
+      secretsDir: opts.secretsDir ?? null,
       agentApiUrl: 'http://127.0.0.1/agent',
       token: randomUUID(),
       session,
@@ -2009,3 +2049,142 @@ it('tells the room once when every post of a turn was refused, and not when one 
     expect(await host.stop()).toBeNull();
   }
 }, 20000);
+
+/** A session host whose parent answers its secrets ask with one file secret, and whose launch then fails. */
+async function launchFailingWithSecrets() {
+  const base = await mkdtemp(join(tmpdir(), 'shared-host-secrets-'));
+  roots.push(base);
+  vi.stubEnv(SDK_SESSIONS_DIR_ENV, join(base, 'sdk-sessions'));
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const root = join(base, 'root');
+  await mkdir(root, { recursive: true });
+  const asked: unknown[] = [];
+  const port = Object.assign(new EventEmitter(), {
+    connected: true,
+    send: (message: unknown) => {
+      const sent = message as { kind: string; id: number; ask: { type: string } };
+      if (sent.kind === 'ask') {
+        asked.push(sent.ask);
+        queueMicrotask(() =>
+          port.emit('message', {
+            kind: 'answer',
+            id: sent.id,
+            ok: true,
+            value: {
+              controllerId: 'controller-1',
+              secrets: [
+                {
+                  grantId: 'grant-file',
+                  scope: {
+                    controllerId: 'controller-1',
+                    agentId: 'agent',
+                    secretId: 'secret-1',
+                    name: 'EXAMPLE_DB_PASSWORD',
+                    delivery: 'file',
+                    expiresAt: null,
+                  },
+                  value: 'example-secret-value',
+                },
+              ],
+              notices: [],
+            },
+          })
+        );
+      }
+      return true;
+    },
+  });
+  const config = sharedConfigSchema.parse({
+    session: { ...SESSION, provider: 'codex' },
+    start: {
+      provider: 'claude',
+      input: {
+        sessionId: 'session',
+        cwd: root,
+        runtimeMode: 'approval-required',
+        env: {},
+        mcpServers: {},
+      },
+    },
+  });
+  const launched = hostSessionProcess({
+    root,
+    config,
+    adapter: {} as ProviderAdapter,
+    port,
+    authenticate: null,
+    services: { grants: [], unavailable: null },
+    servicesChange: null,
+    entrypoint: 'unused',
+    signal: new AbortController().signal,
+  });
+  return { root, asked, launched };
+}
+
+it('removes the session’s secret files when its launch fails after they were written', async () => {
+  const { asked, launched } = await launchFailingWithSecrets();
+  await expect(launched).rejects.toThrow('Shared SDK host provider mismatch.');
+  expect(asked).toEqual([{ type: 'agent-secrets' }]);
+  // Written before the launch failed, and gone.
+  await expect(access(sessionSecretsDir('controller-1', 'session'))).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
+});
+
+it('closes every server even when its secret files cannot be removed, and says so', async () => {
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  secretFiles.removal = new Error('The secrets directory is accessible to other users.');
+  const closed = closedVendorServers.count;
+  try {
+    const { launched } = await launchFailingWithSecrets();
+    // The launch's own failure is still what the host ends with.
+    await expect(launched).rejects.toThrow('Shared SDK host provider mismatch.');
+  } finally {
+    secretFiles.removal = null;
+  }
+  expect(closedVendorServers.count).toBe(closed + 1);
+  expect(error).toHaveBeenCalledWith(
+    'Session session did not clean up after itself: The secrets directory is accessible to other users.'
+  );
+});
+
+it('writes a secret given while it runs into its secrets folder, shows it once and tells the agent with its next message', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'shared-host-live-secret-'));
+  roots.push(base);
+  vi.stubEnv(SDK_SESSIONS_DIR_ENV, join(base, 'sdk-sessions'));
+  const secretsDir = await createSessionSecretsDir('controller-1', 'session');
+  const host = await start({ rooms: true, secretsDir });
+  try {
+    const secret = {
+      grantId: 'grant-1',
+      scope: {
+        controllerId: 'controller-1',
+        agentId: 'agent',
+        secretId: 'secret-1',
+        name: 'EXAMPLE_LIVE_KEY',
+        delivery: 'env' as const,
+        expiresAt: null,
+      },
+      value: 'example-live-secret-value',
+    };
+    expect(await host.parent.ask({ type: 'agent-secret', secret })).toMatchObject({ ok: true });
+    const path = join(secretsDir, 'EXAMPLE_LIVE_KEY');
+    expect(await readFile(path, 'utf8')).toBe('example-live-secret-value');
+    if (process.platform !== 'win32') expect((await stat(path)).mode & 0o777).toBe(0o600);
+    const notice = 'EXAMPLE_LIVE_KEY is now available in $SWITCH_SECRETS_DIR/EXAMPLE_LIVE_KEY.';
+    const shown = async () =>
+      (await readFile(join(host.root, 'events.jsonl'), 'utf8'))
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+        .filter((event) => event.body.type === 'notice' && event.body.message === notice).length;
+    await until(async () => expect(await shown()).toBe(1));
+    await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'use it') });
+    await until(() => expect(host.turns).toHaveLength(1));
+    expect(host.turns[0]!.text).toContain(notice);
+    expect(host.turns[0]!.text).not.toContain('example-live-secret-value');
+    expect(await shown()).toBe(1);
+  } finally {
+    await host.stop();
+  }
+});

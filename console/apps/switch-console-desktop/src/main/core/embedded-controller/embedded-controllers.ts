@@ -30,7 +30,7 @@ import {
 } from './controller-files';
 import { DEFAULT_BACKOFF } from './controller-supervisor';
 import { EmbeddedControllerService } from './embedded-controller-service';
-import { gatewayManagementPort } from './management-port';
+import { gatewayManagementPort, servesAgentSecrets } from './management-port';
 import { ProviderPrecheck } from './provider-precheck';
 
 const execute = promisify(execFile);
@@ -201,6 +201,7 @@ export const embeddedControllerService = new EmbeddedControllerService({
   sealsGivenLogins: async (serverId) => {
     const server = await getServer(serverId);
     if (!server) return false;
-    return (await featureFlagsService.current(server)).flags.additional_agent_providers;
+    if ((await featureFlagsService.current(server)).flags.additional_agent_providers) return true;
+    return servesAgentSecrets(server);
   },
 });

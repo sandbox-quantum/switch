@@ -1655,6 +1655,33 @@ RUNTIME_UNHANDLED_EXCEPTIONS = _spec(
     "type",
 )
 
+# ── Skill blob storage (S3) ─────────────────────────────────────────────────
+SKILL_STORAGE_S3_ERRORS = _spec(
+    "switch.skill_storage.s3_errors",
+    "sum",
+    "{error}",
+    "S3 skill blob reads, writes, or integrity checks that failed (`skill_blob_store.py`).",
+    "operation",
+)
+SKILL_STORAGE_DELETE_FAILURES = _spec(
+    "switch.skill_storage.delete_failures",
+    "sum",
+    "{failure}",
+    "After-commit S3 skill blob deletes that failed; left as orphans for sweep.",
+)
+SKILL_STORAGE_DROPPED_DELETES = _spec(
+    "switch.skill_storage.dropped_deletes",
+    "sum",
+    "{delete}",
+    "Queued S3 skill blob deletes dropped on queue overflow or shutdown drain timeout; left for sweep.",
+)
+SKILL_STORAGE_CACHE_HITS = _spec(
+    "switch.skill_storage.cache_hits",
+    "sum",
+    "{hit}",
+    "Verified S3 skill blob reads answered from the per-process memory cache.",
+)
+
 CATALOGUE: dict[str, MetricSpec] = {
     spec.name: spec
     for spec in (
@@ -1799,5 +1826,9 @@ CATALOGUE: dict[str, MetricSpec] = {
         CONTROLLER_CREDENTIAL_REFUSALS,
         TRUST_CHECK_FAILURES,
         RUNTIME_UNHANDLED_EXCEPTIONS,
+        SKILL_STORAGE_S3_ERRORS,
+        SKILL_STORAGE_DELETE_FAILURES,
+        SKILL_STORAGE_DROPPED_DELETES,
+        SKILL_STORAGE_CACHE_HITS,
     )
 }

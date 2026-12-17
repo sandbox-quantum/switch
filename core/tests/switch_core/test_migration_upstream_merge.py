@@ -152,6 +152,9 @@ _AFTER_SEVENTEENTH = (
     "eae2e4bde917",  # skills sharing: read_visibility and kept copies
     "b7c3e9d14a62",  # skills sharing: admin switch and removal notices
     "b8d4f2a6c913",  # box_update_requests
+    "d4a7c2e9b815",  # agent_secrets, their grants and deliveries
+    "f1c8a3d6b402",  # one pending secret request per agent and name
+    "a4d8e2f19c3b",  # skill_blobs storage column for optional S3
     "0aeb97186e99",  # hosted_operator_reports.rollout_movable_seen_at
     "100f586ab197",  # box_update_records.movable_at
     "5c1e7a9d2b40",  # box update rollout generation
