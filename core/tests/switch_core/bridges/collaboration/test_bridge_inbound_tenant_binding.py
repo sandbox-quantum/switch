@@ -35,6 +35,7 @@ from switch_core.bridges.collaboration.collaboration_core import (
     MEMBERSHIP_EVENTS_AT_ONCE,
     CollaborationCore,
 )
+from switch_core.bridges.collaboration.models import InboundAgentJoin
 from switch_core.tenant_context import current_tenant_id, tenant_scope
 
 BRIDGE_TENANT = "tenant-bridge"
@@ -319,3 +320,53 @@ class TestBridgeLevelWorkBindsTheBridgesTenant:
 
         assert inside == [None], "the identity task kept its creator's tenant"
         assert seen == [BRIDGE_TENANT]
+
+    async def test_the_agent_join_handler_binds_it(self) -> None:
+        """An inbound agent join looks up the agent in this bridge's tenant so
+        an agent of the same name in another tenant is ignored rather than
+        added to a room or triggering room creation on this bridge."""
+        seen: list[str | None] = []
+        bridge = self._bridge_with_store(seen)
+        bridge._channel_to_room = {"C1": ("room-1", "!one:test")}
+        added: list[tuple[str, list[str]]] = []
+
+        class _ScopedAgentStore:
+            async def get_by_name(self, session: Any, name: str) -> Any:
+                agents = {
+                    (BRIDGE_TENANT, "worker"): SimpleNamespace(name="worker"),
+                    ("tenant-other", "finance-bot"): SimpleNamespace(
+                        name="finance-bot"
+                    ),
+                }
+                return agents.get((current_tenant_id(), name))
+
+        async def add_agents_to_room(
+            room_id: str, *, agent_names: list[str], added_by_kind: str
+        ) -> None:
+            added.append((room_id, agent_names))
+
+        bridge._agent_store = _ScopedAgentStore()  # type: ignore[assignment]
+        bridge._room_service = SimpleNamespace(  # type: ignore[assignment]
+            add_agents_to_room=add_agents_to_room
+        )
+
+        with tenant_scope("tenant-other"):
+            await bridge._handle_agent_joined_channel_locked(
+                InboundAgentJoin(
+                    channel_id="C1",
+                    channel_type="channel_public",
+                    agent_name="finance-bot",
+                )
+            )
+            assert added == []
+
+            await bridge._handle_agent_joined_channel_locked(
+                InboundAgentJoin(
+                    channel_id="C1",
+                    channel_type="channel_public",
+                    agent_name="worker",
+                )
+            )
+            assert added == [("room-1", ["worker"])]
+
+        assert seen == [BRIDGE_TENANT, BRIDGE_TENANT]
