@@ -569,6 +569,39 @@ def _yaml_scalar(value: str) -> str:
     return value
 
 
+def _value_end(lines: list[str], node: yaml.Node) -> int:
+    """The line after the last one `node` holds, without the blank lines
+    and comments that follow it.
+
+    A list or mapping ends where its last item does, so that is followed
+    down to the last value in it. A plain, quoted or flow value ends exactly
+    where YAML says, even when its last line starts with `#`. A `|` or `>`
+    value runs on to the next key; of the lines before that, a `#` line
+    indented as deep as its text is its text, and one less deep is a
+    comment."""
+    while isinstance(node, yaml.SequenceNode | yaml.MappingNode) and node.value:
+        last = node.value[-1]
+        node = last[1] if isinstance(node, yaml.MappingNode) else last
+    end_mark = node.end_mark
+    end: int = end_mark.line + (1 if end_mark.column > 0 else 0)
+    if not (isinstance(node, yaml.ScalarNode) and node.style in ("|", ">")):
+        return end
+    first: int = node.start_mark.line + 1
+    text = [line for line in lines[first:end] if line.strip()]
+    if not text:
+        return first
+    indent = len(text[0]) - len(text[0].lstrip())
+    while end > first and (
+        not lines[end - 1].strip()
+        or (
+            lines[end - 1].lstrip().startswith("#")
+            and len(lines[end - 1]) - len(lines[end - 1].lstrip()) < indent
+        )
+    ):
+        end -= 1
+    return end
+
+
 def _top_level_entries(lines: list[str]) -> list[tuple[str | None, int, int]]:
     """Each top-level entry of a header as ``(key, first line, end line)``,
     the end exclusive, read from where YAML itself puts the key and its value.
@@ -591,29 +624,7 @@ def _top_level_entries(lines: list[str]) -> list[tuple[str | None, int, int]]:
     entries: list[tuple[str | None, int, int]] = []
     for key_node, value_node in root.value:
         start = key_node.start_mark.line
-        end_mark = value_node.end_mark
-        end = end_mark.line + (1 if end_mark.column > 0 else 0)
-        is_text = isinstance(value_node, yaml.ScalarNode)
-        if is_text:
-            is_block = value_node.style in ("|", ">")
-        else:
-            is_block = not value_node.flow_style
-        # A plain, quoted or flow value ends exactly where YAML says, even
-        # when its last line starts with `#`. A block value runs on past the
-        # blank lines and comments after it, up to the next key, and those
-        # are not its own. A block scalar takes an indented `#` line as text,
-        # so only a comment at the margin is left out of one.
-        while (
-            is_block
-            and end > start + 1
-            and (
-                not lines[end - 1].strip()
-                or (lines[end - 1] if is_text else lines[end - 1].lstrip()).startswith(
-                    "#"
-                )
-            )
-        ):
-            end -= 1
+        end = max(_value_end(lines, value_node), start + 1)
         key = key_node.value if isinstance(key_node, yaml.ScalarNode) else None
         entries.append((key, start, end))
     return entries

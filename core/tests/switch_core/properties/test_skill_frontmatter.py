@@ -330,6 +330,9 @@ def _owned(key: str, wanted: str) -> st.SearchStrategy[tuple[str, ...]]:
         # Carried over to a line that starts like a comment, and is not one.
         (f'{key}: "quoted and', '#carried over"'),
         (f"{key}: 'single quoted and", "#carried over'"),
+        # The same one level down, as the last item of a list.
+        (f"{key}:", "  - |", "    a block", "    # not a comment"),
+        (f"{key}:", '  - "quoted and', '#carried over"'),
         (f"{key}:", "  nested: 1", "  # with a comment", f"  {key}: inner"),
         (f"{key}:", *_LIST_AT_THE_MARGIN),
         (f"{key}: [a list,", "  carried over]"),
@@ -637,6 +640,8 @@ _EDITED = [
         ("description: plain words", "  carried over"),
         ('description: "quoted and', 'carried over at the margin"'),
         ('description: "quoted and', '#carried over, not a comment"'),
+        ("description:", "  - |", "    a block", "    # not a comment"),
+        ("description:", '  - "quoted and', '#carried over"'),
     )
 ]
 
