@@ -457,9 +457,8 @@ describe("MessagingAppsPage", () => {
       render(<MessagingAppsPage />);
 
       const actions = screen.queryByRole("button", { name: "Actions for Example Zulip" });
-      if (actions === null) return;
-      fireEvent.click(actions);
-      expect(within(screen.getByRole("menu")).queryByText("Agent bots…")).toBeNull();
+      if (actions !== null) fireEvent.click(actions);
+      expect(screen.queryByText("Agent bots…")).toBeNull();
     });
 
     it("saves the account a zuliprc gives, and says Switch makes the bots with it", async () => {
@@ -483,7 +482,7 @@ describe("MessagingAppsPage", () => {
     it("shows Switch's refusal of the account as it is, and stays open", async () => {
       const refusal =
         "Grace Hopper doesn't own the Switch bot and isn't an organization admin. Use the zuliprc of the person who owns the Switch bot, or of an organization admin.";
-      vi.mocked(api.setZulipAgentBotsOwner).mockRejectedValue(new api.ApiError(422, refusal, refusal));
+      vi.mocked(api.setZulipAgentBotsOwner).mockRejectedValue(new api.ApiError(400, refusal, refusal));
       const box = await openAgentBots();
 
       fireEvent.change(box, { target: { value: OWNER_ZULIPRC } });

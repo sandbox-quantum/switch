@@ -327,7 +327,7 @@ describe('setZulipAgentBotsOwnerOnServer', () => {
   it("passes on the server's refusal of the account as its own sentence, without the key", async () => {
     const refusal =
       "Grace Hopper doesn't own the Switch bot and isn't an organization admin. Use the zuliprc of the person who owns the Switch bot, or of an organization admin.";
-    fetchMock.mockResolvedValue(response(422, { detail: refusal }));
+    fetchMock.mockResolvedValue(response(400, { detail: refusal }));
 
     const result = await setZulipAgentBotsOwnerOnServer(SERVER, 'bridge-1', {
       email: 'grace@zulip.example.com',

@@ -403,7 +403,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
                     : null
                 }
                 onAgentBots={
-                  isAdmin && workspaceId !== null && offersAgentBots(bridge.type)
+                  agentBotsOffered(isAdmin, bridge.type) && workspaceId !== null
                     ? () =>
                         showZulipAgentBots({
                           workspaceId,
@@ -970,6 +970,11 @@ async function copyWebhookAddress(url: string): Promise<void> {
 }
 
 /** Turn a failed channel-creation toggle into something the user can act on. */
+/** Whether a row offers to change who owns the agents' bots: to an admin, where the platform makes them. */
+export function agentBotsOffered(isAdmin: boolean, bridgeType: string): boolean {
+  return isAdmin && offersAgentBots(bridgeType);
+}
+
 function messageForUpdate(result: { kind: string; message?: string }): string {
   switch (result.kind) {
     case 'unauthenticated':

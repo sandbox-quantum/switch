@@ -41,7 +41,10 @@ vi.mock('@renderer/lib/modal/modal-provider', () => ({
  * the badges tied to the app name, and everything rare or destructive behind
  * the row menu.
  */
-import { MessagingAppRow } from '@renderer/features/switch-servers/MessagingAppsCard';
+import {
+  agentBotsOffered,
+  MessagingAppRow,
+} from '@renderer/features/switch-servers/MessagingAppsCard';
 import type {
   LinkedIdentity,
   PendingIdentity,
@@ -887,5 +890,13 @@ describe('the no-team notice on a Teams connection', () => {
       row({ isAdmin: true, bridge: teamless({ canCreateChannels: false }) })
     );
     expect(off.textContent).not.toContain(NO_TEAM);
+  });
+});
+
+describe('who is offered the agent bots setting', () => {
+  it('is an admin, on a platform that makes a bot per agent', () => {
+    expect(agentBotsOffered(true, 'zulip')).toBe(true);
+    expect(agentBotsOffered(false, 'zulip')).toBe(false);
+    expect(agentBotsOffered(true, 'slack')).toBe(false);
   });
 });
