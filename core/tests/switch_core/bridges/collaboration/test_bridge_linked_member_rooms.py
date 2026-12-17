@@ -13,6 +13,7 @@ import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -83,9 +84,13 @@ def _core(*, rooms_only_for_linked_members: bool) -> CollaborationCore:
     core._bridge_type = "signal"
     core._bridge_display_name = "Signal"
     core._adapter = SimpleNamespace(  # type: ignore[assignment]
-        rooms_only_for_linked_members=rooms_only_for_linked_members
+        rooms_only_for_linked_members=rooms_only_for_linked_members,
+        invite_may_follow_the_add=lambda: False,
     )
-    core._room_service = SimpleNamespace(create_room=create_room)  # type: ignore[assignment]
+    core._room_service = SimpleNamespace(  # type: ignore[assignment]
+        create_room=create_room,
+        room_for_channel_elsewhere=AsyncMock(return_value=None),
+    )
     core._adopt_existing_room = nothing  # type: ignore[assignment,method-assign]
     core._resolve_agents_for_channel = one_agent  # type: ignore[method-assign]
     core._owner_from_platform_account = nothing  # type: ignore[assignment,method-assign]

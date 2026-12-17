@@ -393,6 +393,7 @@ async def test_a_channel_the_app_was_added_to_is_told_everything_in_one_post() -
 
     await CollaborationCore._create_room_for_channel(
         bridge,
+        acting_sender_id=None,
         channel_id="C1",
         channel_type="channel_public",
         channel_name="general",
@@ -416,6 +417,7 @@ async def test_a_channel_already_told_is_not_told_again_it_is_connected() -> Non
 
     await CollaborationCore._create_room_for_channel(
         bridge,
+        acting_sender_id=None,
         channel_id="C1",
         channel_type="channel_public",
         channel_name="general",
@@ -440,6 +442,7 @@ async def test_a_first_post_that_fails_still_tells_the_channel_it_is_connected()
 
     result = await CollaborationCore._create_room_for_channel(
         bridge,
+        acting_sender_id=None,
         channel_id="C1",
         channel_type="channel_public",
         channel_name="general",

@@ -2834,15 +2834,6 @@ export async function beginMessagingAppLink(
   return { kind: 'started', link: deviceLinkStartedFromJson(await res.json()) };
 }
 
-function parsedBody(body: string | undefined): unknown {
-  if (!body) return null;
-  try {
-    return JSON.parse(body) as unknown;
-  } catch {
-    return null;
-  }
-}
-
 /** Where a link has got to (`GET /messaging-apps/{platform}/links/{id}`). */
 export async function fetchMessagingAppLink(
   server: SwitchServer,
