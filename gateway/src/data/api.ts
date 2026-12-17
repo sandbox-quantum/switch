@@ -1650,8 +1650,9 @@ export interface InstalledApp {
 }
 
 // An install just disconnected, and what disconnecting it left that the
-// server can't remove, in words for the admin: an account left on a daemon
-// whose app is turned off here. Null when nothing is.
+// server hasn't removed, in words for the admin: an account left on a daemon
+// whose app is turned off here, or one the daemon couldn't load to delete.
+// Null when nothing is.
 export interface DisconnectedApp extends InstalledApp {
   left_behind: string | null;
 }

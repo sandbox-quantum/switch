@@ -1074,9 +1074,9 @@ export type DeleteBridgeParams = {
  * — the gateway deletes the rooms first — so this is not the inverse of
  * attaching one, and a caller must have said so before asking.
  *
- * `leftBehind` is what disconnecting left that the server can't remove, in
+ * `leftBehind` is what disconnecting left that the server hasn't removed, in
  * its words for the admin (an account on a daemon whose app is turned off
- * here), or null when nothing is.
+ * here, or one the daemon couldn't load to delete), or null when nothing is.
  *
  * `not-found` is its own case rather than a success: a bridge that is already
  * absent is usually another operator's deletion, and reporting it as done hides

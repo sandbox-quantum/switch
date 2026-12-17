@@ -43,7 +43,7 @@ import re
 import socket
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -581,14 +581,20 @@ class SignalDaemon:
             number=number if isinstance(number, str) and number else None, aci=aci
         )
 
-    async def delete_local_account_data(self, account: str) -> None:
+    async def delete_local_account_data(
+        self, account: str
+    ) -> Literal["deleted", "not_held"]:
         """Delete the daemon's copy of `account`: its keys, sessions and
         messages. `ignoreRegistered`, because without it signal-cli shuts the
         account down and then refuses, leaving the keys on disk.
 
-        An account the daemon no longer has is already deleted, so asking
-        again succeeds; signal-cli's "no such account" is taken at its word
-        only once the account list agrees."""
+        "deleted" once signal-cli says so. It opens the account's files
+        itself, loaded or not, and makes an empty account to delete where it
+        has none, so asking again succeeds. "not_held" when it answers that
+        it has no such account or could not load it, and its account list,
+        which names only the accounts it holds loaded, agrees: nothing was
+        deleted, and the account's files may still be on its volume. Listed,
+        the account is held, and the refusal is raised."""
         try:
             await self.call(
                 "deleteLocalAccountData",
@@ -606,6 +612,8 @@ class SignalDaemon:
                 for held in await self.list_accounts()
             ):
                 raise
+            return "not_held"
+        return "deleted"
 
     async def forget_contact(self, account: str, recipient: str) -> None:
         """Forget everything `account` keeps about `recipient`."""

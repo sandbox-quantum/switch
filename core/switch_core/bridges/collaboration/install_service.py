@@ -213,6 +213,15 @@ class ClaimLink:
 
 
 @dataclass(frozen=True)
+class Disconnected:
+    """An install a disconnect ended, and what ending it left that Switch
+    has not removed, in words for whoever ended it; None when nothing is."""
+
+    install: MessagingInstall
+    left_behind: str | None
+
+
+@dataclass(frozen=True)
 class WebhookTarget:
     """Where one verified event goes: a tenant, a bridge, and its live adapter.
 
@@ -265,9 +274,10 @@ async def let_go_at_platform(
     bot_token: str | None,
     external_workspace_id: str,
     bridge_connected: bool,
-) -> None:
+) -> str | None:
     """Tell the platform an install is over: revoke its token, or release
-    the workspace where it holds none.
+    the workspace where it holds none. What releasing it left, in words for
+    whoever ended it; None when nothing is.
 
     A tokenless install has nothing to revoke, and a connected bridge lets go
     of the platform itself as it is removed. One that is not running, or still
@@ -282,7 +292,8 @@ async def let_go_at_platform(
         or installer.installs_by_link
         or not bridge_connected
     ):
-        await installer.release(external_workspace_id=external_workspace_id)
+        return await installer.release(external_workspace_id=external_workspace_id)
+    return None
 
 
 def left_behind(installers: MessagingInstallerRegistry, platform: str) -> str | None:
@@ -309,11 +320,11 @@ async def end_at_platform(
     external_workspace_id: str,
     bridge_connected: bool,
 ) -> str | None:
-    """`let_go_at_platform` with the platform's installer, or, for a platform
-    installed by link whose app is turned off here, nothing to let go with:
-    the install still ends, and what it leaves is logged and returned for the
-    caller to say. Raises `MessagingInstallError` for any other platform this
-    server has no installer for."""
+    """`let_go_at_platform` with the platform's installer, and what it left,
+    or, for a platform installed by link whose app is turned off here,
+    nothing to let go with: the install still ends, and what it leaves is
+    logged and returned for the caller to say. Raises `MessagingInstallError`
+    for any other platform this server has no installer for."""
     left = left_behind(installers, platform)
     if left is not None:
         logger.warning(
@@ -323,13 +334,12 @@ async def end_at_platform(
             external_workspace_id,
         )
         return left
-    await let_go_at_platform(
+    return await let_go_at_platform(
         installers.get(platform),
         bot_token=bot_token,
         external_workspace_id=external_workspace_id,
         bridge_connected=bridge_connected,
     )
-    return None
 
 
 class MessagingInstallService:
@@ -389,11 +399,6 @@ class MessagingInstallService:
 
     def platforms(self) -> list[str]:
         return self._installers.platforms()
-
-    def left_behind(self, platform: str) -> str | None:
-        """What disconnecting an install of `platform` leaves that this
-        server can't remove (`left_behind`); None when nothing is."""
-        return left_behind(self._installers, platform)
 
     async def begin(self, session: AsyncSession, *, platform: str, user_id: str) -> str:
         """Start an install and return where to send the browser.
@@ -1043,13 +1048,15 @@ class MessagingInstallService:
 
     # ── Ending an install ────────────────────────────────────────────────────
 
-    async def disconnect(self, *, tenant_id: str, install_id: str) -> MessagingInstall:
-        """End an install because somebody here said to.
+    async def disconnect(self, *, tenant_id: str, install_id: str) -> Disconnected:
+        """End an install because somebody here said to, and say what ending
+        it left (`end_at_platform`).
 
         Idempotent: disconnecting an install that has already ended returns it
-        unchanged. An operator can reach this for a row the platform's own
-        `app_uninstalled` ended a second earlier, and that is not an error to
-        show them.
+        unchanged, with what a platform whose app is turned off here leaves
+        (`left_behind`). An operator can reach this for a row the platform's
+        own `app_uninstalled` ended a second earlier, and that is not an error
+        to show them.
 
         **Removing an OAuth install's bridge detaches every room that used
         it**, which become internal-only; a claimed chat detaches only its own. That is the honest consequence of disconnecting a
@@ -1073,10 +1080,13 @@ class MessagingInstallService:
                 workspace_id,
             )
             async with tenant_session(self._session_factory, tenant_id) as session:
-                return await self._store.get(session, install_id=install_id)
+                return Disconnected(
+                    install=await self._store.get(session, install_id=install_id),
+                    left_behind=left_behind(self._installers, platform),
+                )
 
         with tenant_scope(tenant_id):
-            await end_at_platform(
+            left = await end_at_platform(
                 self._installers,
                 platform,
                 bot_token=None if token is None else self._keyring.decrypt(token),
@@ -1102,7 +1112,7 @@ class MessagingInstallService:
             workspace_id,
             tenant_id,
         )
-        return ended
+        return Disconnected(install=ended, left_behind=left)
 
     async def revoked(self, *, platform: str, workspace_id: str, reason: str) -> None:
         """End an install because the platform said it is over.

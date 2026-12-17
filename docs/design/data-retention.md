@@ -204,7 +204,11 @@ What is deleted, for the official app:
 - **Disconnecting** deletes the account from the daemon: its keys, sessions
   and database (`deleteLocalAccountData` with `ignoreRegistered`, without which
   signal-cli shuts the account down and leaves its files). The phone keeps
-  listing Switch as a linked device until someone removes it there.
+  listing Switch as a linked device until someone removes it there. If
+  signal-cli doesn't hold the account loaded and can't load it to delete it,
+  nothing is deleted: the install still ends, the admin is told, switch-core
+  logs a warning naming the ACI, and the sweep deletes the account once the
+  daemon lists it again.
 - **Deleting a workspace** and **purging an organization** delete its
   account the same way, as part of ending its messaging installs. An account
   one of its links left on the daemon with no install is the sweep's, below:
@@ -250,7 +254,10 @@ by ACI, never by number, with when each showed up and whether a link of
 Switch's made it. A row is deleted once the daemon has left the account out
 for three days, since a daemon leaves out an account that failed its check
 as it started: once it is back, the row tells it from one that just showed
-up, and lets the sweep delete it if a link of Switch's made it.
+up, and lets the sweep delete it if a link of Switch's made it. The row of
+an account Switch asked signal-cli to delete that it couldn't is kept,
+however long the daemon leaves the account out, until the sweep has deleted
+it.
 
 ### Leftover operational records
 

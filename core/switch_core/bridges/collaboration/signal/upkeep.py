@@ -35,7 +35,8 @@ Each pass:
    since the record that a link of Switch's made it is what lets step 4
    delete it once it is back. Not one Switch deleted (a disconnect, a link
    it stopped waiting on, steps 4 and 5), which counts as missing from then
-   on.
+   on. One Switch ended that the daemon could not load to delete is never
+   forgotten: step 4 deletes it whenever the daemon lists it again.
 4. **Deletes what Switch linked and nothing uses**, holding the daemon's link
    lease throughout, so no link starts while it decides and deletes, and
    under the security model's rules:
@@ -174,7 +175,8 @@ ATTRIBUTE_FOR = timedelta(minutes=15)
 
 #: How long Switch keeps what it knows of an account on the daemon, that a
 #: link of its made it included, while no listing names the account: as long
-#: as an ended link is.
+#: as an ended link is. Not of one marked to delete on sight, which is kept
+#: until it is deleted.
 KEPT_MISSING = ENDED_FLOW_RETENTION
 
 #: How long a pass holds the daemon's link lease while it deletes.
@@ -850,10 +852,27 @@ class SignalUpkeep:
             if not await self._still_due(candidate):
                 continue
             try:
-                await daemon.delete_local_account_data(candidate.aci)
+                deletion = await daemon.delete_local_account_data(candidate.aci)
             except (SignalDaemonError, httpx.HTTPError):
                 logger.exception(
                     "Could not delete Signal account %s (%s)",
+                    candidate.aci,
+                    candidate.reason,
+                )
+                continue
+            if deletion == "not_held":
+                async with self._session_factory() as session:
+                    await self._accounts.mark_delete_on_sight(
+                        session, daemon=SERVER_DAEMON, aci=candidate.aci
+                    )
+                    await session.commit()
+                logger.warning(
+                    "The server's Signal daemon deleted nothing of Signal account "
+                    "%s (%s): it no longer holds the account and could not load "
+                    "it, so its keys may still be on the daemon's volume. It is "
+                    "deleted once the daemon lists it again; to delete it sooner, "
+                    "see the Signal docs' operator runbook, 'An account missing "
+                    "from the daemon'.",
                     candidate.aci,
                     candidate.reason,
                 )

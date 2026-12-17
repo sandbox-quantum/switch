@@ -15,8 +15,9 @@ phone that holds them (Signal), where there is no bot to install:
   serves every workspace.
 - `messaging_daemon_upkeep` and `messaging_daemon_accounts`: what the shared
   daemon's upkeep keeps between passes, whichever process runs it, and which
-  accounts on the daemon a link of Switch's made, kept apart from any
-  workspace. Global for the same reason.
+  accounts on the daemon a link of Switch's made, or Switch ended without
+  the daemon deleting them, kept apart from any workspace. Global for the
+  same reason.
 - A partial unique index on `messaging_installs`: one active Signal install
   per workspace.
 
@@ -178,6 +179,7 @@ def upgrade() -> None:
         sa.Column("appeared_after", sa.DateTime(timezone=True), nullable=True),
         sa.Column("linked_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("missing_since", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("delete_on_sight_since", sa.DateTime(timezone=True), nullable=True),
         sa.PrimaryKeyConstraint("daemon", "aci"),
     )
 

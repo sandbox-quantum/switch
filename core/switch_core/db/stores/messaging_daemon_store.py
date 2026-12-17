@@ -9,7 +9,8 @@ Switch's made. That last is also what lets the sweep delete an account a
 link left behind after the link's flow, or its whole workspace, is gone.
 Each outlives a listing or two that leave the account out, so an account
 the daemon failed to load as it started is neither new nor forgotten when
-it is back.
+it is back. One Switch ended while the daemon could not load it to delete
+it is kept however long it is left out, so the sweep deletes it on sight.
 
 Both tables are deployment-wide (`db/rls_ddl.py`, GLOBAL_TABLES): the session
 needs no workspace bound. Times are the database's, so every process agrees
@@ -54,7 +55,8 @@ class MessagingDaemonStore:
         with what was known of it, once no listing has named it for
         `forget_missing_after`: a daemon leaves out an account that failed
         its check as it started, whose files are still on its volume, and
-        lists it again once restarted. Named by a listing asked for after it
+        lists it again once restarted. Never one marked to delete on sight
+        (`mark_delete_on_sight`). Named by a listing asked for after it
         went missing, it is no longer missing, and keeps when it first
         showed up. One a link recorded after `listed_at` the listing was too
         early to see, and is neither.
@@ -127,6 +129,7 @@ class MessagingDaemonStore:
                 MessagingDaemonAccount.aci.not_in(sorted(accounts)),
                 MessagingDaemonAccount.missing_since
                 <= listed_at - forget_missing_after,
+                MessagingDaemonAccount.delete_on_sight_since.is_(None),
             )
         )
         await session.execute(
@@ -183,6 +186,7 @@ class MessagingDaemonStore:
                     "linked_at": func.now(),
                     "appeared_after": None,
                     "missing_since": None,
+                    "delete_on_sight_since": None,
                 },
             )
         )
@@ -190,19 +194,47 @@ class MessagingDaemonStore:
     async def note_deleted(
         self, session: AsyncSession, *, daemon: str, aci: str
     ) -> None:
-        """Note that Switch deleted the account from the daemon, now: no
+        """Note that the daemon deleted the account as Switch asked, now: no
         listing that leaves it out is news from here on, and it is forgotten
-        as one missing since now. Should the daemon have held it unloaded, so
-        that the deletion found nothing, a listing asked for later that
-        names it brings it back."""
+        as one missing since now, however long a listing has left it out
+        already. Any mark to delete it on sight goes."""
         await session.execute(
             update(MessagingDaemonAccount)
             .where(
                 MessagingDaemonAccount.daemon == daemon,
                 MessagingDaemonAccount.aci == aci,
-                MessagingDaemonAccount.missing_since.is_(None),
             )
-            .values(missing_since=func.now())
+            .values(missing_since=func.now(), delete_on_sight_since=None)
+        )
+
+    async def mark_delete_on_sight(
+        self, session: AsyncSession, *, daemon: str, aci: str
+    ) -> None:
+        """Note that Switch ended the account, now, and the daemon deleted
+        nothing: it could not load the account, and does not hold it loaded,
+        so its files may still be on its volume. The account is recorded as
+        one a link of Switch's made, which it is, and kept however long no
+        listing names it, so the sweep deletes it once one does. No listing
+        that leaves it out is news from here on."""
+        marked = insert(MessagingDaemonAccount).values(
+            daemon=daemon,
+            aci=aci,
+            linked_at=func.now(),
+            missing_since=func.now(),
+            delete_on_sight_since=func.now(),
+        )
+        await session.execute(
+            marked.on_conflict_do_update(
+                index_elements=["daemon", "aci"],
+                set_={
+                    "linked_at": func.coalesce(
+                        MessagingDaemonAccount.linked_at, func.now()
+                    ),
+                    "appeared_after": None,
+                    "missing_since": func.now(),
+                    "delete_on_sight_since": func.now(),
+                },
+            )
         )
 
     async def linked(

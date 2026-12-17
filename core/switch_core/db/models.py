@@ -3217,7 +3217,11 @@ class MessagingDaemonAccount(Base):
     `bridges/collaboration/signal/upkeep.py`): a daemon leaves out an account
     that failed its check as it started, and lists it again once restarted:
     back, it has not just shown up, and is still known to be Switch's if a
-    link of Switch's made it.
+    link of Switch's made it. Not one with `delete_on_sight_since`: Switch
+    ended the account then, but the daemon could not load it to delete it,
+    so its files may still be on the volume. That row stays however long
+    the daemon leaves the account out, and the mark goes once the sweep has
+    deleted the account, when the daemon lists it again.
     Deployment-wide (`db/rls_ddl.py`, GLOBAL_TABLES): the daemon's accounts
     are every workspace's, and the sweep must see them all.
     """
@@ -3236,6 +3240,9 @@ class MessagingDaemonAccount(Base):
         DateTime(timezone=True), nullable=True
     )
     missing_since: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    delete_on_sight_since: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
 

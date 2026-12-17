@@ -58,7 +58,7 @@ from switch_core.observability.catalogue import (
 from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 from tests.conftest import RLSHarness
 
-from .signal_fakes import FakeSignalCli
+from .signal_fakes import FakeAccount, FakeSignalCli
 from .signal_world import (
     ACI_A,
     ACI_B,
@@ -134,6 +134,22 @@ async def date_record(world: World, aci: str, ago: timedelta) -> None:
             )
         )
         await session.commit()
+
+
+async def date_missing(world: World, aci: str, ago: timedelta) -> None:
+    """Move when listings started leaving the account out back."""
+    async with world.harness.owner() as session:
+        await session.execute(
+            update(MessagingDaemonAccount)
+            .where(MessagingDaemonAccount.aci == aci)
+            .values(missing_since=MessagingDaemonAccount.missing_since - ago)
+        )
+        await session.commit()
+
+
+async def daemon_row(world: World, aci: str) -> MessagingDaemonAccount | None:
+    async with world.factory() as session:
+        return await session.get(MessagingDaemonAccount, ("server", aci))
 
 
 async def date_last_listing(world: World, ago: timedelta) -> None:
@@ -349,8 +365,7 @@ class TestAccountsSwitchDeleted:
     """An account Switch deleted from the daemon, that no workspace holds
     after: the daemon leaving it out is what Switch asked for, so nobody is
     told to look into it. What is known of it is kept as long as of any
-    account the daemon leaves out, should the daemon have held it unloaded,
-    so that the deletion found nothing."""
+    account the daemon leaves out, from the deletion on."""
 
     async def _linked(self, world: World, aci: str) -> None:
         world.fake.add_account(aci, NUMBER_A)
@@ -398,6 +413,132 @@ class TestAccountsSwitchDeleted:
 
         assert (await world.upkeep.run_once()).left_out == []
         assert ACI_A in await linked_by_switch(world)
+
+    async def test_and_forgotten_once_it_has_been_gone_a_while(
+        self, world: World
+    ) -> None:
+        """Deleted as asked, nothing is kept of it past `KEPT_MISSING`."""
+        await self._linked(world, ACI_A)
+        await world.installer.release(external_workspace_id=ACI_A)
+        await world.upkeep.run_once()
+        assert ACI_A in await linked_by_switch(world)
+
+        await date_missing(world, ACI_A, KEPT_MISSING)
+        await world.upkeep.run_once()
+
+        assert await daemon_row(world, ACI_A) is None
+
+
+#: What signal-cli 0.14.11 answers `deleteLocalAccountData` for an account
+#: whose files it could not load.
+_COULD_NOT_LOAD = (-32602, "Failed to load the given account", None)
+
+
+class TestAccountsTheDaemonCouldNotDelete:
+    """Switch ended an account the daemon held unloaded and could not load
+    to delete, so its files may still be on the volume: never forgotten,
+    however long the daemon leaves it out, and deleted once the daemon lists
+    it again."""
+
+    async def _disconnected_unloaded(self, world: World) -> FakeAccount:
+        """Workspace A's account, which the daemon stopped listing, then
+        could not load when its install was disconnected; the account's
+        files, for the daemon to load again."""
+        world.fake.add_account(ACI_A, NUMBER_A)
+        async with world.factory() as session:
+            await world.daemon_accounts.record_linked(
+                session, daemon="server", aci=ACI_A
+            )
+            await session.commit()
+        install_id = await world.install(world.tenant_a, ACI_A, user_id=world.admin_a)
+        await world.upkeep.run_once()
+        unloaded = world.fake.accounts.pop(ACI_A)
+        assert (await world.upkeep.run_once()).missing == [ACI_A]
+
+        world.fake.answer("deleteLocalAccountData", error=_COULD_NOT_LOAD)
+        assert await world.installer.release(external_workspace_id=ACI_A)
+        async with tenant_session(world.factory, world.tenant_a) as session:
+            await world.installs.end(
+                session, install_id=install_id, status=INSTALL_DISCONNECTED
+            )
+            await session.commit()
+        return unloaded
+
+    async def test_it_is_not_forgotten_however_long_it_is_left_out(
+        self, world: World
+    ) -> None:
+        await self._disconnected_unloaded(world)
+        await date_missing(world, ACI_A, KEPT_MISSING + timedelta(days=30))
+
+        done = await world.upkeep.run_once()
+
+        assert done.left_out == [], "Switch ended it: no news"
+        assert ACI_A in await linked_by_switch(world)
+
+    async def test_listed_again_it_is_deleted_and_the_mark_goes(
+        self, world: World, registry: MetricsRegistry
+    ) -> None:
+        account = await self._disconnected_unloaded(world)
+        await date_missing(world, ACI_A, KEPT_MISSING + timedelta(days=30))
+        await world.upkeep.run_once()
+
+        world.fake.accounts[ACI_A] = account
+        await date_record(world, ACI_A, timedelta(hours=2))
+        done = await world.upkeep.run_once()
+
+        assert done.deleted_abandoned == [ACI_A]
+        assert ACI_A not in world.fake.accounts
+        assert deletions(registry) == {"abandoned_link": 1}
+        row = await daemon_row(world, ACI_A)
+        assert row is not None and row.delete_on_sight_since is None
+
+    async def test_one_the_sweep_could_not_load_is_kept_the_same_way(
+        self,
+        world: World,
+        registry: MetricsRegistry,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The daemon restarted between the pass's listing and its deletion,
+        and could not load the account: not counted as deleted, the operator
+        warned, and deleted once it is listed again."""
+        world.fake.add_account(ACI_A, None)
+        await world.ended_flow(world.tenant_a, ACI_A, user_id=world.admin_a)
+        unloaded: list[FakeAccount] = []
+        delete = world.upkeep._daemon.delete_local_account_data
+
+        async def restarted_first(account: str) -> str:
+            if not unloaded:
+                unloaded.append(world.fake.accounts.pop(account))
+                world.fake.answer("deleteLocalAccountData", error=_COULD_NOT_LOAD)
+            return await delete(account)
+
+        monkeypatch.setattr(
+            world.upkeep._daemon, "delete_local_account_data", restarted_first
+        )
+        caplog.set_level(logging.WARNING, logger=upkeep_module.__name__)
+
+        done = await world.upkeep.run_once()
+
+        assert done.deleted_abandoned == []
+        assert deletions(registry) == {}
+        [warning] = [
+            record.getMessage()
+            for record in caplog.records
+            if record.levelno == logging.WARNING and ACI_A in record.getMessage()
+        ]
+        step = re.search(r"'(An account missing from the daemon)'", warning)
+        assert step, warning
+        assert f"\n### {step[1]}\n" in _SIGNAL_DOCS.read_text()
+        row = await daemon_row(world, ACI_A)
+        assert row is not None and row.delete_on_sight_since is not None
+        await date_missing(world, ACI_A, KEPT_MISSING + timedelta(days=30))
+        await world.upkeep.run_once()
+        assert ACI_A in await linked_by_switch(world)
+
+        world.fake.accounts[ACI_A] = unloaded[0]
+        await date_record(world, ACI_A, timedelta(hours=2))
+        assert (await world.upkeep.run_once()).deleted_abandoned == [ACI_A]
 
 
 class TestAbandonedLinks:
@@ -607,14 +748,14 @@ class TestDeletingAbandonedAccounts:
         seen: list[object] = []
         delete = world.upkeep._daemon.delete_local_account_data
 
-        async def deleting(account: str) -> None:
+        async def deleting(account: str) -> str:
             lease = await world.lease()
             seen.append(None if lease is None else lease.holder)
             with pytest.raises(LinkBusy, match="tidying up"):
                 await world.links.start(
                     tenant_id=world.tenant_b, user_id=world.admin_b, target=None
                 )
-            await delete(account)
+            return await delete(account)
 
         monkeypatch.setattr(world.upkeep._daemon, "delete_local_account_data", deleting)
 

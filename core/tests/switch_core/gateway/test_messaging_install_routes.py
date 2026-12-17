@@ -103,9 +103,6 @@ class _Service:
     def platforms(self) -> list[str]:
         return ["signal", "slack", "telegram"]
 
-    def left_behind(self, platform: str) -> str | None:
-        return self.left.get(platform)
-
     def installer(self, platform: str) -> Any:
         if platform not in self.platforms():
             raise MessagingInstallError(f"no {platform} app")
@@ -147,7 +144,8 @@ class _Service:
         """Ended, a chat lets go of its room, as `chat_rooms` then says."""
         self.disconnected.append(install_id)
         self.rooms.pop(install_id, None)
-        return next(i for i in self.installs if i.id == install_id)
+        ended = next(i for i in self.installs if i.id == install_id)
+        return SimpleNamespace(install=ended, left_behind=self.left.get(ended.platform))
 
 
 @dataclass
