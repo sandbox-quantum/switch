@@ -20,7 +20,7 @@ connection's install holds the account by then.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import datetime
 from typing import ClassVar
 
@@ -47,8 +47,9 @@ from switch_core.bridges.collaboration.signal.daemon import (
     SignalDaemonError,
     normalize_aci,
 )
-from switch_core.db.models import CollaborationBridge
+from switch_core.db.models import CollaborationBridge, MessagingInstall
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.messaging_install_store import MessagingInstallStore
 from switch_core.db.tenant_lookup import tenant_of_messaging_install
 
@@ -100,6 +101,27 @@ def overdue_unconfirmed_account(
     return aci if issued_at < overdue_before else None
 
 
+def bridge_for_unpointed_install(
+    bridges: Iterable[CollaborationBridge], install: MessagingInstall
+) -> str | None:
+    """The connection an install that points at no bridge yet is to point
+    at: the newest on the official app reading the install's account that
+    was made since the install was, as the install flow makes it. One made
+    before is an earlier install's, left behind. None while there is none."""
+    made_since = [
+        bridge
+        for bridge in bridges
+        if bridge.type == PLATFORM
+        and (bridge.connection_config or {}).get("event_delivery") == "shared"
+        and normalize_aci(str((bridge.connection_config or {}).get("account")))
+        == install.external_workspace_id
+        and bridge.created_at >= install.installed_at
+    ]
+    if not made_since:
+        return None
+    return max(made_since, key=lambda bridge: bridge.created_at).id
+
+
 def account_grant(account: SignalAccount) -> InstallGrant:
     """A linked account in the shape the rest of an install takes. The
     number rides in `platform_data` only as far as the connection config;
@@ -129,6 +151,7 @@ class SignalInstaller(MessagingAppInstaller):
         self._daemon = daemon
         self._session_factory = session_factory
         self._installs = installs
+        self._bridges = CollaborationBridgeStore()
 
     @property
     def daemon(self) -> SignalDaemon:
@@ -236,10 +259,10 @@ class SignalInstaller(MessagingAppInstaller):
     ) -> AccountHolder:
         """Who holds `account` now, as `tenant_id`'s connection `bridge_id`
         sees it: that connection, while its tenant's live install of the
-        account points at it, or at no bridge yet, as while the install flow
-        registers it (the start guard's rule); nobody; or another connection.
-        Read across workspaces, since the account can be linked into
-        another."""
+        account points at it, or points at no bridge yet and is to point at
+        this one (`bridge_for_unpointed_install`), as while the install flow
+        registers it; nobody; or another connection. Read across workspaces,
+        since the account can be linked into another."""
         aci = normalize_aci(account)
         if aci is None:
             raise ValueError(f"Not a Signal account ACI: {account!r}")
@@ -252,9 +275,14 @@ class SignalInstaller(MessagingAppInstaller):
             install = await self._installs.get_for_workspace(
                 session, platform=PLATFORM, external_workspace_id=aci
             )
-        if install is None:
-            return "nobody"
-        if install.bridge_id in (None, bridge_id):
+            if install is None:
+                return "nobody"
+            if install.bridge_id is None:
+                bridges = await self._bridges.get_all(session)
+                if bridge_for_unpointed_install(bridges, install) == bridge_id:
+                    return "this_connection"
+                return "another_connection"
+        if install.bridge_id == bridge_id:
             return "this_connection"
         return "another_connection"
 

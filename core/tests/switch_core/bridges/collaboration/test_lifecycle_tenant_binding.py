@@ -769,6 +769,64 @@ async def test_forget_human_builds_nothing_for_a_platform_that_keeps_no_one(
     assert built == []
 
 
+async def _bridge_of_type(
+    session_factory: async_sessionmaker[AsyncSession], bridge_type: str
+) -> tuple[str, str]:
+    tenant_id = f"tenant-{uuid.uuid4().hex[:8]}"
+    async with session_factory() as session:
+        await _make_tenant(session, tenant_id)
+        bridge_id, _ = await _make_bridge(session, tenant_id=tenant_id)
+        bridge = await session.get(CollaborationBridge, bridge_id)
+        assert bridge is not None
+        bridge.type = bridge_type
+        await session.commit()
+    return tenant_id, bridge_id
+
+
+@pytest.mark.no_ambient_tenant
+async def test_forget_human_is_done_for_a_platform_not_offered_that_keeps_no_one(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A Zulip connection left over from when the server offered Zulip
+    never runs, and Zulip keeps nothing for Switch to forget: erasing one of
+    its people is done, not refused."""
+    tenant_id, bridge_id = await _bridge_of_type(session_factory, "zulip")
+    svc = _service(session_factory)
+
+    with tenant_scope(tenant_id):
+        await svc.forget_human(bridge_id, "ext-1", "@u:test")
+
+
+@pytest.mark.no_ambient_tenant
+async def test_forget_human_fails_for_a_platform_not_offered_that_keeps_people(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A Signal connection on a server that no longer offers Signal: the
+    account still knows the person, and nothing here can reach it."""
+    tenant_id, bridge_id = await _bridge_of_type(session_factory, "signal")
+    svc = _service(session_factory)
+
+    with (
+        tenant_scope(tenant_id),
+        pytest.raises(RuntimeError, match="doesn't offer"),
+    ):
+        await svc.forget_human(bridge_id, SIGNAL_PERSON, "@u:test")
+
+
+@pytest.mark.no_ambient_tenant
+async def test_forget_human_fails_for_a_type_this_build_does_not_know(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    tenant_id, bridge_id = await _bridge_of_type(session_factory, "carrierpigeon")
+    svc = _service(session_factory)
+
+    with (
+        tenant_scope(tenant_id),
+        pytest.raises(ValueError, match="Unknown bridge type"),
+    ):
+        await svc.forget_human(bridge_id, "ext-1", "@u:test")
+
+
 @pytest.mark.no_ambient_tenant
 async def test_register_scopes_session_and_bridge_to_tenant() -> None:
     session = MagicMock()

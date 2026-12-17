@@ -358,7 +358,12 @@ class TestErasing:
         assert audit == [
             (
                 "person_erasure.completed",
-                {"messages_deleted": 3, "files_deleted": 1, "identities_erased": 1},
+                {
+                    "messages_deleted": 3,
+                    "files_deleted": 1,
+                    "identities_erased": 1,
+                    "left_on_platform": 0,
+                },
             )
         ]
 
@@ -459,6 +464,78 @@ class TestErasing:
         async with session_factory() as session:
             assert await session.get(ExternalUser, ids[0]) is None
             assert await session.get(ExternalUser, ids[1]) is None
+
+    async def test_an_erasure_left_on_the_platform_is_still_audited_as_done_in_switch(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """The audit log is the record of erasures: one that erased everything
+        in Switch is in it, saying how many identities the platform still
+        has, though the request failed for that."""
+
+        class _BrokenBridges(_Bridges):
+            async def forget_human(self, *args: str) -> None:
+                raise RuntimeError("daemon unreachable")
+
+        async with session_factory() as session:
+            person = await _person(session, await _bridge(session), "ana")
+            room = await _room(session, "r")
+            await _say(session, room, await _client_of(session, person), "$a")
+            await session.commit()
+            person_id = person.id
+        erasure_id = await _queue(session_factory, [person_id])
+
+        finished = await ErasureService(
+            session_factory, _Clients(), _BrokenBridges()
+        ).work_once(datetime.now(UTC))
+
+        assert finished is not None
+        assert finished.state == "failed"
+        assert finished.error is not None
+        assert "Acme Slack connection could not forget" in finished.error
+        async with session_factory() as session:
+            audit = (
+                await session.execute(
+                    select(AuditEvent.action, AuditEvent.details).where(
+                        AuditEvent.target_id == erasure_id
+                    )
+                )
+            ).all()
+        assert audit == [
+            (
+                "person_erasure.completed",
+                {
+                    "messages_deleted": 1,
+                    "files_deleted": 0,
+                    "identities_erased": 1,
+                    "left_on_platform": 1,
+                },
+            )
+        ]
+
+    async def test_an_erasure_that_failed_in_switch_is_not_audited_as_done(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            person = await _person(session, await _bridge(session), "ana")
+            await session.commit()
+            person_id = person.id
+        erasure_id = await _queue(session_factory, [person_id])
+
+        finished = await ErasureService(
+            session_factory, _Clients(fail_on_stop=True), _Bridges()
+        ).work_once(datetime.now(UTC))
+
+        assert finished is not None and finished.state == "failed"
+        async with session_factory() as session:
+            completed = await session.scalar(
+                select(func.count())
+                .select_from(AuditEvent)
+                .where(
+                    AuditEvent.target_id == erasure_id,
+                    AuditEvent.action == "person_erasure.completed",
+                )
+            )
+        assert completed == 0
 
     async def test_a_request_left_running_by_a_dead_process_is_finished(
         self, session_factory: async_sessionmaker[AsyncSession]

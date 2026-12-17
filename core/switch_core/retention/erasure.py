@@ -102,6 +102,11 @@ class ErasureService:
         that is the only place it is said. Counts are added in the
         transaction that did the work, so a request resumed after a restart
         reports everything it deleted.
+
+        Once everything in Switch is erased the audit log records the
+        request as completed, with its counts and the number of identities
+        whose platform still has what it kept about them
+        (`left_on_platform`), even when that is what failed it.
         """
         tenant_id = require_tenant_id()
         async with tenant_session(self._sessions, tenant_id) as db, db.begin():
@@ -148,13 +153,14 @@ class ErasureService:
                 tenant_id,
             )
             error = error or f"{type(exc).__name__}: {exc}"
+        erased_from_switch = error is None
         if left_on_platform:
             said = list(dict.fromkeys(left_on_platform))
             error = " ".join([*([error] if error else []), *said])
 
         async with tenant_session(self._sessions, tenant_id) as db, db.begin():
             finished = await self._erasures.finish(db, erasure.id, error=error)
-            if error is None:
+            if erased_from_switch:
                 await record_audit_event(
                     db,
                     tenant_id=tenant_id,
@@ -166,6 +172,7 @@ class ErasureService:
                         "messages_deleted": finished.messages_deleted,
                         "files_deleted": finished.files_deleted,
                         "identities_erased": finished.identities_erased,
+                        "left_on_platform": len(left_on_platform),
                     },
                 )
         if error is None:
