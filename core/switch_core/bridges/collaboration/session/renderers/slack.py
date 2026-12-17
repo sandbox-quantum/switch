@@ -1346,19 +1346,15 @@ def render_activity_plan(
     both of the two it replaced, and the second of those was a status line that
     appeared before the turn had done anything.
     """
-    title = _truncate(
-        _activity_title(
-            items, turn, elapsed_seconds=elapsed_seconds, awaiting=awaiting
-        ),
-        _MAX_PLAN_TITLE,
+    header, cards = _status(
+        items, turn, finished_order, elapsed_seconds, awaiting, step_seconds or {}
     )
+    title = _truncate(header, _MAX_PLAN_TITLE)
     blocks: list[dict[str, Any]] = [
         {
             "type": "plan",
             "title": title,
-            "tasks": _now_cards(
-                items, turn, finished_order, elapsed_seconds, step_seconds or {}
-            ),
+            "tasks": cards,
         }
     ]
     _fit_details(blocks, _MAX_POST_BYTES)
@@ -1427,20 +1423,16 @@ def render_activity_stream(
     draws its blocks, and the title of a plan with no cards in it draws nothing
     — so there is no invisible header left behind by dropping it.
     """
-    title = _truncate(
-        _activity_title(
-            items, turn, elapsed_seconds=elapsed_seconds, awaiting=awaiting
-        ),
-        _MAX_PLAN_TITLE,
+    header, cards = _status(
+        items, turn, finished_order, elapsed_seconds, awaiting, step_seconds or {}
     )
+    title = _truncate(header, _MAX_PLAN_TITLE)
     blocks: list[dict[str, Any]] = [
         {
             "type": "plan",
             "block_id": STREAM_SLOTS[0],
             "title": title,
-            "tasks": _now_cards(
-                items, turn, finished_order, elapsed_seconds, step_seconds or {}
-            ),
+            "tasks": cards,
         }
     ]
     _fit_details(blocks, _MAX_STREAM_BYTES)
@@ -1747,6 +1739,7 @@ class _Task:
     failed: bool = False
     seconds: float | None = None
     details: str | None = None
+    background: bool = False
 
 
 def _minutes(seconds: float | None) -> str | None:
@@ -1807,6 +1800,7 @@ def _status_tasks(
             "Waiting",
             active=True,
             seconds=seconds,
+            background=True,
             details=_task_details(starter) if starter else None,
         )
         active.append((position.get(starter.item_id, -1) if starter else -1, task))
@@ -1887,17 +1881,61 @@ def _hidden_tasks(tasks: list[_Task]) -> dict[str, Any]:
     return _rich_text("\n".join(lines))
 
 
-def _now_cards(
+def _status(
     items: list[Item],
     turn: TurnUpsert,
     finished_order: tuple[str, ...],
     elapsed_seconds: float | None,
+    awaiting: str | None,
     step_seconds: dict[str, float],
-) -> list[dict[str, Any]]:
-    """What the expanded status shows: one card per task (`_status_tasks`),
-    the first ten of them, then a count of those left out, then the turn's
-    own card (`_turn_card`)."""
+) -> tuple[str, list[dict[str, Any]]]:
+    """The status's header and its cards.
+
+    While any task is at work, the header names the most recent one, a
+    foreground task before one in the background: how long it has run in
+    whole minutes once it has run one, or that it is waiting if it is in the
+    background and has run a minute, then how many others are at work. That
+    task is then not repeated at the top of the list. With nothing at work the
+    header is what the agent is doing (`_activity_title`).
+    """
     active, done = _status_tasks(items, turn, finished_order, step_seconds)
+    lead = next((task for task in active if not task.background), None) or next(
+        iter(active), None
+    )
+    if lead is None:
+        header = _activity_title(
+            items, turn, elapsed_seconds=elapsed_seconds, awaiting=awaiting
+        )
+        return header, _now_cards(
+            items, turn, active, done, elapsed_seconds, tasks=len(active) + len(done)
+        )
+    parts = [lead.title]
+    if lead.background:
+        if lead.seconds is not None and lead.seconds >= 60:
+            parts.append("Waiting")
+    elif minutes := _minutes(lead.seconds):
+        parts.append(minutes)
+    if len(active) > 1:
+        parts.append(f"{len(active) - 1} more")
+    listed = active[1:] if active[0] is lead else active
+    cards = _now_cards(
+        items, turn, listed, done, elapsed_seconds, tasks=len(active) + len(done)
+    )
+    return " · ".join(parts), cards
+
+
+def _now_cards(
+    items: list[Item],
+    turn: TurnUpsert,
+    active: list[_Task],
+    done: list[_Task],
+    elapsed_seconds: float | None,
+    *,
+    tasks: int,
+) -> list[dict[str, Any]]:
+    """What the expanded status shows: one card per task, the first ten of
+    them, then a count of those left out, then the turn's own card
+    (`_turn_card`), which counts `tasks`."""
     shown_active = active[:_TASKS_SHOWN]
     shown_done = done[: _TASKS_SHOWN - len(shown_active)]
     cards = [_task_card(task) for task in [*shown_active, *shown_done]]
@@ -1931,7 +1969,14 @@ def _now_cards(
                 "details": _hidden_tasks(more_done),
             }
         )
-    cards.append(_turn_card(items, turn, elapsed_seconds, len(active) + len(done)))
+    cards.append(
+        _turn_card(
+            items,
+            turn,
+            elapsed_seconds,
+            tasks,
+        )
+    )
     return cards
 
 
