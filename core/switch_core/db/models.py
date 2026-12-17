@@ -3221,7 +3221,8 @@ class MessagingDaemonAccount(Base):
     ended the account then, but the daemon could not load it to delete it,
     so its files may still be on the volume. That row stays however long
     the daemon leaves the account out, and the mark goes once the sweep has
-    deleted the account, when the daemon lists it again.
+    deleted the account: when the daemon lists it again, or by asking the
+    daemon again while it does not.
     Deployment-wide (`db/rls_ddl.py`, GLOBAL_TABLES): the daemon's accounts
     are every workspace's, and the sweep must see them all.
     """

@@ -15,7 +15,7 @@ Each pass:
    making one: it is given the connection its account's install has, or
    failed. One whose connection was made and since disconnected is left as
    it is. Where the server runs no daemon of its own, the pass then prunes
-   ended links (step 6) and stops.
+   ended links (step 7) and stops.
 2. **Checks the installed accounts are on the daemon.** An installed account
    the daemon does not list may only have failed its check as the daemon
    started, so the first miss is the operator's: an error in the log and a
@@ -34,9 +34,10 @@ Each pass:
    first goes (step 2 tells them of installed ones): a warning naming it,
    since the record that a link of Switch's made it is what lets step 4
    delete it once it is back. Not one Switch deleted (a disconnect, a link
-   it stopped waiting on, steps 4 and 5), which counts as missing from then
+   it stopped waiting on, steps 4 to 6), which counts as missing from then
    on. One Switch ended that the daemon could not load to delete is never
-   forgotten: step 4 deletes it whenever the daemon lists it again.
+   forgotten: step 4 deletes it whenever the daemon lists it again, and
+   step 6 asks the daemon again while it does not.
 4. **Deletes what Switch linked and nothing uses**, holding the daemon's link
    lease throughout, so no link starts while it decides and deletes, and
    under the security model's rules:
@@ -59,9 +60,9 @@ Each pass:
      new link starts meanwhile;
    - never on a pass whose reads look partial: the daemon listing an entry
      with no ACI, or a workspace that could not be read;
-   - and never more than `MAX_DELETIONS_PER_PASS` in a pass, counting step 5
-     too: more due than that deletes the longest due and logs an error, and
-     later passes delete the rest.
+   - and never more than `MAX_DELETIONS_PER_PASS` in a pass, counting steps
+     5 and 6 too: more due than that deletes the longest due and logs an
+     error, and later passes delete the rest.
 5. **Deletes accounts never confirmed from their phone** (the adapter's
    `CONFIRMATION_DEADLINE`): someone may have linked a personal Signal, and
    our copy of it is what receives their messages. Only where the account's
@@ -70,7 +71,14 @@ Each pass:
    (`UNCONFIRMED_DELETED_AT`) and the connection stays, telling its admin to
    disconnect and start over; linking the same account again into it is
    refused, since its code would still be overdue.
-6. **Prunes ended links** after `ENDED_FLOW_RETENTION`, except an official
+6. **Asks again to delete accounts Switch ended that the daemon could not
+   delete**, while the daemon leaves them out, under step 4's lease, its
+   check that no workspace installed the account, and its cap: each at most
+   once every `ASK_AGAIN_AFTER`. signal-cli deletes the account's files once
+   it can open them, and where they are gone (an operator moved them off
+   the volume) makes an empty account and deletes that, so either way the
+   account is deleted and forgotten like any other Switch deleted.
+7. **Prunes ended links** after `ENDED_FLOW_RETENTION`, except an official
    one whose account is still on the daemon.
 """
 
@@ -145,10 +153,10 @@ HEARTBEAT_STALE = timedelta(seconds=60)
 #: How long after its link ended an account nothing uses is left alone.
 ORPHAN_GRACE = timedelta(hours=1)
 
-#: The most accounts one pass deletes, of both kinds together. More due at
-#: once is not what abandoned links and forgotten confirmations look like, so
-#: the pass deletes the longest due, logs an error, and leaves the rest to
-#: later passes.
+#: The most accounts one pass deletes, of both kinds together, and asks
+#: again to delete. More due at once is not what abandoned links and
+#: forgotten confirmations look like, so the pass deletes the longest due,
+#: logs an error, and leaves the rest to later passes.
 MAX_DELETIONS_PER_PASS = 3
 
 #: How long an official link may stay linked naming no connection before its
@@ -179,6 +187,10 @@ ATTRIBUTE_FOR = timedelta(minutes=15)
 #: until it is deleted.
 KEPT_MISSING = ENDED_FLOW_RETENTION
 
+#: How long after Switch last asked the daemon to delete an account it could
+#: not that a pass asks again, while the daemon leaves the account out.
+ASK_AGAIN_AFTER = timedelta(hours=1)
+
 #: How long a pass holds the daemon's link lease while it deletes.
 SWEEP_LEASE_TTL = timedelta(minutes=2)
 
@@ -206,6 +218,7 @@ class UpkeepPass:
     daemon_busy: bool = False
     deleted_abandoned: list[str] = field(default_factory=list)
     deleted_unconfirmed: list[str] = field(default_factory=list)
+    deleted_unlisted: list[str] = field(default_factory=list)
     deferred: list[str] = field(default_factory=list)
     pruned_links: int = 0
 
@@ -219,7 +232,7 @@ class _Install:
     platform_data: Mapping[str, object]
 
 
-_Reason = Literal["abandoned_link", "unconfirmed"]
+_Reason = Literal["abandoned_link", "unconfirmed", "delete_on_sight"]
 
 
 @dataclass(frozen=True)
@@ -587,12 +600,15 @@ class SignalUpkeep:
                         "looked partial; deleting nothing this pass"
                     )
                     return
-            await self._delete(
+            candidates = [
+                *await self._abandoned(listing, installs, done),
+                *await self._unconfirmed(listing, installs),
+            ]
+            await self._delete(daemon, candidates, done)
+            await self._ask_again(
                 daemon,
-                [
-                    *await self._abandoned(listing, installs, done),
-                    *await self._unconfirmed(listing, installs),
-                ],
+                listing,
+                MAX_DELETIONS_PER_PASS - min(len(candidates), MAX_DELETIONS_PER_PASS),
                 done,
             )
         finally:
@@ -868,11 +884,14 @@ class SignalUpkeep:
                     await session.commit()
                 logger.warning(
                     "The server's Signal daemon deleted nothing of Signal account "
-                    "%s (%s): it no longer holds the account and could not load "
-                    "it, so its keys may still be on the daemon's volume. It is "
-                    "deleted once the daemon lists it again; to delete it sooner, "
-                    "see the Signal docs' operator runbook, 'An account missing "
-                    "from the daemon'.",
+                    "%s (%s): it could not open the account's files, so its keys "
+                    "may still be on the daemon's volume, and its next restart "
+                    "may fail on them for every workspace. Remove them by hand "
+                    "as in the Signal docs' operator runbook, 'A corrupt account "
+                    "stops the daemon', and see 'An account missing from the "
+                    "daemon' there; a restart is enough only if the failure was "
+                    "transient. Switch keeps asking the daemon to delete the "
+                    "account until it does.",
                     candidate.aci,
                     candidate.reason,
                 )
@@ -895,6 +914,70 @@ class SignalUpkeep:
                 "Deleted Signal account %s from the server's daemon (%s)",
                 candidate.aci,
                 candidate.reason,
+            )
+
+    async def _ask_again(
+        self,
+        daemon: SignalDaemon,
+        listing: AccountListing,
+        room: int,
+        done: UpkeepPass,
+    ) -> None:
+        """Ask the daemon again to delete each account Switch ended that it
+        could not delete then and that the listing leaves out, at most once
+        every `ASK_AGAIN_AFTER` each and `room` in all, the longest unasked
+        first. Each is marked again as it is asked, so a pass that stops
+        midway, or finds it installed, leaves it for later. Deleted, it is
+        forgotten like any other Switch deleted. The daemon still deleting
+        nothing is not news: the operator was warned when it first did."""
+        if room <= 0:
+            return
+        present = {account.aci for account in listing.accounts}
+        async with self._session_factory() as session:
+            marked = await self._accounts.marked_to_delete(
+                session, daemon=SERVER_DAEMON, unasked_for=ASK_AGAIN_AFTER
+            )
+        for aci in [aci for aci in marked if aci not in present][:room]:
+            async with self._session_factory() as session:
+                await self._accounts.mark_delete_on_sight(
+                    session, daemon=SERVER_DAEMON, aci=aci
+                )
+                await session.commit()
+            candidate = _Deletion(
+                aci=aci, reason="delete_on_sight", due_at=datetime.now(UTC), holder=None
+            )
+            if not await self._still_due(candidate):
+                continue
+            try:
+                deletion = await daemon.delete_local_account_data(aci)
+            except (SignalDaemonError, httpx.HTTPError):
+                logger.exception(
+                    "Could not ask the server's Signal daemon again to delete "
+                    "Signal account %s, which Switch ended; asking again in %s",
+                    aci,
+                    ASK_AGAIN_AFTER,
+                )
+                continue
+            if deletion == "not_held":
+                logger.info(
+                    "The server's Signal daemon still deleted nothing of Signal "
+                    "account %s, which Switch ended; asking again in %s",
+                    aci,
+                    ASK_AGAIN_AFTER,
+                )
+                continue
+            async with self._session_factory() as session:
+                await self._accounts.note_deleted(
+                    session, daemon=SERVER_DAEMON, aci=aci
+                )
+                await session.commit()
+            done.deleted_unlisted.append(aci)
+            metrics().increment(SIGNAL_ACCOUNTS_DELETED, {"reason": candidate.reason})
+            logger.warning(
+                "The server's Signal daemon deleted Signal account %s, which "
+                "Switch ended when the daemon could not delete it: nothing of "
+                "it is left on the daemon's volume",
+                aci,
             )
 
     async def _still_due(self, candidate: _Deletion) -> bool:

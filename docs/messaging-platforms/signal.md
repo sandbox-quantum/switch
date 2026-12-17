@@ -369,9 +369,9 @@ offered.
 Disconnect the connection in Switch Console or the dashboard.
 
 - **Official app:** Switch deletes the account from the server's daemon: its
-  keys, sessions and messages. If the daemon can't load the account to delete
-  it, Switch says so when you disconnect, and deletes it once the daemon
-  loads it again.
+  keys, sessions and messages. If the daemon can't open the account's files
+  to delete them, Switch says so when you disconnect, and Switch or the
+  server's operator deletes it.
 - **Your own daemon:** the account stays on your daemon, still linked to the
   phone.
 
@@ -535,16 +535,20 @@ the account failed to load, restart the daemon within that time: after it,
 Switch no longer deletes an account its own links left behind when the
 daemon loads it again.
 
-An account Switch asked the daemon to delete, on a disconnect or in its
-upkeep, that the daemon couldn't is the exception. The daemon didn't hold it
-loaded and couldn't load it to delete it, so its files may still be on the
-volume. switch-core logs a warning naming its ACI, and a disconnect still
-ends the install and tells the admin. Switch keeps that account however long
-the daemon leaves it out, and deletes it once the daemon lists it again. To
-delete it sooner, look it up as below: restart the daemon if it failed its
-check as it started, and otherwise remove its files by hand as in
+An account Switch asked the daemon to delete, on a disconnect, after a link
+it discarded or in its upkeep, that the daemon couldn't is the exception. The
+daemon couldn't open the account's files to delete them, so they may still be
+on the volume, and the daemon's next restart may fail on them for every
+workspace. switch-core logs a warning naming its ACI, and a disconnect still
+ends the install and tells the admin. Remove the files by hand as in
 [A corrupt account stops the daemon](#a-corrupt-account-stops-the-daemon),
-steps 1 to 4.
+steps 1 to 4, finding the account's entry in `accounts.json` by its ACI. A
+restart is enough only if the failure was transient, such as a lock on the
+files held for a moment. Switch keeps that account however long the daemon
+leaves it out, and keeps asking the daemon to delete it: about once an hour,
+and when the daemon lists it. Once the files can be opened they are deleted,
+and once they are gone there is nothing left to delete, and Switch forgets
+the account.
 
 The daemon's log won't show that ACI. `--scrub-log` masks numbers and ids to
 their last two digits or characters, and signal-cli names an account by its

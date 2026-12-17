@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -45,9 +46,11 @@ from switch_core.bridges.collaboration.signal.linking import (
     OWN_LINKS_PER_HOUR,
     SignalLinks,
 )
+from switch_core.bridges.collaboration.signal.upkeep import KEPT_MISSING
 from switch_core.db.models import (
     AuditEvent,
     CollaborationBridge,
+    MessagingDaemonAccount,
     MessagingLinkLease,
     TenantMember,
 )
@@ -86,6 +89,10 @@ from .signal_world import (
 )
 
 OWN_URL = "http://127.0.0.1:8080"
+
+#: What signal-cli 0.14.11 answers `deleteLocalAccountData` for an account
+#: whose files it could not load.
+_COULD_NOT_LOAD = (-32602, "Failed to load the given account", None)
 REMOVE_DEVICE = (
     "Switch removed what this link made, so remove the new “Switch” device "
     "under Linked devices on the phone."
@@ -622,6 +629,68 @@ class TestCancelling:
         assert view.error == (
             f"The phone finished linking after this link ended. {REMOVE_DEVICE}"
         )
+
+    async def test_one_the_daemon_could_not_delete_is_left_to_delete_on_sight(
+        self, world: World, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """signal-cli could not open the files of the account the cancelled
+        link made, and doesn't hold it: nothing was deleted. The operator is
+        warned by ACI alone, and the account is kept for the upkeep to
+        delete however long the daemon leaves it out."""
+        world.fake.link_gate = asyncio.Event()
+        world.fake.next_link = (ACI_A, NUMBER_A)
+        flow_id = await link(world, world.tenant_a, world.admin_a)
+        await world.fake.finishing.wait()
+        await world.links.cancel(tenant_id=world.tenant_a, flow_id=flow_id)
+        world.fake.answer("deleteLocalAccountData", error=_COULD_NOT_LOAD)
+        world.fake.answer("listAccounts", result=[])
+        caplog.set_level(logging.INFO, logger=linking_module.__name__)
+
+        world.fake.link_gate.set()
+        await world.settle()
+
+        assert world.fake.sent("deleteLocalAccountData") == [
+            {"ignoreRegistered": True, "account": ACI_A}
+        ]
+        async with world.factory() as session:
+            row = await session.get(MessagingDaemonAccount, ("server", ACI_A))
+        assert row is not None and row.delete_on_sight_since is not None
+        [warning] = [
+            record.getMessage()
+            for record in caplog.records
+            if record.levelno == logging.WARNING
+            and ACI_A in record.getMessage()
+            and "deleted nothing" in record.getMessage()
+        ]
+        assert NUMBER_A not in warning
+        assert re.findall(r"'([A-Z][^']+)'", warning) == [
+            "A corrupt account stops the daemon",
+            "An account missing from the daemon",
+        ], warning
+        assert not [
+            record
+            for record in caplog.records
+            if record.getMessage().startswith("Deleted Signal account")
+        ]
+
+        world.fake.accounts.pop(ACI_A)
+        async with world.harness.owner() as session:
+            await session.execute(
+                update(MessagingDaemonAccount)
+                .where(MessagingDaemonAccount.aci == ACI_A)
+                .values(
+                    missing_since=MessagingDaemonAccount.missing_since
+                    - KEPT_MISSING
+                    - timedelta(days=1)
+                )
+            )
+            await session.commit()
+        await world.upkeep.run_once()
+        async with world.factory() as session:
+            kept = await session.get(
+                MessagingDaemonAccount, ("server", ACI_A), populate_existing=True
+            )
+        assert kept is not None and kept.delete_on_sight_since is not None
 
     async def test_a_cancelled_link_refused_as_the_phone_finished_says_why(
         self, world: World

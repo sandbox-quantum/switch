@@ -1069,8 +1069,10 @@ SIGNAL_ACCOUNTS_MISSING = _spec(
     "phone never confirmed it is not counted. Only reported while the daemon "
     "answers.",
 )
-# `reason` is `abandoned_link` (linked by a flow that ended with no install)
-# or `unconfirmed` (never confirmed from its phone in time).
+# `reason` is `abandoned_link` (linked by a flow that ended with no install),
+# `unconfirmed` (never confirmed from its phone in time) or `delete_on_sight`
+# (ended by Switch when the daemon could not delete it, and deleted on asking
+# again while the daemon left it out).
 SIGNAL_ACCOUNTS_DELETED = _spec(
     "switch.signal.accounts.deleted",
     "sum",

@@ -10,7 +10,8 @@ link left behind after the link's flow, or its whole workspace, is gone.
 Each outlives a listing or two that leave the account out, so an account
 the daemon failed to load as it started is neither new nor forgotten when
 it is back. One Switch ended while the daemon could not load it to delete
-it is kept however long it is left out, so the sweep deletes it on sight.
+it is kept however long it is left out, until the sweep has deleted it: on
+sight, or by asking the daemon again now and then while it is left out.
 
 Both tables are deployment-wide (`db/rls_ddl.py`, GLOBAL_TABLES): the session
 needs no workspace bound. Times are the database's, so every process agrees
@@ -214,8 +215,10 @@ class MessagingDaemonStore:
         nothing: it could not load the account, and does not hold it loaded,
         so its files may still be on its volume. The account is recorded as
         one a link of Switch's made, which it is, and kept however long no
-        listing names it, so the sweep deletes it once one does. No listing
-        that leaves it out is news from here on."""
+        listing names it, so the sweep deletes it once one does, or once
+        asking again deletes it (`marked_to_delete`). No listing that leaves
+        it out is news from here on. Marked again as Switch asks again, the
+        mark is from then."""
         marked = insert(MessagingDaemonAccount).values(
             daemon=daemon,
             aci=aci,
@@ -234,6 +237,28 @@ class MessagingDaemonStore:
                     "missing_since": func.now(),
                     "delete_on_sight_since": func.now(),
                 },
+            )
+        )
+
+    async def marked_to_delete(
+        self, session: AsyncSession, *, daemon: str, unasked_for: timedelta
+    ) -> list[str]:
+        """The accounts marked to delete on sight (`mark_delete_on_sight`)
+        whose mark is older than `unasked_for` by the database's clock: the
+        ones Switch has not asked the daemon to delete for that long. The
+        longest unasked first."""
+        return list(
+            await session.scalars(
+                select(MessagingDaemonAccount.aci)
+                .where(
+                    MessagingDaemonAccount.daemon == daemon,
+                    MessagingDaemonAccount.delete_on_sight_since
+                    <= func.now() - unasked_for,
+                )
+                .order_by(
+                    MessagingDaemonAccount.delete_on_sight_since,
+                    MessagingDaemonAccount.aci,
+                )
             )
         )
 
