@@ -374,6 +374,10 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **A limit notice in one channel no longer silences another.** When a
+  bridge is at a limit its operator set, someone told so in one channel, or
+  in the app's direct chat, is now told in another channel too, at most once
+  per channel in the same interval.
 - **One stuck box removal no longer holds up every other.** The box operator
   lets go of a removal that hasn't moved on for 15 minutes and logs
   `Box operator ALERT: removal of <namespace> stuck: <reason>`, naming the

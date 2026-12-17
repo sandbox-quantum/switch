@@ -40,6 +40,7 @@ from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.messaging_event_store import MessagingEventReceiptStore
 from switch_core.db.stores.user_store import UserStore
 from tests.buddy_chat_rooms import BuddyChatBridges, room_service
+from tests.switch_core.bridges.collaboration.lobby_pacing import with_lobby_pacing
 
 from .dummy_platform.adapter import (
     DummyChatAdapter,
@@ -523,6 +524,45 @@ class TestUnlinkAccount:
         )
 
         assert adapter.answers[0][1] == NOT_LINKED
+
+    async def test_on_a_capped_app_naming_a_link_an_account_lacks_is_paced(
+        self, world: _World
+    ) -> None:
+        """Anyone can write to an app with a daily cap, and each answer goes
+        out from its one account: an account linked to nobody here is turned
+        down a few times a day, however the command is worded."""
+        bridge, adapter = _bridge(world)
+        adapter.lobby_notices_per_day = 20
+        with_lobby_pacing(bridge)
+
+        for n in range(5):
+            await CollaborationCore._handle_inbound_command(
+                bridge, _command("unlink-account", f"name {n}")
+            )
+
+        assert [text for _command_, text in adapter.answers] == [
+            f"⚠️ This account isn't linked to a Switch user called **name {n}**."
+            for n in range(3)
+        ]
+
+    async def test_on_a_capped_app_an_account_with_a_link_is_always_answered(
+        self, world: _World
+    ) -> None:
+        code = await _code(world)
+        async with world.session_factory() as session:
+            await _STORE.redeem_link_code(session, world.account, code, UserStore())
+            await session.commit()
+        bridge, adapter = _bridge(world)
+        adapter.lobby_notices_per_day = 20
+        with_lobby_pacing(bridge)
+
+        for n in range(5):
+            await CollaborationCore._handle_inbound_command(
+                bridge, _command("unlink-account", f"name {n}")
+            )
+
+        assert len(adapter.answers) == 5
+        assert all("**Ada**" in text for _command_, text in adapter.answers)
 
 
 class TestTheAnswerPointsBackToSwitch:

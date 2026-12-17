@@ -167,8 +167,12 @@ These class attributes and one method handle it in core:
 
 Override `async may_greet(external_user_id) -> bool` to spare some people the
 lobby notice altogether. It is True by default. Signal returns False for
-anyone in the phone's own synced contacts, who know its owner rather than
-being strangers, and for everyone when it can't read them.
+anyone the phone has a name for (an address-book name or a Signal
+nickname), who know its owner rather than being strangers, and for everyone
+when it can't read its contacts. A verified linked member is never held to
+the daily cap or `may_greet`: both are for strangers. Where there is a cap,
+a stranger's notice about a channel message is posted in that channel
+rather than sent to them directly.
 
 ## 3. Receiving events over webhooks (optional)
 

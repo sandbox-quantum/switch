@@ -40,7 +40,7 @@ import re
 import secrets
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Literal
@@ -73,6 +73,7 @@ from switch_core.bridges.collaboration.models import (
     BridgeErrorKind,
     BridgeOperationError,
     ChannelCreationUnsupported,
+    ChannelMembers,
     ChannelType,
     CreatedChannel,
     DirectMessageUnavailable,
@@ -181,6 +182,23 @@ _ATTACHMENT_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}(\.[A-Za-z0-9]{1,16})?$")
 _MIMETYPE = re.compile(r"^[A-Za-z0-9][\w.+-]{0,63}/[A-Za-z0-9][\w.+-]{0,127}$")
 _UNSAFE_FILENAME = re.compile(r"[\x00-\x1f\x7f/\\;,:\"<>|?*]")
 _PHONE_LIKE = re.compile(r"^[\s+()\d.-]*\d[\s+()\d.-]*$")
+#: A run of digits and the marks a phone number is written with; one of
+#: `_PHONE_DIGITS` digits or more is taken out of a name as a number.
+_DIGIT_RUN = re.compile(r"\+?\(?\d[\d\s().-]*\d\)?")
+_PHONE_DIGITS = 7
+
+#: The names in a signal-cli contact that come from the phone: its address
+#: book (synced as `givenName`, `familyName`, `nickName`, with `name` the
+#: first two joined) or a nickname its owner gave the person in Signal
+#: (`nickGivenName`, `nickFamilyName`).
+_PHONE_NAME_FIELDS = (
+    "name",
+    "givenName",
+    "familyName",
+    "nickName",
+    "nickGivenName",
+    "nickFamilyName",
+)
 
 #: The long-text attachment a Signal app sends a long body as; signal-cli
 #: puts its text in the message already.
@@ -206,6 +224,19 @@ class _Group:
     members: set[str]
     member: bool
     pending: bool
+
+
+@dataclass(frozen=True)
+class _Contact:
+    """One of the account's contacts as signal-cli lists them. signal-cli
+    counts as a contact everyone the account has written to directly, and
+    anyone whose chat with it has disappearing messages on, as well as the
+    people the phone knows; only `on_phone` says the phone knows them."""
+
+    #: The phone has a name for them (`_PHONE_NAME_FIELDS`).
+    on_phone: bool
+    #: The name they gave themselves in Signal, when signal-cli has it.
+    profile_name: str | None
 
 
 @dataclass
@@ -288,12 +319,16 @@ class SignalAdapter(PlatformAdapter):
         # Each person's handle by ACI, and back, for mentions both ways.
         self._handles: OrderedDict[str, str] = OrderedDict()
         self._people: OrderedDict[str, str] = OrderedDict()
-        self._contacts: set[str] | None = None
+        self._contacts: dict[str, _Contact] | None = None
         self._contacts_at = 0.0
         self._groups: dict[str, _Group] = {}
         # Groups a linked member brought the account into on this run, whose
         # rooms the core may not have made yet.
         self._admitted: set[str] = set()
+        # Groups whose last update could not be handled on this run, by who
+        # sent it: whether to stay is decided again, never taken as decided
+        # against (`_group_changed`).
+        self._unsettled: dict[str, str] = {}
         self._left: set[str] = set()
         self._polls: OrderedDict[str, _Poll] = OrderedDict()
         self._further_refs: OrderedDict[str, list[str]] = OrderedDict()
@@ -480,13 +515,17 @@ class SignalAdapter(PlatformAdapter):
         return "@Switch"
 
     async def may_greet(self, external_user_id: str) -> bool:
-        """Never the phone's own contacts: they know its owner, and a hello
-        from a bot on their friend's number is the last thing they expect.
-        When the contacts can't be read, nobody is greeted."""
+        """Never anyone the phone knows (`_Contact.on_phone`): they know its
+        owner, and a hello from a bot on their friend's number is the last
+        thing they expect. Someone signal-cli lists only because the account
+        wrote to them, or because their chat has disappearing messages on, is
+        greeted as anyone else is. When the contacts can't be read, nobody
+        is greeted."""
         contacts = await self._synced_contacts()
         if contacts is None:
             return False
-        return external_user_id not in contacts
+        contact = contacts.get(external_user_id)
+        return contact is None or not contact.on_phone
 
     async def attention(self) -> str | None:
         found = [
@@ -780,26 +819,61 @@ class SignalAdapter(PlatformAdapter):
 
     async def _load_confirmation(self) -> None:
         """Run if the phone confirmed this account; otherwise make a code for
-        it to send, and stay paused until it does."""
+        it to send, and stay paused until it does. An own daemon's account
+        with no phone at all is confirmed as it is (`_only_on_signal_cli`)."""
         stored = self.adapter_state.get("confirmation")
         if (
             isinstance(stored, Mapping)
             and stored.get("account") == self._aci
             and isinstance(stored.get("code"), str)
         ):
-            self._confirmed = bool(stored.get("confirmed_at"))
-            self._confirmation_loaded = True
-            return
-        code = f"{secrets.randbelow(1_000_000):06d}"
-        await self._save_state(
-            confirmation={
-                "code": code,
+            confirmation: dict[str, object] = dict(stored)
+        else:
+            confirmation = {
+                "code": f"{secrets.randbelow(1_000_000):06d}",
                 "account": self._aci,
                 "issued_at": datetime.now(UTC).isoformat(),
                 "confirmed_at": None,
             }
-        )
+        if not confirmation.get("confirmed_at") and await self._only_on_signal_cli():
+            confirmation["confirmed_at"] = datetime.now(UTC).isoformat()
+            logger.info(
+                "Signal account %s is registered on signal-cli itself, with no "
+                "other device to send a code from; taken as confirmed",
+                self._aci,
+            )
+        if confirmation != stored:
+            await self._save_state(confirmation=confirmation)
+        self._confirmed = bool(confirmation.get("confirmed_at"))
         self._confirmation_loaded = True
+
+    async def _only_on_signal_cli(self) -> bool:
+        """Whether an own connection's account has no device but signal-cli:
+        registered on signal-cli itself, with no phone and nothing linked.
+        Nothing can send such an account the code, since signal-cli is never
+        handed what it sends itself, and there is no one's personal phone in
+        it for the code to protect. Never for the official app, whose
+        accounts are always linked from a phone. A daemon that won't say is
+        taken to have a phone."""
+        if self._config.shared:
+            return False
+        assert self._session is not None
+        try:
+            devices = await self._session.call("listDevices", {})
+        except (SignalDaemonError, httpx.HTTPError) as exc:
+            logger.warning(
+                "Could not ask signal-cli which devices Signal account %s has (%s); "
+                "it waits for the code from its phone",
+                self._aci,
+                exc,
+            )
+            return False
+        return (
+            isinstance(devices, list)
+            and len(devices) == 1
+            and isinstance(devices[0], Mapping)
+            and devices[0].get("id") == 1
+        )
 
     def _awaited_confirmation(self) -> Mapping[str, object] | None:
         """The stored confirmation this account still waits on: a code the
@@ -1010,7 +1084,9 @@ class SignalAdapter(PlatformAdapter):
 
     async def _handle_event(self, event: SignalEvent) -> None:
         account = normalize_aci(event.account) or event.account
-        if account not in (self._aci, self._number):
+        if account not in (self._aci, self._number) and not await self._renumbered_to(
+            account
+        ):
             logger.error(
                 "Dropping a Signal event for another account on the stream of "
                 "%s: signal-cli should never send one",
@@ -1051,6 +1127,31 @@ class SignalAdapter(PlatformAdapter):
         if isinstance(call, Mapping) and call.get("offerMessage") is not None:
             await self._tell_caller(source)
 
+    async def _renumbered_to(self, account: str) -> bool:
+        """Whether the account now has the number `account`: its phone moved
+        to a new number, and signal-cli names an account's events by its
+        number. The stream is opened by the account's ACI, so the daemon is
+        asked which number that ACI has now, and it is taken on."""
+        if self._daemon is None or self._aci is None or not E164.fullmatch(account):
+            return False
+        try:
+            accounts = await self._daemon.list_accounts()
+        except (SignalDaemonError, httpx.HTTPError) as exc:
+            logger.warning(
+                "Could not ask the Signal daemon which number account %s has now: %s",
+                self._aci,
+                exc,
+            )
+            return False
+        found = find_account(accounts, self._aci)
+        if found is None or found.number != account:
+            return False
+        logger.warning(
+            "Signal account %s has a new phone number; going on under it", self._aci
+        )
+        self._number = account
+        return True
+
     async def _on_data(
         self, envelope: Mapping[str, object], data: Mapping[str, object], source: str
     ) -> None:
@@ -1070,9 +1171,11 @@ class SignalAdapter(PlatformAdapter):
         if not isinstance(timestamp, int):
             return
         ref = f"{timestamp}:{source}"
-        name = _profile_name(envelope.get("sourceName"))
+        name = await self._name_of(source, envelope.get("sourceName"))
         handle = self._remember(source, name)
 
+        if await self._relay_takeback(channel_id, source, data):
+            return
         if _sent_at(timestamp) < datetime.now(UTC) - _STALE_AFTER:
             if _has_content(data):
                 self._count_stale(channel_id)
@@ -1084,16 +1187,6 @@ class SignalAdapter(PlatformAdapter):
         reaction = data.get("reaction")
         if isinstance(reaction, Mapping):
             await self._relay_reaction(channel_id, source, reaction)
-            return
-        deleted = data.get("remoteDelete")
-        if isinstance(deleted, Mapping):
-            target = deleted.get("timestamp") or deleted.get("targetTimestamp")
-            if isinstance(target, int):
-                await self.report_message_deleted(channel_id, f"{target}:{source}")
-            return
-        admin_delete = data.get("adminDelete")
-        if isinstance(admin_delete, Mapping):
-            await self._on_admin_delete(channel_id, admin_delete)
             return
         vote = data.get("pollVote")
         if isinstance(vote, Mapping):
@@ -1234,6 +1327,24 @@ class SignalAdapter(PlatformAdapter):
             custom=False,
             added=not reaction.get("isRemove"),
         )
+
+    async def _relay_takeback(
+        self, channel_id: str, source: str, data: Mapping[str, object]
+    ) -> bool:
+        """Report a delete for everyone, or a group admin's delete, however
+        late it arrives: unlike a message, a takeback that waited out a long
+        stop still has to take the room's copy away. Whether it was one."""
+        deleted = data.get("remoteDelete")
+        if isinstance(deleted, Mapping):
+            target = deleted.get("timestamp") or deleted.get("targetTimestamp")
+            if isinstance(target, int):
+                await self.report_message_deleted(channel_id, f"{target}:{source}")
+            return True
+        admin_delete = data.get("adminDelete")
+        if isinstance(admin_delete, Mapping):
+            await self._on_admin_delete(channel_id, admin_delete)
+            return True
+        return False
 
     async def _on_admin_delete(
         self, channel_id: str, delete: Mapping[str, object]
@@ -1421,13 +1532,35 @@ class SignalAdapter(PlatformAdapter):
 
     async def _group_changed(self, group_id: str, source: str) -> None:
         """A group update: the account added, invited or removed, or the
-        group's members or name changed."""
+        group's members or name changed.
+
+        One that fails on the way (the daemon or the database briefly out)
+        leaves the group unsettled rather than decided: a linked member's
+        add would otherwise be lost, and the group's next message taken for
+        one in a group nobody brought Switch into, and left. Whether to stay
+        is decided again then (`_group_admitted`), and at the sweep."""
+        try:
+            await self._settle_group_change(group_id, source)
+        except Exception:
+            self._unsettled.setdefault(group_id, source)
+            raise
+        self._unsettled.pop(group_id, None)
+
+    async def _linked_adder(self, group_id: str, source: str) -> str | None:
+        """Of whoever sent this update and whoever sent the one that could
+        not be handled (`_unsettled`), the first who is a linked member."""
+        for who in dict.fromkeys([self._unsettled.get(group_id, source), source]):
+            if await self.is_linked_member(who):
+                return who
+        return None
+
+    async def _settle_group_change(self, group_id: str, source: str) -> None:
         channel_id = f"{GROUP_PREFIX}{group_id}"
         info = await self._group_info(group_id)
         if info is None:
             return
         if info.pending and not info.member:
-            if await self.is_linked_member(source):
+            if await self._linked_adder(group_id, source) is not None:
                 assert self._session is not None
                 await self._session.call("updateGroup", {"groupId": group_id})
                 info = await self._group_info(group_id)
@@ -1451,7 +1584,8 @@ class SignalAdapter(PlatformAdapter):
             return
         self._left.discard(group_id)
         if group_id not in self._admitted and not self._is_bridged(channel_id):
-            if not await self.is_linked_member(source):
+            added_by = await self._linked_adder(group_id, source)
+            if added_by is None:
                 await self._leave(group_id, "added by someone who isn't linked")
                 return
             self._admitted.add(group_id)
@@ -1462,13 +1596,14 @@ class SignalAdapter(PlatformAdapter):
                         channel_id=channel_id,
                         channel_type="channel_private",
                         channel_name=info.name,
-                        added_by_external_user_id=source,
+                        added_by_external_user_id=added_by,
                     )
                 )
             return
-        self._groups[group_id] = info
         if previous is None:
+            await self._seen_first(group_id, info)
             return
+        self._groups[group_id] = info
         if previous.name != info.name and self._on_channel_named is not None:
             await self._on_channel_named(channel_id, previous.name, info.name)
         for joined in sorted(info.members - previous.members):
@@ -1493,16 +1628,36 @@ class SignalAdapter(PlatformAdapter):
 
     async def _group_admitted(self, group_id: str, source: str) -> bool:
         """Whether a message in a group is to be relayed; a group the account
-        is in without a linked member bringing it in is left."""
+        is in without a linked member bringing it in is left. One whose last
+        update could not be handled (`_unsettled`) has it handled again
+        first."""
         channel_id = f"{GROUP_PREFIX}{group_id}"
+        if group_id in self._unsettled and not self._is_known_channel(channel_id):
+            await self._group_changed(group_id, self._unsettled[group_id])
+            return self._is_known_channel(channel_id)
         if group_id in self._admitted or self._is_bridged(channel_id):
             if group_id not in self._groups:
                 info = await self._group_info(group_id)
-                if info is not None and info.member:
-                    self._groups[group_id] = info
+                if info is not None and info.member and group_id not in self._groups:
+                    if self._is_bridged(channel_id):
+                        await self._seen_first(group_id, info)
+                    else:
+                        self._groups[group_id] = info
             return True
         await self._leave(group_id, "no linked member brought Switch into it")
         return False
+
+    async def _seen_first(self, group_id: str, info: _Group) -> None:
+        """A group with a room, first seen on this run. Who joined or left it
+        and what it was called while Switch wasn't reading are not known, and
+        signal-cli sends no update for them later: its room is lined up with
+        its members as they are now (`list_channel_members`), and its name
+        said as it is now."""
+        self._groups[group_id] = info
+        channel_id = f"{GROUP_PREFIX}{group_id}"
+        self._resync_members([channel_id])
+        if self._on_channel_named is not None:
+            await self._on_channel_named(channel_id, info.name, info.name)
 
     async def _leave(self, group_id: str, why: str) -> None:
         assert self._session is not None
@@ -1534,13 +1689,26 @@ class SignalAdapter(PlatformAdapter):
             if not isinstance(item, Mapping) or not isinstance(item.get("id"), str):
                 continue
             group_id = str(item["id"])
+            channel_id = f"{GROUP_PREFIX}{group_id}"
             info = self._read_group(item)
             if not info.member:
                 continue
-            if group_id in self._admitted or self._is_bridged(
-                f"{GROUP_PREFIX}{group_id}"
-            ):
+            if self._is_bridged(channel_id):
+                if group_id not in self._groups:
+                    await self._seen_first(group_id, info)
+                continue
+            if group_id in self._admitted:
                 self._groups.setdefault(group_id, info)
+                continue
+            if group_id in self._unsettled:
+                try:
+                    await self._group_changed(group_id, self._unsettled[group_id])
+                except Exception:
+                    logger.exception(
+                        "Could not decide again whether to stay in Signal group "
+                        "%s; staying until it can be",
+                        channel_id,
+                    )
                 continue
             await self._leave(group_id, "found at start with no room for it")
         await self._synced_contacts()
@@ -1559,7 +1727,23 @@ class SignalAdapter(PlatformAdapter):
             self._people.pop(dropped, None)
         return handle
 
-    async def _synced_contacts(self) -> set[str] | None:
+    async def _name_of(self, aci: str, source_name: object) -> str | None:
+        """The name a person gave themselves in Signal, never one the phone
+        gave them. signal-cli's `sourceName` is the nickname the phone's
+        owner set for them, or their name in its address book, before their
+        profile name, and either was only ever the owner's to see: for
+        anyone the phone knows, the profile name is read from the contacts
+        instead. When the contacts can't be read nobody can be told apart,
+        so nobody is named."""
+        contacts = await self._synced_contacts()
+        if contacts is None:
+            return None
+        contact = contacts.get(aci)
+        if contact is not None and contact.on_phone:
+            return _profile_name(contact.profile_name)
+        return _profile_name(source_name)
+
+    async def _synced_contacts(self) -> dict[str, _Contact] | None:
         if (
             self._contacts is not None
             and time.monotonic() - self._contacts_at < self.contacts_fresh_seconds
@@ -1572,7 +1756,7 @@ class SignalAdapter(PlatformAdapter):
         except (SignalDaemonError, httpx.HTTPError) as exc:
             logger.warning("Could not read the Signal account's contacts: %s", exc)
             return self._contacts
-        self._contacts = _uuids(result)
+        self._contacts = _contacts_of(result)
         self._contacts_at = time.monotonic()
         return self._contacts
 
@@ -2366,6 +2550,33 @@ class SignalAdapter(PlatformAdapter):
     async def get_channel_type(self, channel_id: str) -> ChannelType:
         return "channel_private" if _group_id(channel_id) is not None else "lobby"
 
+    async def list_channel_members(
+        self, channel_id: str, *, known_people: Collection[str] = ()
+    ) -> ChannelMembers | None:
+        """A group's members as signal-cli has them now. None for a direct
+        chat, which is its one person, and for a group the account is not
+        in. Someone Switch hasn't heard from yet is listed under their tag,
+        as their join would be."""
+        group_id = _group_id(channel_id)
+        if group_id is None or self._session is None:
+            return None
+        info = await self._group_info(group_id)
+        if info is None or not info.member:
+            return None
+        known = set(known_people)
+        return ChannelMembers(
+            members={
+                aci: "" if aci in known else self._handles.get(aci) or _tag(aci)
+                for aci in sorted(info.members)
+            },
+            complete=True,
+        )
+
+    def can_list_channel_members(
+        self, channel_id: str, channel_type: str | None
+    ) -> bool:
+        return _group_id(channel_id) is not None
+
     async def home_deeplink(self) -> str | None:
         return self._chat_link()
 
@@ -2497,14 +2708,48 @@ def _attribute(sender_name: str, label: str, content: str) -> str:
 
 
 def _profile_name(raw: object) -> str | None:
-    """A person's Signal name, or None where there is none or it is a phone
-    number, which is never shown."""
+    """A person's Signal name without any phone number in it, which is never
+    shown, or None where nothing else is left."""
     if not isinstance(raw, str):
         return None
-    name = raw.strip()
+    name = " ".join(_DIGIT_RUN.sub(_unless_a_number, raw).split())
     if not name or _PHONE_LIKE.fullmatch(name):
         return None
     return name
+
+
+def _unless_a_number(run: re.Match[str]) -> str:
+    digits = sum(character.isdigit() for character in run.group())
+    return " " if digits >= _PHONE_DIGITS else run.group()
+
+
+def _contacts_of(raw: object) -> dict[str, _Contact]:
+    """The account's contacts by ACI, from signal-cli's `listContacts`."""
+    if not isinstance(raw, list):
+        return {}
+    contacts: dict[str, _Contact] = {}
+    for item in raw:
+        if not isinstance(item, Mapping) or not item.get("uuid"):
+            continue
+        profile = item.get("profile")
+        contacts[str(item["uuid"]).lower()] = _Contact(
+            on_phone=any(_named(item.get(key)) for key in _PHONE_NAME_FIELDS),
+            profile_name=(
+                " ".join(
+                    str(profile[key]).strip()
+                    for key in ("givenName", "familyName")
+                    if _named(profile.get(key))
+                )
+                or None
+            )
+            if isinstance(profile, Mapping)
+            else None,
+        )
+    return contacts
+
+
+def _named(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
 
 
 def _tag(aci: str) -> str:

@@ -160,7 +160,9 @@ with the official app instead.
    Linked devices → Link new device**.
 3. **Connect.** The connection then waits for the phone's confirmation, as
    the official app does: it shows a code to send to Note to Self from that
-   phone, and drops messages until it arrives.
+   phone, and drops messages until it arrives. An account registered on the
+   daemon itself, with no phone and no other device linked, has nothing to
+   send the code from, so it is confirmed as soon as it connects.
 
 The address, secret and account can be changed later, and are checked again
 when you do. If your daemon loses the account (it was unlinked from the phone,
@@ -186,24 +188,32 @@ the official app.
   Switch sends their Signal a short message and a poll of numbers: voting for
   the number Console shows confirms the link, and **Not me** cancels it. Where
   the poll can't be sent, Console shows a one-time code instead, and they send
-  `!link-account CODE` to the team's account in a direct chat with it.
+  `!link-account CODE` to the team's account in a direct chat with it. A vote
+  on that poll after switch-core has restarted can't be matched any more, so
+  Switch says so and asks them to start again in Console or use the code.
   `!unlink-account` lists the Switch users the account is linked to, and
   `!unlink-account NAME` removes one.
 - **Strangers get a short hello, at most once a day each.** Anyone else who
   writes is told how to link their account, and gets no room and no agent. A
-  connection sends at most 20 such hellos a day, and never one to anyone in
-  the phone's own synced contacts: they know the phone's owner, and a bot
-  writing back would surprise them. When the contacts can't be read, nobody
-  is greeted. These limits are counted in switch-core's memory, so a restart
-  starts them afresh.
+  connection sends at most 20 such hellos a day, and never one to anyone the
+  phone has a name for (saved in its address book, or given a nickname in
+  Signal): they know the phone's owner, and a bot writing back would surprise
+  them. Someone the account has only chatted with, or who turned on
+  disappearing messages, is greeted like anyone else. When the contacts can't
+  be read, nobody is greeted. These limits are counted in switch-core's
+  memory, so a restart starts them afresh. A linked person is never held to
+  them.
 - **Groups become rooms only through a linked teammate.** When a teammate
   whose Signal account is linked adds the team's account to a group, or
   invites it, Switch joins and the group becomes a room. They then bring an
   agent in with `!invite-agent @agent-name` in the group. Switch leaves any
   other group it finds itself in: one a stranger added it to, and, each time
-  the connection starts, any group that has no room. In a group that is a
-  room, everyone's messages are relayed, as in any channel; people joining
-  and leaving and the group's name follow it.
+  the connection starts, any group that has no room. If an add can't be
+  handled when it arrives (the daemon or the database briefly out), Switch
+  stays in the group and decides again at its next message. In a group that
+  is a room, everyone's messages are relayed, as in any channel; people
+  joining and leaving and the group's name follow it, and what changed while
+  switch-core was stopped is caught up when Switch next hears from the group.
 - **The buddy chat takes no room changes.** A message starting with `!` is a
   Switch command (Signal has no slash-command menu): `!reset`, `!interrupt`,
   `!compact` and `!help` act on the buddy, and commands that change the room,
@@ -211,10 +221,12 @@ the official app.
   with "This chat is just you and your switch-buddy, so it can't take other
   agents or room changes." In a group they work as in any room.
 - **Phone numbers are never shown.** People are known by their Signal account
-  id (ACI). In rooms and to agents they appear under their Signal profile
-  name plus a short tag, or as `signal_` and the tag when they have no
-  profile name, so two people of one name never share an identity. The team's
-  own number names the connection, for its admins.
+  id (ACI). In rooms and to agents they appear under the name they gave
+  themselves in Signal, never one the team's phone saved for them, with any
+  phone number in it left out, plus a short tag. Someone with no such name
+  appears as `signal_` and the tag, so two people of one name never share an
+  identity. The team's own number names the connection, for its admins, and
+  if that number changes the connection carries on under the new one.
 
 ### Messages
 
@@ -271,7 +283,7 @@ the room rather than dropped.
 | On Signal | In Switch |
 |---|---|
 | An edited message | The room's copy is updated. |
-| A message deleted for everyone, or by a group admin | The room's copy is deleted. |
+| A message deleted for everyone, or by a group admin | The room's copy is deleted, however late the delete arrives. |
 | A view-once photo or video | Not relayed. A linked sender is told, at most once a day and in their direct chat with the account, to send it as an ordinary message. |
 | Disappearing messages | Relayed, and Switch keeps its copy. A group with a room, or a linked person's direct chat, is told once that its messages don't disappear from Switch. |
 | A call | Not answered. A linked caller is told, at most once a day, that agents can't take calls. |
@@ -282,7 +294,9 @@ the room rather than dropped.
 
 Someone who hasn't linked their Signal account to Switch is told none of
 this: each notice would be a message to a new contact, which Signal counts
-against the account. They get only the hello, within its daily limit.
+against the account. They get only the hello, within its daily limit. A
+notice about something they wrote in a group (a message Switch didn't take,
+say) is posted in the group instead of sent to them.
 
 ## Upgrading a connection made before this release
 

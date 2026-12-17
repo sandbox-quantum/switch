@@ -897,6 +897,10 @@ class CollaborationCore:
         # Who was told agents don't answer in the app's direct chat, or that
         # the bridge takes no one new, and when (`_lobby_notice_due`).
         self._lobby_notice_sent: dict[str, float] = {}
+        # Who was told, in a channel other than the app's direct chat, that
+        # the bridge is at a limit, and when, by sender and channel
+        # (`_limit_notice_due`).
+        self._limit_notice_sent: dict[tuple[str, str], float] = {}
         # When each lobby notice of the last day went out, for the adapter's
         # daily cap, and when the cap last stopped one
         # (`_lobby_notice_allowed_today`).
@@ -2721,17 +2725,28 @@ class CollaborationCore:
         self._note_told(sender_id)
         return True
 
-    async def _limit_notice_due(self, sender_id: str, channel_type: str) -> bool:
+    async def _limit_notice_due(
+        self, sender_id: str, channel_id: str, channel_type: str
+    ) -> bool:
         """Whether someone whose message or command was not taken because the
         bridge is at a limit (`BridgeLimitReached`) is told so now: as a lobby
         notice in the app's direct chat (`_lobby_notice_due`), and elsewhere
-        at most once per sender in the adapter's `lobby_notice_every_seconds`,
-        so a person writing on is not answered at every message."""
+        at most once per sender and channel in the adapter's
+        `lobby_notice_every_seconds`, so a person writing on is not answered
+        at every message. Counted apart from lobby notices, so the hello in
+        the direct chat does not silence a channel's notice, nor one
+        channel's another's."""
         if channel_type == "lobby":
             return await self._lobby_notice_due(sender_id)
-        if self._told_recently(sender_id):
+        key = (sender_id, channel_id)
+        now = time.monotonic()
+        told = self._limit_notice_sent.get(key)
+        if told is not None and now - told < self._adapter.lobby_notice_every_seconds:
             return False
-        self._note_told(sender_id)
+        self._limit_notice_sent.pop(key, None)
+        if len(self._limit_notice_sent) >= _LOBBY_NOTICE_SENDERS_MAX:
+            self._limit_notice_sent.pop(next(iter(self._limit_notice_sent)))
+        self._limit_notice_sent[key] = now
         return True
 
     def _told_recently(self, sender_id: str) -> bool:
@@ -2753,11 +2768,18 @@ class CollaborationCore:
         daily cap (`lobby_notices_per_day`), and the adapter does not spare
         them (`may_greet`).
 
+        Both are for strangers. A verified linked member
+        (`_is_linked_member`) is someone the bridge serves, and is told what
+        became of their message whatever the day's count, whoever the adapter
+        would spare, and without spending the count.
+
         The cap is counted over the last 24 hours in this process's memory
         alone (`_lobby_notices_today_in_this_process`): each process that
         holds the bridge in a day, and each restart, counts from nothing, so
         the most that can go out is the cap once per process that held it.
         """
+        if await self._is_linked_member(sender_id):
+            return True
         cap = self._adapter.lobby_notices_per_day
         sent = self._lobby_notices_today_in_this_process
         now = time.monotonic()
@@ -3329,7 +3351,9 @@ class CollaborationCore:
             msg.channel_id,
             reached,
         )
-        if not await self._limit_notice_due(msg.sender_id, msg.channel_type):
+        if not await self._limit_notice_due(
+            msg.sender_id, msg.channel_id, msg.channel_type
+        ):
             return
         await self._post_sender_notice(
             msg,
@@ -3470,9 +3494,11 @@ class CollaborationCore:
             cmd.channel_id,
             reached,
         )
-        if not await self._limit_notice_due(cmd.sender_id, cmd.channel_type):
+        if not await self._limit_notice_due(
+            cmd.sender_id, cmd.channel_id, cmd.channel_type
+        ):
             return
-        await self._adapter.answer_command(
+        await self._answer_channel_command(
             cmd, f"🚫 Your `{cmd.command}` command was not run. {reached}"
         )
 
@@ -3521,7 +3547,7 @@ class CollaborationCore:
             transport_room_id,
             refused.reason,
         )
-        await self._adapter.answer_command(
+        await self._answer_channel_command(
             cmd, f"🚫 Your `{cmd.command}` command was not run. {refused}"
         )
 
@@ -3583,8 +3609,10 @@ class CollaborationCore:
         read. In a direct conversation the channel is already private. An
         app's post, or one from an account many people share (Telegram's
         stand-in for anonymous admins), has no one person to reach, so its
-        notice goes straight to the channel. Never lets a failed notice take
-        the inbound message down with it, which mirrors
+        notice goes straight to the channel. So does one to a stranger on an
+        app whose messages to new contacts are kept to a daily cap
+        (`_private_notice_is_to_a_new_contact`). Never lets a failed notice
+        take the inbound message down with it, which mirrors
         `AgentCore._post_trust_blocked_notice`."""
         delivery = self._adapter.private_notice_delivery
         no_one_to_reach = (
@@ -3609,6 +3637,18 @@ class CollaborationCore:
                     message_type.value,
                     msg.sender_name,
                     msg.channel_id,
+                )
+            elif msg.channel_type != "lobby" and (
+                await self._private_notice_is_to_a_new_contact(msg.sender_id)
+            ):
+                logger.info(
+                    "The %s notice for %s goes in channel %s: they aren't a "
+                    "linked member, and %s keeps messages to new contacts to "
+                    "its daily cap",
+                    message_type.value,
+                    msg.sender_name,
+                    msg.channel_id,
+                    self._adapter.platform_name,
                 )
             else:
                 try:
@@ -3661,6 +3701,34 @@ class CollaborationCore:
                 exc_info=True,
             )
 
+    async def _private_notice_is_to_a_new_contact(self, sender_id: str) -> bool:
+        """Whether a notice to `sender_id` by direct message would be one
+        more message to someone the app does not serve, on an app that keeps
+        those to a daily cap (`lobby_notices_per_day`): they are not a
+        verified linked member. Such a notice about what they wrote in a
+        channel goes in that channel instead, so it neither spends the day's
+        hellos nor reaches anyone the adapter spares (`may_greet`)."""
+        return (
+            self._adapter.private_notice_delivery == "direct_message"
+            and self._adapter.lobby_notices_per_day is not None
+            and not await self._is_linked_member(sender_id)
+        )
+
+    async def _answer_channel_command(self, cmd: InboundCommand, text: str) -> None:
+        """Answer a command typed in a channel as `_post_sender_notice`
+        answers a message there: in the channel when a direct message would
+        go to a new contact (`_private_notice_is_to_a_new_contact`), and
+        otherwise the adapter's way (`answer_command`)."""
+        if cmd.channel_type not in (
+            "direct",
+            "lobby",
+        ) and await self._private_notice_is_to_a_new_contact(cmd.sender_id):
+            await self._say_in_channel(
+                cmd.channel_id, text, cmd.root_id or cmd.message_ref
+            )
+            return
+        await self._adapter.answer_command(cmd, text)
+
     async def _handle_account_command(self, cmd: InboundCommand) -> None:
         """A chat account confirming, listing or dropping its own links,
         answered here rather than in a room (CHOO-4121).
@@ -3688,6 +3756,11 @@ class CollaborationCore:
         reply: str | None
         # The link the command confirmed is in this app: the way back says so.
         linked_here = False
+        # The answer turns down an account that is linked to nobody here, or
+        # a code that confirmed nothing: anyone can make one, so on an app
+        # with a daily cap they are paced (`_account_refusal_allowed`),
+        # whatever the answer says.
+        refused = True
         async with tenant_session(
             self._session_factory, self._bridge_tenant_id
         ) as session:
@@ -3736,9 +3809,14 @@ class CollaborationCore:
                         telemetry=getattr(self, "_telemetry", None),
                     )
                     linked_here = reply not in (None, CODE_REFUSED)
+                    refused = not linked_here
             elif account is None:
                 reply = NOT_LINKED if only_here else None
             else:
+                claims = await self._external_user_store.claims_for(
+                    session, [account.id]
+                )
+                refused = not claims.get(account.id)
                 reply = await unlink_account(
                     session,
                     external_user_store=self._external_user_store,
@@ -3765,7 +3843,7 @@ class CollaborationCore:
         if (
             cmd.channel_type == "lobby"
             and self._adapter.lobby_notices_per_day is not None
-            and reply in (CODE_REFUSED, NOT_LINKED, LINK_USAGE)
+            and refused
             and not await self._account_refusal_allowed(cmd.sender_id)
         ):
             logger.info(

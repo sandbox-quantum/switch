@@ -12,7 +12,9 @@ open, unexpired, fits what was asked, and from someone who may address the
 agent.
 
 `None` from either entry point means the event is not an answer to a card
-of this kind, and the caller carries on with whatever else it might be.
+of this kind, and the caller carries on with whatever else it might be. A
+vote with no token whose poll names no card is refused instead: nothing else
+takes a vote up.
 """
 
 from __future__ import annotations
@@ -65,6 +67,10 @@ from switch_core.sessions.errors import SessionError
 logger = logging.getLogger(__name__)
 
 _NO_IDENTITY = "Switch does not know who this account belongs to"
+_UNKNOWN_POLL = (
+    "Switch no longer knows what that poll asked. If you were linking this "
+    "account, start again in Switch, or use the code it shows"
+)
 
 
 @dataclass(frozen=True)
@@ -170,6 +176,8 @@ class ApprovalAnswers:
                     db, self._bridge_id, interaction.value
                 )
             if post is None:
+                if voted_on is not None:
+                    return self._unknown_poll(interaction, voted_on)
                 return None
             row = await self._request_of(db, post)
         if (
@@ -200,6 +208,21 @@ class ApprovalAnswers:
         else:
             answer = _picked(form, interaction.picked)
         return await self._answer(interaction, post, answer)
+
+    def _unknown_poll(self, interaction: InboundInteraction, poll_ref: str) -> Refused:
+        """A vote on one of the app's polls that names no card: the poll was
+        a link prompt, whose token only the process that sent it held, or a
+        card no longer kept. Nothing else will take it up, so the voter is
+        told it changed nothing rather than left waiting."""
+        logger.warning(
+            "A vote on poll %s in %s on bridge %s matches no card, and its token "
+            "is no longer known (a restart, or another process sent it); "
+            "telling the voter nothing changed.",
+            poll_ref,
+            interaction.channel_id,
+            self._bridge_id,
+        )
+        return Refused(reason=_UNKNOWN_POLL, handle=None, card_ref=poll_ref)
 
     async def for_text(self, message: InboundMessage) -> Answered | Refused | None:
         if message.sender_is_app:
