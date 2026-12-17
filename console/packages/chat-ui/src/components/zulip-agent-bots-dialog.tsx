@@ -33,25 +33,31 @@ export type ZulipAgentBotsDialogProps = {
   displayName: string;
   /** The Zulip organization's address, the connection's `home_url`; null while it is not running. */
   orgUrl: string | null;
+  /**
+   * The email of the account that makes the agents' bots now, the
+   * connection's `agent_bots_owner`; null while agent bots are off.
+   */
+  owner: string | null;
   /** Once a change is saved, with what to tell the person. */
   onSaved: (said: string) => void;
   onClose: () => void;
 };
 
 /**
- * Agent bots on a Zulip connection that already exists: give the zuliprc of
- * the account that makes them (a new one, or the same one with a new key), or
- * turn them off, after a confirm step.
+ * Agent bots on a Zulip connection that already exists: say whose account
+ * makes them, if any, and give the zuliprc of the account to make them with
+ * (another one, or the same one with a new key), or turn them off, after a
+ * confirm step.
  *
- * Switch never sends a connection's stored settings back, so the dialog cannot
- * say whose account makes the bots now; an account given replaces it. The
- * zuliprc's text goes no further than {@link agentBotsOwnerFrom}, and the
- * account's key is held here, never shown, only until it has been sent once.
+ * The zuliprc's text goes no further than {@link agentBotsOwnerFrom}, and the
+ * account's key is held here, never shown, until Switch has saved or refused
+ * it; a save that failed on the way keeps it for another try.
  */
 export function ZulipAgentBotsDialog({
   host,
   displayName,
   orgUrl,
+  owner: currentOwner,
   onSaved,
   onClose,
 }: ZulipAgentBotsDialogProps) {
@@ -78,15 +84,15 @@ export function ZulipAgentBotsDialog({
   const save = async (next: ZulipAccount | null) => {
     setSaving(next === null ? 'off' : 'owner');
     setRefusal(null);
-    // Sent once: a refused account is given again rather than kept for a retry.
-    setRead(null);
     host.setCloseGuard(true);
     try {
       const outcome = await host.setOwner(next);
       if (outcome.kind === 'refused') {
+        setRead(null);
         setRefusal(outcome.message);
         return;
       }
+      setRead(null);
       onSaved(
         next === null
           ? `Agent bots are off on ${displayName}. Agents post through the Switch bot now.`
@@ -158,12 +164,19 @@ export function ZulipAgentBotsDialog({
               makes the bots with a person&apos;s account. They show in Zulip&apos;s user list owned
               by that person, and Zulip turns them off if that account is deactivated.
             </p>
-            <p className="text-foreground-muted">
-              Switch doesn&apos;t show which account it uses now. One given here takes its place. If
-              it&apos;s an organization admin&apos;s, Switch moves the bots it already made over to
-              them. If not, a Zulip admin has to move them, and until then those agents post through
-              the Switch bot.
-            </p>
+            {currentOwner === null ? (
+              <p className="text-foreground-muted">
+                Agent bots are off: agents post through the Switch bot, with their name in bold at
+                the start of each message. Give an account here to turn them on.
+              </p>
+            ) : (
+              <p className="text-foreground-muted">
+                Switch makes them with <b>{currentOwner}</b> now. An account given here takes its
+                place. If it&apos;s an organization admin&apos;s, Switch moves the bots it already
+                made over to them. If not, a Zulip admin has to move them, and until then those
+                agents post through the Switch bot.
+              </p>
+            )}
             {orgUrl === null ? (
               <GuideStatus ok={false}>
                 Switch can&apos;t tell which Zulip organization {displayName} is in while it
@@ -208,18 +221,20 @@ export function ZulipAgentBotsDialog({
             {refusalLine}
           </DialogContentArea>
           <DialogFooter>
-            <Button
-              variant="outline"
-              className="sm:mr-auto"
-              disabled={saving !== null}
-              onClick={() => {
-                setConfirmingOff(true);
-                setRefusal(null);
-                setRead(null);
-              }}
-            >
-              Turn off agent bots…
-            </Button>
+            {currentOwner !== null && (
+              <Button
+                variant="outline"
+                className="sm:mr-auto"
+                disabled={saving !== null}
+                onClick={() => {
+                  setConfirmingOff(true);
+                  setRefusal(null);
+                  setRead(null);
+                }}
+              >
+                Turn off agent bots…
+              </Button>
+            )}
             <Button variant="outline" onClick={onClose} disabled={saving !== null}>
               Cancel
             </Button>

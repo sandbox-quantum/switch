@@ -953,6 +953,16 @@ class CollaborationBridgeLifecycleService:
             raise ValueError(f"Unknown bridge type: {bridge_type}")
         config_cls.model_validate(connection_config)
 
+    def agent_bots_owner(
+        self, bridge_type: str, connection_config: Mapping[str, object]
+    ) -> str | None:
+        """`PlatformAdapter.agent_bots_owner` for the type's adapter; None for
+        a type with none registered."""
+        adapter_cls = self._adapter_registry.get(bridge_type)
+        if adapter_cls is None:
+            return None
+        return adapter_cls.agent_bots_owner(connection_config)
+
     def edit_needs_credentials(
         self,
         bridge_type: str,

@@ -144,7 +144,10 @@ export function ZulipOwnAppGuide({
     gcTime: 0,
     staleTime: Infinity,
   });
-  const realm = submitted !== null && server.data?.supported ? server.data : null;
+  // A check asked again that failed leaves the earlier answer in `data`; the
+  // failure is what stands.
+  const realm =
+    submitted !== null && !server.isError && server.data?.supported ? server.data : null;
 
   const liveEmail = configText(config, 'bot_email');
   const liveKey = configText(config, 'api_key');
@@ -214,7 +217,8 @@ export function ZulipOwnAppGuide({
     setField('owner_api_key', ownerKey);
   }, [ownerEmail, ownerKey, setField]);
 
-  const submitAddress = () => {
+  /** Check the address typed, or with `again` the same one once more. */
+  const submitAddress = (again: boolean) => {
     if (address.trim() === '') return;
     const found = zulipOrgAddress(address);
     if (found.kind === 'refused') {
@@ -224,7 +228,7 @@ export function ZulipOwnAppGuide({
     }
     setAddressProblem(null);
     if (found.url !== submitted) setSubmitted(found.url);
-    else if (!server.isFetching) void server.refetch();
+    else if (again && !server.isFetching) void server.refetch();
   };
 
   const editAddress = (next: string) => {
@@ -311,14 +315,14 @@ export function ZulipOwnAppGuide({
                 spellCheck={false}
                 value={address}
                 onChange={(e) => editAddress(e.target.value)}
-                onBlur={submitAddress}
+                onBlur={() => submitAddress(false)}
               />
             </Field>
             <Button
               size="sm"
               variant="outline"
               disabled={address.trim() === '' || server.isFetching}
-              onClick={submitAddress}
+              onClick={() => submitAddress(true)}
             >
               {server.isFetching && <Spinner className="size-3.5" />}
               Continue
@@ -330,7 +334,7 @@ export function ZulipOwnAppGuide({
               <Spinner className="size-3" /> Checking the address with Zulip…
             </p>
           )}
-          {submitted !== null && server.data && !server.isFetching && (
+          {submitted !== null && server.data && !server.isFetching && !server.isError && (
             <GuideStatus ok={server.data.supported}>
               {server.data.supported ? (
                 <>
@@ -445,7 +449,7 @@ export function ZulipOwnAppGuide({
                 {describeError(check.error, 'Could not check the bot.')}
               </GuideStatus>
               <Button size="sm" variant="outline" onClick={() => void check.refetch()}>
-                Check again
+                Check the bot again
               </Button>
             </>
           ) : null}
@@ -463,7 +467,7 @@ export function ZulipOwnAppGuide({
                   Agent bots will be made by <b>{ownerName}</b>.
                 </GuideStatus>
                 <Button size="sm" variant="outline" onClick={() => setAgentBotsOwner(null)}>
-                  Remove
+                  Remove the account
                 </Button>
               </>
             ) : owner !== null && ownerCheck.isFetching ? (
@@ -513,10 +517,10 @@ export function ZulipOwnAppGuide({
                     </p>
                     <div className="flex gap-2">
                       <Button size="sm" variant="outline" onClick={() => void ownerCheck.refetch()}>
-                        Check again
+                        Check the account again
                       </Button>
                       <Button size="sm" variant="outline" onClick={() => setAgentBotsOwner(null)}>
-                        Remove
+                        Remove the account
                       </Button>
                     </div>
                   </>

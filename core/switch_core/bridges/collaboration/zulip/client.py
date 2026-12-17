@@ -82,7 +82,7 @@ _UNAUTHORIZED_BECAUSE = (
 # Where a workspace admin gives a running connection the bot's new key.
 _REPLACE_KEY = (
     "into Replace token on this connection, under Settings, Messaging apps "
-    "in Switch Console"
+    "in Switch Console or the dashboard"
 )
 
 

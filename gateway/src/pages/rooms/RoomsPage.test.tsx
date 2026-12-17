@@ -171,6 +171,38 @@ describe("RoomsPage", () => {
     expect(screen.getByText("Yours")).toBeTruthy();
   });
 
+  it("writes a channel on an app as #name, and a direct conversation on one by its name", async () => {
+    signedIn();
+    mockFetch({
+      "GET /rooms?include_archived=true": [
+        200,
+        [
+          room("r-channel", {
+            name: "sandbox",
+            is_console_chat: false,
+            bridge_id: "b1",
+            bridge_type: "zulip",
+            bridge_display_name: "Zulip",
+          }),
+          room("r-dm", {
+            name: "Ada / notes-helper",
+            channel_type: "direct",
+            is_console_chat: false,
+            bridge_id: "b1",
+            bridge_type: "zulip",
+            bridge_display_name: "Zulip",
+          }),
+        ],
+      ],
+    });
+
+    renderRooms();
+
+    await waitFor(() => expect(screen.getByText("#sandbox")).toBeTruthy());
+    expect(screen.getByText("Ada / notes-helper")).toBeTruthy();
+    expect(screen.queryByText("#Ada / notes-helper")).toBeNull();
+  });
+
   it("navigates to /chats/rooms/:roomId when clicking a room card", async () => {
     signedIn();
     mockFetch({

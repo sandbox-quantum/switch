@@ -342,6 +342,10 @@ export interface BridgeDetail {
   // plain words for a banner on the connection. Null while nothing is known
   // to be wrong, or the bridge is not running.
   attention: string | null;
+  // The email of the account the connection makes a bot per agent with (a
+  // Zulip connection's agent bots owner), for a workspace admin. Null when it
+  // makes none, or to anyone else.
+  agent_bots_owner: string | null;
   // Whether the workspace chooses, here, which of the platform's teams the
   // connection's app is in (the distributed Teams app). False while the
   // bridge is not running.
@@ -1348,6 +1352,23 @@ export async function updateBridge(
   update: BridgeUpdateInput,
 ): Promise<BridgeDetail> {
   return jsonRequest<BridgeDetail>(`/collaborations/${bridgeId}`, "PATCH", update);
+}
+
+/** Put new tokens on a connection to the workspace's own app, after the old ones were rotated or leaked. Switch checks
+ * them with the platform before saving and restarts the connection with them, waiting as long as the check at setup
+ * does; a token it won't take is refused with a sentence of its own. The body carries the tokens: do not log it. */
+export async function replaceBridgeTokens(bridgeId: string, tokens: Record<string, string>): Promise<BridgeDetail> {
+  const res = await gatewayFetch(
+    `${BASE}/collaborations/${bridgeId}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ connection_config: tokens }),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as BridgeDetail;
 }
 
 /** Name the account that makes a Zulip connection's agent bots, or with null turn agent bots off. Switch signs in to

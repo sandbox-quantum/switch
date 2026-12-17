@@ -1,3 +1,8 @@
+import {
+  mayReplaceToken,
+  offersTokenReplacement,
+  tokenFields,
+} from '@switch-console/chat-ui/model/replace-token';
 import { offersAgentBots } from '@switch-console/chat-ui/model/zulip-agent-bots';
 import { Alert, AlertAction, AlertDescription } from '@switch-console/chat-ui/primitives/alert';
 import { Badge } from '@switch-console/chat-ui/primitives/badge';
@@ -62,7 +67,6 @@ import {
   unrecognisedMessagingApps,
   unrecognisedMessagingAppsMessage,
 } from './messaging-apps-warning';
-import { mayReplaceToken, offersTokenReplacement, tokenFields } from './replace-token';
 import { switchRoomsStore } from './switch-rooms-store';
 import { switchServersStore } from './switch-servers-store';
 import { unconfirmedLinksQuery } from './unconfirmed-links';
@@ -410,6 +414,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
                           bridgeId: bridge.id,
                           bridgeDisplayName: bridge.displayName,
                           orgUrl: bridge.homeUrl,
+                          owner: bridge.agentBotsOwner,
                           onSuccess: () =>
                             void queryClient.invalidateQueries({
                               queryKey: ['remote-bridges', workspaceId],

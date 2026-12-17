@@ -379,7 +379,7 @@ describe("RegisterMessagingAppDialog", () => {
     expect(api.createBridge).not.toHaveBeenCalled();
 
     // Removed, the account is gone and Connect saves the bot alone.
-    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove the account" }));
     await waitFor(() => expect(connect).toHaveProperty("disabled", false));
     await act(async () => fireEvent.click(connect));
     expect(api.createBridge).toHaveBeenCalledWith(

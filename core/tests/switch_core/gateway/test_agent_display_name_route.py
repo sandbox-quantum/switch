@@ -64,6 +64,26 @@ class _RefusingProtocol(_RecordingProtocol):
 
 _AGENT_STORE = AgentStore()
 
+
+class _DeletedMeanwhile(_RecordingProtocol):
+    """The agent is deleted while the platforms are asked: before the check
+    reads it, which then finds no agent, or after."""
+
+    def __init__(
+        self, session_factory: async_sessionmaker[AsyncSession], *, before: bool
+    ) -> None:
+        super().__init__()
+        self._session_factory = session_factory
+        self._before = before
+
+    async def check_display_name(self, agent_id: str, display_name: str | None) -> None:
+        async with self._session_factory() as session:
+            await _AGENT_STORE.delete(session, agent_id)
+            await session.commit()
+        if self._before:
+            raise ValueError(f"Agent not found: {agent_id}")
+
+
 _NAME = "Switch Dev"
 _OTHER_NAME = "Switch Reviewer"
 _CHATS: Any = SimpleNamespace(agent_changed=AsyncMock())
@@ -261,6 +281,30 @@ class TestUpdateAgentDisplayName:
                 )
 
             assert exc.value.status_code == 404
+
+    @pytest.mark.parametrize("before", [True, False], ids=["before", "after"])
+    async def test_an_agent_deleted_during_the_check_is_404(
+        self, session_factory: async_sessionmaker[AsyncSession], before: bool
+    ) -> None:
+        protocol = _DeletedMeanwhile(session_factory, before=before)
+        async with session_factory() as session:
+            owner = await add_user(session, name="owner")
+            agent = await add_agent(session, name="switchdev", owner_id=owner.id)
+
+            with pytest.raises(HTTPException) as exc:
+                await update_agent_display_name(
+                    agent.id,
+                    UpdateAgentDisplayNameRequest(display_name=_NAME),
+                    session,
+                    _AGENT_STORE,
+                    protocol,  # type: ignore[arg-type]
+                    owner,
+                    await is_admin(session, owner),
+                    _CHATS,
+                )
+
+            assert exc.value.status_code == 404
+            assert protocol.updated == []
 
     @pytest.mark.parametrize(
         "bad_name",

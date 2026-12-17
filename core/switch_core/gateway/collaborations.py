@@ -328,6 +328,13 @@ async def _detail(
             else await _attention(bridge.id, collab_lifecycle)
             or collab_lifecycle.shared_claim_attention(bridge.id)
         ),
+        agent_bots_owner=(
+            collab_lifecycle.agent_bots_owner(
+                bridge.type, bridge.connection_config or {}
+            )
+            if administers
+            else None
+        ),
         team_placement_supported=_places_app_in_teams(bridge.id, collab_lifecycle),
         receives_webhooks=collab_lifecycle.receives_webhooks(bridge.type),
         webhook_url=collab_lifecycle.webhook_url(bridge.id, bridge.type),
@@ -412,14 +419,14 @@ def _require_zulip(collab_lifecycle: CollaborationBridgeLifecycleService) -> Non
         raise HTTPException(status_code=404, detail="This server does not offer Zulip.")
 
 
-def _server_checked(info: ZulipServerInfo) -> dict[str, object]:
-    return {
-        "realm_url": info.realm_url,
-        "realm_name": info.realm_name,
-        "zulip_version": info.zulip_version,
-        "feature_level": info.feature_level,
-        "supported": info.supported,
-    }
+def _server_checked(info: ZulipServerInfo) -> ZulipServerChecked:
+    return ZulipServerChecked(
+        realm_url=info.realm_url,
+        realm_name=info.realm_name,
+        zulip_version=info.zulip_version,
+        feature_level=info.feature_level,
+        supported=info.supported,
+    )
 
 
 @router.post("/setup/zulip/server")
@@ -441,7 +448,7 @@ async def check_zulip_server(
         )
     except BridgeCredentialError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    return ZulipServerChecked.model_validate(_server_checked(info))
+    return _server_checked(info)
 
 
 @router.post("/setup/zulip/check")
@@ -475,15 +482,13 @@ async def check_zulip_bot(
         )
     except BridgeCredentialError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    return ZulipBotChecked.model_validate(
-        {
-            **_server_checked(checked.server),
-            "bot_full_name": checked.bot_full_name,
-            "bot_email": checked.bot_email,
-            "owner_name": checked.owner_name,
-            "agent_bots_owner_name": checked.agent_bots_owner_name,
-            "turn_mode": checked.turn_mode,
-        }
+    return ZulipBotChecked(
+        **_server_checked(checked.server).model_dump(),
+        bot_full_name=checked.bot_full_name,
+        bot_email=checked.bot_email,
+        owner_name=checked.owner_name,
+        agent_bots_owner_name=checked.agent_bots_owner_name,
+        turn_mode=checked.turn_mode,
     )
 
 

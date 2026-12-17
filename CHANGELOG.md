@@ -98,7 +98,12 @@ version of their own to them without also giving them a release of their own.
   agent bots off asks nothing of Zulip, so it works while the Switch bot's
   key is refused. A quote of an agent's post names it without addressing it,
   and a direct message to an agent's bot is answered with where the agent
-  listens.
+  listens. The Agent bots dialog says whose account makes the bots, or that
+  they are off, and keeps a pasted zuliprc when a save fails on the way.
+- **The dashboard can replace a messaging app's token**, as Switch Console
+  can: Replace token in a connection's menu under Settings, Messaging apps,
+  for a connection to the workspace's own bot. A Zulip connection whose bot
+  key Zulip refuses says to use it, in either.
 - **A connection on a platform the server no longer offers is listed with
   that as its attention**, so it can be seen and deleted, instead of the
   messaging apps list failing. Its start is refused once, naming the feature
@@ -415,6 +420,17 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **An agent's rooms on a messaging app show that app's logo and the room's
+  own name in the dashboard's chat panel**, even in rooms the person isn't
+  in, instead of the generic room icon and a name like "Zulip: sandbox". A
+  room card titles a direct conversation on an app by its name rather than
+  as a `#channel`.
+- **Changing an agent's display name while the agent is being deleted
+  answers 404** instead of failing with a server error.
+- **The Zulip setup guide shows only the failure when the organization's
+  address fails a check asked again**, rather than that and the earlier
+  success with the next steps still open, and no longer checks the address
+  again when the field is left as it was.
 - **One stuck box removal no longer holds up every other.** The box operator
   lets go of a removal that hasn't moved on for 15 minutes and logs
   `Box operator ALERT: removal of <namespace> stuck: <reason>`, naming the

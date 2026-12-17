@@ -607,6 +607,7 @@ describe('room creation', () => {
         directorySearchSupported: true,
         directorySearchHint: 'Your name, handle or email',
         attention: null,
+        agentBotsOwner: null,
         teamPlacementSupported: false,
         channelIdsRefused: null,
         privateChannels: null,
@@ -634,6 +635,7 @@ describe('room creation', () => {
         directorySearchSupported: true,
         directorySearchHint: 'Your name or handle',
         attention: null,
+        agentBotsOwner: null,
         teamPlacementSupported: false,
         channelIdsRefused: null,
         privateChannels: null,
@@ -666,6 +668,24 @@ describe('room creation', () => {
       attention: 'The organisation’s admin withdrew approval for this app.',
       teamPlacementSupported: true,
     });
+  });
+
+  it('carries whose account makes the agent bots on a Zulip connection', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse([
+        {
+          bridge_id: 'b1',
+          bridge_type: 'zulip',
+          display_name: 'Example Zulip',
+          status: 'active',
+          agent_bots_owner: 'ada@zulip.example.com',
+        },
+      ]) as never
+    );
+
+    const [bridge] = await fetchBridges(SERVER);
+
+    expect(bridge.agentBotsOwner).toBe('ada@zulip.example.com');
   });
 
   it('carries why a Teams connection cannot make a channel yet, leaving the switch as set', async () => {

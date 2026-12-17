@@ -62,7 +62,7 @@ own Zulip bot:
    agent speaks through the Switch bot.
 6. **Connect.**
 
-**Replace token**, on the connection in Switch Console, takes a new API key
+**Replace token**, on the connection in Switch Console or the dashboard, takes a new API key
 for the same bot, as after Zulip gave it a new one. No screen changes which
 bot a connection uses. To move it to another bot of the same organization,
 send that bot's email and API key together with

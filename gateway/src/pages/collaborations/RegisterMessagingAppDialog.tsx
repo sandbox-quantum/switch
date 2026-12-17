@@ -14,10 +14,9 @@ import {
 import { SlackOwnAppGuide, type SlackSetupShot } from "@switch-console/chat-ui/components/slack-own-app-guide";
 import { ZulipOwnAppGuide } from "@switch-console/chat-ui/components/zulip-own-app-guide";
 import { bridgeConfigFields, privateAddress } from "@switch-console/chat-ui/model/connect-messaging-app";
-import { Button } from "@switch-console/chat-ui/primitives/button";
 import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 import { useAuth } from "../../data/AuthContext";
 import { openInstallTab } from "../../data/installTab";
 import {
@@ -36,6 +35,7 @@ import {
 import { platformLabel } from "../../theme/format";
 import { useWebBridgeIcons } from "../chats/WebChatHost";
 import { describeError } from "./describeError";
+import { openExternal, WebConfirmButton } from "../../components/chatUiHost";
 
 const DOCS_URL = "https://docs.switchagents.ai/switch-rooms/deploy/messaging-apps";
 
@@ -61,11 +61,6 @@ interface Props {
   initialType: string;
   onClose: () => void;
   onSuccess: (app: ConnectedMessagingApp) => void;
-}
-
-function openExternal(url: string): Promise<boolean> {
-  window.open(url, "_blank", "noopener,noreferrer");
-  return Promise.resolve(true);
 }
 
 /** The platform's page opens in a tab of its own (`installTab.ts`); this one keeps watching for the new connection. */
@@ -183,10 +178,6 @@ function OwnAppGuide({
         />
       );
   }
-}
-
-function WebConfirmButton(props: { onClick: () => void; disabled: boolean; children: ReactNode }) {
-  return <Button {...props} />;
 }
 
 /**

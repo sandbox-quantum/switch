@@ -76,7 +76,7 @@ class ZulipConnectionConfig(BridgeConnectionConfig):
     )
     api_key: str = Field(
         title="Bot API key",
-        description="The bot's API key, from the same page.",
+        description="The bot's API key: key= in its zuliprc, from its row under Personal settings, Bots.",
     )
     # A person's account, so Switch can make each agent a bot of its own: the
     # one way an agent's posts carry its name and picture on Zulip. Without

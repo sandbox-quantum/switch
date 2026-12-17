@@ -753,6 +753,11 @@ class ZulipAdapter(PlatformAdapter):
         return None
 
     @classmethod
+    def agent_bots_owner(cls, connection_config: Mapping[str, object]) -> str | None:
+        owner = connection_config.get("owner_email")
+        return owner if isinstance(owner, str) else None
+
+    @classmethod
     def edit_needs_platform_check(
         cls, current: Mapping[str, object], edited: Mapping[str, object]
     ) -> bool:

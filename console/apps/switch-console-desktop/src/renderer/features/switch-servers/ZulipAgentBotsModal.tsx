@@ -16,6 +16,8 @@ type ZulipAgentBotsModalArgs = {
   bridgeDisplayName: string;
   /** The Zulip organization's address, the connection's `homeUrl`; null while it is not running. */
   orgUrl: string | null;
+  /** The connection's `agentBotsOwner`. */
+  owner: string | null;
 };
 
 type Props = BaseModalProps<void> & ZulipAgentBotsModalArgs;
@@ -26,6 +28,7 @@ export function ZulipAgentBotsModal({
   bridgeId,
   bridgeDisplayName,
   orgUrl,
+  owner,
   onSuccess,
   onClose,
 }: Props) {
@@ -42,6 +45,7 @@ export function ZulipAgentBotsModal({
       }}
       displayName={bridgeDisplayName}
       orgUrl={orgUrl}
+      owner={owner}
       onSaved={(said) => {
         toast({ title: said });
         onSuccess();

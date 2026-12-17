@@ -2697,6 +2697,8 @@ type BridgeJson = {
   // bridge behaved before either existed.
   attention?: string | null;
   team_placement_supported?: boolean;
+  // Absent on a server predating it, which never said.
+  agent_bots_owner?: string | null;
   channel_ids_refused?: string | null;
   // Both absent on a server predating them, which could make a private
   // channel on every platform but Teams; see `RemoteBridge.privateChannels`.
@@ -2728,6 +2730,7 @@ function mapBridge(b: BridgeJson): RemoteBridge {
     directorySearchSupported: b.directory_search_supported ?? true,
     directorySearchHint: b.directory_search_hint ?? DEFAULT_DIRECTORY_SEARCH_HINT,
     attention: b.attention ?? null,
+    agentBotsOwner: b.agent_bots_owner ?? null,
     teamPlacementSupported: b.team_placement_supported ?? false,
     channelIdsRefused: b.channel_ids_refused ?? null,
     privateChannels: b.private_channels_supported ?? null,

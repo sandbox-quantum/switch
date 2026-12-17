@@ -1410,6 +1410,14 @@ class PlatformAdapter(ABC):
         return None
 
     @classmethod
+    def agent_bots_owner(cls, connection_config: Mapping[str, object]) -> str | None:
+        """The email of the account a connection makes a bot per agent with,
+        for an admin to see which it is; None where it makes none, or the
+        platform never does. Not a secret: the platform shows the bots as
+        that account's."""
+        return None
+
+    @classmethod
     def edit_needs_platform_check(
         cls, current: Mapping[str, object], edited: Mapping[str, object]
     ) -> bool:

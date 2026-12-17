@@ -226,6 +226,7 @@ function renderAt(path: InitialEntry, store: ChatsStore) {
         chats: store,
         unsavedChat: (roomId) => directChats.unsavedChat(roomId),
         bridgePlatformLabel: (type) => (type ? platformLabel(type) : "messaging app"),
+        hasBridgeIcon: (type) => type === "zulip",
       },
     ),
   );
@@ -314,6 +315,19 @@ describe("ChatsPage", () => {
     );
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/chats/agents/a2"));
     expect((await screen.findByTestId("chat-panel")).textContent).toBe("c-new");
+  });
+
+  it("shows an agent's room on an app the person has no chat in under its app's icon and its name there", async () => {
+    api.loadRooms.mockResolvedValue([
+      room("zr", "sandbox", { bridge_type: "zulip", bridge_display_name: "Zulip", channel_type: "channel_public" }),
+    ]);
+    api.fetchAgent.mockResolvedValue({
+      rooms: [{ room_id: "zr", room_name: "Zulip: sandbox", archived: false, status: "live", room_role: null }],
+    });
+    renderAt("/chats/agents/a1", storeWith([]));
+    const row = await screen.findByTitle("sandbox · Zulip");
+    expect(row.querySelector('[data-bridge-icon="zulip"]')).not.toBeNull();
+    expect(screen.queryByText("Zulip: sandbox")).toBeNull();
   });
 
   it("shows an agent's direct chats and rooms, with its newest chat open", async () => {

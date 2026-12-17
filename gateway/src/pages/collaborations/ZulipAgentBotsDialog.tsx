@@ -4,11 +4,11 @@ import {
   ZulipAgentBotsDialog as AgentBotsContent,
 } from "@switch-console/chat-ui/components/zulip-agent-bots-dialog";
 import type { ZulipAccount } from "@switch-console/chat-ui/contracts/switch-servers";
-import { Button } from "@switch-console/chat-ui/primitives/button";
 import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 import { ApiError, type BridgeDetail, setZulipAgentBotsOwner } from "../../data/api";
 import { describeError } from "./describeError";
+import { openExternal, WebConfirmButton } from "../../components/chatUiHost";
 
 interface Props {
   /** The Zulip connection whose agent bots are changed; null while the dialog is closed. */
@@ -16,15 +16,6 @@ interface Props {
   onClose: () => void;
   /** Once a change is saved, with what to tell the person. */
   onSaved: (said: string) => void;
-}
-
-function openExternal(url: string): Promise<boolean> {
-  window.open(url, "_blank", "noopener,noreferrer");
-  return Promise.resolve(true);
-}
-
-function WebConfirmButton(props: { onClick: () => void; disabled: boolean; children: ReactNode }) {
-  return <Button {...props} />;
 }
 
 /** Switch writes its refusals of the account for the person who gave it, so they are shown as they are. */
@@ -69,6 +60,7 @@ export default function ZulipAgentBotsDialog({ bridge, onClose, onSaved }: Props
             }}
             displayName={bridge.display_name}
             orgUrl={bridge.home_url}
+            owner={bridge.agent_bots_owner}
             onSaved={(said) => {
               onSaved(said);
               onClose();

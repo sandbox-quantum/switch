@@ -35,7 +35,15 @@ function hostWith(overrides: Partial<ZulipAgentBotsHost> = {}): ZulipAgentBotsHo
   };
 }
 
-function show(host: ZulipAgentBotsHost, orgUrl: string | null = 'https://zulip.example.com') {
+const CURRENT_OWNER = 'ada@zulip.example.com';
+
+function show(
+  host: ZulipAgentBotsHost,
+  {
+    orgUrl = 'https://zulip.example.com',
+    owner = CURRENT_OWNER,
+  }: { orgUrl?: string | null; owner?: string | null } = {}
+) {
   const onSaved = vi.fn();
   const onClose = vi.fn();
   render(
@@ -45,6 +53,7 @@ function show(host: ZulipAgentBotsHost, orgUrl: string | null = 'https://zulip.e
           host={host}
           displayName="Example Zulip"
           orgUrl={orgUrl}
+          owner={owner}
           onSaved={onSaved}
           onClose={onClose}
         />
@@ -75,6 +84,24 @@ describe('ZulipAgentBotsDialog', () => {
       )
     ).toBeTruthy();
     expect(saveButton()).toHaveProperty('disabled', true);
+  });
+
+  it('says whose account makes the bots now, and that one given takes its place', () => {
+    show(hostWith());
+
+    expect(screen.getByText(CURRENT_OWNER).tagName).toBe('B');
+    expect(screen.getByText(/An account given here takes its place\./)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Turn off agent bots…' })).toBeTruthy();
+  });
+
+  it('says agent bots are off, and offers no turning them off again', () => {
+    show(hostWith(), { owner: null });
+
+    expect(
+      screen.getByText(/Agent bots are off: agents post through the Switch bot.*turn them on\./)
+    ).toBeTruthy();
+    expect(screen.queryByText(/takes its place/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Turn off agent bots…' })).toBeNull();
   });
 
   it("links to the account's API key in the connection's organization", () => {
@@ -167,17 +194,29 @@ describe('ZulipAgentBotsDialog', () => {
     expect(document.body.textContent).not.toContain(OWNER_KEY);
   });
 
-  it('says why a save failed when the server never answered', async () => {
-    const host = hostWith({
-      setOwner: vi.fn().mockRejectedValue(new Error('Switch did not answer in time.')),
-    });
-    show(host);
+  it('says why a save failed when the server never answered, and keeps the account for another try', async () => {
+    const setOwner = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Switch did not answer in time.'))
+      .mockResolvedValueOnce({ kind: 'saved' });
+    const host = hostWith({ setOwner });
+    const { onSaved } = show(host);
 
     paste(OWNER_ZULIPRC);
     await act(async () => fireEvent.click(saveButton()));
 
     expect(screen.getByRole('alert').textContent).toBe('Switch did not answer in time.');
     expect(host.setCloseGuard).toHaveBeenLastCalledWith(false);
+    expect(screen.getByText(/Read the email and key of/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain(OWNER_KEY);
+
+    await act(async () => fireEvent.click(saveButton()));
+
+    expect(setOwner).toHaveBeenLastCalledWith({
+      email: 'grace@zulip.example.com',
+      apiKey: OWNER_KEY,
+    });
+    expect(onSaved).toHaveBeenCalled();
   });
 
   it('turns agent bots off only after saying what that does', async () => {
@@ -232,7 +271,7 @@ describe('ZulipAgentBotsDialog', () => {
 
   it("takes no account while the connection isn't running, since its organization is unknown", () => {
     const host = hostWith();
-    show(host, null);
+    show(host, { orgUrl: null });
 
     expect(
       screen.getByText(/can't tell which Zulip organization Example Zulip is in/)

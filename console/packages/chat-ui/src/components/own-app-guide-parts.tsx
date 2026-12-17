@@ -57,6 +57,7 @@ export function GuideStep({
 export function GuideStatus({ ok, children }: { ok: boolean; children: ReactNode }) {
   return (
     <p
+      role={ok ? 'status' : 'alert'}
       className={cn(
         'flex items-start gap-1.5 text-xs',
         ok ? 'text-foreground' : 'text-destructive'

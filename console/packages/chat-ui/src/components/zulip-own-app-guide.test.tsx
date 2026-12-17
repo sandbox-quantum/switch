@@ -143,6 +143,7 @@ describe('ZulipOwnAppGuide', () => {
       await screen.findByText(/at https:\/\/zulip\.example\.com, on Zulip 11\.2\./)
     ).toBeTruthy();
     expect(screen.getByText('Example')).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toMatch(/on Zulip 11\.2\./);
   });
 
   it('checks the address when the field is left, too', async () => {
@@ -154,6 +155,37 @@ describe('ZulipOwnAppGuide', () => {
     await act(async () => fireEvent.blur(address));
 
     expect(host.checkServer).toHaveBeenCalledWith('https://zulip.example.com');
+  });
+
+  it('does not ask again when the field is left as it was checked', async () => {
+    const host = hostWith();
+    renderGuide(host);
+
+    await enterAddress('https://zulip.example.com');
+    await screen.findByText(/on Zulip 11\.2\./);
+    await act(async () => fireEvent.blur(screen.getByLabelText('Organization address')));
+
+    expect(host.checkServer).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows only the failure, and goes no further, when the address fails a check asked again', async () => {
+    const host = hostWith({
+      checkServer: vi
+        .fn()
+        .mockResolvedValueOnce(SERVER)
+        .mockRejectedValueOnce(new Error('Could not reach Zulip at https://zulip.example.com.')),
+    });
+    renderGuide(host);
+
+    await enterAddress('https://zulip.example.com');
+    await screen.findByLabelText("The bot's zuliprc");
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Continue' })));
+
+    expect(
+      await screen.findByText('Could not reach Zulip at https://zulip.example.com.')
+    ).toBeTruthy();
+    expect(screen.queryByText(/on Zulip 11\.2\./)).toBeNull();
+    expect(screen.queryByLabelText("The bot's zuliprc")).toBeNull();
   });
 
   it('refuses an address with a path without asking the server', async () => {
@@ -196,6 +228,9 @@ describe('ZulipOwnAppGuide', () => {
     expect(
       await screen.findByText('Could not reach Zulip at https://zulip.example.com.')
     ).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe(
+      'Could not reach Zulip at https://zulip.example.com.'
+    );
   });
 
   it("links to the organization's bots", async () => {
@@ -334,7 +369,9 @@ describe('ZulipOwnAppGuide', () => {
 
     expect(await screen.findByText(refusal, {}, SETTLED)).toBeTruthy();
     expect(config.current.server_url).toBeUndefined();
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Check again' })));
+    await act(async () =>
+      fireEvent.click(screen.getByRole('button', { name: 'Check the bot again' }))
+    );
     expect(await screen.findByText(/works, owned by/)).toBeTruthy();
     expect(config.current.server_url).toBe('https://zulip.example.com');
   });
@@ -477,7 +514,7 @@ describe('ZulipOwnAppGuide', () => {
       });
       expect(document.body.textContent).not.toContain(OWNER_KEY);
 
-      fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Remove the account' }));
 
       expect(config.current).toEqual({
         server_url: 'https://zulip.example.com',
@@ -504,7 +541,7 @@ describe('ZulipOwnAppGuide', () => {
       expect(config.current.server_url).toBeUndefined();
       expect(screen.getByText(/Connect waits until the account checks out/)).toBeTruthy();
 
-      fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Remove the account' }));
 
       expect(screen.queryByText(refusal)).toBeNull();
       expect(config.current).toEqual({

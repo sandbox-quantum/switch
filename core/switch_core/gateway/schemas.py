@@ -1034,6 +1034,10 @@ class BridgeDetail(BaseModel):
     # plain words for a banner on the connection. None while nothing is known
     # to be wrong, or the bridge is not running.
     attention: str | None = None
+    # The email of the account the connection makes a bot per agent with
+    # (Zulip's agent bots owner), for an admin; None when it makes none, or to
+    # anyone else.
+    agent_bots_owner: str | None = None
     # Whether the workspace chooses, here, which of the platform's teams the
     # connection's app is in (the distributed Teams app); see
     # `/collaborations/{id}/teams`. False while the bridge is not running.

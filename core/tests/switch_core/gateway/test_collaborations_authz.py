@@ -338,6 +338,9 @@ class _NoRunningBridges:
     ) -> str | None:
         return None
 
+    def agent_bots_owner(self, bridge_type: str, connection_config: object) -> None:
+        return None
+
 
 async def test_set_default_promotes_and_demotes(
     session_factory: async_sessionmaker[AsyncSession],

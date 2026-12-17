@@ -97,6 +97,9 @@ class _Lifecycle:
     def shared_claim_attention(self, bridge_id: str) -> str | None:
         return None
 
+    def agent_bots_owner(self, bridge_type: str, connection_config: object) -> None:
+        return None
+
     def edit_needs_credentials(
         self, bridge_type: str, current: object, changes: object
     ) -> str | None:
