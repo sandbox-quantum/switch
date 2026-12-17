@@ -597,3 +597,40 @@ def test_the_local_tunnel_is_called_over_plain_http_and_nothing_else_is():
 
     with pytest.raises(URLError):
         _open(Request("http://core.example.invalid/hosted-controller/machines"), None)
+
+
+def test_scale_and_set_replicas_name_a_user_box_namespace_only():
+    from switch_hosted_controller.box_scaler import KubeApi
+
+    api = KubeApi.__new__(KubeApi)
+    api._template_images = {}
+    seen = []
+
+    def call(method, path, body=None, timeout=20):
+        seen.append((method, path, body))
+        return {"spec": {"replicas": 1}, "status": {"readyReplicas": 1}}
+
+    api._call = call  # type: ignore[method-assign]
+    assert api.scale("agents-user-b") == (1, 1)
+    api.set_replicas("agents-user-b", 0)
+    for namespace in (
+        "kube-system",
+        "../../api/v1/namespaces/kube-system/pods",
+        "agents-user-b/../kube-system",
+        "agents-user-B",
+        "",
+    ):
+        with pytest.raises(ValueError, match="not a user box namespace"):
+            api.scale(namespace)
+        with pytest.raises(ValueError, match="not a user box namespace"):
+            api.set_replicas(namespace, 1)
+    assert seen == [
+        ("GET", "/apis/apps/v1/namespaces/agents-user-b/statefulsets/box/scale", None),
+        ("GET", "/apis/apps/v1/namespaces/agents-user-b/statefulsets/box", None),
+        (
+            "PATCH",
+            "/apis/apps/v1/namespaces/agents-user-b/statefulsets/box/scale",
+            {"spec": {"replicas": 0}},
+        ),
+    ]
+

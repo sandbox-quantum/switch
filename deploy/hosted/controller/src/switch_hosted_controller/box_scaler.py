@@ -870,6 +870,8 @@ class KubeApi:
             return json.load(r)
 
     def scale(self, namespace: str) -> tuple[int, int]:
+        if not NAMESPACE_RE.fullmatch(namespace):
+            raise ValueError("not a user box namespace")
         s = self._call("GET", f"/apis/apps/v1/namespaces/{namespace}/statefulsets/{BOX}/scale")
         spec = int(s.get("spec", {}).get("replicas") or 0)
         sts = self._call("GET", f"/apis/apps/v1/namespaces/{namespace}/statefulsets/{BOX}")
@@ -883,6 +885,8 @@ class KubeApi:
         return self._template_images.get(namespace)
 
     def set_replicas(self, namespace: str, replicas: int) -> None:
+        if not NAMESPACE_RE.fullmatch(namespace):
+            raise ValueError("not a user box namespace")
         self._call(
             "PATCH",
             f"/apis/apps/v1/namespaces/{namespace}/statefulsets/{BOX}/scale",
