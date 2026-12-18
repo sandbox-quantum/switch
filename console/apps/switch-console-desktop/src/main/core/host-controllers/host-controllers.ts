@@ -9,6 +9,8 @@ import { placedOn } from '@main/core/embedded-controller/management-port';
 import { SshExecutionContext } from '@main/core/execution-context/ssh-execution-context';
 import { SshFileSystem } from '@main/core/fs/impl/ssh-fs';
 import { sshConnectionIdForHost } from '@main/core/locations/location-transport';
+import type { HostReachabilityChange } from '@main/core/remote-hosts/host-reachability-service';
+import { hostReachabilityService } from '@main/core/remote-hosts/production-host-reachability';
 import { ensureHostBundle } from '@main/core/sdk-host/host-bundle';
 import { ensureSshConnected } from '@main/core/ssh/connect/connect-agent-ssh';
 import {
@@ -141,4 +143,17 @@ export const hostControllerService = new HostControllerService({
   now: Date.now,
   sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
   devBuild: !IS_RELEASE_BUILD,
+  checkReachable: async (sshHost) =>
+    (await hostReachabilityService.checkNow(sshHost)).status === 'reachable',
+  schedule: (task, ms) => {
+    const timer = setTimeout(task, ms);
+    timer.unref();
+    return () => clearTimeout(timer);
+  },
+});
+
+// A host that comes back: finish cleaning up any failed install on it.
+hostReachabilityService.on('change', (change: HostReachabilityChange) => {
+  if (change.current.status === 'reachable' && change.previous !== 'reachable')
+    void hostControllerService.hostReachable(change.current.sshHost);
 });

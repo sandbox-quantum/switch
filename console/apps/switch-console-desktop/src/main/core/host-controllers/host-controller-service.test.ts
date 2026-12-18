@@ -11,6 +11,7 @@ import {
   type OfferedRelease,
   type StandardHostRecord,
   STANDARD_START_TIMEOUT_MS,
+  CLEANUP_RETRY_DELAYS_MS,
   serverUrlProblem,
   RELEASE_VERSION,
   standardUnitName,
@@ -51,6 +52,8 @@ type Host = {
   failStart: boolean;
   running: boolean;
   unreachable: boolean;
+  /** Marked unreachable from before Console started: SSH is refused until the host is checked again. */
+  staleUnreachable: boolean;
   sealingKey: { ok: true; publicKey: string | null } | { ok: false; reason: string };
 };
 
@@ -60,6 +63,8 @@ let options: Record<string, Record<string, unknown>>;
 let records: Map<string, HostControllerRecord>;
 /** Failed standard installs still being cleaned up, which `get` and `all` leave out. */
 let pendingRecords: Map<string, StandardHostRecord>;
+/** Timed retries the service scheduled, fired by hand. */
+let timers: { ms: number; task: () => void; cancelled: boolean }[];
 let events: HostControllerStateEvent[];
 let revokeOutcome: 'revoked' | 'already_gone' | Error;
 let moved: string[];
@@ -178,7 +183,7 @@ function fakeShell(): HostShell {
 function deps(): HostControllerDeps {
   return {
     shell: async () => {
-      if (host.unreachable) throw new Error(`${HOST} is unreachable`);
+      if (host.unreachable || host.staleUnreachable) throw new Error(`${HOST} is unreachable`);
       return fakeShell();
     },
     records: {
@@ -251,6 +256,16 @@ function deps(): HostControllerDeps {
     now: () => clock,
     sleep: async (ms) => void (clock += ms),
     devBuild,
+    checkReachable: async () => {
+      calls.push('check reachable');
+      host.staleUnreachable = false;
+      return !host.unreachable;
+    },
+    schedule: (task, ms) => {
+      const timer = { ms, task, cancelled: false };
+      timers.push(timer);
+      return () => void (timer.cancelled = true);
+    },
   };
 }
 
@@ -263,6 +278,7 @@ beforeEach(() => {
     failStart: false,
     running: false,
     unreachable: false,
+    staleUnreachable: false,
     sealingKey: { ok: true, publicKey: 'a2V5LW9uLXRoZS1ob3N0' },
     platform: 'linux',
     npm: true,
@@ -274,6 +290,7 @@ beforeEach(() => {
   options = {};
   records = new Map();
   pendingRecords = new Map();
+  timers = [];
   events = [];
   revokeOutcome = 'revoked';
   moved = [];
@@ -1203,13 +1220,16 @@ describe('a controller that enrolls without naming an absolute folder', () => {
 
 describe('a standard install that fails after enrolling, and whose clean-up fails too', () => {
   /** The standard install enrolls into its workspace folder, the fallback into Console's own. */
-  function failingInstall(hooks: { stop?: () => void } = {}): HostControllerService {
+  function failingInstall(
+    hooks: { stop?: () => void; checkReachable?: () => Promise<boolean> } = {}
+  ): HostControllerService {
     release = RELEASE;
     host.enroll = { ok: true, controllerId: 'controller-7', dataDir: PLACED };
     host.installService = { ok: false, reason: 'Connection reset by peer' };
     const inner = deps();
     return new HostControllerService({
       ...inner,
+      checkReachable: hooks.checkReachable ?? inner.checkReachable,
       shell: async (h) => {
         const shell = await inner.shell(h);
         return {
@@ -1247,9 +1267,10 @@ describe('a standard install that fails after enrolling, and whose clean-up fail
     expect(overview.cleanup?.reason).toContain('Switch could not remove it');
 
     revokeOutcome = 'revoked';
+    host.staleUnreachable = true; // as Console starts, the host still marked from before
     calls = [];
     await service.retryCleanups();
-    expect(calls).toEqual(['revoke', 'standard-stop', 'forget standard']);
+    expect(calls).toEqual(['check reachable', 'revoke', 'standard-stop', 'forget standard']);
     expect(pending()).toBeUndefined();
     expect(records.get(`${HOST}|${SERVER}`)).toMatchObject({ controllerId: 'controller-8' });
     expect((await service.overview(HOST, SERVER, WORKSPACE)).cleanup).toBeNull();
@@ -1275,5 +1296,64 @@ describe('a standard install that fails after enrolling, and whose clean-up fail
     expect(calls).toContain('standard-stop');
     expect(pending()).toBeUndefined();
     expect(records.size).toBe(0);
+  });
+
+  /** The timed retry waiting to run: there is only ever one per failed install. */
+  const nextRetry = () => {
+    const waiting = timers.filter((timer) => !timer.cancelled);
+    expect(waiting).toHaveLength(1);
+    return waiting[0]!;
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  /** Runs the timed retry, as the timer would, and lets it finish. */
+  const fire = async () => {
+    const timer = nextRetry();
+    timer.cancelled = true;
+    timer.task();
+    await settle();
+  };
+
+  it('retries by itself while Console runs, further off each time, until a revoke that failed goes through', async () => {
+    revokeOutcome = new Error('Switch is unreachable');
+    const service = failingInstall();
+    await service.enable(HOST, SERVER, WORKSPACE);
+    expect(nextRetry().ms).toBe(CLEANUP_RETRY_DELAYS_MS[0]);
+
+    await fire(); // still failing
+    expect(pending()?.cleanup?.revoked).toBe(false);
+    expect(nextRetry().ms).toBe(CLEANUP_RETRY_DELAYS_MS[1]);
+
+    revokeOutcome = 'revoked';
+    await fire();
+    expect(pending()).toBeUndefined();
+    expect(timers.filter((timer) => !timer.cancelled)).toHaveLength(0);
+  });
+
+  it('retries when the host can be reached again, one retry at a time', async () => {
+    let hostDown = true;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const service = failingInstall({
+      stop: () => {
+        if (hostDown) throw new Error('Connection refused');
+      },
+      checkReachable: async () => {
+        calls.push('check reachable');
+        await held;
+        return true;
+      },
+    });
+    await service.enable(HOST, SERVER, WORKSPACE);
+    expect(pending()?.cleanup?.revoked).toBe(true);
+
+    hostDown = false;
+    calls = [];
+    const first = service.hostReachable(HOST);
+    const second = service.hostReachable(HOST); // while the first is still running
+    release();
+    await Promise.all([first, second]);
+    expect(calls.filter((call) => call === 'check reachable')).toHaveLength(1);
+    expect(calls.filter((call) => call === 'standard-stop')).toHaveLength(1);
+    expect(pending()).toBeUndefined();
   });
 });

@@ -165,7 +165,22 @@ export type HostControllerDeps = {
   sleep: (ms: number) => Promise<void>;
   /** Whether this Console is a development build (`!IS_RELEASE_BUILD`): it then offers its own controller first. */
   devBuild: boolean;
+  /**
+   * Checks now whether the host can be reached, rather than going by what
+   * Console last knew: a host unreachable when Console quit stays marked so
+   * at start, and SSH to it is refused until it is checked again.
+   */
+  checkReachable: (sshHost: string) => Promise<boolean>;
+  /** Runs `task` after `ms` (not keeping Console open for it); returns what cancels it. */
+  schedule: (task: () => void, ms: number) => () => void;
 };
+
+/**
+ * How long to wait before each retry of a failed install's clean-up while
+ * Console runs, the last one repeating: the server or the host can come back
+ * without anyone touching the host in Console.
+ */
+export const CLEANUP_RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000];
 
 /** How long a standard install has to come up, running and online, before it counts as failed. */
 export const STANDARD_START_TIMEOUT_MS = 60_000;
@@ -235,6 +250,13 @@ export class HostControllerService {
   private readonly phases = new Map<string, HostControllerPhase>();
   /** Standard hosts whose spare packages were tidied since Console started. */
   private readonly tidied = new Set<string>();
+  /** Failed installs whose clean-up is being retried now: one retry at a time each. */
+  private readonly cleaning = new Set<string>();
+  /** The next timed retry of each failed install's clean-up, and how many have failed. */
+  private readonly cleanupRetries = new Map<
+    string,
+    { failed: number; cancel: (() => void) | null }
+  >();
 
   constructor(private readonly deps: HostControllerDeps) {}
 
@@ -888,17 +910,69 @@ export class HostControllerService {
    * for the next try.
    */
   async retryCleanups(): Promise<void> {
-    for (const record of await this.deps.records.pending()) {
-      await this.exclusive(record.sshHost, record.serverId, async () => {
-        await this.finishCleanup(record.sshHost, record.serverId, null, { force: false });
-      }).catch((error: unknown) =>
-        this.deps.log.warn('Could not retry cleaning up a failed install on an SSH host', {
-          sshHost: record.sshHost,
-          serverId: record.serverId,
-          error: message(error),
-        })
-      );
+    for (const record of await this.deps.records.pending())
+      await this.retryCleanup(record.sshHost, record.serverId);
+  }
+
+  /** The host can be reached again: retry the clean-up of any failed install on it. */
+  async hostReachable(sshHost: string): Promise<void> {
+    for (const record of await this.deps.records.pending(sshHost))
+      await this.retryCleanup(record.sshHost, record.serverId);
+  }
+
+  /**
+   * One retry of a failed install's clean-up, unless one is running already
+   * or the host is being set up or removed. While it isn't finished, the next
+   * try is scheduled, further off each time (`CLEANUP_RETRY_DELAYS_MS`).
+   */
+  private async retryCleanup(sshHost: string, serverId: string): Promise<void> {
+    const id = key(sshHost, serverId);
+    if (this.cleaning.has(id)) return;
+    this.cleaning.add(id);
+    try {
+      // Checked afresh first: what Console knew of the host when it quit
+      // would otherwise refuse SSH to it until its next background check.
+      // Unreachable, the revoke is still retried; the host part waits.
+      await this.deps.checkReachable(sshHost).catch(() => false);
+      await this.exclusive(sshHost, serverId, async () => {
+        await this.finishCleanup(sshHost, serverId, null, { force: false });
+      });
+    } catch (error) {
+      this.deps.log.warn('Could not retry cleaning up a failed install on an SSH host', {
+        sshHost,
+        serverId,
+        error: message(error),
+      });
+    } finally {
+      this.cleaning.delete(id);
     }
+    await this.scheduleCleanupRetry(sshHost, serverId, true);
+  }
+
+  /**
+   * Keeps one timed retry pending for a failed install still to be cleaned
+   * up, and none once it is. `failed` counts the retry that just ran.
+   */
+  private async scheduleCleanupRetry(sshHost: string, serverId: string, failed: boolean) {
+    const id = key(sshHost, serverId);
+    const still = (await this.deps.records.pending(sshHost)).some(
+      (record) => record.serverId === serverId
+    );
+    const current = this.cleanupRetries.get(id);
+    if (!still) {
+      current?.cancel?.();
+      this.cleanupRetries.delete(id);
+      return;
+    }
+    const failures = (current?.failed ?? 0) + (failed ? 1 : 0);
+    current?.cancel?.();
+    const delay = CLEANUP_RETRY_DELAYS_MS[Math.min(failures, CLEANUP_RETRY_DELAYS_MS.length - 1)];
+    const entry = { failed: failures, cancel: null as (() => void) | null };
+    entry.cancel = this.deps.schedule(() => {
+      entry.cancel = null;
+      void this.retryCleanup(sshHost, serverId);
+    }, delay);
+    this.cleanupRetries.set(id, entry);
   }
 
   /**
@@ -919,7 +993,8 @@ export class HostControllerService {
         at: new Date(this.deps.now()).toISOString(),
       },
     });
-    await this.finishCleanup(record.sshHost, record.serverId, shell, { force: false });
+    if (!(await this.finishCleanup(record.sshHost, record.serverId, shell, { force: false })))
+      await this.scheduleCleanupRetry(record.sshHost, record.serverId, false);
   }
 
   /**
