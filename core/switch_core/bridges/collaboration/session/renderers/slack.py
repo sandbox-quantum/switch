@@ -278,7 +278,7 @@ _SUBAGENT_ICON = "bot"
 # agent's own words, and a red one there outshouts them. A queued turn's control
 # has its sentence (`INTERRUPT_QUEUED_NOTE`) to say what it stops.
 _STOP_LABEL = "Stop"
-_DISMISS_LABEL = "Dismiss"
+_DISMISS_LABEL = "OK"
 # The header of a status left behind on an earlier post: the live one is under
 # the agent's latest.
 _LEFT_HEADER = "Continued below"
@@ -1363,7 +1363,7 @@ def render_left_status(
 
     It is drawn once and never again: the header says the status went on
     below (or, for a turn already over, how it ended), every card reads as
-    done, and its control is Dismiss, which takes every
+    done, and its control is OK, which takes every
     status left behind in the channel down.
     """
     plan = _status_plan(

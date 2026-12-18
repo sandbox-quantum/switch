@@ -39,7 +39,7 @@ def test_a_running_turns_left_status_says_it_continued_below_and_reads_as_done()
     assert left.text == "Continued below"
     [button] = control["elements"]
     assert button["action_id"] == DISMISS_ACTION
-    assert button["text"]["text"] == "Dismiss"
+    assert button["text"]["text"] == "OK"
     assert button["value"] == "turn"
     assert "style" not in button
 

@@ -13,10 +13,10 @@ message in a thread.
 
 The status moves down to each newer post as soon as it is posted. The post it
 leaves keeps it as it stood, under a header saying it went on below, never
-redrawn, and with Dismiss in place of the stop control, so nothing above the
+redrawn, and with OK in place of the stop control, so nothing above the
 new post changes height as it arrives. Those left behind come down together
 `LEFT_FOR` after the agent's latest post, or at once when someone presses
-Dismiss on any of them.
+OK (`DISMISS_ACTION`) on any of them.
 
 A turn has a status from its start: until the agent posts, the status is a
 post of its own in the agent's name, with no words. The agent's first post

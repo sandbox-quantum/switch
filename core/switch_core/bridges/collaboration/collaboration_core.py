@@ -7221,12 +7221,20 @@ class CollaborationCore:
                 room_wide_mention=room_wide,
             )
         else:
-            message_ref, carried = await self._adapter.send_message_with_status(
-                channel_id, sender_name, text, thread_root_ref, status.activity
-            )
+            publisher = self._activity_publisher
+            assert publisher is not None
+            await publisher.hand_over(status)
+            try:
+                message_ref, carried = await self._adapter.send_message_with_status(
+                    channel_id, sender_name, text, thread_root_ref, status.activity
+                )
+            except BaseException:
+                publisher.hand_over_ended(status, sent=False)
+                raise
             if carried and message_ref is not None:
-                assert self._activity_publisher is not None
-                self._activity_publisher.took_status(status, message_ref)
+                publisher.took_status(status, message_ref)
+            else:
+                publisher.hand_over_ended(status, sent=message_ref is not None)
         if card_refused is not None:
             await self._tell_room_relay_failed(
                 channel_id,

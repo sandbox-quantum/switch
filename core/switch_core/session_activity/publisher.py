@@ -271,6 +271,9 @@ class _OnPosts:
     # Posts the status moved off when a new post was sent carrying it
     # (`took_status`), still to be left behind.
     to_leave: list[str] = field(default_factory=list)
+    # The post the status was left behind on ahead of a new post that is to
+    # carry it (`hand_over`), until that post is sent or fails.
+    handing_over: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1638,6 +1641,12 @@ class AgentSessionActivityPublisher:
             drawn.status_state = f"{drawing.alone}|{shown}"
 
         anchor = reply.ref if reply is not None else drawing.alone
+        if drawing.handing_over is not None:
+            # A post carrying the status is on its way; it is drawn from
+            # there (`took_status`, `hand_over_ended`).
+            if not view.ended:
+                self._live_turns[key] = agent_id
+            return
         if anchor is None:
             if view.ended and not view.in_background:
                 if marked.mark is None:
@@ -1804,15 +1813,59 @@ class AgentSessionActivityPublisher:
             )
         return None
 
+    async def hand_over(self, status: StatusForPost) -> None:
+        """Leave the status behind on the post that has it, before a new post
+        carrying it is sent, so the old one is settled before the new one
+        appears. `took_status` or `hand_over_ended` follows, whatever the
+        send did."""
+        drawing = self._on_posts.get(status.key)
+        if drawing is None or drawing.drawn_on is None:
+            return
+        old = drawing.drawn_on
+        drawing.handing_over = old
+        try:
+            await self._adapter.leave_status_on_post(
+                drawing.channel_id, old, status.activity
+            )
+        except Exception:
+            logger.warning(
+                "Could not leave a status behind on %s in %s before the next "
+                "post; it is left behind after it instead.",
+                old,
+                drawing.channel_id,
+                exc_info=True,
+            )
+            drawing.handing_over = None
+            return
+        if old not in drawing.left:
+            drawing.left.append(old)
+        if old == drawing.alone:
+            drawing.alone = None
+
+    def hand_over_ended(self, status: StatusForPost, sent: bool) -> None:
+        """The post `hand_over` was for went without the status: the status
+        is drawn on it as on any post, or, when it was not sent at all, on the
+        post it was left behind on, again."""
+        drawing = self._on_posts.get(status.key)
+        if drawing is None or drawing.handing_over is None:
+            return
+        old, drawing.handing_over = drawing.handing_over, None
+        if not sent and old in drawing.left:
+            drawing.left.remove(old)
+            self._remembered(status.key).status_state = None
+        self._enqueue(status.key, _NOW)
+
     def took_status(self, status: StatusForPost, ref: str) -> None:
         """The post at `ref` was sent carrying `status`: it is where the
         status is drawn now, and the post that had it is left behind."""
         drawing = self._on_posts.get(status.key)
         if drawing is None:
             return
+        drawing.handing_over = None
         old = drawing.drawn_on
         if old is not None and old != ref:
-            drawing.to_leave.append(old)
+            if old not in drawing.left:
+                drawing.to_leave.append(old)
             if old == drawing.alone:
                 drawing.alone = None
         drawing.drawn_on = ref

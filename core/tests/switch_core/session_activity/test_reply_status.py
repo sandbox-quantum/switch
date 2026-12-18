@@ -449,3 +449,42 @@ async def test_no_status_is_offered_for_another_channel(
     await platform.wait_until(lambda: platform.status_on("C:9.1") is not None)
 
     assert await publisher.status_for_post("C-elsewhere", AGENT, ASKED) is None
+
+
+async def test_the_old_post_is_left_behind_before_the_new_one_is_sent(
+    service, publisher, platform, bridged, session_factory
+):
+    await _turn(service, bridged.room_id, "running", 1)
+    await _agent_posts(session_factory, bridged, publisher, "C:10.1")
+    await platform.wait_until(lambda: platform.status_on("C:10.1") is not None)
+
+    status = await publisher.status_for_post(bridged.channel_id, AGENT, ASKED)
+    assert status is not None
+    await publisher.hand_over(status)
+    assert platform.draws[-1] == ("C:10.1", LEFT)
+
+    publisher.took_status(status, "C:10.2")
+    await _agent_posts(session_factory, bridged, publisher, "C:10.2")
+    await platform.wait_until(lambda: platform.draws[-1] == ("C:10.1", None))
+    assert platform.draws.count(("C:10.1", LEFT)) == 1
+    assert all(drawn != "C:10.2" for drawn, _ in platform.draws)
+
+
+async def test_a_post_that_failed_to_send_gives_the_status_back(
+    service, publisher, platform, bridged, session_factory
+):
+    await _turn(service, bridged.room_id, "running", 1)
+    await _agent_posts(session_factory, bridged, publisher, "C:11.1")
+    await platform.wait_until(lambda: platform.status_on("C:11.1") is not None)
+
+    status = await publisher.status_for_post(bridged.channel_id, AGENT, ASKED)
+    assert status is not None
+    await publisher.hand_over(status)
+    assert platform.left_on("C:11.1")
+
+    publisher.hand_over_ended(status, sent=False)
+    await platform.wait_until(lambda: not platform.left_on("C:11.1"))
+    assert platform.status_on("C:11.1") is not None
+    await asyncio.sleep(SHORT.total_seconds() * 2)
+    assert platform.draws[-1][0] == "C:11.1"
+    assert platform.draws[-1][1] not in (None, LEFT)
