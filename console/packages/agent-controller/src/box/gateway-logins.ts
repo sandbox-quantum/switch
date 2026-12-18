@@ -6,6 +6,7 @@ import {
   boxLoginRefusal,
   clineChatgptGatewayEnvironment,
   defaultModel,
+  dshGatewayEnvironment,
   type GoogleCredentials,
   isApplicationProfileArn,
   MUSE_BASE_URL_ENV,
@@ -620,6 +621,18 @@ export function gatewayPlanFor(login: GivenLogin, caches: LoginCaches): GatewayP
         META_API_KEY: token,
         [MUSE_BASE_URL_ENV]: `${endpoint}/v1`,
       }),
+    };
+  // A DeepSeek API key for DeepSeek Harness: the gateway calls DeepSeek's
+  // Anthropic-shaped API and web tools with it, each route putting the key in
+  // the header it takes.
+  if (login.provider === 'deepseek-harness' && login.kind === 'api-key')
+    return {
+      route: {
+        provider: 'deepseek',
+        upstream: upstreamFor('deepseek'),
+        credential: () => bareKey(login.credential),
+      },
+      env: (endpoint, token) => dshGatewayEnvironment(endpoint, token),
     };
   // OpenCode's ChatGPT sign-in: the same tokens, backend and renewal as Codex's.
   // No longer offered on a box, but one given before is still fronted.

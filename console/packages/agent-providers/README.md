@@ -229,14 +229,15 @@ and where dsh prints nothing on that Node (22.13 to 22.17, 24.0 and 24.1, which
 lack `import.meta.main`) it reads the provider as unusable and a launch refuses
 with the same words. Model choices are its `[provider, model]` route pairs. It
 is not offered on Windows until verified there, and it stays behind the
-`additional_agent_providers` flag and off Switch Cloud while it is a 0.x
-preview (the SAFETY.md in its repository, deepseek-ai/deepseek-harness, says it is not production-ready): promoting it at 1.0
-means a conformance run of 9/10 or better on that release (on DeepSeek's own
+`additional_agent_providers` flag. On Switch Cloud the box's provider gateway
+holds its login: a DeepSeek key is fronted as DeepSeek's Anthropic-shaped API
+(`$DEEPSEEK_BASE_URL` and `$DEEPSEEK_SEARCH_BASE_URL` at the gateway), a model
+provider's key as that provider, the route's endpoint being the gateway (for
+Bedrock too, through pi-ai's runtime endpoint). Promoting it out of the flag
+means a conformance run of 9/10 or better on its release (on DeepSeek's own
 API, which needs a key), moving `DSH_INSTALL_VERSION` and
 `DSH_GATE_VERSIONS` to it, setting `flag=None` on its core entry and dropping it
-from `PROVIDER_FLAGS` and `test_it_gates_exactly_the_additional_providers`,
-and, for Switch Cloud, a `cloud` entry, the box image, its egress hosts and the
-legal read.
+from `PROVIDER_FLAGS` and `test_it_gates_exactly_the_additional_providers`.
 
 **GitHub Copilot** runs `copilot --acp --stdio`. Its `initialize` lists
 `copilot-login` whether or not it is signed in, so the sign-in check reads

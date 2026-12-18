@@ -81,9 +81,10 @@ PARTS: dict[str, tuple[str, ...]] = {
     # The hosts the controller's provider gateway forwards to (`provider-gateway.ts`: Anthropic, OpenAI and Vertex,
     # with Google's token host for Vertex, and Codex's ChatGPT backend with OpenAI's sign-in, where a ChatGPT
     # sign-in's refresh token is renewed and Codex's browser sign-in runs), and OpenCode Go (opencode.ai), which
-    # OpenCode signs in with; xAI, OpenRouter, Groq and the Gemini API; and the regional hosts of Bedrock (its runtime
-    # and its Mantle API) and Vertex (its regions and its us and eu multi-regions), one for each region in the
-    # gateway's lists (`cloud-regions.ts`, which a test holds equal to these). Claude
+    # OpenCode signs in with; DeepSeek's API, for DeepSeek Harness; xAI, OpenRouter, Groq and the Gemini API; and the
+    # regional hosts of Bedrock (its runtime and its Mantle API) and Vertex (its regions and its us and eu
+    # multi-regions), one for each region in the gateway's lists (`cloud-regions.ts`, which a test holds equal to
+    # these). Claude
     # Code's browser sign-in (`claude setup-token`) gets its token from platform.claude.com. On a split box only the
     # controller's login may reach them, so every AI call goes through the gateway, which holds the key, so the key
     # never reaches the agents. A provider the gateway doesn't forward stays off this list. Squid reads them from one
@@ -97,6 +98,7 @@ PARTS: dict[str, tuple[str, ...]] = {
         "auth.openai.com",
         "platform.claude.com",
         "opencode.ai",
+        "api.deepseek.com",
         "api.x.ai",
         "openrouter.ai",
         "api.groq.com",
@@ -246,6 +248,13 @@ PARTS: dict[str, tuple[str, ...]] = {
     # agents never get it, which stays the operator's `github` part. An unsplit box doesn't get it either, as its
     # agents share its one login; there Copilot signs in with a pasted token unless the box has the `github` part.
     "provider-copilot-sign-in": ("github.com",),
+    # Mistral Vibe with a Mistral API key: Mistral's API, and the chat, console and sign-in hosts Vibe 3.2.2 reaches.
+    "provider-mistral-vibe": (
+        "api.mistral.ai",
+        "chat.mistral.ai",
+        "console.mistral.ai",
+        "auth.mistral.ai",
+    ),
 }
 # The `ai-providers` part, written once beside the boxes' files rather than into each box's list, which would put
 # every regional Bedrock and Vertex host into `squid-boxes` once per box. A box that may reach the part names this
@@ -261,6 +270,7 @@ PROVIDER_PARTS = (
     "provider-junie",
     "provider-muse",
     "provider-qwen",
+    "provider-mistral-vibe",
 )
 # The flagged providers' parts on a split box's controller login alone (`BoxEgress.ctl_hosts`), where they are on.
 CONTROLLER_PROVIDER_PARTS = ("provider-copilot-sign-in",)
@@ -279,6 +289,7 @@ OPTIONAL_PARTS = (
         "provider-muse",
         "provider-qwen",
         "provider-copilot-sign-in",
+        "provider-mistral-vibe",
     }
 )  # ai-providers follows the split rule, provider-clis is on for every box, and each provider's part for every box
 # where the flagged providers are on (`flagged_providers`): none is an operator's choice

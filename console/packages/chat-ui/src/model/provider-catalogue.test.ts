@@ -38,7 +38,8 @@ describe('providerLoginKinds', () => {
     expect(browser('pi')).toEqual(['model-key', 'api-key']);
     expect(browser('droid')).toEqual(['api-key']);
     expect(browser('kiro')).toEqual(['api-key']);
-    expect(browser('hermes')).toEqual([]);
+    // A model provider's key, kept in a Hermes profile of the agent's own.
+    expect(browser('hermes')).toEqual(['model-key']);
     expect(browser('copilot')).toEqual(['api-key']);
     // A Cline API key, or a model provider's key.
     expect(browser('cline')).toEqual(['api-key', 'model-key']);
@@ -418,7 +419,11 @@ describe('loginHint', () => {
       { value: 'api-key', label: 'DeepSeek API key' },
       { value: 'model-key', label: 'Model provider key' },
     ]);
-    expect(providerLoginKinds(s('deepseek-harness'), false, true)).toEqual([]);
+    // On Switch Cloud the box's gateway holds either.
+    expect(providerLoginKinds(s('deepseek-harness'), false, true)).toEqual([
+      { value: 'api-key', label: 'DeepSeek API key' },
+      { value: 'model-key', label: 'Model provider key' },
+    ]);
     const hint = loginHint('deepseek-harness', 'DeepSeek Harness', 'api-key', 'key');
     expect(hint).toContain('platform.deepseek.com');
     // A key given through Switch wins over one saved in dsh (its sessions read none).
@@ -502,9 +507,9 @@ describe('loginHint', () => {
 
 describe('keptOffCloud', () => {
   it('names the providers no cloud box runs, and none a box does', () => {
-    for (const id of ['kiro', 'deepseek-harness', 'hermes', 'mistral-vibe'])
-      expect(keptOffCloud(s(id)), id).toBe(true);
-    for (const id of ['pi', 'claude', 'codex']) expect(keptOffCloud(s(id)), id).toBe(false);
+    expect(keptOffCloud(s('kiro'))).toBe(true);
+    for (const id of ['pi', 'claude', 'codex', 'mistral-vibe', 'deepseek-harness', 'hermes'])
+      expect(keptOffCloud(s(id)), id).toBe(false);
   });
 });
 

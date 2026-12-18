@@ -122,6 +122,10 @@ describe('the CLI never gets the login', () => {
       'an Antigravity Gemini API key',
       login({ provider: 'antigravity', kind: 'api-key', credential: 'AIza-REAL' }),
     ],
+    [
+      'a DeepSeek API key',
+      login({ provider: 'deepseek-harness', kind: 'api-key', credential: 'sk-REAL-DEEPSEEK' }),
+    ],
   ] as const) {
     it(`${name}: the environment holds the gateway and its token only`, () => {
       const plan = gatewayPlanFor(given, quietCache())!;
@@ -410,6 +414,22 @@ describe('each login', () => {
       SWITCH_PI_OPENAI_CODEX_BASE_URL: '',
     });
     expect(credentialsCrossing(env)).toEqual([]);
+  });
+
+  it('a DeepSeek API key: DeepSeek’s API with the key, dsh pointed at the gateway as DeepSeek', async () => {
+    const plan = gatewayPlanFor(
+      login({ provider: 'deepseek-harness', kind: 'api-key', credential: 'sk-REAL' }),
+      quietCache()
+    )!;
+    expect(plan.route.provider).toBe('deepseek');
+    expect(plan.route.upstream).toBe('https://api.deepseek.com');
+    expect((await plan.route.credential()).value).toBe('sk-REAL');
+    expect(plan.env(ENDPOINT, TOKEN)).toMatchObject({
+      DEEPSEEK_API_KEY: TOKEN,
+      DEEPSEEK_BASE_URL: `${ENDPOINT}/anthropic`,
+      DEEPSEEK_SEARCH_BASE_URL: `${ENDPOINT}/anthropic/v1`,
+      SWITCH_DSH_LOGIN_ROUTE: '',
+    });
   });
 
   it('a Codex API key: a provider on the gateway in its configuration, the token in OPENAI_API_KEY', async () => {
@@ -817,6 +837,9 @@ describe('a model provider key on a box, for every CLI and model provider it fro
         ...['anthropic', 'openrouter', 'amazon-bedrock', 'vertex'].map(
           (provider) => `opencode:${provider}`
         ),
+        ...['anthropic', 'openai', 'amazon-bedrock'].flatMap((provider) =>
+          ['mistral-vibe', 'deepseek-harness', 'hermes'].map((cli) => `${cli}:${provider}`)
+        ),
       ].sort()
     );
   });
@@ -983,6 +1006,78 @@ describe('a model provider key on a box, for every CLI and model provider it fro
       apiType: 'Google',
       baseUrl: `${ENDPOINT}/t/${TOKEN}/v1/projects/example-project/locations/europe-west1/publishers/google/models/gemini-2.5-pro:generateContent`,
     });
+    // DeepSeek Harness: its route to the model provider at the gateway, the token as that provider's key.
+    const dsh = env('deepseek-harness', 'amazon-bedrock');
+    expect(dsh).toMatchObject({
+      AWS_BEARER_TOKEN_BEDROCK: TOKEN,
+      AWS_REGION: 'eu-west-1',
+      AWS_BEDROCK_FORCE_HTTP1: '1',
+      DEEPSEEK_API_KEY: '',
+      DEEPSEEK_BASE_URL: '',
+    });
+    expect(JSON.parse(dsh.SWITCH_DSH_LOGIN_ROUTE!)).toEqual({
+      provider: 'amazon-bedrock',
+      model: 'eu.anthropic.claude-sonnet-5',
+      baseUrl: ENDPOINT,
+    });
+    expect(JSON.parse(env('deepseek-harness', 'openai').SWITCH_DSH_LOGIN_ROUTE!)).toEqual({
+      provider: 'openai',
+      model: 'some-model',
+      baseUrl: `${ENDPOINT}/v1`,
+    });
+    // Hermes: its route (written into a profile of the agent's own as it starts), the token as its key.
+    const hermes = env('hermes', 'amazon-bedrock');
+    expect(hermes).toMatchObject({
+      AWS_BEARER_TOKEN_BEDROCK: TOKEN,
+      AWS_REGION: 'eu-west-1',
+      AWS_ENDPOINT_URL_BEDROCK_RUNTIME: ENDPOINT,
+      AWS_EC2_METADATA_DISABLED: 'true',
+      ANTHROPIC_API_KEY: '',
+      // A Hermes home of the agent's own, so a daemon of its own.
+      SWITCH_HERMES_HOME: `${ROOT}/hermes-home`,
+    });
+    expect(JSON.parse(hermes.SWITCH_HERMES_LOGIN!)).toEqual({
+      provider: 'bedrock',
+      model: 'eu.anthropic.claude-sonnet-5',
+      key: 'AWS_BEARER_TOKEN_BEDROCK',
+      region: 'eu-west-1',
+    });
+    expect(JSON.parse(env('hermes', 'anthropic').SWITCH_HERMES_LOGIN!)).toEqual({
+      provider: 'anthropic',
+      model: 'some-model',
+      key: 'ANTHROPIC_API_KEY',
+      baseUrl: `${ENDPOINT}/anthropic`,
+    });
+    expect(JSON.parse(env('hermes', 'openai').SWITCH_HERMES_LOGIN!)).toMatchObject({
+      provider: 'openai-api',
+      baseUrl: `${ENDPOINT}/v1`,
+    });
+    // Mistral Vibe: a provider of its config at the gateway, its one model active, the token as its key.
+    const vibe = env('mistral-vibe', 'amazon-bedrock');
+    expect(vibe).toMatchObject({
+      AWS_BEARER_TOKEN_BEDROCK: TOKEN,
+      MISTRAL_API_KEY: '',
+      VIBE_ACTIVE_MODEL: 'switch',
+    });
+    expect(JSON.parse(vibe.VIBE_PROVIDERS!)).toEqual([
+      {
+        name: 'switch',
+        api_base: `${ENDPOINT}/anthropic`,
+        api_key_env_var: 'AWS_BEARER_TOKEN_BEDROCK',
+        api_style: 'bedrock-anthropic',
+        backend: 'generic',
+        region: 'eu-west-1',
+      },
+    ]);
+    expect(JSON.parse(vibe.VIBE_MODELS!)).toEqual([
+      { name: 'eu.anthropic.claude-sonnet-5', provider: 'switch', alias: 'switch' },
+    ]);
+    expect(JSON.parse(env('mistral-vibe', 'openai').VIBE_PROVIDERS!)).toMatchObject([
+      { api_base: `${ENDPOINT}/v1`, api_key_env_var: 'OPENAI_API_KEY', api_style: 'openai' },
+    ]);
+    expect(JSON.parse(env('mistral-vibe', 'anthropic').VIBE_PROVIDERS!)).toMatchObject([
+      { api_base: ENDPOINT, api_key_env_var: 'ANTHROPIC_API_KEY', api_style: 'anthropic' },
+    ]);
     expect(JSON.parse(env('junie', 'amazon-bedrock').SWITCH_JUNIE_BEDROCK_PROXY!)).toMatchObject({
       kind: 'Bedrock',
       'api-url': ENDPOINT,
@@ -1039,7 +1134,7 @@ describe('a model provider key on a box, for every CLI and model provider it fro
   });
 
   it('keeps each CLI’s vendor key kept on the box, and fronts its model key', () => {
-    for (const cli of ['cline', 'junie']) {
+    for (const cli of ['cline', 'junie', 'mistral-vibe']) {
       expect(
         gatewayPlanFor(
           login({ provider: cli, kind: 'api-key', credential: 'vendor' }),

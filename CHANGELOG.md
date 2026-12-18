@@ -75,6 +75,28 @@ version of their own to them without also giving them a release of their own.
   leaves a Google sign-in the box keeps; only a Remove with no given login
   left signs it out. The Remove dialog says which it does: taking back an
   unused login no longer warns that agents stop working.
+- **Mistral Vibe runs on Switch Cloud, and takes a model provider's key.**
+  Beside a Mistral API key, which a box keeps in its agents' environment, it
+  can be given an Anthropic or OpenAI key or an Amazon Bedrock API key, with
+  the model to use (else that provider's usual one), on a box or a machine of
+  your own. On a box the provider gateway holds that key and Vibe gets the
+  gateway as the provider's endpoint. Vibe's telemetry and crash reports are
+  off there. Offered with `additional_agent_providers` on; the hosted egress
+  lists open Mistral's hosts to a box's agents only where that flag is on.
+- **DeepSeek Harness runs on Switch Cloud.** The box's provider gateway holds
+  its DeepSeek API key, and dsh reaches DeepSeek's Anthropic-shaped API and its
+  web search and fetch through the gateway, or the model provider key it was
+  given instead (Anthropic, OpenAI or an Amazon Bedrock API key). Its
+  telemetry is off on a box. Offered with `additional_agent_providers` on.
+- **Hermes Agent takes a model provider's key, and runs on Switch Cloud.** It
+  can be given an Anthropic or OpenAI key or an Amazon Bedrock API key, with
+  the model to use (else that provider's usual one), on a box or a machine of
+  your own. The login goes in a Hermes home of the agent's own, written as the
+  agent starts (on your own computer a profile of your Hermes home), so
+  neither a key in your own Hermes `.env` nor a Hermes daemon already running
+  on another setup takes its place, and your own setup is left as it is. On a
+  box the provider gateway holds the key, and a daemon started on an earlier
+  login is stopped. Offered with `additional_agent_providers` on.
 - **One Slack app can serve a whole Enterprise org.** A Switch app made
   org-ready in Slack and installed across the org works in every workspace it
   is added to: Switch names the workspace on the Slack calls that need one,

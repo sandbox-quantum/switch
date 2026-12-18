@@ -544,14 +544,24 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         # gate asks before every tool that does more than read.
         supports_auto_mode=False,
         # A DeepSeek API key, or a model provider's key of one's own, routed
-        # through the pi-ai adapter dsh ships. Kept off Switch Cloud (no
-        # `cloud`) while it is a 0.x preview: the SAFETY.md in its repository
-        # (deepseek-ai/deepseek-harness) says it is not production-ready.
+        # through the pi-ai adapter dsh ships.
         login_kinds=("api-key", "model-key"),
         model_key=ModelKeySupport(
             providers=("anthropic", "openai", "amazon-bedrock"),
             model="required",
             base_url=True,
+        ),
+        # On a box the gateway holds either: a DeepSeek key, dsh pointed at
+        # the gateway as DeepSeek's Anthropic-shaped API, or a model
+        # provider's key, the gateway as that provider's endpoint.
+        cloud=CloudSupport(
+            login="gateway",
+            browser_sign_in=False,
+            login_kinds=("api-key", "model-key"),
+            # DeepSeek's API and the model providers the gateway calls for
+            # it. Bedrock's regional hosts are on the same `ai-providers` part.
+            egress_hosts=("api.deepseek.com", "api.anthropic.com", "api.openai.com"),
+            model_providers=("anthropic", "openai", "amazon-bedrock"),
         ),
         tools=(
             ToolSpec(name="bash", description="Executes shell commands"),
@@ -721,7 +731,35 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="Mistral Vibe",
         sign_in_command="vibe-acp --setup",
         flag=ADDITIONAL_AGENT_PROVIDERS,
-        login_kinds=("api-key",),
+        # A Mistral API key, or a model provider's key of one's own, as a
+        # provider of Vibe's config pointed at that model provider.
+        login_kinds=("api-key", "model-key"),
+        model_key=ModelKeySupport(
+            providers=("anthropic", "openai", "amazon-bedrock"),
+            model="optional",
+            base_url=True,
+        ),
+        # On a box its Mistral API key is kept in its agents' environment, and
+        # a model provider's key is fronted by the gateway, which Vibe's
+        # provider is pointed at.
+        cloud=CloudSupport(
+            login="kept",
+            browser_sign_in=False,
+            login_kinds=("api-key", "model-key"),
+            login_modes=(("model-key", "gateway"),),
+            # Mistral's API and the hosts Vibe 3.2.2 reaches with a Mistral
+            # key and its sign-in, and the model providers the gateway calls
+            # for it. Bedrock's regional hosts are on the `ai-providers` part.
+            egress_hosts=(
+                "api.mistral.ai",
+                "chat.mistral.ai",
+                "console.mistral.ai",
+                "auth.mistral.ai",
+                "api.anthropic.com",
+                "api.openai.com",
+            ),
+            model_providers=("anthropic", "openai", "amazon-bedrock"),
+        ),
         tools=(
             ToolSpec(name="bash", description="Executes shell commands"),
             ToolSpec(name="read_file", description="Reads file contents"),
@@ -1018,6 +1056,26 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         # any other command unasked in every mode. No ACP mode changes that,
         # so auto mode has no review to turn on.
         supports_auto_mode=False,
+        # A model provider's key, kept in a Hermes profile of the agent's own,
+        # so neither the person's own `.env` nor a daemon started on another
+        # setup takes its place.
+        login_kinds=("model-key",),
+        model_key=ModelKeySupport(
+            providers=("anthropic", "openai", "amazon-bedrock"),
+            model="optional",
+            base_url=False,
+        ),
+        # On a box the gateway holds that key, and the agent's profile names
+        # the gateway as the model provider's endpoint.
+        cloud=CloudSupport(
+            login="gateway",
+            browser_sign_in=False,
+            login_kinds=("model-key",),
+            # The model providers the gateway calls for it. Bedrock's regional
+            # hosts are on the same `ai-providers` part.
+            egress_hosts=("api.anthropic.com", "api.openai.com"),
+            model_providers=("anthropic", "openai", "amazon-bedrock"),
+        ),
         tools=(
             ToolSpec(name="terminal", description="Executes shell commands"),
             ToolSpec(name="execute_code", description="Runs code"),

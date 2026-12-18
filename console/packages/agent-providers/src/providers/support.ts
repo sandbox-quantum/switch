@@ -11,11 +11,21 @@ import {
 } from '../cline/gateway-settings';
 import { parseCopilotLogin } from '../copilot/ghe-host';
 import {
+  DSH_DEEPSEEK_ENDPOINTS,
   DSH_GIVEN_LOGIN,
   DSH_LOGIN_ROUTE,
+  DSH_MODEL_PROVIDERS,
   DSH_ROUTE_KEYS,
   isDshModelProvider,
 } from '../deepseek-harness/login-route';
+import {
+  HERMES_LOGIN_ROUTE,
+  HERMES_OWN_HOME,
+  HERMES_MODEL_PROVIDERS,
+  type HermesModelProvider,
+  hermesModelEnvironment,
+  isHermesModelProvider,
+} from '../hermes/login-profile';
 import {
   JUNIE_GATEWAY_PROFILE,
   JUNIE_GATEWAY_PROXY,
@@ -26,6 +36,15 @@ import {
   junieApiKeyEnvironment,
   junieServiceAccountCredential,
 } from '../junie/service-account';
+import {
+  isVibeModelProvider,
+  NO_VIBE_ROUTE,
+  VIBE_MODEL_PROVIDERS,
+  VIBE_ROUTE_VARIABLES,
+  type VibeModelProvider,
+  vibeModelEnvironment,
+  vibeVendorApiBase,
+} from '../mistral-vibe/model-route';
 import {
   type ModelKeyLogin,
   type ModelKeySupport,
@@ -1362,15 +1381,52 @@ export const CLINE_SUPPORT: ProviderSupport = {
   },
 };
 
+/** Where Vibe reaches each model provider on the gateway, as its `api_base` takes it. */
+const VIBE_GATEWAY_PATHS: Readonly<Record<VibeModelProvider, string>> = {
+  anthropic: '',
+  openai: '/v1',
+  'amazon-bedrock': '/anthropic',
+};
+
 /**
- * Mistral Vibe is given a Mistral API key (`MISTRAL_API_KEY`), which wins
- * over its own sign-in. Its default sign-in is a Mistral account's, made on
- * the machine itself (`vibe-acp --setup`), which Switch gives no login for.
+ * Mistral Vibe signs in with a Mistral API key, or runs on a model provider's
+ * key of one's own: Anthropic's, OpenAI's, or an Amazon Bedrock API key for
+ * Claude on Bedrock, as a provider of Vibe's config pointed at that model
+ * provider (`vibeModelEnvironment`). On a Switch Cloud box the Mistral key is
+ * kept in its agents' environment, and a model provider's key is fronted by
+ * the gateway, which is that provider's `api_base`. A given Mistral key wins
+ * over Vibe's own sign-in, a Mistral account's made on the machine itself
+ * (`vibe-acp --setup`), which Switch gives no login for.
  */
 export const MISTRAL_VIBE_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,
-  loginKinds: ['api-key'],
-  loginEnvironment: (_root, login) => ({ MISTRAL_API_KEY: login.credential }),
+  loginKinds: ['api-key', 'model-key'],
+  modelKey: { providers: VIBE_MODEL_PROVIDERS, model: 'optional', baseUrl: true },
+  box: keptKeyAndGatewayModelKeyBox(VIBE_MODEL_PROVIDERS),
+  loginEnvironment: (_root, given) => {
+    if (given.kind === 'api-key') return { MISTRAL_API_KEY: given.credential, ...NO_VIBE_ROUTE };
+    const login = modelKeyOf(given);
+    if (login.provider === 'vertex' || !isVibeModelProvider(login.provider))
+      throw new Error(noLogin('Mistral Vibe', login.provider));
+    return vibeModelEnvironment({
+      provider: login.provider,
+      key: login.key,
+      model: login.model ?? defaultModel(login.provider, login.region),
+      apiBase: login.baseUrl ?? vibeVendorApiBase(login.provider, login.region),
+      region: login.region,
+    });
+  },
+  gatewayModelKeyEnvironment: (login) => {
+    if (!isVibeModelProvider(login.provider))
+      throw new Error(noLogin('Mistral Vibe', login.provider));
+    return vibeModelEnvironment({
+      provider: login.provider,
+      key: login.token,
+      model: login.model ?? defaultModel(login.provider, login.region),
+      apiBase: `${login.endpoint}${VIBE_GATEWAY_PATHS[login.provider]}`,
+      region: login.region,
+    });
+  },
 };
 
 /**
@@ -1419,18 +1475,28 @@ export const KIRO_SUPPORT: ProviderSupport = {
  * maybe at another endpoint, or an Amazon Bedrock API key. That route goes in
  * `DSH_LOGIN_ROUTE`, which each session turns into a `--patch` overlay, and
  * needs the model. Either way a key saved in dsh's own credentials file
- * would win, so the sessions read none (`DSH_GIVEN_LOGIN`). A machine's own
- * `DEEPSEEK_BASE_URL` still applies to a DeepSeek key. Kept off Switch Cloud
- * while it is a 0.x preview, which the SAFETY.md in its repository
- * (deepseek-ai/deepseek-harness) says is not production-ready.
+ * would win, so the sessions read none (`DSH_GIVEN_LOGIN`), on a machine and
+ * on a box. A machine's own `DEEPSEEK_BASE_URL` still applies to a
+ * DeepSeek key. On a Switch Cloud box the provider gateway holds either: a
+ * DeepSeek key is fronted as DeepSeek's Anthropic-shaped API
+ * (`dshGatewayEnvironment`, and `gatewayPlanFor` in the box controller), and
+ * a model provider's key as that provider, the route's endpoint being the
+ * gateway.
  */
 export const DEEPSEEK_HARNESS_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,
   loginKinds: ['api-key', 'model-key'],
   modelKey: {
-    providers: ['anthropic', 'openai', 'amazon-bedrock'],
+    providers: DSH_MODEL_PROVIDERS,
     model: 'required',
     baseUrl: true,
+  },
+  box: {
+    login: 'gateway',
+    browserSignIn: false,
+    loginKinds: ['api-key', 'model-key'],
+    signInProxyHost: null,
+    modelProviders: DSH_MODEL_PROVIDERS,
   },
   loginEnvironment: (_root, given) => {
     // Blank, so a route given before does not stay in the agent's configuration.
@@ -1449,6 +1515,81 @@ export const DEEPSEEK_HARNESS_SUPPORT: ProviderSupport = {
         ...(login.baseUrl ? { baseUrl: login.baseUrl } : {}),
       }),
       [DSH_GIVEN_LOGIN]: '1',
+    });
+  },
+  gatewayModelKeyEnvironment: (login) => {
+    if (!isDshModelProvider(login.provider))
+      throw new Error(noLogin('DeepSeek Harness', login.provider));
+    // pi-ai's Bedrock client speaks HTTP/2 unless told not to; the gateway speaks HTTP/1.1.
+    const where: Record<string, string> =
+      login.provider === 'amazon-bedrock'
+        ? {
+            AWS_REGION: login.region ?? '',
+            AWS_BEDROCK_FORCE_HTTP1: '1',
+            AWS_EC2_METADATA_DISABLED: 'true',
+          }
+        : {};
+    return only(DSH_ROUTE_KEYS, {
+      DEEPSEEK_API_KEY: '',
+      ...Object.fromEntries(DSH_DEEPSEEK_ENDPOINTS.map((name) => [name, ''])),
+      [DSH_ROUTE_KEYS[login.provider]]: login.token,
+      ...where,
+      [DSH_LOGIN_ROUTE]: JSON.stringify({
+        provider: login.provider,
+        model: loginModel(login) ?? defaultModel(login.provider, login.region),
+        baseUrl: login.provider === 'openai' ? `${login.endpoint}/v1` : login.endpoint,
+      }),
+      [DSH_GIVEN_LOGIN]: '1',
+    });
+  },
+};
+
+/** Where Hermes reaches each model provider on the gateway, as its `model.base_url` takes it. */
+const HERMES_GATEWAY_PATHS: Readonly<Record<HermesModelProvider, string | null>> = {
+  // Hermes takes an Anthropic base URL only on Anthropic's hosts or under
+  // `/anthropic`, which the gateway maps to Anthropic's own path.
+  anthropic: '/anthropic',
+  openai: '/v1',
+  // Bedrock's runtime endpoint goes where AWS's SDK reads it instead.
+  'amazon-bedrock': null,
+};
+
+/**
+ * Hermes Agent signs in to a model provider of its own choosing on the
+ * machine (`hermes model`), or runs on a model provider's key given through
+ * Switch: Anthropic's, OpenAI's, or an Amazon Bedrock API key, which it keeps
+ * in a Hermes home of the agent's own (`hermes/login-profile.ts`), where
+ * neither the person's own `.env` nor a daemon started on another setup can
+ * take its place: a profile of the person's own Hermes home on their machine,
+ * a home of its own on a Switch Cloud box, where the gateway fronts the key.
+ */
+export const HERMES_SUPPORT: ProviderSupport = {
+  ...NO_SUPPORT,
+  loginKinds: ['model-key'],
+  modelKey: { providers: HERMES_MODEL_PROVIDERS, model: 'optional', baseUrl: false },
+  box: modelKeyGatewayBox(HERMES_MODEL_PROVIDERS),
+  loginEnvironment: (_root, given) => {
+    const login = modelKeyOf(given);
+    if (login.provider === 'vertex' || !isHermesModelProvider(login.provider))
+      throw new Error(noLogin('Hermes', login.provider));
+    return hermesModelEnvironment({
+      provider: login.provider,
+      key: login.key,
+      model: login.model ?? defaultModel(login.provider, login.region),
+      region: login.region,
+    });
+  },
+  gatewayModelKeyEnvironment: (login) => {
+    if (!isHermesModelProvider(login.provider)) throw new Error(noLogin('Hermes', login.provider));
+    const path = HERMES_GATEWAY_PATHS[login.provider];
+    return hermesModelEnvironment({
+      provider: login.provider,
+      key: login.token,
+      model: login.model ?? defaultModel(login.provider, login.region),
+      baseUrl: path === null ? undefined : `${login.endpoint}${path}`,
+      region: login.region,
+      bedrockEndpoint: login.provider === 'amazon-bedrock' ? login.endpoint : undefined,
+      ownHome: login.root ? join(login.root, 'hermes-home') : undefined,
     });
   },
 };
@@ -1519,6 +1660,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   MUSE_BASE_URL_ENV,
   MUSE_CONFIG_HOME_ENV,
   'MISTRAL_API_KEY',
+  ...VIBE_ROUTE_VARIABLES,
   'OPENAI_API_KEY',
   'OPENAI_BASE_PATH',
   'OPENAI_BASE_URL',
@@ -1539,6 +1681,9 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   PI_OPENAI_COMPATIBLE_MODEL_ENV,
   DSH_LOGIN_ROUTE,
   DSH_GIVEN_LOGIN,
+  ...DSH_DEEPSEEK_ENDPOINTS,
+  HERMES_LOGIN_ROUTE,
+  HERMES_OWN_HOME,
 ];
 
 /**

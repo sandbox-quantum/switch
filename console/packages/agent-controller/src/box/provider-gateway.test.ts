@@ -1152,6 +1152,33 @@ describe('Amazon Bedrock on a Bedrock API key', () => {
     expect(upstream.seen[0]!.headers.accept).toBe('application/vnd.amazon.eventstream');
   });
 
+  it('forwards Mistral Vibe’s Messages call to the runtime’s `/anthropic` route, the key as a bearer token', async () => {
+    const token = gateway.mint('agent-b', bedrockRoute());
+    const answer = await call(gateway.endpoint, '/anthropic/v1/messages', {
+      headers: {
+        'x-api-key': token,
+        'anthropic-version': '2023-06-01',
+        'x-vibe-session-id': 'session-1',
+      },
+      body: JSON.stringify({ model: PROFILE, max_tokens: 10, messages: [] }),
+    });
+    expect(answer.status).toBe(200);
+    expect(chosen.map(String)).toEqual([`${EU}/anthropic/v1/messages`]);
+    const seen = upstream.seen[0]!;
+    expect(seen.headers.authorization).toBe(`Bearer ${KEY}`);
+    expect(seen.headers['anthropic-version']).toBe('2023-06-01');
+    expect(seen.headers['x-api-key']).toBeUndefined();
+    expect(seen.headers['x-vibe-session-id']).toBeUndefined();
+    for (const path of [
+      '/anthropic/v1/messages/count_tokens',
+      '/anthropic/v1/models',
+      '/v1/messages',
+    ])
+      expect((await call(gateway.endpoint, path, { headers: { 'x-api-key': token } })).status).toBe(
+        403
+      );
+  });
+
   it('passes on how the answer is served, never a signature, session token or guardrail', async () => {
     const token = gateway.mint('agent-b', bedrockRoute());
     await call(gateway.endpoint, `/model/${SENT}/invoke`, {
@@ -1513,7 +1540,22 @@ describe('Bedrock’s Mantle API on a Bedrock API key', () => {
   });
 });
 
-describe('Anthropic for Goose, Qwen and Junie', () => {
+describe('Anthropic for Goose, Qwen, Junie and Hermes', () => {
+  it('sends Hermes’s Messages call, made under `/anthropic`, to Anthropic’s own path', async () => {
+    const token = gateway.mint('agent-a', anthropicKey(REAL_A));
+    const answer = await call(gateway.endpoint, '/anthropic/v1/messages', {
+      headers: { 'x-api-key': token, 'anthropic-version': '2023-06-01' },
+    });
+    expect(answer.status).toBe(200);
+    expect(chosen.map(String)).toEqual([`${ANTHROPIC}/v1/messages`]);
+    expect(upstream.seen[0]!.headers['x-api-key']).toBe(REAL_A);
+    for (const path of ['/anthropic/v1/models', '/anthropic/models', '/anthropic/api/v1/models'])
+      expect(
+        (await call(gateway.endpoint, path, { ...GET, headers: { 'x-api-key': token } })).status,
+        path
+      ).toBe(403);
+  });
+
   it('forwards Goose’s model listing', async () => {
     const token = gateway.mint('agent-a', anthropicKey(REAL_A));
     const answer = await call(gateway.endpoint, '/v1/models', {
@@ -2423,6 +2465,101 @@ describe('Meta Muse Code API', () => {
       ['GET', '/muse-code/browser_open'],
       ['POST', '/v1/files'],
       ['POST', '/v1/messages'],
+    ] as const)
+      expect(
+        (
+          await call(gateway.endpoint, path, {
+            method,
+            ...(method === 'GET' ? { body: '' } : {}),
+            headers,
+          })
+        ).status,
+        `${method} ${path}`
+      ).toBe(403);
+    expect(upstream.seen).toEqual([]);
+  });
+});
+
+describe('DeepSeek’s API for DeepSeek Harness', () => {
+  const KEY = 'sk-REAL-DEEPSEEK-KEY-OF-AGENT';
+  const DEEPSEEK = 'https://api.deepseek.com';
+
+  it('forwards its Messages and Files calls with the key in x-api-key, and its web tools with it as a bearer token', async () => {
+    expect(upstreamFor('deepseek')).toBe(DEEPSEEK);
+    const token = gateway.mint('agent-d', bareKey('deepseek', KEY, DEEPSEEK));
+    const turn = await call(gateway.endpoint, '/anthropic/v1/messages', {
+      headers: {
+        'x-api-key': token,
+        'anthropic-version': '2023-06-01',
+        'anthropic-beta': 'files-api-2025-04-14',
+        'x-deepseek-harness-session-id': 'session-1',
+        'x-deepseek-harness-user-id': 'user-1',
+        'x-deepseek-harness-compact': '1',
+        authorization: 'Bearer other',
+      },
+    });
+    expect(turn.status).toBe(200);
+    expect(upstream.seen[0]!.headers).toMatchObject({
+      'x-api-key': KEY,
+      'anthropic-version': '2023-06-01',
+      'anthropic-beta': 'files-api-2025-04-14',
+      'x-deepseek-harness-session-id': 'session-1',
+      'x-deepseek-harness-user-id': 'user-1',
+      'x-deepseek-harness-compact': '1',
+    });
+    expect(upstream.seen[0]!.headers.authorization).toBeUndefined();
+    const headers = { 'x-api-key': token };
+    expect((await call(gateway.endpoint, '/anthropic/v1/files', { headers })).status).toBe(200);
+    expect(
+      (
+        await call(gateway.endpoint, '/anthropic/v1/files?limit=100&after_id=file_1&purpose=x', {
+          ...GET,
+          headers,
+        })
+      ).status
+    ).toBe(200);
+    expect(
+      (await call(gateway.endpoint, '/anthropic/v1/files/file_1', { ...GET, headers })).status
+    ).toBe(200);
+    expect(
+      (
+        await call(gateway.endpoint, '/anthropic/v1/files/file_1', {
+          method: 'DELETE',
+          body: '',
+          headers,
+        })
+      ).status
+    ).toBe(200);
+    const search = await call(gateway.endpoint, '/v1/tools/search', {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(search.status).toBe(200);
+    expect(chosen.map(String)).toEqual([
+      `${DEEPSEEK}/anthropic/v1/messages`,
+      `${DEEPSEEK}/anthropic/v1/files`,
+      `${DEEPSEEK}/anthropic/v1/files?limit=100&after_id=file_1`,
+      `${DEEPSEEK}/anthropic/v1/files/file_1`,
+      `${DEEPSEEK}/anthropic/v1/files/file_1`,
+      `${DEEPSEEK}/v1/tools/search`,
+    ]);
+    expect(upstream.seen.at(-1)!.headers.authorization).toBe(`Bearer ${KEY}`);
+    expect(upstream.seen.at(-1)!.headers['x-api-key']).toBeUndefined();
+  });
+
+  it('refuses every other path or method', async () => {
+    const token = gateway.mint('agent-d', bareKey('deepseek', KEY, DEEPSEEK));
+    const headers = { 'x-api-key': token };
+    for (const [method, path] of [
+      ['POST', '/v1/messages'],
+      ['POST', '/chat/completions'],
+      ['POST', '/v1/chat/completions'],
+      ['GET', '/anthropic/v1/models'],
+      ['POST', '/anthropic/v1/messages/count_tokens'],
+      ['GET', '/anthropic/v1/files/file_1/content'],
+      ['PUT', '/anthropic/v1/files/file_1'],
+      ['GET', '/v1/tools/search'],
+      ['POST', '/v1/tools/other'],
+      ['GET', '/user/balance'],
     ] as const)
       expect(
         (

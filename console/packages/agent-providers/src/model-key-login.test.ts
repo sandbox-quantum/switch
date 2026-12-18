@@ -938,7 +938,72 @@ describe("each CLI's variables for a model provider key", () => {
         credential: KEY,
       });
     expect(key('droid')).toEqual({ FACTORY_API_KEY: KEY });
-    expect(key('mistral-vibe')).toEqual({ MISTRAL_API_KEY: KEY });
+    // A route given before is cleared, so the Mistral key's model is the one used.
+    expect(key('mistral-vibe')).toEqual({
+      MISTRAL_API_KEY: KEY,
+      VIBE_PROVIDERS: '',
+      VIBE_MODELS: '',
+      VIBE_ACTIVE_MODEL: '',
+    });
+  });
+
+  it('Mistral Vibe: a provider of its config at the model provider, its model active, the key in its own variable', () => {
+    const bedrock = providerLoginEnvironment(
+      '/root',
+      given('mistral-vibe', { provider: 'amazon-bedrock', key: KEY, region: 'eu-central-1' })
+    );
+    expect(bedrock).toMatchObject({
+      MISTRAL_API_KEY: '',
+      ANTHROPIC_API_KEY: '',
+      OPENAI_API_KEY: '',
+      AWS_BEARER_TOKEN_BEDROCK: KEY,
+      VIBE_ACTIVE_MODEL: 'switch',
+    });
+    expect(JSON.parse(bedrock.VIBE_PROVIDERS!)).toEqual([
+      {
+        name: 'switch',
+        api_base: 'https://bedrock-runtime.eu-central-1.amazonaws.com/anthropic',
+        api_key_env_var: 'AWS_BEARER_TOKEN_BEDROCK',
+        api_style: 'bedrock-anthropic',
+        backend: 'generic',
+        region: 'eu-central-1',
+      },
+    ]);
+    // With no model, the region's Claude inference profile.
+    expect(JSON.parse(bedrock.VIBE_MODELS!)).toEqual([
+      {
+        name: defaultModel('amazon-bedrock', 'eu-central-1'),
+        provider: 'switch',
+        alias: 'switch',
+      },
+    ]);
+    const openai = providerLoginEnvironment(
+      '/root',
+      given('mistral-vibe', {
+        provider: 'openai',
+        key: KEY,
+        model: 'gpt-5',
+        baseUrl: 'https://gw.example/v1',
+      })
+    );
+    expect(openai).toMatchObject({ OPENAI_API_KEY: KEY, AWS_BEARER_TOKEN_BEDROCK: '' });
+    expect(JSON.parse(openai.VIBE_PROVIDERS!)).toMatchObject([
+      { api_base: 'https://gw.example/v1', api_key_env_var: 'OPENAI_API_KEY', api_style: 'openai' },
+    ]);
+    const anthropic = providerLoginEnvironment(
+      '/root',
+      given('mistral-vibe', { provider: 'anthropic', key: KEY, model: 'claude-sonnet-5' })
+    );
+    expect(JSON.parse(anthropic.VIBE_PROVIDERS!)).toMatchObject([
+      { api_base: 'https://api.anthropic.com', api_style: 'anthropic' },
+    ]);
+    expect(
+      modelKeyRefusal(
+        'Mistral Vibe',
+        providerRuntime('mistral-vibe').modelKey,
+        parseModelKeyLogin(modelKeyLoginCredential({ provider: 'google', key: KEY }))
+      )
+    ).toBe('Mistral Vibe cannot use a Google Gemini key.');
   });
 
   it('lands in the environment an agent host checks the sign-in with', () => {
