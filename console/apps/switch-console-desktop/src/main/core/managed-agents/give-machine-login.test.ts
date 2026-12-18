@@ -230,8 +230,8 @@ describe('giving a machine a provider login', () => {
       give('controller-1', 'pi', { provider: 'openai', baseUrl: 'https://llm.example.test/v1' })
     ).rejects.toThrow('cannot be pointed at another OpenAI endpoint');
     // A machine of one's own takes only what the CLI takes there.
-    await expect(give('controller-2', 'pi', { provider: 'xai' })).rejects.toThrow(
-      'cannot use a xAI key'
+    await expect(give('controller-2', 'junie', { provider: 'groq' })).rejects.toThrow(
+      'cannot use a Groq key'
     );
     expect(mocks.giveMachineLogin).toHaveBeenCalledTimes(3);
   });

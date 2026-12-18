@@ -665,7 +665,9 @@ def run_services() -> Cluster:
     with cluster.acting(ACCOUNT["controller"], "scaler: a box held without its proxy login"):
         scaler.write_egress_held({base})
     with cluster.acting(ACCOUNT["controller"], "scaler: a box's login hosts"):
-        scaler.write_egress_login_hosts({base: ("api.example-tenant.ghe.com", "copilot-api.example-tenant.ghe.com")})
+        scaler.write_egress_login_hosts(
+            {base: ("api.example-tenant.ghe.com", "copilot-api.example-tenant.ghe.com")}
+        )
     with (
         cluster.acting(ACCOUNT["controller"], "eviction watch: a Warning event on a box"),
         _fixed_clock(),

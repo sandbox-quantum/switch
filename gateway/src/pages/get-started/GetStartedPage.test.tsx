@@ -317,7 +317,7 @@ describe("GetStartedPage", () => {
     expect(management.startBrowserSignIn).not.toHaveBeenCalled();
 
     setDevice(snapshot());
-    await waitFor(() => expect(management.startBrowserSignIn).toHaveBeenCalledWith("c1", "claude"));
+    await waitFor(() => expect(management.startBrowserSignIn).toHaveBeenCalledWith("c1", "claude", undefined));
     expect(screen.queryByText(/Waiting for Switch Cloud to start…/)).toBeNull();
   });
 
@@ -615,7 +615,7 @@ describe("GetStartedPage", () => {
     expect(screen.getByText(/Sign in with your ChatGPT account/)).toBeTruthy();
     expect(screen.queryByText("Connect Codex with an API key")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Sign in with ChatGPT" }));
-    await waitFor(() => expect(management.startBrowserSignIn).toHaveBeenCalledWith("c1", "codex"));
+    await waitFor(() => expect(management.startBrowserSignIn).toHaveBeenCalledWith("c1", "codex", undefined));
     cleanup();
 
     renderPage();
@@ -1335,7 +1335,7 @@ describe("GetStartedPage", () => {
     expect(screen.queryByPlaceholderText("Setup token")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Sign in with Claude" }));
 
-    await waitFor(() => expect(management.startBrowserSignIn).toHaveBeenCalledWith("c1", "claude"));
+    await waitFor(() => expect(management.startBrowserSignIn).toHaveBeenCalledWith("c1", "claude", undefined));
     const page = await screen.findByRole("link", { name: /Open sign-in page/ }, { timeout: 4000 });
     expect(page.getAttribute("href")).toBe(url);
     fireEvent.change(screen.getByLabelText("Sign-in code"), { target: { value: "abc#def" } });

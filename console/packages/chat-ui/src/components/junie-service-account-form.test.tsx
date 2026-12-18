@@ -64,7 +64,11 @@ describe("Junie's API key form", () => {
     const give = renderForm('junie');
     type('API key', 'junie-key');
     await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
-    expect(give).toHaveBeenCalledWith({ source: 'typed', kind: 'api-key', credential: 'junie-key' });
+    expect(give).toHaveBeenCalledWith({
+      source: 'typed',
+      kind: 'api-key',
+      credential: 'junie-key',
+    });
   });
 
   it('offers no service account to another provider', () => {

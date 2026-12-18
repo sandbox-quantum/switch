@@ -1061,11 +1061,13 @@ class EgressKubeApi:
         and a host of another shape, are dropped."""
         try:
             cm = self._call(
-                "GET", f"/api/v1/namespaces/{self._hosted_ns}/configmaps/{EGRESS_LOGIN_HOSTS_CONFIGMAP}"
+                "GET",
+                f"/api/v1/namespaces/{self._hosted_ns}/configmaps/{EGRESS_LOGIN_HOSTS_CONFIGMAP}",
             )
         except Exception as error:
             logger.warning(
-                "egress-login-hosts not readable (%s); no box gets a login host.", type(error).__name__
+                "egress-login-hosts not readable (%s); no box gets a login host.",
+                type(error).__name__,
             )
             return {}
         hosts: dict[str, tuple[str, ...]] = {}
@@ -1250,7 +1252,9 @@ def without_held(boxes: list[BoxEgress], held: set[str] | None) -> list[BoxEgres
     return [box for box in boxes if box.namespace not in held]
 
 
-def with_login_hosts(boxes: list[BoxEgress], hosts: Mapping[str, tuple[str, ...]]) -> list[BoxEgress]:
+def with_login_hosts(
+    boxes: list[BoxEgress], hosts: Mapping[str, tuple[str, ...]]
+) -> list[BoxEgress]:
     """The boxes, each with the login hosts the scaler wrote for its namespace (`egress-login-hosts`), and none for
     a box it wrote none for."""
     return [replace(box, login_hosts=tuple(hosts.get(box.namespace, ()))) for box in boxes]

@@ -279,6 +279,8 @@ def login_hosts_of(value: object) -> tuple[str, ...]:
         if isinstance(host, str) and LOGIN_HOST_RE.fullmatch(host) and host not in hosts:
             hosts.append(host)
     return tuple(hosts[:MAX_LOGIN_HOSTS])
+
+
 # Core's machine connect timeout (10 minutes; `_connect_timed_out` in Core's hosted controller sweep). Not used to
 # decide anything here: room plus start must fit inside it, which a test checks, and Core pins its side too.
 CORE_CONNECT_TIMEOUT_S = 600.0
