@@ -489,6 +489,14 @@
       },
       {
         "group": "",
+        "name": "squid-passwd-32",
+        "namespace": "egress-proxy",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
         "name": "squid-passwd-4",
         "namespace": "egress-proxy",
         "resource": "secrets",
@@ -569,6 +577,14 @@
       },
       {
         "group": "",
+        "name": "box-map-16",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
         "name": "box-owners",
         "namespace": "switch-hosted",
         "resource": "secrets",
@@ -577,7 +593,23 @@
       },
       {
         "group": "",
+        "name": "box-owners-16",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
         "name": "box-removals",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "box-removals-16",
         "namespace": "switch-hosted",
         "resource": "secrets",
         "subresource": "",
@@ -1007,7 +1039,23 @@
       },
       {
         "group": "",
+        "name": "box-map-16",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
         "name": "box-removals",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "box-removals-16",
         "namespace": "switch-hosted",
         "resource": "secrets",
         "subresource": "",
@@ -1305,7 +1353,23 @@
       },
       {
         "group": "",
+        "name": "box-map-16",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
         "name": "box-owners",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "box-owners-16",
         "namespace": "switch-hosted",
         "resource": "secrets",
         "subresource": "",
@@ -1321,7 +1385,23 @@
       },
       {
         "group": "",
+        "name": "box-removals-16",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
         "name": "pool-map",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "pool-map-16",
         "namespace": "switch-hosted",
         "resource": "secrets",
         "subresource": "",
@@ -1531,6 +1611,14 @@
       },
       {
         "group": "",
+        "name": "box-map-16",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
         "name": "box-owners",
         "namespace": "switch-hosted",
         "resource": "secrets",
@@ -1539,7 +1627,23 @@
       },
       {
         "group": "",
+        "name": "box-owners-16",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
         "name": "pool-map",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "pool-map-16",
         "namespace": "switch-hosted",
         "resource": "secrets",
         "subresource": "",
@@ -1582,6 +1686,14 @@
       {
         "group": "",
         "name": "box-removals",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "box-removals-16",
         "namespace": "switch-hosted",
         "resource": "secrets",
         "subresource": "",
