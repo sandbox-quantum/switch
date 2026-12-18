@@ -11,6 +11,26 @@ import type { ModelProvider } from '../model-key-login';
  */
 export const DSH_LOGIN_ROUTE = 'SWITCH_DSH_LOGIN_ROUTE';
 
+/**
+ * Set (to `1`) when Switch gave DeepSeek Harness its login, a DeepSeek API key
+ * or a model provider's key. dsh reads a key saved in its credentials file
+ * (`$DSH_HOME/.credentials.yaml`) ahead of the environment, for every route,
+ * so each session then points its credential store at a file of Switch's own
+ * instead (`dshGivenLoginPatch`), and the given key wins. Switch's own
+ * variable: dsh does not read it.
+ */
+export const DSH_GIVEN_LOGIN = 'SWITCH_DSH_GIVEN_LOGIN';
+
+/**
+ * The `--patch` overlay that moves dsh's credential store (its `credentials`
+ * row, `dsh-credentials-local`) to `path`, which holds no saved key: the
+ * person's own file is neither read nor changed, and a key in the
+ * environment comes first. The store stays on, so what reads it still loads.
+ */
+export function dshGivenLoginPatch(path: string): string {
+  return `- id: credentials\n  config:\n    path: ${JSON.stringify(path)}\n`;
+}
+
 /** The model providers DeepSeek Harness runs on with a key given through Switch, as offered. */
 export const DSH_MODEL_PROVIDERS = ['anthropic', 'openai', 'amazon-bedrock'] as const;
 export type DshModelProvider = (typeof DSH_MODEL_PROVIDERS)[number];

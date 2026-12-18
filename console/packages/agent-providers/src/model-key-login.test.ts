@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { bedrockLoginCredential } from './bedrock-login';
-import { DSH_LOGIN_ROUTE } from './deepseek-harness/login-route';
+import { DSH_GIVEN_LOGIN, DSH_LOGIN_ROUTE } from './deepseek-harness/login-route';
 import { applyHostedProvider } from './host/hosted-provider';
 import { hostedCredentialSchema, providerLoginEnvironment } from './host/provider-login';
 import {
@@ -506,7 +506,7 @@ describe("each CLI's variables for a model provider key", () => {
         kind: 'api-key',
         credential: KEY,
       })
-    ).toEqual({ DEEPSEEK_API_KEY: KEY, [DSH_LOGIN_ROUTE]: '' });
+    ).toEqual({ DEEPSEEK_API_KEY: KEY, [DSH_LOGIN_ROUTE]: '', [DSH_GIVEN_LOGIN]: '1' });
     expect(
       providerLoginEnvironment(
         '/root',
@@ -523,6 +523,8 @@ describe("each CLI's variables for a model provider key", () => {
       AWS_BEARER_TOKEN_BEDROCK: KEY,
       AWS_REGION: 'eu-central-1',
       [DSH_LOGIN_ROUTE]: '{"provider":"amazon-bedrock","model":"eu.anthropic.claude-sonnet-5"}',
+      // So its sessions read no key saved in dsh's own credentials file.
+      [DSH_GIVEN_LOGIN]: '1',
     });
     expect(
       providerLoginEnvironment(
@@ -540,6 +542,7 @@ describe("each CLI's variables for a model provider key", () => {
       AWS_BEARER_TOKEN_BEDROCK: '',
       [DSH_LOGIN_ROUTE]:
         '{"provider":"openai","model":"gpt-oss-120b","baseUrl":"https://gw.example/v1"}',
+      [DSH_GIVEN_LOGIN]: '1',
     });
     // Its route needs the model, and pi-ai's other model providers are not offered.
     const support = providerRuntime('deepseek-harness').modelKey;

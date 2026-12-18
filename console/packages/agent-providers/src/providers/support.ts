@@ -7,6 +7,7 @@ import {
   clineGatewaySettings,
 } from '../cline/gateway-settings';
 import {
+  DSH_GIVEN_LOGIN,
   DSH_LOGIN_ROUTE,
   DSH_ROUTE_KEYS,
   isDshModelProvider,
@@ -1041,7 +1042,8 @@ export const KIRO_SUPPORT: ProviderSupport = {
  * runs on a model provider's key of one's own: Anthropic's or OpenAI's, each
  * maybe at another endpoint, or an Amazon Bedrock API key. That route goes in
  * `DSH_LOGIN_ROUTE`, which each session turns into a `--patch` overlay, and
- * needs the model. A machine's own `DEEPSEEK_BASE_URL` still applies to a
+ * needs the model. Either way a key saved in dsh's own credentials file
+ * would win, so the sessions read none (`DSH_GIVEN_LOGIN`). A machine's own `DEEPSEEK_BASE_URL` still applies to a
  * DeepSeek key. Kept off Switch Cloud while it is a 0.x preview, which its own
  * SAFETY.md says is not production-ready.
  */
@@ -1056,7 +1058,7 @@ export const DEEPSEEK_HARNESS_SUPPORT: ProviderSupport = {
   loginEnvironment: (_root, given) => {
     // Blank, so a route given before does not stay in the agent's configuration.
     if (given.kind === 'api-key')
-      return { DEEPSEEK_API_KEY: given.credential, [DSH_LOGIN_ROUTE]: '' };
+      return { DEEPSEEK_API_KEY: given.credential, [DSH_LOGIN_ROUTE]: '', [DSH_GIVEN_LOGIN]: '1' };
     const login = modelKeyOf(given);
     if (login.provider === 'vertex' || !isDshModelProvider(login.provider) || !login.model)
       throw new Error(`DeepSeek Harness cannot run on this ${login.provider} login.`);
@@ -1069,6 +1071,7 @@ export const DEEPSEEK_HARNESS_SUPPORT: ProviderSupport = {
         model: login.model,
         ...(login.baseUrl ? { baseUrl: login.baseUrl } : {}),
       }),
+      [DSH_GIVEN_LOGIN]: '1',
     });
   },
 };
@@ -1146,6 +1149,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   ...Object.values(PI_BASE_URL_ENV),
   PI_OPENAI_COMPATIBLE_MODEL_ENV,
   DSH_LOGIN_ROUTE,
+  DSH_GIVEN_LOGIN,
 ];
 
 /**
