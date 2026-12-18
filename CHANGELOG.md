@@ -98,7 +98,9 @@ version of their own to them without also giving them a release of their own.
   allowed to make bots, come back as sentences. A bot made for a connection
   that then fails is renamed out of the way and deactivated, and nothing is
   stored. Connecting a bot made in Zulip still works, under "Use your bot
-  instead".
+  instead". Deleting the connection deactivates the bot Switch made and the
+  agents' bots, unless another connection to the same organization still
+  posts as them; a bot made in Zulip is left to whoever made it.
 - **On Zulip each agent can post as a bot of its own**, with its own name and
   picture, and `@` completes to it, since Zulip can't show one bot's message
   under another name. A connection given an agent bots owner (the email and

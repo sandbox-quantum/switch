@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from switch_core.bridges.collaboration.models import BridgeConnectionConfig
 
@@ -155,6 +156,10 @@ class ZulipConnectionConfig(BridgeConnectionConfig):
         title="Agent bots owner API key",
         description="That account's API key, from its zuliprc.",
     )
+    # The Zulip user id of the bot Switch made for this connection with the
+    # owner's account (`setup.provisioned`), so removing the connection
+    # deactivates it; None for a bot someone made in Zulip, which is theirs.
+    made_bot_id: SkipJsonSchema[int | None] = None
 
     @field_validator("server_url")
     @classmethod

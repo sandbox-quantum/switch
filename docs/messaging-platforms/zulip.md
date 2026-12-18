@@ -53,9 +53,17 @@ bot gives it a new API key, which then has to be entered in Switch again.
 
 If connecting fails after Zulip made the bot, Switch takes it back: renamed
 to "<name> (unused <id>)" so the name is free for the next try, then
-deactivated. Nothing is stored. Deleting a connection later leaves its bot,
-and the agents' bots, in Zulip: deactivate them under **Personal settings →
-Bots** if you no longer need them.
+deactivated. Nothing is stored.
+
+Deleting the connection later deactivates the bot Switch made for it, and
+each agent's bot, unless another connection to the same organization on this
+Switch still posts as them. A bot you made yourself in Zulip is left to you.
+Deactivated bots keep their names and their posts, except that where the
+organization requires unique names the Switch bot is renamed "<name> (unused
+<id>)" first, so the name is free again. Connecting again brings the agents'
+bots back. A bot Zulip won't deactivate doesn't stop the deletion: the
+server's log names it, and you can deactivate it under **Personal settings →
+Bots**.
 
 ### Connecting a bot you made in Zulip
 

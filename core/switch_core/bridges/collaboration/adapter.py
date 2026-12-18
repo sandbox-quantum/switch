@@ -1668,7 +1668,7 @@ class PlatformAdapter(ABC):
     @abstractmethod
     async def stop(self) -> None: ...
 
-    async def withdraw(self) -> None:
+    async def withdraw(self, others: Sequence[PlatformAdapter]) -> None:
         """Let go of what this bridge holds on the platform, because it is being
         removed for good.
 
@@ -1676,8 +1676,11 @@ class PlatformAdapter(ABC):
         stopped for the last time — never on a restart, which is what `stop`
         alone is for. Most adapters hold nothing on the platform that outlives
         them and have nothing to do; one that registered something there (a
-        subscription that keeps delivering, an app installed into a team) undoes
-        it here, so the platform stops sending traffic nobody will read.
+        subscription that keeps delivering, an app installed into a team, a bot
+        Switch made) undoes it here, so the platform stops sending traffic
+        nobody will read. `others` are the adapters of every other bridge
+        running in this process, so what this one shares with another
+        connection to the same place is left for that one.
 
         Best effort: a removal is what someone asked for, and it goes ahead
         whatever this manages. Raise to say what was left behind; the caller

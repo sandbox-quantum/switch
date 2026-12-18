@@ -90,6 +90,7 @@ async def test_switch_makes_a_generic_bot_the_person_owns_and_connects_as_it(
         "api_key": zulip.keys[bot["user_id"]],
         "owner_email": PERSON_EMAIL,
         "owner_api_key": PERSON_KEY,
+        "made_bot_id": bot["user_id"],
     }
     # What is stored is a whole connection, the person staying the agent bots
     # owner, and it passes the check before anything is stored.

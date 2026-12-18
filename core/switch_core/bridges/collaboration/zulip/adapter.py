@@ -1034,17 +1034,20 @@ class ZulipAdapter(PlatformAdapter):
                 if not self._noticed(exc):
                     logger.warning("Zulip could not confirm the bot: %s", exc)
 
+    async def _stop_tasks(self) -> None:
+        for task in (self._listener, self._quiet_check, self._agent_dm_watch):
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+        self._listener = self._quiet_check = self._agent_dm_watch = None
+
     async def stop(self) -> None:
         self._started = False
         try:
-            for task in (self._listener, self._quiet_check, self._agent_dm_watch):
-                if task is not None:
-                    task.cancel()
-                    try:
-                        await task
-                    except asyncio.CancelledError:
-                        pass
-            self._listener = self._quiet_check = self._agent_dm_watch = None
+            await self._stop_tasks()
             if self._http is not None and self._unmarked:
                 await self._mark_read([])
             if self._relay_state() == self._stored_relay:
@@ -1066,6 +1069,115 @@ class ZulipAdapter(PlatformAdapter):
             if self._agent_bots is not None:
                 await self._agent_bots.close()
                 self._agent_bots = None
+
+    async def withdraw(self, others: Sequence[PlatformAdapter]) -> None:
+        """Deactivate the bots this connection holds in Zulip, as it is
+        removed: each agent's bot, unless another connection to the same
+        organization runs here and posts as them too, and the Switch bot where
+        Switch made it (`made_bot_id`). A bot someone made in Zulip is theirs
+        and stays. Nothing listens from here on, so nothing asks Zulip with a
+        bot that is going. Raises naming each bot left active."""
+        self._started = False
+        await self._stop_tasks()
+        self._unmarked = []
+        left: list[str] = []
+        if self._agent_bots is not None:
+            agent_ids = set(self._kept_agent_bots) | {
+                bot.agent_id for bot in self._agent_bots.known()
+            }
+            shared = any(
+                isinstance(other, ZulipAdapter)
+                and other._config.server_url == self._config.server_url
+                for other in others
+            )
+            if shared and agent_ids:
+                logger.warning(
+                    "Another connection to Zulip at %s runs here, so the agents' "
+                    "bots it posts as are left active",
+                    self._config.server_url,
+                )
+                left.append(
+                    "the agents' bots, which another connection to this "
+                    "organization posts as"
+                )
+            else:
+                for agent_id in sorted(agent_ids):
+                    try:
+                        await self._agent_bots.retire(agent_id)
+                    except (ZulipError, httpx.HTTPError, OutboundURLRefused) as exc:
+                        logger.warning(
+                            "Could not deactivate the Zulip bot of agent %s as its "
+                            "connection was removed: %s",
+                            agent_id,
+                            exc,
+                        )
+                        left.append(f"the bot of agent {agent_id}")
+        switch_bot = await self._withdraw_switch_bot()
+        if switch_bot is not None:
+            left.append(switch_bot)
+        if left:
+            raise BridgeOperationError(
+                "Removing the Zulip connection left active: " + "; ".join(left)
+            )
+
+    async def _withdraw_switch_bot(self) -> str | None:
+        """Deactivate the Switch bot Switch made for this connection, through
+        the account that made it; what was left active, or None. A connection
+        since moved to another bot leaves the one made before as it is."""
+        made = self._config.made_bot_id
+        if made is None:
+            return None
+        bot = f"the Switch bot (Zulip user {made})"
+        if not (self._config.owner_email and self._config.owner_api_key):
+            logger.warning(
+                "Switch made the Zulip bot %s, but the connection no longer has "
+                "the account that made it, so the bot is left active",
+                made,
+            )
+            return f"{bot}, as the connection no longer has the account that made it"
+        unique = self._unique_names
+        if not self._listening and self._http is not None:
+            try:
+                unique = await self._names_unique()
+            except (ZulipError, httpx.HTTPError, OutboundURLRefused) as exc:
+                logger.warning(
+                    "Could not ask Zulip whether names must be unique, so the "
+                    "Zulip bot %s keeps its name as it is deactivated: %s",
+                    made,
+                    exc,
+                )
+        async with self._account_client(
+            self._config.owner_email, self._config.owner_api_key
+        ) as owner:
+            try:
+                user = (await call(owner, "GET", f"/api/v1/users/{made}"))["user"]
+                if str(user.get("email", "")).lower() != self._config.bot_email.lower():
+                    logger.warning(
+                        "The Zulip connection now connects another bot than the "
+                        "bot %s Switch made for it, which is left as it is",
+                        made,
+                    )
+                    return None
+                if not user.get("is_active", True):
+                    return None
+                await setup.deactivate_bot(
+                    owner,
+                    made,
+                    renamed_from=str(user["full_name"]) if unique else None,
+                )
+            except (ZulipError, httpx.HTTPError, OutboundURLRefused) as exc:
+                logger.warning(
+                    "Could not deactivate the Zulip bot %s Switch made for a "
+                    "connection being removed: %s",
+                    made,
+                    exc,
+                )
+                return bot
+        logger.info(
+            "Deactivated the Zulip bot %s Switch made for a connection being removed",
+            made,
+        )
+        return None
 
     def _account_client(self, email: str, api_key: str) -> httpx.AsyncClient:
         return zulip_client.account_client(

@@ -2735,7 +2735,13 @@ class CollaborationBridgeLifecycleService:
         running = self._bridges.get(bridge_id)
         if running is not None:
             try:
-                await running.adapter.withdraw()
+                await running.adapter.withdraw(
+                    [
+                        other.adapter
+                        for other_id, other in self._bridges.items()
+                        if other_id != bridge_id
+                    ]
+                )
             except Exception:
                 logger.error(
                     "Collaboration bridge %s could not let go of everything it "

@@ -110,6 +110,7 @@ async def test_the_bot_switch_makes_is_what_the_connection_is_stored_with(
         "api_key": zulip.keys[bot["user_id"]],
         "owner_email": PERSON_EMAIL,
         "owner_api_key": PERSON_KEY,
+        "made_bot_id": bot["user_id"],
     }
 
 

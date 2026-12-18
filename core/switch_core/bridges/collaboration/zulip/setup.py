@@ -661,28 +661,38 @@ async def _give_picture(server_url: str, http: httpx.AsyncClient, bot: MadeBot) 
         )
 
 
+async def deactivate_bot(
+    owner: httpx.AsyncClient, user_id: int, *, renamed_from: str | None
+) -> None:
+    """Deactivate a bot through its owner's account. Given its name, it is
+    renamed out of the way first, so an organization that requires unique
+    names doesn't keep that name from the next bot; a rename refused is
+    logged, and the bot is deactivated all the same."""
+    if renamed_from is not None:
+        unused = f"{renamed_from[: NAME_LIMIT - 20]} (unused {user_id})"
+        try:
+            await call(
+                owner, "PATCH", f"/api/v1/bots/{user_id}", data={"full_name": unused}
+            )
+        except (ZulipError, httpx.HTTPError, OutboundURLRefused) as exc:
+            logger.warning(
+                "Could not rename Zulip bot %s before deactivating it: %s",
+                user_id,
+                exc,
+            )
+    await call(owner, "DELETE", f"/api/v1/bots/{user_id}")
+
+
 async def unmake_bot(
     new: ZulipNewBot, user_id: int, *, outbound_policy: OutboundPolicy
 ) -> None:
     """Take back a bot Switch made for a connection that wasn't kept:
     renamed out of the way first, so an organization that requires unique
     names doesn't keep its name from the next try, then deactivated."""
-    unused = f"{new.new_bot_name[: NAME_LIMIT - 20]} (unused {user_id})"
     async with zulip_client.account_client(
         new.server_url, new.owner_email, new.owner_api_key, outbound_policy
     ) as http:
-        try:
-            await call(
-                http, "PATCH", f"/api/v1/bots/{user_id}", data={"full_name": unused}
-            )
-        except (ZulipError, httpx.HTTPError, OutboundURLRefused) as exc:
-            logger.warning(
-                "Could not rename Zulip bot %s, made for a connection that "
-                "wasn't kept, before deactivating it: %s",
-                user_id,
-                exc,
-            )
-        await call(http, "DELETE", f"/api/v1/bots/{user_id}")
+        await deactivate_bot(http, user_id, renamed_from=new.new_bot_name)
     logger.warning(
         "Deactivated Zulip bot %s at %s, made for a connection that wasn't kept",
         user_id,
@@ -717,6 +727,7 @@ async def provisioned(
         api_key=bot.api_key,
         owner_email=new.owner_email,
         owner_api_key=new.owner_api_key,
+        made_bot_id=bot.user_id,
     )
 
     async def undo() -> None:
