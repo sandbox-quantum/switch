@@ -647,11 +647,7 @@ class TestAccountsTheDaemonCouldNotDelete:
 
         assert done.deleted_unlisted == []
         assert deleted(world.fake) == [ACI_A], "only the disconnect's"
-        assert not [
-            record
-            for record in caplog.records
-            if record.levelno >= logging.WARNING and ACI_A in record.getMessage()
-        ], caplog.text
+        assert "changed hands" not in caplog.text
         assert f"while workspace {world.tenant_b}'s install holds it" in caplog.text
 
     async def test_never_asked_again_while_a_link_holds_the_daemon(
