@@ -66,6 +66,19 @@ def behind_on_critical(
     return any(t.severity == "critical" for t in window[on + 1 :])
 
 
+#: What the operator reports when its rollout is on hold: nothing moves, so
+#: holding a wake for a move would only end in a wake on the old image (and an
+#: alert for every box, the rollout's own stop having paged already).
+ROLLOUT_HOLDS = frozenset({"paused", "stopped_box_not_ready"})
+
+
+async def rollout_on_hold(session: AsyncSession) -> bool:
+    """Whether the operator last said its rollout is paused or stopped."""
+    report = await operator(session)
+    blocked = ((report.rollout if report is not None else None) or {}).get("blocked")
+    return isinstance(blocked, list) and bool(ROLLOUT_HOLDS & set(blocked))
+
+
 async def current_target(session: AsyncSession) -> str | None:
     """The operator's target as it last reported it (`sha256:` and 12 hex
     characters), or None."""
@@ -85,7 +98,7 @@ async def hold_for_critical(
     if not idle_sleeping(machine):
         return False
     running = ((machine.heartbeat or {}).get(BOX_KEY) or {}).get("image")
-    if not behind_on_critical(
+    if await rollout_on_hold(session) or not behind_on_critical(
         await seen_targets(session), running, await current_target(session)
     ):
         machine.wake_held_at = None
@@ -146,7 +159,7 @@ async def release_held_wakes(
                         "image"
                     )
                     expired = False
-                    if behind_on_critical(
+                    if not await rollout_on_hold(session) and behind_on_critical(
                         await seen_targets(session),
                         running,
                         await current_target(session),

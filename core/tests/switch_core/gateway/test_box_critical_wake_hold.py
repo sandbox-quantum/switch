@@ -230,3 +230,60 @@ async def test_no_old_image_alert_for_a_box_that_wasn_t_woken(
     async with harness.session_factory() as session:
         assert await open_alerts(session, (Condition.BOX_WOKEN_ON_OLD_IMAGE,)) == []
     assert "woken on its old image" not in caplog.text
+
+
+async def _operator_stopped(harness: Harness, now: datetime) -> None:
+    from switch_core.db.stores.hosted_pool_store import record_operator
+
+    async with harness.session_factory() as session:
+        await record_operator(
+            session,
+            template_revision=None,
+            capabilities=[],
+            now=now,
+            rollout={
+                "image": CRITICAL.split("sha256:")[1][:12],
+                "stage": "critical",
+                "boxes": {},
+                "blocked": ["stopped_box_not_ready"],
+            },
+        )
+        await session.commit()
+
+
+async def test_no_wake_is_held_and_no_alert_raised_while_the_rollout_is_stopped(
+    harness: Harness,
+    reported: RecordingSink,  # noqa: F811
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Found by QA: a stopped critical rollout moves nothing, so every held
+    wake ran out into a wake on the old image with an alert of its own, one
+    per box, on top of the rollout's own stop. While it's paused or stopped
+    nothing is held, and a wake held before is let go without an alert."""
+    machine_id, controller_id = await _asleep_box(harness)
+    now = datetime.now(UTC)
+    await _message(harness, controller_id, now)
+    assert (
+        await _machine(harness.session_factory, machine_id)
+    ).wake_held_at is not None
+    await _operator_stopped(harness, now)
+    caplog.set_level("ERROR")
+    assert await release_held_wakes(
+        harness.session_factory, now + timedelta(seconds=5)
+    ) == [machine_id]
+    woken = await _machine(harness.session_factory, machine_id)
+    assert woken.desired_state == "running" and woken.woken_old_at is None
+    assert "Box update ALERT" not in caplog.text
+    async with harness.session_factory() as session:
+        assert await open_alerts(session, (Condition.BOX_WOKEN_ON_OLD_IMAGE,)) == []
+    # Asleep again: a message wakes it at once.
+    await _update(
+        harness.session_factory,
+        machine_id,
+        state="stopped",
+        desired_state="stopped",
+        stop_reason="idle",
+    )
+    await _message(harness, controller_id, now + timedelta(minutes=1))
+    again = await _machine(harness.session_factory, machine_id)
+    assert again.desired_state == "running" and again.wake_held_at is None
