@@ -370,15 +370,26 @@
     "steers_mid_turn": true
   },
   "hermes": {
-    "login_kinds": [],
+    "login_kinds": ["model-key"],
     "browser_sign_in": null,
-    "cloud": null,
+    "cloud": {
+      "login": "gateway",
+      "login_modes": {},
+      "browser_sign_in": false,
+      "login_kinds": ["model-key"],
+      "model_providers": ["anthropic", "openai", "amazon-bedrock"],
+      "sign_in_proxy_host": null
+    },
     "local_sign_in": false,
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
     "new_agent_auto_approve_on_cloud": false,
-    "model_key": null,
+    "model_key": {
+      "providers": ["anthropic", "openai", "amazon-bedrock"],
+      "model": "optional",
+      "base_url": false
+    },
     "steers_mid_turn": false
   },
   "muse": {

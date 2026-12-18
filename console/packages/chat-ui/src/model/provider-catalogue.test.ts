@@ -31,7 +31,8 @@ describe('providerLoginKinds', () => {
     expect(browser('pi')).toEqual(['model-key']);
     expect(browser('droid')).toEqual(['api-key']);
     expect(browser('kiro')).toEqual(['api-key']);
-    expect(browser('hermes')).toEqual([]);
+    // A model provider's key, kept in a Hermes profile of the agent's own.
+    expect(browser('hermes')).toEqual(['model-key']);
     expect(browser('copilot')).toEqual(['api-key']);
     // A Cline API key, or a model provider's key.
     expect(browser('cline')).toEqual(['api-key', 'model-key']);
@@ -365,8 +366,8 @@ describe('loginHint', () => {
 
 describe('keptOffCloud', () => {
   it('names the providers no cloud box runs, and none a box does', () => {
-    for (const id of ['kiro', 'hermes']) expect(keptOffCloud(s(id)), id).toBe(true);
-    for (const id of ['pi', 'claude', 'codex', 'mistral-vibe', 'deepseek-harness'])
+    expect(keptOffCloud(s('kiro'))).toBe(true);
+    for (const id of ['pi', 'claude', 'codex', 'mistral-vibe', 'deepseek-harness', 'hermes'])
       expect(keptOffCloud(s(id)), id).toBe(false);
   });
 });

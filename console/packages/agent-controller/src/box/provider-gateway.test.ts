@@ -1274,7 +1274,22 @@ describe('Bedrock’s Mantle API on a Bedrock API key', () => {
   });
 });
 
-describe('Anthropic for Goose, Qwen and Junie', () => {
+describe('Anthropic for Goose, Qwen, Junie and Hermes', () => {
+  it('sends Hermes’s Messages call, made under `/anthropic`, to Anthropic’s own path', async () => {
+    const token = gateway.mint('agent-a', anthropicKey(REAL_A));
+    const answer = await call(gateway.endpoint, '/anthropic/v1/messages', {
+      headers: { 'x-api-key': token, 'anthropic-version': '2023-06-01' },
+    });
+    expect(answer.status).toBe(200);
+    expect(chosen.map(String)).toEqual([`${ANTHROPIC}/v1/messages`]);
+    expect(upstream.seen[0]!.headers['x-api-key']).toBe(REAL_A);
+    for (const path of ['/anthropic/v1/models', '/anthropic/models', '/anthropic/api/v1/models'])
+      expect(
+        (await call(gateway.endpoint, path, { ...GET, headers: { 'x-api-key': token } })).status,
+        path
+      ).toBe(403);
+  });
+
   it('forwards Goose’s model listing', async () => {
     const token = gateway.mint('agent-a', anthropicKey(REAL_A));
     const answer = await call(gateway.endpoint, '/v1/models', {

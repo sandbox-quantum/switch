@@ -4,6 +4,7 @@ import type { AcpAdapterOptions, AcpProviderHooks } from '../acp/hooks';
 import type { AcpInitializeResult, AcpSessionModes, AcpToolCall } from '../acp/protocol';
 import type { RuntimeMode } from '../adapter';
 import { readiness, signInWith, type ProviderReadiness } from '../readiness';
+import { HERMES_PROFILE, hermesProfileName, prepareHermesProfile } from './login-profile';
 
 /**
  * Hermes' provider and model picker, which signs it in to a model provider
@@ -110,7 +111,14 @@ export const hermesAcp: AcpProviderHooks = {
     // Hermes' ACP toolset (`hermes-acp`) leaves out its `clarify` tool.
     userInput: false,
   },
-  launch: ({ binaryPath, env }) => ({ command: binaryPath, args: ['acp'], env }),
+  // A model provider's key given through Switch runs Hermes on a home of the
+  // agent's own, written for each launch (`prepareHermesProfile`).
+  launch: async ({ binaryPath, env }) => ({
+    command: binaryPath,
+    args: ['acp'],
+    env: await prepareHermesProfile(env, binaryPath),
+  }),
+  agentEnvironment: (agentStateRoot) => ({ [HERMES_PROFILE]: hermesProfileName(agentStateRoot) }),
   loginCommand: HERMES_LOGIN,
   // Its config, credentials and sessions live in HERMES_HOME (default
   // ~/.hermes). The keys of providers outside the common set are passed too.

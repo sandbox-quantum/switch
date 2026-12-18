@@ -14,6 +14,14 @@ import {
   isDshModelProvider,
 } from '../deepseek-harness/login-route';
 import {
+  HERMES_LOGIN_ROUTE,
+  HERMES_OWN_HOME,
+  HERMES_MODEL_PROVIDERS,
+  type HermesModelProvider,
+  hermesModelEnvironment,
+  isHermesModelProvider,
+} from '../hermes/login-profile';
+import {
   JUNIE_GATEWAY_PROFILE,
   JUNIE_GATEWAY_PROXY,
   junieGatewayEnvironment,
@@ -1140,6 +1148,56 @@ export const DEEPSEEK_HARNESS_SUPPORT: ProviderSupport = {
   },
 };
 
+/** Where Hermes reaches each model provider on the gateway, as its `model.base_url` takes it. */
+const HERMES_GATEWAY_PATHS: Readonly<Record<HermesModelProvider, string | null>> = {
+  // Hermes takes an Anthropic base URL only on Anthropic's hosts or under
+  // `/anthropic`, which the gateway maps to Anthropic's own path.
+  anthropic: '/anthropic',
+  openai: '/v1',
+  // Bedrock's runtime endpoint goes where AWS's SDK reads it instead.
+  'amazon-bedrock': null,
+};
+
+/**
+ * Hermes Agent signs in to a model provider of its own choosing on the
+ * machine (`hermes model`), or runs on a model provider's key given through
+ * Switch: Anthropic's, OpenAI's, or an Amazon Bedrock API key, which it keeps
+ * in a Hermes home of the agent's own (`hermes/login-profile.ts`), where
+ * neither the person's own `.env` nor a daemon started on another setup can
+ * take its place: a profile of the person's own Hermes home on their machine,
+ * a home of its own on a Switch Cloud box, where the gateway fronts the key.
+ */
+export const HERMES_SUPPORT: ProviderSupport = {
+  ...NO_SUPPORT,
+  loginKinds: ['model-key'],
+  modelKey: { providers: HERMES_MODEL_PROVIDERS, model: 'optional', baseUrl: false },
+  box: modelKeyGatewayBox(HERMES_MODEL_PROVIDERS),
+  loginEnvironment: (_root, given) => {
+    const login = modelKeyOf(given);
+    if (login.provider === 'vertex' || !isHermesModelProvider(login.provider))
+      throw new Error(noLogin('Hermes', login.provider));
+    return hermesModelEnvironment({
+      provider: login.provider,
+      key: login.key,
+      model: login.model ?? defaultModel(login.provider, login.region),
+      region: login.region,
+    });
+  },
+  gatewayModelKeyEnvironment: (login) => {
+    if (!isHermesModelProvider(login.provider)) throw new Error(noLogin('Hermes', login.provider));
+    const path = HERMES_GATEWAY_PATHS[login.provider];
+    return hermesModelEnvironment({
+      provider: login.provider,
+      key: login.token,
+      model: login.model ?? defaultModel(login.provider, login.region),
+      baseUrl: path === null ? undefined : `${login.endpoint}${path}`,
+      region: login.region,
+      bedrockEndpoint: login.provider === 'amazon-bedrock' ? login.endpoint : undefined,
+      ownHome: login.root ? join(login.root, 'hermes-home') : undefined,
+    });
+  },
+};
+
 /**
  * Every variable a `loginEnvironment` hands a login's key or settings in,
  * rather than the path of a file it wrote: removed from an agent's saved
@@ -1211,6 +1269,8 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   ...Object.values(PI_BASE_URL_ENV),
   DSH_LOGIN_ROUTE,
   ...DSH_DEEPSEEK_ENDPOINTS,
+  HERMES_LOGIN_ROUTE,
+  HERMES_OWN_HOME,
 ];
 
 /**

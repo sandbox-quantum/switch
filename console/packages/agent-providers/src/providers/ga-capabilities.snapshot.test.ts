@@ -30,6 +30,7 @@ describe('the GA five, as before provider capabilities became data', () => {
       'deepseek-harness',
       'droid',
       'goose',
+      'hermes',
       'junie',
       'kiro',
       'mistral-vibe',

@@ -43,7 +43,10 @@ const read = (path: string) => readFileSync(join(REPO, path), 'utf8');
  * the version Install puts on a device, with its self-update off. The
  * command each is run by, and where its plugin pins it, are named here.
  */
-const IMAGE: Record<string, { binary: string; arg?: string; pin?: [string, string] }> = {
+const IMAGE: Record<
+  string,
+  { binary: string; arg?: string; pin?: [string, string]; versionArgs?: string }
+> = {
   claude: { binary: 'claude' },
   codex: { binary: 'codex' },
   opencode: { binary: 'opencode' },
@@ -69,6 +72,13 @@ const IMAGE: Record<string, { binary: string; arg?: string; pin?: [string, strin
     arg: 'DSH_VERSION',
     pin: ['deepseek-harness', 'DSH_INSTALL_VERSION'],
   },
+  // `hermes acp --version`, as the plugin asks it: `hermes --version` checks for updates first.
+  hermes: {
+    binary: 'hermes',
+    arg: 'HERMES_COMMIT',
+    pin: ['hermes', 'HERMES_COMMIT'],
+    versionArgs: 'acp --version',
+  },
 };
 
 describe('the box image', () => {
@@ -77,8 +87,8 @@ describe('the box image', () => {
 
   it('installs and runs every provider a box offers, at the version its plugin pins', () => {
     for (const id of BOX_PROVIDERS) expect(IMAGE[id], `${id} is not in the image`).toBeDefined();
-    for (const [id, { binary, arg, pin }] of Object.entries(IMAGE)) {
-      expect(dockerfile, id).toMatch(new RegExp(`/bin/${binary}"? --version`));
+    for (const [id, { binary, arg, pin, versionArgs = '--version' }] of Object.entries(IMAGE)) {
+      expect(dockerfile, id).toMatch(new RegExp(`/bin/${binary}"? ${versionArgs}`));
       if (!arg || !pin) continue;
       const pinned = read(`console/packages/plugins/src/agents/impl/${pin[0]}/index.ts`).match(
         new RegExp(`export const ${pin[1]} = '([^']+)'`)

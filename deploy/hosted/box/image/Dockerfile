@@ -17,8 +17,8 @@ ARG AGY_SHA512_AMD64=bc704c0539f15dcf6f9b0661a68a2a5c18d63ef5e87061b677200e0c2f4
 ARG AGY_SHA512_ARM64=1a8bba2c2a1397b614be1df2101c5dad3f238a56332831ff464079ddafa1e893f6b5a68fb05a0f316e50ae4b5297acba93c1ddef230bcfe1192d23c14c49623d
 # The flagged providers Switch Cloud runs, each at the version Switch Console's Install puts on a device (the plugin's
 # pin, which a test holds these to): Copilot, Droid, Cline, Qwen Code and Pi from npm, Goose and Junie as release
-# archives pinned by version and checksum, Mistral Vibe from PyPI with uv, itself pinned by version and checksum, and
-# DeepSeek Harness from npm. Kiro stays off Switch Cloud. A box offers each only where its server turns `additional_agent_providers` on (the
+# archives pinned by version and checksum, Mistral Vibe from PyPI with uv, itself pinned by version and checksum,
+# DeepSeek Harness from npm, and Hermes with its own installer at a pinned commit. Kiro stays off Switch Cloud. A box offers each only where its server turns `additional_agent_providers` on (the
 # controller's `offeredOnBox`); otherwise the CLI is carried but never checked or run.
 ARG COPILOT_VERSION=1.0.124
 ARG DROID_VERSION=1.30.0
@@ -46,6 +46,9 @@ ARG UV_SHA256_ARM64=befa1a59c91e96eb601b0fd9a97c03dd666f17baba644b2b4db9c59a767e
 # Node must be that or later, as below it dsh may print nothing and exit 0 for every command.
 ARG DSH_VERSION=0.2.2-rc.5
 ARG DSH_MIN_NODE=24.9.0
+# Hermes v1.0.0: the commit its tag names, as its installer pins a commit, and that commit's installer by checksum.
+ARG HERMES_COMMIT=2e0157dd930767521e3f9ed1a7f61a7b59a0576d
+ARG HERMES_INSTALL_SHA256=834210f073bf44b46d7831cb909287a5582de9dcad322c76e8fd7a70339faa39
 ARG CONTROLLER_TGZ
 
 # Tools agents expect on a dev box, plus tini as PID 1 to reap the detached
@@ -197,6 +200,46 @@ RUN set -eu; \
     chmod -R go-w "$p/uv-tools"; \
     HOME=/tmp/check VIBE_ENABLE_UPDATE_CHECKS=false VIBE_ENABLE_AUTO_UPDATE=false VIBE_ENABLE_TELEMETRY=false \
       "$p/bin/vibe-acp" --version; \
+    rm -rf /tmp/check
+
+# Hermes Agent, with Nous Research's installer at the pinned commit: it checks out that commit and prepares its Python,
+# tools and dependency environment by its own lockfiles (with the Anthropic and Bedrock extras, which it would otherwise
+# install at first use), under /opt rather than a home. `hermes` runs that environment directly, with Hermes' install
+# state named per Hermes home (HERMES_INSTALL_STATE_DIR), so a home of an agent's own never makes Hermes build another
+# environment there, and the version is stamped as its packagers do. What only an install or an update needs (the git
+# history, the TUI's and the desktop's node modules, caches, ffmpeg and the node and pnpm it builds them with) is left
+# out, and the build's own home with it.
+RUN set -eu; \
+    p=/opt/switch/providers; h=$p/hermes; mkdir -p "$h"; \
+    curl -fsSL -o /tmp/hermes-install.sh "https://raw.githubusercontent.com/NousResearch/hermes-agent/${HERMES_COMMIT}/scripts/install.sh"; \
+    echo "${HERMES_INSTALL_SHA256}  /tmp/hermes-install.sh" | sha256sum -c -; \
+    export HOME=/tmp/hermes-build UV_NO_CONFIG=1; \
+    bash /tmp/hermes-install.sh --non-interactive --no-gateway-service --skip-browser --skip-computer-use \
+      --commit "${HERMES_COMMIT}" --dir "$h/app" --hermes-home "$h/home" >/tmp/hermes-install.log 2>&1 \
+      || { tail -n 80 /tmp/hermes-install.log; exit 1; }; \
+    HERMES_HOME="$h/home" "$h/app/.hermes/bin/hermes" pm install --extra anthropic --extra bedrock >/tmp/hermes-pm.log 2>&1 \
+      || { tail -n 80 /tmp/hermes-pm.log; exit 1; }; \
+    venv=$(python3 -c 'import glob, json, sys; [f] = glob.glob(sys.argv[1] + "/home/installs/*/facts.json"); print(json.load(open(f))["packages"]["venv"]["environment"])' "$h"); \
+    for env in "$h"/home/installs/*/environments/*; do [ "$env/venv" = "$venv" ] || rm -rf "$env"; done; \
+    "$venv/bin/python" -c 'import anthropic, boto3'; \
+    (cd "$h/app" && "$venv/bin/python" scripts/write_install_stamp.py --output install-stamp.json --commit "${HERMES_COMMIT}" \
+      --base-version 1.0.0 --distance 0 --source ci --distribution docker --update-mechanism external); \
+    rm -rf "$h/app/.git" "$h/app/tests" "$h/app/node_modules" "$h/app/website" \
+      "$h"/home/tools/ffmpeg-* "$h"/home/tools/pnpm-* "$h"/home/tools/node-* "$h"/home/tools/npm-*; \
+    for entry in "$h"/home/* "$h"/home/.[!.]*; do \
+      case "$(basename "$entry")" in installs|tools) ;; *) rm -rf "$entry" ;; esac; \
+    done; \
+    printf '%s\n' '#!/bin/sh' \
+      "# Hermes ${HERMES_COMMIT} on the environment its installer prepared, never one of a Hermes home's own." \
+      'home="${HERMES_HOME:-$HOME/.hermes}"' \
+      'export HERMES_INSTALL_STATE_DIR="${HERMES_INSTALL_STATE_DIR:-$home/.install-state}"' \
+      'mkdir -p "$HERMES_INSTALL_STATE_DIR"' \
+      "export PYTHONPATH=\"$h/app\${PYTHONPATH:+:\$PYTHONPATH}\"" \
+      "exec $venv/bin/python -m hermes_cli.main \"\$@\"" > "$p/bin/hermes"; \
+    chmod 0755 "$p/bin/hermes"; \
+    rm -rf /tmp/hermes-build /tmp/hermes-install.sh /tmp/hermes-install.log /tmp/hermes-pm.log; \
+    chown -R 0:0 "$h"; chmod -R a+rX,go-w "$h"; \
+    test "$(HOME=/tmp/check "$p/bin/hermes" acp --version)" = 1.0.0; \
     rm -rf /tmp/check
 
 # No setuid or setgid file anywhere in the image: agents run as uid 2000 with privilege escalation off, so nothing

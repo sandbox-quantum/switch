@@ -707,7 +707,7 @@ describe('a model provider key on a box, for every CLI and model provider it fro
           'groq',
         ].flatMap((provider) => ['pi', 'junie'].map((cli) => `${cli}:${provider}`)),
         ...['anthropic', 'openai', 'amazon-bedrock'].flatMap((provider) =>
-          ['mistral-vibe', 'deepseek-harness'].map((cli) => `${cli}:${provider}`)
+          ['mistral-vibe', 'deepseek-harness', 'hermes'].map((cli) => `${cli}:${provider}`)
         ),
       ].sort()
     );
@@ -880,6 +880,33 @@ describe('a model provider key on a box, for every CLI and model provider it fro
     expect(JSON.parse(env('deepseek-harness', 'openai').SWITCH_DSH_LOGIN_ROUTE!)).toEqual({
       provider: 'openai',
       model: 'some-model',
+      baseUrl: `${ENDPOINT}/v1`,
+    });
+    // Hermes: its route (written into a profile of the agent's own as it starts), the token as its key.
+    const hermes = env('hermes', 'amazon-bedrock');
+    expect(hermes).toMatchObject({
+      AWS_BEARER_TOKEN_BEDROCK: TOKEN,
+      AWS_REGION: 'eu-west-1',
+      AWS_ENDPOINT_URL_BEDROCK_RUNTIME: ENDPOINT,
+      AWS_EC2_METADATA_DISABLED: 'true',
+      ANTHROPIC_API_KEY: '',
+      // A Hermes home of the agent's own, so a daemon of its own.
+      SWITCH_HERMES_HOME: `${ROOT}/hermes-home`,
+    });
+    expect(JSON.parse(hermes.SWITCH_HERMES_LOGIN!)).toEqual({
+      provider: 'bedrock',
+      model: 'eu.anthropic.claude-sonnet-5',
+      key: 'AWS_BEARER_TOKEN_BEDROCK',
+      region: 'eu-west-1',
+    });
+    expect(JSON.parse(env('hermes', 'anthropic').SWITCH_HERMES_LOGIN!)).toEqual({
+      provider: 'anthropic',
+      model: 'some-model',
+      key: 'ANTHROPIC_API_KEY',
+      baseUrl: `${ENDPOINT}/anthropic`,
+    });
+    expect(JSON.parse(env('hermes', 'openai').SWITCH_HERMES_LOGIN!)).toMatchObject({
+      provider: 'openai-api',
       baseUrl: `${ENDPOINT}/v1`,
     });
     // Mistral Vibe: a provider of its config at the gateway, its one model active, the token as its key.

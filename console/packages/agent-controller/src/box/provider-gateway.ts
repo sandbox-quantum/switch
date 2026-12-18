@@ -189,6 +189,14 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
     { method: 'POST', path: /^\/v1\/messages$/, name: 'messages' },
     { method: 'POST', path: /^\/v1\/messages\/count_tokens$/, name: 'count_tokens' },
     { method: 'GET', path: /^\/v1\/models$/, name: 'models' },
+    // Hermes takes an Anthropic base URL only on Anthropic's own hosts or
+    // under `/anthropic`, so it is given the gateway's `/anthropic`.
+    {
+      method: 'POST',
+      path: /^\/anthropic\/v1\/messages$/,
+      name: 'messages',
+      to: () => '/v1/messages',
+    },
   ],
   openai: [
     { method: 'POST', path: /^\/v1\/responses$/, name: 'responses' },

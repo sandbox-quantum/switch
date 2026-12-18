@@ -313,6 +313,8 @@ def test_antigravitys_box_vertex_login_is_offered_only_with_the_flag() -> None:
             ),
         ),
         ("mistral-vibe", ("anthropic", "openai", "amazon-bedrock")),
+        ("deepseek-harness", ("anthropic", "openai", "amazon-bedrock")),
+        ("hermes", ("anthropic", "openai", "amazon-bedrock")),
     ],
 )
 def test_each_cli_takes_on_cloud_the_model_providers_the_matrix_verified(

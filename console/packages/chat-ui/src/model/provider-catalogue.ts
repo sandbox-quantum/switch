@@ -215,6 +215,8 @@ const MODEL_KEY_HINTS: Record<string, string> = {
   qwen: 'Qwen Code runs on the model provider you pick, with that provider’s own API key. Qwen OAuth cannot be used: its free tier has ended.',
   'deepseek-harness':
     'DeepSeek Harness runs on the model provider and model you pick instead of DeepSeek’s own, with that provider’s own API key.',
+  hermes:
+    'Hermes runs on the model provider you pick, with that provider’s own API key, in a Hermes home of this agent’s own: your own Hermes setup on the machine is left as it is. Leave the model blank for the provider’s usual one.',
   'mistral-vibe':
     'Mistral Vibe runs on the model provider you pick instead of Mistral’s own, with that provider’s own API key: Claude through Anthropic or Amazon Bedrock, or OpenAI’s models. Leave the model blank for the provider’s usual one.',
   cline:
@@ -258,9 +260,9 @@ export function providerLoginKinds(
 }
 
 /**
- * Whether no Switch Cloud box runs the provider (Kiro, Hermes…), so Switch
- * Cloud's setup cards and New agent leave it out rather than show a card that
- * can't be picked.
+ * Whether no Switch Cloud box runs the provider (Kiro), so Switch Cloud's
+ * setup cards and New agent leave it out rather than show a card that can't be
+ * picked.
  */
 export function keptOffCloud(provider: ProviderSupport): boolean {
   return provider.cloud === null;

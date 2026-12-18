@@ -88,6 +88,15 @@ version of their own to them without also giving them a release of their own.
   web search and fetch through the gateway, or the model provider key it was
   given instead (Anthropic, OpenAI or an Amazon Bedrock API key). Its
   telemetry is off on a box. Offered with `additional_agent_providers` on.
+- **Hermes Agent takes a model provider's key, and runs on Switch Cloud.** It
+  can be given an Anthropic or OpenAI key or an Amazon Bedrock API key, with
+  the model to use (else that provider's usual one), on a box or a machine of
+  your own. The login goes in a Hermes home of the agent's own, written as the
+  agent starts (on your own computer a profile of your Hermes home), so
+  neither a key in your own Hermes `.env` nor a Hermes daemon already running
+  on another setup takes its place, and your own setup is left as it is. On a
+  box the provider gateway holds the key, and a daemon started on an earlier
+  login is stopped. Offered with `additional_agent_providers` on.
 - **One Slack app can serve a whole Enterprise org.** A Switch app made
   org-ready in Slack and installed across the org works in every workspace it
   is added to: Switch names the workspace on the Slack calls that need one,

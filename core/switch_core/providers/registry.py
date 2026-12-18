@@ -949,6 +949,26 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         # any other command unasked in every mode. No ACP mode changes that,
         # so auto mode has no review to turn on.
         supports_auto_mode=False,
+        # A model provider's key, kept in a Hermes profile of the agent's own,
+        # so neither the person's own `.env` nor a daemon started on another
+        # setup takes its place.
+        login_kinds=("model-key",),
+        model_key=ModelKeySupport(
+            providers=("anthropic", "openai", "amazon-bedrock"),
+            model="optional",
+            base_url=False,
+        ),
+        # On a box the gateway holds that key, and the agent's profile names
+        # the gateway as the model provider's endpoint.
+        cloud=CloudSupport(
+            login="gateway",
+            browser_sign_in=False,
+            login_kinds=("model-key",),
+            # The model providers the gateway calls for it. Bedrock's regional
+            # hosts are on the same `ai-providers` part.
+            egress_hosts=("api.anthropic.com", "api.openai.com"),
+            model_providers=("anthropic", "openai", "amazon-bedrock"),
+        ),
         tools=(
             ToolSpec(name="terminal", description="Executes shell commands"),
             ToolSpec(name="execute_code", description="Runs code"),

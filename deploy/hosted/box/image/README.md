@@ -37,9 +37,15 @@ kept. Its telemetry, and with it the crash reports it sends to Mistral, is off (
 its sessions have it. DeepSeek Harness (`@deepseek-ai/dsh`) is installed from npm with the install scripts its plugin
 allows run (`DSH_ALLOW_SCRIPTS`: its process helper, node-pty, koffi and two more, without which it installs but cannot
 run commands), after the build checks the image's Node is at least the one its release asks for (`DSH_MIN_NODE`, which
-the same test holds to the runtime's); its telemetry is off (`DSH_TELEMETRY_DISABLED=1`). Kiro stays out. These add
-about 780 MB to the image (arm64: 806 MB before, 1.59 GB after, as
-`docker image inspect` sizes it). They are switch-core's flagged providers (`additional_agent_providers`): a box
+the same test holds to the runtime's); its telemetry is off (`DSH_TELEMETRY_DISABLED=1`). Hermes Agent is installed by
+Nous Research's own installer, taken at the pinned commit and checked against its checksum, into `/opt` (its checkout
+in `hermes/app`, the Python, tools and locked dependency environment it prepares in `hermes/home`, with the Anthropic
+and Bedrock extras it would otherwise install at first use). `hermes` is a wrapper that runs that environment
+directly and names Hermes' install state per Hermes home (`HERMES_INSTALL_STATE_DIR`), so starting it on an agent's
+own home never builds another environment; what only an install or an update needs (git history, node modules,
+caches, ffmpeg) is left out. Kiro stays out. The flagged providers before Mistral Vibe added about 780 MB to the image
+(arm64: 806 MB before, 1.59 GB after, as `docker image inspect` sizes it); Mistral Vibe, DeepSeek Harness and Hermes add
+about 2.7 GB more on disk (arm64, `du`: 0.44 GB, 1.3 GB and 0.99 GB). They are switch-core's flagged providers (`additional_agent_providers`): a box
 offers, checks and runs one only once its server's status answer names it among the providers its flags offer
 (`offered_providers`, read by the controller's `offeredOnBox`), and the egress lists let its agents reach their hosts
 only where the egress-lists deployment names the flag in `FEATURE_FLAGS_ENABLED`. With the flag off the CLIs sit in
