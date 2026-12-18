@@ -47,6 +47,7 @@ describe('Settings sections', () => {
         'preferences',
         'messaging-apps',
         'clis-models',
+        'local-apps',
         'api-keys',
         'devices',
         'remote-hosts',
@@ -60,7 +61,7 @@ describe('Settings sections', () => {
 
   it('keeps only what stands without a server when there is none', () => {
     expect(ids(nobody)).toEqual([
-      ['preferences', 'clis-models', 'remote-hosts', 'status'],
+      ['preferences', 'clis-models', 'local-apps', 'remote-hosts', 'status'],
       [],
       ['docs'],
     ]);
@@ -71,6 +72,7 @@ describe('Settings sections', () => {
       'preferences',
       'messaging-apps',
       'clis-models',
+      'local-apps',
       'connectors',
       'decision-routing',
       'guardrails',
@@ -99,7 +101,7 @@ describe('Settings sections', () => {
   it('gives connector apps only to whoever runs a Switch with no gateway', () => {
     const admin = { ...everyone, workspaceAdmin: true };
     expect(ids(admin)[0]).not.toContain('connector-apps');
-    expect(ids({ ...admin, operatesGatewaylessServer: true })[0].slice(3, 7)).toEqual([
+    expect(ids({ ...admin, operatesGatewaylessServer: true })[0].slice(4, 8)).toEqual([
       'connectors',
       'decision-routing',
       'guardrails',

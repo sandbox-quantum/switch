@@ -408,6 +408,7 @@ export class LocalAppBroker extends EventEmitter {
       args,
       ...(undoLabel ? { undoLabel } : {}),
       ...(artifactDir ? { artifactDir } : {}),
+      ...(context.workingDir ? { workingDir: context.workingDir } : {}),
       timeoutMs,
     };
 
@@ -469,12 +470,17 @@ export class LocalAppBroker extends EventEmitter {
     apps: readonly LocalAppKind[];
     workingDir?: string;
     runtimeMode?: RuntimeMode;
+    /** When true, guarded tools are never treated as provider-approved (used for shared managed bundles). */
+    neverPreApprove?: boolean;
+    /** When true, every tool call reads the live policy from policyStore instead of a start-time snapshot. */
+    livePolicy?: boolean;
     onApprovalRequired?: ToolCallContext['onApprovalRequired'];
   }): Promise<AgentMcpBundle> {
     const mcpServers: Record<string, HttpMcpServerSpec> = {};
     const connectorMcpServers: string[] = [];
     const createdServers: HttpMcpServer[] = [];
     const providerEnforcesApproval =
+      !options.neverPreApprove &&
       (options.runtimeMode ?? 'approval-required') === 'approval-required';
 
     const spawnToolServer = async (
@@ -504,7 +510,7 @@ export class LocalAppBroker extends EventEmitter {
           const result = await this.callTool(name, rawArgs, {
             agentId: options.agentId,
             workingDir: options.workingDir,
-            policyOverride: policySnapshot,
+            ...(options.livePolicy ? {} : { policyOverride: policySnapshot }),
             approved: guarded && providerEnforcesApproval,
             onApprovalRequired: options.onApprovalRequired,
           });

@@ -563,8 +563,24 @@ def handle_validate_asset(args: dict[str, Any], _ctx: dict[str, Any]) -> dict[st
     }
 
 
-def handle_export_asset(args: dict[str, Any], _ctx: dict[str, Any]) -> dict[str, Any]:
-    out_path = Path(str(args["outputPath"])).expanduser().resolve()
+def _resolve_user_path(raw_path: str, ctx: dict[str, Any]) -> Path:
+    """Resolve user-supplied paths against the agent's workingDir (or open .blend dir)."""
+    p = Path(raw_path).expanduser()
+    if p.is_absolute():
+        return p.resolve()
+    working_dir = ctx.get("workingDir")
+    if isinstance(working_dir, str) and working_dir.strip():
+        return (Path(working_dir).expanduser() / p).resolve()
+    blend_path = _blend_filepath()
+    if blend_path:
+        return (Path(blend_path).parent / p).resolve()
+    raise ValueError(
+        f"Relative path '{raw_path}' cannot be resolved because no workingDir or saved .blend file is set; pass an absolute path."
+    )
+
+
+def handle_export_asset(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    out_path = _resolve_user_path(str(args["outputPath"]), ctx)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fmt = str(args["format"]).lower()
     preset = str(args.get("preset", "unreal_static_mesh"))
@@ -609,6 +625,8 @@ def handle_export_asset(args: dict[str, Any], _ctx: dict[str, Any]) -> dict[str,
             "format": fmt,
             "export_preset": preset,
             "target_unreal_path": args.get("targetUnrealPath"),
+            "collision": args.get("collision", "convex"),
+            "generate_lods": bool(args.get("generateLods", True)),
             "exported_at": datetime.now(timezone.utc).isoformat(),
         }
         manifest_file.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
@@ -620,7 +638,7 @@ def handle_export_asset(args: dict[str, Any], _ctx: dict[str, Any]) -> dict[str,
     }
 
 
-def handle_save_or_checkpoint(args: dict[str, Any], _ctx: dict[str, Any]) -> dict[str, Any]:
+def handle_save_or_checkpoint(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     mode = args.get("mode")
     if mode == "save":
         if not _blend_filepath():
@@ -631,7 +649,7 @@ def handle_save_or_checkpoint(args: dict[str, Any], _ctx: dict[str, Any]) -> dic
     if mode == "checkpoint":
         custom = args.get("checkpointPath")
         if custom:
-            cp_path = Path(str(custom)).expanduser().resolve()
+            cp_path = _resolve_user_path(str(custom), ctx)
         elif _blend_filepath():
             src = Path(str(_blend_filepath()))
             stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
@@ -688,6 +706,9 @@ def dispatch_tool_call(name: str, args: dict[str, Any], ctx: dict[str, Any]) -> 
             if res.get("ok") and res.get("undoLabel"):
                 _push_undo(str(res["undoLabel"]))
     except Exception as exc:
+        failed_label = ctx.get("undoLabel")
+        if isinstance(failed_label, str) and failed_label:
+            _push_undo(f"{failed_label} (failed)")
         logs = (stdout_buf.getvalue() + "\n" + stderr_buf.getvalue() + "\n" + traceback.format_exc()).strip()
         return {
             "ok": False,

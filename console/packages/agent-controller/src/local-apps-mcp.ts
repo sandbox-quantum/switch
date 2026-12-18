@@ -51,24 +51,20 @@ function toSpecs(value: unknown): LocalAppMcpServers | undefined {
 
 /**
  * The local-app MCP servers for `agentId` in a parsed discovery document:
- * the default entry, with the agent's own entry merged over it. Undefined
- * when the document carries neither, or anything in it is malformed — a
- * broken discovery file must not keep a session from starting.
+ * the agent's own entry when present (never merged with `default`, so a
+ * stricter per-agent policy cannot inherit looser global servers), or the
+ * default entry otherwise. Undefined when the document carries neither, or
+ * anything in it is malformed — a broken discovery file must not keep a
+ * session from starting.
  */
 export function localAppMcpFromDiscovery(
   raw: unknown,
   agentId: string
 ): LocalAppMcpServers | undefined {
   if (!isRecord(raw) || raw.version !== 1) return undefined;
-  const fallback = toSpecs(raw.default);
   const perAgent = isRecord(raw.agents) ? toSpecs(raw.agents[agentId]) : undefined;
-  if (fallback === undefined && perAgent === undefined) return undefined;
-  return {
-    mcpServers: { ...fallback?.mcpServers, ...perAgent?.mcpServers },
-    connectorMcpServers: Array.from(
-      new Set([...(fallback?.connectorMcpServers ?? []), ...(perAgent?.connectorMcpServers ?? [])])
-    ),
-  };
+  if (perAgent !== undefined) return perAgent;
+  return toSpecs(raw.default);
 }
 
 export async function readLocalAppMcpServers(

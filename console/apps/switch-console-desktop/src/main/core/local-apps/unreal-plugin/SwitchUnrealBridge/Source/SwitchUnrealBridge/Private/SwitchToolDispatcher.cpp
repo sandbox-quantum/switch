@@ -1115,6 +1115,7 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleExecPython(const FString& C
 
     if (!bSuccess)
     {
+        Transaction.Cancel();
         TSharedRef<FJsonObject> Err = MakeError(TEXT("EXECUTION_ERROR"), Cmd.CommandResult);
         Err->SetStringField(TEXT("logs"), JoinedLogs.TrimEnd());
         return Err;

@@ -41,6 +41,8 @@ private:
     TSharedPtr<IWebSocket> Socket;
     TUniquePtr<FSwitchToolDispatcher> Dispatcher;
     FTSTicker::FDelegateHandle TickerHandle;
+    TArray<FTSTicker::FDelegateHandle> PendingToolTickers;
+    TSharedRef<TAtomic<bool>> AliveFlag = MakeShared<TAtomic<bool>>(true);
     FDelegateHandle MapOpenedHandle;
     bool bRunning = false;
     bool bConnected = false;

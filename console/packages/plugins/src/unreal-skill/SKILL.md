@@ -27,10 +27,10 @@ Console's Local Tool Broker (`unreal_*` MCP tools).
 - Every scene mutation is wrapped in an `FScopedTransaction`, so the user can
   press `Ctrl+Z` in Unreal Editor to cleanly revert any turn.
 
-## 3. Importing Blender handoffs (`asset.json`)
+## 3. Importing Blender handoffs (`<asset_id>.asset.json`)
 When `@blender-artist` posts an export manifest at
-`pipeline/exports/<asset_id>/asset.json`:
-1. Read `asset.json` to get `export_file`, `target_unreal_path`, `collision`,
+`pipeline/exports/<asset_id>/<asset_id>.asset.json`:
+1. Read `<asset_id>.asset.json` to get `export_file`, `target_unreal_path`, `collision`,
    and `generate_lods`.
 2. Call `unreal_import_asset` with those exact paths and presets.
 3. Place or update the imported mesh in the active review level via

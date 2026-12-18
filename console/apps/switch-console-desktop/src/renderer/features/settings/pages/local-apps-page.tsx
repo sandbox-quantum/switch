@@ -86,6 +86,21 @@ export function LocalAppsSettingsPage() {
     },
   });
 
+  const clearAgentOverrideMutation = useMutation({
+    mutationFn: (params: { agentId: string; safetyClass: SafetyClassKey }) =>
+      rpc.localApps.setAgentOverride({
+        agentId: params.agentId,
+        safetyClass: params.safetyClass,
+        mode: null,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['local-apps', 'policy'] });
+    },
+    onError: (error) => {
+      toast.error(describeFailure(error, 'Could not clear per-agent override.').headline);
+    },
+  });
+
   const installBlenderMutation = useMutation({
     mutationFn: (params: { addonsDir: string; executablePath: string }) =>
       rpc.localApps.installBlenderBridge({
@@ -118,6 +133,7 @@ export function LocalAppsSettingsPage() {
   const blenderInstalls = blenderQuery.data?.data ?? [];
   const unrealEngines = unrealEnginesQuery.data?.data ?? [];
   const globalPolicy = policyQuery.data?.data.global;
+  const agentOverrides = Object.entries(policyQuery.data?.data.byAgent ?? {});
 
   return (
     <div className="space-y-8 pb-10">
@@ -361,6 +377,39 @@ export function LocalAppsSettingsPage() {
             );
           })}
         </div>
+        {agentOverrides.length > 0 ? (
+          <div className="space-y-2 pt-2">
+            <p className="text-xs font-medium text-foreground">Per-agent overrides</p>
+            <div className="divide-y divide-border rounded-lg border border-border">
+              {agentOverrides.flatMap(([agentId, overrides]) =>
+                Object.entries(overrides).map(([cls, mode]) => (
+                  <div
+                    key={`${agentId}:${cls}`}
+                    className="flex items-center justify-between gap-4 px-4 py-2 text-xs"
+                  >
+                    <span className="text-foreground">
+                      <code className="bg-muted rounded px-1 py-0.5">{agentId}</code> ·{' '}
+                      <span>{cls}</span> → <strong className="capitalize">{mode}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={clearAgentOverrideMutation.isPending}
+                      onClick={() =>
+                        clearAgentOverrideMutation.mutate({
+                          agentId,
+                          safetyClass: cls as SafetyClassKey,
+                        })
+                      }
+                      className="hover:bg-muted rounded border border-border px-2 py-0.5 text-foreground disabled:opacity-50"
+                    >
+                      Reset
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        ) : null}
       </section>
     </div>
   );

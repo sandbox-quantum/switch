@@ -78,6 +78,7 @@ export interface BridgeToolCallParams {
   args: Record<string, unknown>;
   undoLabel?: string;
   artifactDir?: string;
+  workingDir?: string;
   timeoutMs: number;
 }
 
@@ -368,8 +369,14 @@ export const BLENDER_TOOL_SPECS: readonly LocalToolSpec[] = [
         writeManifest: { type: 'boolean', default: true },
         targetUnrealPath: {
           type: 'string',
-          description: 'Optional target /Game/... asset path written to asset.json.',
+          description: 'Optional target /Game/... asset path written to <stem>.asset.json.',
         },
+        collision: {
+          type: 'string',
+          enum: ['default', 'convex', 'box', 'complex_as_simple'],
+          default: 'convex',
+        },
+        generateLods: { type: 'boolean', default: true },
       },
       additionalProperties: false,
     },
@@ -590,14 +597,13 @@ export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
     name: 'unreal_manage_materials',
     safetyClass: 'scene_edit',
     description:
-      'Create or update MaterialInstanceConstant parameters (scalar, vector, texture) and assign materials to mesh assets or level actors.',
+      'Update MaterialInstanceConstant parameters (scalar, vector, texture) and assign materials to level actors.',
     inputSchema: {
       type: 'object',
       required: ['action', 'materialPath'],
       properties: {
-        action: { type: 'string', enum: ['create_instance', 'set_parameters', 'assign_to_actor'] },
+        action: { type: 'string', enum: ['set_parameters', 'assign_to_actor'] },
         materialPath: { type: 'string' },
-        parentMaterialPath: { type: 'string' },
         actorLabel: { type: 'string' },
         slotIndex: { type: 'integer', minimum: 0, default: 0 },
         scalarParams: { type: 'object', additionalProperties: { type: 'number' } },
@@ -620,14 +626,13 @@ export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
     name: 'unreal_manage_data_assets',
     safetyClass: 'scene_edit',
     description:
-      'Read or update DataTable rows and DataAsset properties for game balance, items, enemies, or dialogue.',
+      'Update DataAsset editor properties for game balance, items, enemies, or dialogue.',
     inputSchema: {
       type: 'object',
-      required: ['action', 'assetPath'],
+      required: ['action', 'assetPath', 'values'],
       properties: {
-        action: { type: 'string', enum: ['read', 'upsert_row', 'set_properties'] },
+        action: { type: 'string', enum: ['set_properties'] },
         assetPath: { type: 'string' },
-        rowName: { type: 'string' },
         values: { type: 'object', additionalProperties: true },
       },
       additionalProperties: false,
@@ -657,18 +662,18 @@ export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
     safetyClass: 'destructive',
     defaultTimeoutMs: 180_000,
     description:
-      'Trigger Blueprint compilation, Live Coding C++ compile, or level lighting/navigation build with streamed log output.',
+      'Trigger Blueprint compilation or save all dirty packages with streamed log output.',
     inputSchema: {
       type: 'object',
       required: ['target'],
       properties: {
         target: {
           type: 'string',
-          enum: ['blueprint', 'live_coding', 'save_all', 'validate_assets'],
+          enum: ['blueprint', 'save_all'],
         },
         assetPath: {
           type: 'string',
-          description: 'Optional Blueprint or folder path to scope compilation/validation.',
+          description: 'Blueprint asset path when target is blueprint.',
         },
       },
       additionalProperties: false,

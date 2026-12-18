@@ -55,7 +55,17 @@ void FSwitchBrokerClient::Start()
 
 void FSwitchBrokerClient::Stop()
 {
+    *AliveFlag = false;
     bRunning = false;
+
+    for (FTSTicker::FDelegateHandle& Handle : PendingToolTickers)
+    {
+        if (Handle.IsValid())
+        {
+            FTSTicker::GetCoreTicker().RemoveTicker(Handle);
+        }
+    }
+    PendingToolTickers.Reset();
 
     if (TickerHandle.IsValid())
     {
@@ -305,14 +315,15 @@ void FSwitchBrokerClient::HandleIncomingMessage(const FString& Message)
     }
 
     TSharedRef<FJsonObject> ParamsCopy = (*ParamsPtr).ToSharedRef();
+    TSharedRef<TAtomic<bool>> LocalAlive = AliveFlag;
     // Dispatch from a one-shot ticker, not an AsyncTask: tool handlers run
     // synchronous work that pumps the GameThread task queue (Interchange
     // import does), and pumping it from inside a task on that queue trips
     // the task graph's recursion guard and crashes the editor.
-    FTSTicker::GetCoreTicker().AddTicker(
-        FTickerDelegate::CreateLambda([this, RequestId, ParamsCopy](float)
+    FTSTicker::FDelegateHandle Handle = FTSTicker::GetCoreTicker().AddTicker(
+        FTickerDelegate::CreateLambda([this, LocalAlive, RequestId, ParamsCopy](float)
         {
-            if (!bRunning || !Dispatcher.IsValid())
+            if (!(*LocalAlive) || !bRunning || !Dispatcher.IsValid())
             {
                 return false;
             }
@@ -325,4 +336,5 @@ void FSwitchBrokerClient::HandleIncomingMessage(const FString& Message)
             SendJson(Response);
             return false;
         }));
+    PendingToolTickers.Add(Handle);
 }

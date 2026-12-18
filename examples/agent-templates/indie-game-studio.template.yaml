@@ -59,7 +59,7 @@ agents:
       4. Before handoff, run `blender_validate_asset`, then export to
          `pipeline/exports/<asset_id>/<asset_id>.glb` (or `.fbx`) with
          `preset="unreal_static_mesh"` and `writeManifest=true`.
-      5. Tag `@{studio}-unreal-tech-art` in the room with the `asset.json` path
+      5. Tag `@{studio}-unreal-tech-art` in the room with the `<asset_id>.asset.json` path
          and preview screenshot when an asset is ready for Unreal import.
 
   - name: "{studio}-unreal-tech-art"
@@ -79,7 +79,7 @@ agents:
       ## Workflow
       1. Always inspect `unreal_get_state` first; never mutate while PIE is
          running or shaders are actively compiling.
-      2. When `@{studio}-blender-artist` hands off a `pipeline/exports/<asset_id>/asset.json`
+      2. When `@{studio}-blender-artist` hands off a `pipeline/exports/<asset_id>/<asset_id>.asset.json`
          manifest, read it and call `unreal_import_asset` into the target
          `/Game/...` path with the specified LOD/collision settings.
       3. Configure Material Instances (`unreal_manage_materials`), place or update

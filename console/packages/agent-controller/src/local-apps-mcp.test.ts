@@ -29,13 +29,27 @@ const discovery = {
 };
 
 describe('localAppMcpFromDiscovery', () => {
-  it('merges the default entry under the agent’s own, per agent', () => {
+  it('uses the agent’s own entry without merging looser default servers, and falls back to default otherwise', () => {
     expect(localAppMcpFromDiscovery(discovery, 'agent-1')).toEqual({
       mcpServers: {
         switch_blender: spec('http://127.0.0.1:2/mcp'),
         switch_unreal_guarded: spec('http://127.0.0.1:3/mcp'),
       },
       connectorMcpServers: ['switch_unreal_guarded'],
+    });
+    // An agent whose stricter policy puts all Blender tools on guarded must NOT inherit default's switch_blender.
+    const strictDiscovery = {
+      ...discovery,
+      agents: {
+        'strict-agent': {
+          mcpServers: { switch_blender_guarded: spec('http://127.0.0.1:4/mcp') },
+          connectorMcpServers: ['switch_blender_guarded'],
+        },
+      },
+    };
+    expect(localAppMcpFromDiscovery(strictDiscovery, 'strict-agent')).toEqual({
+      mcpServers: { switch_blender_guarded: spec('http://127.0.0.1:4/mcp') },
+      connectorMcpServers: ['switch_blender_guarded'],
     });
     expect(localAppMcpFromDiscovery(discovery, 'agent-2')).toEqual({
       mcpServers: { switch_blender: spec('http://127.0.0.1:1/mcp') },
