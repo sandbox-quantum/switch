@@ -284,6 +284,21 @@ def _https(url: object, what: str) -> str:
     return url
 
 
+def _same_origin(first: str, second: str) -> bool:
+    try:
+        origins = [
+            (
+                parts.scheme.lower(),
+                parts.hostname,
+                443 if parts.port is None else parts.port,
+            )
+            for parts in (urlsplit(first), urlsplit(second))
+        ]
+    except ValueError:
+        return False
+    return origins[0] == origins[1]
+
+
 def _resource_covers(resource: str, url: str) -> bool:
     """Whether `resource` is the MCP server at `url` or a parent path of it
     on the same origin.
@@ -296,23 +311,10 @@ def _resource_covers(resource: str, url: str) -> bool:
 
     RFC 8707 forbids a fragment, and Core takes no query either.
     """
-    if "?" in resource or "#" in resource:
+    if "?" in resource or "#" in resource or not _same_origin(resource, url):
         return False
     advertised = urlsplit(resource)
     server = urlsplit(url)
-    try:
-        origins = [
-            (
-                parts.scheme.lower(),
-                parts.hostname,
-                443 if parts.port is None else parts.port,
-            )
-            for parts in (advertised, server)
-        ]
-    except ValueError:
-        return False
-    if origins[0] != origins[1]:
-        return False
     return f"{server.path.rstrip('/')}/".startswith(f"{advertised.path.rstrip('/')}/")
 
 
@@ -873,7 +875,14 @@ class OAuthAdapter:
         match = re.search(
             r'resource_metadata="([^"]+)"', response.headers.get("www-authenticate", "")
         )
-        return None if match is None else _https(match.group(1), "resource metadata")
+        if match is None:
+            return None
+        url = _https(match.group(1), "resource metadata")
+        if not _same_origin(url, mcp_url):
+            raise ServiceAdapterError(
+                f"{self._name}'s MCP server names resource metadata on another origin."
+            )
+        return url
 
     def current_client_id(self, choices: Mapping[str, str]) -> str | None:
         return self._client.known_client_id(choice_key(choices))
