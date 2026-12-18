@@ -447,6 +447,12 @@ _ODD: list[tuple[str, ...]] = [
     ("[a, b]: list key",),
     ("{a: 1}: mapping key",),
 ]
+# What a header may end with: a blank line, alone or as the last line a `|+`
+# value keeps.
+_ENDINGS: list[Entry] = [
+    ("other", ("",)),
+    ("other", ("keeps: |+", "  its blank lines", "")),
+]
 # Whole files whose header is not a list of keys at the margin, or is not
 # closed. Nothing is claimed about how they are kept, only that they are.
 _OTHER_FILES = [
@@ -546,6 +552,10 @@ def _files_with_a_header(draw: st.DrawFn) -> _Save:
     # line of it to keep.
     if all(written == ("",) for _, written in entries):
         entries = []
+    # A header that ends in a blank line, drawn on purpose: an edit has to
+    # keep that last line, and a `|+` value there holds it as its own text.
+    elif not draw(st.integers(0, 2)):
+        entries.append(draw(st.sampled_from(_ENDINGS)))
 
     newline = draw(st.sampled_from(["\n", "\n", "\r\n"]))
     lines = [line for _, written in entries for line in written]
@@ -747,14 +757,23 @@ def test_a_saved_skill_is_delivered_and_keeps_what_the_save_does_not_own() -> No
         if save.header is not None or save.content.endswith(save.after_header):
             if save.header is None and save.content in _OTHER_FILES:
                 return
-            counted[_check_only_its_own_lines_changed(save, saved)] += 1
+            outcome = _check_only_its_own_lines_changed(save, saved)
+            counted[outcome] += 1
+            if outcome == "edited" and save.header and save.header[-1] in _ENDINGS:
+                counted["edited, ending in a blank line"] += 1
 
     check()
     # A save that refused everything, or never edited, would pass the above.
     # A header saved as written is the rare outcome, as few as 1 example in 16,
     # so its floor is lower than the others'.
     examples = sum(seen[outcome] for outcome in ("saved", "refused"))
-    one_in = {"saved": 20, "refused": 20, "as written": 40, "edited": 20}
+    one_in = {
+        "saved": 20,
+        "refused": 20,
+        "as written": 40,
+        "edited": 20,
+        "edited, ending in a blank line": 40,
+    }
     for outcome, share in one_in.items():
         floor = max(1, examples // share)
         assert seen[outcome] >= floor, f"too few {outcome}: {dict(seen)}"
