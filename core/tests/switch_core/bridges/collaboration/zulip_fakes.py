@@ -30,6 +30,7 @@ import httpx
 import pytest
 
 from switch_core.bridges.collaboration.models import (
+    InboundAgentJoin,
     InboundAppJoin,
     InboundChannelRemoved,
     InboundCommand,
@@ -1473,6 +1474,7 @@ class Heard:
     messages: list[InboundMessage] = field(default_factory=list)
     commands: list[InboundCommand] = field(default_factory=list)
     user_joins: list[InboundUserJoin] = field(default_factory=list)
+    agent_joins: list[InboundAgentJoin] = field(default_factory=list)
     app_joins: list[InboundAppJoin] = field(default_factory=list)
     leaves: list[InboundUserLeave] = field(default_factory=list)
     interactions: list[InboundInteraction] = field(default_factory=list)
@@ -1552,16 +1554,13 @@ def make_adapter(
 
 
 async def start(adapter: ZulipAdapter, heard: Heard) -> None:
-    async def ignore(item: Any) -> None:
-        return None
-
     async def into(items: list[Any], item: Any) -> None:
         items.append(item)
 
     await adapter.start(
         lambda item: into(heard.messages, item),
         lambda item: into(heard.commands, item),
-        ignore,
+        lambda item: into(heard.agent_joins, item),
         lambda item: into(heard.user_joins, item),
         lambda item: into(heard.app_joins, item),
     )

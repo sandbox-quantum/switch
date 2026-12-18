@@ -879,7 +879,8 @@ the limit. Don't retry, and don't split the work to get round it.
   Switch posts it in your connected room (connect to one first), with the
   other managed fields of the same call, and it waits for your owner to press
   the notice's Approve or Drop button (Slack, Discord, Teams, Telegram,
-  Mattermost, Switch Console) or send
+  Mattermost, Switch Console; on Zulip, a vote in the poll under the
+  notice) or send
   `!agent-change <name> confirm` (or `!agent-change <name> drop`) there within
   ten minutes. Otherwise it expires and the notice says so; your owner can
   reopen it, unchanged, for another ten minutes with the notice's Ask again
@@ -924,7 +925,8 @@ the limit. Don't retry, and don't split the work to get round it.
   or in the dashboard's Messaging apps settings where it offers that.
   Switch's bot usually sends that chat account a direct message with a few
   numbers: tapping the one Switch shows confirms the link, and **Not me**
-  cancels it. Switch also shows a one-time code, which works where the
+  cancels it (on Zulip the numbers come as a poll, and the vote is the tap).
+  Switch also shows a one-time code, which works where the
   message can't be sent: on WhatsApp the numbers reach them only if they
   wrote to the business number in the last 24 hours, so otherwise Console
   shows the code. The person posts `!link-account CODE` from that chat
@@ -932,7 +934,8 @@ the limit. Don't retry, and don't split the work to get round it.
   `/link-account CODE` works from any conversation; on Teams they @mention the
   Switch app with `link-account CODE`; on Telegram they send
   `/link_account CODE`; on WhatsApp they send `!link-account CODE` to the
-  business number). `!unlink-account` lists the Switch users a chat
+  business number; on Zulip they send it to the Switch bot in a direct
+  message). `!unlink-account` lists the Switch users a chat
   account is linked to, and `!unlink-account NAME` removes one. Both act only
   on the account that sends them, and the bridge answers them to that person,
   not in a room. Never ask for a code or number, or post one yourself: they
@@ -1023,7 +1026,11 @@ can read it and Switch stores its messages.
   room (aliases and the like) are refused there with "This chat is just you
   and your switch-buddy, so it can't take other agents or room changes."
   They reach other agents through the buddy. A person's chat with their
-  switch-buddy on Telegram refuses them the same way.
+  switch-buddy on Telegram refuses them the same way. On Zulip, adding an
+  agent's own bot to a channel counts as an invite from someone Switch
+  can't name, since Zulip doesn't say who added it: an agent anyone may
+  address joins the room, and for any other the room gets a notice with an
+  Invite vote, which only someone the agent takes requests from can use.
 - **`remove_agent_from_room`** — take an agent out of a room by name, the
   opposite of `invite_agent_to_room`; any session it had there is
   disconnected. You need not be in the room. Allowed when your owner is the

@@ -54,6 +54,7 @@ def _join() -> InboundAgentJoin:
         channel_id="chan-1",
         channel_type="channel_public",
         agent_name="helper",
+        adder_unknown=False,
         channel_name="general",
     )
 

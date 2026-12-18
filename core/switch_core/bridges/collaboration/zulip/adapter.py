@@ -44,6 +44,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from functools import partial
 from typing import Any, ClassVar, Literal
 from urllib.parse import quote, urljoin
@@ -51,6 +52,7 @@ from urllib.parse import quote, urljoin
 import httpx
 from sqlalchemy import exc as sa_exc
 
+from switch_core.account_links import prompt_offer_value
 from switch_core.agent_display_name import ZERO_WIDTH_SPACE
 from switch_core.bridges.collaboration.adapter import (
     ActivityMark,
@@ -90,7 +92,9 @@ from switch_core.bridges.collaboration.models import (
     ChannelRetirement,
     ChannelType,
     CreatedChannel,
+    DirectMessageUnavailable,
     DirectoryUser,
+    DirectPrompt,
     FailureReason,
     InboundAgentJoin,
     InboundAppJoin,
@@ -109,6 +113,7 @@ from switch_core.bridges.collaboration.session.renderers import (
     PICKS_ACTION,
     Markup,
     offered_controls,
+    position_action,
 )
 from switch_core.bridges.collaboration.session.renderers.neutral import (
     render_request,
@@ -161,6 +166,7 @@ from switch_core.ui_spec import (
     UI_POSITION_PREFIX,
     CardProps,
     UISpec,
+    button_action,
     card_buttons,
     card_link_buttons,
     to_text,
@@ -455,6 +461,32 @@ def _owner_cannot(exc: ZulipError) -> bool:
     return dead_bot(exc) or exc.msg in (_INSUFFICIENT_PERMISSION, _GUEST_REFUSED)
 
 
+def _press_of(poll: dict[str, Any], position: int) -> tuple[str, str, list[str]]:
+    """What a vote for the poll's `position`th option presses, as the action,
+    value and picks of an `InboundInteraction`: the prompt it answers, named
+    by the numbers it offered (`offer`); the button the option stands for,
+    by its own action and value (`presses`); a card's button by its position
+    (`card_ref`); or a request card's choice."""
+    offer = poll.get("offer")
+    if isinstance(offer, list):
+        return position_action(position), prompt_offer_value(offer), []
+    presses = poll.get("presses")
+    if isinstance(presses, list):
+        action_id, value = presses[position - 1]
+        return str(action_id), str(value), []
+    if poll.get("card_ref") is not None:
+        return f"{UI_POSITION_PREFIX}{position}", "", []
+    return PICKS_ACTION, "", [str(position)]
+
+
+def _expiry(expires_at: datetime | None) -> str | None:
+    """When a notice's buttons stop working, which Zulip shows in each
+    reader's own time."""
+    if expires_at is None:
+        return None
+    return f"*Expires <time:{expires_at.astimezone(UTC):%Y-%m-%dT%H:%M:%SZ}>.*"
+
+
 def _poster(speaker: AgentBot | None) -> dict[str, int]:
     """What a poll's record keeps of the agent's bot that posted it."""
     return {"by": speaker.user_id} if speaker is not None else {}
@@ -595,6 +627,12 @@ class ZulipAdapter(PlatformAdapter):
         # Settled polls whose records were let go, by message id: each has
         # said its outcome, and Zulip refuses to edit a poll.
         self._settled_polls: _Recent[str, bool] = _Recent(_SETTLED_POLLS_KEPT)
+        # Polls a vote arrived on that are not Switch's, asked Zulip about once
+        # (`_learned_prompt_poll`).
+        self._foreign_polls: _Recent[str, bool] = _Recent(_REMEMBERED)
+        # The person each link prompt this process sent went to, by its poll,
+        # for the link to it (`direct_prompt_link`).
+        self._prompt_people: _Recent[str, int] = _Recent(_REMEMBERED)
         self._next_catch_up_call = 0.0
         # The task catching up, whose every call to Zulip is paced.
         self._catching_up: asyncio.Task[Any] | None = None
@@ -919,6 +957,7 @@ class ZulipAdapter(PlatformAdapter):
         An older Zulip starts paused, with an attention saying so."""
         self._on_message = on_message
         self._on_command = on_command
+        self._on_agent_joined = on_agent_joined
         self._on_user_joined = on_user_joined
         self._on_app_joined = on_app_joined
         self._restore_state()
@@ -2372,6 +2411,9 @@ class ZulipAdapter(PlatformAdapter):
             if user_id == self._bot_user_id:
                 continue
             person = await self._person(user_id)
+            if person.agent_bot and joined:
+                await self._agent_bot_added(user_id, streams)
+                continue
             if person.is_bot:
                 continue
             for stream_id in streams:
@@ -2398,6 +2440,38 @@ class ZulipAdapter(PlatformAdapter):
                             external_username=person.name or None,
                         )
                     )
+
+    async def _agent_bot_added(self, user_id: int, streams: list[int]) -> None:
+        """An agent's bot added to channels: Zulip doesn't say by whom, and
+        anyone in a channel may add others to it unless an admin said
+        otherwise, so the room judges it as an invite from someone it can't
+        name (`adder_unknown`). Switch adding the bot itself arrives here
+        too, for an agent already in the room. A bot of this connection's
+        owner that Switch doesn't know as an agent's is left alone."""
+        bot = (
+            self._agent_bots.of_user(user_id) if self._agent_bots is not None else None
+        )
+        if bot is None or self._on_agent_joined is None:
+            logger.info(
+                "Zulip bot %s was added to channels %s, but it is no agent's "
+                "bot this bridge knows",
+                user_id,
+                streams,
+            )
+            return
+        for stream_id in streams:
+            stream = await self._stream(stream_id)
+            await self._on_agent_joined(
+                InboundAgentJoin(
+                    channel_id=str(stream_id),
+                    channel_type="channel_private"
+                    if stream.private
+                    else "channel_public",
+                    agent_name=bot.agent_name,
+                    adder_unknown=True,
+                    channel_name=stream.name or None,
+                )
+            )
 
     async def _mark_stream_read(self, stream_id: int) -> None:
         """Mark a channel the room let go of read, so catch-up doesn't bring
@@ -2531,6 +2605,63 @@ class ZulipAdapter(PlatformAdapter):
     async def _on_submessage(self, event: dict[str, Any]) -> None:
         await self._vote(event, int(event["message_id"]))
 
+    async def _learned_prompt_poll(self, message_id: int) -> dict[str, Any] | None:
+        """The record of the link prompt's poll a vote is on, learned from
+        Zulip when the first vote on it arrives, or None for any other poll: a
+        person's own, or one of Switch's it let go of.
+
+        Any process may send a prompt (`send_direct_prompt`), and only this
+        one hears its votes, so the poll is read back from Zulip: a direct
+        message from the Switch bot to one person, asking `PROMPT_QUESTION`.
+        Nobody else can post as the bot. Each poll is asked about once, and a
+        failure Zulip may not repeat is raised to be handled again."""
+        key = str(message_id)
+        if self._foreign_polls.get(key) or self._settled_polls.get(key):
+            return None
+        try:
+            answer = await self._call(
+                "GET",
+                f"/api/v1/messages/{message_id}",
+                params={"apply_markdown": "false", "allow_empty_topic_name": "true"},
+            )
+        except (ZulipError, httpx.HTTPError) as exc:
+            if _passing(exc):
+                raise
+            self._foreign_polls.put(key, True)
+            return None
+        message = answer.get("message")
+        offer = (
+            polls.prompt_offer(str(message.get("content", "")))
+            if isinstance(message, dict)
+            and message.get("sender_id") == self._bot_user_id
+            and message.get("type") == "private"
+            else None
+        )
+        people = (
+            [
+                int(person["id"])
+                for person in message.get("display_recipient", [])
+                if isinstance(person, dict) and person.get("id") != self._bot_user_id
+            ]
+            if offer is not None and isinstance(message, dict)
+            else []
+        )
+        if offer is None or len(people) != 1:
+            self._foreign_polls.put(key, True)
+            return None
+        numbers, options = offer
+        record: dict[str, Any] = {
+            "channel": f"{_DM_PREFIX}{people[0]}",
+            "thread": None,
+            "options": options,
+            "question": polls.PROMPT_QUESTION,
+            "settled": False,
+            "seen": [],
+            "offer": numbers,
+        }
+        await self._remember_poll(key, record, "a link prompt")
+        return record
+
     async def _vote(self, submessage: dict[str, Any], message_id: int) -> None:
         """A vote on one of the poll's own options, pressed as that option
         (the token-less shape: the card is found by the poll's id).
@@ -2546,6 +2677,8 @@ class ZulipAdapter(PlatformAdapter):
         so it can't fail again on every queue Switch registers."""
         submessage_id = int(submessage.get("submessage_id", submessage.get("id", 0)))
         poll = self._poll_records.get(str(message_id))
+        if poll is None:
+            poll = await self._learned_prompt_poll(message_id)
         if poll is None or _vote_handled(poll, submessage_id):
             return
         sender_id = int(submessage["sender_id"])
@@ -2580,19 +2713,16 @@ class ZulipAdapter(PlatformAdapter):
             raise
         try:
             card_ref = poll.get("card_ref")
+            action_id, value, picked = _press_of(poll, vote.position)
             await self._on_interaction(
                 InboundInteraction(
                     channel_id=str(poll["channel"]),
                     sender_id=str(sender_id),
                     sender_name=voter.name,
                     sender_display_name=voter.name,
-                    action_id=(
-                        PICKS_ACTION
-                        if card_ref is None
-                        else f"{UI_POSITION_PREFIX}{vote.position}"
-                    ),
-                    value="",
-                    picked=[str(vote.position)] if card_ref is None else [],
+                    action_id=action_id,
+                    value=value,
+                    picked=picked,
                     message_ref=str(card_ref or message_id),
                     thread_ref=str(poll.get("thread") or message_id),
                     interaction_id=str(submessage_id),
@@ -3778,6 +3908,235 @@ class ZulipAdapter(PlatformAdapter):
         )
         return card_ref
 
+    def draws_admin_cards(self) -> bool:
+        return True
+
+    async def admin_card(
+        self,
+        channel_id: str,
+        content: str,
+        spec: UISpec,
+        thread_root_id: str | None,
+        *,
+        fallback: str,
+        expires_at: datetime | None,
+    ) -> str | None:
+        """The notice as `admin_message` posts it, with when it expires in
+        each reader's own time, then its buttons as a poll from the Switch
+        bot in the same place, where a vote presses the button its option
+        stands for, by the button's own action and value (`presses`): a
+        poll's options never change, so a vote names the same button however
+        the notice is drawn again. The notice's post is the card's.
+
+        Where this bridge hears no votes or the buttons don't fit a poll, it
+        goes as `fallback`, which says what to type; where Zulip refuses the
+        poll, the notice is rewritten as `fallback`."""
+        labels = polls.button_labels(
+            [self._poll_text(button.label) for button in card_buttons(spec)]
+        )
+        if labels is None or self._on_interaction is None:
+            logger.warning(
+                "Posting a notice to Zulip channel %s as its typed text, without "
+                "a poll: %s",
+                channel_id,
+                "this bridge hears no votes"
+                if self._on_interaction is None
+                else "its buttons don't fit a poll",
+            )
+            return await self.admin_message(channel_id, fallback, thread_root_id)
+        card_ref = await self.admin_message(
+            channel_id, content, thread_root_id, drawn=_expiry(expires_at)
+        )
+        if card_ref is None:
+            return None
+        try:
+            await self._post_admin_poll(
+                channel_id, card_ref, thread_root_id, spec, labels
+            )
+        except (ZulipError, httpx.HTTPError) as exc:
+            logger.error(
+                "Zulip would not take the poll for the buttons of notice %s in "
+                "channel %s, so the notice says what to type instead: %s",
+                card_ref,
+                channel_id,
+                exc,
+            )
+            await self._admin_typed(channel_id, card_ref, thread_root_id, fallback)
+        return card_ref
+
+    async def _admin_typed(
+        self,
+        channel_id: str,
+        card_ref: str,
+        thread_root_id: str | None,
+        fallback: str,
+    ) -> None:
+        """The notice rewritten as `fallback`, which says what to type, or
+        posted under it where Zulip won't take the edit either."""
+        try:
+            await self._edit(
+                card_ref,
+                await self._labelled(
+                    self._bridge_display_name(),
+                    self.translate_outbound(fallback),
+                    False,
+                    None,
+                ),
+            )
+        except (ZulipError, httpx.HTTPError, BridgeOperationError) as exc:
+            logger.warning(
+                "Zulip refused to rewrite notice %s in channel %s as its typed "
+                "text, so that follows it: %s",
+                card_ref,
+                channel_id,
+                exc,
+            )
+            await self.admin_message(channel_id, fallback, thread_root_id or card_ref)
+
+    async def _post_admin_poll(
+        self,
+        channel_id: str,
+        card_ref: str,
+        thread_root_id: str | None,
+        spec: UISpec,
+        labels: list[str],
+    ) -> None:
+        """The poll of a notice's buttons, under it, from the Switch bot.
+        Raises what Zulip refused it with."""
+        thread = thread_root_id or card_ref
+        root = spec.elements[spec.root].props
+        title = root.title if isinstance(root, CardProps) and root.title else None
+        question = self._poll_text(polls.poll_question(None, title or "Choose one"))
+        topic = await self._topic_for(channel_id, card_ref, "")
+        sent = await self._post_to(
+            channel_id, topic, polls.poll_content(question, labels), None
+        )
+        poll_ref = str(sent["id"])
+        self._after_post(channel_id, topic, int(poll_ref), thread)
+        await self._remember_poll(
+            poll_ref,
+            {
+                "channel": channel_id,
+                "thread": thread,
+                "options": len(labels),
+                "question": question,
+                "settled": False,
+                "seen": [],
+                "card_ref": card_ref,
+                "presses": [list(button_action(b)) for b in card_buttons(spec)],
+            },
+            f"notice {card_ref}",
+        )
+
+    async def update_admin_card(
+        self,
+        channel_id: str,
+        message_ref: str,
+        content: str,
+        spec: UISpec | None,
+        expires_at: datetime | None,
+    ) -> None:
+        """Rewrite the notice as `content`, and keep its poll open while the
+        buttons of `spec` are among the ones it offers (an invite notice with
+        fewer agents left to invite). Otherwise the poll is closed, and a new
+        one posted under the notice for buttons it doesn't offer (Ask again
+        once Approve and Drop expired). A vote on an option whose button is
+        gone is answered as a press on that button would be.
+
+        Asked by the process that hears the votes, which keeps the polls; one
+        it doesn't know of is logged, and the notice left as it is."""
+        try:
+            await self._edit(
+                message_ref,
+                await self._labelled(
+                    self._bridge_display_name(),
+                    self._admin_body(
+                        self.translate_outbound(content), _expiry(expires_at)
+                    ),
+                    False,
+                    None,
+                ),
+            )
+        except (ZulipError, httpx.HTTPError, BridgeOperationError) as exc:
+            logger.warning(
+                "Zulip refused to rewrite the notice %s in channel %s, so it keeps "
+                "its words: %s",
+                message_ref,
+                channel_id,
+                exc,
+            )
+        presses = (
+            [list(button_action(b)) for b in card_buttons(spec)]
+            if spec is not None
+            else []
+        )
+        open_polls = [
+            (poll_ref, poll)
+            for poll_ref, poll in self._poll_records.items()
+            if poll.get("card_ref") == message_ref and not poll.get("settled")
+        ]
+        if not open_polls and presses:
+            logger.warning(
+                "The poll of notice %s in Zulip channel %s is not remembered, so "
+                "its buttons are left as they were",
+                message_ref,
+                channel_id,
+            )
+            return
+        kept = False
+        for poll_ref, poll in open_polls:
+            offered = poll.get("presses")
+            if (
+                presses
+                and isinstance(offered, list)
+                and all(press in offered for press in presses)
+            ):
+                kept = True
+                continue
+            try:
+                await self._call(
+                    "POST",
+                    "/api/v1/submessage",
+                    data=polls.retitle(
+                        poll_ref, polls.settled_question(poll["question"], "closed")
+                    ),
+                )
+            except (ZulipError, httpx.HTTPError) as exc:
+                logger.warning(
+                    "Could not retitle the poll %s of notice %s as closed: %s",
+                    poll_ref,
+                    message_ref,
+                    exc,
+                )
+            await self._poll_settled(poll_ref)
+        if spec is None or not presses or kept:
+            return
+        labels = polls.button_labels(
+            [self._poll_text(button.label) for button in card_buttons(spec)]
+        )
+        if labels is None:
+            logger.warning(
+                "The new buttons of notice %s in Zulip channel %s don't fit a "
+                "poll, so it offers none",
+                message_ref,
+                channel_id,
+            )
+            return
+        thread = next(
+            (str(poll["thread"]) for _ref, poll in open_polls if poll.get("thread")),
+            None,
+        )
+        try:
+            await self._post_admin_poll(channel_id, message_ref, thread, spec, labels)
+        except (ZulipError, httpx.HTTPError) as exc:
+            logger.error(
+                "Zulip would not take the poll for the new buttons of notice %s "
+                "in channel %s, so it offers none: %s",
+                message_ref,
+                channel_id,
+                exc,
+            )
+
     async def _list_buttons(
         self,
         channel_id: str,
@@ -4313,10 +4672,125 @@ class ZulipAdapter(PlatformAdapter):
         )
 
     def direct_prompt_unavailable(self) -> str | None:
-        return (
-            "Zulip messages have no buttons to tap, so send the code to the bot "
-            "in a direct message instead."
-        )
+        if self._dead is not None:
+            return (
+                "Switch's Zulip bot isn't working right now, so use the code instead."
+            )
+        return None
+
+    async def send_direct_prompt(
+        self, external_user_id: str, prompt: DirectPrompt
+    ) -> str:
+        """The prompt's words in a direct message from the Switch bot, then
+        its buttons as a poll under them, where a vote is a tap. The poll is
+        the prompt's message.
+
+        A vote can't carry the prompt's token, so the process that hears it,
+        which need not be this one, reads the poll back from Zulip
+        (`_learned_prompt_poll`), and the press names the prompt by the
+        numbers it offered (`prompt_offer_value`)."""
+        if not external_user_id.isdigit():
+            raise DirectMessageUnavailable(
+                f"{external_user_id} is not a Zulip account, so use the code instead."
+            )
+        labels = [self._poll_text(label) for label in prompt.labels]
+        if not all(polls.one_poll_line(label) for label in labels):
+            raise DirectMessageUnavailable(
+                "The choices don't fit a Zulip poll, so use the code instead."
+            )
+        to = json.dumps([int(external_user_id)])
+        try:
+            for part in self._parts(
+                self._render_outbound(self.translate_outbound(prompt.text))
+            ):
+                await self._post_message(
+                    {
+                        "type": "direct",
+                        "to": to,
+                        "content": part,
+                        "read_by_sender": "true",
+                    },
+                    None,
+                )
+            sent = await self._post_message(
+                {
+                    "type": "direct",
+                    "to": to,
+                    "content": polls.poll_content(polls.PROMPT_QUESTION, labels),
+                    "read_by_sender": "true",
+                },
+                None,
+            )
+        except ZulipError as exc:
+            if transient(exc) or dead_bot(exc):
+                self._noticed(exc)
+                raise
+            raise DirectMessageUnavailable(
+                f"Zulip wouldn't let Switch message this account ({exc.msg}), so "
+                "use the code instead."
+            ) from exc
+        poll_ref = str(sent["id"])
+        self._prompt_people.put(poll_ref, int(external_user_id))
+        return poll_ref
+
+    def direct_prompt_link(self, message_ref: str) -> str | None:
+        """The prompt's poll in the person's conversation with the Switch bot."""
+        person = self._prompt_people.get(message_ref)
+        if person is None or not message_ref.isdigit():
+            return None
+        return f"{self._config.server_url}/#narrow/dm/{person}/near/{message_ref}"
+
+    async def settle_direct_prompt(self, message_ref: str, text: str) -> None:
+        """Retitle the poll as answered, and say under it what happened: a
+        poll's options can't be taken away, and votes cast on it later are
+        told it is no longer waiting. Best effort: the answer is recorded."""
+        poll = self._poll_records.get(message_ref)
+        person = _dm_user(str(poll["channel"])) if poll is not None else None
+        if poll is None or person is None:
+            logger.warning(
+                "Cannot settle the Zulip link prompt %s: its poll is not "
+                "remembered. It was answered: %s",
+                message_ref,
+                text,
+            )
+            return
+        try:
+            await self._call(
+                "POST",
+                "/api/v1/submessage",
+                data=polls.retitle(
+                    message_ref, polls.settled_question(poll["question"], "answered")
+                ),
+            )
+        except (ZulipError, httpx.HTTPError) as exc:
+            logger.warning(
+                "Could not retitle the Zulip link prompt %s as answered: %s",
+                message_ref,
+                exc,
+            )
+        await self._poll_settled(message_ref)
+        try:
+            for part in self._parts(
+                self._render_outbound(self.translate_outbound(text))
+            ):
+                await self._post_message(
+                    {
+                        "type": "direct",
+                        "to": json.dumps([person]),
+                        "content": part,
+                        "read_by_sender": "true",
+                    },
+                    None,
+                )
+        except (ZulipError, httpx.HTTPError) as exc:
+            logger.warning(
+                "Could not tell Zulip user %s how their link prompt %s ended (%s). "
+                "It was answered: %s",
+                person,
+                message_ref,
+                exc,
+                text,
+            )
 
     async def notify_privately(
         self,

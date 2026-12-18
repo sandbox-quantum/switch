@@ -27,7 +27,7 @@ from sqlalchemy import Select, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.account_links import is_prompt_token
+from switch_core.account_links import is_prompt_token, prompt_offer_in
 from switch_core.accounts.suspension import (
     ACCOUNT_SUSPENDED_MESSAGE,
     owner_is_suspended,
@@ -190,6 +190,7 @@ from switch_core.invite_offers import (
     invite_notice_text,
     invite_offers_content,
     invite_offers_in,
+    offer_for,
     pressed_offer,
     suggested_invites,
 )
@@ -205,7 +206,7 @@ from switch_core.private_channel_rooms import notice_poster
 from switch_core.process_lease import LEASE_TTL, RENEW_EVERY_SECONDS
 from switch_core.provisioning import Provisioning
 from switch_core.retention.platform_deletes import PlatformDeletions
-from switch_core.room_invites import chat_invite_refusal
+from switch_core.room_invites import chat_invite_refusal, unnamed_inviter_may_invite
 from switch_core.room_read_only import ReadOnlyState, RoomReadOnly, read_only_state
 from switch_core.room_service import RoomAgentsFull, RoomCreateConfig, TakenOver
 from switch_core.room_wide_mention import is_room_wide_mention
@@ -4032,6 +4033,10 @@ class CollaborationCore:
         if existing is not None:
             logger.debug("Room already exist, add %s to channel", join.agent_name)
             room_id, _ = existing
+            if join.adder_unknown and not await self._takes_unnamed_add(
+                agent, existing, join.channel_id
+            ):
+                return
             try:
                 await self._room_service.add_agents_to_room(
                     room_id, agent_names=[join.agent_name], added_by_kind="system"
@@ -4050,12 +4055,99 @@ class CollaborationCore:
                 )
             return
 
+        if join.adder_unknown:
+            logger.info(
+                "Ignoring agent %s added to channel %s by someone %s doesn't "
+                "name: no room is bridged to the channel",
+                join.agent_name,
+                join.channel_id,
+                self._adapter.platform_name,
+            )
+            return
         await self._create_room_for_channel(
             channel_id=join.channel_id,
             channel_type=join.channel_type,
             agent_name=join.agent_name,
             channel_name=join.channel_name,
             added_by_external_user_id=join.added_by_external_user_id,
+        )
+
+    async def _takes_unnamed_add(
+        self, agent: Agent, room_ids: tuple[str, str], channel_id: str
+    ) -> bool:
+        """Whether the room takes in `agent`, whose own account someone the
+        platform doesn't name added to its channel: only where anyone may
+        address the agent there (`unnamed_inviter_may_invite`). Otherwise the
+        room is told the agent isn't in, with an Invite for it that someone
+        it takes requests from can press.
+
+        An agent already in the room (Switch added its account itself) and a
+        room that takes no posts take nothing, and are told nothing."""
+        room_id, transport_room_id = room_ids
+        async with self._session_factory() as session:
+            room = await self._room_store.get(session, room_id)
+            if room is None or agent.id in await self._room_store.get_agent_ids(
+                session, room_id
+            ):
+                return False
+            state = read_only_state(room)
+            if state is not None:
+                logger.info(
+                    "Not taking agent %s into room %s, whose account was added "
+                    "to channel %s: the room is %s",
+                    agent.name,
+                    room_id,
+                    channel_id,
+                    state,
+                )
+                return False
+            if await unnamed_inviter_may_invite(
+                self._invite_resolver(), session, target=agent, room_id=room_id
+            ):
+                return True
+        platform = self._adapter.platform_name
+        label = agent_label_with_identifier(agent.display_name, agent.name)
+        text = (
+            f"**{label}** was added to this channel in {platform}, but "
+            f"{platform} doesn't say by whom, so it isn't in this room yet and "
+            "can't see what's said here. Someone it takes requests from can "
+            "invite it."
+        )
+        tenant_id = await self._room_tenant(room_id)
+        admin = self._admin_actor(tenant_id)
+        if admin is None:
+            logger.error(
+                "Telling channel %s that agent %s isn't in its room without an "
+                "Invite button: no admin client is running for tenant %s",
+                channel_id,
+                agent.name,
+                tenant_id,
+            )
+            await self._adapter.admin_message(
+                channel_id, text, message_type=AdminMessageType.ABSENT_AGENT
+            )
+            return False
+        with tenant_scope(tenant_id):
+            await admin.send_admin(
+                transport_room_id,
+                text,
+                message_type=AdminMessageType.ABSENT_AGENT,
+                thread_root_id=None,
+                extra_content=invite_offers_content(
+                    [offer_for(agent, message_id=None)]
+                ),
+            )
+        return False
+
+    def _invite_resolver(self) -> AddressingResolver:
+        """The addressing rule as an invite from this bridge is judged by."""
+        return AddressingResolver(
+            room_store=self._room_store,
+            room_role_store=RoomRoleStore(),
+            client_store=self._client_store,
+            agent_store=self._agent_store,
+            external_user_store=self._external_user_store,
+            live_connection_ids=self._connections.live_connection_ids,
         )
 
     async def _handle_app_joined_channel(self, join: InboundAppJoin) -> None:
@@ -5456,7 +5548,10 @@ class CollaborationCore:
         if interaction.action_id == ANSWER_ACTION:
             await self._press_secret_answer(interaction)
             return
-        if is_prompt_token(interaction.value):
+        if (
+            is_prompt_token(interaction.value)
+            or prompt_offer_in(interaction.value) is not None
+        ):
             await answer_prompt(
                 interaction,
                 adapter=self._adapter,
@@ -6017,14 +6112,7 @@ class CollaborationCore:
             state = read_only_state(room) if room is not None else None
             if target is not None and not in_room and state is None:
                 refusal = await chat_invite_refusal(
-                    AddressingResolver(
-                        room_store=self._room_store,
-                        room_role_store=RoomRoleStore(),
-                        client_store=self._client_store,
-                        agent_store=self._agent_store,
-                        external_user_store=self._external_user_store,
-                        live_connection_ids=self._connections.live_connection_ids,
-                    ),
+                    self._invite_resolver(),
                     session,
                     target=target,
                     room_id=room_id,
@@ -6386,6 +6474,7 @@ class CollaborationCore:
                     channel_id=join.channel_id,
                     channel_type=join.channel_type,
                     agent_name=join.external_username,
+                    adder_unknown=False,
                     channel_name=join.channel_name,
                 )
             )

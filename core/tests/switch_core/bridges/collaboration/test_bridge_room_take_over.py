@@ -339,7 +339,10 @@ async def test_an_agent_joining_leaves_the_room_with_the_other_app() -> None:
     await CollaborationCore._handle_agent_joined_channel(
         core,
         InboundAgentJoin(
-            channel_id=CHANNEL, channel_type="channel_public", agent_name="helper"
+            channel_id=CHANNEL,
+            channel_type="channel_public",
+            agent_name="helper",
+            adder_unknown=False,
         ),
     )
 

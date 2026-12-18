@@ -1566,3 +1566,62 @@ async def test_a_turn_a_restarted_copy_cant_place_yet_is_tried_again_not_stuck(
     await quiet.stop()
     edits = [r for r in zulip.sent("PATCH", f"/api/v1/messages/{ref}")]
     assert [zulip.caller_of(r) for r in edits] == [bot_id]
+
+
+# ── An agent's bot added to a channel in Zulip ───────────────────────────────
+
+
+async def test_an_agents_bot_added_in_zulip_joins_as_added_by_someone_unnamed(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    ops = zulip.add_stream("ops", private=True)
+    adapter, heard = await _holding(zulip)
+    await adapter.sync_agent_identities([NOTES])
+    zulip.subscribe(zulip.agent_bot("Notes Helper")["user_id"], ops)
+    await until(lambda: len(heard.agent_joins) == 1)
+    await adapter.stop()
+    join = heard.agent_joins[0]
+    assert (join.channel_id, join.channel_type, join.channel_name) == (
+        str(ops),
+        "channel_private",
+        "ops",
+    )
+    assert join.agent_name == NOTES.name
+    assert join.adder_unknown is True
+    assert join.added_by_external_user_id is None
+    assert heard.user_joins == []
+
+
+async def test_other_bots_and_an_agents_bot_leaving_join_nothing(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    ops = zulip.add_stream("ops")
+    elsewhere = zulip.add_stream("elsewhere", bot_in=False)
+    zulip.add_user(70, "Some Integration", is_bot=True, bot_type=1, owner=PERSON)
+    adapter, heard = await _holding(zulip)
+    await adapter.sync_agent_identities([NOTES])
+    notes = zulip.agent_bot("Notes Helper")["user_id"]
+    zulip.subscribe(70, ops)
+    zulip.subscribe(notes, elsewhere)
+    zulip.subscribe(notes, ops)
+    zulip.unsubscribe(notes, ops)
+    zulip.subscribe(PERSON, ops)
+    await until(lambda: len(heard.user_joins) == 1)
+    await adapter.stop()
+    assert [(j.channel_id, j.agent_name) for j in heard.agent_joins] == [
+        (str(ops), NOTES.name)
+    ]
+    assert heard.leaves == []
+
+
+async def test_switch_adding_an_agents_bot_is_heard_as_a_join_too(
+    zulip: FakeZulip, icons: list[str]
+) -> None:
+    """The room tells the two apart: the agent is in it already."""
+    ops = zulip.add_stream("ops")
+    adapter, heard = await _holding(zulip)
+    await adapter.sync_agent_identities([NOTES])
+    await adapter.add_agents_to_channel(str(ops), [NOTES.name])
+    await until(lambda: len(heard.agent_joins) == 1)
+    await adapter.stop()
+    assert heard.agent_joins[0].agent_name == NOTES.name

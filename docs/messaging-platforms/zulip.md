@@ -262,8 +262,26 @@ account of the person you name as the agent bots owner.
   lets only some roles mention everyone in a channel of more than 15 people;
   where the bot isn't one of them, the message says so instead, and an
   administrator can allow the bot under **Organization permissions**.
-- **Linking a chat account** uses a code sent by direct message: Zulip has no
-  buttons.
+- **Linking a chat account**: the Switch bot sends the numbers by direct
+  message as a poll, and voting for the number Switch shows links the
+  account (**Not me** cancels it). It works whichever Switch process the
+  request and the vote reach. The code from Switch Console still works, sent
+  to the bot by direct message.
+- **Switch's own notices with buttons** get a poll from the Switch bot under
+  them, where a vote is the press: the Invite under "isn't in this room" and
+  the welcome's suggested agents, and an owner's Approve and Drop (Ask again
+  once it has expired). The notice shows when its buttons expire, in each
+  reader's own time. As the notice changes the poll follows: it stays open
+  while its options still apply, is closed (its question says so) when none
+  do, and a new poll is posted for buttons it didn't offer. A vote on an
+  option that no longer applies is answered as a press on that button would
+  be. Where Zulip refuses the poll, the notice is rewritten to say what to
+  type.
+- **Adding an agent's bot to a channel** in Zulip counts as an invite from
+  someone Switch can't name, since Zulip doesn't say who added it. An agent
+  anyone may address joins the room; for any other the room gets a notice
+  with an Invite vote, which only someone the agent takes requests from can
+  use. A channel with no room gets no room from it.
 
 ## Reliability
 

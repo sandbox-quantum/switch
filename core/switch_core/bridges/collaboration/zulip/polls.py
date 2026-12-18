@@ -27,6 +27,11 @@ from switch_core.sessions.contract import ApprovalContent, SnapshotRequest
 #: How long a poll's question may be before it is cut. Zulip sets no limit
 #: but the message's own; a phone shows a question on a few lines.
 QUESTION_LIMIT = 300
+#: The question of the poll a link prompt is answered from
+#: (`ZulipAdapter.send_direct_prompt`). Only the Switch bot's direct messages
+#: are read for it, where no card's poll asks it bare: a card's poll the Switch
+#: bot posts for an agent leads with the agent's name.
+PROMPT_QUESTION = "Which number is Switch showing you?"
 #: How much of an option a poll shows.
 LABEL_LIMIT = 120
 
@@ -101,6 +106,19 @@ def poll_content(question: str, labels: list[str]) -> str:
     if not all(one_poll_line(line) for line in [question, *labels]):
         raise ValueError("a poll's question and options must each be one line")
     return "\n".join([f"/poll {question}", *labels])
+
+
+def prompt_offer(content: str) -> tuple[list[int], int] | None:
+    """The numbers a link prompt's poll offers, in its order, and how many
+    options it has, or None for a message that is no such poll."""
+    lines = content.splitlines()
+    if len(lines) < 2 or lines[0] != f"/poll {PROMPT_QUESTION}":
+        return None
+    options = lines[1:]
+    numbers = [int(o) for o in options if o.isascii() and o.isdecimal()]
+    if not numbers:
+        return None
+    return numbers, len(options)
 
 
 def retitle(message_id: str, question: str) -> dict[str, str]:

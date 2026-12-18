@@ -328,12 +328,6 @@ def test_the_buddy_hello_and_link_instructions_point_at_the_dm() -> None:
     assert "direct message" in ZulipAdapter.unlink_account_instructions("ana", CONFIG)
 
 
-def test_a_link_prompt_falls_back_to_the_code_by_dm() -> None:
-    adapter = ZulipAdapter(config=ZulipConnectionConfig.model_validate(CONFIG))
-    reason = adapter.direct_prompt_unavailable()
-    assert reason is not None and "direct message" in reason
-
-
 async def test_a_linked_members_mention_in_a_public_channel_brings_the_bot_in(
     zulip: FakeZulip,
 ) -> None:

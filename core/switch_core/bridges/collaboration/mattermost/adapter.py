@@ -4306,6 +4306,7 @@ class MattermostAdapter(PlatformAdapter):
                         channel_id=channel_id,
                         channel_type=self._to_channel_type(mm_type),
                         agent_name=agent_name,
+                        adder_unknown=False,
                         channel_name=str(channel.get("display_name", "")) or None,
                     )
                 )
@@ -5198,6 +5199,7 @@ class MattermostAdapter(PlatformAdapter):
                     channel_id=channel_id,
                     channel_type=channel_type,
                     agent_name=agent_name,
+                    adder_unknown=False,
                     channel_name=channel_name,
                 )
             )

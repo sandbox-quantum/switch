@@ -127,6 +127,18 @@ version of their own to them without also giving them a release of their own.
   and a direct message to an agent's bot is answered with where the agent
   listens. The Agent bots dialog says whose account makes the bots, or that
   they are off, and keeps a pasted zuliprc when a save fails on the way.
+- **On Zulip, linking a chat account and Switch's own buttons are polls.**
+  The Switch bot sends the link numbers by direct message as a poll, and a
+  vote for the right one links the account (Not me cancels), whichever
+  process sent the poll and whichever hears the vote; the code still works.
+  The Invite under "isn't in this room" and the welcome's suggestions, and an
+  owner's Approve and Drop (then Ask again), are a poll under the notice,
+  which follows it as it changes; the notice shows when it expires in each
+  reader's own time, and says what to type where Zulip refuses the poll.
+- **Adding an agent's bot to a Zulip channel is an invite from someone Switch
+  can't name**, since Zulip doesn't say who did it: an agent anyone may
+  address joins the room, and any other is offered with an Invite that only
+  someone it takes requests from can use.
 - **The dashboard can replace a messaging app's token**, as Switch Console
   can: Replace token in a connection's menu under Settings, Messaging apps,
   for a connection to the workspace's own bot. A Zulip connection whose bot
