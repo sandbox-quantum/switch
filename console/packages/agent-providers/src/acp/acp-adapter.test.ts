@@ -172,6 +172,57 @@ it('selects models through the model config option, refusing one it does not off
   expect(server.received.some((m) => m.method === 'session/set_model')).toBe(false);
 });
 
+it('selects the model the launch names when the session started on another it lists none by', async () => {
+  // Cline on a box's Gemini login: started on its default, gemini-2.5-flash not in its catalogue.
+  const listed = {
+    models: {
+      availableModels: [{ modelId: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+      currentModelId: 'gemini-4-neon',
+    },
+    configOptions: [
+      {
+        id: 'model',
+        type: 'select',
+        currentValue: 'gemini-4-neon',
+        options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+      },
+    ],
+  };
+  const hooks: AcpProviderHooks = { ...dummy, launchModel: (env) => env.MODEL };
+  agent.session = listed;
+  const { server } = await start(hooks, { env: { MODEL: 'gemini-2.5-flash' } });
+  expect(
+    server.received.filter((m) => m.method === 'session/set_config_option').map((m) => m.params)
+  ).toEqual([{ sessionId: 'native', configId: 'model', value: 'gemini-2.5-flash' }]);
+
+  // Through the models list when the agent offers no model config option.
+  agent.session = { models: listed.models };
+  const fromList = await start(hooks, { env: { MODEL: 'gemini-2.5-flash' } });
+  expect(fromList.server.received.find((m) => m.method === 'session/set_model')?.params).toEqual({
+    sessionId: 'native',
+    modelId: 'gemini-2.5-flash',
+  });
+
+  // Not when the agent lists it (it started on it, or on the model chosen since), nor over a model
+  // chosen for the session, nor with none named.
+  const selects = (received: { method?: string }[]) =>
+    received.filter(
+      (m) => m.method === 'session/set_model' || m.method === 'session/set_config_option'
+    );
+  agent.session = listed;
+  expect(
+    selects((await start(hooks, { env: { MODEL: 'gemini-4-neon' } })).server.received)
+  ).toEqual([]);
+  expect(selects((await start(hooks, { env: {} })).server.received)).toEqual([]);
+  const chosen = await start(hooks, {
+    env: { MODEL: 'gemini-2.5-flash' },
+    model: { id: 'gemini-4-neon' },
+  });
+  expect(selects(chosen.server.received).map((m) => (m as { params?: unknown }).params)).toEqual([
+    { sessionId: 'native', configId: 'model', value: 'gemini-4-neon' },
+  ]);
+});
+
 it('sends attachments as the agent advertises it can take them, else as resource links', async () => {
   agent.capabilities = { promptCapabilities: { image: true } };
   const { adapter, server } = await start();

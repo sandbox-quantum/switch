@@ -52,6 +52,34 @@ def prefix(run_id: str) -> str:
     return f"load-{run_id}-"
 
 
+# The second mark, beside the name: every agent, managed agent, controller and
+# room a run makes is described with these words and the run's id.
+MADE_BY = "load test "
+
+
+def run_that_made(row: dict) -> str | None:
+    """The run that made `row`, when the row says so twice: its description
+    starts with `MADE_BY` and a run id, and its name starts with that same
+    run's prefix. Both are written when the row is created and nowhere else.
+
+    A cleanup deletes only rows this returns a run for. A name alone is not
+    enough: someone's own agent called `load-balancer` starts with `load-`
+    too, and a cleanup of every run (`*`) would have taken it."""
+    description = str(row.get("description") or "")
+    if not description.startswith(MADE_BY):
+        return None
+    run_id = description[len(MADE_BY) :].split(",", 1)[0].strip()
+    if not run_id or not str(row.get("name") or "").startswith(prefix(run_id)):
+        return None
+    return run_id
+
+
+def made_by(row: dict, run_id: str) -> bool:
+    """Whether `row` carries both marks of `run_id`, or of any run for "*"."""
+    made = run_that_made(row)
+    return made is not None and run_id in ("*", made)
+
+
 def bulk_prefix(run_id: str) -> str:
     """The admin-bulk scenario's rooms: the run's own, so teardown archives
     them with the rest."""
@@ -64,6 +92,11 @@ class SeededAgent:
     id: str
     name: str
     key: str  # the agent's own API key; memory only
+
+
+# Seconds a teardown waits before asking a busy server again (HTTP 429 or
+# 503), a minute in all: a run tears down right after the step that broke.
+BUSY_WAITS = (2, 4, 8, 16, 30)
 
 
 class NoWorkspace(RuntimeError):
@@ -93,6 +126,15 @@ class Admin:
             headers["Cookie"] = f"switch_auth={self._cookie}"
         r = await self.http.request(method, f"/gateway{path}", headers=headers, **kw)
         self.http.cookies.clear()
+        return r
+
+    async def call_until_free(self, method: str, path: str, **kw) -> httpx.Response:
+        """`call`, asked again while the server answers that it is busy."""
+        for wait in (*BUSY_WAITS, None):
+            r = await self.call(method, path, **kw)
+            if r.status_code not in (429, 503) or wait is None:
+                break
+            await asyncio.sleep(wait)
         return r
 
     async def login(self, email: str, password: str) -> None:
@@ -468,9 +510,13 @@ async def archive_rooms(admin: Admin, room_ids: list[str], concurrency: int) -> 
 async def teardown(
     admin: Admin, run_id: str, log=print, concurrency: int = 8
 ) -> dict[str, int]:
-    """Remove everything named after the run: agents deleted, rooms archived,
-    the key deleted. `run_id` "*" removes every load run's leftovers.
-    Returns what it removed, and what is still there after (should be 0)."""
+    """Remove what the run made: agents deleted, rooms archived, the key
+    deleted. `run_id` "*" removes every load run's leftovers. Only rows that
+    carry a run's two marks (`run_that_made`) are touched; API keys have a
+    label and nothing else, so they go by label. Returns what it removed,
+    what is still there after (should be 0), and `unmarked`: rows named like
+    a load run's that lack the second mark, which are left alone for a
+    person to look at."""
     pre = "load-" if run_id == "*" else prefix(run_id)
     label = None if run_id == "*" else f"load-{run_id}"
     done = {
@@ -485,7 +531,7 @@ async def teardown(
     async def one(method: str, path: str, counter: str) -> None:
         async with sem:
             try:
-                r = await admin.call(method, path)
+                r = await admin.call_until_free(method, path)
             except httpx.HTTPError as exc:
                 log(f"  {method} {path}: {type(exc).__name__}")
                 done["errors"] += 1
@@ -498,25 +544,25 @@ async def teardown(
 
     # Controller-backed agents go through the management routes, which also
     # drop their definitions; then their controllers are revoked.
-    managed = await _managed_agents(admin, pre)
+    managed = await _managed_agents(admin, run_id)
     await asyncio.gather(
         *(
             one("DELETE", f"/management/agents/{a['agent_id']}", "agents_deleted")
             for a in managed
         )
     )
-    controllers = await _controllers(admin, pre)
+    controllers = await _controllers(admin, run_id)
     await asyncio.gather(
         *(
             one("DELETE", f"/management/controllers/{c['id']}", "controllers_revoked")
             for c in controllers
         )
     )
-    rooms = await _rooms(admin, pre)
+    rooms = await _rooms(admin, run_id)
     await asyncio.gather(
         *(one("POST", f"/rooms/{r['id']}/archive", "rooms_archived") for r in rooms)
     )
-    agents = await _agents(admin, pre)
+    agents = await _agents(admin, run_id)
     await asyncio.gather(
         *(one("DELETE", f"/agents/{a['id']}", "agents_deleted") for a in agents)
     )
@@ -525,10 +571,11 @@ async def teardown(
         *(one("DELETE", f"/api-keys/{k['id']}", "keys_deleted") for k in keys)
     )
 
-    done["left_agents"] = len(await _agents(admin, pre))
-    done["left_rooms"] = len(await _rooms(admin, pre))
+    done["left_agents"] = len(await _agents(admin, run_id))
+    done["left_rooms"] = len(await _rooms(admin, run_id))
     done["left_keys"] = len(await _keys(admin, pre, label))
-    done["left_controllers"] = len(await _controllers(admin, pre))
+    done["left_controllers"] = len(await _controllers(admin, run_id))
+    done["unmarked"] = await _unmarked(admin, pre)
     return done
 
 
@@ -537,7 +584,6 @@ async def revoke_controllers(
 ) -> dict[str, int]:
     """Revoke the run's controllers and nothing else: what a kept run removes,
     so the agents and rooms it leaves carry no credential with them."""
-    pre = prefix(run_id)
     done = {"controllers_revoked": 0, "errors": 0}
     sem = asyncio.Semaphore(concurrency)
 
@@ -545,7 +591,7 @@ async def revoke_controllers(
         path = f"/management/controllers/{controller_id}"
         async with sem:
             try:
-                r = await admin.call("DELETE", path)
+                r = await admin.call_until_free("DELETE", path)
             except httpx.HTTPError as exc:
                 log(f"  DELETE {path}: {type(exc).__name__}")
                 done["errors"] += 1
@@ -556,63 +602,93 @@ async def revoke_controllers(
             log(f"  DELETE {path}: HTTP {r.status_code} {r.text[:120]}")
             done["errors"] += 1
 
-    await asyncio.gather(*(one(c["id"]) for c in await _controllers(admin, pre)))
-    done["left_controllers"] = len(await _controllers(admin, pre))
+    await asyncio.gather(*(one(c["id"]) for c in await _controllers(admin, run_id)))
+    done["left_controllers"] = len(await _controllers(admin, run_id))
     return done
 
 
-async def _managed_agents(admin: Admin, pre: str) -> list[dict]:
-    r = await admin.call("GET", "/management/agents")
+async def _managed_agents(admin: Admin, run_id: str) -> list[dict]:
+    r = await admin.call_until_free("GET", "/management/agents")
     if r.status_code == 404:
         return []  # agent management is off here, so there are none
     if r.status_code != 200:
         raise _fail("listing managed agents", r)
-    return [a for a in r.json() if str(a.get("name", "")).startswith(pre)]
+    return [a for a in r.json() if made_by(a, run_id)]
 
 
-async def _controllers(admin: Admin, pre: str) -> list[dict]:
+async def _controllers(admin: Admin, run_id: str) -> list[dict]:
     # Unrevoked only: revoked is the end state, so it is not a leftover.
-    r = await admin.call("GET", "/management/controllers")
+    r = await admin.call_until_free("GET", "/management/controllers")
     if r.status_code == 404:
         return []
     if r.status_code != 200:
         raise _fail("listing controllers", r)
-    return [
-        c
-        for c in r.json()
-        if str(c.get("name", "")).startswith(pre) and not c.get("revoked_at")
-    ]
+    return [c for c in r.json() if made_by(c, run_id) and not c.get("revoked_at")]
 
 
-async def _agents(admin: Admin, pre: str) -> list[dict]:
-    r = await admin.call("GET", "/agents")
-    if r.status_code != 200:
-        raise _fail("listing agents", r)
-    return [a for a in r.json() if str(a.get("name", "")).startswith(pre)]
+async def _listed(
+    admin: Admin, path: str, what: str, params: dict[str, str] | None = None
+) -> list[dict]:
+    """Every row of one of the gateway's paged lists (agents, rooms, API
+    keys), read a page after another. One request returns at most the
+    gateway's page (10,000 rows) and names the next in `X-Next-Cursor`: a
+    cleanup that read only the first page deleted only what was on it, and
+    counted as left behind only what was on it."""
+    rows: list[dict] = []
+    cursor: str | None = None
+    while True:
+        asked = dict(params or {})
+        if cursor:
+            asked["cursor"] = cursor
+        r = await admin.call_until_free("GET", path, params=asked or None)
+        if r.status_code != 200:
+            raise _fail(f"listing {what}", r)
+        rows.extend(r.json())
+        cursor = r.headers.get("X-Next-Cursor")
+        if not cursor:
+            return rows
 
 
-async def _rooms(admin: Admin, pre: str) -> list[dict]:
+async def _agents(admin: Admin, run_id: str) -> list[dict]:
+    agents = await _listed(admin, "/agents", "agents")
+    return [a for a in agents if made_by(a, run_id)]
+
+
+async def _rooms(admin: Admin, run_id: str) -> list[dict]:
     # Active rooms only: archived is the end state, so it is not a leftover.
-    r = await admin.call("GET", "/rooms", params={"search": pre})
-    if r.status_code != 200:
-        raise _fail("listing rooms", r)
-    return [
-        x
-        for x in r.json()
-        if str(x.get("name", "")).startswith(pre) and not x.get("archived")
-    ]
+    pre = "load-" if run_id == "*" else prefix(run_id)
+    rooms = await _listed(admin, "/rooms", "rooms", {"search": pre})
+    return [x for x in rooms if made_by(x, run_id) and not x.get("archived")]
+
+
+async def _unmarked(admin: Admin, pre: str) -> int:
+    """Agents and active rooms named like a load run's (`pre`) that do not
+    carry a run's second mark. A cleanup never touches them."""
+    agents = await _listed(admin, "/agents", "agents")
+    rooms = await _listed(admin, "/rooms", "rooms", {"search": pre})
+    return sum(
+        1
+        for row in (*agents, *(x for x in rooms if not x.get("archived")))
+        if str(row.get("name") or "").startswith(pre) and run_that_made(row) is None
+    )
+
+
+def rows_left_behind(rows: dict[str, int]) -> list[str]:
+    """What `leftovers.py` counted that a cleaned-up run must not leave, as
+    "N name" each; empty when the database is clean. Archived rooms are where
+    a run's rooms end, so they are not among them."""
+    never = ("agents", "agent_clients_without_an_agent", "api_keys", "rooms_active")
+    return [f"{rows[name]} {name}" for name in never if rows.get(name)]
 
 
 async def _keys(admin: Admin, pre: str, label: str | None) -> list[dict]:
-    r = await admin.call("GET", "/api-keys")
-    if r.status_code != 200:
-        raise _fail("listing API keys", r)
+    keys = await _listed(admin, "/api-keys", "API keys")
     # The registration key is labelled `load-<run_id>`. Each agent's own key is
     # labelled with the agent's name, and deleting the agent does not delete
     # that key's row (agents point at their key, not the other way round), so
     # those are matched by the run's name prefix and removed too.
     found = []
-    for k in r.json():
+    for k in keys:
         lab = str(k.get("label") or "")
         if lab.startswith(pre) or (label is not None and lab == label):
             found.append(k)

@@ -208,8 +208,10 @@ export function reportedRows(device: DeviceDetail, label: (provider: string) => 
         ? { label: formatRelative(provider.checkedAt), title: absoluteTitle(provider.checkedAt) }
         : null,
       canGive: false,
+      givesOwnLogin: false,
       canRecheck: false,
       canRemove: false,
+      removesGivenOnly: false,
     };
   });
 }

@@ -8,8 +8,10 @@ import {
   failedText,
   offersTryAgain,
   REFUSAL_TEXT,
-  releaseName,
+  UNKNOWN_VERSION,
   UNREACHABLE_TEXT,
+  updateAvailableText,
+  upToDateText,
   updateUnderway,
   updateView,
 } from '../model/cloud-update';
@@ -36,9 +38,9 @@ export type CloudUpdateLayout = 'card' | 'panel';
 const WARNING_BUTTON =
   'border-foreground-warning bg-background text-foreground-warning hover:bg-background-warning hover:text-foreground-warning';
 
-/** What the done toast says. */
-export function doneToastText(release: string): string {
-  return `Your cloud device is on ${release}.`;
+/** What the done toast says, by the release it now runs where Switch has a name for it. */
+export function doneToastText(release: string | null): string {
+  return release === null ? 'Your cloud device is updated.' : `Your cloud device is on ${release}.`;
 }
 
 /**
@@ -79,7 +81,7 @@ export function CloudUpdateSection({
     if (update?.state !== 'waiting') setDowngraded(false);
   }, [update?.state]);
 
-  // "Up to date" with a toast once an update this page followed finishes.
+  // "Up to date" (or "Latest") with a toast once an update this page followed finishes.
   const doneKey = update?.state === 'done' ? update.started_at : null;
   const [doneOver, setDoneOver] = useState<string | null>(null);
   useEffect(() => {
@@ -91,7 +93,7 @@ export function CloudUpdateSection({
   useEffect(() => {
     const underway = updateUnderway(shownVersion);
     if (wasUnderway.current && update?.state === 'done' && !update.was_asleep)
-      notify(doneToastText(releaseName(shownVersion.current)));
+      notify(doneToastText(shownVersion.current));
     wasUnderway.current = underway;
   }, [shownVersion, update, notify]);
 
@@ -118,14 +120,24 @@ export function CloudUpdateSection({
   const view = updateView(shownVersion, sleeping, doneKey !== null && doneOver !== doneKey);
   const current = shownVersion.current;
   // The update names where it's going even once the device's own target has gone (mid-start).
-  const target = update?.target ?? shownVersion.target ?? 'a newer version';
-  const versionLine = (tail: string | null) => (
-    <p className="text-[13px] text-foreground">
-      {current === null ? 'Version: an older version' : `Version ${current}`}
-      {tail && <span className="text-[var(--fg-dim)]"> · {tail}</span>}
-    </p>
-  );
-  const available = shownVersion.target !== null ? `${shownVersion.target} is available` : null;
+  // Null where Switch has no name for it: then the words name none.
+  const target = update?.target ?? shownVersion.target ?? null;
+  // "Version: 0.4.0 · Up to date", or with no name for the release "Version: Latest".
+  // Nothing at all with neither: the words around it say how it stands.
+  const versionLine = (status: string | null) =>
+    current === null ? (
+      status !== null && <p className="text-[13px] text-foreground">Version: {status}</p>
+    ) : (
+      <p className="text-[13px] text-foreground">
+        Version: {current}
+        {status && <span className="text-[var(--fg-dim)]"> · {status}</span>}
+      </p>
+    );
+  // An update is on offer, or the rollout names one this device is behind.
+  const available =
+    shownVersion.update_available || shownVersion.target !== null
+      ? updateAvailableText(shownVersion.target)
+      : null;
   // An asleep device has no choice to make: it's moved without waking.
   const press = () =>
     sleeping ? void send({ mode: 'now', seen_busy: false }) : setConfirming(true);
@@ -139,7 +151,9 @@ export function CloudUpdateSection({
   const mayAct = shownVersion.can_update;
   const steps = (step: 'waiting' | 'restarting' | 'starting') => (
     <div role="status" aria-live="polite" className="space-y-1.5">
-      <p className="text-[13px] font-medium text-foreground">Updating to {target}</p>
+      <p className="text-[13px] font-medium text-foreground">
+        {target === null ? 'Updating' : `Updating to ${target}`}
+      </p>
       <ol className="space-y-1 text-[13px]">
         <Step state={step === 'waiting' ? 'active' : 'done'}>
           {busyCount > 0
@@ -149,7 +163,9 @@ export function CloudUpdateSection({
         <Step state={step === 'restarting' ? 'active' : step === 'starting' ? 'done' : 'todo'}>
           Restarting, a few minutes
         </Step>
-        <Step state={step === 'starting' ? 'active' : 'todo'}>Starting on {target}</Step>
+        <Step state={step === 'starting' ? 'active' : 'todo'}>
+          Starting on {target ?? 'the new version'}
+        </Step>
       </ol>
     </div>
   );
@@ -158,10 +174,11 @@ export function CloudUpdateSection({
   let actions: ReactNode = null;
   switch (view.kind) {
     case 'current':
-      body = versionLine('Up to date');
+      body = versionLine(upToDateText(current));
       break;
     case 'version':
-      body = versionLine(null);
+      // Not up to date, nor behind a version on offer: the list doesn't say which.
+      body = versionLine(current === null ? UNKNOWN_VERSION : null);
       break;
     case 'held-back':
       body = (
@@ -169,7 +186,7 @@ export function CloudUpdateSection({
           {versionLine(null)}
           <p role="status" className="text-[13px] text-foreground">
             This version didn't start on your cloud device, so it's staying on{' '}
-            {releaseName(current)}. It will update once a fixed version is out.
+            {current ?? 'its current version'}. It will update once a fixed version is out.
           </p>
         </>
       );
@@ -191,7 +208,9 @@ export function CloudUpdateSection({
               aria-hidden
               className="size-4 text-[var(--fg-dim)] motion-safe:animate-spin"
             />
-            Updating to {target} while it sleeps…
+            {target === null
+              ? 'Updating while it sleeps…'
+              : `Updating to ${target} while it sleeps…`}
           </p>
         </>
       );
@@ -202,7 +221,7 @@ export function CloudUpdateSection({
           {versionLine(null)}
           <p role="status" className="flex items-center gap-2 text-[13px] text-foreground">
             <Check aria-hidden className="size-4 text-foreground-success" />
-            Ready: it wakes on {target} next time.
+            Ready: it wakes on {target ?? 'the new version'} next time.
           </p>
         </>
       );
@@ -282,7 +301,7 @@ export function CloudUpdateSection({
       body = steps(view.step);
       break;
     case 'done':
-      body = <div role="status">{versionLine('Up to date')}</div>;
+      body = <div role="status">{versionLine(upToDateText(current))}</div>;
       break;
     case 'failed': {
       const quiet = view.reason === 'newer_testing';
@@ -421,7 +440,7 @@ function ConfirmUpdate({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   busyAgents: number;
-  target: string;
+  target: string | null;
   pending: boolean;
   send: (request: CloudUpdateRequest) => void;
 }) {
@@ -431,7 +450,11 @@ function ConfirmUpdate({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent initialFocus={primary}>
         <DialogHeader>
-          <DialogTitle>Update your cloud device to {target}?</DialogTitle>
+          <DialogTitle>
+            {target === null
+              ? 'Update your cloud device?'
+              : `Update your cloud device to ${target}?`}
+          </DialogTitle>
         </DialogHeader>
         <DialogContentArea>
           {busy ? (

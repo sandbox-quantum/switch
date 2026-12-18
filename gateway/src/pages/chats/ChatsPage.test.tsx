@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentListEntry } from "../../data/api";
 import { chatsScope, rememberChatsLocation, rememberedChatsLocation } from "../../data/chatsLanding";
 import { clickOutsideDialog } from "../../test/clickOutsideDialog";
+import { servedProvider } from "../../test/servedProviders";
 import { platformLabel } from "../../theme/format";
 import ChatsPage from "./ChatsPage";
 import type { WebChats } from "./webChats";
@@ -98,6 +99,9 @@ vi.mock("./AgentSettingsView", () => ({
     <div data-testid="agent-settings">Agent Settings{runForOwner && ` run for ${runForOwner.owner_name}`}</div>
   ),
   AgentConnectorsView: () => <div data-testid="agent-connectors">Agent Connectors</div>,
+}));
+vi.mock("./AgentSecretsView", () => ({
+  AgentSecretsView: () => <div data-testid="agent-secrets">Agent Secrets</div>,
 }));
 
 const create = vi.fn();
@@ -802,7 +806,7 @@ describe("ChatsPage", () => {
       expect(fetch).not.toHaveBeenCalledWith("/gateway/management/agents/a1", expect.anything());
       expect(screen.queryByText(/Could not read agent management status/)).toBeNull();
       expect(screen.queryByRole("button", { name: /Turn (on|off) agent/ })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Move to another device…" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Change device or AI provider…" })).toBeNull();
     });
 
     it("says so when the management status cannot be read", async () => {
@@ -819,9 +823,24 @@ describe("ChatsPage", () => {
       managementAnswers(200, [managedA1]);
       renderAt("/chats/agents/a1", storeWith([chat("c1", "a1")]));
       expect(await screen.findByRole("button", { name: "Turn off agent" })).toBeTruthy();
-      expect(await screen.findByRole("button", { name: "Move to another device…" })).toBeTruthy();
+      expect(await screen.findByRole("button", { name: "Change device or AI provider…" })).toBeTruthy();
       expect(fetch).toHaveBeenCalledWith("/gateway/management/agents", expect.anything());
       expect(screen.queryByText(/Could not read agent management status/)).toBeNull();
+    });
+
+    it("offers Secrets on the owner's agent Switch runs, only with agent secrets on", async () => {
+      managementAnswers(200, [managedA1]);
+      features.value = { agent_secrets: true };
+      renderAt("/chats/agents/a1?section=secrets", storeWith([chat("c1", "a1")]));
+      expect(await screen.findByRole("button", { name: "Secrets" })).toBeTruthy();
+      expect(await screen.findByTestId("agent-secrets")).toBeTruthy();
+      cleanup();
+
+      features.value = {};
+      renderAt("/chats/agents/a1?section=secrets", storeWith([chat("c1", "a1")]));
+      expect(await screen.findByRole("button", { name: "Turn off agent" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Secrets" })).toBeNull();
+      expect(screen.queryByTestId("agent-secrets")).toBeNull();
     });
 
     describe("on someone else's agent", () => {
@@ -861,7 +880,7 @@ describe("ChatsPage", () => {
         expect(screen.queryByText("Your agent")).toBeNull();
         expect(fetch).not.toHaveBeenCalledWith("/gateway/management/agents", expect.anything());
         expect(screen.queryByRole("button", { name: /Turn (on|off) agent/ })).toBeNull();
-        expect(screen.queryByRole("button", { name: "Move to another device…" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Change device or AI provider…" })).toBeNull();
       });
 
       it("finds a workspace admin the managed agent they may delete, and nothing more", async () => {
@@ -871,7 +890,17 @@ describe("ChatsPage", () => {
         expect(fetch).toHaveBeenCalledWith("/gateway/management/workspace", expect.anything());
         expect(fetch).not.toHaveBeenCalledWith("/gateway/management/agents", expect.anything());
         expect(screen.queryByRole("button", { name: /Turn (on|off) agent/ })).toBeNull();
-        expect(screen.queryByRole("button", { name: "Move to another device…" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Change device or AI provider…" })).toBeNull();
+      });
+
+      it("offers no Secrets on someone else's agent, even with agent secrets on", async () => {
+        theirAgent(true, { id: "m2", name: "bob-laptop", owner_name: "Bob", removed: false });
+        features.value = { agent_management: true, agent_secrets: true };
+        renderAt("/chats/agents/a3?section=secrets", storeWith([]));
+        expect(await screen.findByRole("toolbar", { name: "Agent" })).toBeTruthy();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(screen.queryByRole("button", { name: "Secrets" })).toBeNull();
+        expect(screen.queryByTestId("agent-secrets")).toBeNull();
       });
 
       it("asks nothing of agent management for someone who may not manage it", async () => {
@@ -886,13 +915,64 @@ describe("ChatsPage", () => {
       });
     });
 
-    it("offers no move where Switch runs agents on Switch Cloud, as New agent does", async () => {
-      managementAnswers(200, [{ ...managedA1, controller_name: "Switch Cloud" }], { available: true, machines: [] });
+    function placementAnswers(hosted: { available: boolean; machines: unknown[] }) {
+      const controller = (id: string, name: string, providers: string[]) => ({
+        id,
+        kind: "console",
+        name,
+        description: null,
+        state: "online",
+        status: {
+          providers: providers.map((provider) => ({ provider, installed: true, auth: "ok", auth_problem: null })),
+        },
+        can_edit: true,
+        can_remove: true,
+      });
+      const answers: Record<string, unknown> = {
+        "/gateway/management/agents": [managedA1],
+        "/gateway/management/agents/a1": managedA1,
+        "/gateway/management/controllers": [controller("m1", "Laptop", ["claude"]), controller("m2", "Studio", ["codex"])],
+        "/gateway/management/providers": {
+          providers: [servedProvider("claude", "Claude Code"), servedProvider("codex", "Codex")],
+        },
+        "/gateway/hosted-machines": hosted,
+      };
+      const fetchMock = vi.fn(
+        async (url: string, _init?: RequestInit) => new Response(JSON.stringify(answers[url] ?? []), { status: 200 }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      return fetchMock;
+    }
+
+    it("changes the device and the provider together with one save", async () => {
+      const fetchMock = placementAnswers({ available: false, machines: [] });
       renderAt("/chats/agents/a1", storeWith([chat("c1", "a1")]));
-      expect(await screen.findByRole("button", { name: "Turn off agent" })).toBeTruthy();
-      await waitFor(() => expect(fetch).toHaveBeenCalledWith("/gateway/hosted-machines", expect.anything()));
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(screen.queryByRole("button", { name: "Move to another device…" })).toBeNull();
+      fireEvent.click(await screen.findByRole("button", { name: "Change device or AI provider…" }));
+      const dialog = await screen.findByRole("dialog");
+      const studio = await within(dialog).findByRole("radio", { name: /Studio/ });
+      expect(studio.textContent).toContain("No Claude Code here: runs with Codex instead.");
+      fireEvent.click(studio);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Next" }));
+      expect(within(dialog).getByRole("radio", { name: /Codex/ }).getAttribute("aria-checked")).toBe("true");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Move and switch to Codex" }));
+      await waitFor(() =>
+        expect(fetchMock).toHaveBeenCalledWith("/gateway/management/agents/a1", expect.objectContaining({ method: "PATCH" })),
+      );
+      const patch = fetchMock.mock.calls.find(
+        ([url, init]) => url === "/gateway/management/agents/a1" && init?.method === "PATCH",
+      );
+      const body = JSON.parse(String(patch?.[1]?.body));
+      expect(body.controller_id).toBe("m2");
+      expect(body.definition).toMatchObject({ provider: "codex", model: null, advanced_config: {} });
+    });
+
+    it("offers only the device it runs on where Switch runs agents on Switch Cloud, as New agent does", async () => {
+      placementAnswers({ available: true, machines: [] });
+      renderAt("/chats/agents/a1", storeWith([chat("c1", "a1")]));
+      fireEvent.click(await screen.findByRole("button", { name: "Change device or AI provider…" }));
+      const dialog = await screen.findByRole("dialog");
+      await within(dialog).findByRole("radio", { name: /Laptop/ });
+      expect(within(dialog).getAllByRole("radio")).toHaveLength(1);
     });
   });
 });

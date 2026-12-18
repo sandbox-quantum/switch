@@ -159,6 +159,20 @@ def skills_enabled(flags: Mapping[str, bool]) -> bool:
     return flags.get(SKILLS, False)
 
 
+# Agent secrets: people keep secrets in Switch Console, sealed to a machine's
+# key, and give them to their agents, and agents ask their owner for one
+# (`request_secret`). Off, the gateway's `/agent-secrets` routes and the
+# agent's `secret-deliveries` route are not mounted, an agent's
+# `secret-grants` lists none, the tools refuse, and a chat platform's Answer
+# form gives nothing. Nothing saved is deleted.
+AGENT_SECRETS = "agent_secrets"
+
+
+def agent_secrets_enabled(flags: Mapping[str, bool]) -> bool:
+    """Whether this deployment turned agent secrets on: every gate asks this."""
+    return flags.get(AGENT_SECRETS, False)
+
+
 # Flags a machine's agent controller acts on itself, what it looks for and
 # runs on the machine: every status answer carries each one's value
 # (`management/service.py`). A controller treats one it is not sent as off.
@@ -239,5 +253,6 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         GROK_BUILD,
         CUSTOM_CONNECTORS,
         SKILLS,
+        AGENT_SECRETS,
     }
 )

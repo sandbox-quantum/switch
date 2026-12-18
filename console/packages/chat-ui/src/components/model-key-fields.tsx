@@ -1,4 +1,5 @@
 import {
+  bedrockDefaultModel,
   type ModelKeySupport,
   type ModelProvider,
   modelKeyHint,
@@ -64,9 +65,30 @@ export function keyIsServiceAccount(provider: ModelProvider): boolean {
 }
 
 /** The model field's placeholder, by model provider: the shape of an id there. */
-const MODEL_PLACEHOLDERS: Partial<Record<ModelProvider, string>> = {
-  'amazon-bedrock': 'eu.anthropic.claude-sonnet-5',
-};
+const MODEL_PLACEHOLDERS: Partial<Record<ModelProvider, string>> = {};
+
+/** A Bedrock model field's placeholder: the region's own model once a region is typed. */
+export function bedrockModelPlaceholder(region: string): string {
+  return bedrockDefaultModel(region) ?? 'eu.anthropic.claude-opus-5-5';
+}
+
+/** The model field's placeholder for `draft`. */
+function modelPlaceholder(draft: { provider: ModelProvider; region: string }): string | undefined {
+  if (draft.provider === 'amazon-bedrock') return bedrockModelPlaceholder(draft.region);
+  return MODEL_PLACEHOLDERS[draft.provider];
+}
+
+/**
+ * Under an empty Bedrock model field, the model used instead for the region
+ * typed: the CLI's own Bedrock default would be a US-only model.
+ */
+export function BedrockModelDefault({ model, region }: { model: string; region: string }) {
+  const fallback = model.trim() === '' ? bedrockDefaultModel(region) : null;
+  if (!fallback) return null;
+  return (
+    <span className="block text-[11px] text-foreground-muted">Left empty, {fallback} is used.</span>
+  );
+}
 
 /** Whether the form asks for an endpoint for `provider`'s key: where the CLI takes one, and the provider's API can stand in. */
 function showsEndpoint(support: ModelKeySupport, provider: ModelProvider): boolean {
@@ -155,11 +177,14 @@ export function ModelKeyDetails({
             aria-label="Model"
             autoComplete="off"
             spellCheck={false}
-            placeholder={MODEL_PLACEHOLDERS[draft.provider]}
+            placeholder={modelPlaceholder(draft)}
             value={draft.model}
             onChange={(event) => onChange({ ...draft, model: event.target.value })}
             disabled={disabled}
           />
+          {draft.provider === 'amazon-bedrock' && support.model === 'optional' && (
+            <BedrockModelDefault model={draft.model} region={draft.region} />
+          )}
         </label>
       )}
       {region !== null && (

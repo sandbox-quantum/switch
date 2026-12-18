@@ -4,11 +4,13 @@ import {
   BROWSER_SIGN_IN_UPDATE_NOTE,
   browserSignInKind,
   browserSignInOffer,
+  cloudSupportOn,
+  fixedVertexRegion,
+  keptOffCloud,
   keptOnCloudDevice,
   loginHint,
   modelKeyOn,
   machineProviderOptions,
-  offCloudTag,
   providerLoginKinds,
   providerReportSettled,
   providerSupportFromServer,
@@ -104,10 +106,16 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
       ]);
   });
 
-  it('offers Cursor and Antigravity only their browser sign-in, which the box keeps', () => {
-    for (const provider of ['cursor', 'antigravity'])
-      for (const thisComputer of [true, false])
-        expect(providerLoginKinds(s(provider), thisComputer, true)).toEqual([]);
+  it('offers Cursor only its browser sign-in, which the box keeps', () => {
+    for (const thisComputer of [true, false])
+      expect(providerLoginKinds(s('cursor'), thisComputer, true)).toEqual([]);
+  });
+
+  it('offers Antigravity, beside the sign-in the box keeps, a Vertex AI login its gateway fronts', () => {
+    for (const thisComputer of [true, false])
+      expect(providerLoginKinds(s('antigravity'), thisComputer, true)).toEqual([
+        { value: 'vertex', label: 'Vertex AI' },
+      ]);
   });
 
   it('offers OpenCode only an OpenCode Go API key', () => {
@@ -128,6 +136,49 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
         expect(providerLoginKinds(s(provider), thisComputer, true)).toEqual(
           providerLoginKinds(s(provider), thisComputer)
         );
+  });
+});
+
+describe('cloudSupportOn', () => {
+  const box = (antigravityVertex: boolean | null | undefined) => ({ antigravityVertex });
+
+  it('offers Antigravity no Vertex AI login on a box whose controller does not run it', () => {
+    for (const unsaid of [false, null, undefined]) {
+      const here = cloudSupportOn(s('antigravity'), box(unsaid));
+      expect(providerLoginKinds(here, false, true)).toEqual([]);
+      expect(here.cloud?.modelProviders).toEqual([]);
+      expect(here.cloud?.browserSignIn).toBe(true);
+    }
+  });
+
+  it("leaves Antigravity's support whole on a box that runs it", () => {
+    expect(cloudSupportOn(s('antigravity'), box(true))).toEqual(s('antigravity'));
+  });
+
+  it("leaves Antigravity's logins on a machine of the person's own as they are", () => {
+    expect(providerLoginKinds(cloudSupportOn(s('antigravity'), box(false)), false, false)).toEqual(
+      providerLoginKinds(s('antigravity'), false, false)
+    );
+  });
+
+  it("leaves every other provider's support as it is", () => {
+    for (const provider of ['claude', 'codex', 'cursor', 'opencode', 'pi'])
+      expect(cloudSupportOn(s(provider), box(false))).toBe(s(provider));
+  });
+});
+
+describe('fixedVertexRegion', () => {
+  it('holds Antigravity on a box to location global, and says why', () => {
+    expect(fixedVertexRegion('antigravity', true)).toEqual({
+      region: 'global',
+      why: expect.stringContaining('location global only'),
+    });
+  });
+
+  it("leaves the region open on a machine of the person's own, and to Claude Code", () => {
+    expect(fixedVertexRegion('antigravity', false)).toBeNull();
+    expect(fixedVertexRegion('claude', true)).toBeNull();
+    expect(fixedVertexRegion('claude', false)).toBeNull();
   });
 });
 
@@ -162,6 +213,10 @@ describe('a flagged provider given only its own API key', () => {
     );
     expect(loginHint('droid', 'Factory Droid', 'api-key', 'key')).toContain('Factory API key');
     expect(loginHint('cline', 'Cline CLI', 'api-key', 'key')).toContain('Cline API key');
+    // A blank model on Bedrock runs the region's Claude model, as the form's hint says, not Cline's default.
+    expect(loginHint('cline', 'Cline CLI', 'model-key', 'key')).toContain(
+      'Amazon Bedrock then uses its region’s Claude model'
+    );
     expect(loginHint('cline', 'Cline CLI', 'model-key', 'key')).toContain(
       'Cline runs a model it does not list on its default instead'
     );
@@ -224,6 +279,16 @@ describe('modelKeyOn', () => {
 });
 
 describe('loginHint', () => {
+  it('says where each Vertex AI login is read from', () => {
+    expect(loginHint('claude', 'Claude Code', 'vertex', 'key')).toContain('roles/aiplatform.user');
+    expect(loginHint('claude', 'Claude Code', 'vertex', 'this-computer')).toContain(
+      'made on this computer'
+    );
+    const file = loginHint('claude', 'Claude Code', 'vertex', 'sign-in-file');
+    expect(file).toContain('application_default_credentials.json');
+    expect(file).toContain('%APPDATA%\\gcloud');
+  });
+
   it("asks Codex for an OpenAI API key, by OpenAI's name", () => {
     expect(loginHint('codex', 'Codex', 'api-key', 'key')).toBe('Paste an OpenAI API key.');
     expect(loginHint('cursor', 'Cursor CLI', 'api-key', 'key')).toBe('Paste a Cursor CLI API key.');
@@ -294,12 +359,11 @@ describe('loginHint', () => {
   });
 });
 
-describe('offCloudTag', () => {
-  it('says Kiro and DeepSeek Harness run on your own computer, and leaves the rest to their usual words', () => {
-    expect(offCloudTag(s('kiro'))).toBe('Runs on your own computer');
-    expect(offCloudTag(s('deepseek-harness'))).toBe('Runs on your own computer');
-    expect(offCloudTag(s('pi'))).toBeNull();
-    expect(offCloudTag(s('claude'))).toBeNull();
+describe('keptOffCloud', () => {
+  it('names the providers no cloud box runs, and none a box does', () => {
+    for (const id of ['kiro', 'deepseek-harness', 'hermes', 'mistral-vibe'])
+      expect(keptOffCloud(s(id)), id).toBe(true);
+    for (const id of ['pi', 'claude', 'codex']) expect(keptOffCloud(s(id)), id).toBe(false);
   });
 });
 

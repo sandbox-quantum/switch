@@ -170,12 +170,15 @@ trap cleanup EXIT
 
 cp "$REPO/.env.example" "$ENV_FILE"
 "$REPO/deploy/local/generate-env-secrets.sh" "$ENV_FILE" e2e
+# Agent secrets on in every lane, so the fast lane probes their routes.
+sed -i.bak -e "s|^FEATURE_FLAGS_ENABLED=.*|FEATURE_FLAGS_ENABLED=agent_secrets|" "$ENV_FILE"
+rm -f "$ENV_FILE.bak"
 if [ "$LANE" = browser ]; then
   # Every flag a page of the role matrix (gateway/src/routes/roleMatrix.ts)
   # needs, so every page is there to open: cloud machines, which getting
   # started on the web follows (agent management is always on), and skills
   # for a skill's page.
-  sed -i.bak -e "s|^FEATURE_FLAGS_ENABLED=.*|FEATURE_FLAGS_ENABLED=hosted_agents,skills|" "$ENV_FILE"
+  sed -i.bak -e "s|^FEATURE_FLAGS_ENABLED=.*|FEATURE_FLAGS_ENABLED=hosted_agents,skills,agent_secrets|" "$ENV_FILE"
   rm -f "$ENV_FILE.bak"
 elif [ "$NEEDS_CONTROLLER" = 0 ]; then
   # A follow-up window short enough for a scenario to wait out.
@@ -194,7 +197,7 @@ else
   # without it.
   case "${SWITCH_E2E_AGENT_TYPE:-opencode}" in
     opencode|claude-code|codex|antigravity|cursor) ;;
-    *) sed -i.bak -e "s|^FEATURE_FLAGS_ENABLED=.*|FEATURE_FLAGS_ENABLED=additional_agent_providers|" "$ENV_FILE"
+    *) sed -i.bak -e "s|^FEATURE_FLAGS_ENABLED=.*|FEATURE_FLAGS_ENABLED=additional_agent_providers,agent_secrets|" "$ENV_FILE"
        rm -f "$ENV_FILE.bak" ;;
   esac
 fi

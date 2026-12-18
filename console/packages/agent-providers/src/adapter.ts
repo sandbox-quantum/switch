@@ -289,6 +289,15 @@ export class ProviderSessionError extends Error {
 
 export class ProviderConversationUnavailableError extends ProviderSessionError {}
 
+/**
+ * A provider error's message without the `[provider:session]` or `[provider]`
+ * tag `ProviderSessionError` and `ProviderUnavailableError` put in front: the
+ * tag is for logs, not for the agent's owner reading why it can't start.
+ */
+export function withoutProviderTag(message: string): string {
+  return message.replace(/^\[[a-z0-9-]+(?::[^\]\s]+)?\]\s*/i, '');
+}
+
 export class ProviderUnavailableError extends Error {
   constructor(
     readonly provider: ProviderKind,

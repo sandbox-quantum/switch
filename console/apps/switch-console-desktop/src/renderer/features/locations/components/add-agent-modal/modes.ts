@@ -33,11 +33,16 @@ export type PickModeState = ReturnType<typeof usePickMode>;
 
 /**
  * The new-agent form state, with Switch's name rules, the chosen provider's
- * permission defaults and the server's avatar setting as Console knows them.
+ * permission defaults (on a Switch Cloud machine when `cloud`) and the
+ * server's avatar setting as Console knows them.
  * Switch Console always registers the agent as a managed, session-addressable
  * identity — there is no run-mode or notify-handle choice (CHOO-1440).
  */
-export function useConfigureAgentForm(serverId: string | null, providerId: AgentProviderId | null) {
+export function useConfigureAgentForm(
+  serverId: string | null,
+  providerId: AgentProviderId | null,
+  cloud = false
+) {
   return useNewAgentForm({
     namePattern: AGENT_NAME_PATTERN,
     slugify: slugifyAgentNamePart,
@@ -46,7 +51,7 @@ export function useConfigureAgentForm(serverId: string | null, providerId: Agent
       providerId === null
         ? NO_PROVIDER_PERMISSIONS
         : {
-            ...newAgentPermissions(providerId),
+            ...newAgentPermissions(providerId, { cloud }),
             supportsAutoMode: providerSupportsAutoMode(providerId),
             unreviewedAutoMode: autoModeIsUnreviewed(providerId)
               ? providerDisplayName(providerId)

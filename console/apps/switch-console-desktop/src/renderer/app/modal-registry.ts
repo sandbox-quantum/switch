@@ -26,8 +26,8 @@ import { AddAgentModal } from '@renderer/features/locations/components/add-agent
 import { DeleteAgentModal } from '@renderer/features/locations/components/delete-agent-modal';
 import { ResetAgentModal } from '@renderer/features/locations/components/reset-agent-modal';
 import { AddMachineModal } from '@renderer/features/machines/add-machine-modal';
+import { AgentPlacementModal } from '@renderer/features/machines/agent-placement-modal';
 import { DeviceConsentModal } from '@renderer/features/machines/device-consent-modal';
-import { MoveAgentModal } from '@renderer/features/machines/move-agent-modal';
 import { RenameMachineModal } from '@renderer/features/machines/rename-machine-modal';
 import { AddHostModal } from '@renderer/features/remote-hosts/add-host-modal';
 import { RemoveAgentConfigModal } from '@renderer/features/remote-hosts/remove-agent-config-modal';
@@ -90,7 +90,7 @@ export const modalRegistry = {
   sessionModal: createModal(CreateSessionModal, { dismissOnOutsideClick: false }),
   addAgentModal: createModal(AddAgentModal, { size: 'lg', dismissOnOutsideClick: false }),
   addMachineModal: createModal(AddMachineModal, { size: 'lg' }),
-  moveAgentModal: createModal(MoveAgentModal, { size: 'md' }),
+  agentPlacementModal: createModal(AgentPlacementModal, { size: 'md' }),
   deviceConsentModal: createModal(DeviceConsentModal, { size: 'md', dismissOnOutsideClick: false }),
   renameMachineModal: createModal(RenameMachineModal, {
     size: 'sm',

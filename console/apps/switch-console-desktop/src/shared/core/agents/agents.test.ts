@@ -28,3 +28,19 @@ it('starts new agents asking where the provider has no review of its own', () =>
   for (const provider of ['goose', 'qwen', 'junie', 'mistral-vibe'])
     expect(newAgentPermissions(provider), provider).toEqual({ autoMode: true, autoApprove: false });
 });
+
+it('starts new Pi agents on a Switch Cloud machine with bypass on, and asking elsewhere', () => {
+  expect(newAgentPermissions('pi', { cloud: true })).toEqual({
+    autoMode: false,
+    autoApprove: true,
+  });
+  expect(newAgentPermissions('pi', { cloud: false })).toEqual({
+    autoMode: false,
+    autoApprove: false,
+  });
+  // Others start the same on Switch Cloud as anywhere.
+  for (const provider of ['kiro', 'cline', 'claude', 'cursor'])
+    expect(newAgentPermissions(provider, { cloud: true }), provider).toEqual(
+      newAgentPermissions(provider)
+    );
+});

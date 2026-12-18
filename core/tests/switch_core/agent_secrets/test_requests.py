@@ -57,6 +57,7 @@ from switch_core.db.models import (
     User,
 )
 from switch_core.db.session_scope import tenant_session
+from switch_core.feature_flags import AGENT_SECRETS
 from switch_core.gateway.agent_secrets import router as agent_secrets_router
 from tests.switch_core.agent_secrets.test_sealing import _open
 from tests.switch_core.connections.fake_vendor import FakeVendor
@@ -77,7 +78,7 @@ from tests.switch_core.management.harness import (
 NAME = "EXAMPLE_API_KEY"
 PURPOSE = "to call the example API for the weekly report"
 VALUE = "example-secret-value"
-ASKED = "asked its owner for a secret. Only ada can answer, in Switch Console."
+ASKED = "asked its owner for a secret. Only ada can answer, in Switch Console or the dashboard."
 
 
 @dataclass
@@ -149,6 +150,7 @@ def harness(session_factory: async_sessionmaker[AsyncSession]) -> Iterator[Harne
         catalog=BEFORE_SPLIT_CATALOG,
     )[0]
     harness.gateway_app.include_router(agent_secrets_router)
+    harness.protocol.config.feature_flags = {AGENT_SECRETS: True}
     previous = op_context._protocol
     op_context.init_operations_protocol(harness.protocol)
     try:
@@ -492,7 +494,7 @@ class TestOwnerBinding:
 
         assert again != first
         assert world.notices[-1].body.endswith(
-            "asked its owner for a secret. Only bob can answer, in Switch Console."
+            "asked its owner for a secret. Only bob can answer, in Switch Console or the dashboard."
         )
         [listed] = await world.requests(bob)
         assert listed["request_id"] == again

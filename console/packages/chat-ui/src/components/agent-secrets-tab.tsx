@@ -169,6 +169,7 @@ export function AgentSecretsTab({
   deliveries,
   requests,
   sealing,
+  sealedWhere,
   chatOf,
   checkName,
   give,
@@ -188,6 +189,8 @@ export function AgentSecretsTab({
   /** The secrets the owner's agents asked for; null when the server takes no requests. */
   requests: AgentConnectionsRead<AgentSecretRequest[] | null>;
   sealing: { ready: boolean; note: ReactNode };
+  /** Where a value is sealed and to which key, as the page's description says it. */
+  sealedWhere: string;
   /** The chat in room `roomId` as this app has it, to name and open; null when it has none. */
   chatOf: (roomId: string) => { title: string; open: () => void } | null;
   /** Why a name cannot carry a secret, or null. */
@@ -239,7 +242,7 @@ export function AgentSecretsTab({
     <ServerPage
       width={900}
       title="Secrets"
-      description={`Keys ${agentName} can use. Sealed on this computer; Switch keeps only ciphertext.`}
+      description={`Keys ${agentName} can use. ${sealedWhere}`}
       action={action}
     >
       {children}

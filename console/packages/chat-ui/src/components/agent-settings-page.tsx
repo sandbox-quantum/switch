@@ -47,6 +47,7 @@ export type AgentSettingsDefinition = {
 export function AgentSettingsPage({
   saveBar,
   error,
+  notice,
   identity,
   definition,
   serverRows,
@@ -59,6 +60,8 @@ export function AgentSettingsPage({
   /** The bar for unsaved changes, above the scrolling page. */
   saveBar: ReactNode;
   error: string | null;
+  /** What stands in the agent's way, such as why it can't start (`cantStartLine`); null for nothing. */
+  notice?: string | null;
   identity: AgentSettingsIdentity;
   /** Null for an agent whose definition is not shown here. */
   definition: AgentSettingsDefinition | null;
@@ -85,6 +88,14 @@ export function AgentSettingsPage({
           className="shrink-0 border-b border-border px-8 py-3 text-sm text-foreground-destructive"
         >
           {error}
+        </p>
+      )}
+      {notice && (
+        <p
+          role="status"
+          className="shrink-0 border-b border-border px-8 py-3 text-sm [overflow-wrap:anywhere] text-foreground"
+        >
+          {notice}
         </p>
       )}
       <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">

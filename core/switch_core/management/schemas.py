@@ -85,6 +85,9 @@ BROWSER_SIGN_IN_FEATURE = "provider.login.browser"
 ISOLATED_SKILLS_FEATURE = "skills.isolated"
 # It takes box model logins (`providers/box_model_logins.py`).
 MODEL_LOGINS_FEATURE = "provider.model_logins"
+# It runs Antigravity on a Vertex AI login, its own or the box's, through its
+# provider gateway.
+ANTIGRAVITY_VERTEX_FEATURE = "provider.antigravity_vertex"
 # It runs a `controller.restart`: something restarts it once it ends (Switch
 # Console, or a service), which a controller run by hand lacks.
 RESTART_FEATURE = "controller.restart"
@@ -1030,6 +1033,7 @@ def controller_view(
         "release": release_view(controller, release),
         "browser_sign_in": can_sign_in_through_a_browser(controller),
         "model_logins": takes_model_logins(controller),
+        "antigravity_vertex": runs_antigravity_on_vertex(controller),
         "can_restart": can_restart(controller),
         "state": state,
         "last_seen_at": wire_time_or_none(controller.last_seen_at),
@@ -1054,6 +1058,14 @@ def takes_model_logins(controller: AgentController) -> bool:
     """Whether the controller takes box model logins: one that says so in its
     status."""
     return MODEL_LOGINS_FEATURE in (controller.features or [])
+
+
+def runs_antigravity_on_vertex(controller: AgentController) -> bool:
+    """Whether the controller runs Antigravity on a Vertex AI login through
+    its provider gateway: one that says so in its status. Only a Switch Cloud
+    box does; elsewhere Antigravity signs in to Vertex AI itself, as it
+    always has."""
+    return ANTIGRAVITY_VERTEX_FEATURE in (controller.features or [])
 
 
 def can_restart(controller: AgentController) -> bool | None:

@@ -155,6 +155,7 @@ _AFTER_SEVENTEENTH = (
     "d4a7c2e9b815",  # agent_secrets, their grants and deliveries
     "f1c8a3d6b402",  # one pending secret request per agent and name
     "a4d8e2f19c3b",  # skill_blobs storage column for optional S3
+    "e7a41c9d2b63",  # the index for clearing a deleted client from messages
     "44f12dc6c6a7",  # collaboration_bridges.adapter_state
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]

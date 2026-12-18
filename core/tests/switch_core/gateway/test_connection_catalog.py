@@ -114,9 +114,9 @@ async def test_catalog_lists_the_enabled_services_and_placeholders(catalog_app):
         "zoom",
     ):
         assert result.pop(graduated) == "not_connected"
-    # Disabled placeholders (8) plus beta-flagged connectors (5) report coming_soon
+    # Disabled placeholders (8) plus beta-flagged connectors (6) report coming_soon
     # when beta_connectors is off.
-    assert len(result) == 13
+    assert len(result) == 14
     assert set(result.values()) == {"coming_soon"}
     github = next(
         entry for entry in response.json()["connections"] if entry["slug"] == "github"

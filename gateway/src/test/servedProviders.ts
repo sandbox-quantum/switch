@@ -3,7 +3,10 @@ import type { ServedProviderSupport } from "@switch-console/chat-ui/model/provid
 import type { AdvancedField, ProviderInfo } from "../data/management";
 
 type ServedSupportAndAutoMode = Omit<ServedProviderSupport, "id"> &
-  Pick<ProviderInfo, "supports_auto_mode" | "new_agent_auto_mode" | "new_agent_auto_approve">;
+  Pick<
+    ProviderInfo,
+    "supports_auto_mode" | "new_agent_auto_mode" | "new_agent_auto_approve" | "new_agent_auto_approve_on_cloud"
+  >;
 
 /**
  * A provider as the server lists it: what Switch can do for it and its auto
@@ -20,6 +23,7 @@ export function servedProvider(id: string, label: string, advanced_fields: Advan
     supports_auto_mode: true,
     new_agent_auto_mode: true,
     new_agent_auto_approve: false,
+    new_agent_auto_approve_on_cloud: false,
   };
   return {
     ...support,

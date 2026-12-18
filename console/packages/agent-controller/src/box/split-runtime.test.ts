@@ -70,6 +70,8 @@ describe('SplitRuntime skills', () => {
   it('has the launcher write the agents’ skills, in their own folder on the agents’ volume', async () => {
     const r = runtime();
     expect(r.skillsAtLaunch).toBe(true);
+    // Its hosts end their sessions with them: the controller opens their secrets over the hub.
+    expect(r.hubSecrets).toBe(true);
     await r.writeCredentials(AGENT, credentials);
     const skills = [{ name: 'switch-buddy-onboarding', content: '# Onboarding\n' }];
     await r.launch(AGENT, template(), {

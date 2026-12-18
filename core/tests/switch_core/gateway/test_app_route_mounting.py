@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-from switch_core.feature_flags import CUSTOM_CONNECTORS
+from switch_core.feature_flags import AGENT_SECRETS, CUSTOM_CONNECTORS
 from switch_core.gateway.app import create_gateway_app
 from switch_core.organization_directory import LocalDirectory
 from tests.switch_core.test_config_teams_app import _config
@@ -133,3 +133,11 @@ def test_the_skills_routes_are_mounted_only_with_the_skills_flag() -> None:
     assert skill_paths.isdisjoint(off)
     on = paths(_app(feature_flags_enabled="skills"))
     assert skill_paths <= on
+
+
+def test_the_agent_secrets_routes_are_mounted_only_with_their_flag() -> None:
+    def paths(**overrides: object) -> set[str]:
+        return {route.path for route in _app(**overrides).routes}  # type: ignore[attr-defined]
+
+    assert not {p for p in paths() if p.startswith("/agent-secrets")}
+    assert "/agent-secrets" in paths(feature_flags_enabled=AGENT_SECRETS)

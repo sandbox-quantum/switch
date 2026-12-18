@@ -432,11 +432,15 @@ export const junieAcp: AcpProviderHooks = {
   defaultBinary: 'junie',
   capabilities: {
     modelSwitchInSession: true,
-    steering: false,
+    steering: true,
     resume: true,
     approvals: true,
     userInput: false,
   },
+  // Junie (26.9.7 and 26.12.1 advertise `_meta.steering.supported`) refuses a
+  // second `session/prompt` while one runs, and takes a message into the
+  // running turn through the same request OpenCode has.
+  steerMethod: '_session/steering',
   // The managed launcher would otherwise check for and download an update on
   // every session start.
   // On a Switch Cloud box's gateway, the model profile it runs on is written
