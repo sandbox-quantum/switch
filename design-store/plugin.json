@@ -1,0 +1,12 @@
+{
+  "slug": "design-store",
+  "name": "Design store",
+  "baseUrl": "http://localhost:8300",
+  "itemTypes": [
+    {
+      "name": "design",
+      "accesses": ["read", "write"],
+      "instructions": "A design: a self-contained static web page (index.html with its scripts, styles and images beside it) that the room's people see live beside the chat. Work on it in a folder of your own for this room. To publish a new version, get a write pass for the item (get_item_pass with access \"write\") and upload the folder with the publish script from the designer instructions; never upload by hand. Every published version is shown to everyone in the room at once, so say in the room what changed. To look at the current version, get a read pass and open <url>/view/<pass>/."
+    }
+  ]
+}

@@ -346,6 +346,16 @@ playground-typecheck:
 playground-switch:
     GATEWAY_EXTRA_ORIGINS='["http://localhost:5173","http://localhost:5174"]' just run
 
+# ── Design store (the playground's plug-in) ──────────────────────────────────
+# Register it first with `just plugin-register design-store/plugin.json`.
+
+# Serves the design store on :8300 with design-store/.env.
+design-store-dev:
+    cd design-store && uv run --env-file .env uvicorn design_store.app:default_app --factory --port 8300
+
+design-store-test:
+    cd design-store && uv run pytest -q
+
 # Create the local accounts the dev role switcher signs in as, one per
 # permission level (operator, org admin, workspace admin, member), and save
 # their logins where `just gateway-dev` serves them to it. Needs `just up`
