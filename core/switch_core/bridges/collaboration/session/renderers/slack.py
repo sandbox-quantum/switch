@@ -277,9 +277,6 @@ _SUBAGENT_ICON = "bot"
 # agent's own words, and a red one there outshouts them. A queued turn's control
 # has its sentence (`INTERRUPT_QUEUED_NOTE`) to say what it stops.
 _STOP_LABEL = "Stop"
-# The header of a status left behind on an earlier post: the live one is under
-# the agent's latest.
-_LEFT_HEADER = "Continuing below"
 
 _DANGEROUS = {"decline", "cancel"}
 
@@ -1366,43 +1363,6 @@ def _stopped_line(elapsed_seconds: float | None) -> str:
     minutes, seconds = divmod(max(int(elapsed_seconds), 0), 60)
     took = f"{minutes}m{seconds:02d}s" if minutes else f"{seconds}s"
     return f"Stopped after {took}"
-
-
-def render_left_status(
-    items: list[Item],
-    turn: TurnUpsert,
-    *,
-    elapsed_seconds: float | None,
-    interrupt_turn_id: str | None,
-    finished_order: tuple[str, ...],
-    step_seconds: dict[str, float] | None,
-) -> SlackMessage:
-    """A turn's status as it stood when the agent posted again, left on the
-    earlier post so nothing above the new one moves.
-
-    It is drawn once and never again: the header says the status went on
-    below (or, for a turn already over, how it ended), nothing in it spins,
-    and its stop control stays, in the slot it had, working as ever.
-    """
-    plan = _status_plan(
-        items, turn, finished_order, elapsed_seconds, None, step_seconds
-    )
-    # An ended turn's own header already says where it got to, and nothing
-    # goes on below it.
-    if _live(items, turn):
-        plan["title"] = _LEFT_HEADER
-    plan["tasks"] = [
-        {**task, "status": "complete"} if task.get("status") == "in_progress" else task
-        for task in plan["tasks"]
-    ]
-    blocks = [plan]
-    _fit_details(blocks, _MAX_POST_BYTES)
-    control = _interrupt_block(
-        interrupt_turn_id, items, turn, STREAM_SLOTS[len(blocks)]
-    )
-    if control is not None:
-        blocks.append(control)
-    return SlackMessage(text=escape_mrkdwn(plan["title"]), blocks=blocks)
 
 
 @dataclass
