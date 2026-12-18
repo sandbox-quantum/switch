@@ -77,6 +77,14 @@ describe('buildSshCommand', () => {
     expect(command).toBe("'/bin/sh' -c ''\\''sleep 1; uname -a'\\'''");
   });
 
+  it('escapes embedded single quotes in arguments without nested backslash quoting', () => {
+    const command = buildSshCommand('/workspace/location', 'printf', ['%s', "';id;'"]);
+
+    expect(command).toBe(
+      "'/bin/sh' -c 'cd '\\''/workspace/location'\\'' && '\\''printf'\\'' '\\''%s'\\'' '\\'''\\''\"'\\''\"'\\'';id;'\\''\"'\\''\"'\\'''\\'''"
+    );
+  });
+
   it('prepends the stdout marker after the cd when a marker is given', () => {
     const command = buildSshCommand(
       '/workspace/location',

@@ -196,6 +196,27 @@ describe('remote shell profile command building', () => {
     );
   });
 
+  it('escapes embedded single quotes safely in buildRemoteShellCommand without nested backslash quoting', () => {
+    const command = buildRemoteShellCommand(
+      {
+        shell: '/bin/bash',
+        env: {
+          PATH: '/usr/bin:/bin',
+        },
+      },
+      'printf "%s:%s" "$INJECT" "done"',
+      { INJECT: "';id;'" }
+    );
+
+    expect(command).toContain(
+      "export INJECT='\\'''\\''\"'\\''\"'\\'';id;'\\''\"'\\''\"'\\'''\\''"
+    );
+    if (process.platform !== 'win32') {
+      const output = execFileSync('/bin/sh', ['-c', command], { encoding: 'utf-8' });
+      expect(output).toBe("';id;':done");
+    }
+  });
+
   it('escapes embedded single quotes safely in POSIX exports without nested backslash quoting', () => {
     const command = buildRemoteShellCommandWithPathLookup(
       {

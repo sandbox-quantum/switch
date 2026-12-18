@@ -3,13 +3,13 @@ import { err, ok, type Result } from '@switch-console/shared';
 import { buildRemoteShellCommand } from '@main/core/ssh/lifecycle/remote-shell-profile';
 import type { SshClientProxy } from '@main/core/ssh/lifecycle/ssh-client-proxy';
 import { log } from '@main/lib/logger';
-import { quoteShellArg } from '@main/utils/shellEscape';
+import { quoteNestedShellArg } from '@main/utils/shellEscape';
 import { classifyInstallCommandFailure, type InstallCommandRunner } from './install-runner';
 
 /** Remote hosts are POSIX-only today, so an argv spec is quoted for `sh`. */
 function toRemoteCommandLine(command: InstallCommandSpec): string {
   if (typeof command === 'string') return command;
-  return [command.command, ...command.args].map(quoteShellArg).join(' ');
+  return [command.command, ...command.args].map(quoteNestedShellArg).join(' ');
 }
 
 const NO_OUTPUT_TIMEOUT_MS = 5 * 60_000;
