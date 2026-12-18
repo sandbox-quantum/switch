@@ -277,8 +277,6 @@ class _OnPosts:
     # Posts that were the status alone and that the status moved off: they
     # are taken down rather than left behind, the agent's post replacing them.
     status_only: set[str] = field(default_factory=set)
-    # Of those, the ones `hand_over` already took down.
-    replaced: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -1851,22 +1849,6 @@ class AgentSessionActivityPublisher:
             return
         old = drawing.drawn_on
         drawing.handing_over = old
-        if old == drawing.alone:
-            try:
-                await self._adapter.show_status_on_post(drawing.channel_id, old, None)
-            except Exception:
-                logger.warning(
-                    "Could not take down the status alone on %s in %s before "
-                    "the next post; it comes down after it instead.",
-                    old,
-                    drawing.channel_id,
-                    exc_info=True,
-                )
-                drawing.handing_over = None
-                return
-            drawing.replaced.add(old)
-            drawing.alone = None
-            return
         try:
             await self._adapter.leave_status_on_post(
                 drawing.channel_id, old, status.activity
@@ -1894,11 +1876,6 @@ class AgentSessionActivityPublisher:
         if drawing is None or drawing.handing_over is None:
             return
         old, drawing.handing_over = drawing.handing_over, None
-        if old in drawing.replaced:
-            drawing.replaced.discard(old)
-            if drawing.drawn_on == old:
-                drawing.drawn_on = None
-            self._remembered(status.key).status_state = None
         if not sent and old in drawing.left:
             drawing.left.remove(old)
             self._remembered(status.key).status_state = None
@@ -1913,12 +1890,11 @@ class AgentSessionActivityPublisher:
         drawing.handing_over = None
         old = drawing.drawn_on
         if old is not None and old != ref:
-            if old in drawing.replaced:
-                drawing.replaced.discard(old)
-            elif old not in drawing.left:
+            if old not in drawing.left:
                 drawing.to_leave.append(old)
+                if old == drawing.alone:
+                    drawing.status_only.add(old)
             if old == drawing.alone:
-                drawing.status_only.add(old)
                 drawing.alone = None
         drawing.drawn_on = ref
         drawn = self._remembered(status.key)
@@ -1949,9 +1925,7 @@ class AgentSessionActivityPublisher:
         """Take down every status the turn left behind on earlier posts, all
         at once, `LEFT_FOR` after the agent's latest post; until then, come
         back when that is due."""
-        if not drawing.left:
-            return
-        if not settled:
+        if not drawing.left or drawing.handing_over is not None:
             return
         for ref in drawing.left:
             try:
