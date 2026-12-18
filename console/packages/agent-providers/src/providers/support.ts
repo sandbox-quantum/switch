@@ -25,6 +25,7 @@ import {
   parseModelKeyLogin,
 } from '../model-key-login';
 import { MUSE_BASE_URL_ENV } from '../muse/muse-adapter';
+import { MUSE_CONFIG_HOME_ENV } from '../muse/sign-in';
 import { PI_BASE_URL_ENV, PI_OPENAI_COMPATIBLE_MODEL_ENV } from '../pi/extension';
 import { PI_LOGIN_MODEL, PI_LOGIN_PROVIDER } from '../pi/sign-in';
 import { parseVertexLogin, VERTEX_CREDENTIALS_FILE, vertexEnvironment } from '../vertex-login';
@@ -1003,14 +1004,16 @@ export const MISTRAL_VIBE_SUPPORT: ProviderSupport = {
 /**
  * Meta's Muse Code signs in with a Meta API key (`META_API_KEY`), or with a
  * Meta account subscription via `muse login` (OAuth device-code flow), which
- * writes `$XDG_CONFIG_HOME/muse/auth.json`.
+ * writes `$XDG_CONFIG_HOME/muse/auth.json`. A sign-in file given to the machine
+ * is kept under `MUSE_CONFIG_HOME_ENV`, which only `muse serve` runs on, so the
+ * agent's other tools keep the config folder they had.
  */
 export const MUSE_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,
   loginKinds: ['api-key', 'auth-json'],
   loginEnvironment: (root, login): Record<string, string> =>
     login.kind === 'auth-json'
-      ? { XDG_CONFIG_HOME: join(root, 'provider-config'), META_API_KEY: '' }
+      ? { [MUSE_CONFIG_HOME_ENV]: join(root, 'provider-config'), META_API_KEY: '' }
       : { META_API_KEY: login.credential },
   localSignIn: true,
   browserSignIn: { account: 'Meta' },
@@ -1134,6 +1137,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'KIRO_API_KEY',
   'META_API_KEY',
   MUSE_BASE_URL_ENV,
+  MUSE_CONFIG_HOME_ENV,
   'MISTRAL_API_KEY',
   'OPENAI_API_KEY',
   'OPENAI_BASE_PATH',
