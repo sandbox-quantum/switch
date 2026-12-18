@@ -352,3 +352,47 @@ async def test_add_people_to_new_channel_excludes_platform_refused_users() -> No
 
         assert [f["id"] for f in failures] == ["restricted_bob"]
         assert core.ensured_names == [["alice"]]
+
+
+async def test_add_people_to_new_channel_excludes_aliased_refused_user() -> None:
+    core = _RoomJoinCore(
+        known={"alice": "U1", "bob": "U2", "bob@example.com": "U2"},
+        failing_ids=["U2"],
+    )
+    failures = await RoomService._add_people_to_new_channel(
+        core,  # type: ignore[arg-type]
+        "room-1",
+        "!room:test",
+        "chan-1",
+        None,
+        "channel_private",
+        ["alice", "bob", "bob@example.com"],
+        creator_is_fallback=False,
+    )
+
+    assert [f["id"] for f in failures] == ["bob", "bob@example.com"]
+    assert core.ensured_names == [["alice"]]
+
+
+async def test_add_people_to_new_channel_does_not_join_refused_creator_via_user_names() -> (
+    None
+):
+    core = _RoomJoinCore(
+        known={"ada": "ext-a", "ada@example.com": "ext-a", "alice": "U1"},
+        failing_ids=["ext-a"],
+    )
+    creator = SimpleNamespace(external_user_id="ext-a", external_username="ada")
+    failures = await RoomService._add_people_to_new_channel(
+        core,  # type: ignore[arg-type]
+        "room-1",
+        "!room:test",
+        "chan-1",
+        creator,  # type: ignore[arg-type]
+        "channel_private",
+        ["ada", "ada@example.com", "alice"],
+        creator_is_fallback=False,
+    )
+
+    assert [f["id"] for f in failures] == ["ada", "ada@example.com"]
+    assert core.ensured_names == [["alice"]]
+

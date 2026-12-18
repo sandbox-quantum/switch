@@ -1360,12 +1360,15 @@ class RoomService:
                 channel_type,
             )
             if user_names:
+                creator_missed = {failure["id"] for failure in failures}
                 failures += await cls._add_users_to_channel(
                     collaboration_core,
                     external_channel_id,
-                    user_names,
+                    [name for name in user_names if name not in creator_missed],
                     already_added=(
-                        {creator.external_user_id} if creator is not None else ()
+                        {creator.external_user_id}
+                        if creator is not None and not failures
+                        else ()
                     ),
                 )
                 missed = {failure["id"] for failure in failures}
@@ -1443,14 +1446,17 @@ class RoomService:
         failed_ids = await collaboration_core.adapter.add_users_to_channel(
             external_channel_id, names, [resolved[name] for name in names]
         )
-        by_id = {resolved[name]: name for name in names}
+        names_of: dict[str, list[str]] = {}
+        for name in names:
+            names_of.setdefault(resolved[name], []).append(name)
         failures.extend(
             {
                 "kind": "user",
-                "id": by_id.get(external_id, external_id),
+                "id": name,
                 "error": "the platform would not add them to the channel",
             }
-            for external_id in failed_ids
+            for external_id in dict.fromkeys(failed_ids)
+            for name in names_of.get(external_id, [external_id])
         )
         return failures
 
@@ -2720,8 +2726,14 @@ class RoomService:
         failed_ids = await collaboration_core.adapter.add_users_to_channel(
             room.external_channel_id, resolved_names, list(resolved.values())
         )
-        by_id = {resolved[name]: name for name in resolved_names}
-        unresolved.extend(by_id.get(fid, fid) for fid in failed_ids)
+        names_of: dict[str, list[str]] = {}
+        for name in resolved_names:
+            names_of.setdefault(resolved[name], []).append(name)
+        unresolved.extend(
+            name
+            for fid in dict.fromkeys(failed_ids)
+            for name in names_of.get(fid, [fid])
+        )
         failed = set(failed_ids)
         resolved_names = [
             name for name in resolved_names if resolved[name] not in failed
