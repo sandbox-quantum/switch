@@ -19,7 +19,7 @@ Expand only: a new table and a function a release from before this revision
 never names.
 
 Revision ID: e9a4c7d21b58
-Revises: e7a41c9d2b63
+Revises: 3b7e1c9a5d24
 Create Date: 2026-12-18 12:00:00.000000
 
 """
@@ -30,7 +30,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "e9a4c7d21b58"
-down_revision: str | Sequence[str] | None = "e7a41c9d2b63"
+down_revision: str | Sequence[str] | None = "3b7e1c9a5d24"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True
