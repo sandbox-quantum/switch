@@ -177,6 +177,14 @@ describe('buildEnvFile', () => {
       // loopback stack cannot offer (see above).
       'TELEGRAM_APP_BOT_TOKEN',
       'TELEGRAM_APP_WEBHOOK_SECRET',
+      // The official Signal app's daemon (the compose file's `signal`
+      // profile, which a managed stack never starts). Its image is amd64-only,
+      // and a sleeping laptop would leave every linked phone's device offline,
+      // so a managed stack offers no official Signal app. Unset, switch-core
+      // registers no Signal installer; a workspace can still connect a daemon
+      // of its own.
+      'SIGNAL_DAEMON_URL',
+      'SIGNAL_DAEMON_SECRET',
       // The variable the agent_management feature flag replaced. switch-core
       // refuses to start with it on, so it is left to the compose default.
       'AGENT_MANAGEMENT_ENABLED',

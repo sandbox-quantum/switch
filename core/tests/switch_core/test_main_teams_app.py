@@ -114,6 +114,10 @@ async def test_the_apps_client_is_closed_only_after_the_bridges_stop(
             provisioning=_Stoppable("provisioning"),  # type: ignore[arg-type]
             discord_gateway=None,
             teams_app=_TeamsApp(),  # type: ignore[arg-type]
+            telegram_app=None,
+            telegram_app_task=None,
+            signal_links=None,
+            signal_installer=None,
         )
 
     assert calls.index("bridges stopped") < calls.index("teams app closed")
@@ -204,6 +208,10 @@ async def test_shutdown_drains_before_it_closes_anything(
             provisioning=_Stoppable("provisioning"),  # type: ignore[arg-type]
             discord_gateway=None,
             teams_app=None,
+            telegram_app=None,
+            telegram_app_task=None,
+            signal_links=None,
+            signal_installer=None,
         )
 
     assert calls[:5] == [
@@ -213,3 +221,75 @@ async def test_shutdown_drains_before_it_closes_anything(
         "lease released",
         "sockets closing",
     ]
+
+
+async def test_the_signal_daemons_client_is_closed_after_the_links_and_bridges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The links let go of their leases first, and every Signal bridge and
+    link borrows the daemon's client until it stops, so that client closes
+    last of the three."""
+    calls: list[str] = []
+
+    class _Stoppable:
+        def __init__(self, name: str) -> None:
+            self._name = name
+
+        async def stop_all(self) -> None:
+            calls.append(f"{self._name} stopped")
+
+        async def close(self) -> None:
+            calls.append(f"{self._name} closed")
+
+    class _Controllers:
+        def begin_shutdown(self) -> None:
+            pass
+
+    class _SignalLinks:
+        async def aclose(self) -> None:
+            calls.append("signal links closed")
+
+    class _SignalDaemon:
+        async def aclose(self) -> None:
+            calls.append("signal daemon closed")
+
+    class _SignalInstaller:
+        daemon = _SignalDaemon()
+
+    class _Exited(Exception):
+        pass
+
+    def fake_exit(code: int) -> None:
+        raise _Exited
+
+    async def no_grace(seconds: float) -> None:
+        return None
+
+    async def released() -> None:
+        calls.append("owned work handed over")
+
+    monkeypatch.setattr(main_module.os, "_exit", fake_exit)
+    monkeypatch.setattr(main_module.asyncio, "sleep", no_grace)
+    server: Any = type("Server", (), {"should_exit": False})()
+
+    with pytest.raises(_Exited):
+        await _shutdown(
+            server=server,
+            begin_draining=lambda: None,
+            release=released,
+            drain_seconds=0.0,
+            controllers=_Controllers(),  # type: ignore[arg-type]
+            client_lifecycle=_Stoppable("clients"),  # type: ignore[arg-type]
+            collab_lifecycle=_Lifecycle(calls),  # type: ignore[arg-type]
+            provisioning=_Stoppable("provisioning"),  # type: ignore[arg-type]
+            discord_gateway=None,
+            teams_app=None,
+            telegram_app=None,
+            telegram_app_task=None,
+            signal_links=_SignalLinks(),  # type: ignore[arg-type]
+            signal_installer=_SignalInstaller(),  # type: ignore[arg-type]
+        )
+
+    assert calls.index("owned work handed over") < calls.index("bridges stopped")
+    assert calls.index("bridges stopped") < calls.index("signal daemon closed")
+    assert calls.index("signal links closed") < calls.index("signal daemon closed")

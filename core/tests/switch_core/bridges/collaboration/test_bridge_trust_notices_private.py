@@ -319,6 +319,7 @@ class _NoticeAdapter:
     recording what reached the channel instead."""
 
     platform_name = "Fake"
+    lobby_notices_per_day = None
 
     def __init__(
         self, delivery: str, *, private_fails: bool, refused: bool = False

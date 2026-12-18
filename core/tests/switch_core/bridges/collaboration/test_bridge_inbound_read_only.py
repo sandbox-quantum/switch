@@ -156,6 +156,12 @@ def _bridge(
     bridge._tell_read_only = lambda msg, refused: CollaborationCore._tell_read_only(
         bridge, msg, refused
     )
+    for name in (
+        "_answer_channel_command",
+        "_private_notice_is_to_a_new_contact",
+        "_say_in_channel",
+    ):
+        setattr(bridge, name, getattr(CollaborationCore, name).__get__(bridge))
     return bridge
 
 
@@ -264,6 +270,67 @@ async def test_a_command_is_refused_and_its_sender_answered(
     )
 
     assert await _rows(session_factory, room) == []
+    [answer] = adapter.answers
+    assert "frozen" in answer
+
+
+class _CappedAdapter(_Adapter):
+    """An app like Signal: private answers go by direct message, and
+    messages to new contacts are kept to a daily cap."""
+
+    private_notice_delivery = "direct_message"
+    lobby_notices_per_day = 20
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.said: list[tuple[str, str, str | None]] = []
+
+    async def admin_message(  # type: ignore[override]
+        self,
+        channel_id: str,
+        body: str,
+        root_or_ref: str | None = None,
+        *,
+        message_type: str | None = None,
+    ) -> None:
+        self.said.append((channel_id, body, root_or_ref))
+
+
+async def test_a_command_from_a_stranger_in_a_group_is_answered_in_the_group(
+    session_factory: async_sessionmaker[AsyncSession], scene
+) -> None:  # type: ignore[no-untyped-def]
+    """A direct message to someone who isn't linked would be one more
+    message to a new contact, outside the day's cap: they are answered in
+    the group. A linked member is still answered the adapter's way."""
+    room, _, bridge = scene
+    await _make(session_factory, room, "frozen")
+    adapter = _CappedAdapter()
+    bridge._adapter = adapter
+    bridge._bridge_display_name = "Signal"
+
+    async def is_linked_member(external_user_id: str) -> bool:
+        return external_user_id == "ext-member"
+
+    bridge._is_linked_member = is_linked_member
+
+    for sender, ref in (("ext-alice", "post-2"), ("ext-member", "post-3")):
+        await CollaborationCore._handle_inbound_command(
+            bridge,
+            InboundCommand(
+                channel_id="chan-1",
+                channel_type="channel_private",
+                sender_id=sender,
+                sender_name=sender,
+                command="help",
+                args="",
+                message_ref=ref,
+            ),
+        )
+
+    assert await _rows(session_factory, room) == []
+    [(channel, body, ref)] = adapter.said
+    assert (channel, ref) == ("chan-1", "post-2")
+    assert "frozen" in body
     [answer] = adapter.answers
     assert "frozen" in answer
 

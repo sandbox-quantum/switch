@@ -81,6 +81,7 @@ function bridge(patch: Partial<RemoteBridge> = {}): RemoteBridge {
     directorySearchSupported: true,
     directorySearchHint: 'Your name or handle',
     attention: null,
+    attentionAction: null,
     teamPlacementSupported: false,
     channelIdsRefused: null,
     privateChannels: null,
@@ -89,6 +90,7 @@ function bridge(patch: Partial<RemoteBridge> = {}): RemoteBridge {
     receivesWebhooks: false,
     webhookUrl: null,
     commands: {},
+    keepsRoomsOnDelete: false,
     ...patch,
   };
 }
@@ -124,6 +126,7 @@ function row(
     olderLinks?: { count: number; onRequireConfirmation: () => void } | null;
     isAdmin?: boolean;
     onConnectChat?: (() => void) | null;
+    onLinkAgain?: (() => void) | null;
     onRestart?: () => void;
     onDisconnect?: () => void;
   } = {}
@@ -141,6 +144,7 @@ function row(
       savingChannelCreation={false}
       onToggleChannelCreation={() => {}}
       onConnectChat={overrides.onConnectChat ?? null}
+      onLinkAgain={overrides.onLinkAgain ?? null}
       onReplaceToken={() => {}}
       onRestart={overrides.onRestart ?? (() => {})}
       onDisconnect={overrides.onDisconnect ?? (() => {})}
@@ -634,6 +638,35 @@ describe('the attention warning', () => {
     );
 
     expect(buttonLabels(el)).not.toContain('Approve again');
+  });
+
+  it('offers Link again where the card says linking the phone again fixes it', async () => {
+    const onLinkAgain = vi.fn();
+    const el = await render(
+      row({
+        isAdmin: true,
+        bridge: bridge({ type: 'signal', attention: 'The phone no longer lists Switch.' }),
+        onLinkAgain,
+      })
+    );
+
+    expect(buttonLabels(el)).not.toContain('Approve again');
+    const link = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Link again'
+    );
+    await act(async () => link!.click());
+    expect(onLinkAgain).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not offer Link again where the card does not ask for it', async () => {
+    const el = await render(
+      row({
+        isAdmin: true,
+        bridge: bridge({ type: 'signal', attention: 'The phone no longer lists Switch.' }),
+      })
+    );
+
+    expect(buttonLabels(el)).not.toContain('Link again');
   });
 
   it('does not offer it on a connection that does not support team placement', async () => {

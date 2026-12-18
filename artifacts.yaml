@@ -125,6 +125,13 @@ artifacts:
     version_from: switch-core
     published_as: switch-decision-strands
 
+  switch-signal-cli:
+    description: >-
+      The Signal daemon image the official Signal app runs on: signal-cli's
+      JVM build, unmodified, behind a bearer-token proxy. amd64 only.
+    version_from: switch-core
+    published_as: switch-signal-cli
+
   helm-chart:
     description: >-
       The Kubernetes chart. Its values.yaml is a consumer-facing interface —

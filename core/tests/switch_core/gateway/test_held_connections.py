@@ -131,6 +131,8 @@ class _RunningClients:
 class _Adapter:
     """A messaging platform's adapter: every call is a network round trip."""
 
+    persists_adapter_state = False
+
     def __init__(self, calls: _Calls) -> None:
         self._calls = calls
 

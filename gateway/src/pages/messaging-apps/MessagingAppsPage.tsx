@@ -37,7 +37,8 @@ import { openInstallTab, whenBack } from "../../data/installTab";
 import { useBridges, useInstallablePlatforms, useInstalledApps } from "../../data/hooks";
 import { formatDate, platformLabel, pluralize, sentenceCase, TABULAR_SX } from "../../theme/format";
 import AddToChatDialog from "../collaborations/AddToChatDialog";
-import AttentionBanner from "../collaborations/AttentionBanner";
+import AttentionBanner, { type AttentionAction } from "../collaborations/AttentionBanner";
+import { useRereadWhileStarting } from "../collaborations/deviceLinkCalls";
 import DeleteConnectionText from "../collaborations/DeleteConnectionText";
 import { deleteConnection, installsBacking } from "../collaborations/deleteConnection";
 import DisconnectAppDialog from "../collaborations/DisconnectAppDialog";
@@ -46,6 +47,7 @@ import TeamPlacementNotice from "../collaborations/TeamPlacementNotice";
 import TeamsPlacementDialog from "../collaborations/TeamsPlacementDialog";
 import { useAppLogos } from "./appLogos";
 import { accountHandle, statusColor } from "./chatAccounts";
+import LinkAgainDialog from "./LinkAgainDialog";
 import { useMyAccounts } from "./useMyAccounts";
 import YourAccountsSection, { type LinkOffer } from "./YourAccountsSection";
 
@@ -142,6 +144,7 @@ export default function MessagingAppsPage() {
     refreshAccounts();
     refetchInstalls();
   }, [refetch, refreshAccounts, refetchInstalls]);
+  const rereadWhileStarting = useRereadWhileStarting(refreshAll);
 
   // Adding an app goes straight on to linking your own account there, as in
   // Console: an admin back from installing it would not know that is still
@@ -236,11 +239,18 @@ export default function MessagingAppsPage() {
         />
       </Box>
 
+      {/* Read again however the dialog closes: a linked phone makes its
+          connection at the scan, and the dialog may be closed before Done,
+          even before the connection exists. */}
       <RegisterMessagingAppDialog
         open={registerOpen}
         initialType=""
-        onClose={() => setRegisterOpen(false)}
+        onClose={() => {
+          setRegisterOpen(false);
+          refreshAll();
+        }}
         onSuccess={(app) => void connected(app)}
+        onLeftStarting={rereadWhileStarting}
       />
     </Box>
   );
@@ -277,10 +287,13 @@ function ConnectedApps({
   const [restartingId, setRestartingId] = useState<string | null>(null);
   const [installTarget, setInstallTarget] = useState<BridgeDetail | null>(null);
   const [teamsTarget, setTeamsTarget] = useState<BridgeDetail | null>(null);
+  const [linkAgainTarget, setLinkAgainTarget] = useState<BridgeDetail | null>(null);
+  const [relinkTarget, setRelinkTarget] = useState<BridgeDetail | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<BridgeDetail | null>(null);
   const [disconnectTarget, setDisconnectTarget] = useState<InstalledApp | null>(null);
   const [olderTarget, setOlderTarget] = useState<{ app: BridgeDetail; links: UnconfirmedLink[] } | null>(null);
   const [olderLinks, setOlderLinks] = useState<OlderLinks>({});
+  const rereadWhileStarting = useRereadWhileStarting(onChanged);
 
   // Busiest first, as the table opens with its arrow on Rooms; by name among
   // apps with as many rooms, an order the table's sort keeps.
@@ -347,6 +360,30 @@ function ConnectedApps({
     } finally {
       setApprovingId(null);
     }
+  };
+
+  // Approving again re-runs the distributed Teams app's install, which no app
+  // the workspace registered itself has. Linking again opens the phone link,
+  // exactly where the server says a new link resolves the attention: never
+  // for the phone's confirmation or a captcha.
+  const attentionAction = (row: AppRow): AttentionAction | null => {
+    if (!row.can_manage) return null;
+    if (row.team_placement_supported && (installablePlatforms ?? []).includes(row.bridge_type)) {
+      return {
+        label: "Approve again",
+        busy: approvingId === row.bridge_id,
+        onClick: () => void approveAgain(row),
+      };
+    }
+    if (row.attention_action === "link_again") {
+      return { label: "Link again", busy: false, onClick: () => setLinkAgainTarget(row) };
+    }
+    // On the workspace's own daemon, into this connection: connecting afresh
+    // would make a second one to the same daemon.
+    if (row.attention_action === "link_again_own_daemon") {
+      return { label: "Link again", busy: false, onClick: () => setRelinkTarget(row) };
+    }
+    return null;
   };
 
   const restart = async (app: BridgeDetail) => {
@@ -594,13 +631,7 @@ function ConnectedApps({
           key={row.bridge_id}
           displayName={row.display_name}
           message={row.attention ?? ""}
-          canApproveAgain={
-            row.can_manage &&
-            row.team_placement_supported &&
-            (installablePlatforms ?? []).includes(row.bridge_type)
-          }
-          approving={approvingId === row.bridge_id}
-          onApproveAgain={() => void approveAgain(row)}
+          action={attentionAction(row)}
         />
       ))}
 
@@ -643,6 +674,28 @@ function ConnectedApps({
 
       <AddToChatDialog bridge={installTarget} onClose={() => setInstallTarget(null)} />
       <TeamsPlacementDialog bridge={teamsTarget} onClose={() => setTeamsTarget(null)} onChanged={onChanged} />
+
+      {/* Like adding an app, linking again is read back however its dialog closes. */}
+      <RegisterMessagingAppDialog
+        open={linkAgainTarget !== null}
+        initialType={linkAgainTarget?.bridge_type ?? ""}
+        onClose={() => {
+          setLinkAgainTarget(null);
+          onChanged();
+        }}
+        onSuccess={onChanged}
+        onLeftStarting={rereadWhileStarting}
+      />
+
+      <LinkAgainDialog
+        app={relinkTarget}
+        onClose={() => {
+          setRelinkTarget(null);
+          onChanged();
+        }}
+        onLinked={onChanged}
+        onLeftStarting={rereadWhileStarting}
+      />
 
       <ConfirmDialog
         open={deleteTarget !== null}

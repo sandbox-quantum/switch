@@ -135,6 +135,22 @@ version of their own to them without also giving them a release of their own.
   images on each merge to `main` that touches the box or its workers, tagged
   `dev-<sha>` plus a moving `dev`, signed from its own workflow file. Tagged
   `switch-box-v` releases for pilot and production are unchanged.
+- **Signal on a team account, through the official Switch app or your own
+  daemon.** A person who has linked their Signal account writes to the team's
+  Signal account and reaches their switch-buddy; a Signal group becomes a room
+  when a linked teammate adds the account to it, and Switch leaves any other
+  group. Strangers get a short hello at most once a day (never the phone's own
+  contacts), and nobody's phone number is shown. A workspace admin connects
+  by scanning a QR code with the team's phone, on the server's daemon
+  (`signal.enabled` in the Helm chart, or the `signal` compose profile, run
+  from the new `switch-signal-cli` image) or on a signal-cli daemon of their
+  own, and the connection relays and sends nothing until the phone sends the
+  code Switch shows to Note to Self. Approvals and questions get Signal polls.
+  Signal now has its own flag, `signal_messaging`: a server that offered it
+  through `additional_messaging_platforms` adds that flag. A Signal
+  connection made by an earlier release, with its allow-list, stays paused
+  until it is connected again; disconnecting it keeps its rooms, no longer
+  linked to Signal.
 
 #### Changed
 - **Beta connectors are gated behind `beta_connectors`.** Stripe, Marketo,
@@ -303,6 +319,11 @@ version of their own to them without also giving them a release of their own.
 - **The room is told when a reply only partly reaches a messaging app**, and
   the agent that wrote it is addressed, so it doesn't carry on as if the
   whole reply was read.
+- **Someone a bridge turns away at a limit is told once per channel, not at
+  every message.** When a bridge is at a limit its operator set (such as
+  `BRIDGE_PEOPLE_MAX`), the person is told at most once per channel in the
+  platform's notice interval (10 minutes on most apps, a day on Signal);
+  later messages they send there are refused without a notice and logged.
 
 #### Added
 - **Switch's notices offer to invite the agents they name.** When Switch is
@@ -359,6 +380,13 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **Someone erased from a workspace is heard again when they next write**, on
+  a server with more than one replica. The replica holding their chat
+  connection kept the client the erasure deleted and dropped every message
+  from them until it restarted; it now notices the client is gone and gives
+  them a new one. An erasure cut off by a restart after deleting someone now
+  also finishes forgetting them on their platform when it resumes, where it
+  used to finish as if that had been done.
 - **One stuck box removal no longer holds up every other.** The box operator
   lets go of a removal that hasn't moved on for 15 minutes and logs
   `Box operator ALERT: removal of <namespace> stuck: <reason>`, naming the
@@ -7385,6 +7413,16 @@ version of their own to them without also giving them a release of their own.
   labelled WhatsApp in the rooms list.
 
 #### Added
+- **Signal in Connect a messaging app**, on a server that offers it. With
+  the official Switch app, scan a QR code with the team's phone before its
+  countdown runs out, then send the six-digit code the dialog shows to Note to
+  Self from that phone; the dialog can be closed before then, and the
+  connection keeps showing the code. With a signal-cli daemon of your own, a
+  guided form checks its address and secret, then lets you pick one of its
+  accounts or link a new phone to it there and then. A connection whose
+  daemon lost its account offers **Link again** on the Messaging apps card.
+  On a server too old for the guided form, Console asks for the daemon's
+  details itself.
 - **Everything new for the experimental providers shows only where a server
   turns on `additional_agent_providers`:** the key form on This computer and
   Meet switch-buddy, a login given to This computer (its controller is given

@@ -34,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core import messaging_platforms
 from switch_core.archived_workspace import is_archived
+from switch_core.bridges.collaboration import platforms
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.bridges.collaboration.error_kind import NETWORK_EXCEPTIONS
@@ -156,6 +157,12 @@ def _log_refusal(bridge_id: str, exc: BridgeStartRefused, *, holder: bool) -> No
             bridge_id,
             exc,
         )
+
+
+class AdapterStateNotSaved(RuntimeError):
+    """An adapter's state was not saved: this process does not surely hold
+    the bridge under the hold its adapter was started with, so another
+    process may hold it and be saving its own."""
 
 
 class BridgeWorkspaceArchived(ValueError):
@@ -605,12 +612,67 @@ class CollaborationBridgeLifecycleService:
     async def forget_human(
         self, bridge_id: str, external_user_id: str, transport_user_id: str
     ) -> None:
-        """Tell a running bridge that one of its people was erased. A bridge
-        that is not running has nothing in memory, and loads from the database
-        when it starts."""
+        """Tell a bridge that one of its people was erased: a running one
+        drops them from memory and forgets them on its platform side. One not
+        running here has nothing in memory, and loads from the database when
+        it starts, but its platform side may still keep them
+        (`keeps_people_on_platform`): an adapter built from its row, never
+        started, forgets them there. Raises when that can't be done."""
         bridge = self.get(bridge_id)
         if bridge is not None:
             await bridge.forget_human(external_user_id, transport_user_id)
+            return
+        if bridge_id in self._bridges:
+            raise ValueError(f"Bridge not found: {bridge_id}")
+        await self._forget_off_bridge(bridge_id, external_user_id)
+
+    async def _forget_off_bridge(self, bridge_id: str, external_user_id: str) -> None:
+        tenant_id = require_tenant_id()
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            row = await self._bridge_store.get(session, bridge_id)
+        if row is None:
+            logger.warning(
+                "Bridge %s no longer exists, so an erased identity was not "
+                "forgotten on its platform side",
+                bridge_id,
+            )
+            return
+        adapter_cls = self._adapter_registry.get(row.type)
+        config_cls = self._config_registry.get(row.type)
+        if adapter_cls is None or config_cls is None:
+            shipped = platforms.shipped_adapter(row.type)
+            if shipped is None:
+                raise ValueError(f"Unknown bridge type: {row.type}")
+            if shipped.keeps_people_on_platform:
+                raise RuntimeError(
+                    f"Bridge {bridge_id} is on {row.type}, which this server "
+                    "doesn't offer, so the identity could not be forgotten on its "
+                    "platform side"
+                )
+            logger.info(
+                "Bridge %s is on %s, which this server doesn't offer; its "
+                "platform side keeps nothing about an erased identity to forget",
+                bridge_id,
+                row.type,
+            )
+            return
+        if not adapter_cls.keeps_people_on_platform:
+            return
+        logger.info(
+            "Bridge %s is not running in this process; forgetting an erased "
+            "identity on its platform side without it",
+            bridge_id,
+        )
+        adapter = adapter_cls(  # type: ignore[call-arg]
+            config=config_cls.model_validate(row.connection_config or {})
+        )
+        adapter.set_listening(False)
+        adapter.set_tenant_id(tenant_id)
+        adapter.set_bridge_id(bridge_id)
+        adapter.set_outbound_policy(self._config.outbound_policy)
+        for listener in self._bridge_starting_listeners:
+            listener(adapter)
+        await adapter.forget_person(external_user_id)
 
     def get_adapter(self, bridge_id: str) -> PlatformAdapter | None:
         """The live adapter for a running bridge, if it is the bound tenant's,
@@ -624,7 +686,8 @@ class CollaborationBridgeLifecycleService:
     def add_bridge_starting_listener(
         self, listener: Callable[[PlatformAdapter], None]
     ) -> None:
-        """Be handed each bridge's adapter as it starts, before it runs.
+        """Be handed each bridge's adapter as it starts, before it runs, and
+        each adapter built only to forget an erased person (`forget_human`).
 
         For whatever the adapter needs from outside itself before its first
         move — a bridge on a shared connection is given that connection here,
@@ -1008,8 +1071,28 @@ class CollaborationBridgeLifecycleService:
         adapter_cls = self._adapter_registry.get(bridge_type)
         if adapter_cls is None:
             return
-        wanted_resource = adapter_cls.exclusive_resource(connection_config)
-        wanted_workspace = adapter_cls.claimed_workspace(connection_config)
+        await self.reject_held_claims(
+            bridge_type,
+            wanted_resource=adapter_cls.exclusive_resource(connection_config),
+            wanted_workspace=adapter_cls.claimed_workspace(connection_config),
+            exclude_bridge_id=exclude_bridge_id,
+        )
+
+    async def reject_held_claims(
+        self,
+        bridge_type: str,
+        *,
+        wanted_resource: str | None,
+        wanted_workspace: str | None,
+        exclude_bridge_id: str | None,
+    ) -> None:
+        """`reject_claim_conflict` for claims the caller already knows, as
+        the adapter would declare them: for asking before there is a whole
+        connection config, as a Signal daemon is checked before an account
+        on it is picked. The same refusals, in the same words.
+
+        Raises `BridgeClaimConflict`.
+        """
         if wanted_resource is None and wanted_workspace is None:
             return
         holder = (
@@ -1451,6 +1534,13 @@ class CollaborationBridgeLifecycleService:
             adapter.set_holder_relay(
                 lambda request: self._relay_to_holder(bridge_id, request)
             )
+            if adapter_cls.persists_adapter_state:
+                adapter.set_adapter_state(bridge.adapter_state)
+                adapter.set_adapter_state_persister(
+                    lambda state: self._persist_adapter_state(
+                        bridge_id, tenant_id, fence, adapter, state
+                    )
+                )
             adapter.set_max_attachment_bytes(self._config.agent_media_max_bytes)
             adapter.set_third_party_avatars(self._config.third_party_avatars_enabled)
             adapter.set_gateway_public_url(self._config.gateway_public_url)
@@ -1625,6 +1715,53 @@ class CollaborationBridgeLifecycleService:
             await self._bridge_store.set_service_url(session, bridge_id, service_url)
             await session.commit()
 
+    async def _persist_adapter_state(
+        self,
+        bridge_id: str,
+        tenant_id: str,
+        fence: Fence | None,
+        adapter: PlatformAdapter,
+        state: dict[str, object],
+    ) -> None:
+        """Save what a bridge's adapter keeps between runs (`adapter_state`),
+        only from `adapter` while it is the bridge's running one, and only
+        while this process surely holds the bridge under `fence`, the hold
+        that adapter was started with. A quiet copy, one whose hold lapsed or
+        was replaced, or an adapter stopped or rebuilt since, would overwrite
+        what the holder's running adapter saved. Checked before the row is
+        locked and again before the commit, and raises `AdapterStateNotSaved`
+        when either fails.
+
+        Called from inside the adapter's own task, which binds nothing, so the
+        bridge's tenant is carried here explicitly rather than inherited."""
+        self._require_hold_for_adapter_state(bridge_id, fence, adapter)
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            await self._bridge_store.set_adapter_state(session, bridge_id, state)
+            self._require_hold_for_adapter_state(bridge_id, fence, adapter)
+            await session.commit()
+
+    def _require_hold_for_adapter_state(
+        self, bridge_id: str, fence: Fence | None, adapter: PlatformAdapter
+    ) -> None:
+        if fence is None:
+            raise AdapterStateNotSaved(
+                f"Bridge {bridge_id} runs quietly in this process, so its "
+                "adapter's state is saved by the process that holds it"
+            )
+        running = self._bridges.get(bridge_id)
+        if running is None or running.adapter is not adapter:
+            raise AdapterStateNotSaved(
+                f"This adapter of bridge {bridge_id} was stopped or rebuilt, so "
+                "its state was not saved"
+            )
+        if self._owned.fence(bridge_id) != fence or not self._owned.surely_holds(
+            bridge_id
+        ):
+            raise AdapterStateNotSaved(
+                f"This process may no longer hold bridge {bridge_id}, so its "
+                "adapter's state was not saved"
+            )
+
     async def _persist_channel_team(
         self, bridge_id: str, tenant_id: str, channel_id: str, team_id: str
     ) -> None:
@@ -1773,22 +1910,31 @@ class CollaborationBridgeLifecycleService:
                 self._tasks.pop(bridge_id, None)
                 self._held_resources.pop(bridge_id, None)
                 self._running_workspaces.pop(bridge_id, None)
+                # Before anything is awaited: a start of the same bridge in
+                # the meantime records its own, which this must not undo. A
+                # failure before the adapter came up never connected at all.
+                self._connected.discard(bridge_id)
+                adapter_cls = self._running_adapter_classes.pop(bridge_id, None)
                 # The adapter may already have asked to be served before the
                 # failure, so a crash that leaves the endpoint registered
                 # leaves presses being handled by a bridge that is not running.
                 endpoint = self._callback_endpoints.pop(bridge_id, None)
                 if endpoint is not None:
                     await endpoint.withdraw()
-                # A failure before the adapter came up never connected at all.
-                self._connected.discard(bridge_id)
+                # What the bridge started, its platform connection above all,
+                # would otherwise run on beside the bridge tried in its place.
+                try:
+                    await collaboration_core.stop()
+                except Exception:
+                    logger.exception(
+                        "Could not stop bridge %s after it crashed", bridge_id
+                    )
                 # Resolved here rather than inside the argument lists below,
                 # for the reason `start` gives: an expression there runs
                 # outside `emit_safely`'s guard, and this one is on the path of
                 # a task nobody awaits, where anything it raised would surface
                 # only as "Task exception was never retrieved" at collection.
-                reason = _failure_reason(
-                    exc, self._running_adapter_classes.pop(bridge_id, None)
-                )
+                reason = _failure_reason(exc, adapter_cls)
                 if _is_passing(exc, reason):
                     self._retry_after_crash(bridge_id)
                 if workspace_consumer is None:

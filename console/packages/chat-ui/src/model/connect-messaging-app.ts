@@ -84,6 +84,11 @@ const FIELD_LABELS: Record<string, Readonly<Record<string, string>>> = {
     user_refresh_token: 'OAuth refresh token',
     slash_command_map: 'Slash command map',
   },
+  signal: {
+    daemon_url: 'Daemon address',
+    daemon_secret: 'Daemon secret',
+    account: 'Signal account',
+  },
 };
 
 /** The platform's fields, labelled in plain words, with the ones the form
@@ -206,26 +211,31 @@ export function publicAddressMissing(
 }
 
 /** The platforms whose own-app setup is walked through step by step. */
-export const GUIDED_PLATFORMS = ['slack'] as const;
+export const GUIDED_PLATFORMS = ['slack', 'signal'] as const;
 export type GuidedPlatform = (typeof GUIDED_PLATFORMS)[number];
 
 export function isGuidedPlatform(key: string | null | undefined): key is GuidedPlatform {
   return GUIDED_PLATFORMS.includes(key as GuidedPlatform);
 }
 
-/** The tokens the guide needs, asked for as required whatever the schema says:
- * on a server's own app they are, even where a shared app makes them optional. */
+/** The fields the guide needs, asked for as required whatever the schema says:
+ * on a server's own app they are, even where a shared app makes them optional.
+ * A Signal daemon's secret stays optional: a daemon on a host the operator
+ * allows may have none, and the guide's check says when one is needed. */
 export const GUIDE_REQUIRED_FIELDS: Record<GuidedPlatform, readonly string[]> = {
   slack: ['bot_token', 'app_token'],
+  signal: ['daemon_url', 'account'],
 };
 
 /** The fields the guide fills in itself, which the form does not ask for. */
 export const GUIDE_FILLED_FIELDS: Record<GuidedPlatform, readonly string[]> = {
   slack: ['workspace_id'],
+  signal: ['account'],
 };
 
 /** The fields the guide asks for itself, each in the step that says where to
  * find it, so the form does not ask for them again below. */
 export const GUIDE_ASKED_FIELDS: Record<GuidedPlatform, readonly string[]> = {
   slack: ['bot_token', 'app_token'],
+  signal: ['daemon_url', 'daemon_secret'],
 };

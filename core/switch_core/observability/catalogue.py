@@ -525,8 +525,12 @@ MESSAGING_EVENTS_IGNORED = _spec(
     "{event}",
     "Authentic webhook events from a workspace nobody installed the app into, "
     "on a platform where that is routine — a shared bot sitting in chats "
-    "nobody claimed. Counted rather than logged so that the drops which are "
-    "real losses, each reported where its cause is known, are not buried.",
+    'nobody claimed (`reason` "unowned") — and activity in a channel with no '
+    "room from someone who is not a linked member, on a platform where anyone "
+    "can reach the app and only a member's makes a room (`reason` "
+    '"not_linked_member"). Counted rather than warned about so that the drops '
+    "which are real losses, each reported where its cause is known, are not "
+    "buried.",
     "platform",
     "reason",
 )
@@ -1038,6 +1042,44 @@ WORKOS_LINK_FAILED = _spec(
     "sum",
     "{failure}",
     "WorkOS organizations that sign-in could not read or link.",
+)
+
+
+# ── The official Signal app's daemon ─────────────────────────────────────────
+# Reported only by the process running the daemon's upkeep
+# (`bridges/collaboration/signal/upkeep.py`), and only on a server with
+# SIGNAL_DAEMON_URL set: no reading means nobody runs it. One process runs it
+# at a time, so read with max, which also covers the moment it changes hands.
+SIGNAL_DAEMON_REACHABLE = _spec(
+    "switch.signal.daemon.reachable",
+    "gauge",
+    "1",
+    "1 when the server's Signal daemon answered the last health check, 0 when "
+    "it did not. While it is 0 no workspace on the official Signal app sends "
+    "or receives. Checked every few minutes.",
+)
+SIGNAL_ACCOUNTS_MISSING = _spec(
+    "switch.signal.accounts.missing",
+    "gauge",
+    "{account}",
+    "Installed Signal accounts the server's daemon did not list at the last "
+    "health check. One missing at one check may be an account that failed to "
+    "load as the daemon started; its workspace is told to link it again if it "
+    "is still missing at the next. An account the upkeep deleted because its "
+    "phone never confirmed it is not counted. Only reported while the daemon "
+    "answers.",
+)
+# `reason` is `abandoned_link` (linked by a flow that ended with no install),
+# `unconfirmed` (never confirmed from its phone in time) or `delete_on_sight`
+# (ended by Switch when the daemon could not delete it, and deleted on asking
+# again while the daemon left it out).
+SIGNAL_ACCOUNTS_DELETED = _spec(
+    "switch.signal.accounts.deleted",
+    "sum",
+    "{account}",
+    "Signal accounts the daemon's upkeep deleted from the server's daemon, by "
+    "`reason`.",
+    "reason",
 )
 
 
@@ -1768,6 +1810,9 @@ CATALOGUE: dict[str, MetricSpec] = {
         WORKOS_ORGANIZATION_DELETED,
         WORKOS_WORKSPACE_SETUP_FAILED,
         WORKOS_LINK_FAILED,
+        SIGNAL_DAEMON_REACHABLE,
+        SIGNAL_ACCOUNTS_MISSING,
+        SIGNAL_ACCOUNTS_DELETED,
         RETENTION_LAST_SUCCESS_AGE,
         RETENTION_FAILURES,
         HEALTH_CHECK,

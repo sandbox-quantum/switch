@@ -81,6 +81,7 @@ function bridge(id: string, displayName: string): RemoteBridge {
     directorySearchSupported: true,
     directorySearchHint: 'Your name or handle',
     attention: null,
+    attentionAction: null,
     teamPlacementSupported: false,
     channelIdsRefused: null,
     privateChannels: null,
@@ -89,6 +90,7 @@ function bridge(id: string, displayName: string): RemoteBridge {
     receivesWebhooks: false,
     webhookUrl: null,
     commands: {},
+    keepsRoomsOnDelete: false,
   };
 }
 

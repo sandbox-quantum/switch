@@ -9,6 +9,13 @@ import {
   type DefaultRoutingJson,
 } from '@switch-console/chat-ui/client/decision-routing-wire';
 import {
+  deviceLinkBody,
+  deviceLinkFromJson,
+  deviceLinkRefusal,
+  deviceLinkStartedFromJson,
+  signalDaemonCheckedFromJson,
+} from '@switch-console/chat-ui/client/device-links-wire';
+import {
   roomRouting,
   type RoomAutoRouteJson,
   type RoomRoutingJson,
@@ -36,6 +43,13 @@ import type {
   RoomRoutingState,
   RoomTriageState,
 } from '@switch-console/chat-ui/contracts/room-settings';
+import type {
+  DeviceLink,
+  DeviceLinkStart,
+  DeviceLinkTarget,
+  OwnDaemon,
+  SignalDaemonChecked,
+} from '@switch-console/chat-ui/contracts/switch-servers';
 import type { SignInOperation } from '@switch-console/chat-ui/model/browser-sign-in';
 import {
   type CloudUpdateOutcome,
@@ -2684,6 +2698,9 @@ type BridgeJson = {
   // bridge behaved before either existed.
   attention?: string | null;
   team_placement_supported?: boolean;
+  // Absent on a server predating it, which offered nothing to do about an
+  // attention from here.
+  attention_action?: 'link_again' | 'link_again_own_daemon' | null;
   channel_ids_refused?: string | null;
   // Both absent on a server predating them, which could make a private
   // channel on every platform but Teams; see `RemoteBridge.privateChannels`.
@@ -2696,7 +2713,14 @@ type BridgeJson = {
   webhook_url?: string | null;
   // Absent on a server predating it; Console then spells commands itself.
   commands?: Record<string, string>;
+  // Absent on a server predating it, which deleted every bridge's rooms.
+  keeps_rooms_on_delete?: boolean;
 };
+
+/** The button the server offers for an attention, or none for one this build does not know. */
+function attentionAction(value: string | null | undefined): RemoteBridge['attentionAction'] {
+  return value === 'link_again' || value === 'link_again_own_daemon' ? value : null;
+}
 
 function mapBridge(b: BridgeJson): RemoteBridge {
   const channelCreationSupported = b.channel_creation_supported ?? true;
@@ -2715,6 +2739,7 @@ function mapBridge(b: BridgeJson): RemoteBridge {
     directorySearchSupported: b.directory_search_supported ?? true,
     directorySearchHint: b.directory_search_hint ?? DEFAULT_DIRECTORY_SEARCH_HINT,
     attention: b.attention ?? null,
+    attentionAction: attentionAction(b.attention_action),
     teamPlacementSupported: b.team_placement_supported ?? false,
     channelIdsRefused: b.channel_ids_refused ?? null,
     privateChannels: b.private_channels_supported ?? null,
@@ -2723,6 +2748,7 @@ function mapBridge(b: BridgeJson): RemoteBridge {
     receivesWebhooks: b.receives_webhooks ?? false,
     webhookUrl: b.webhook_url ?? null,
     commands: b.commands ?? {},
+    keepsRoomsOnDelete: b.keeps_rooms_on_delete ?? false,
   };
 }
 
@@ -2741,13 +2767,14 @@ export async function fetchBridges(server: SwitchServer): Promise<RemoteBridge[]
 /**
  * What this deployment's own messaging apps offer the signed-in user: the
  * platforms a workspace admin can install with the platform's OAuth consent
- * screen instead of registering an app and pasting its tokens, and the ones
- * whose chats are connected one at a time with a link or code. Both empty on
- * a deployment that registered no app.
+ * screen instead of registering an app and pasting its tokens, the ones
+ * whose chats are connected one at a time with a link or code, and the ones
+ * linked as a device of the team's phone. All empty on a deployment that
+ * registered no app.
  *
  * A 404 is a server from before the route existed, and a missing `claimable`
- * one from before claim-based apps; either has nothing of that kind to offer,
- * so it answers empty rather than failing the connect dialog.
+ * or `linkable` one from before that kind of app; either has nothing of that
+ * kind to offer, so it answers empty rather than failing the connect dialog.
  */
 export async function fetchMessagingApps(server: SwitchServer): Promise<MessagingApps> {
   let res: Response;
@@ -2755,13 +2782,14 @@ export async function fetchMessagingApps(server: SwitchServer): Promise<Messagin
     res = await gatewayFetch(server, '/messaging-apps', { authenticated: true });
   } catch (cause) {
     if (cause instanceof GatewayError && cause.status === 404) {
-      return { installable: [], claimable: [] };
+      return { installable: [], claimable: [], linkable: [] };
     }
     throw cause;
   }
   const json = (await res.json()) as {
     platforms: string[];
     claimable?: { platform: string; connected: boolean; can_add_chat: boolean }[];
+    linkable?: string[];
   };
   return {
     installable: json.platforms,
@@ -2770,7 +2798,108 @@ export async function fetchMessagingApps(server: SwitchServer): Promise<Messagin
       connected: c.connected,
       canAddChat: c.can_add_chat,
     })),
+    linkable: json.linkable ?? [],
   };
+}
+
+function linksPath(platform: string): string {
+  return `/messaging-apps/${encodeURIComponent(platform)}/links`;
+}
+
+/**
+ * Start linking a phone to `platform` (`POST /messaging-apps/{platform}/links`)
+ * on the daemon `target` names: the deployment's own, the workspace's own, or
+ * the one an own connection already uses. The server waits for the daemon to make a code, so the
+ * call is given the long timeout. A refusal the person can act on — another
+ * link under way, too many this hour, the daemon refusing or unreachable —
+ * comes back as such; any other failure raises.
+ */
+export async function beginMessagingAppLink(
+  server: SwitchServer,
+  platform: string,
+  target: DeviceLinkTarget
+): Promise<DeviceLinkStart> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(server, linksPath(platform), {
+      authenticated: true,
+      method: 'POST',
+      body: deviceLinkBody(target),
+      long: true,
+    });
+  } catch (cause) {
+    if (cause instanceof GatewayError && cause.kind === 'http' && cause.status !== undefined) {
+      const refusal = deviceLinkRefusal(cause.status, parsedBody(cause.body));
+      if (refusal !== null) return refusal;
+    }
+    throw cause;
+  }
+  return {
+    kind: 'started',
+    link: deviceLinkStartedFromJson(await res.json(), res.headers.get('date')),
+  };
+}
+
+/** Where a link has got to (`GET /messaging-apps/{platform}/links/{id}`). */
+export async function fetchMessagingAppLink(
+  server: SwitchServer,
+  platform: string,
+  linkId: string
+): Promise<DeviceLink> {
+  const res = await gatewayFetch(server, `${linksPath(platform)}/${encodeURIComponent(linkId)}`, {
+    authenticated: true,
+  });
+  return deviceLinkFromJson(await res.json());
+}
+
+/**
+ * Stop a link (`DELETE /messaging-apps/{platform}/links/{id}`): the server no
+ * longer waits on its code, though the daemon may still finish a scan already
+ * under way for a little while.
+ */
+export async function cancelMessagingAppLink(
+  server: SwitchServer,
+  platform: string,
+  linkId: string
+): Promise<void> {
+  await gatewayFetch(server, `${linksPath(platform)}/${encodeURIComponent(linkId)}`, {
+    authenticated: true,
+    method: 'DELETE',
+  });
+}
+
+/**
+ * Whether a workspace's own signal-cli daemon answers, its version and the
+ * accounts it holds; null from a server that predates the check. A refusal
+ * (unreachable, a wrong secret, too old, started for one account) raises with
+ * the server's sentence. Do not log the secret.
+ *
+ * Given the long timeout: the server waits a while for a daemon that does not
+ * answer before it says so, and the default timeout could give up first and
+ * blame the Switch server instead.
+ */
+export async function checkSignalDaemon(
+  server: SwitchServer,
+  daemon: OwnDaemon
+): Promise<SignalDaemonChecked | null> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(server, '/collaborations/setup/signal/check', {
+      authenticated: true,
+      method: 'POST',
+      body: { daemon_url: daemon.daemonUrl, daemon_secret: daemon.daemonSecret },
+      long: true,
+    });
+  } catch (error) {
+    // FastAPI's own answer for a route it does not have. The route's own 404
+    // ("This server does not offer Signal.") says more, and is raised.
+    if (error instanceof GatewayError && error.status === 404 && error.detail === 'Not Found') {
+      return null;
+    }
+    if (error instanceof GatewayError && error.detail) throw new Error(error.detail);
+    throw error;
+  }
+  return signalDaemonCheckedFromJson(await res.json());
 }
 
 /**
@@ -2944,7 +3073,7 @@ export async function checkSlackTokens(
 async function ownAppCheck(
   server: SwitchServer,
   path: string,
-  body: Record<string, string>
+  body: Record<string, string | null>
 ): Promise<Response> {
   try {
     return await gatewayFetch(server, path, { authenticated: true, method: 'POST', body });
@@ -3051,7 +3180,7 @@ export async function deleteBridge(
       authenticated: true,
       method: 'DELETE',
     });
-    return { kind: 'deleted' };
+    return { kind: 'deleted', leftBehind: null };
   } catch (cause) {
     if (cause instanceof GatewayError) {
       if (cause.kind === 'unauthorized') return { kind: 'unauthenticated' };
@@ -3278,11 +3407,15 @@ export async function fetchMessagingAppInstalls(
 export async function deleteMessagingAppInstall(
   server: SwitchServer,
   installId: string
-): Promise<void> {
-  await gatewayFetch(server, `/messaging-apps/installs/${encodeURIComponent(installId)}`, {
-    authenticated: true,
-    method: 'DELETE',
-  });
+): Promise<{ leftBehind: string | null }> {
+  const res = await gatewayFetch(
+    server,
+    `/messaging-apps/installs/${encodeURIComponent(installId)}`,
+    { authenticated: true, method: 'DELETE' }
+  );
+  // Absent on a server predating it.
+  const json = (await res.json()) as { left_behind?: string | null };
+  return { leftBehind: json.left_behind ?? null };
 }
 
 /** The gateway `IdentityClaimant` wire shape. `verified` is absent from a

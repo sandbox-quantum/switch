@@ -822,6 +822,15 @@ export type RemoteBridge = {
    */
   attention: string | null;
   /**
+   * What resolves `attention` from here, as the server says, for a connection
+   * linked as a device of a phone (Signal) whose account has to be linked
+   * again: `link_again` on the server's own app, `link_again_own_daemon` on
+   * the workspace's own daemon, which links into this connection. Null for
+   * anything else — the phone's confirmation or a captcha included, which a
+   * new link would not resolve — and on a server predating the field.
+   */
+  attentionAction: 'link_again' | 'link_again_own_daemon' | null;
+  /**
    * True only for a running bridge on Switch's distributed Microsoft Teams
    * app — the one installed by a Microsoft admin approving Switch's own app,
    * rather than a workspace pasting in its own bot credentials. Drives
@@ -868,6 +877,13 @@ export type RemoteBridge = {
    * Empty on a server predating the field.
    */
   commands: Record<string, string>;
+  /**
+   * Whether deleting it keeps its rooms in Switch, no longer linked to the
+   * platform, with their messages up to then deleted 30 days later, rather
+   * than deleting them: a Signal connection made by an earlier release.
+   * False on a server predating the field, which deleted them.
+   */
+  keepsRoomsOnDelete: boolean;
 };
 
 /**
@@ -889,6 +905,8 @@ export type MessagingApps = {
   /** Platforms installed with a consent screen. Empty for anyone but an admin. */
   installable: string[];
   claimable: ClaimablePlatform[];
+  /** Platforms linked as a device of the team's phone (Signal). Empty for anyone but an admin. */
+  linkable: string[];
 };
 
 /**
@@ -1056,12 +1074,16 @@ export type DeleteBridgeParams = {
  * — the gateway deletes the rooms first — so this is not the inverse of
  * attaching one, and a caller must have said so before asking.
  *
+ * `leftBehind` is what disconnecting left that the server hasn't removed, in
+ * its words for the admin (an account on a daemon whose app is turned off
+ * here, or one the daemon couldn't load to delete), or null when nothing is.
+ *
  * `not-found` is its own case rather than a success: a bridge that is already
  * absent is usually another operator's deletion, and reporting it as done hides
  * a mistyped id just as effectively.
  */
 export type DeleteBridgeResult =
-  | { kind: 'deleted' }
+  | { kind: 'deleted'; leftBehind: string | null }
   | { kind: 'unauthenticated' }
   | { kind: 'forbidden' }
   | { kind: 'not-found' }

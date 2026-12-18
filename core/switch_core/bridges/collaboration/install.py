@@ -354,6 +354,14 @@ class MessagingAppInstaller(ABC):
     #: removes it, by deleting it.
     installs_by_claim: ClassVar[bool] = False
 
+    #: Whether a workspace is installed by linking Switch as a device of the
+    #: phone that holds its account (`device_links.py`), with no consent
+    #: screen and no bot to add. A linked install is one connection, an
+    #: admin's, like an OAuth install, so everything that tells the two
+    #: apart from a claim treats it as OAuth; what differs is how it begins
+    #: and that `release` runs on every disconnect.
+    installs_by_link: ClassVar[bool] = False
+
     #: Whether events from workspaces nobody has installed are routine here.
     #: Off for a platform whose app is only ever in workspaces that installed
     #: it, so such an event is worth a warning each time. On for one whose app
@@ -526,17 +534,21 @@ class MessagingAppInstaller(ABC):
         """
         return None
 
-    async def release(self, *, external_workspace_id: str) -> None:
+    async def release(self, *, external_workspace_id: str) -> str | None:
         """Take the app out of a workspace whose install is being disconnected.
 
         The counterpart of `revoke` for a platform with no per-install token,
         called only when the install's bridge is not running to do it itself
         (`PlatformAdapter.withdraw`) — or, for a platform that `installs_by_claim`,
         always, since its bridge serves the tenant's other workspaces and is not
-        removed with this one. A no-op where there is nothing on
+        removed with this one. For one that `installs_by_link`, always too:
+        what it lets go of is the account's keys, and a failure there must
+        refuse the disconnect, where `withdraw` failing is only logged. So it
+        must be safe to run twice. A no-op where there is nothing on
         the platform to undo. Best effort: raise `MessagingInstallError` to
         say what was left behind, and the disconnect is refused so it can be
-        tried again.
+        tried again. What it left that need not refuse the disconnect, in
+        words for whoever ended the install, it returns; None when nothing.
         """
         return None
 
@@ -684,6 +696,13 @@ class MessagingAppInstaller(ABC):
         """
 
 
+#: The platforms installed by linking a phone (`installs_by_link`), named
+#: here as well as on their installers: an install linked while this server
+#: ran the platform's app outlives that app being turned off, and is still
+#: ended without its installer (`MessagingInstallerRegistry.gone_by_link`).
+LINKED_PLATFORMS = frozenset({"signal"})
+
+
 class MessagingInstallerRegistry:
     """The installers this deployment has app credentials for.
 
@@ -715,3 +734,10 @@ class MessagingInstallerRegistry:
 
     def platforms(self) -> list[str]:
         return sorted(self._installers)
+
+    def gone_by_link(self, platform: str) -> bool:
+        """Whether `platform` is installed by linking a phone and this server
+        no longer runs its app. Its installs still end, with nothing to let
+        go of the account with: the daemon that held it is not this
+        server's any more."""
+        return platform not in self._installers and platform in LINKED_PLATFORMS

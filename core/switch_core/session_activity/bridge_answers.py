@@ -1,7 +1,9 @@
 """Answers to request cards, given on a platform, recorded against the request.
 
 The inbound half of `bridge_publisher`. A press carries the card's token and
-the option; a typed answer names the card by its handle (`A3 yes`, `A3 q1=2
+the option, or, on a platform whose vote cannot carry a token (a Signal poll,
+which is the card's own post), the positions voted for, and the card is found
+by its post; a typed answer names the card by its handle (`A3 yes`, `A3 q1=2
 q2=use staging`), or is a bare "yes" / "no" as the first reply to an approval
 card, or is one option of a single-question card, word for word or by number,
 replied in that card's thread. Either resolves to one `approval_request_posts` row, and from there to
@@ -10,7 +12,9 @@ open, unexpired, fits what was asked, and from someone who may address the
 agent.
 
 `None` from either entry point means the event is not an answer to a card
-of this kind, and the caller carries on with whatever else it might be.
+of this kind, and the caller carries on with whatever else it might be. A
+vote with no token whose poll names no card is refused instead: nothing else
+takes a vote up.
 """
 
 from __future__ import annotations
@@ -63,6 +67,12 @@ from switch_core.sessions.errors import SessionError
 logger = logging.getLogger(__name__)
 
 _NO_IDENTITY = "Switch does not know who this account belongs to"
+_UNKNOWN_POLL = "Switch no longer knows what that poll asked"
+#: Said in a direct chat only, the one place a link prompt's poll is sent.
+_UNKNOWN_POLL_DIRECT = (
+    f"{_UNKNOWN_POLL}. If you were linking this account, start again in "
+    "Switch, or use the code it shows"
+)
 
 
 @dataclass(frozen=True)
@@ -91,6 +101,44 @@ def _picked(form: dict[str, Any], picked: list[str]) -> RequestResult | Unanswer
     return resolve_picked_positions(form, [int(value) for value in picked])
 
 
+def _voted_on(interaction: InboundInteraction) -> str | None:
+    """The post a vote with no token was cast on, where the card is that post
+    (a Signal poll): the picks control, with positions and no token. None for
+    every other press, which names its card by its token."""
+    if (
+        interaction.action_id != PICKS_ACTION
+        or interaction.value
+        or not interaction.picked
+    ):
+        return None
+    return interaction.message_ref
+
+
+def _takes_several(form: dict[str, Any]) -> bool:
+    """Whether the card asks one question that takes as many options as
+    apply, the one card a list of ticks answers (`resolve_picked_positions`)."""
+    questions = form.get("questions") if form.get("kind") == "questions" else None
+    return (
+        isinstance(questions, list)
+        and len(questions) == 1
+        and isinstance(questions[0], dict)
+        and bool(questions[0].get("multiSelect"))
+    )
+
+
+def _voted(form: dict[str, Any], picked: list[str]) -> RequestResult | Unanswerable:
+    """The answer a vote on the card's own post comes to: on a card that
+    takes one option, a single position, as a press on it would be; on one
+    that takes several, the positions ticked (`_picked`). Several positions on
+    a card that takes one are refused there."""
+    if len(picked) != 1 or _takes_several(form):
+        return _picked(form, picked)
+    [value] = picked
+    if not (value.isascii() and value.isdecimal()):
+        return Unanswerable("that vote named something the card did not offer")
+    return resolve_pressed_position(form, int(value))
+
+
 class ApprovalAnswers:
     def __init__(
         self,
@@ -100,12 +148,14 @@ class ApprovalAnswers:
         session_factory: async_sessionmaker[AsyncSession],
         identify: Callable[[InboundActor], Awaitable[str | None]],
         is_first_reply: Callable[[str, str, str], Awaitable[bool]],
+        is_direct_chat: Callable[[str], bool],
     ) -> None:
         self._bridge_id = bridge_id
         self._service = service
         self._sessions = session_factory
         self._identify = identify
         self._is_first_reply = is_first_reply
+        self._is_direct_chat = is_direct_chat
         self._posts = ApprovalRequestPostStore()
         self._approvals = ApprovalRequestStore()
         self._noticed: set[tuple[str, str, str]] = set()
@@ -119,11 +169,19 @@ class ApprovalAnswers:
             pressed = parse_answer_position(interaction.action_id)
         if pressed is None and not picks:
             return None
+        voted_on = _voted_on(interaction)
         async with tenant_session(self._sessions, require_tenant_id()) as db:
-            post = await self._posts.get_by_token(
-                db, self._bridge_id, interaction.value
-            )
+            if voted_on is not None:
+                post = await self._posts.get_by_post(
+                    db, self._bridge_id, interaction.channel_id, voted_on
+                )
+            else:
+                post = await self._posts.get_by_token(
+                    db, self._bridge_id, interaction.value
+                )
             if post is None:
+                if voted_on is not None:
+                    return self._unknown_poll(interaction, voted_on)
                 return None
             row = await self._request_of(db, post)
         if (
@@ -149,9 +207,33 @@ class ApprovalAnswers:
             answer = resolve_pressed_option(form, pressed)
         elif pressed is not None:
             answer = resolve_pressed_position(form, pressed)
+        elif voted_on is not None:
+            answer = _voted(form, interaction.picked)
         else:
             answer = _picked(form, interaction.picked)
         return await self._answer(interaction, post, answer)
+
+    def _unknown_poll(self, interaction: InboundInteraction, poll_ref: str) -> Refused:
+        """A vote on one of the app's polls that names no card: the poll was
+        a link prompt, whose token only the process that sent it held, or a
+        card no longer kept. Nothing else will take it up, so the voter is
+        told it changed nothing rather than left waiting; how to link again
+        only in a direct chat, where a link prompt is sent."""
+        logger.warning(
+            "A vote on poll %s in %s on bridge %s matches no card, and its token "
+            "is no longer known (a restart, or another process sent it); "
+            "telling the voter nothing changed.",
+            poll_ref,
+            interaction.channel_id,
+            self._bridge_id,
+        )
+        return Refused(
+            reason=_UNKNOWN_POLL_DIRECT
+            if self._is_direct_chat(interaction.channel_id)
+            else _UNKNOWN_POLL,
+            handle=None,
+            card_ref=poll_ref,
+        )
 
     async def for_text(self, message: InboundMessage) -> Answered | Refused | None:
         if message.sender_is_app:

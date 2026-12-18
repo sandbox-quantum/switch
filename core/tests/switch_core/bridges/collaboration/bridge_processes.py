@@ -86,6 +86,7 @@ TIMEOUT = 10.0
 CHAT = "fakechat"
 LOUD_CHAT = "loudchat"
 READING_CHAT = "readingchat"
+KEEPING_CHAT = "keepingchat"
 CHANNEL = "C1"
 
 
@@ -116,6 +117,8 @@ class Platform:
         # When set, an adapter that has opened its connection waits for it
         # before its start returns, as Discord's does while it syncs commands.
         self.start_gate: asyncio.Event | None = None
+        # The people a copy of the bridge was told to forget, by platform id.
+        self.forgotten: list[str] = []
 
     async def say(self, *, user_id: str, text: str, ref: str) -> None:
         """Someone writes in the channel. Every open connection hears it, as
@@ -229,6 +232,9 @@ class Chat(PlatformAdapter):
         assert self._on_command is not None
         await self._on_command(command)
 
+    async def forget_person(self, external_user_id: str) -> None:
+        self.platform.forgotten.append(external_user_id)
+
     async def send_message(
         self,
         channel_id: str,
@@ -321,6 +327,13 @@ class LoudChat(Chat):
     listens to it."""
 
     keeps_quiet_unless_listening: ClassVar[bool] = False
+
+
+class KeepingChat(Chat):
+    """A platform whose adapter keeps state of its own between runs (a stream
+    position, say) in the bridge's `adapter_state`."""
+
+    persists_adapter_state: ClassVar[bool] = True
 
 
 @dataclass
@@ -479,6 +492,7 @@ async def process_on(
     bridges.register_adapter(CHAT, Chat, ChatConfig)
     bridges.register_adapter(LOUD_CHAT, LoudChat, ChatConfig)
     bridges.register_adapter(READING_CHAT, ReadingChat, ChatConfig)
+    bridges.register_adapter(KEEPING_CHAT, KeepingChat, ChatConfig)
     bridges._room_service = RoomService(
         provisioning=provisioning,
         room_store=RoomStore(),

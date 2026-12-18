@@ -203,6 +203,11 @@
       "flags": []
     },
     {
+      "route": "DELETE /gateway/messaging-apps/{platform}/links/{link_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "DELETE /gateway/organizations/current/connector-apps/{service}",
       "auth": "session",
       "flags": []
@@ -808,6 +813,11 @@
     },
     {
       "route": "GET /gateway/messaging-apps/installs",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/messaging-apps/{platform}/links/{link_id}",
       "auth": "session",
       "flags": []
     },
@@ -1587,6 +1597,11 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/collaborations/setup/signal/check",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/collaborations/setup/slack/check",
       "auth": "session",
       "flags": []
@@ -1869,6 +1884,11 @@
     },
     {
       "route": "POST /gateway/messaging-apps/{platform}/install",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/messaging-apps/{platform}/links",
       "auth": "session",
       "flags": []
     },

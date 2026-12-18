@@ -15,6 +15,9 @@ import type {
   BridgeConfigField,
   ChatClaim,
   ClaimablePlatform,
+  DeviceLink,
+  DeviceLinkStart,
+  DeviceLinkTarget,
   MessagingAppOffers,
   MessagingAppType,
 } from '../contracts/switch-servers';
@@ -32,6 +35,7 @@ import {
   missingFieldsMessage,
   publicAddressMissing,
 } from '../model/connect-messaging-app';
+import { linkedAccountName } from '../model/device-link';
 import { Button } from '../primitives/button';
 import { Checkbox } from '../primitives/checkbox';
 import { DialogContentArea, DialogFooter, DialogHeader, DialogTitle } from '../primitives/dialog';
@@ -46,6 +50,7 @@ import {
   SelectValue,
 } from '../primitives/select';
 import type { CreateRoomQuery } from './create-room-options';
+import { LinkDevicePanel } from './link-device-panel';
 import type { BridgeIcons } from './messaging-app-selector';
 
 /** How often to look for the new connection while the person is on the platform's page. */
@@ -112,6 +117,8 @@ export type OwnAppGuideProps = {
   fields: readonly BridgeConfigField[];
   setField: (key: string, value: string | null) => void;
   setInput: (key: string, value: string | null) => void;
+  /** The server predates the guide: ask for the platform's own fields instead. */
+  unavailable: () => void;
 };
 
 /**
@@ -159,6 +166,18 @@ export type ConnectMessagingAppHost = {
    */
   appInstalled: (bridgeId: string) => void;
   beginChatClaim: (platform: string) => Promise<ChatClaim>;
+  /** `POST /messaging-apps/{platform}/links`, on the daemon `target` names. */
+  beginLink: (platform: string, target: DeviceLinkTarget) => Promise<DeviceLinkStart>;
+  /** `GET /messaging-apps/{platform}/links/{id}`. */
+  readLink: (platform: string, id: string) => Promise<DeviceLink>;
+  /** `DELETE /messaging-apps/{platform}/links/{id}`. */
+  cancelLink: (platform: string, id: string) => Promise<void>;
+  /**
+   * The dialog went away while a linked phone's connection was still
+   * starting: read the connections again for a while
+   * (`rereadWhileStarting`), so it shows up with its code without a reload.
+   */
+  leftWhileStarting: () => void;
   createBridge: (app: NewMessagingApp) => Promise<MessagingAppCreated>;
   /** Keeps the dialog open while a connect is under way. */
   setCloseGuard: (active: boolean) => void;
@@ -262,27 +281,41 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
   const claimable = (installableQuery.data?.claimable ?? []).filter(
     (c) => c.canAddChat && (platform === undefined || c.platform === platform)
   );
+  // Absent from a server that predates linked devices, which offers none.
+  const linkable = (installableQuery.data?.linkable ?? []).filter(
+    (p) => platform === undefined || p === platform
+  );
   const [useOwnApp, setUseOwnApp] = useState(false);
   // The platform whose link and code are on screen. From then on the dialog is
   // about that one chat.
   const [claimingPlatform, setClaimingPlatform] = useState<string | null>(null);
-  const offerInstall = (installable.length > 0 || claimable.length > 0) && !useOwnApp;
+  // The platform whose device-link code is on screen, which likewise takes the dialog over.
+  const [linkingPlatform, setLinkingPlatform] = useState<string | null>(null);
+  const takenOver = claimingPlatform !== null || linkingPlatform !== null;
+  const offerInstall =
+    (installable.length > 0 || claimable.length > 0 || linkable.length > 0) && !useOwnApp;
   const showForm = !offerInstall && !(isAdmin && installableQuery.isLoading);
 
   const types = useMemo(() => typesQuery.data ?? [], [typesQuery.data]);
   const selectedType = types.find((t) => t.key === typeKey) ?? null;
   const addressMissing = selectedType && publicAddressMissing(selectedType, host.serverUnreachable);
-  const guided = isGuidedPlatform(selectedType?.key) && hasWorkspace;
+  // A platform whose guide the server predates (its check route is missing)
+  // is asked for its own fields, as before there was a guide.
+  const [guideMissing, setGuideMissing] = useState<string | null>(null);
+  const guidedKey =
+    isGuidedPlatform(selectedType?.key) && selectedType.key !== guideMissing
+      ? selectedType.key
+      : null;
+  const guided = guidedKey !== null && hasWorkspace;
   // The guide asks for its tokens as required, whatever the schema says.
   const formFields = connectFormFields(
     selectedType?.key ?? '',
     selectedType?.fields ?? [],
-    isGuidedPlatform(selectedType?.key) ? GUIDE_REQUIRED_FIELDS[selectedType.key] : []
+    guidedKey !== null ? GUIDE_REQUIRED_FIELDS[guidedKey] : []
   );
   // What the guide fills in or asks for itself is not asked for again below it.
-  const guideFields = isGuidedPlatform(selectedType?.key)
-    ? [...GUIDE_FILLED_FIELDS[selectedType.key], ...GUIDE_ASKED_FIELDS[selectedType.key]]
-    : [];
+  const guideFields =
+    guidedKey !== null ? [...GUIDE_FILLED_FIELDS[guidedKey], ...GUIDE_ASKED_FIELDS[guidedKey]] : [];
   const visibleFields = formFields.filter((field) => !guideFields.includes(field.key));
   const setGuideField = useCallback((key: string, value: string | null) => {
     setConfig((prev) => {
@@ -332,9 +365,7 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
   // Only what the person can type is named: a field the guide fills in itself is reported by the guide.
   const missingMessage = missingFieldsMessage(
     formFields.filter(
-      (field) =>
-        !isGuidedPlatform(selectedType?.key) ||
-        !GUIDE_FILLED_FIELDS[selectedType.key].includes(field.key)
+      (field) => guidedKey === null || !GUIDE_FILLED_FIELDS[guidedKey].includes(field.key)
     ),
     config
   );
@@ -420,7 +451,9 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
         <DialogTitle>
           {claimingPlatform !== null
             ? `Add to ${platformLabel(claimingPlatform)}`
-            : `Connect a messaging app${host.serverName ? ` to ${host.serverName}` : ''}`}
+            : linkingPlatform !== null
+              ? `Connect ${platformLabel(linkingPlatform)}`
+              : `Connect a messaging app${host.serverName ? ` to ${host.serverName}` : ''}`}
         </DialogTitle>
       </DialogHeader>
       {awaitingWebhookSetup !== null ? (
@@ -459,15 +492,17 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
               {offerInstall && hasWorkspace && (
                 <>
                   <div className="flex flex-col gap-2">
-                    {claimingPlatform === null && (
+                    {!takenOver && (
                       <div className="mb-1">
                         <h3 className="text-sm font-medium">Connect with official Switch app</h3>
                         <p className="text-sm text-foreground-muted">
-                          Approve it on the platform’s own page, no tokens to copy.
+                          {installable.length === 0 && claimable.length === 0
+                            ? 'Link it from the phone that holds the account, no tokens to copy.'
+                            : 'Approve it on the platform’s own page, no tokens to copy.'}
                         </p>
                       </div>
                     )}
-                    {claimingPlatform === null &&
+                    {!takenOver &&
                       installable.map((platform) => (
                         <InstallAppPanel
                           key={platform}
@@ -477,7 +512,7 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
                         />
                       ))}
                     {claimable
-                      .filter((c) => claimingPlatform === null || c.platform === claimingPlatform)
+                      .filter((c) => !takenOver || c.platform === claimingPlatform)
                       .map((c) => (
                         <ConnectChatPanel
                           key={c.platform}
@@ -487,8 +522,19 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
                           onConnected={(bridge) => handleInstalled(c.platform, bridge)}
                         />
                       ))}
+                    {linkable
+                      .filter((p) => !takenOver || p === linkingPlatform)
+                      .map((p) => (
+                        <LinkAppPanel
+                          key={p}
+                          host={host}
+                          platform={p}
+                          onShown={() => setLinkingPlatform(p)}
+                          onConnected={(bridge) => handleInstalled(p, bridge)}
+                        />
+                      ))}
                   </div>
-                  {claimingPlatform === null && (
+                  {!takenOver && (
                     <button
                       type="button"
                       className="w-fit text-xs text-foreground-muted underline underline-offset-2 hover:text-foreground"
@@ -592,14 +638,22 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
                   </Field>
 
                   {guided &&
-                    isGuidedPlatform(selectedType.key) &&
+                    guidedKey !== null &&
                     host.renderOwnAppGuide({
-                      platform: selectedType.key,
+                      platform: guidedKey,
                       config,
                       fields: formFields,
                       setField: setGuideField,
                       setInput: setGuideInput,
+                      unavailable: () => setGuideMissing(guidedKey),
                     })}
+
+                  {guideMissing === selectedType.key && (
+                    <p role="note" className="text-xs text-foreground-muted">
+                      {capitalized(words.thisServer)} runs an older version that can’t check{' '}
+                      {platformLabel(selectedType.key)} details, so enter them below.
+                    </p>
+                  )}
 
                   {/* What a "bot token" is, and where to get one, lives in the
                   platform's setup guide: linked where the question arises. The
@@ -747,7 +801,7 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
           </DialogContentArea>
           <DialogFooter>
             <Button variant="outline" onClick={onClose} disabled={isSubmitting}>
-              {claimingPlatform !== null ? 'Close' : 'Cancel'}
+              {takenOver ? 'Close' : 'Cancel'}
             </Button>
             {showForm && (
               <ConfirmButton onClick={() => void handleSubmit()} disabled={!canSubmit}>
@@ -831,6 +885,7 @@ function InstallAppPanel({
       host={host}
       platform={platform}
       busy={phase.kind !== 'idle'}
+      disabled={false}
       onConnect={() => void start()}
     >
       {phase.kind === 'waiting' && (
@@ -877,12 +932,15 @@ function OfficialAppRow({
   host,
   platform,
   busy,
+  disabled,
   onConnect,
   children,
 }: {
   host: ConnectMessagingAppHost;
   platform: string;
   busy: boolean;
+  /** Not to be pressed yet, though nothing is under way: the server said to wait. */
+  disabled: boolean;
   onConnect: () => void;
   children: ReactNode;
 }) {
@@ -896,7 +954,7 @@ function OfficialAppRow({
           )}
           {label}
         </span>
-        <Button variant="ghost" size="sm" onClick={onConnect} disabled={busy}>
+        <Button variant="ghost" size="sm" onClick={onConnect} disabled={busy || disabled}>
           {busy ? 'Connecting…' : 'Connect'} <span className="sr-only">{label}</span>
         </Button>
       </div>
@@ -995,10 +1053,88 @@ function ConnectChatPanel({
       host={host}
       platform={platform}
       busy={phase.kind === 'starting'}
+      disabled={false}
       onConnect={() => void start()}
     >
       {error && <p className="text-xs text-destructive">{error}</p>}
     </OfficialAppRow>
+  );
+}
+
+const OFFICIAL: DeviceLinkTarget = { kind: 'official' };
+
+/**
+ * Connects the server's own app for a platform that is linked as a device of
+ * the team's phone (Signal): its row starts a link, and the code, the wait for
+ * the scan and the phone's confirmation then take the dialog over. The
+ * connection exists, and counts as installed, from the scan, as the server
+ * records it; it stays paused until the phone confirms it. Linking an account
+ * the workspace already connected puts it back into that connection, which
+ * is not an install, so connections that existed when the code was shown are
+ * not counted.
+ */
+function LinkAppPanel({
+  host,
+  platform,
+  onShown,
+  onConnected,
+}: {
+  host: ConnectMessagingAppHost;
+  platform: string;
+  onShown: () => void;
+  onConnected: (bridge: InstalledBridge) => void;
+}) {
+  const label = host.platformLabel(platform);
+  const known = useRef<Promise<ReadonlySet<string>> | null>(null);
+  const shown = () => {
+    known.current = host.listBridges().then((bridges) => new Set(bridges.map((b) => b.id)));
+    onShown();
+  };
+  const bridged = (bridgeId: string) => {
+    const before = known.current;
+    if (before === null) return;
+    void before.then(
+      (ids) => {
+        if (!ids.has(bridgeId)) host.appInstalled(bridgeId);
+      },
+      (cause: unknown) => {
+        console.warn(
+          'Could not tell whether a linked connection is new, so it was not counted as an install',
+          cause
+        );
+      }
+    );
+  };
+  const done = (link: DeviceLink) => {
+    if (link.bridgeId === null) return;
+    onConnected({
+      bridgeId: link.bridgeId,
+      displayName: link.account === null ? label : linkedAccountName(link.account, label),
+    });
+  };
+  return (
+    <LinkDevicePanel
+      host={host}
+      platform={platform}
+      target={OFFICIAL}
+      onShown={shown}
+      onBridge={bridged}
+      onLinked={() => {}}
+      onLeftStarting={host.leftWhileStarting}
+      onDone={done}
+      onCancel={null}
+      renderStart={({ begin, starting, problem }) => (
+        <OfficialAppRow
+          host={host}
+          platform={platform}
+          busy={starting}
+          disabled={begin === null}
+          onConnect={() => begin?.()}
+        >
+          {problem}
+        </OfficialAppRow>
+      )}
+    />
   );
 }
 

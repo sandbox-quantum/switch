@@ -394,8 +394,11 @@ handled in a way that leaves no trace.
   fairness is needed.
 - **`switch.messaging.events_ignored`** — events from chats nobody claimed,
   on a platform where the app routinely sits in them (a shared Telegram bot
-  with Group Privacy off). Counted instead of logged, so the drops that are
-  real losses — a bridge down, a migration's window — keep their own errors.
+  with Group Privacy off), and activity in a channel with no room from
+  someone who is not a linked member, on a platform where anyone can reach
+  the app and only a member's makes a room (Signal). Counted instead of
+  warned about, so the drops that are real losses — a bridge down, a
+  migration's window — keep their own errors.
 - **`switch.messages.refused`** — a message or room command refused before
   it was written, for being longer than `MAX_MESSAGE_CHARS` or for coming
   faster than one sender's allowance (`MESSAGE_RATE_BURST`,
@@ -470,6 +473,34 @@ counts linked organizations whose workspace setup failed, by `stage`:
 `sign_in` from any process that signs people in, `daily_check` from the
 mirror's full check. `switch.workos.link_failed` counts WorkOS organizations
 that sign-in could not read or link. What each means is in `docs/old/workos-directory.md`.
+
+## The official Signal app's daemon
+
+On a server with `SIGNAL_DAEMON_URL` set, one process at a time runs the
+daemon's upkeep (`bridges/collaboration/signal/upkeep.py`) every few minutes
+and reports `switch.signal.daemon.reachable`: 1 when the daemon answered its
+last health check, 0 when it did not. While it reads 0 no workspace on the
+official Signal app sends or receives, which is what the monitor is for. While
+the daemon answers it also reports `switch.signal.accounts.missing`, the
+installed accounts the daemon did not list. One missing at one check may be an
+account whose files failed to load as the daemon started: the log names it,
+and the daemon's own log says why. Still missing at the next check, its
+workspace is told to link it again. An account the upkeep deleted because its
+phone never confirmed it is not counted: it is gone on purpose. No other
+process reports either, so no reading means nobody runs the upkeep; read them
+with max. On a server with Signal but no daemon of its own, the upkeep still
+runs, to end links whose process stopped and prune old ones, and reports
+neither.
+
+`switch.signal.accounts.deleted` counts accounts the upkeep deleted from the
+daemon, by `reason`: `abandoned_link` for one a link made that never became an
+install, `unconfirmed` for one its phone never confirmed in time,
+`delete_on_sight` for one Switch ended that the daemon could not delete then,
+deleted when the upkeep asked again while the daemon left it out. It deletes at
+most a few in a pass, the longest due first; with more due, it logs an error
+and leaves the rest to later passes. A pass that finds a link holding the
+daemon waits for it, holding new links off, and logs a warning if it gave up
+waiting.
 
 ## Data retention and erasure
 

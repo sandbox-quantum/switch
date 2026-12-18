@@ -158,6 +158,7 @@ def gateway_app(config: SwitchConfig) -> FastAPI:
         # mounts the same routes either way.
         connector_apps=MagicMock(**{"github_app.return_value": None}),
         install_service=None,
+        device_links={},
         invite_mailer=None,
         config=config,
     )

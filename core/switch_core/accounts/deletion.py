@@ -211,6 +211,8 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     ("packages", "owner_id"): "deleted",
     ("messaging_installs", "installed_by_user_id"): "handed over",
     ("messaging_install_states", "created_by_user_id"): "deleted",
+    # The flow stays for the sweep that removes an account it linked.
+    ("messaging_link_flows", "created_by_user_id"): "database clears",
     ("agent_controllers", "owner_id"): "deleted",
     ("agent_controller_enrollment_codes", "owner_id"): "deleted",
     ("agent_definitions", "owner_id"): "deleted",

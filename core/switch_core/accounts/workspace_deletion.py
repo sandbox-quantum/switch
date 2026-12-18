@@ -119,6 +119,7 @@ WORKSPACE_TABLES: dict[str, Handling] = {
     "messages": "deleted",
     "messaging_event_receipts": "deleted",
     "messaging_install_states": "deleted",
+    "messaging_link_flows": "deleted",
     "models": "deleted",
     "package_documents": "deleted",
     "package_references": "deleted",

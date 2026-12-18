@@ -148,6 +148,7 @@ What each platform reports:
 | Discord | a message deleted, one or in bulk | a message edit whose words changed | a channel deleted; a thread deleted, for a room bound to it | none (a thread archiving itself is not followed) |
 | Microsoft Teams | Graph `deleted`, or `updated` with `deletedDateTime`; Bot Framework `messageDelete` | Graph `updated` with `lastEditedDateTime`; Bot Framework `messageUpdate` (`editMessage`) | Bot Framework `conversationUpdate` `channelDeleted` | none |
 | Telegram | never reported to a bot | `edited_message`, `edited_channel_post` | never reported to a bot | none |
+| Signal | a delete for everyone (`remoteDelete`), or a group admin's delete | an edit (`editMessage`) | never reported | the account no longer in the group (removed, or it left) |
 
 Not followed:
 
@@ -166,6 +167,100 @@ Not followed:
   does not control.
 - **Session activity lines** may quote the message. They are pruned after 7
   days.
+
+### What the Signal daemon keeps
+
+Signal has no bot API, so a Signal connection runs through signal-cli, which
+holds the account as a linked device of the team's phone
+(`docs/messaging-platforms/signal.md`). For the official Signal app that
+daemon is the server's own, one for every workspace on the server. A
+connection on a workspace's own daemon keeps its data there, which Switch
+never deletes.
+
+On the daemon's volume (`/var/lib/signal-cli`), for each linked account:
+
+- **Its keys**: the account's root key, identity keys and sessions, in plain
+  files. That is why the volume needs an encrypted storage class and is never
+  backed up: a backup would be a second copy of every key.
+- **signal-cli's database**: the contacts and groups synced from the phone;
+  a record of everyone who has written to the account or shares a group with
+  it, strangers included (their ACI, their number where Signal gives it, their
+  profile name, profile key and identity key); and message metadata, such as
+  a short log of what the account sent (Switch's own replies, which rooms hold
+  anyway) and a cache of messages it could not process yet.
+- **Downloaded attachments**, in one folder shared by every account. signal-cli
+  never deletes them, so the image deletes each an hour after download.
+
+The image keeps message bodies out of its logs: signal-cli runs with
+`--no-receive-stdout`, and its token proxy keeps no access log, since a
+request's address can name an account. signal-cli also runs with
+`--scrub-log`, so the phone numbers, ACIs and group ids it does log (the
+team phone's own number when it links, say) show only their last two digits
+or characters, and the proxy's error lines leave out the account a request
+named.
+
+What is deleted, for the official app:
+
+- **Disconnecting** deletes the account from the daemon: its keys, sessions
+  and database (`deleteLocalAccountData` with `ignoreRegistered`, without which
+  signal-cli shuts the account down and leaves its files). The phone keeps
+  listing Switch as a linked device until someone removes it there. If
+  signal-cli doesn't hold the account loaded and can't load it to delete it,
+  nothing is deleted: the install still ends, the admin is told, switch-core
+  logs a warning naming the ACI, and the sweep keeps asking signal-cli to
+  delete the account until it does: about once an hour while the daemon
+  leaves it out, and when the daemon lists it.
+- **Deleting a workspace** and **purging an organization** delete its
+  account the same way, as part of ending its messaging installs. An account
+  one of its links left on the daemon with no install is the sweep's, below:
+  deleting the workspace doesn't hide it from the sweep.
+- **With the official app turned off** (`SIGNAL_DAEMON_URL` unset), all three
+  still end the install and remove its connection, but nothing reaches the
+  daemon, so the account stays on it. The admin who disconnects is told so,
+  a purge lists it among its warnings, and switch-core logs a warning; the
+  operator deletes the account on the daemon.
+- **Erasing a person** forgets them (`removeContact --forget`) on that
+  workspace's account only, whether or not the connection is running where
+  the erasure runs. If that fails, the erasure request says so. Only people
+  Switch knows can be erased: someone who wrote to the account directly is
+  known, but a group member who never wrote stays in signal-cli's record
+  until the account is deleted. A connection left behind after its install
+  ended touches nothing on the account. Either no install holds the account,
+  and the disconnect deleted it, or the same phone was linked again and
+  another connection's install holds it, so what is on it is that
+  connection's. When the disconnect could not delete the account (the daemon
+  couldn't open its files), the person is still on it until it is deleted,
+  and the erasure request says so. A connection made by an earlier release forgets nothing
+  either: it ran on someone's own phone, which Switch no longer reaches.
+- **The sweep** deletes accounts that a link started and nothing finished: the
+  phone scanned the code, but no connection was made, or the phone never
+  confirmed it within a day. It reads every workspace explicitly, since a
+  plain read would see none of them and take every account for unclaimed; it
+  deletes only a few in a pass, the longest due first, and leaves the rest to
+  the next pass; and it never touches an account Switch didn't create. Which
+  accounts Switch's links made is recorded apart from the links and their
+  workspaces, so an account a link left behind is still deleted, after an
+  hour's grace, when its workspace has been deleted. The sweep waits for a link in progress to
+  finish, and no new link starts meanwhile, so links can't hold it off.
+
+Switch's own database holds, in the bridge's `adapter_state`, a
+connection's stream position, its confirmation code, and which chats it has
+told that their disappearing messages don't disappear from Switch. Those
+chats are kept as hashes keyed by the connection, never as chat ids, since a
+direct chat's id is the person's ACI; a hash gives back no id. The
+`adapter_state` goes with the connection. Each link is kept in
+`messaging_link_flows`: who started it, how it ended and the account it
+linked. The address a link's code shows and a workspace daemon's secret are
+never stored there. Link flows are deleted with their workspace. For the whole
+server, `messaging_daemon_accounts` lists the accounts on the server's daemon
+by ACI, never by number, with when each showed up and whether a link of
+Switch's made it. A row is deleted once the daemon has left the account out
+for three days, since a daemon leaves out an account that failed its check
+as it started: once it is back, the row tells it from one that just showed
+up, and lets the sweep delete it if a link of Switch's made it. The row of
+an account Switch asked signal-cli to delete that it couldn't is kept,
+however long the daemon leaves the account out, until the sweep has deleted
+it.
 
 ### Leftover operational records
 
@@ -225,6 +320,7 @@ below, in the order it is likely to be needed.
 | Message content and attachments | `messages`, `message_attachments`, `media_blobs` | Anything people write. Sender ids. |
 | Switch accounts | `users`, `oidc_identities`, `identity_sessions`, `tenant_members` | Name, email, IdP subject, IdP session id |
 | Chat-platform identities | `external_users`, `external_user_claims` | Platform user id and username |
+| Signal accounts (official app) | the Signal daemon's volume, outside the database; `messaging_daemon_accounts` | The account's keys, the contacts and groups synced from its phone, the numbers, profile names and keys of everyone who wrote to the account or shares a group with it (kept until the account is disconnected; erasure reaches only people Switch knows), message metadata, attachments for an hour. Its ACI, while the account is on the daemon and for three days after |
 | Invitations | `invitations` | Invitee email |
 | Support requests | `support_requests` | Sender user id and when they wrote. The message itself is only e-mailed. |
 | Audit log | `audit_events` | Actor user id, target ids, details |
@@ -278,22 +374,38 @@ shared claimant is a hint, not proof of a shared person.
      deletes anything they sent meanwhile. Deleting the client waits for any
      send naming it to commit, and afterwards no send can name it, so nothing
      they send outlives the transaction;
-   - tells the running bridge to forget the identity, so writing again
-     provisions a new one;
+   - tells the bridge to forget the identity, and has what its platform side
+     keeps about them (a Signal account's contact) forgotten there, even where
+     the bridge isn't running in this process. What is to forget there is
+     written on the request in the transaction above
+     (`pending_platform_forgets`, which names them by platform id) and taken
+     off once done, so a request cut off in between redoes it when it is
+     resumed; finishing the request empties it. Only the copy of the bridge
+     in the erasure's process forgets them in memory. A copy in another
+     process, such as the one holding the bridge, still has their deleted
+     client until it next meets them. When they write, it finds the client
+     gone and provisions a new one, as a copy that starts later does from
+     the outset. A member listing that passes over them as already known
+     only drops the deleted client, and makes no one nameless in its place;
    - deletes the stored files that only their messages carried, with the same
      staged-upload guard as the hourly sweep but no grace period, because
      these files are known to have been attached.
 4. The page polls `GET /tenants/{id}/erasures` for progress, and re-reads the
-   people list once the last request finishes. On success the request records
-   `person_erasure.completed` with its counts.
+   people list once the last request finishes. Once everything in Switch is
+   erased, the request records `person_erasure.completed` with its counts and
+   `left_on_platform`: how many identities their platform could not forget,
+   which also fails the request (below).
 5. A failure before an identity's rows are deleted marks the request `failed`
    with the error. It is not retried, and since the identity is still there
-   the admin can queue it again. A failure after (the bridge could not be
-   told, the files could not be deleted) is logged as a warning and does not
-   fail the request: the identity is gone, so queueing again could not help.
-   The bridge forgets on its next restart, and the hourly sweep takes the
-   files a day later. A request whose process died is resumed by the next
-   pass once its progress is ten minutes old.
+   the admin can queue it again. A failure after also marks it `failed`,
+   though the identity is gone and queueing again could not help: when the
+   files could not be deleted, the hourly sweep takes them a day later; when
+   the platform side could not forget them, the error names the connection
+   (never the person) that still has what it kept about them, and nothing
+   redoes it. A request whose process died is resumed by the next pass once
+   its progress is ten minutes old, and first redoes any platform forget the
+   process was cut off before; one that fails again fails the request the
+   same way.
 
 **The client row goes, it is not renamed.** Its transport id is built from the
 person's username, so keeping it would keep the name. With every message they

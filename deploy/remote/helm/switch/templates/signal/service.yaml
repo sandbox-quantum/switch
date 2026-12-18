@@ -1,0 +1,19 @@
+{{- if .Values.signal.enabled }}
+# Only the token proxy; signal-cli listens on localhost inside the pod.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "switch.signalHost" . }}
+  labels:
+    {{- include "switch.labels" . | nindent 4 }}
+    {{- include "switch.signalSelectorLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8080
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "switch.signalSelectorLabels" . | nindent 4 }}
+{{- end }}

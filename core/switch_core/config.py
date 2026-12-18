@@ -17,6 +17,7 @@ from pydantic import (
     AwareDatetime,
     BaseModel,
     Field,
+    SecretStr,
     field_validator,
     model_validator,
 )
@@ -62,6 +63,9 @@ _DB_ROLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 _TEAMS_APP_SHORT_NAME_LIMIT = 30
 # A Microsoft partner ID: digits, and a Teams manifest takes at most 10.
 _TEAMS_APP_PARTNER_ID_RE = re.compile(r"[0-9]{1,10}")
+# A bearer token's characters (RFC 6750), which the Signal daemon's token
+# proxy also requires of its token.
+_BEARER_TOKEN_RE = re.compile(r"[A-Za-z0-9._~+/-]+=*")
 # Room in an upload's body for its caption (64 Ki characters at most, four
 # bytes each), its other form fields and each part's headers and boundary.
 UPLOAD_FORM_OVERHEAD_BYTES = 1024 * 1024
@@ -354,6 +358,8 @@ class SwitchConfig(BaseSettings):
         "gateway_signup_refused_header",
         "gateway_public_url",
         "messaging_public_url",
+        "signal_daemon_url",
+        "signal_daemon_secret",
         mode="before",
     )
     @classmethod
@@ -1189,6 +1195,14 @@ class SwitchConfig(BaseSettings):
     # what enables it; setting one is a startup error.
     telegram_app_bot_token: str | None = None
     telegram_app_webhook_secret: str | None = None
+
+    # The server's own Signal daemon, which runs the official Signal app: one
+    # signal-cli holding every workspace's linked account, behind a token proxy
+    # (the switch-signal-cli image). Its address, and the token that proxy
+    # requires (its SIGNAL_CLI_TOKEN). Setting both is what offers the official
+    # app; setting one is a startup error.
+    signal_daemon_url: str | None = None
+    signal_daemon_secret: SecretStr | None = None
 
     # Public origin (scheme + host, no path) that a messaging platform reaches
     # Switch on: the base of the OAuth redirect and of the three event URLs
@@ -2803,6 +2817,53 @@ class SwitchConfig(BaseSettings):
             raise ValueError(
                 "Telegram delivers webhooks only to ports 443, 80, 88 and 8443, "
                 f"and MESSAGING_PUBLIC_URL names port {port}."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_signal_daemon(self) -> "SwitchConfig":
+        if (self.signal_daemon_url is None) != (self.signal_daemon_secret is None):
+            raise ValueError(
+                "Partial Signal daemon config: set both SIGNAL_DAEMON_URL and "
+                "SIGNAL_DAEMON_SECRET, or neither."
+            )
+        if self.signal_daemon_url is None or self.signal_daemon_secret is None:
+            return self
+        url = urlsplit(self.signal_daemon_url)
+        if url.scheme not in ("http", "https") or not url.hostname:
+            raise ValueError(
+                "SIGNAL_DAEMON_URL must be an http or https URL naming the "
+                "daemon's host, e.g. http://signal:8080."
+            )
+        if url.username is not None or url.password is not None:
+            raise ValueError(
+                "SIGNAL_DAEMON_URL must not carry credentials; the daemon's "
+                "token is SIGNAL_DAEMON_SECRET."
+            )
+        if url.query or url.fragment:
+            raise ValueError(
+                "SIGNAL_DAEMON_URL must not have a query or fragment: it is the "
+                "base the daemon's endpoints are built on."
+            )
+        try:
+            url.port
+        except ValueError as exc:
+            raise ValueError(
+                f"SIGNAL_DAEMON_URL names an invalid port: {exc}."
+            ) from None
+        secret = self.signal_daemon_secret.get_secret_value()
+        # The token is the daemon's whole access control: whoever holds it can
+        # read and send as every workspace's linked account.
+        if len(secret) < 32:
+            raise ValueError(
+                "SIGNAL_DAEMON_SECRET must be at least 32 characters, got "
+                f"{len(secret)}. `openssl rand -hex 32` makes one."
+            )
+        if not _BEARER_TOKEN_RE.fullmatch(secret):
+            raise ValueError(
+                "SIGNAL_DAEMON_SECRET may hold only letters, digits and "
+                ". _ ~ + / - (with = only at the end), which is what the "
+                "daemon's token proxy accepts."
             )
         return self
 

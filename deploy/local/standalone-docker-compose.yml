@@ -12,7 +12,9 @@
 # Profiles keep optional services opt-in:
 #   (core, no profile) postgres, init-db, switch  — always started
 #   gateway           gateway                      — operator dashboard
-# Select it with `--profile gateway` or COMPOSE_PROFILES.
+#   signal            signal                       — the official Signal
+#                                                    app's daemon
+# Select one with `--profile gateway` or COMPOSE_PROFILES.
 #
 # Image coordinates are env-interpolated so the same file retargets registries
 # and pins versions without edits:
@@ -198,6 +200,10 @@ services:
       DISCORD_APP_MEMBERS:
       TELEGRAM_APP_BOT_TOKEN: ${TELEGRAM_APP_BOT_TOKEN:-}
       TELEGRAM_APP_WEBHOOK_SECRET: ${TELEGRAM_APP_WEBHOOK_SECRET:-}
+      # The official Signal app's daemon, the `signal` service below: both, or
+      # neither. Blank is unset.
+      SIGNAL_DAEMON_URL: ${SIGNAL_DAEMON_URL:-}
+      SIGNAL_DAEMON_SECRET: ${SIGNAL_DAEMON_SECRET:-}
       # Observability and log format. Forwarded because this service names
       # every variable it passes, so without them here, setting any of these
       # in `.env` does nothing and the Helm chart is the only way to turn
@@ -274,6 +280,35 @@ services:
     depends_on:
       - switch
 
+  # signal-cli behind its token proxy, which offers the official Signal app to
+  # every workspace on this server. It publishes no port: switch reaches it on
+  # this network, and signal-cli listens only inside its own container. To
+  # turn it on, set in .env
+  #   SIGNAL_DAEMON_URL=http://signal:8080
+  #   SIGNAL_DAEMON_SECRET=<32+ random characters: openssl rand -hex 32>
+  # and start the `signal` profile. The daemon refuses to start without the
+  # token. The `signaldata` volume holds every linked account's keys. The
+  # image is linux/amd64 only (libsignal ships no Linux arm64 library); on
+  # Apple silicon it runs under Rosetta. /tmp allows executables: libsignal
+  # unpacks its native library there at start.
+  signal:
+    image: ${SWITCH_REGISTRY:-ghcr.io}/${SWITCH_IMAGE_NAMESPACE:-sandbox-quantum}/switch-signal-cli:${SWITCH_VERSION:?required, set it in .env, there is no default}
+    platform: linux/amd64
+    profiles: ["signal"]
+    # The container exits when signal-cli or its proxy stops (running out of
+    # heap included), so that it is started again rather than left down.
+    restart: unless-stopped
+    environment:
+      SIGNAL_CLI_TOKEN: ${SIGNAL_DAEMON_SECRET:-}
+    read_only: true
+    tmpfs:
+      - /tmp:exec
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - signaldata:/var/lib/signal-cli
+
 volumes:
   # Kept deliberately after Tuwunel was removed. It still holds every media
   # blob and the raw history, and it is the only copy — the backfill moved the
@@ -283,3 +318,6 @@ volumes:
   tuwuneldata:
   # Kept deliberately after Mattermost was removed, so a reset (`down -v`) still deletes it.
   mmdata:
+  # The Signal daemon's linked accounts (the `signal` profile). `down -v`
+  # deletes them, and every workspace then links its phone again.
+  signaldata:

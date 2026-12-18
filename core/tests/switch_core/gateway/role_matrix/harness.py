@@ -400,6 +400,7 @@ def build_gateway(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
             resource_service=resource_service,
             protocol=protocol,
             install_service=installs(),
+            device_links={},
             invite_mailer=None,
             user_changes=LocalUserChanges(),
             chat_service=chat_service,

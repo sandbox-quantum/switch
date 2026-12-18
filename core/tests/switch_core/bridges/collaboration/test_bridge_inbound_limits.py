@@ -28,6 +28,7 @@ from switch_core.db.models import Client, CollaborationBridge, ExternalUser, Roo
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.delivery.send_limits import SendRateLimited
+from tests.switch_core.bridges.collaboration.lobby_pacing import with_lobby_pacing
 
 
 def _limits(*, people_max: int | None, auto_rooms_max: int | None) -> InboundLimits:
@@ -106,6 +107,7 @@ async def _core(
     core._agent_store = SimpleNamespace(get_by_name=AsyncMock(return_value=None))  # type: ignore[assignment]
     core._adopt_human_actor = AsyncMock(return_value=None)  # type: ignore[method-assign]
     core._adopt_existing_room = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    core._adapter = SimpleNamespace(rooms_only_for_linked_members=False)  # type: ignore[assignment]
     core._room_service = SimpleNamespace(  # type: ignore[assignment]
         room_for_channel_elsewhere=AsyncMock(return_value=None)
     )
@@ -129,7 +131,7 @@ async def test_a_new_channel_past_the_room_limit_gets_no_room(
 
     with pytest.raises(BridgeLimitReached, match="already has 1 rooms"):
         await core._create_room_for_channel(
-            channel_id="C2", channel_type="channel_public"
+            channel_id="C2", channel_type="channel_public", acting_sender_id="U1"
         )
 
 
@@ -176,11 +178,13 @@ def _command(channel_type: str = "channel_public") -> InboundCommand:
 async def test_a_command_in_a_new_channel_past_the_room_limit_is_answered() -> None:
     reached = BridgeLimitReached("at the room limit")
     adapter = SimpleNamespace(answer_command=AsyncMock())
-    bridge = SimpleNamespace(
-        _adapter=adapter,
-        _channel_to_room={},
-        _channel_locks={},
-        _create_room_for_channel=AsyncMock(side_effect=reached),
+    bridge = with_lobby_pacing(
+        SimpleNamespace(
+            _adapter=adapter,
+            _channel_to_room={},
+            _channel_locks={},
+            _create_room_for_channel=AsyncMock(side_effect=reached),
+        )
     )
     bridge._tell_command_limit_reached = partial(
         CollaborationCore._tell_command_limit_reached, bridge
@@ -197,10 +201,12 @@ async def test_a_command_in_a_new_channel_past_the_room_limit_is_answered() -> N
 async def test_a_command_from_a_new_person_past_the_people_limit_is_answered() -> None:
     reached = BridgeLimitReached("at the people limit")
     adapter = SimpleNamespace(answer_command=AsyncMock())
-    bridge = SimpleNamespace(
-        _adapter=adapter,
-        _channel_to_room={"C2": ("room-2", "!room-2:s")},
-        _ensure_human_in_room=AsyncMock(side_effect=reached),
+    bridge = with_lobby_pacing(
+        SimpleNamespace(
+            _adapter=adapter,
+            _channel_to_room={"C2": ("room-2", "!room-2:s")},
+            _ensure_human_in_room=AsyncMock(side_effect=reached),
+        )
     )
     bridge._tell_command_limit_reached = partial(
         CollaborationCore._tell_command_limit_reached, bridge
@@ -223,11 +229,13 @@ def _lobby_bridge(reached: BridgeLimitReached) -> SimpleNamespace:
         admin_message=AsyncMock(),
         answer_command=AsyncMock(),
     )
-    bridge = SimpleNamespace(
-        _adapter=adapter,
-        _is_registered_agent=no,
-        ensure_external_user=AsyncMock(side_effect=reached),
-        _buddy_dm_room=AsyncMock(),
+    bridge = with_lobby_pacing(
+        SimpleNamespace(
+            _adapter=adapter,
+            _is_registered_agent=no,
+            ensure_external_user=AsyncMock(side_effect=reached),
+            _buddy_dm_room=AsyncMock(),
+        )
     )
     bridge._remember_lobby_sender = partial(
         CollaborationCore._remember_lobby_sender, bridge

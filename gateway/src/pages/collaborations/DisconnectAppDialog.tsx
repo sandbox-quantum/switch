@@ -20,7 +20,9 @@ import { platformLabel } from "../../theme/format";
  *
  * It can fail with the platform's own refusal, in which case nothing has been
  * destroyed and trying again is the right move — so the error is shown here
- * rather than closing the dialog on the way out.
+ * rather than closing the dialog on the way out. And it can succeed leaving
+ * something the server can't remove (`left_behind`), which is said here
+ * before the dialog closes, because nothing else says it.
  */
 
 /**
@@ -82,6 +84,20 @@ const PLATFORM_COPY: Record<string, Copy> = {
       "Entra admin center, to take it out of the organisation entirely.",
     rooms: CONNECTION_ROOMS("organisation"),
   },
+  // Switch is a linked device of the team's phone, and cannot take itself off
+  // the phone's list: disconnecting deletes its copy of the account, and the
+  // admin removes the device on the phone.
+  signal: {
+    noun: "account",
+    effect:
+      "Switch deletes its copy of the account and stops mirroring its chats. " +
+      "The phone still lists Switch as a linked device: remove ‘Switch’ " +
+      "under Settings → Linked devices on the phone.",
+    rooms:
+      "Rooms that used it are kept, but become internal-only: they stop " +
+      "mirroring to Signal, and linking the account again does not reattach " +
+      "them.",
+  },
 };
 const DEFAULT_COPY: Copy = {
   noun: "workspace",
@@ -110,10 +126,20 @@ export default function DisconnectAppDialog({
 }: Props) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [leftBehind, setLeftBehind] = useState<string | null>(null);
   const copy = PLATFORM_COPY[install?.platform ?? ""] ?? DEFAULT_COPY;
+
+  const finish = () => {
+    setLeftBehind(null);
+    onDisconnected();
+  };
 
   const handleClose = () => {
     if (submitting) return;
+    if (leftBehind !== null) {
+      finish();
+      return;
+    }
     setError(null);
     onClose();
   };
@@ -123,14 +149,34 @@ export default function DisconnectAppDialog({
     setSubmitting(true);
     setError(null);
     try {
-      await disconnectApp(install.id);
-      onDisconnected();
+      const ended = await disconnectApp(install.id);
+      if (ended.left_behind) {
+        setLeftBehind(ended.left_behind);
+      } else {
+        onDisconnected();
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to disconnect");
     } finally {
       setSubmitting(false);
     }
   };
+
+  if (leftBehind !== null) {
+    return (
+      <Dialog open={!!install} onClose={handleClose} fullWidth maxWidth="xs">
+        <DialogTitle>Disconnected</DialogTitle>
+        <DialogContent>
+          <Alert severity="warning">{leftBehind}</Alert>
+        </DialogContent>
+        <DialogActions>
+          <Button variant="contained" onClick={finish}>
+            Done
+          </Button>
+        </DialogActions>
+      </Dialog>
+    );
+  }
 
   return (
     <Dialog open={!!install} onClose={handleClose} fullWidth maxWidth="xs">

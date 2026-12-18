@@ -49,8 +49,8 @@ export async function disconnectBridgeOnServer(
       }
       return await deleteBridge(server, bridgeId);
     }
-    await deleteMessagingAppInstall(server, active.id);
-    return { kind: 'deleted' };
+    const ended = await deleteMessagingAppInstall(server, active.id);
+    return { kind: 'deleted', leftBehind: ended.leftBehind };
   } catch (cause) {
     const result = resultFor(cause);
     if (result) return result;

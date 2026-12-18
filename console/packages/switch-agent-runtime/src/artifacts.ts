@@ -27,6 +27,7 @@ export const ARTIFACT_VERSIONS = {
   gateway: '0.33.3',
   'switch-decision': '0.33.3',
   'switch-decision-strands': '0.33.3',
+  'switch-signal-cli': '0.33.3',
   'helm-chart': '0.33.3',
   'hosted-controller': '0.33.3',
   'hosted-controller-chart': '0.33.3',

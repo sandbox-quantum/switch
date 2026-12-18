@@ -423,6 +423,61 @@ NetworkPolicy.
 {{- include "switch.selectorLabels" (dict "Release" .Release "component" "decision") }}
 {{- end }}
 
+{{- define "switch.signalHost" -}}
+{{- include "switch.fullname" . }}-signal
+{{- end }}
+
+{{/*
+Signal daemon pod selector labels, shared by its Deployment, Service, PVC,
+Secret and NetworkPolicy.
+*/}}
+{{- define "switch.signalSelectorLabels" -}}
+{{- include "switch.selectorLabels" (dict "Release" .Release "component" "signal") }}
+{{- end }}
+
+{{/*
+The Secret holding the Signal daemon's token: signal.token.existingSecret, or
+the one the chart generates.
+*/}}
+{{- define "switch.signalTokenSecret" -}}
+{{- .Values.signal.token.existingSecret | default (printf "%s-signal-token" (include "switch.fullname" .)) -}}
+{{- end }}
+
+{{/*
+SIGNAL_DAEMON_URL and SIGNAL_DAEMON_SECRET for switch-core: the chart's own
+Signal daemon when signal.enabled, else switchCore.signal (a daemon run
+elsewhere), else nothing, and the official Signal app is not offered.
+*/}}
+{{- define "switch.signalDaemonEnv" -}}
+{{- $elsewhere := .Values.switchCore.signal -}}
+{{- if .Values.signal.enabled -}}
+{{- if or $elsewhere.daemonUrl $elsewhere.daemonSecret.existingSecret -}}
+{{- fail "signal.enabled runs the Signal daemon in this release and points switch-core at it, but switchCore.signal.daemonUrl or switchCore.signal.daemonSecret.existingSecret, which name a daemon run elsewhere, is also set. Clear one of them." -}}
+{{- end }}
+- name: SIGNAL_DAEMON_URL
+  value: {{ printf "http://%s:8080" (include "switch.signalHost" .) | quote }}
+- name: SIGNAL_DAEMON_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "switch.signalTokenSecret" . }}
+      key: {{ .Values.signal.token.existingSecretKey }}
+{{- else if or $elsewhere.daemonUrl $elsewhere.daemonSecret.existingSecret -}}
+{{- if not $elsewhere.daemonUrl -}}
+{{- fail "switchCore.signal.daemonSecret.existingSecret is set but switchCore.signal.daemonUrl is not: there is no daemon to send the token to." -}}
+{{- end -}}
+{{- if not $elsewhere.daemonSecret.existingSecret -}}
+{{- fail "switchCore.signal.daemonUrl is set but switchCore.signal.daemonSecret.existingSecret is not: the daemon refuses every request without its token. Name the Secret holding it." -}}
+{{- end }}
+- name: SIGNAL_DAEMON_URL
+  value: {{ $elsewhere.daemonUrl | quote }}
+- name: SIGNAL_DAEMON_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: {{ $elsewhere.daemonSecret.existingSecret }}
+      key: {{ $elsewhere.daemonSecret.existingSecretKey }}
+{{- end -}}
+{{- end }}
+
 {{/*
 Public origin of the Teams bridge listener: the value the bridge's
 public_base_url must be set to.
@@ -737,6 +792,11 @@ the owner's password.
 Pass `omitTeamsApp: true` for the two that migrate: they run no Teams app and
 mount no federated token, so TEAMS_APP_FEDERATED_TOKEN_FILE would name a file
 that is not there, and SwitchConfig refuses to load on that.
+
+Pass `omitSignalDaemon: true` for the pre-upgrade Job: it runs before the
+release's objects are applied, so on the upgrade that turns signal.enabled on
+the token Secret it would read does not exist yet and the Job could not start.
+Migrating needs no Signal daemon, and SwitchConfig loads without one.
 */}}
 {{- define "switch.coreEnv" -}}
 - name: DB_HOST
@@ -1045,6 +1105,11 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 {{- end }}
 - name: DECISION_DEFAULT_ROUTING
   value: {{ . | quote }}
+{{- end }}
+{{- if not .omitSignalDaemon }}
+{{- with include "switch.signalDaemonEnv" . | trim }}
+{{ . }}
+{{- end }}
 {{- end }}
 {{- if not (or .Values.gateway.enabled .Values.switchCore.serveDashboard) }}
 {{- fail "gateway.enabled and switchCore.serveDashboard are both off, so nothing serves the operator dashboard. Turn one of them on." }}

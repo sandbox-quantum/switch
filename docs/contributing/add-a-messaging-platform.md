@@ -138,6 +138,47 @@ serve the requests and webhooks that reach them. So:
   decides each row as it is written (`core/switch_core/delivery/router.py`), and
   a row written any other way reaches no agent.
 
+### State that survives a restart
+
+Some state belongs to the adapter rather than to the operator's settings: a
+stream position to resume from, a code the adapter issued. Set
+`persists_adapter_state = True` to keep it between runs in the bridge's
+`adapter_state`, which is not part of the connection config, is never
+returned by the API and goes with the connection.
+
+- Before `start`, the lifecycle hands the stored value to `set_adapter_state`;
+  read it back as `self.adapter_state`.
+- Save with `await self.update_adapter_state(changes)`, which writes `changes`
+  over the stored value as it stands when the save's turn comes, so two tasks
+  saving different keys (a stream position, a code) both land. Use
+  `save_adapter_state(state)` only to replace the whole value on purpose: a
+  whole value built from an earlier `self.adapter_state` puts back whatever a
+  save in between changed. Either writes only while this process still holds
+  the bridge, and raises when it can't, so save from the holder and handle
+  the failure.
+
+### Platforms anyone can reach
+
+On some platforms anyone who knows the bot's number can write to it or add it
+to a group (Signal). There, a stranger's activity must not make rooms, and
+greeting every stranger can cost the number its standing with the platform.
+These class attributes and one method handle it in core:
+
+| Attribute | Default | What it does |
+|---|---|---|
+| `rooms_only_for_linked_members` | False | A new channel becomes a room only when the person whose message, command, join or add it was is a verified linked member of the bridge's workspace: someone who confirmed that chat account on this connection. Anyone else's makes no room, and is counted in `switch.messaging.events_ignored` with reason `not_linked_member`. Before accepting an invite, or staying in a group it would otherwise leave, the adapter asks `await self.is_linked_member(external_user_id)`, which core wires up before `start`. |
+| `lobby_notice_every_seconds` | 600 | How often, at most, one person writing in a buddy-chat DM (`direct_chats_are_buddy_chats`) is sent the lobby notice telling them how to link. Per sender. |
+| `lobby_notices_per_day` | None | How many lobby notices the bridge sends in a day across everyone, or None for no cap. Set it where messaging new contacts counts against the bot. Counted in memory, so a restart or a move to another pod counts from nothing. |
+
+Override `async may_greet(external_user_id) -> bool` to spare some people the
+lobby notice altogether. It is True by default. Signal returns False for
+anyone the phone has a name for (an address-book name or a Signal
+nickname), who know its owner rather than being strangers, and for everyone
+when it can't read its contacts. A verified linked member is never held to
+the daily cap or `may_greet`: both are for strangers. Where there is a cap,
+a stranger's notice about a channel message is posted in that channel
+rather than sent to them directly.
+
 ## 3. Receiving events over webhooks (optional)
 
 Some platforms can't keep a connection open to Switch: email, SMS, WhatsApp,
@@ -199,6 +240,45 @@ The platform calls that address from the internet, so the deployment needs:
 Status codes are answered for the platform's retry logic: 200 when handled,
 401 for a bad signature, 400 for an unreadable body, 404 for an address with no
 webhook bridge behind it, and 503 (retry later) while the bridge is stopped.
+
+## An official app (optional)
+
+Everything above is a platform each workspace connects with an app of its
+own. A server can also offer one **official app** for every workspace, which
+Console lists under "Connect with official Switch app". That is an
+installer (`MessagingAppInstaller`, `bridges/collaboration/install.py`): one
+per deployment, registered only when the server's own app credentials are
+configured, and its last act is to render the grant into the connection
+config your adapter already takes. Read the module's docstring before
+writing one. There are three kinds:
+
+- **OAuth**: the admin approves the app on the platform's own page and comes
+  back with a code (Slack, Microsoft Teams, Discord).
+- **Claim** (`installs_by_claim`): someone adds the bot to a chat and posts a
+  code there (Telegram).
+- **Link** (`installs_by_link`): the server holds the platform account
+  itself, as a linked device of the team's phone, and the admin scans a QR
+  code with that phone (Signal). `GET /gateway/messaging-apps` lists such a
+  platform under `linkable`, the link routes are the same for every platform
+  (`/gateway/messaging-apps/{platform}/links`), and Console and the dashboard
+  draw one shared panel for it: the code and its countdown, then the phone's
+  confirmation. A linkable platform needs no Console code of its own, but it
+  needs all of these on the server:
+  - its installer sets `installs_by_link = True`, and its `release` lets go
+    of the account's keys on every disconnect;
+  - a `DeviceLinks` (`bridges/collaboration/device_links.py`) that starts,
+    reads and cancels a link, put in the `device_links` map that `main.py`
+    hands the gateway, keyed by the platform. Register it wherever the
+    platform is offered, with or without the server's own app, since a
+    workspace may link a phone to an account of its own; the link routes
+    answer 404 for a platform with none;
+  - its adapter registered (section 4), and its feature flag on where it has
+    one: a platform whose adapter isn't registered is neither listed nor
+    linked.
+
+A connection on an official app that shares one connection to the platform
+(Telegram's bot, Signal's daemon) is handed it before `start`, through
+`attach_shared_connection`.
 
 ## 4. Register it
 

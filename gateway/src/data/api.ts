@@ -8,7 +8,21 @@ import {
   decisionTestOutcomeFromJson,
   defaultRoutingFromJson,
 } from "@switch-console/chat-ui/client/decision-routing-wire";
+import {
+  deviceLinkBody,
+  deviceLinkFromJson,
+  deviceLinkRefusal,
+  deviceLinkStartedFromJson,
+  signalDaemonCheckedFromJson,
+} from "@switch-console/chat-ui/client/device-links-wire";
 import type { RoomAutoRouteJson, RoomRoutingJson } from "@switch-console/chat-ui/client/room-settings-client";
+import type {
+  DeviceLink,
+  DeviceLinkStart,
+  DeviceLinkTarget,
+  OwnDaemon,
+  SignalDaemonChecked,
+} from "@switch-console/chat-ui/contracts/switch-servers";
 import type { CustomConnectorFacts } from "@switch-console/chat-ui/contracts/connectors";
 import type {
   CustomConnectorAuth,
@@ -329,6 +343,11 @@ export interface BridgeDetail {
   // plain words for a banner on the connection. Null while nothing is known
   // to be wrong, or the bridge is not running.
   attention: string | null;
+  // What resolves `attention` from here, for a connection linked as a device
+  // of a phone that has to be linked again: "link_again" on Switch's own app,
+  // "link_again_own_daemon" on the workspace's own daemon, linked again into
+  // this connection. Absent on a server predating it.
+  attention_action?: "link_again" | "link_again_own_daemon" | null;
   // Whether the workspace chooses, here, which of the platform's teams the
   // connection's app is in (the distributed Teams app). False while the
   // bridge is not running.
@@ -354,6 +373,10 @@ export interface BridgeDetail {
   // What the account search can find a person by here, as its placeholder
   // ("Your name or handle"): only what really matches.
   directory_search_hint: string;
+  // Whether deleting it keeps its rooms in Switch, no longer linked to the
+  // platform, with their messages up to then deleted 30 days later, rather
+  // than deleting them: a Signal connection made by an earlier release.
+  keeps_rooms_on_delete: boolean;
 }
 
 export interface ExternalUserSummary {
@@ -1626,6 +1649,14 @@ export interface InstalledApp {
   can_disconnect: boolean;
 }
 
+// An install just disconnected, and what disconnecting it left that the
+// server hasn't removed, in words for the admin: an account left on a daemon
+// whose app is turned off here, or one the daemon couldn't load to delete.
+// Null when nothing is.
+export interface DisconnectedApp extends InstalledApp {
+  left_behind: string | null;
+}
+
 // A platform installed by claiming a chat (Telegram) rather than by OAuth, and
 // what the signed-in person may do with it. Worked out by the server because
 // the split — an admin connects the first chat, members the rest — depends on
@@ -1638,18 +1669,85 @@ export interface ClaimablePlatform {
 }
 
 // The OAuth platforms, offered to a tenant admin only, as the list they have
-// always been read as — with the claim-based platforms carried alongside, from
-// the same response, rather than fetched a second time.
+// always been read as — with the claim-based platforms and the ones linked as
+// a device of the team's phone carried alongside, from the same response,
+// rather than fetched a second time. A server that predates either sends none.
 export type InstallablePlatforms = string[] & {
   claimable?: ClaimablePlatform[];
+  linkable?: string[];
 };
 
 export async function fetchInstallablePlatforms(): Promise<InstallablePlatforms> {
   const res = await fetchJson<{
     platforms: string[];
     claimable?: ClaimablePlatform[];
+    linkable?: string[];
   }>("/messaging-apps");
-  return Object.assign([...res.platforms], { claimable: res.claimable ?? [] });
+  return Object.assign([...res.platforms], { claimable: res.claimable ?? [], linkable: res.linkable ?? [] });
+}
+
+function linksPath(platform: string): string {
+  return `${BASE}/messaging-apps/${encodeURIComponent(platform)}/links`;
+}
+
+// Starts linking a phone to `platform` on the daemon `target` names: Switch's
+// own, the workspace's own, or the one an own connection already uses. The
+// server waits for the daemon to make
+// a code, so this waits as long as any slow call. A refusal the person can act
+// on (another link under way, too many this hour, the daemon refusing) comes
+// back as such, with when to try again where the server says; anything else
+// throws.
+export async function beginMessagingAppLink(
+  platform: string,
+  target: DeviceLinkTarget,
+): Promise<DeviceLinkStart> {
+  const res = await gatewayFetch(
+    linksPath(platform),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(deviceLinkBody(target)),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (res.ok) return { kind: "started", link: deviceLinkStartedFromJson(await res.json(), res.headers.get("date")) };
+  const body: unknown = await res
+    .clone()
+    .json()
+    .catch(() => null);
+  const refusal = deviceLinkRefusal(res.status, body);
+  if (refusal !== null) return refusal;
+  throw await failure(res);
+}
+
+// Where a link has got to: waiting for its scan, linked (with the account, or
+// the new connection and the phone's confirmation), or ended.
+export async function fetchMessagingAppLink(platform: string, linkId: string): Promise<DeviceLink> {
+  const res = await gatewayFetch(`${linksPath(platform)}/${encodeURIComponent(linkId)}`);
+  if (!res.ok) throw await failure(res);
+  return deviceLinkFromJson(await res.json());
+}
+
+export async function cancelMessagingAppLink(platform: string, linkId: string): Promise<void> {
+  const res = await gatewayFetch(`${linksPath(platform)}/${encodeURIComponent(linkId)}`, { method: "DELETE" });
+  if (!res.ok) throw await failure(res);
+}
+
+/** Whether a workspace's own signal-cli daemon answers, its version and accounts. A refusal says why in plain words.
+ * Switch waits a while for a daemon that doesn't answer before saying so, so this waits as long as any slow call:
+ * the usual wait could give up first and blame Switch instead. */
+export async function checkSignalDaemon(daemon: OwnDaemon): Promise<SignalDaemonChecked> {
+  const res = await gatewayFetch(
+    `${BASE}/collaborations/setup/signal/check`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ daemon_url: daemon.daemonUrl, daemon_secret: daemon.daemonSecret }),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return signalDaemonCheckedFromJson(await res.json());
 }
 
 export async function fetchInstalledApps(): Promise<InstalledApp[]> {
@@ -1686,8 +1784,8 @@ export async function beginChatClaim(platform: string): Promise<ChatClaim> {
 // Throwing, because 502 here means the platform refused to revoke, nothing was
 // destroyed, and trying again is the right next move — all of which is in the
 // message and none of which survives a boolean.
-export async function disconnectApp(installId: string): Promise<InstalledApp> {
-  return jsonRequest<InstalledApp>(
+export async function disconnectApp(installId: string): Promise<DisconnectedApp> {
+  return jsonRequest<DisconnectedApp>(
     `/messaging-apps/installs/${installId}`,
     "DELETE",
   );

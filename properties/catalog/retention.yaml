@@ -20,7 +20,8 @@ properties:
       of the person's identifiers, so a table added later is searched without
       being listed. What may still name them is listed in `KEPT`, each with
       its reason: others' messages that quote them, the erasure's own record
-      and audit trail, and usage counters keyed by a deleted client. Mappings
+      once no platform forget is left on it, its audit trail, and usage
+      counters keyed by a deleted client. Mappings
       and files name nobody, so they are checked against what the person's
       messages carried before the erasure. Two known issues are allowed until
       they are fixed: a card the person answered keeps their name on its post
