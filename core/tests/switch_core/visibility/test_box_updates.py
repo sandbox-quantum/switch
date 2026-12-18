@@ -624,6 +624,46 @@ async def test_a_new_operator_target_restarts_the_clock(
     assert found.target.published_at == T0 + timedelta(hours=1)
 
 
+@pytest.mark.parametrize("urgency", ["low", "high", "critical"])
+async def test_a_quiet_box_is_stopped_at_the_urgency_the_operator_gives_its_own_target(
+    session_factory: async_sessionmaker[AsyncSession], urgency: str
+) -> None:
+    """Found by QA: with no `HOSTED_BOX_UPDATE`, the operator's target reads
+    as `low` and the sweep raises it to the operator's urgency from the kept
+    history. The fresh check before each stop compared the whole target, the
+    urgency too, so no box was ever stopped for a high or critical update
+    the operator named. It compares the image."""
+    from switch_core.db.stores.box_update_store import record_target
+
+    machine_id = await _box(session_factory)
+    at = T0 + timedelta(minutes=10)
+    await _reports(session_factory, machine_id, at)
+    short = "b" * 12
+    await _operator(session_factory, T0, short)
+    await _operator(session_factory, at, short)
+    async with session_factory() as session:
+        await record_target(
+            session,
+            image=f"sha256:{short}",
+            severity=urgency,
+            published_at=T0,
+            source="operator",
+            now=T0,
+        )
+        await session.commit()
+
+    result = await sweep_box_updates(
+        session_factory,
+        StoredPendingUpdates(session_factory, None),
+        _Turns(),
+        _Notices(),
+        at,
+    )
+
+    assert result.stopped == [machine_id], urgency
+    assert await _state(session_factory, machine_id) == ("stopped", "idle")
+
+
 async def test_an_operator_that_stopped_reporting_or_holds_the_rollout(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

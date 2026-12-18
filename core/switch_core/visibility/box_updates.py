@@ -530,6 +530,15 @@ def digest_of(image: str) -> str:
     return image.rsplit("@", 1)[-1]
 
 
+def _same_image(a: UpdateTarget | None, b: UpdateTarget) -> bool:
+    """Whether `a` names `b`'s image, either by its full digest or by the
+    operator's short one."""
+    if a is None:
+        return False
+    first, second = digest_of(a.image), digest_of(b.image)
+    return first.startswith(second) or second.startswith(first)
+
+
 @dataclass(frozen=True)
 class OperatorTarget:
     """What the box operator last reported of its rollout: its target, by its
@@ -676,7 +685,11 @@ class StoredPendingUpdates:
         self, machine: CloudMachine, target: UpdateTarget, now: datetime
     ) -> bool:
         reported = await operator_target(self.session_factory, now)
-        if reported.silent or reported.held or self._target(reported) != target:
+        current = self._target(reported)
+        # The same image, whatever urgency the sweep raised it to: the
+        # operator's own target always reads as `low` here, and the sweep
+        # takes its urgency from the kept history (`_with_seen_urgency`).
+        if reported.silent or reported.held or not _same_image(current, target):
             return False
         running = ((machine.heartbeat or {}).get(BOX_KEY) or {}).get("image")
         if not isinstance(running, str) or target.runs(running):
