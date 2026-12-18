@@ -5853,6 +5853,21 @@ class SlackAdapter(PlatformAdapter):
         if self._on_user_joined is None:
             return
 
+        # As in a channel's member list, a bot is not a person: another app's
+        # bot user joining, such as the app of the same org a channel's room
+        # is moving to, would otherwise be added to the room as someone. One
+        # Slack would not describe is taken in as before.
+        if user_id not in self._not_a_person:
+            await self._describe_users([user_id])
+        if self._not_a_person.get(user_id):
+            logger.debug(
+                "Slack user %s joined channel %s, but is a bot or a deactivated "
+                "account, not a person",
+                user_id,
+                channel_id,
+            )
+            return
+
         user = await self._resolve_user_name(user_id)
         channel_type = await self.get_channel_type(channel_id)
         channel_name = await self._resolve_channel_name(channel_id)

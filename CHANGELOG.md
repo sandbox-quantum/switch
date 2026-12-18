@@ -417,6 +417,14 @@ version of their own to them without also giving them a release of their own.
   that can't be traced to one of your agents and connections are counted in
   the log and left alone. A workspace or group Slack refuses doesn't stop the
   rest, and is tried again ten minutes later.
+- **Moving a Slack channel to another app no longer adds that app's bot to
+  the room as a person.** The app the room was leaving took the new app's bot
+  joining the channel for someone joining, and added them to the room as it
+  let go, so a room with one person and one agent no longer counted as that
+  and their untagged messages stopped reaching the agent. A bot joining a
+  channel is no longer taken for a person, as it already wasn't when Switch
+  lines a room up with its channel, and a move takes out every account of the
+  old app still in the room when it ends, including one added while it ran.
 - **One stuck box removal no longer holds up every other.** The box operator
   lets go of a removal that hasn't moved on for 15 minutes and logs
   `Box operator ALERT: removal of <namespace> stuck: <reason>`, naming the
