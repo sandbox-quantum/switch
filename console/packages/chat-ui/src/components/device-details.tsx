@@ -163,14 +163,18 @@ export function DeviceDetails({
 
       <DetailsCard machine={machine} owner={owner} kindLabel={machineKindLabel(machine)} />
       {!removed && (
-        <div className="grid grid-cols-3 gap-4">
-          <ConnectionCard machine={machine} words={host.words} />
-          <SystemCard machine={machine} />
-          <SoftwareCard
-            machine={machine}
-            words={host.words}
-            cloudVersion={cloudUpdate?.version ?? null}
-          />
+        // Three across where there is room, one above the other in a narrow
+        // window, where three columns leave each value a few pixels.
+        <div className="@container">
+          <div className="grid grid-cols-1 gap-4 @3xl:grid-cols-3">
+            <ConnectionCard machine={machine} words={host.words} />
+            <SystemCard machine={machine} />
+            <SoftwareCard
+              machine={machine}
+              words={host.words}
+              cloudVersion={cloudUpdate?.version ?? null}
+            />
+          </div>
         </div>
       )}
       {!removed && (updatesItself(machine) || machine.releaseWithheld) && (
