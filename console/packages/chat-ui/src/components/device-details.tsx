@@ -11,6 +11,7 @@ import {
   platformLabel,
   resourceLabel,
   sessionsLabel,
+  updatesItself,
 } from '../model/device-state';
 import { formatBytes } from '../model/format-bytes';
 import { agoLabel } from '../model/server-times';
@@ -171,6 +172,9 @@ export function DeviceDetails({
             cloudVersion={cloudUpdate?.version ?? null}
           />
         </div>
+      )}
+      {!removed && updatesItself(machine) && (
+        <ControllerUpdatesCard machine={machine} words={host.words} Notice={Notice} />
       )}
       {machine.cloud && !removed && cloudMachine}
       {/* Kept on a removed device: its agents stay placed on it until they are moved. */}
@@ -334,9 +338,13 @@ function SoftwareCard({
           {cloudVersion ? (
             versionName(cloudVersion)
           ) : (
-            <span title={release.title} className="flex flex-wrap items-center gap-1.5">
+            <span
+              title={release.title}
+              className="flex flex-wrap items-center gap-1.5 [overflow-wrap:anywhere]"
+            >
               {machine.version ?? 'Not reported'}
-              {release.badge && (
+              {/* A device that updates itself says where it stands on its Controller updates card. */}
+              {release.badge && !updatesItself(machine) && (
                 <TonePill tone={release.badge.tone} dot={false} label={release.badge.label} />
               )}
             </span>
@@ -361,6 +369,86 @@ function SoftwareCard({
           </Row>
         )}
       </dl>
+    </Card>
+  );
+}
+
+/**
+ * A device that updates itself: whether it runs the release Switch names,
+ * is moving to it, failed to (with the reason it gave, as after the start
+ * guard undid an update that didn't start), or is on the other release line,
+ * where Switch names it nothing.
+ */
+function ControllerUpdatesCard({
+  machine,
+  words,
+  Notice,
+}: {
+  machine: DeviceDetail;
+  words: DeviceWords;
+  Notice: DevicesHost['Notice'];
+}) {
+  const updates = deviceState(words).controllerUpdates(machine);
+  return (
+    <Card
+      title={
+        <span className="flex flex-wrap items-center gap-2">
+          Controller updates
+          {updates.badge && (
+            <TonePill tone={updates.badge.tone} dot={false} label={updates.badge.label} />
+          )}
+        </span>
+      }
+      subtitle="Updates automatically to the controller release named by this Switch server once no sessions are running."
+    >
+      <div className="flex flex-col gap-3 text-[13px]">
+        {updates.noRelease ? (
+          <p className="text-[var(--fg-dim)]">This server names no controller release.</p>
+        ) : (
+          <dl className="flex flex-wrap gap-x-8 gap-y-1">
+            <div className="flex gap-2">
+              <dt className="text-[var(--fg-dim)]">Running</dt>
+              <dd className="[overflow-wrap:anywhere]">{updates.running ?? 'Not reported'}</dd>
+            </div>
+            {updates.serverRelease && (
+              <div className="flex gap-2">
+                <dt className="text-[var(--fg-dim)]">Server release</dt>
+                <dd className="[overflow-wrap:anywhere]">{updates.serverRelease}</dd>
+              </div>
+            )}
+          </dl>
+        )}
+        {updates.failed && (
+          <Notice
+            notice={{
+              key: 'update-failed',
+              tone: 'problem',
+              title: updates.failed.title,
+              body: updates.failed.body,
+            }}
+          />
+        )}
+        {updates.waiting && (
+          <Notice
+            notice={{
+              key: 'update-waiting',
+              tone: 'warning',
+              title: 'Updating when idle',
+              body: updates.waiting,
+            }}
+          />
+        )}
+        {updates.withheld && (
+          <Notice
+            notice={{
+              key: 'release-withheld',
+              tone: 'idle',
+              title: 'Different release line',
+              body: updates.withheld,
+            }}
+          />
+        )}
+      </div>
     </Card>
   );
 }

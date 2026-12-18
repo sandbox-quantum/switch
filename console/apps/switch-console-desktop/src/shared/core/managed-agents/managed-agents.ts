@@ -217,7 +217,14 @@ export type MachineDetail = Omit<OwnedMachine, 'providers'> & {
     disconnectReason: string | null;
   } | null;
   /** The controller release Switch names for it; null when it names none, as for one Console updates. */
-  release: { wanted: string; running: string | null; current: boolean } | null;
+  release: {
+    wanted: string;
+    running: string | null;
+    current: boolean;
+    behind?: boolean | null;
+  } | null;
+  /** The release Switch would name it but doesn't, being on the other line; null otherwise. */
+  releaseWithheld: { reason: string; named: string; running: string } | null;
   /** Who moves its controller onto another release; null when it has not said. */
   updatedBy: 'self' | 'console' | null;
   /** Why it does not run the release Switch names yet; null when it does or has not said. */

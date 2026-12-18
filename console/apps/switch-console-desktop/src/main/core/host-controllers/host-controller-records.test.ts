@@ -71,7 +71,9 @@ describe('the host controller records', () => {
 
     await records.set(standard);
     expect(await records.all()).toEqual([standard]);
+    expect(await records.leftover('build-box', 'server-1')).toEqual(carried);
     await records.delete('build-box', 'server-1', 'standard');
     expect(await records.get('build-box', 'server-1')).toEqual(carried);
+    expect(await records.leftover('build-box', 'server-1')).toBeNull();
   });
 });

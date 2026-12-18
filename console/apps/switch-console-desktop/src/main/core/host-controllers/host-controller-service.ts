@@ -105,6 +105,8 @@ export interface HostControllerRecords {
   get(sshHost: string, serverId: string): Promise<HostControllerRecord | null>;
   set(record: HostControllerRecord): Promise<void>;
   delete(sshHost: string, serverId: string, kind: HostControllerRecord['kind']): Promise<void>;
+  /** This Console's own controller on a host whose standard install `get` answers instead. */
+  leftover(sshHost: string, serverId: string): Promise<ConsoleHostRecord | null>;
 }
 
 /** A connection to the host: `node -e` there, and a file copied there. */
@@ -251,6 +253,8 @@ export class HostControllerService {
       this.deps.movedAgents(sshHost, serverId),
     ]);
     if (record?.kind === 'standard') await this.tidy(record);
+    const leftover =
+      record?.kind === 'standard' ? await this.deps.records.leftover(sshHost, serverId) : null;
     const id = key(sshHost, serverId);
     // A failure is about the state it happened in: once the controller runs, it is over.
     if (this.phases.get(id)?.kind === 'error' && process?.kind === 'running')
@@ -264,7 +268,35 @@ export class HostControllerService {
       remote,
       movedAgents,
       runs: record ? runsOf(record) : null,
+      leftover: leftover ? { controllerId: leftover.controllerId, name: leftover.name } : null,
     };
+  }
+
+  /**
+   * Turns off the controller this Console carried on a host that now runs the
+   * standard one: revoked in Switch, then its unit and identity removed from
+   * the host and its record dropped. The standard controller is untouched:
+   * the two have their own folders and units.
+   */
+  async removeLeftover(sshHost: string, serverId: string): Promise<void> {
+    await this.exclusive(sshHost, serverId, async () => {
+      const leftover = await this.deps.records.leftover(sshHost, serverId);
+      if (!leftover) return;
+      this.setPhase(sshHost, serverId, { kind: 'removing' });
+      await this.deps.management.revoke(leftover.workspaceId, leftover.controllerId);
+      const shell = await this.deps.shell(sshHost);
+      try {
+        await this.stopOn(shell, leftover, { turnOff: true, wipe: true });
+      } finally {
+        shell.close();
+      }
+      await this.deps.records.delete(sshHost, serverId, 'console');
+      this.deps.log.info('Turned off a leftover controller beside a standard one on an SSH host', {
+        sshHost,
+        serverId,
+        controllerId: leftover.controllerId,
+      });
+    });
   }
 
   /** The record of an enrolled host, for whoever places agents on it. */

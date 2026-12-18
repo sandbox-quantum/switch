@@ -2,6 +2,25 @@ import type { DeviceDetail, DeviceNotice, DeviceWords, PlacedAgents } from '../c
 import type { Tone } from '../primitives/tone-pill';
 import { MACHINE_REST_BADGE } from './cloud-machine-state';
 
+/** What a self-updating device's Controller updates card shows (`controllerUpdates`). */
+export type ControllerUpdates = {
+  badge: { label: string; tone: Tone } | null;
+  running: string | null;
+  /** The release Switch names it; null when it names none. */
+  serverRelease: string | null;
+  failed: { title: string; body: string } | null;
+  waiting: string | null;
+  /** Why the release Switch names isn't named to it: it is on the other line. */
+  withheld: string | null;
+  /** Switch names no release at all. */
+  noRelease: boolean;
+};
+
+/** Whether the device updates itself, and so gets the Controller updates card: not a Switch Cloud box. */
+export function updatesItself(machine: Pick<DeviceDetail, 'updatedBy' | 'cloud'>): boolean {
+  return machine.updatedBy === 'self' && !machine.cloud;
+}
+
 /** A short label with its tone, and the sentence behind it for its hover title. */
 export type DeviceBadge = { label: string; tone: Tone; title: string };
 
@@ -78,9 +97,11 @@ export function deviceState(words: DeviceWords) {
   }
 
   /**
-   * Where the controller stands against the release Switch names for it: on it,
-   * updated with Console, or behind and why. Null badge when there is nothing
-   * to flag.
+   * Where the controller stands against the release Switch names for it: on
+   * it, updated with Console, moving to it, failed to, or behind. Null badge
+   * when there is nothing to flag, as for a controller ahead of the release or
+   * one on the other release line. "Behind" only when the server says so
+   * (`release.behind`), or, from a server too old to say, on any difference.
    */
   function controllerRelease(machine: DeviceDetail): {
     title: string;
@@ -92,36 +113,83 @@ export function deviceState(words: DeviceWords) {
         title:
           release !== null
             ? `Runs ${release.wanted}, the release Switch names.`
-            : machine.kind === 'console' || machine.updatedBy === 'console'
-              ? 'Updates with Switch Console, which runs it.'
-              : `Switch names no controller release for this ${words.machineWord}.`,
+            : machine.releaseWithheld
+              ? withheldText(machine.releaseWithheld)
+              : machine.kind === 'console' || machine.updatedBy === 'console'
+                ? 'Updates with Switch Console, which runs it.'
+                : `Switch names no controller release for this ${words.machineWord}.`,
         badge: null,
       };
     const names = `Runs ${machine.version ?? 'an unknown version'}; Switch names ${release.wanted}.`;
     const update = machine.update;
-    if (machine.state !== 'online' || !update || update.target !== release.wanted)
+    if (machine.state === 'online' && update && update.target === release.wanted) {
+      if (update.state === 'waiting_idle')
+        return {
+          title: `${names} It moves to it once no session is running on it.`,
+          badge: { label: 'Updating when idle', tone: 'warning' },
+        };
+      if (update.state === 'restart_needed')
+        return {
+          title: `${names} ${update.problem ?? 'It installed it; restart it to run it.'}`,
+          badge: { label: 'Restart needed', tone: 'warning' },
+        };
       return {
-        title: `${names} ${
-          machine.state === 'online'
-            ? 'It has said nothing about moving to it: a controller older than self-update never does, and needs reinstalling once.'
-            : 'It moves to it once it is connected again.'
-        }`,
-        badge: { label: 'Behind', tone: 'warning' },
+        title: `${names} ${update.problem ?? 'It did not say why.'}`,
+        badge: { label: 'Update failed', tone: 'problem' },
       };
-    if (update.state === 'waiting_idle')
-      return {
-        title: `${names} It moves to it once no session is running on it.`,
-        badge: { label: 'Updating when idle', tone: 'warning' },
-      };
-    if (update.state === 'restart_needed')
-      return {
-        title: `${names} ${update.problem ?? 'It installed it; restart it to run it.'}`,
-        badge: { label: 'Restart needed', tone: 'warning' },
-      };
+    }
+    const behind = release.behind === undefined ? true : release.behind === true;
+    if (!behind) return { title: names, badge: null };
     return {
-      title: `${names} ${update.problem ?? 'It did not say why.'}`,
-      badge: { label: 'Update failed', tone: 'problem' },
+      title: `${names} ${
+        machine.state === 'online'
+          ? 'It has said nothing about moving to it: a controller older than self-update never does, and needs reinstalling once.'
+          : 'It moves to it once it is connected again.'
+      }`,
+      badge: { label: 'Behind', tone: 'warning' },
     };
+  }
+
+  /**
+   * The Controller updates card of a device that updates itself: its badge,
+   * the version it runs against the one Switch names, and what to say about
+   * an update it is waiting to make, one that failed (with the reason the
+   * device gave, as after the start guard undid it), or a release on the other
+   * line that Switch doesn't name it.
+   */
+  function controllerUpdates(machine: DeviceDetail): ControllerUpdates {
+    const release = machine.release;
+    const status = controllerRelease(machine);
+    const badge =
+      status.badge ?? (release?.current ? { label: 'Up to date', tone: 'ok' as const } : null);
+    const update =
+      machine.update && release && machine.update.target === release.wanted ? machine.update : null;
+    return {
+      badge,
+      running: machine.version,
+      serverRelease: release?.wanted ?? null,
+      failed:
+        update && update.state !== 'waiting_idle' && update.state !== 'restart_needed'
+          ? {
+              title: `Update to ${update.target} failed`,
+              body: update.problem ?? 'It did not say why.',
+            }
+          : null,
+      waiting:
+        update?.state === 'waiting_idle'
+          ? `Waiting for running sessions to finish before installing ${update.target} and restarting.`
+          : null,
+      withheld: machine.releaseWithheld ? withheldText(machine.releaseWithheld) : null,
+      noRelease: release === null && machine.releaseWithheld === null,
+    };
+  }
+
+  /** Why Switch names a release on the other line to no device of it (plan 2.6). */
+  function withheldText(withheld: { named: string; running: string }): string {
+    const dev = withheld.running.includes('-');
+    return dev
+      ? `This ${words.machineWord} runs a development build (${withheld.running}). This server offers ${withheld.named}, a stable release, so it doesn't update this ${words.machineWord}. To move it, install the server's release on that ${words.machineWord}.`
+      : `This ${words.machineWord} runs a stable release (${withheld.running}). This server offers ${withheld.named}, a development build, so it doesn't update this ${words.machineWord}. To move it, install the server's release on that ${words.machineWord}.`;
   }
 
   /**
@@ -166,7 +234,8 @@ export function deviceState(words: DeviceWords) {
         body: connection.title,
       });
     const release = controllerRelease(machine);
-    if (release.badge)
+    // A device that updates itself says this on its Controller updates card.
+    if (release.badge && !updatesItself(machine))
       notices.push({
         key: 'release',
         tone: release.badge.tone,
@@ -187,7 +256,13 @@ export function deviceState(words: DeviceWords) {
     return notices;
   }
 
-  return { machineConnection, machineKindLabel, controllerRelease, machineNotices };
+  return {
+    machineConnection,
+    machineKindLabel,
+    controllerRelease,
+    controllerUpdates,
+    machineNotices,
+  };
 }
 
 /**

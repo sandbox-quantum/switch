@@ -107,6 +107,7 @@ export function controllerDetail(controller: Controller, rest: MachineRest | nul
         }
       : null,
     release: controller.release,
+    releaseWithheld: controller.release_withheld ?? null,
     updatedBy: status?.controller.updated_by ?? null,
     update: status?.update
       ? { target: status.update.target, state: status.update.state, problem: status.update.problem ?? null }
@@ -164,6 +165,7 @@ export function workspaceDeviceDetail(device: WorkspaceDevice, rest: MachineRest
         }
       : null,
     release: device.release,
+    releaseWithheld: device.release_withheld ?? null,
     updatedBy: device.updated_by_console ? "console" : null,
     update: device.update
       ? { target: device.update.target, state: device.update.state, problem: device.update.problem ?? null }
@@ -194,6 +196,7 @@ function unenrolledCloud(machine: CloudMachine, now: number): DeviceDetail {
     version: null,
     connection: null,
     release: null,
+    releaseWithheld: null,
     updatedBy: null,
     update: null,
     resources: null,

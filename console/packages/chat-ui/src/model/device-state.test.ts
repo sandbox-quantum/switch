@@ -9,7 +9,8 @@ const WORDS: DeviceWords = {
   providerName: (provider) => provider,
 };
 
-const { machineConnection, machineNotices } = deviceState(WORDS);
+const { machineConnection, machineNotices, controllerRelease, controllerUpdates } =
+  deviceState(WORDS);
 
 function device(overrides: Partial<DeviceDetail>): DeviceDetail {
   return {
@@ -32,6 +33,7 @@ function device(overrides: Partial<DeviceDetail>): DeviceDetail {
       disconnectReason: 'heartbeat_lapsed',
     },
     release: null,
+    releaseWithheld: null,
     updatedBy: null,
     update: null,
     resources: null,
@@ -116,5 +118,90 @@ describe('arrangeMachines', () => {
       'a-offline',
       'c-never',
     ]);
+  });
+});
+
+describe('the controller and its release', () => {
+  const online = { state: 'online' as const, updatedBy: 'self' as const, version: '0.33.3' };
+  const named = (release: Partial<NonNullable<DeviceDetail['release']>>) => ({
+    wanted: '0.33.4',
+    running: '0.33.3',
+    current: false,
+    ...release,
+  });
+
+  it('says behind only when the server says so, or on any difference from a server too old to say', () => {
+    expect(
+      controllerRelease(device({ ...online, release: named({ behind: true }) })).badge
+    ).toEqual({
+      label: 'Behind',
+      tone: 'warning',
+    });
+    expect(
+      controllerRelease(device({ ...online, version: '0.33.5', release: named({ behind: false }) }))
+        .badge
+    ).toBeNull();
+    expect(
+      controllerRelease(device({ ...online, release: named({ behind: null }) })).badge
+    ).toBeNull();
+    expect(controllerRelease(device({ ...online, release: named({}) })).badge).toEqual({
+      label: 'Behind',
+      tone: 'warning',
+    });
+  });
+
+  it('shows up to date on the Controller updates card, and leaves the notices to it', () => {
+    const current = device({
+      ...online,
+      version: '0.33.4',
+      release: named({ running: '0.33.4', current: true, behind: false }),
+    });
+    expect(controllerUpdates(current)).toMatchObject({
+      badge: { label: 'Up to date', tone: 'ok' },
+      running: '0.33.4',
+      serverRelease: '0.33.4',
+      failed: null,
+    });
+    const behind = device({ ...online, release: named({ behind: true }) });
+    expect(machineNotices(behind).map((notice) => notice.key)).not.toContain('release');
+  });
+
+  it('says an update failed, and why, as the start guard reported it', () => {
+    const reverted = device({
+      ...online,
+      release: named({ behind: true }),
+      update: {
+        target: '0.33.4',
+        state: 'failed',
+        problem:
+          '0.33.4 was installed but did not start (exit code 2). This device went back to 0.33.3.',
+      },
+    });
+    expect(controllerUpdates(reverted)).toMatchObject({
+      badge: { label: 'Update failed', tone: 'problem' },
+      failed: {
+        title: 'Update to 0.33.4 failed',
+        body: '0.33.4 was installed but did not start (exit code 2). This device went back to 0.33.3.',
+      },
+    });
+  });
+
+  it('explains a release on the other line with no badge, and says when the server names none', () => {
+    const withheld = device({
+      ...online,
+      version: '0.33.4-dev.997.g84b768d',
+      releaseWithheld: {
+        reason: 'different_line',
+        named: '0.33.4',
+        running: '0.33.4-dev.997.g84b768d',
+      },
+    });
+    const updates = controllerUpdates(withheld);
+    expect(updates.badge).toBeNull();
+    expect(updates.noRelease).toBe(false);
+    expect(updates.withheld).toBe(
+      "This device runs a development build (0.33.4-dev.997.g84b768d). This server offers 0.33.4, a stable release, so it doesn't update this device. To move it, install the server's release on that device."
+    );
+    expect(controllerUpdates(device({ ...online })).noRelease).toBe(true);
   });
 });

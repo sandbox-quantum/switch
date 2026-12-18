@@ -49,6 +49,7 @@ function machine(patch: Partial<ShownMachine> & { id: string }): ShownMachine {
       disconnectReason: null,
     },
     release: null,
+    releaseWithheld: null,
     updatedBy: null,
     update: null,
     resources: null,

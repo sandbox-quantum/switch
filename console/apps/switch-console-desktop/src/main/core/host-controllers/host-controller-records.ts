@@ -151,6 +151,22 @@ export class HostControllerFile implements HostControllerRecords {
     return [...standard, ...carried];
   }
 
+  /**
+   * A record of this Console's controller for a host whose standard install
+   * replaced it in `all()`: set up from an older Console after the standard
+   * install, and listed apart so it can be turned off.
+   */
+  async leftover(sshHost: string, serverId: string): Promise<ConsoleHostRecord | null> {
+    const standard = (await this.standard.all()).some(
+      (record) => record.sshHost === sshHost && record.serverId === serverId
+    );
+    if (!standard) return null;
+    const carried = (await this.carried.all()).find(
+      (record) => record.sshHost === sshHost && record.serverId === serverId
+    );
+    return carried ? { ...carried, kind: 'console' } : null;
+  }
+
   async get(sshHost: string, serverId: string): Promise<HostControllerRecord | null> {
     return (
       (await this.all()).find(

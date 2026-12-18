@@ -186,12 +186,19 @@ function deps(): HostControllerDeps {
       },
       delete: async (sshHost, serverId, kind) => {
         calls.push(`forget ${kind}`);
-        records.delete(`${sshHost}|${serverId}`);
+        const key = `${sshHost}|${serverId}`;
+        if (kind === 'console' && shadowed && records.get(key)?.kind === 'standard') {
+          shadowed = null;
+          return;
+        }
+        records.delete(key);
         if (kind === 'standard' && shadowed) {
-          records.set(`${sshHost}|${serverId}`, shadowed);
+          records.set(key, shadowed);
           shadowed = null;
         }
       },
+      leftover: async (sshHost, serverId) =>
+        records.get(`${sshHost}|${serverId}`)?.kind === 'standard' ? shadowed : null,
     },
     management: {
       enrollmentCode: async () => {
@@ -929,5 +936,56 @@ describe('the device row', () => {
       kind: 'console',
       reason: 'installed_before',
     });
+  });
+});
+
+describe('a leftover controller beside a standard one', () => {
+  it('is listed on the host and turned off alone, leaving the standard controller as it is', async () => {
+    release = RELEASE;
+    host.enroll = { ok: true, controllerId: 'controller-7', dataDir: PLACED };
+    const service = new HostControllerService(deps());
+    await service.enable(HOST, SERVER, WORKSPACE);
+    shadowed = {
+      kind: 'console',
+      sshHost: HOST,
+      serverId: SERVER,
+      controllerId: 'controller-old',
+      workspaceId: WORKSPACE,
+      name: 'build-box.internal',
+      supervision: 'systemd',
+      dataDir: DATA_DIR,
+      bundle: `/home/ada/.local/state/switch/sdk-host/agent-controller-${HASH}.mjs`,
+      sharedHost: '/home/ada/.local/state/switch/sdk-host/shared-host-b.mjs',
+      node: '/usr/bin/node',
+      path: '/usr/bin',
+      enrolledAt: '2026-10-02T00:00:00.000Z',
+    };
+    expect((await service.overview(HOST, SERVER, WORKSPACE)).leftover).toEqual({
+      controllerId: 'controller-old',
+      name: 'build-box.internal',
+    });
+
+    const revoked: string[] = [];
+    const removing = new HostControllerService({
+      ...deps(),
+      management: {
+        ...deps().management,
+        revoke: async (_workspaceId, controllerId) => {
+          revoked.push(controllerId);
+          return 'revoked';
+        },
+      },
+    });
+    calls = [];
+    await removing.removeLeftover(HOST, SERVER);
+    expect(revoked).toEqual(['controller-old']);
+    expect(calls).toEqual(['stop', 'forget console']);
+    expect(options.stop).toMatchObject({
+      unit: `switch-agent-controller-${SERVER}.service`,
+      dataDir: DATA_DIR,
+      wipe: true,
+    });
+    expect(records.get(`${HOST}|${SERVER}`)).toMatchObject({ kind: 'standard' });
+    expect(shadowed).toBeNull();
   });
 });

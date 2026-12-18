@@ -50,7 +50,9 @@ describe("DevicePage", () => {
     expect(await screen.findByRole("heading", { name: "laptop" })).toBeTruthy();
     expect(screen.getByText("Ada · The CI runner")).toBeTruthy();
     expect(screen.getAllByText("Standalone device").length).toBeGreaterThan(0);
-    expect(screen.getByText("Controller: behind")).toBeTruthy();
+    // It updates itself: its Controller updates card says it is behind.
+    expect(screen.getByText("Controller updates")).toBeTruthy();
+    expect(screen.getByText("Behind")).toBeTruthy();
     expect(screen.getByText("Takes logins")).toBeTruthy();
     expect(screen.getByText("Agents · 1")).toBeTruthy();
     expect(await screen.findByRole("button", { name: "Recheck Claude Code on laptop" })).toBeTruthy();

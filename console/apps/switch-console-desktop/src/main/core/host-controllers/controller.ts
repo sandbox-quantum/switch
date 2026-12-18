@@ -45,6 +45,10 @@ export const hostControllersController = createRPCController({
   enrollAgain: (params: { sshHost: string; serverId: string }): Promise<void> =>
     hostControllerService.enrollAgain(params.sshHost, params.serverId),
 
+  /** Turns off this Console's own controller left on a host beside its standard one. */
+  removeLeftover: (params: { sshHost: string; serverId: string }): Promise<void> =>
+    hostControllerService.removeLeftover(params.sshHost, params.serverId),
+
   disable: (params: { sshHost: string; serverId: string }): Promise<void> =>
     hostControllerService.disable(params.sshHost, params.serverId, { force: false }),
 });

@@ -130,6 +130,7 @@ export function machineDetails(
       version: controller.version,
       connection: controller.connection,
       release: controller.release,
+      releaseWithheld: controller.releaseWithheld,
       updatedBy: report?.updatedBy ?? null,
       update: report?.update ?? null,
       resources: report?.resources ?? null,

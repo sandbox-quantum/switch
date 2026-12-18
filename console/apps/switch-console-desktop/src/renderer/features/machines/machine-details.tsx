@@ -61,6 +61,7 @@ export function MachineDetails({
             serverId={serverId}
             workspaceId={workspacesStore.active?.id ?? null}
             sshHost={machine.local.sshHost}
+            machine={machine}
           />
         ) : null
       }

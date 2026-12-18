@@ -46,7 +46,9 @@ export interface ControllerHealth {
 export function controllerHealth(device: WorkspaceDevice): ControllerHealth {
   const running = device.version;
   const release = device.release;
-  if (release === null || release.current) {
+  // Ahead of the release, or not comparable: nothing to flag. A server too old
+  // to say (`behind` absent) reads any difference as behind.
+  if (release === null || release.current || (release.behind !== undefined && release.behind !== true && device.update?.target !== release.wanted)) {
     return {
       running,
       problem: null,

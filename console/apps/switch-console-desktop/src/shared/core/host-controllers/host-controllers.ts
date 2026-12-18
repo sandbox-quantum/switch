@@ -94,6 +94,12 @@ export type HostControllerOverview = {
   movedAgents: string[];
   /** Which controller runs there; null when not enrolled. */
   runs: HostControllerRuns | null;
+  /**
+   * A controller this Console carries, left on the host beside its standard
+   * one (set up again from an older Console): its device, to be turned off.
+   * Null when there is none.
+   */
+  leftover: { controllerId: string; name: string } | null;
 };
 
 export type HostControllerStateEvent = { sshHost: string; serverId: string };
