@@ -32,7 +32,9 @@ def test_organization_and_workspace_lifecycle_preserves_invariants(
 
 
 @pytest.mark.property("accounts.org-admin-and-membership-lifecycle")
-def test_last_admin_guards_and_member_offboarding_sequence(postgres_schema: str) -> None:
+def test_last_admin_guards_and_member_offboarding_sequence(
+    postgres_schema: str,
+) -> None:
     """Fixed scenario: org_admin and workspace admin last-admin guards,
     workspace-before-org removal, self-leave, and archive/restore."""
     machine = machine_on(postgres_schema)()
@@ -40,16 +42,24 @@ def test_last_admin_guards_and_member_offboarding_sequence(postgres_schema: str)
         machine.db_and_listings_match_model()
         # Last org_admin cannot be demoted, removed, or leave; someone still in a
         # workspace of the organization cannot be removed from the org first.
-        machine.change_org_role(actor="alice", org="org_a", subject="alice", new_role="member")
+        machine.change_org_role(
+            actor="alice", org="org_a", subject="alice", new_role="member"
+        )
         machine.remove_org_member(actor="alice", org="org_a", subject="alice")
         machine.remove_org_member(actor="alice", org="org_a", subject="bob")
         machine.leave_org(actor="alice", org="org_a")
         machine.db_and_listings_match_model()
 
         # Promote bob to org_admin, then demote alice, then demote bob is refused.
-        machine.change_org_role(actor="alice", org="org_a", subject="bob", new_role="org_admin")
-        machine.change_org_role(actor="bob", org="org_a", subject="alice", new_role="member")
-        machine.change_org_role(actor="bob", org="org_a", subject="bob", new_role="member")
+        machine.change_org_role(
+            actor="alice", org="org_a", subject="bob", new_role="org_admin"
+        )
+        machine.change_org_role(
+            actor="bob", org="org_a", subject="alice", new_role="member"
+        )
+        machine.change_org_role(
+            actor="bob", org="org_a", subject="bob", new_role="member"
+        )
         machine.db_and_listings_match_model()
 
         # Workspace admin demotion succeeds while an org_admin (bob) remains to administer ws_a1,
@@ -64,8 +74,12 @@ def test_last_admin_guards_and_member_offboarding_sequence(postgres_schema: str)
 
         # Re-promote alice to org_admin, demote bob to member, remove bob from ws_a1,
         # then bob can leave org_a.
-        machine.change_org_role(actor="bob", org="org_a", subject="alice", new_role="org_admin")
-        machine.change_org_role(actor="alice", org="org_a", subject="bob", new_role="member")
+        machine.change_org_role(
+            actor="bob", org="org_a", subject="alice", new_role="org_admin"
+        )
+        machine.change_org_role(
+            actor="alice", org="org_a", subject="bob", new_role="member"
+        )
         machine.remove_ws_member(actor="alice", org="org_a", ws_idx=0, subject="bob")
         machine.leave_org(actor="bob", org="org_a")
         machine.db_and_listings_match_model()

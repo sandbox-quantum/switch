@@ -219,7 +219,10 @@ class SessionActivityMachine(RuleBasedStateMachine):
 
     # ── Rules ─────────────────────────────────────────────────────────────────
 
-    @rule(turn_id=st.sampled_from(TURN_IDS), msg_idx=st.integers(0, len(ASKED_MESSAGES) - 1))
+    @rule(
+        turn_id=st.sampled_from(TURN_IDS),
+        msg_idx=st.integers(0, len(ASKED_MESSAGES) - 1),
+    )
     def start_turn(self, turn_id: str, msg_idx: int) -> None:
         if turn_id in self.turns:
             return
@@ -248,8 +251,10 @@ class SessionActivityMachine(RuleBasedStateMachine):
                 delivery=None,
             )
             await self.platform.wait_until(
-                lambda: len(self._turn_draws(turn_id)) >= 1
-                and len(self.platform.marks) > marks_before,
+                lambda: (
+                    len(self._turn_draws(turn_id)) >= 1
+                    and len(self.platform.marks) > marks_before
+                ),
             )
 
         self.run(_do())
@@ -314,8 +319,7 @@ class SessionActivityMachine(RuleBasedStateMachine):
             return
         turn.revision += 1
         others_still_running = any(
-            t.turn_id != turn_id
-            for t in self._running_on_post(turn.asking_post_id)
+            t.turn_id != turn_id for t in self._running_on_post(turn.asking_post_id)
         )
         marks_before = len(self.platform.marks)
 
@@ -340,12 +344,14 @@ class SessionActivityMachine(RuleBasedStateMachine):
                 delivery=None,
             )
             await self.platform.wait_until(
-                lambda: self._turn_draws(turn_id)[-1].content.turn.status == outcome
-                and (
-                    others_still_running
-                    or any(
-                        p == turn.asking_post_id and on is False
-                        for p, _, on in self.platform.marks[marks_before:]
+                lambda: (
+                    self._turn_draws(turn_id)[-1].content.turn.status == outcome
+                    and (
+                        others_still_running
+                        or any(
+                            p == turn.asking_post_id and on is False
+                            for p, _, on in self.platform.marks[marks_before:]
+                        )
                     )
                 ),
             )
@@ -363,6 +369,7 @@ class SessionActivityMachine(RuleBasedStateMachine):
     def open_approval(self, req_id: str, turn_id: str) -> None:
         if req_id in self.requests:
             return
+
         async def _do() -> None:
             await self.service.open_approval(
                 AGENT,
@@ -410,8 +417,10 @@ class SessionActivityMachine(RuleBasedStateMachine):
                 answerer=PlatformPerson(self.owner_person),
             )
             await self.platform.wait_until(
-                lambda: len(self._req_draws(req_id)) > before
-                and self._req_draws(req_id)[-1].content.request.state == "resolved",
+                lambda: (
+                    len(self._req_draws(req_id)) > before
+                    and self._req_draws(req_id)[-1].content.request.state == "resolved"
+                ),
             )
 
         self.run(_do())
@@ -429,9 +438,7 @@ class SessionActivityMachine(RuleBasedStateMachine):
             for tid, t in self.turns.items()
             if t.status != "running" and tid not in turns_with_requests
         }
-        ended_draw_counts = {
-            tid: len(self._turn_draws(tid)) for tid in ended_turn_ids
-        }
+        ended_draw_counts = {tid: len(self._turn_draws(tid)) for tid in ended_turn_ids}
 
         async def _do() -> None:
             assert self.publisher is not None
@@ -492,7 +499,9 @@ class SessionActivityMachine(RuleBasedStateMachine):
             }
             req_posts = {
                 row.request_id: row.external_post_id
-                for row in (await db.execute(select(ApprovalRequestPost))).scalars().all()
+                for row in (await db.execute(select(ApprovalRequestPost)))
+                .scalars()
+                .all()
             }
 
         for tid, turn in self.turns.items():

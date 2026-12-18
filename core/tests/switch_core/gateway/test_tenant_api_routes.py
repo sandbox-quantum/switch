@@ -1296,6 +1296,7 @@ class TestInvitationLifecycle:
         assert response.status_code == 403
         assert "expired" in response.json()["detail"].lower()
 
+
 TENANT_C = "tenant-api-routes-c"
 
 

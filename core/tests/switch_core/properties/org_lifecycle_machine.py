@@ -164,10 +164,14 @@ def _build_app(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
     app.dependency_overrides[gw_deps.get_room_store] = lambda: RoomStore()
     app.dependency_overrides[gw_deps.get_api_key_store] = lambda: ApiKeyStore()
     app.dependency_overrides[gw_deps.get_organization_admin_notices] = lambda: (
-        OrganizationAdminNotices(session_factory, None, "https://dashboard.example.invalid")
+        OrganizationAdminNotices(
+            session_factory, None, "https://dashboard.example.invalid"
+        )
     )
     app.dependency_overrides[gw_deps.get_invite_link_join_notices] = lambda: (
-        InviteLinkJoinNotices(session_factory, None, "https://dashboard.example.invalid")
+        InviteLinkJoinNotices(
+            session_factory, None, "https://dashboard.example.invalid"
+        )
     )
     app.dependency_overrides[gw_deps.get_protocol] = lambda: SimpleNamespace(
         api_key_cache=SimpleNamespace(invalidate=lambda key_hash: None)
@@ -249,10 +253,20 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
             session.add(Organization(id=org_b_id, slug=org_b_id, name="Beta"))
             await session.flush()
             session.add(
-                Tenant(id=ws_a1_id, slug=ws_a1_id, name="Acme Main", organization_id=org_a_id)
+                Tenant(
+                    id=ws_a1_id,
+                    slug=ws_a1_id,
+                    name="Acme Main",
+                    organization_id=org_a_id,
+                )
             )
             session.add(
-                Tenant(id=ws_b1_id, slug=ws_b1_id, name="Beta Main", organization_id=org_b_id)
+                Tenant(
+                    id=ws_b1_id,
+                    slug=ws_b1_id,
+                    name="Beta Main",
+                    organization_id=org_b_id,
+                )
             )
             for person in PEOPLE:
                 session.add(
@@ -266,12 +280,24 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
                 )
             await session.flush()
             # org_a: alice (org_admin, ws admin), bob (member, ws member)
-            session.add(OrganizationMember(organization_id=org_a_id, user_id="alice", role="org_admin"))
-            session.add(OrganizationMember(organization_id=org_a_id, user_id="bob", role="member"))
+            session.add(
+                OrganizationMember(
+                    organization_id=org_a_id, user_id="alice", role="org_admin"
+                )
+            )
+            session.add(
+                OrganizationMember(
+                    organization_id=org_a_id, user_id="bob", role="member"
+                )
+            )
             session.add(TenantMember(tenant_id=ws_a1_id, user_id="alice", role="admin"))
             session.add(TenantMember(tenant_id=ws_a1_id, user_id="bob", role="member"))
             # org_b: carol (org_admin, ws admin); dave starts outside all orgs
-            session.add(OrganizationMember(organization_id=org_b_id, user_id="carol", role="org_admin"))
+            session.add(
+                OrganizationMember(
+                    organization_id=org_b_id, user_id="carol", role="org_admin"
+                )
+            )
             session.add(TenantMember(tenant_id=ws_b1_id, user_id="carol", role="admin"))
             await session.commit()
 
@@ -316,10 +342,16 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
     def _in_any_org_workspace(self, person: str, org: str) -> bool:
         return any(person in self.ws_members[ws] for ws in self._org_workspaces(org))
 
-    def _anchor_ws(self, person: str, org: str, *, exclude: str | None = None) -> str | None:
+    def _anchor_ws(
+        self, person: str, org: str, *, exclude: str | None = None
+    ) -> str | None:
         """Pick a workspace in `org` that `person` can bind their session to."""
         for ws in self._org_workspaces(org):
-            if ws != exclude and not self.ws_archived[ws] and person in self.ws_members[ws]:
+            if (
+                ws != exclude
+                and not self.ws_archived[ws]
+                and person in self.ws_members[ws]
+            ):
                 return ws
         if self.org_members[org].get(person) == "org_admin":
             for ws in self._org_workspaces(org):
@@ -363,10 +395,15 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
             if inv.status == "pending" and inv.maker == maker and inv.ws_id == ws_id:
                 inv.status = "revoked"
 
-    def _revoke_invs_by_maker_in_org(self, maker: str, org: str, *, only_non_ws_admin: bool = False) -> None:
+    def _revoke_invs_by_maker_in_org(
+        self, maker: str, org: str, *, only_non_ws_admin: bool = False
+    ) -> None:
         for inv in self.invitations:
             if inv.status == "pending" and inv.maker == maker and inv.org_id == org:
-                if only_non_ws_admin and self.ws_members[inv.ws_id].get(maker) == "admin":
+                if (
+                    only_non_ws_admin
+                    and self.ws_members[inv.ws_id].get(maker) == "admin"
+                ):
                     continue
                 inv.status = "revoked"
 
@@ -382,7 +419,11 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
         self._ws_seq += 1
         name = f"WS {org} {self._ws_seq}"
         res = self._request(
-            actor, anchor, "POST", "/organizations/current/workspaces", json={"name": name}
+            actor,
+            anchor,
+            "POST",
+            "/organizations/current/workspaces",
+            json={"name": name},
         )
         if self.org_members[org].get(actor) == "org_admin":
             assert res.status_code == 201, res.text
@@ -394,7 +435,11 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
         else:
             assert res.status_code == 403, res.text
 
-    @rule(actor=st.sampled_from(PEOPLE), org=st.sampled_from(ORGS), ws_idx=st.integers(0, 3))
+    @rule(
+        actor=st.sampled_from(PEOPLE),
+        org=st.sampled_from(ORGS),
+        ws_idx=st.integers(0, 3),
+    )
     def archive_or_restore_workspace(self, actor: str, org: str, ws_idx: int) -> None:
         wss = self._org_workspaces(org)
         if len(wss) < 2:
@@ -405,7 +450,9 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
         action = "restore" if currently_archived else "archive"
         # Bind to another active workspace in the org when archiving so we aren't
         # shutting the workspace our own session is bound to.
-        anchor = self._anchor_ws(actor, org, exclude=None if currently_archived else ws_id)
+        anchor = self._anchor_ws(
+            actor, org, exclude=None if currently_archived else ws_id
+        )
         if anchor is None:
             return
         if not currently_archived:
@@ -431,7 +478,9 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
         subject=st.sampled_from(PEOPLE),
         new_role=st.sampled_from(ORG_ROLES),
     )
-    def change_org_role(self, actor: str, org: str, subject: str, new_role: str) -> None:
+    def change_org_role(
+        self, actor: str, org: str, subject: str, new_role: str
+    ) -> None:
         anchor = self._anchor_ws(actor, org)
         if anchor is None:
             return
@@ -449,7 +498,11 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
             assert res.status_code == 404, res.text
             return
         current_role = self.org_members[org][subject]
-        if current_role == "org_admin" and new_role == "member" and len(self._org_admins(org)) <= 1:
+        if (
+            current_role == "org_admin"
+            and new_role == "member"
+            and len(self._org_admins(org)) <= 1
+        ):
             assert res.status_code == 409, res.text
             COVERAGE["refused demoting last org_admin"] += 1
             return
@@ -479,7 +532,10 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
         if subject not in self.org_members[org]:
             assert res.status_code == 404, res.text
             return
-        if self.org_members[org][subject] == "org_admin" and len(self._org_admins(org)) <= 1:
+        if (
+            self.org_members[org][subject] == "org_admin"
+            and len(self._org_admins(org)) <= 1
+        ):
             assert res.status_code == 409, res.text
             COVERAGE["refused removing last org_admin"] += 1
             return
@@ -500,7 +556,10 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
         if actor not in self.org_members[org]:
             assert res.status_code in (403, 404), res.text
             return
-        if self.org_members[org][actor] == "org_admin" and len(self._org_admins(org)) <= 1:
+        if (
+            self.org_members[org][actor] == "org_admin"
+            and len(self._org_admins(org)) <= 1
+        ):
             assert res.status_code == 409, res.text
             COVERAGE["refused last org_admin leaving"] += 1
             return
@@ -606,7 +665,9 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
         ws_id = wss[ws_idx % len(wss)]
         if self.ws_archived[ws_id]:
             return
-        res = self._request(actor, ws_id, "DELETE", f"/tenants/{ws_id}/members/{subject}")
+        res = self._request(
+            actor, ws_id, "DELETE", f"/tenants/{ws_id}/members/{subject}"
+        )
         if not self._administers_ws(actor, ws_id):
             assert res.status_code == 403, res.text
             return
@@ -733,7 +794,11 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
 
     # ── Rules: Cross-organization isolation ───────────────────────────────────
 
-    @rule(actor=st.sampled_from(PEOPLE), org=st.sampled_from(ORGS), subject=st.sampled_from(PEOPLE))
+    @rule(
+        actor=st.sampled_from(PEOPLE),
+        org=st.sampled_from(ORGS),
+        subject=st.sampled_from(PEOPLE),
+    )
     def cross_org_probe(self, actor: str, org: str, subject: str) -> None:
         other = "org_b" if org == "org_a" else "org_a"
         anchor = self._anchor_ws(actor, org)
@@ -760,7 +825,9 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
 
     async def _check_db(self) -> None:
         async with self.factory() as session:
-            org_rows = (await session.execute(select(OrganizationMember))).scalars().all()
+            org_rows = (
+                (await session.execute(select(OrganizationMember))).scalars().all()
+            )
             ws_rows = (await session.execute(select(TenantMember))).scalars().all()
             inv_rows = {
                 row.id: row
