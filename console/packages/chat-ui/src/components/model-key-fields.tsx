@@ -65,9 +65,18 @@ export function keyIsServiceAccount(provider: ModelProvider): boolean {
 }
 
 /** The model field's placeholder, by model provider: the shape of an id there. */
-const MODEL_PLACEHOLDERS: Partial<Record<ModelProvider, string>> = {
-  'amazon-bedrock': 'eu.anthropic.claude-sonnet-5',
-};
+const MODEL_PLACEHOLDERS: Partial<Record<ModelProvider, string>> = {};
+
+/** A Bedrock model field's placeholder: the region's own model once a region is typed. */
+export function bedrockModelPlaceholder(region: string): string {
+  return bedrockDefaultModel(region) ?? 'eu.anthropic.claude-sonnet-5';
+}
+
+/** The model field's placeholder for `draft`. */
+function modelPlaceholder(draft: { provider: ModelProvider; region: string }): string | undefined {
+  if (draft.provider === 'amazon-bedrock') return bedrockModelPlaceholder(draft.region);
+  return MODEL_PLACEHOLDERS[draft.provider];
+}
 
 /**
  * Under an empty Bedrock model field, the model used instead for the region
@@ -168,7 +177,7 @@ export function ModelKeyDetails({
             aria-label="Model"
             autoComplete="off"
             spellCheck={false}
-            placeholder={MODEL_PLACEHOLDERS[draft.provider]}
+            placeholder={modelPlaceholder(draft)}
             value={draft.model}
             onChange={(event) => onChange({ ...draft, model: event.target.value })}
             disabled={disabled}

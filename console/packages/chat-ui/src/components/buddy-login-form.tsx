@@ -13,6 +13,7 @@ import { Textarea } from '../primitives/textarea';
 import { GetStartedAlert } from './get-started';
 import {
   BedrockModelDefault,
+  bedrockModelPlaceholder,
   keyIsServiceAccount,
   ModelKeyDetails,
   type ModelKeyDraft,
@@ -340,7 +341,7 @@ export function BuddyLoginForm({
               aria-label="Model"
               autoComplete="off"
               spellCheck={false}
-              placeholder="eu.anthropic.claude-sonnet-5"
+              placeholder={bedrockModelPlaceholder(bedrock.region)}
               value={bedrock.model}
               onChange={(event) => setBedrock({ ...bedrock, model: event.target.value })}
             />
