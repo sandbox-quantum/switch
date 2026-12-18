@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { bedrockLoginCredential } from '../bedrock-login';
 import { modelKeyLoginCredential } from '../model-key-login';
+import { vertexCredentialFixture } from '../testing/vertex-fixtures';
 import { signsInThroughVertex } from '../vertex-login';
 import { PROVIDER_RUNTIMES, type ProviderRuntime } from './registry';
 import {
@@ -85,6 +87,37 @@ describe("each provider's capabilities", () => {
         for (const name of Object.keys(runtime.loginEnvironment('/root', login)))
           expect(GIVEN_LOGIN_VARIABLES, `${runtime.id} ${login.kind}`).toContain(name);
     }
+  });
+
+  it("win over Claude Code's inherited token and base URL, for every login Switch gives it", () => {
+    const claude = PROVIDER_RUNTIMES.find((runtime) => runtime.id === 'claude')!;
+    const credential = (kind: string) =>
+      kind === 'vertex'
+        ? vertexCredentialFixture()
+        : kind === 'bedrock'
+          ? bedrockLoginCredential({ key: 'placeholder', region: 'eu-west-1' })
+          : 'placeholder';
+    for (const kind of claude.loginKinds) {
+      const env = claude.loginEnvironment!('/root', {
+        provider: 'claude',
+        kind,
+        credential: credential(kind),
+      });
+      // Blank is unset to Claude Code: ANTHROPIC_AUTH_TOKEN would beat the
+      // given login, and ANTHROPIC_BASE_URL would be sent it.
+      expect(env, kind).toMatchObject({ ANTHROPIC_AUTH_TOKEN: '', ANTHROPIC_BASE_URL: '' });
+    }
+  });
+
+  it('win over an OPENCODE_API_KEY the sessions inherit, for every login Switch gives OpenCode', () => {
+    const opencode = PROVIDER_RUNTIMES.find((runtime) => runtime.id === 'opencode')!;
+    for (const kind of opencode.loginKinds)
+      expect(
+        opencode.loginEnvironment!('/root', { provider: 'opencode', kind, credential: '{}' }),
+        kind
+      ).toMatchObject({ OPENCODE_API_KEY: '' });
+    // Withdrawing the login takes the blank away with it.
+    expect(GIVEN_LOGIN_VARIABLES).toContain('OPENCODE_API_KEY');
   });
 
   it('name the variables a given key goes in, for a key the agents hold on a box', () => {

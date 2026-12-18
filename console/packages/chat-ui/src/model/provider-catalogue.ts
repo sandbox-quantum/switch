@@ -178,7 +178,7 @@ const SIGN_IN_FILES: Record<string, string> = {
   opencode:
     'Sign OpenCode in for this machine alone: run `opencode auth login` with `XDG_DATA_HOME` set to a new, empty folder, and pick the `opencode/auth.json` it writes there. Don’t pick a sign-in file OpenCode uses anywhere else, such as your own `~/.local/share/opencode/auth.json`: a ChatGPT sign-in renews with a token that works only once, so the two would sign each other out.',
   antigravity:
-    'Pick the sign-in file Antigravity writes when Switch Console signs it in: `~/.local/state/switch/antigravity-acp/antigravity-acp/acp_token.json`.',
+    'Pick the sign-in file an older Antigravity ACP install writes (`antigravity-acp --login`): `~/.local/state/switch/antigravity-acp/antigravity-acp/acp_token.json`. Google’s agy CLI does not read one: sign it in with a browser, or give it a Vertex AI login.',
 };
 
 /** Providers whose sign-in file may hold a ChatGPT sign-in, which renews with a token that works only once. */

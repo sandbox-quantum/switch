@@ -286,6 +286,44 @@ describe('what reaches the provider', () => {
     expect(seen.headers['anthropic-beta']).toBe('oauth-2025-04-20');
   });
 
+  it('adds the OAuth beta flag a setup token needs when the CLI does not send it', async () => {
+    // Claude Code 2.1.308 on ANTHROPIC_AUTH_TOKEN sends its own flags but not this one.
+    const token = gateway.mint('agent-b', {
+      ...anthropicBearer(REAL_B),
+      anthropicBetas: ['oauth-2025-04-20'],
+    });
+    await call(gateway.endpoint, '/v1/messages', {
+      headers: {
+        authorization: `Bearer ${token}`,
+        'anthropic-beta': 'claude-code-20250219,interleaved-thinking-2025-05-14',
+      },
+    });
+    await call(gateway.endpoint, '/v1/messages', {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    await call(gateway.endpoint, '/v1/messages', {
+      headers: { authorization: `Bearer ${token}`, 'anthropic-beta': 'oauth-2025-04-20' },
+    });
+    expect(upstream.seen.map((seen) => seen.headers['anthropic-beta'])).toEqual([
+      'claude-code-20250219,interleaved-thinking-2025-05-14,oauth-2025-04-20',
+      'oauth-2025-04-20',
+      'oauth-2025-04-20',
+    ]);
+    expect(upstream.seen[0]!.headers.authorization).toBe(`Bearer ${REAL_B}`);
+  });
+
+  it('adds no beta flag to a route that names none', async () => {
+    const token = gateway.mint('agent-a', anthropicKey(REAL_A));
+    await call(gateway.endpoint, '/v1/messages', { headers: { 'x-api-key': token } });
+    expect(upstream.seen[0]!.headers['anthropic-beta']).toBeUndefined();
+  });
+
+  it('takes Anthropic beta flags on an Anthropic route only', () => {
+    expect(() =>
+      gateway.mint('agent-o', { ...openaiKey(REAL_A), anthropicBetas: ['oauth-2025-04-20'] })
+    ).toThrow('takes no Anthropic beta flags');
+  });
+
   it('sends the call to the provider’s own host only', async () => {
     const token = gateway.mint('agent-a', anthropicKey(REAL_A));
     await call(gateway.endpoint, '/v1/messages', { headers: { 'x-api-key': token } });

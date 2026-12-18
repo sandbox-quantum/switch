@@ -206,8 +206,10 @@ PARTS: dict[str, tuple[str, ...]] = {
     "provider-droid": (
         "app.factory.ai",
         "api.factory.ai",
+        "prem.factory.ai",
         "app.eu.factory.ai",
         "api.eu.factory.ai",
+        "prem.eu.factory.ai",
     ),
     "provider-cline": ("api.cline.bot", "app.cline.bot"),
     "provider-junie": (

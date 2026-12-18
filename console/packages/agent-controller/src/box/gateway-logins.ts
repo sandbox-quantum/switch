@@ -126,6 +126,9 @@ export function vertexCredentials(
   return key.serviceAccount as GoogleCredentials;
 }
 
+/** The beta flag Anthropic takes an OAuth token (a Claude setup token) with. */
+export const CLAUDE_OAUTH_BETA = 'oauth-2025-04-20';
+
 /** The variables a CLI could sign in with, cleared so only the gateway's apply. */
 const CLAUDE_CLEARED = {
   ANTHROPIC_API_KEY: '',
@@ -452,6 +455,7 @@ export function gatewayPlanFor(login: GivenLogin, caches: LoginCaches): GatewayP
         provider: 'anthropic',
         upstream: upstreamFor('anthropic'),
         credential: async () => ({ header: 'authorization', value: `Bearer ${login.credential}` }),
+        anthropicBetas: [CLAUDE_OAUTH_BETA],
       },
       env: (endpoint, token) => ({
         ...CLAUDE_CLEARED,

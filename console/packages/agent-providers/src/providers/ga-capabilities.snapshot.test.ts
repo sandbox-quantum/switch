@@ -71,6 +71,8 @@ describe('the GA five, as before provider capabilities became data', () => {
     const vertexFile = join('/root', 'provider-home', 'google-credentials.json');
     expect(env('claude', 'setup-token')).toEqual({
       ANTHROPIC_API_KEY: '',
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_BASE_URL: '',
       CLAUDE_CODE_OAUTH_TOKEN: 'given-credential',
       CLAUDE_CODE_USE_VERTEX: '',
       CLAUDE_CODE_USE_BEDROCK: '',
@@ -78,6 +80,8 @@ describe('the GA five, as before provider capabilities became data', () => {
     });
     expect(env('claude', 'api-key')).toEqual({
       ANTHROPIC_API_KEY: 'given-credential',
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_BASE_URL: '',
       CLAUDE_CODE_OAUTH_TOKEN: '',
       CLAUDE_CODE_USE_VERTEX: '',
       CLAUDE_CODE_USE_BEDROCK: '',
@@ -85,6 +89,8 @@ describe('the GA five, as before provider capabilities became data', () => {
     });
     expect(env('claude', 'vertex', vertex)).toEqual({
       ANTHROPIC_API_KEY: '',
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_BASE_URL: '',
       CLAUDE_CODE_OAUTH_TOKEN: '',
       CLAUDE_CODE_USE_BEDROCK: '',
       AWS_BEARER_TOKEN_BEDROCK: '',
@@ -97,7 +103,10 @@ describe('the GA five, as before provider capabilities became data', () => {
       expect(env('cursor', kind)).toEqual({ CURSOR_API_KEY: 'given-credential' });
     for (const kind of ['api-key', 'setup-token', 'auth-json']) {
       expect(env('codex', kind)).toEqual({ CODEX_HOME: join('/root', 'provider-home') });
-      expect(env('opencode', kind)).toEqual({ XDG_DATA_HOME: join('/root', 'provider-data') });
+      expect(env('opencode', kind)).toEqual({
+        XDG_DATA_HOME: join('/root', 'provider-data'),
+        OPENCODE_API_KEY: '',
+      });
       expect(env('antigravity', kind)).toEqual({ GEMINI_HOME: join('/root', 'provider-home') });
     }
     expect(env('antigravity', 'vertex', vertex)).toEqual({

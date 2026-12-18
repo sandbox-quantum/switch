@@ -185,6 +185,7 @@ describe('each login', () => {
       header: 'x-api-key',
       value: 'sk-ant-api03-REAL',
     });
+    expect(plan.route.anthropicBetas).toBeUndefined();
     expect(plan.env(ENDPOINT, TOKEN)).toMatchObject({
       ANTHROPIC_BASE_URL: ENDPOINT,
       ANTHROPIC_API_KEY: TOKEN,
@@ -202,6 +203,9 @@ describe('each login', () => {
       header: 'authorization',
       value: 'Bearer sk-ant-oat01-REAL',
     });
+    // Anthropic takes the setup token only with this flag, which Claude Code
+    // sends for CLAUDE_CODE_OAUTH_TOKEN but not for ANTHROPIC_AUTH_TOKEN.
+    expect(plan.route.anthropicBetas).toEqual(['oauth-2025-04-20']);
     expect(plan.env(ENDPOINT, TOKEN)).toMatchObject({
       ANTHROPIC_BASE_URL: ENDPOINT,
       ANTHROPIC_AUTH_TOKEN: TOKEN,

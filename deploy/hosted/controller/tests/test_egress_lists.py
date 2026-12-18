@@ -200,6 +200,9 @@ def test_with_the_flagged_providers_on_every_box_lets_its_agents_reach_each_kept
         for host in (
             "api.githubcopilot.com",
             "api.factory.ai",
+            # Droid's run hosts, which its own connectivity check fails without.
+            "prem.factory.ai",
+            "prem.eu.factory.ai",
             "api.cline.bot",
             "junie.jetbrains.com",
         ):

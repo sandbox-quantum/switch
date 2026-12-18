@@ -289,9 +289,13 @@ export const CLAUDE_SUPPORT: ProviderSupport = {
   loginEnvironment: (root, login) => {
     // Blank is unset to Claude Code: a variable the sessions inherit for
     // another way of signing in would otherwise be used instead of this one,
-    // Bedrock mode included (`claudeBedrockEnvironment` sets it again).
+    // Bedrock mode included (`claudeBedrockEnvironment` sets it again). An
+    // inherited `ANTHROPIC_AUTH_TOKEN` beats the given key or token, and an
+    // inherited `ANTHROPIC_BASE_URL` would be sent it.
     const cleared = {
       ANTHROPIC_API_KEY: '',
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_BASE_URL: '',
       CLAUDE_CODE_OAUTH_TOKEN: '',
       CLAUDE_CODE_USE_BEDROCK: '',
       AWS_BEARER_TOKEN_BEDROCK: '',
@@ -348,7 +352,12 @@ export const CODEX_SUPPORT: ProviderSupport = {
 
 export const OPENCODE_SUPPORT: ProviderSupport = {
   loginKinds: ['api-key', 'auth-json'],
-  loginEnvironment: (root) => ({ XDG_DATA_HOME: join(root, 'provider-data') }),
+  // Blank is unset to OpenCode: an `OPENCODE_API_KEY` the sessions inherit
+  // signs its own providers (OpenCode Zen and Go) in beside the given login.
+  loginEnvironment: (root) => ({
+    XDG_DATA_HOME: join(root, 'provider-data'),
+    OPENCODE_API_KEY: '',
+  }),
   modelKey: null,
   localSignIn: true,
   browserSignIn: { account: 'ChatGPT' },
@@ -1064,6 +1073,7 @@ export const DEEPSEEK_HARNESS_SUPPORT: ProviderSupport = {
  */
 export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'ANTHROPIC_API_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
   'CLAUDE_CODE_OAUTH_TOKEN',
   'CLAUDE_CODE_USE_VERTEX',
   'CLAUDE_CODE_USE_BEDROCK',
@@ -1088,6 +1098,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'XAI_API_KEY',
   'XAI_HOST',
   'CURSOR_API_KEY',
+  'OPENCODE_API_KEY',
   'CLINE_API_KEY',
   'DEEPSEEK_API_KEY',
   'CLINE_MODEL',
