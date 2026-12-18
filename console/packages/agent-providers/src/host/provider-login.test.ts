@@ -50,12 +50,16 @@ describe('provider logins handed to an agent host', () => {
     expect(providerLoginEnvironment('/root', login)).toEqual({
       CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat-given',
       ANTHROPIC_API_KEY: '',
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_BASE_URL: '',
       CLAUDE_CODE_USE_VERTEX: '',
       CLAUDE_CODE_USE_BEDROCK: '',
       AWS_BEARER_TOKEN_BEDROCK: '',
     });
     expect(providerLoginEnvironment('/root', { ...login, kind: 'api-key' })).toEqual({
       ANTHROPIC_API_KEY: 'sk-ant-oat-given',
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_BASE_URL: '',
       CLAUDE_CODE_OAUTH_TOKEN: '',
       CLAUDE_CODE_USE_VERTEX: '',
       CLAUDE_CODE_USE_BEDROCK: '',
@@ -102,6 +106,8 @@ describe('provider logins handed to an agent host', () => {
       CLOUD_ML_REGION: 'global',
       GOOGLE_APPLICATION_CREDENTIALS: join('/root', 'provider-home', 'google-credentials.json'),
       ANTHROPIC_API_KEY: '',
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_BASE_URL: '',
       CLAUDE_CODE_OAUTH_TOKEN: '',
       CLAUDE_CODE_USE_BEDROCK: '',
       AWS_BEARER_TOKEN_BEDROCK: '',
@@ -169,6 +175,8 @@ describe("Claude Code's Amazon Bedrock login on a machine of the person's own", 
     expect(hostedCredentialSchema.safeParse(bedrock(credential)).success).toBe(true);
     expect(providerLoginEnvironment('/root', bedrock(credential) as never)).toEqual({
       ANTHROPIC_API_KEY: '',
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_BASE_URL: '',
       CLAUDE_CODE_OAUTH_TOKEN: '',
       CLAUDE_CODE_USE_VERTEX: '',
       CLAUDE_CODE_USE_BEDROCK: '1',

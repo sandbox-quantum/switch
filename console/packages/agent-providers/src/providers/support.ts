@@ -289,9 +289,13 @@ export const CLAUDE_SUPPORT: ProviderSupport = {
   loginEnvironment: (root, login) => {
     // Blank is unset to Claude Code: a variable the sessions inherit for
     // another way of signing in would otherwise be used instead of this one,
-    // Bedrock mode included (`claudeBedrockEnvironment` sets it again).
+    // Bedrock mode included (`claudeBedrockEnvironment` sets it again). An
+    // inherited `ANTHROPIC_AUTH_TOKEN` beats the given key or token, and an
+    // inherited `ANTHROPIC_BASE_URL` would be sent it.
     const cleared = {
       ANTHROPIC_API_KEY: '',
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_BASE_URL: '',
       CLAUDE_CODE_OAUTH_TOKEN: '',
       CLAUDE_CODE_USE_BEDROCK: '',
       AWS_BEARER_TOKEN_BEDROCK: '',
@@ -1064,6 +1068,7 @@ export const DEEPSEEK_HARNESS_SUPPORT: ProviderSupport = {
  */
 export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'ANTHROPIC_API_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
   'CLAUDE_CODE_OAUTH_TOKEN',
   'CLAUDE_CODE_USE_VERTEX',
   'CLAUDE_CODE_USE_BEDROCK',
