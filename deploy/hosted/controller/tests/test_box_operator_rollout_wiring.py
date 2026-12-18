@@ -1210,3 +1210,25 @@ def test_the_saved_progress_always_fits_a_config_map_at_50000_boxes() -> None:
     small = Rollout(image=TARGET, moved={ns: Moved(ns, "rest", 1.0) for ns in boxes[:100]})
     text, _ = saved_texts(small, 10.0, 1_000_000.0)
     assert len(rollout_from_json(text, 10.0, 1_000_000.0).moved) == 100
+
+
+def test_a_movable_list_longer_than_core_takes_is_cut_with_critical_boxes_first() -> None:
+    """Found by QA: past 20,000 movable boxes Core refused the claim's list, and the operator dropped it (and Update
+    now with it) for an hour. The claim now names at most what Core takes, the boxes behind on a critical update
+    first, and keeps the press word."""
+    from switch_hosted_controller.box_operator import CANARIES_KEY, MAX_MOVABLE_SENT, MOVABLE_KEY
+
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A}
+    op = operator(kube, RolloutKube([BOX_A]), Clock())
+    op.run_once()
+    many = [f"agents-box-k1-{i:016x}" for i in range(MAX_MOVABLE_SENT + 5_000)]
+    critical = frozenset(many[-100:])  # sorted last: kept anyway
+    op._rollout.movable = frozenset(many)
+    op._rollout.critical_movable = critical
+    report = op.report()
+    sent = report[MOVABLE_KEY]
+    assert len(sent) == MAX_MOVABLE_SENT and critical <= set(sent)
+    assert sent == sorted(sent) and report[CANARIES_KEY] is True
+    op._rollout.movable = frozenset(many[:10])
+    assert op.report()[MOVABLE_KEY] == many[:10]

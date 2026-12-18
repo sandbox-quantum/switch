@@ -675,6 +675,11 @@ INVENTORY_KEYS = ("boxes_live", "ceiling", "boxes", "rollout")
 # the inventory kept, and that's how it's sent for INVENTORY_RETRY_S. So Core and the operator can be deployed in
 # either order.
 MOVABLE_KEY = "rollout_movable"
+# The most movable boxes a claim names: Core (this one and those from before) refuses a longer list, and the operator
+# would then drop the list, and Update now with it, for an hour. Past it, the boxes behind on a critical update go
+# first; the rest are named on a later pass, as boxes move and the list gets shorter (until then Core doesn't put
+# them to sleep for the update).
+MAX_MOVABLE_SENT = 20_000
 # Core refusing the movable list this long (a Core from before left in place, or a list it won't take) raises an
 # ALERT: meanwhile Core stops every box behind, with deadlines counted from publication.
 MOVABLE_REFUSED_ALERT_S = 2 * 3600.0
@@ -2196,7 +2201,7 @@ class BoxOperator:
             if self._rollout_summary is not None:
                 if self._clock() >= self._movable_refused_until:
                     report["rollout"] = self._rollout_summary
-                    report[MOVABLE_KEY] = sorted(self._rollout.movable)
+                    report[MOVABLE_KEY] = self._movable_sent()
                     report[CANARIES_KEY] = self._update_open()
                     report[CANARIES_CONFIGURED_KEY] = True
                     report[PRESS_HELD_KEY] = len(self._rollout.press_held)
@@ -2206,6 +2211,16 @@ class BoxOperator:
                 else:
                     report["rollout"] = summary_for_older_core(self._rollout_summary)
         return report
+
+    def _movable_sent(self) -> list[str]:
+        """The movable boxes as the claim names them, at most `MAX_MOVABLE_SENT`, critical ones first."""
+        movable = self._rollout.movable
+        if len(movable) <= MAX_MOVABLE_SENT:
+            return sorted(movable)
+        critical = self._rollout.critical_movable & movable
+        first = sorted(critical)[:MAX_MOVABLE_SENT]
+        rest = sorted(movable - critical)[: MAX_MOVABLE_SENT - len(first)]
+        return sorted(first + rest)
 
     def _inventory(self) -> dict[str, Any]:
         """The box map's size, the ceiling and its namespaces, or nothing if the map can't be read: a claim never

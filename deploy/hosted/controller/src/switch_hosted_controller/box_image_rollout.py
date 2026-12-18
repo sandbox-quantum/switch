@@ -198,6 +198,8 @@ class Rollout:
     # How many boxes the last pass found behind on a critical update, still to move (not saved): while any are, the
     # operator passes every few seconds.
     critical_left: int = 0
+    # Those boxes (not saved): named first when the movable list is cut for Core.
+    critical_movable: frozenset[str] = frozenset()
     # The movable boxes the last pass found awake (not saved): asleep now, Core most likely put them to sleep.
     awake_movable: frozenset[str] = frozenset()
     # What the last pass found, for `rollout_summary` (not saved): the stage it's at (`STAGES`, `done` or `idle`;
@@ -592,6 +594,7 @@ def _move_pass(
     doing; the ones awake are `movable`, for Core to put to sleep. The last stage with boxes left, or None."""
     state.movable = frozenset(ns for boxes in groups.values() for ns in boxes)
     state.critical_left = len(groups.get("critical", []))
+    state.critical_movable = frozenset(groups.get("critical", []))
     # Under the speed limit: boxes Core put to sleep for this update first (awake and movable at the last pass,
     # asleep now), so they wake on the new image soon, then boxes on a dropped image, then the rest.
     put_to_sleep = state.awake_movable
