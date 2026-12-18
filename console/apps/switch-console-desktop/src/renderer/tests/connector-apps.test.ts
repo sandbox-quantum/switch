@@ -3,6 +3,7 @@ import {
   actionLabel,
   appDetails,
   attention,
+  assessedData,
   audienceStep,
   readsAllOfDrive,
   cardOrder,
@@ -301,14 +302,14 @@ describe('wording', () => {
     const external = setupInstructions(NONE, 'external', PUBLIC_URL);
     expect(internal[0]!.text).toBe('Create or select a project under your organization.');
     expect(external[0]!.text).toBe('Create or select a project.');
-    expect(internal[2]).toEqual(audienceStep('internal', readsAllOfDrive(NONE)));
-    expect(external[2]).toEqual(audienceStep('external', readsAllOfDrive(NONE)));
+    expect(internal[2]).toEqual(audienceStep('internal', assessedData(NONE)));
+    expect(external[2]).toEqual(audienceStep('external', assessedData(NONE)));
     const rest = (steps: typeof internal) => steps.filter((_, i) => i !== 0 && i !== 2);
     expect(rest(internal)).toEqual(rest(external));
   });
 
   it('says Internal needs no review, and is only for a project in a Google organization', () => {
-    const step = audienceStep('internal', false);
+    const step = audienceStep('internal', null);
     expect(step.title).toBe('Set the audience');
     expect(step.text).toBe(
       'Select Internal. Google verification is not required for internal apps.'
@@ -323,13 +324,15 @@ describe('wording', () => {
     const allOfDrive = { scopes: ['https://www.googleapis.com/auth/drive.readonly'] };
     expect(readsAllOfDrive(driveFile)).toBe(false);
     expect(readsAllOfDrive(allOfDrive)).toBe(true);
-    expect(audienceStep('external', true).text).toMatch(
+    expect(audienceStep('external', 'all of Drive').text).toMatch(
       /add the people who will try it as test users/
     );
-    expect(audienceStep('external', true).after).toMatch(/reconnect every 7 days/);
-    expect(audienceStep('external', true).after).toMatch(/security assessment renewed every year/);
-    expect(audienceStep('external', false).after).not.toMatch(/security assessment/);
-    expect(audienceStep('external', false).after).toMatch(/submit it for Google.s verification/);
+    expect(audienceStep('external', 'all of Drive').after).toMatch(/reconnect every 7 days/);
+    expect(audienceStep('external', 'all of Drive').after).toMatch(
+      /security assessment renewed every year/
+    );
+    expect(audienceStep('external', null).after).not.toMatch(/security assessment/);
+    expect(audienceStep('external', null).after).toMatch(/submit it for Google.s verification/);
   });
 
   it("walks Google's set-up page by page, each with its link", () => {
@@ -352,6 +355,22 @@ describe('wording', () => {
     expect(setupInstructions({ ...NONE, scopes }, 'internal', PUBLIC_URL)[6]!.copy).toEqual(scopes);
   });
 
+  it('sets Gmail up as a Google app of its own, with a security assessment unless it is Internal', () => {
+    const gmail = {
+      ...NONE,
+      slug: 'gmail',
+      name: 'Gmail',
+      scopes: ['openid', 'https://www.googleapis.com/auth/gmail.readonly'],
+    };
+    expect(assessedData(gmail)).toBe('Gmail');
+    const internal = setupInstructions(gmail, 'internal', PUBLIC_URL);
+    expect(internal[2]).toEqual(audienceStep('internal', 'Gmail'));
+    expect(internal[5]!.text).toBe('Enable the Gmail API for the project.');
+    expect(internal[6]!.copy).toEqual(gmail.scopes);
+    expect(setupInstructions(gmail, 'external', PUBLIC_URL)[2]!.after).toMatch(
+      /Because Switch reads Gmail, Google.s review includes a security assessment/
+    );
+  });
   it("walks GitHub's form from top to bottom, with what to paste", () => {
     const steps = setupInstructions(GITHUB, 'internal', PUBLIC_URL);
     expect(steps[0]!.link).toEqual({

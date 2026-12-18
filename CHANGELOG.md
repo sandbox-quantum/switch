@@ -53,6 +53,15 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Gmail connector (beta).** Agents can read and search a person's mail and,
+  at Read and write, send, reply and forward as them. No level deletes,
+  archives or relabels mail, saves a draft, or changes a filter or forwarding
+  address. Gmail signs in through a Google client of its own, not Google
+  Workspace's: its scopes are restricted, so a server offers it only once an
+  operator saves a client whose app may ask for them (an Internal app in the
+  organization's own Google Workspace, or one Google has assessed), under
+  Connector apps or in `GMAIL_CLIENT_CONFIG_PATH`. Elsewhere it shows as not
+  set up. Offered with `beta_connectors` on.
 - **Antigravity runs on Vertex AI on Switch Cloud.** It can be given a
   Vertex AI login at location `global`, or use the box's own Vertex AI login,
   beside its Google sign-in. The dashboard offers it only for a box whose

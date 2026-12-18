@@ -87,6 +87,7 @@ export interface SecretField {
 }
 
 const GOOGLE = "google-workspace";
+const GMAIL = "gmail";
 const AIRTABLE = "airtable";
 const BIGQUERY = "bigquery";
 const GITLAB = "gitlab";
@@ -100,7 +101,7 @@ const ZOOM = "zoom";
 
 export function vendorName(app: Pick<ConnectorApp, "slug" | "kind" | "name">): string {
   if (app.kind === "github_app") return "GitHub";
-  if (app.slug === GOOGLE || app.slug === BIGQUERY) return "Google";
+  if (app.slug === GOOGLE || app.slug === GMAIL || app.slug === BIGQUERY) return "Google";
   return app.name;
 }
 
@@ -319,7 +320,7 @@ export function readOnlySentence(app: Pick<ConnectorApp, "read_only" | "lacks_wr
 
 /** Google's choice of who may connect; it changes only the instructions. */
 export function asksWhoConnects(app: Pick<ConnectorApp, "slug">): boolean {
-  return app.slug === GOOGLE || app.slug === BIGQUERY;
+  return app.slug === GOOGLE || app.slug === GMAIL || app.slug === BIGQUERY;
 }
 
 /** Whether step 1 offers to turn its Setup steps into links to the person's own org. */
@@ -334,8 +335,17 @@ export function readsAllOfDrive(app: Pick<ConnectorApp, "scopes">): boolean {
   );
 }
 
+/**
+ * What a sign-in reaches that Google reviews with a security assessment: all
+ * of Drive (`drive` or `drive.readonly`), or Gmail. Null when nothing does.
+ */
+export function assessedData(app: Pick<ConnectorApp, "scopes">): string | null {
+  if (app.scopes.some((scope) => scope.includes("/auth/gmail."))) return "Gmail";
+  return readsAllOfDrive(app) ? "all of Drive" : null;
+}
+
 /** Google's Audience step: Internal, or External with test users until Google verifies the app. */
-export function audienceStep(audience: Audience, allOfDrive: boolean): Instruction {
+export function audienceStep(audience: Audience, assessed: string | null): Instruction {
   const link = { label: "Open Audience", href: `${GOOGLE_CLOUD}/auth/audience` };
   if (audience === "internal")
     return {
@@ -347,8 +357,8 @@ export function audienceStep(audience: Audience, allOfDrive: boolean): Instructi
       items: [],
       fields: [],
     };
-  const review = allOfDrive
-    ? " Because Switch reads all of Drive, Google's review includes a security assessment renewed every year."
+  const review = assessed
+    ? ` Because Switch reads ${assessed}, Google's review includes a security assessment renewed every year.`
     : " To let anyone connect, publish the app and submit it for Google's verification.";
   return {
     title: "Set the audience",
@@ -363,7 +373,7 @@ export function audienceStep(audience: Audience, allOfDrive: boolean): Instructi
 
 /** Step 1's heading: what is made at the vendor. */
 export function createStepTitle(app: Pick<ConnectorApp, "slug" | "name" | "kind">): string {
-  return app.slug === GOOGLE || app.slug === BIGQUERY
+  return app.slug === GOOGLE || app.slug === GMAIL || app.slug === BIGQUERY
     ? "Create an OAuth app"
     : `Create the app at ${vendorName(app)}`;
 }
@@ -553,7 +563,7 @@ export function setupInstructions(
         items: [],
         fields: [],
       },
-      audienceStep(audience, false),
+      audienceStep(audience, null),
       {
         title: "Create an OAuth client",
         text: "Select Web application as the application type.",
@@ -670,7 +680,7 @@ export function setupInstructions(
         items: [], fields: [],
       },
     ];
-  if (app.slug === GOOGLE)
+  if (app.slug === GOOGLE || app.slug === GMAIL)
     return [
       {
         title: "Select a Google Cloud project",
@@ -691,7 +701,7 @@ export function setupInstructions(
         items: [],
         fields: [],
       },
-      audienceStep(audience, readsAllOfDrive(app)),
+      audienceStep(audience, assessedData(app)),
       {
         title: "Create an OAuth client",
         text: "Select Web application as the application type.",
@@ -711,7 +721,10 @@ export function setupInstructions(
       },
       {
         title: "Enable the APIs",
-        text: "Enable the Google Drive, Docs, Sheets, Slides and Calendar APIs for the project.",
+        text:
+          app.slug === GMAIL
+            ? "Enable the Gmail API for the project."
+            : "Enable the Google Drive, Docs, Sheets, Slides and Calendar APIs for the project.",
         copy: [],
         link: { label: "Open the API Library", href: `${GOOGLE_CLOUD}/apis/library` },
         items: [],
