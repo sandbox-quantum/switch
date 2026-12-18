@@ -92,6 +92,22 @@ def _rules(calls: list[dict[str, str]]) -> list[dict[str, Any]]:
     return rules
 
 
+# The add-only lists' later shards, `<list>-1` to `<list>-15`: the contract states each list's as one placeholder,
+# and RBAC can't grant a pattern, so each is granted by its fifteen names.
+LIST_SHARDS = {
+    f"({base}-shard)": [f"{base}-{index}" for index in range(1, 16)]
+    for base in ("box-map", "pool-map", "box-owners", "box-removals")
+}
+
+
+def _named_shards(calls: list[dict[str, str]]) -> list[dict[str, str]]:
+    return [
+        {**call, "name": name}
+        for call in calls
+        for name in LIST_SHARDS.get(call["name"], [call["name"]])
+    ]
+
+
 def _key(call: dict[str, str]) -> tuple[str, str, str, str]:
     return (call["verb"], call["group"], call["resource"], call["name"])
 
@@ -122,7 +138,7 @@ def manifests(contract: dict[str, Any]) -> list[dict[str, Any]]:
         )
     through_bindings = WATCH_CALLS | RESTART_CALLS
     for name in SERVICES:
-        calls = contract["calls"][_account(name)]
+        calls = _named_shards(contract["calls"][_account(name)])
         if name == "switch-hosted-controller":
             calls = [
                 c

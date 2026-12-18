@@ -2296,9 +2296,16 @@
     "/hosted-controller/machines": {
       "GET": {
         "has_request_body": false,
-        "parameters": [],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "since",
+            "required": false
+          }
+        ],
         "responses": [
-          "200"
+          "200",
+          "422"
         ]
       }
     },

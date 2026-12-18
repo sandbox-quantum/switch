@@ -23,15 +23,18 @@ import logging
 import ssl
 import threading
 import time
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import IO, Any, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request
 from uuid import UUID
 
+from . import list_shards
+from .box_listing import PAGE_TIMEOUT_S, BoxLister, slim
 from .box_names import KNOWN_BOX_NAMESPACE_RE, is_box_keyed
 from .cluster_watch import ClusterWatch, RestartCounter, box_image, box_node, template_image
 from .evictions import EvictionWatch, status_document
@@ -56,6 +59,10 @@ ENROL_TIMEOUT_S = 10.0
 # scaler, eviction watch, cluster report and restarts all share one loop.
 KUBE_CALL_TIMEOUT_S = 5.0
 CORE_CALL_TIMEOUT_S = 10.0
+# The full round's box StatefulSet LIST (`box_listing`): taken at most this often, rounds in between reusing it, and
+# while it backs off after a failure, its last snapshot used up to this old.
+LIST_EVERY_S = 60.0
+LIST_STALE_S = 600.0
 RUNNING, STOPPED = "running", "stopped"
 # What the readers accept from the box map: exact box-keyed names, and person-keyed ones as before (`box_names`).
 NAMESPACE_RE = KNOWN_BOX_NAMESPACE_RE
@@ -72,6 +79,15 @@ class CoreRefused(RuntimeError):
 
 class ScalerConfigError(ValueError):
     pass
+
+
+class BoxMapRead(dict[str, str]):
+    """The box map as read: machine id to namespace, and the machine ids it can't say for (`unsure`: each held in two
+    shards with different namespaces). An unsure id is in no box's map, but is never reported missing either."""
+
+    def __init__(self, entries: Mapping[str, str], unsure: frozenset[str] = frozenset()):
+        super().__init__(entries)
+        self.unsure = unsure
 
 
 def load_boxes(path: Path) -> dict[str, str]:
@@ -95,6 +111,17 @@ def load_boxes(path: Path) -> dict[str, str]:
         if not isinstance(namespace, str) or not NAMESPACE_RE.fullmatch(namespace):
             raise ScalerConfigError(f"not a user box namespace: {namespace!r}")
         boxes[str(UUID(machine_id))] = namespace
+    if len(set(boxes.values())) != len(boxes):
+        raise ScalerConfigError("a namespace is listed more than once")
+    return boxes
+
+
+def load_box_map(path: Path) -> BoxMapRead:
+    """`load_boxes` for the mounted box map and every shard mounted beside it (`<path>-1`, `<path>-2`, …), read in
+    order until the first not there (`list_shards.read_mounted`). A machine id in two shards with different
+    namespaces is left out and named `unsure`; a namespace listed twice refuses the map, as within one shard."""
+    read = list_shards.read_mounted("box-map", path, load_boxes)
+    boxes = BoxMapRead(read.entries, frozenset(read.conflicts))
     if len(set(boxes.values())) != len(boxes):
         raise ScalerConfigError("a namespace is listed more than once")
     return boxes
@@ -242,6 +269,8 @@ def decide(desired: str, replicas: int, ready: int) -> tuple[str | None, str]:
 
 
 START_LIMIT_S = 180.0
+# How long a box being stopped is looked at by every fast pass, until its pod is gone: past it, by full rounds only.
+STOP_LIMIT_S = 180.0
 BOX_MISSING = "box_missing"
 BOX_MISSING_ERROR = "This machine's box is missing from the cluster."
 START_TIMEOUT_ERROR = "The box did not become ready within 3 minutes of starting."
@@ -490,8 +519,14 @@ def reconcile_once(
     start_steps: StartStepWatch | None = None,
     steps_signal: RoomSignal | None = None,
     nudge: StarterNudge | None = None,
+    stopping: dict[str, float] | None = None,
 ) -> list[Step]:
     """One pass over the machines Core lists that map to a box namespace.
+
+    A box changing state (being scaled, starting, or stopping with its pod still there) is always decided on a read
+    of it by name, never on the round's LIST, which can be a minute old; and it is `stopped` only once its pod is
+    gone (`pods_left`), not as soon as it stops being ready. `stopping`, given by the workers, remembers since when
+    each box has been stopping, so the fast passes look at it until it has stopped.
 
     The fast passes (`workers_main`) give two more: `listed`, Core's machine
     list they already read, so it isn't read twice; and `only`, the machine ids
@@ -597,7 +632,19 @@ def reconcile_once(
                 continue
             if reported_missing is not None:
                 reported_missing.pop(machine_id, None)  # there again: a later loss is reported anew
-            action, observed = decide(desired, replicas, ready)
+            action, observed = _decide(kube, namespace, desired, replicas, ready)
+            reported = _reported_state(last_observed, machine_id)
+            changing = (
+                action
+                or observed in ("provisioning", "stopping")
+                or (reported is not None and reported != observed)
+            )
+            if changing and _listed(kube, namespace):
+                # From the LIST, which can be a minute old: a box to be written, one changing state (coming up or
+                # going down, whose report Core waits on), or one the list shows other than it was last reported (woken
+                # or stopped since the list began), is read again by name and decided on that.
+                replicas, ready = kube.scale_now(namespace)  # type: ignore[attr-defined]
+                action, observed = _decide(kube, namespace, desired, replicas, ready)
             if action == "scale_up":
                 if codes is not None:
                     codes.before_start(machine_id, namespace)
@@ -615,6 +662,11 @@ def reconcile_once(
                     start_steps.scaled(machine_id)
             elif action == "scale_down":
                 kube.set_replicas(namespace, 0)
+            if stopping is not None:
+                if observed == "stopping":
+                    stopping.setdefault(machine_id, now())
+                else:
+                    stopping.pop(machine_id, None)
             if action:
                 logger.info(
                     "Machine %s: %s %s/%s (Core wants %s).",
@@ -699,6 +751,7 @@ def reconcile_once(
                     and action is None
                     and replicas >= 1
                     and codes.stuck(machine_id, namespace, now() - since)
+                    and _still_starting(kube, namespace)
                 ):
                     # Never registered and its code went dead: a fresh one is in its
                     # Secret now, and a box reads it only at boot, so start it again.
@@ -809,17 +862,18 @@ def run(
     waiting: dict[str, float] = {}
     while not stop():
         try:
-            reconcile_once(
-                core,
-                kube,
-                boxes,
-                waiting,
-                place=place,
-                rebalance=rebalance,
-                codes=codes,
-                watch=watch,
-                box_facts=box_facts,
-            )
+            with full_round(kube):
+                reconcile_once(
+                    core,
+                    kube,
+                    boxes,
+                    waiting,
+                    place=place,
+                    rebalance=rebalance,
+                    codes=codes,
+                    watch=watch,
+                    box_facts=box_facts,
+                )
         except Exception:  # keep going; the next pass retries
             logger.exception("Box scaler pass failed; retrying.")
         if cluster is not None:
@@ -827,6 +881,54 @@ def run(
         if watch is not None and status_file is not None:
             write_status(status_file, status_document(watch, boxes.keys()))
         sleep(interval)
+
+
+def _reported_state(last_observed: dict[str, str] | None, machine_id: str) -> str | None:
+    """The state last reported to Core for the box and taken (`_report_key`'s first part), or None."""
+    key = None if last_observed is None else last_observed.get(machine_id)
+    return None if key is None else key.split("@", 1)[0].split(":", 1)[0]
+
+
+def _decide(
+    kube: Any, namespace: str, desired: str, replicas: int, ready: int
+) -> tuple[str | None, str]:
+    """`decide`, and a box asked to stop that is no longer ready but whose pod is still there (shutting down) is
+    `stopping`, not `stopped`, where the client can tell (`pods_left`, from the same read)."""
+    action, observed = decide(desired, replicas, ready)
+    pods_left = getattr(kube, "pods_left", None)
+    if observed == "stopped" and pods_left is not None and pods_left(namespace) > 0:
+        observed = "stopping"
+    return action, observed
+
+
+def _listed(kube: Any, namespace: str) -> bool:
+    """Whether the client answered this box from a full round's LIST (`KubeApi.from_listing`)."""
+    from_listing = getattr(kube, "from_listing", None)
+    return bool(from_listing is not None and from_listing(namespace))
+
+
+def _still_starting(kube: Any, namespace: str) -> bool:
+    """Before restarting a box stuck with a dead code: read from the round's LIST, it's read again by name, and
+    restarted only if it's still up and still not ready. Read by name already, it's as read."""
+    if not _listed(kube, namespace):
+        return True
+    replicas, ready = kube.scale_now(namespace)
+    return replicas >= 1 and ready < 1
+
+
+@contextmanager
+def full_round(kube: Any) -> Iterator[None]:
+    """A full round's reads of every box: one LIST at the start where the client can (`begin_round`), dropped at
+    the end, whatever happens in between."""
+    begin = getattr(kube, "begin_round", None)
+    if begin is not None:
+        begin()
+    try:
+        yield
+    finally:
+        end = getattr(kube, "end_round", None)
+        if end is not None:
+            end()
 
 
 def write_status(path: Path, document: dict[str, Any]) -> None:
@@ -850,6 +952,7 @@ class KubeApi:
         self._token = token
         self._ctx = ssl.create_default_context(cafile=ca_file)
         self._template_images: dict[str, str | None] = {}
+        self._list_in_background = True
 
     def _call(
         self, method: str, path: str, body: dict | None = None, timeout: float = KUBE_CALL_TIMEOUT_S
@@ -869,12 +972,95 @@ class KubeApi:
         with _open(req, self._ctx, timeout) as r:
             return json.load(r)
 
+    def begin_round(self) -> None:
+        """A full round starts: every box's StatefulSet from one LIST (`box_listing`), at most every `LIST_EVERY_S`,
+        which `scale` then answers from. Without the cluster's `list` grant, `scale` reads box by box as before. While
+        the LIST backs off after a failure with no snapshot young enough, this raises (`ListUnavailable`) and the
+        round's box steps wait; the fast passes go on starting and waking boxes, reading each by name."""
+        lister = getattr(self, "_lister", None)
+        if lister is None:
+            lister = self._lister = BoxLister(
+                self.open_list,
+                every_s=LIST_EVERY_S,
+                stale_s=LIST_STALE_S,
+                timeout=PAGE_TIMEOUT_S,
+                # Off the workers' loop, so a start or wake never waits behind it (a client made without
+                # `__init__`, as the contract's, lists in line).
+                background=getattr(self, "_list_in_background", False),
+            )
+        self._listed: dict[str, Any] | None = None
+        self._listed = lister.read()
+
+    @property
+    def list_mode(self) -> str | None:
+        """How the last full round read the boxes (`BoxLister.mode`), for the round's log line."""
+        lister = getattr(self, "_lister", None)
+        return lister.mode or None if lister is not None else None
+
+    def open_list(self, path: str, timeout: float) -> AbstractContextManager[IO[bytes]]:
+        """A GET whose reply is read as it streams in (the box StatefulSet LIST), on a connection of its own."""
+        req = Request(
+            self._server + path,
+            method="GET",
+            headers={"Authorization": "Bearer " + self._token, "Accept": "application/json"},
+        )
+        return _stream(req, self._ctx, timeout)
+
+    def end_round(self) -> None:
+        """The round is over: `scale` reads each box again (the fast passes look at a few boxes, freshly)."""
+        self._listed = None
+
+    def from_listing(self, namespace: str) -> bool:
+        """Whether `scale` answers this box from the round's LIST, so a write needs a fresh read first."""
+        listed = getattr(self, "_listed", None)
+        return (
+            listed is not None and namespace in listed and not self._written_since_list(namespace)
+        )
+
+    def _written_since_list(self, namespace: str) -> bool:
+        """Whether this scaler wrote the box's replicas at or after the LIST behind the round's snapshot began: the
+        snapshot may show it as it was before (a box woken or stopped while the LIST ran)."""
+        lister = getattr(self, "_lister", None)
+        written = getattr(self, "_written_at", {}).get(namespace)
+        listed_at = lister.listed_at if lister is not None else None
+        return written is not None and (listed_at is None or written >= listed_at)
+
     def scale(self, namespace: str) -> tuple[int, int]:
+        listed = getattr(self, "_listed", None)
+        sts = None if listed is None else listed.get(namespace)
+        if sts is None or self._written_since_list(namespace):
+            # Not listed (no LIST this round, or a box made since), or written since the LIST began: read by name.
+            return self.scale_now(namespace)
+        spec = int((sts.get("spec") or {}).get("replicas") or 0)
+        ready = int((sts.get("status") or {}).get("readyReplicas") or 0)
+        self._template_images[namespace] = template_image(sts)
+        self._pods_left(namespace, sts)
+        return spec, ready
+
+    def _pods_left(self, namespace: str, sts: Mapping[str, Any]) -> None:
+        pods: dict[str, int] | None = getattr(self, "_pods", None)
+        if pods is None:
+            pods = {}
+            self._pods = pods
+        pods[namespace] = int((sts.get("status") or {}).get("replicas") or 0)
+
+    def pods_left(self, namespace: str) -> int:
+        """The box's pods still there, a terminating one included, from the StatefulSet `scale` last read (its
+        `status.replicas`): a box is stopped only once this is 0."""
+        return getattr(self, "_pods", {}).get(namespace, 0)
+
+    def scale_now(self, namespace: str) -> tuple[int, int]:
+        """The box's replicas and ready replicas, read by name now: before any write, and for a box not listed."""
         s = self._call("GET", f"/apis/apps/v1/namespaces/{namespace}/statefulsets/{BOX}/scale")
         spec = int(s.get("spec", {}).get("replicas") or 0)
         sts = self._call("GET", f"/apis/apps/v1/namespaces/{namespace}/statefulsets/{BOX}")
         ready = int(sts.get("status", {}).get("readyReplicas") or 0)
         self._template_images[namespace] = template_image(sts)
+        self._pods_left(namespace, sts)
+        listed = getattr(self, "_listed", None)
+        fresh = slim(sts) if listed is not None and namespace in listed else None
+        if fresh is not None and listed is not None:
+            listed[namespace] = fresh[1]  # kept in the snapshot, which later rounds may reuse
         return spec, ready
 
     def last_template_image(self, namespace: str) -> str | None:
@@ -883,6 +1069,18 @@ class KubeApi:
         return self._template_images.get(namespace)
 
     def set_replicas(self, namespace: str, replicas: int) -> None:
+        lister = getattr(self, "_lister", None)
+        if lister is not None:
+            written: dict[str, float] | None = getattr(self, "_written_at", None)
+            if written is None:
+                written = {}
+                self._written_at = written
+            listed_at = lister.listed_at
+            for gone in [
+                ns for ns, at in written.items() if listed_at is not None and at < listed_at
+            ]:
+                del written[gone]  # the snapshot now begins after that write: it shows it
+            written[namespace] = lister.now()
         self._call(
             "PATCH",
             f"/apis/apps/v1/namespaces/{namespace}/statefulsets/{BOX}/scale",
@@ -1089,6 +1287,40 @@ def _open(
     raise AssertionError("unreachable: the second attempt returns or raises")
 
 
+@contextmanager
+def _stream(req: Request, ctx: ssl.SSLContext | None, timeout: float) -> Iterator[IO[bytes]]:
+    """`req` on a connection of its own, its reply read as the caller goes (a large list never held whole): HTTPS, or
+    plain HTTP to this machine only, as `_open`. No redirects: a status from 300 up is an `HTTPError`, with at most
+    64 KiB of its body. A failed connection is a `URLError`."""
+    parts = urlsplit(req.full_url)
+    tunnel = parts.scheme == "http" and parts.hostname in LOOPBACK
+    if not parts.hostname or not (parts.scheme == "https" or tunnel):
+        raise URLError("only an https URL, or http on this machine, is called")
+    port = parts.port or (80 if tunnel else 443)
+    path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+    connection = (
+        http.client.HTTPConnection(parts.hostname, port, timeout=timeout)
+        if tunnel
+        else http.client.HTTPSConnection(
+            parts.hostname, port, timeout=timeout, context=_context_or_system(ctx)
+        )
+    )
+    try:
+        try:
+            connection.request(req.get_method(), path, headers=dict(req.header_items()))
+            response = connection.getresponse()
+        except (OSError, http.client.HTTPException) as exc:
+            raise URLError(exc) from None
+        if response.status >= 300:
+            body = response.read(64 * 1024)
+            raise HTTPError(
+                req.full_url, response.status, response.reason, response.headers, io.BytesIO(body)
+            )
+        yield response
+    finally:
+        connection.close()
+
+
 def _report_missing(
     core: Any, raw: dict[str, Any], reported: dict[str, int] | None, why: str
 ) -> None:
@@ -1127,6 +1359,9 @@ def scale_pool_boxes(core: Any, kube: Kube) -> int:
         try:
             replicas, _ = kube.scale(namespace)
             want = 1 if desired == RUNNING else 0
+            if (replicas >= 1) != (want == 1) and _listed(kube, namespace):
+                # Read again by name before the write.
+                replicas, _ = kube.scale_now(namespace)  # type: ignore[attr-defined]
             if (replicas >= 1) != (want == 1):
                 kube.set_replicas(namespace, want)
                 scaled += 1

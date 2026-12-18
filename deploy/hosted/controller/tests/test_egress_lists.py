@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import json
 import logging
 import re
@@ -11,6 +13,7 @@ from switch_hosted_controller.egress_lists import (
     AI_PROVIDERS_LIST,
     AI_REFUSED_LIST,
     PARTS,
+    PASSWD_SHARDS,
     PROVIDER_PARTS,
     BoxEgress,
     EgressConfigError,
@@ -280,6 +283,11 @@ class FakeKube:
         self.files: dict[str, str] = {"gone.conf": "old", "gone.list": "old"}
         self.passwd_text = ""
         self.writes = []
+        # The login shards, as the cluster makes them before sharding is switched on: empty. None is one not made.
+        self.shards: list[dict[str, str] | None] = [{} for _ in range(PASSWD_SHARDS)]
+        # `squid-reads`, as squid's wrapper writes it once it has loaded every login shard. None: not there.
+        self.squid_reads_data: dict[str, str] | None = {"login-shards": str(PASSWD_SHARDS)}
+        self.refused: set[int] = set()  # login shards this account may not read (403)
 
     def login(self, namespace):
         return dict(self.logins[namespace]) if namespace in self.logins else None
@@ -305,6 +313,34 @@ class FakeKube:
     def set_passwd(self, text):
         self.writes.append(("passwd",))
         self.passwd_text = text
+
+    def passwd_shard(self, n):
+        if n in self.refused:
+            raise HTTPError("u", 403, "forbidden", {}, None)
+        if self.shards[n] is None:
+            raise HTTPError("u", 404, "not found", {}, None)
+        return dict(self.shards[n])
+
+    def squid_reads(self):
+        return None if self.squid_reads_data is None else dict(self.squid_reads_data)
+
+    def passwd_shard_or_refused(self, n):
+        if n in self.refused:
+            return "refused"
+        return self.passwd_shard_or_none(n)
+
+    def passwd_shard_or_none(self, n):
+        if n >= len(self.shards):
+            return None
+        return None if self.shards[n] is None else dict(self.shards[n])
+
+    def patch_passwd_shard(self, n, changes):
+        self.writes.append(("shard", n))
+        for key, value in changes.items():
+            if value is None:
+                self.shards[n].pop(key, None)
+            else:
+                self.shards[n][key] = value
 
 
 def fixed():
@@ -401,6 +437,9 @@ def test_no_password_ever_reaches_a_log_line(caplog):
 # ---- the Kubernetes calls ----
 
 
+SHARD_PATH_RE = re.compile(r"/secrets/(box-map|pool-map|box-owners|box-removals)-[0-9]+$")
+
+
 class FakeCall:
     def __init__(self, responses):
         self.responses = responses
@@ -409,6 +448,8 @@ class FakeCall:
     def __call__(self, method, path, body=None):
         self.calls.append((method, path, body))
         response = self.responses.get((method, path), {})
+        if (method, path) not in self.responses and SHARD_PATH_RE.search(path):
+            response = HTTPError(path, 403, "forbidden", None, None)  # today's cluster: no shards
         if isinstance(response, Exception):
             raise response
         return response
@@ -494,9 +535,10 @@ def test_the_loop_rereads_the_files_and_a_refused_file_changes_nothing(caplog):
     passes = iter([False, False, True])
     from switch_hosted_controller.egress_lists import run
 
+    kube.squid_reads_data = None  # squid reads no login shards: the shared layout
     run(kube, load, PROXY, stop=lambda: next(passes), sleep=lambda s: None)
     writes = len(kube.writes)
-    assert writes > 0 and "ada.conf" in kube.files
+    assert writes > 0 and "_groups.conf" in kube.files
     assert "refused, nothing changed" in caplog.text
 
 
@@ -821,7 +863,7 @@ def test_the_box_map_is_read_by_name_through_the_api():
         }
     )
     assert EgressKubeApi(call).box_map() == BOXES
-    assert call.calls == [("GET", BOX_MAP_PATH, None)]
+    assert call.calls == [("GET", BOX_MAP_PATH, None), ("GET", BOX_MAP_PATH + "-1", None)]
 
 
 @pytest.mark.parametrize(
@@ -887,7 +929,7 @@ def test_main_uses_the_fresh_token_client_and_reads_through_the_api(tmp_path, mo
     monkeypatch.setattr(workers_main.ssl, "create_default_context", lambda cafile=None: object())
     seen = {}
 
-    def fake_run(kube, load, proxy, stop, load_rules):
+    def fake_run(kube, load, proxy, stop, load_rules):  # no layout: it follows what squid reads
         seen["kube"], seen["proxy"] = kube, proxy
 
     monkeypatch.setattr(egress_lists, "run", fake_run)
@@ -896,6 +938,7 @@ def test_main_uses_the_fresh_token_client_and_reads_through_the_api(tmp_path, mo
     assert egress_lists.main(env, sa_dir=tmp_path) == 0
     assert isinstance(seen["kube"]._call.__self__, workers_main.InClusterKubeApi)
     assert seen["proxy"] == "squid.egress-proxy.svc:3128"
+    assert not hasattr(egress_lists, "ENV_LAYOUT") and not hasattr(egress_lists, "layout_from_env")
 
 
 def test_the_fresh_token_client_rereads_a_rotated_token(tmp_path, monkeypatch):
@@ -905,14 +948,20 @@ def test_the_fresh_token_client_rereads_a_rotated_token(tmp_path, monkeypatch):
     token.write_text("first")
     monkeypatch.setattr(workers_main.ssl, "create_default_context", lambda cafile=None: object())
     sent = []
-    monkeypatch.setattr(
-        box_scaler.KubeApi, "_call", lambda self, *a, **k: sent.append(self._token) or {}
-    )
+
+    def call(self, method, path, *a, **k):  # type: ignore[no-untyped-def]
+        sent.append(self._token)
+        if path.rsplit("/", 1)[-1].startswith("box-map-"):
+            raise HTTPError(path, 404, "not found", {}, None)  # no shard made yet
+        return {}
+
+    monkeypatch.setattr(box_scaler.KubeApi, "_call", call)
     api = workers_main.InClusterKubeApi("https://10.100.0.1:443", token, "ca")
     EgressKubeApi(api._call).box_map()
+    first = len(sent)
     token.write_text("second")
     EgressKubeApi(api._call).box_map()
-    assert sent == ["first", "second"]
+    assert set(sent[:first]) == {"first"} and set(sent[first:]) == {"second"}
 
 
 @pytest.mark.parametrize(
@@ -984,6 +1033,16 @@ def test_set_login_sends_each_old_key_as_null_beside_the_two_urls():
 # ---- the short check: a change reaches squid's files within seconds ----
 
 
+class NoShards:
+    """A cluster that never had the sharded layout: no login shard to read, and squid says nothing of them."""
+
+    def passwd_shard_or_none(self, n):
+        return None
+
+    def squid_reads(self):
+        return None
+
+
 def _clocked_run(monkeypatch, loads, fail_passes=()):
     """`run` on a fake clock that moves 3 s each check; returns the times full passes ran."""
     from switch_hosted_controller import egress_lists
@@ -992,7 +1051,7 @@ def _clocked_run(monkeypatch, loads, fail_passes=()):
     passes: list[float] = []
     calls = {"n": 0}
 
-    def fake_reconcile(kube, boxes, proxy, rules):
+    def fake_reconcile(kube, boxes, proxy, rules, layout, cache=None):
         calls["n"] += 1
         if calls["n"] in fail_passes:
             raise RuntimeError("API down")
@@ -1008,7 +1067,12 @@ def _clocked_run(monkeypatch, loads, fail_passes=()):
         clock["now"] += seconds
 
     egress_lists.run(
-        None, load, PROXY, stop=lambda: clock["now"] >= 66, sleep=sleep, clock=lambda: clock["now"]
+        NoShards(),  # type: ignore[arg-type]
+        load,
+        PROXY,
+        stop=lambda: clock["now"] >= 66,
+        sleep=sleep,
+        clock=lambda: clock["now"],
     )
     return passes
 
@@ -1047,7 +1111,12 @@ def test_a_refused_map_is_logged_once_per_interval_not_every_check(monkeypatch, 
 
     monkeypatch.setattr(egress_lists, "reconcile_once", lambda *a, **k: pytest.fail("no pass"))
     egress_lists.run(
-        None, load, PROXY, stop=lambda: clock["now"] >= 66, sleep=sleep, clock=lambda: clock["now"]
+        NoShards(),  # type: ignore[arg-type]
+        load,
+        PROXY,
+        stop=lambda: clock["now"] >= 66,
+        sleep=sleep,
+        clock=lambda: clock["now"],
     )
     assert caplog.text.count("refused, nothing changed") == 3  # at 0, 30 and 60 s
 
@@ -1380,7 +1449,9 @@ def test_a_held_box_gets_no_login_and_no_squid_include_and_others_are_untouched(
 # ---- retired boxes (`box-removals`) get no login ----
 
 
-def test_a_retired_box_gets_no_login_and_an_unreadable_list_keeps_every_box():
+def test_a_retired_box_gets_no_login_and_an_unreadable_list_changes_nothing():
+    """A list not made yet is empty; one that can't be read (or any shard of it) fails the read, so squid's files
+    stay as they are: never every box's login from a map that couldn't be checked."""
     from switch_hosted_controller.egress_lists import EgressKubeApi
 
     removals = ("GET", "/api/v1/namespaces/switch-hosted/secrets/box-removals")
@@ -1394,10 +1465,17 @@ def test_a_retired_box_gets_no_login_and_an_unreadable_list_keeps_every_box():
         FakeCall({boxmap: {"data": data}, removals: HTTPError("u", 404, "x", None, None)})
     )
     assert set(api.live_box_map().values()) == {"agents-user-ada", "agents-user-bo"}
-    api = EgressKubeApi(
-        FakeCall({boxmap: {"data": data}, removals: HTTPError("u", 403, "x", None, None)})
-    )
-    assert set(api.live_box_map().values()) == {"agents-user-ada", "agents-user-bo"}
+    for refused in (
+        {removals: HTTPError("u", 403, "x", None, None)},
+        {
+            removals: {"data": {}},
+            ("GET", removals[1] + "-1"): {"data": {}},
+            ("GET", removals[1] + "-2"): HTTPError("u", 500, "x", None, None),
+        },
+    ):
+        api = EgressKubeApi(FakeCall({boxmap: {"data": data}, **refused}))
+        with pytest.raises(EgressConfigError):
+            api.live_box_map()
 
 
 def test_an_empty_settings_secret_is_what_egress_lists_accepts() -> None:
@@ -1681,3 +1759,307 @@ def test_the_regional_hosts_are_written_once_not_into_every_box():
     for name, text in kube.files.items():
         if not name.startswith("_"):
             assert all(r not in text for r in ("amazonaws.com", "api.aws", "aiplatform")), name
+
+
+# ---- C1: a pass reads and hashes only new, changed and due logins ----
+
+
+def _counting_hashes(monkeypatch):  # type: ignore[no-untyped-def]
+    """The real sha512-crypt, counted."""
+    from switch_hosted_controller import egress_lists
+
+    calls = {"n": 0}
+    real = egress_lists.sha512_crypt
+
+    def counted(*args, **kwargs):  # type: ignore[no-untyped-def]
+        calls["n"] += 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(egress_lists, "sha512_crypt", counted)
+    return calls
+
+
+class CountingKube(FakeKube):
+    def __init__(self, logins):  # type: ignore[no-untyped-def]
+        super().__init__(logins)
+        self.reads: list[str] = []
+
+    def login(self, namespace):  # type: ignore[no-untyped-def]
+        self.reads.append(namespace)
+        return super().login(namespace)
+
+
+def test_c1_an_unchanged_pass_reads_no_login_and_hashes_nothing(monkeypatch):
+    from switch_hosted_controller.egress_lists import LoginCache
+
+    now = {"t": 0.0}
+    cache = LoginCache(lambda: now["t"])
+    boxes = [BoxEgress(f"agents-user-k1-{n:x}", ("github",), split=True) for n in range(5)]
+    kube = CountingKube({b.namespace: {} for b in boxes})
+    hashes = _counting_hashes(monkeypatch)
+    first = reconcile_once(kube, boxes, PROXY, cache=cache)
+    assert first.logins_made == 5 and len(kube.reads) == 5 and hashes["n"] == 10
+    files, passwd = dict(kube.files), kube.passwd_text
+    kube.reads.clear()
+    hashes["n"] = 0
+    now["t"] = 30.0
+    second = reconcile_once(kube, boxes, PROXY, cache=cache)
+    assert kube.reads == [] and hashes["n"] == 0 and second.logins_read == 0
+    assert kube.files == files and kube.passwd_text == passwd  # squid's files exactly as before
+    assert second.seconds >= 0.0
+
+
+def test_c1_a_new_box_is_read_and_a_removed_one_drops_out_the_same_pass(monkeypatch):
+    from switch_hosted_controller.egress_lists import LoginCache
+
+    cache = LoginCache(lambda: 0.0)
+    a, b = (BoxEgress(f"agents-user-k1-{x}", (), split=True) for x in "ab")
+    kube = CountingKube({a.namespace: {}, b.namespace: {}})
+    reconcile_once(kube, [a], PROXY, cache=cache)
+    kube.reads.clear()
+    reconcile_once(kube, [b], PROXY, cache=cache)  # a removed, b new
+    assert kube.reads == [b.namespace]
+    assert a.user not in kube.passwd_text and b.user in kube.passwd_text
+    assert len(cache) == 1
+
+
+def test_c1_a_login_is_checked_again_when_squids_hash_changes_and_when_its_time_is_up(monkeypatch):
+    from switch_hosted_controller.egress_lists import LOGIN_RECHECK_S, LoginCache
+
+    now = {"t": 0.0}
+    cache = LoginCache(lambda: now["t"])
+    box = BoxEgress("agents-user-k1-a", ())
+    kube = CountingKube({box.namespace: {}})
+    reconcile_once(kube, [box], PROXY, cache=cache)
+    logins = dict(kube.logins)
+    hashes = _counting_hashes(monkeypatch)
+    # Its time up: read again, but a login this generator made (or one already proven) isn't hashed again.
+    kube.reads.clear()
+    now["t"] = LOGIN_RECHECK_S
+    reconcile_once(kube, [box], PROXY, cache=cache)
+    assert kube.reads == [box.namespace] and hashes["n"] == 0 and kube.logins == logins
+    # Up again: the same.
+    kube.reads.clear()
+    now["t"] = 2 * LOGIN_RECHECK_S
+    reconcile_once(kube, [box], PROXY, cache=cache)
+    assert kube.reads == [box.namespace] and hashes["n"] == 0 and kube.logins == logins
+    # squid's copy lost the line: read again at once (as today, a login with no hash gets a new one).
+    kube.passwd_text = ""
+    kube.reads.clear()
+    reconcile_once(kube, [box], PROXY, cache=cache)
+    assert kube.reads == [box.namespace] and box.user in kube.passwd_text
+    # A login changed by hand is read at its next check, and isn't trusted: it gets a new login.
+    kube.logins[box.namespace] = {"https_proxy": f"http://{box.user}:changed@{PROXY}"}
+    now["t"] = 4 * LOGIN_RECHECK_S
+    assert reconcile_once(kube, [box], PROXY, cache=cache).logins_made == 1
+    assert "changed" not in kube.logins[box.namespace]["https_proxy"]
+
+
+def test_c1_without_a_cache_every_pass_reads_every_login_as_before(monkeypatch):
+    box = BoxEgress("agents-user-k1-a", ())
+    kube = CountingKube({box.namespace: {}})
+    reconcile_once(kube, [box], PROXY)
+    reconcile_once(kube, [box], PROXY)
+    assert kube.reads == [box.namespace] * 2
+
+
+def test_c1_the_run_loop_keeps_one_cache_across_passes(monkeypatch):
+    from switch_hosted_controller import egress_lists
+
+    caches = []
+
+    def fake_reconcile(kube, boxes, proxy, rules, layout, cache=None):  # type: ignore[no-untyped-def]
+        caches.append(cache)
+
+    monkeypatch.setattr(egress_lists, "reconcile_once", fake_reconcile)
+    clock = {"now": 0.0}
+    ada = [BoxEgress("agents-user-ada", ())]
+    egress_lists.run(
+        NoShards(),  # type: ignore[arg-type]
+        lambda: ada,
+        PROXY,
+        stop=lambda: clock["now"] >= 66,
+        sleep=lambda s: clock.__setitem__("now", clock["now"] + s),
+        clock=lambda: clock["now"],
+    )
+    assert len(caches) >= 2 and all(c is caches[0] and c is not None for c in caches)
+
+
+# ---- the first pass after a restart: new boxes before the re-proof ----
+
+
+class OrderedKube(FakeKube):
+    """Every login read and every write squid reads, in order, and whether the new box's hash was in squid's copy
+    at each write."""
+
+    def __init__(self, logins, watch: str):  # type: ignore[no-untyped-def]
+        super().__init__(logins)
+        self.events: list[tuple[str, str]] = []
+        self.watch = watch
+
+    def login(self, namespace):  # type: ignore[no-untyped-def]
+        self.events.append(("read", namespace))
+        return super().login(namespace)
+
+    def set_login(self, namespace, values):  # type: ignore[no-untyped-def]
+        self.events.append(("login", namespace))
+        super().set_login(namespace, values)
+
+    def set_passwd(self, text):  # type: ignore[no-untyped-def]
+        super().set_passwd(text)
+        self.events.append(("passwd", "has-new" if f"{self.watch}:" in text else ""))
+
+    def patch_passwd_shard(self, n, changes):  # type: ignore[no-untyped-def]
+        super().patch_passwd_shard(n, changes)
+        held = any(f"{self.watch}:" in (v or "") for v in changes.values())
+        self.events.append(("shard", "has-new" if held else ""))
+
+
+def _quick_counted(monkeypatch):  # type: ignore[no-untyped-def]
+    """A stand-in for sha512-crypt of the same form, quick enough for 10,000 boxes, counted."""
+    from switch_hosted_controller import egress_lists
+
+    calls = {"n": 0}
+
+    def quick(password: str, salt: str, rounds: int | None = None) -> str:
+        calls["n"] += 1
+        digest = base64.b64encode(hashlib.sha512(f"{salt}{password}".encode()).digest()).decode()
+        return f"$6${salt[:16]}${digest[:86].replace('+', '.')}"
+
+    monkeypatch.setattr(egress_lists, "sha512_crypt", quick)
+    return calls
+
+
+@pytest.mark.parametrize("layout", ["per-box", "sharded"])
+def test_after_a_restart_a_new_box_gets_its_login_before_the_others_are_proved_again(
+    layout, monkeypatch
+):
+    """A restarted generator knows no login, so its first pass proves all 10,000 again (minutes of hashing). A box
+    made meanwhile mustn't wait behind that: its login is written, and its hash is in squid's copy, in the first
+    write, before any other box's login is even read; a removed box's lines go in that write too. Then the rest are
+    read and checked, and nothing they hold changes."""
+    from switch_hosted_controller.egress_lists import LoginCache
+
+    _quick_counted(monkeypatch)
+    old = [
+        BoxEgress(f"agents-box-k1-{n:016x}", ("github",), split=n % 20 != 0) for n in range(10_000)
+    ]
+    gone, new = old[7], BoxEgress("agents-box-k1-ffffffffffffffff", ("github",), split=True)
+    kube = OrderedKube({b.namespace: {} for b in old}, watch=new.user)
+    reconcile_once(kube, old, PROXY, layout=layout, cache=LoginCache())  # before the restart
+    logins = {ns: dict(v) for ns, v in kube.logins.items()}
+    kube.logins[new.namespace] = {}
+    kube.events.clear()
+    now = [b for b in old if b is not gone] + [new]
+    result = reconcile_once(
+        kube, now, PROXY, layout=layout, cache=LoginCache()
+    )  # a fresh cache: restarted
+
+    first_old_read = next(
+        i for i, (kind, ns) in enumerate(kube.events) if kind == "read" and ns != new.namespace
+    )
+    before = kube.events[:first_old_read]
+    assert ("read", new.namespace) in before and ("login", new.namespace) in before
+    assert any(kind in ("passwd", "shard") and mark == "has-new" for kind, mark in before)
+    assert result.deferred == len(now) - 1
+    # Every other box was then read and proved, and kept its login; the removed box's lines are gone.
+    assert sum(1 for kind, _ in kube.events if kind == "read") == len(now)
+    assert all(kube.logins[b.namespace] == logins[b.namespace] for b in now if b is not new)
+    text = kube.passwd_text + "".join(s.get(f"passwd-{n}", "") for n, s in enumerate(kube.shards))
+    assert f"{gone.user}:" not in text and f"{new.user}:" in text
+
+
+def test_a_warm_cache_makes_one_write_a_pass():
+    from switch_hosted_controller.egress_lists import LoginCache
+
+    boxes = [BoxEgress(f"agents-user-k1-{n:x}", ()) for n in range(5)]
+    kube = OrderedKube({b.namespace: {} for b in boxes}, watch="box-k1-new")
+    cache = LoginCache(lambda: 0.0)
+    assert (
+        reconcile_once(kube, boxes, PROXY, cache=cache).deferred == 0
+    )  # nothing known to squid yet: no deferral
+    kube.logins["agents-user-k1-new"] = {}
+    kube.events.clear()
+    result = reconcile_once(kube, [*boxes, BoxEgress("agents-user-k1-new", ())], PROXY, cache=cache)
+    assert result.deferred == 0 and [k for k, _ in kube.events].count("passwd") == 1
+
+
+@pytest.mark.parametrize(
+    "layout", ["per-box", "sharded"]
+)  # `shared` keeps every hash in one Secret: not 10,000
+def test_c1_an_unchanged_pass_over_ten_thousand_boxes_reads_and_hashes_nothing(layout, monkeypatch):
+    """At scale: 10,000 boxes, most split. The second pass with nothing changed reads no login Secret, works out no
+    hash and writes nothing, where without the cache it would read all 10,000 and hash about 19,500 passwords."""
+    from switch_hosted_controller import egress_lists
+    from switch_hosted_controller.egress_lists import LoginCache
+
+    hashes = {"n": 0}
+
+    def quick(password: str, salt: str, rounds: int | None = None) -> str:
+        hashes["n"] += 1
+        digest = base64.b64encode(hashlib.sha512(f"{salt}{password}".encode()).digest()).decode()
+        return f"$6${salt[:16]}${digest[:86].replace('+', '.')}"
+
+    monkeypatch.setattr(egress_lists, "sha512_crypt", quick)
+    boxes = [
+        BoxEgress(f"agents-box-k1-{n:016x}", ("github",), split=n % 20 != 0) for n in range(10_000)
+    ]
+    kube = CountingKube({b.namespace: {} for b in boxes})
+    now = {"t": 0.0}
+    cache = LoginCache(lambda: now["t"])
+    reconcile_once(kube, boxes, PROXY, layout=layout, cache=cache)
+    assert len(kube.reads) == 10_000 and hashes["n"] == sum(2 if b.split else 1 for b in boxes)
+    kube.reads.clear()
+    kube.writes.clear()
+    hashes["n"] = 0
+    now["t"] = 30.0
+    second = reconcile_once(kube, boxes, PROXY, layout=layout, cache=cache)
+    assert kube.reads == [] and hashes["n"] == 0 and second.logins_read == 0
+    assert kube.writes == []
+
+
+def test_c1_each_pass_logs_its_time_as_structured_fields(caplog):
+    """The controller has no metrics client: the pass time goes out as fixed key=value fields in the pass's log line,
+    and as `extra` on the record for a structured handler."""
+    from switch_hosted_controller.egress_lists import LoginCache
+
+    kube = FakeKube({"agents-user-ada": {}})
+    with caplog.at_level(logging.INFO, logger="switch_hosted_controller.egress_lists"):
+        reconcile_once(kube, [BoxEgress("agents-user-ada", ())], PROXY, cache=LoginCache())
+    (record,) = [r for r in caplog.records if "egress_pass_seconds=" in r.getMessage()]
+    assert re.search(
+        r"egress_pass_seconds=\d+\.\d{3} egress_logins_read=1 egress_boxes=1", record.getMessage()
+    )
+    assert record.egress_logins_read == 1 and record.egress_boxes == 1  # type: ignore[attr-defined]
+    assert isinstance(record.egress_pass_seconds, float)  # type: ignore[attr-defined]
+
+
+def test_while_holding_a_map_not_read_whole_takes_no_login_out(caplog):
+    """Removals while egress holds happen only on a box map and box-removals read whole (`require_complete`): a list
+    read in part makes the load fail, so the pass, and its removals, never run, and no live box loses its login."""
+    from switch_hosted_controller import egress_lists, list_shards
+
+    kube = FakeKube({"agents-user-ada": {}, "agents-user-bo": {}})
+    boxes = [BoxEgress("agents-user-ada", ()), BoxEgress("agents-user-bo", ())]
+    reconcile_once(kube, boxes, PROXY, layout="sharded")
+    kube.squid_reads_data = None  # the shards hold logins, squid's word gone: egress holds
+    before = (kube.passwd_text, [dict(s or {}) for s in kube.shards])
+    kube.writes.clear()
+
+    def incomplete():  # type: ignore[no-untyped-def]
+        raise list_shards.ListIncomplete(
+            "box-map"
+        )  # past its seal, a shard this account can't read
+
+    clock = {"now": 0.0}
+    egress_lists.run(
+        kube,
+        incomplete,
+        PROXY,
+        stop=lambda: clock["now"] >= 30,
+        sleep=lambda s: clock.__setitem__("now", clock["now"] + s),
+        clock=lambda: clock["now"],
+    )
+    assert kube.writes == []
+    assert (kube.passwd_text, [dict(s or {}) for s in kube.shards]) == before
+    assert "refused, nothing changed" in caplog.text

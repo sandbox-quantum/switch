@@ -538,7 +538,7 @@ class SwitchConfig(BaseSettings):
     # How fast and how many boxes Core asks the box provisioner for: a burst
     # or a slow trickle can't fill the cluster.
     hosted_provisions_per_minute: int = Field(default=5, ge=1, le=60)
-    hosted_box_ceiling: int = Field(default=50, ge=1, le=10_000)
+    hosted_box_ceiling: int = Field(default=50, ge=1, le=50_000)
     # The box image update now rolling out (`HostedBoxUpdate`), or none: its
     # urgency, for the operator's target image. Without one, the operator's
     # reported target is rolled out as `low`.

@@ -99,8 +99,10 @@ def test_every_recorded_call_is_a_services(files):
     assert people == {"contract-migration-operator": ["switch:migration-runners"]}
 
 
-# Every list the policies keep add-only: each has a sample that removes an entry, and one that changes one.
+# Every list the policies keep add-only, and its first later shard: each has a sample that removes an entry, and one
+# that changes one.
 ADD_ONLY_LISTS = {"box-map", "pool-map", "box-owners", "box-removals"}
+ADD_ONLY_SHARDS = ADD_ONLY_LISTS | {f"{name}-1" for name in ADD_ONLY_LISTS}
 
 
 def test_each_entry_removed_sample_drops_an_entry_the_list_already_held(files):
@@ -111,7 +113,7 @@ def test_each_entry_removed_sample_drops_an_entry_the_list_already_held(files):
         for n, d in files.items()
         if n.startswith("admission/bad/") and "entry-removed" in n
     }
-    assert {s["name"] for s in removed.values()} == ADD_ONLY_LISTS
+    assert {s["name"] for s in removed.values()} == ADD_ONLY_SHARDS
     for name, sample in removed.items():
         path = sample["request"]["path"]
         (old,) = [o["object"] for o in sample["setup"] if o["path"] == path]
@@ -126,7 +128,7 @@ def test_each_value_changed_sample_rewrites_an_entry_the_list_already_held(files
         for n, d in files.items()
         if n.startswith("admission/bad/") and "entry-value-changed" in n
     }
-    assert {s["name"] for s in changed.values()} == ADD_ONLY_LISTS
+    assert {s["name"] for s in changed.values()} == ADD_ONLY_SHARDS
     for name, sample in changed.items():
         path = sample["request"]["path"]
         (old,) = [o["object"] for o in sample["setup"] if o["path"] == path]
@@ -194,3 +196,56 @@ def test_each_bad_sample_has_its_own_name():
     """Two bad samples of one name would write one file, and the earlier would silently go."""
     slugs = [bad.slug for bad in contract.BAD]
     assert len(slugs) == len(set(slugs)), sorted({s for s in slugs if slugs.count(s) > 1})
+
+
+def test_the_only_calls_across_every_namespace_on_box_objects_are_the_statefulset_list(files):
+    """The one cluster-wide read on a namespaced box object: `list` on `apps/statefulsets`, by the scaler and the
+    provisioner alone, with no name. No `get` or `watch` across namespaces, and no other namespaced resource read
+    across them, so the grant the cluster gives for it can stay that narrow."""
+    rbac = json.loads(files["rbac.json"])
+    cluster_scoped = {
+        "namespaces",
+        "nodes",
+        "persistentvolumes",
+        "volumesnapshotcontents",
+        "storageclasses",
+    }
+    across = {
+        (account, c["verb"], c["group"], c["resource"], c["subresource"], c["name"])
+        for account, calls in rbac["calls"].items()
+        for c in calls
+        if c["namespace"] == "" and c["resource"] not in cluster_scoped
+    }
+    assert across == {
+        (contract.ACCOUNT["controller"], "list", "apps", "statefulsets", "", ""),
+        (contract.ACCOUNT["provisioner"], "list", "apps", "statefulsets", "", ""),
+    }
+
+
+@pytest.mark.parametrize(
+    ("service", "words"),
+    [
+        ("switch-hosted-workers", "List shards ALERT"),
+        ("switch-drain", "List shards ALERT"),
+        (
+            "switch-hosted-provisioner",
+            "Box operator ALERT: the box image update progress (%s) can't be read",
+        ),
+        (
+            "switch-hosted-provisioner",
+            "Box operator ALERT: the box image update progress doesn't fit",
+        ),
+    ],
+)
+def test_f4_every_service_reading_a_list_and_the_rollout_progress_alerts_page(
+    service: str, words: str
+) -> None:
+    """Each service that reads a list logs `List shards ALERT` (`list_shards.py`), and the operator's saved
+    rollout progress alerts when it can't be read or doesn't fit: each must page for its own service."""
+    assert any(
+        line["service"] == service
+        and words.startswith(line["words"])
+        and line["pages"]
+        and not line.get("only_with_any_of")
+        for line in contract.LOG_LINES
+    )

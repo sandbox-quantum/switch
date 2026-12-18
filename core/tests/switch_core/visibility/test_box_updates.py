@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -221,15 +223,17 @@ class _Pending:
         self.target, self.boxes, self.held = target, boxes, held
 
     async def read(self, now: datetime) -> Pending:
-        return Pending(self.target, self.boxes, self.held)
+        return Pending(self.target, self.boxes, self.held, {})
 
 
 class _Turns:
     def __init__(self, activity: TurnActivity = IDLE) -> None:
         self.activity = activity
 
-    async def __call__(self, machine_id: str, now: datetime) -> TurnActivity:
-        return self.activity
+    async def __call__(
+        self, machine_ids: Mapping[str, Any], now: datetime
+    ) -> dict[str, TurnActivity]:
+        return dict.fromkeys(machine_ids, self.activity)
 
 
 class _Notices:
@@ -604,7 +608,7 @@ async def test_an_operator_that_stopped_reporting_or_holds_the_rollout(
     silent = await StoredPendingUpdates(session_factory, None).read(
         T0 + timedelta(hours=1)
     )
-    assert silent == Pending(None, [], False)
+    assert silent == Pending(None, [], False, {})
 
 
 async def test_the_setting_applies_to_its_own_image_only(

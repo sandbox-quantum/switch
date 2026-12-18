@@ -9,6 +9,7 @@ machine row it belongs to. Nothing here commits; the caller does.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -16,6 +17,7 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.db.id_lists import any_of
 from switch_core.db.models import BoxUpdateRecord as BoxUpdateRow
 
 SEVERITIES = frozenset({"critical", "high", "low"})
@@ -30,6 +32,16 @@ class BoxUpdateRecord:
     woken_at: datetime | None
 
 
+def _record(row: BoxUpdateRow) -> BoxUpdateRecord:
+    return BoxUpdateRecord(
+        severity=row.severity,
+        notified_at=row.notified_at,
+        stop_at=row.stop_at,
+        stopped_at=row.stopped_at,
+        woken_at=row.woken_at,
+    )
+
+
 async def update_record(
     session: AsyncSession, machine_id: str, image: str
 ) -> BoxUpdateRecord | None:
@@ -39,15 +51,20 @@ async def update_record(
             BoxUpdateRow.machine_id == machine_id, BoxUpdateRow.image == image
         )
     )
-    if row is None:
-        return None
-    return BoxUpdateRecord(
-        severity=row.severity,
-        notified_at=row.notified_at,
-        stop_at=row.stop_at,
-        stopped_at=row.stopped_at,
-        woken_at=row.woken_at,
+    return None if row is None else _record(row)
+
+
+async def update_records(
+    session: AsyncSession, machine_ids: Collection[str], image: str
+) -> dict[str, BoxUpdateRecord]:
+    """`update_record` for many machines in one statement, by machine id: a
+    machine nothing was done about is left out."""
+    rows = await session.scalars(
+        select(BoxUpdateRow).where(
+            any_of(BoxUpdateRow.machine_id, machine_ids), BoxUpdateRow.image == image
+        )
     )
+    return {row.machine_id: _record(row) for row in rows}
 
 
 async def record_notified(

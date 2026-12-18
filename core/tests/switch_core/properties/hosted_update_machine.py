@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import contextlib
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -223,9 +224,16 @@ class HostedUpdate(HostedMachine):
 
     # ── The sweep ─────────────────────────────────────────────────────────
 
-    async def _turns_of(self, machine_id: str, _now: datetime) -> TurnActivity:
-        (box,) = [b for b in self.boxes if b.machine_id == machine_id]
-        return TurnActivity(running=box.turn, last_at=box.last_turn_at)
+    async def _turns_of(
+        self, machine_ids: Mapping[str, Any], _now: datetime
+    ) -> dict[str, TurnActivity]:
+        by_id = {box.machine_id: box for box in self.boxes}
+        return {
+            machine_id: TurnActivity(
+                running=by_id[machine_id].turn, last_at=by_id[machine_id].last_turn_at
+            )
+            for machine_id in machine_ids
+        }
 
     async def _notify(self, **told: Any) -> None:
         assert self.target is not None

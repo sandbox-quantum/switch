@@ -6,6 +6,13 @@ makes sure every box has its proxy login in its own `switch-proxy-login` Secret,
 reads: the per-box include files (ConfigMap `squid-boxes`) and the password hashes (Secret `squid-passwd`).
 Squid notices the changed files and reloads itself; nothing here ever touches squid's pods.
 
+**Layouts**, chosen each pass from what squid says it reads (`pass_layout`), never set: per box, `squid-boxes` would
+fill at about 900 boxes and `squid-passwd` at about 6,500. The `shared` layout gives boxes with the same lists one
+set of group rules, matched by files of users, so `squid-boxes` holds only those, the shared lists, the host rules,
+the gate's rules and a short rule for each box's extras. The `sharded` layout also spreads the hash lines, and the
+group rules with them, over thirty-two Secrets (`squid-passwd-0` to `-31`), once squid says it reads them all, and
+`unsharding` is the way back. No layout changes a box's login. See `reconcile_once`.
+
 **In the cluster (step 2, before A1):** it reads the box map (`box-map` in `switch-hosted`) and its settings
 (`egress-settings` in its own namespace) through the API, by name, with its account's token read fresh on every
 call. A box's `switch-proxy-login` holds only what admission policy P7 lets it write: `https_proxy`, and
@@ -29,13 +36,14 @@ import re
 import secrets
 import signal
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 from urllib.error import HTTPError
 from uuid import UUID
 
+from . import list_shards
 from .box_names import (
     KEYED_ID_RE,
     REMOVALS_SECRET,
@@ -45,6 +53,7 @@ from .box_names import (
     user_namespace,
 )
 from .box_scaler import EGRESS_HELD_CONFIGMAP, NAMESPACE_RE, ScalerConfigError, removals_from_secret
+from .list_shards import ShardedList
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +72,30 @@ BOXES_CONFIGMAP = "squid-boxes"  # in egress-proxy
 PASSWD_SECRET = "squid-passwd"  # in egress-proxy
 PASSWD_KEY = "passwd"
 SQUID_BOXES_DIR = "/etc/squid/boxes"
+# How the rules and hashes are laid out (`reconcile_once`). `run` picks one each pass (`pass_layout`); `per-box` is
+# what `reconcile_once` writes when none is given.
+LAYOUT_PER_BOX, LAYOUT_SHARED, LAYOUT_SHARDED = "per-box", "shared", "sharded"
+LAYOUT_UNSHARDING = "unsharding"  # the way out of `sharded`
+LAYOUTS = (LAYOUT_PER_BOX, LAYOUT_SHARED, LAYOUT_SHARDED, LAYOUT_UNSHARDING)
+# The sharded layout: every box's hash lines, and the group rules its logins join, spread over this many Secrets
+# (`squid-passwd-0` to `squid-passwd-31` in egress-proxy) by a hash of the box's id, so neither `squid-boxes` nor any
+# one Secret grows with every box. squid reads them all from `SQUID_PASSWD_DIR`. 32 keeps the fullest at about half
+# the API's limit at 50,000 boxes, the box ceiling's limit (16 would fill at about 47,000).
+PASSWD_SHARDS = 32
+SQUID_PASSWD_DIR = "/etc/squid/passwd"
+# What proves squid reads the login shards (`sharded_proven`): a ConfigMap in egress-proxy that squid's own wrapper
+# writes once squid has loaded every shard (their hash lines with `squid-passwd`'s, their rules after the boxes'),
+# saying how many it read. Until it says `PASSWD_SHARDS`, the sharded layout writes nothing to the shards.
+SQUID_READS_CONFIGMAP = "squid-reads"
+SQUID_READS_KEY = "login-shards"
+# What the API takes in one ConfigMap or Secret. A pass that would write more is refused before it writes anything.
+OBJECT_LIMIT = 1024 * 1024
+OBJECT_WARN = OBJECT_LIMIT * 3 // 4
+
+
+def passwd_shard_secret(n: int) -> str:
+    return f"{PASSWD_SECRET}-{n}"
+
 
 # The named parts a box's list is built from. `base` is on for every box.
 PARTS: dict[str, tuple[str, ...]] = {
@@ -317,6 +350,32 @@ class BoxEgress:
     def ctl_hosts(self) -> list[str]:
         """The controller's login's list, on a split box only: the box's list plus the provider hosts."""
         return sorted(set(self.agent_hosts()) | set(PARTS["ai-providers"]))
+
+    @property
+    def profile(self) -> str | None:
+        """The group rules the box's logins join in the `shared` and `sharded` layouts: every box with the same parts,
+        split, open web and flagged providers has the same lists, so one set of rules serves them all. A short name: `l` (lists)
+        or `o` (open web), `s` (split) or `u` (unsplit), `f` when the flagged providers are on, then its parts, as
+        `ls_github`. A box's extras aren't part of it (`extras_files`). None for the gate, whose fixed hosts are its
+        own rules."""
+        if self.fixed_hosts is not None:
+            return None
+        mode = ("o" if self.open_web else "l") + ("s" if self.split else "u")
+        return "_".join((mode + ("f" if self.flagged_providers else ""), *self.parts))
+
+    @property
+    def group_key(self) -> str | None:
+        """What a box's group is keyed by: its open web, split, flagged providers and parts, each kept apart (a part
+        name holding `_` can't run into the next, as it can in `profile`). None for the gate."""
+        if self.fixed_hosts is not None:
+            return None
+        return json.dumps([self.open_web, self.split, self.flagged_providers, list(self.parts)])
+
+    @property
+    def shard(self) -> int:
+        """Which of the `PASSWD_SHARDS` Secrets holds the box's logins: the same for every pass."""
+        digest = hashlib.sha256(self.box_id.encode()).digest()
+        return int.from_bytes(digest[:8], "big") % PASSWD_SHARDS
 
 
 def load_egress(
@@ -734,39 +793,232 @@ def box_files(box: BoxEgress) -> dict[str, str]:
     are refused to the agents' login (every AI call goes through the controller's gateway, which holds the key);
     the controller's login keeps its list."""
     i = box.box_id
-    conf = [
-        f"# {box.namespace}: generated by the hosted controller, do not edit",
-        f"acl b_{i} proxy_auth {box.user}",
-    ]
+    rules, files = _login_rules(
+        box, i, box.user, box.ctl_user if box.split else None, SQUID_BOXES_DIR, i
+    )
+    conf = [f"# {box.namespace}: generated by the hosted controller, do not edit", *rules]
+    files[f"{i}.conf"] = "\n".join(conf) + "\n"
+    return files
+
+
+def _login_rules(
+    box: BoxEgress,
+    tag: str,
+    agents: str | None,
+    ctls: str | None,
+    folder: str,
+    stem: str,
+) -> tuple[list[str], dict[str, str]]:
+    """squid's rules for `box`'s rules, and the list files they name, keyed `<stem>.list` and `<stem>.ctl.list` and
+    read from `folder`. `agents` and `ctls` are what the logins' `proxy_auth` acls match (a user, or a quoted file
+    of users); None leaves that login's rules out. `tag` keeps the acl names apart from every other include's."""
+    conf: list[str] = []
     files: dict[str, str] = {}
     ai = set(PARTS["ai-providers"])
     shared = f'"{SQUID_BOXES_DIR}/{AI_PROVIDERS_LIST}"'
-    if box.open_web and box.fixed_hosts is None:
-        if box.split:
-            # Not the hosts the agents' own CLIs need (Google's token endpoint is in both parts).
-            conf += [
-                f'acl ai_{i} dstdomain -n "{SQUID_BOXES_DIR}/{AI_REFUSED_LIST}"',
-                f"http_access deny b_{i} ai_{i}",
-            ]
-        conf.append(f"http_access allow b_{i}")
-    else:
-        hosts = box.agent_hosts()
-        conf.append(f'acl l_{i} dstdomain -n "{SQUID_BOXES_DIR}/{i}.list"')
-        if box.fixed_hosts is None and not box.split:
-            hosts = [h for h in hosts if h not in ai]
-            conf.append(f"acl l_{i} dstdomain -n {shared}")
-        conf.append(f"http_access allow CONNECT b_{i} l_{i}")
-        files[f"{i}.list"] = "\n".join(hosts) + "\n"
-    if box.split:
+    if agents is not None:
+        conf.append(f"acl b_{tag} proxy_auth {agents}")
+        if box.open_web and box.fixed_hosts is None:
+            if box.split:
+                # Not the hosts the agents' own CLIs need (Google's token endpoint is in both parts).
+                conf += [
+                    f'acl ai_{tag} dstdomain -n "{SQUID_BOXES_DIR}/{AI_REFUSED_LIST}"',
+                    f"http_access deny b_{tag} ai_{tag}",
+                ]
+            conf.append(f"http_access allow b_{tag}")
+        else:
+            hosts = box.agent_hosts()
+            conf.append(f'acl l_{tag} dstdomain -n "{folder}/{stem}.list"')
+            if box.fixed_hosts is None and not box.split:
+                hosts = [h for h in hosts if h not in ai]
+                conf.append(f"acl l_{tag} dstdomain -n {shared}")
+            conf.append(f"http_access allow CONNECT b_{tag} l_{tag}")
+            files[f"{stem}.list"] = "\n".join(hosts) + "\n"
+    if box.split and ctls is not None:
         conf += [
-            f"acl c_{i} proxy_auth {box.ctl_user}",
-            f'acl lc_{i} dstdomain -n "{SQUID_BOXES_DIR}/{i}.ctl.list"',
-            f"acl lc_{i} dstdomain -n {shared}",
-            f"http_access allow CONNECT c_{i} lc_{i}",
+            f"acl c_{tag} proxy_auth {ctls}",
+            f'acl lc_{tag} dstdomain -n "{folder}/{stem}.ctl.list"',
+            f"acl lc_{tag} dstdomain -n {shared}",
+            f"http_access allow CONNECT c_{tag} lc_{tag}",
         ]
-        files[f"{i}.ctl.list"] = "\n".join(h for h in box.ctl_hosts() if h not in ai) + "\n"
-    files[f"{i}.conf"] = "\n".join(conf) + "\n"
+        files[f"{stem}.ctl.list"] = "\n".join(h for h in box.ctl_hosts() if h not in ai) + "\n"
+    return conf, files
+
+
+def group_tag(key: str) -> str:
+    """A group's short name in squid's acls and files, whatever its parts: `g` and 16 hex characters of a hash of
+    its key (`BoxEgress.group_key`). squid refuses a whole configuration over one acl name too long, so the parts
+    are never in it; they're in a comment beside the rules."""
+    return "g" + hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+def _rules_shape(box: BoxEgress) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
+    """The rules and lists a box's group would give it, with its own names left out: two boxes with the same shape
+    are let into exactly the same hosts by a group's rules."""
+    rules, lists = _login_rules(replace(box, extras=()), "T", "A", "C", "F", "S")
+    return tuple(rules), tuple(sorted(lists.items()))
+
+
+def grouped_boxes(boxes: Sequence[BoxEgress]) -> set[str]:
+    """The boxes whose logins join a group's rules in a group layout, by box id. A box joins its group only if its
+    lists, less its extras, are exactly the first box's in that group; any other keeps rules of its own (the per-box
+    path), so no box is ever let into a wider group than its own lists. The gate never joins one."""
+    first: dict[str, tuple[tuple[str, ...], tuple[tuple[str, str], ...]]] = {}
+    out: set[str] = set()
+    for box in boxes:
+        key = box.group_key
+        if key is None:
+            continue
+        shape = _rules_shape(box)
+        if first.setdefault(key, shape) != shape:
+            logger.warning(
+                "Egress: %s's lists don't match its group's; it keeps rules of its own.",
+                box.namespace,
+            )
+            continue
+        out.add(box.box_id)
+    return out
+
+
+def group_files(
+    logins: list[tuple[BoxEgress, dict[str, str]]],
+    folder: str,
+    name: Callable[[str], tuple[str, str]],
+    conf_key: str,
+    header: str,
+    grouped: set[str] | None = None,
+) -> dict[str, str]:
+    """The shared rules for these boxes' logins, as keys read from `folder`: one set of rules per profile
+    (`BoxEgress.profile`), matching its boxes' agents' logins (`<stem>.agents`) and their controllers'
+    (`<stem>.ctl`) by file, so the lists, the split rule and the open web's refusals are written once a profile, not
+    once a box; the profile's lists (`<stem>.list`, `<stem>.ctl.list`), as a box's own; and the rules, as
+    `conf_key`. `name` gives a profile's acl tag and file stem. A box with no profile (the gate) has none here. The
+    rules name only these files and the shared AI lists, which `squid-boxes` always holds."""
+    groups: dict[str, tuple[BoxEgress, list[str], list[str]]] = {}
+    for box, hashes in logins:
+        key = box.group_key
+        if key is None or (grouped is not None and box.box_id not in grouped):
+            continue
+        _, agents, ctls = groups.setdefault(key, (replace(box, extras=()), [], []))
+        if box.user in hashes:
+            agents.append(box.user)
+        if box.split and box.ctl_user in hashes:
+            ctls.append(box.ctl_user)
+    files: dict[str, str] = {}
+    conf = [header]
+    tags = {group_tag(key) for key in groups}
+    if len(tags) != len(groups):
+        raise EgressConfigError("two groups' tags are the same")
+    for key, (box, agents, ctls) in sorted(groups.items(), key=lambda item: group_tag(item[0])):
+        tag, stem = name(group_tag(key))
+        profile = box.profile
+        agents_file = f'"{folder}/{stem}.agents"' if agents else None
+        ctls_file = f'"{folder}/{stem}.ctl"' if ctls else None
+        rules, lists = _login_rules(box, tag, agents_file, ctls_file, folder, stem)
+        conf += [f"# profile {profile}", *rules]
+        files |= lists
+        if agents:
+            files[f"{stem}.agents"] = "".join(f"{user}\n" for user in sorted(agents))
+        if ctls:
+            files[f"{stem}.ctl"] = "".join(f"{user}\n" for user in sorted(ctls))
+    files[conf_key] = "\n".join(conf) + "\n"
     return files
+
+
+def shared_group_files(
+    logins: list[tuple[BoxEgress, dict[str, str]]], grouped: set[str] | None = None
+) -> dict[str, str]:
+    """The shared layout's group rules, as `squid-boxes` keys: `_groups.conf`, and each profile's lists and users
+    as `_group-<profile>.*`. The underscore keeps them apart from every box's files, and `_groups.conf` sorts after
+    `_categories.conf`, so the host rules still apply first."""
+    return group_files(
+        logins,
+        SQUID_BOXES_DIR,
+        lambda tag: (tag, f"_group-{tag}"),
+        "_groups.conf",
+        "# shared group rules: generated by the hosted controller, do not edit",
+        grouped,
+    )
+
+
+def _shard_names(n: int) -> Callable[[str], tuple[str, str]]:
+    """A group's acl tag and file stem in shard `n`."""
+    return lambda tag: (f"{tag}s{n}", f"{tag}.{n}")
+
+
+def shard_files(
+    logins: list[tuple[BoxEgress, dict[str, str]]], grouped: set[str] | None = None
+) -> list[dict[str, str]]:
+    """What each login Secret (`squid-passwd-<n>`) holds in the sharded layout, from each box and its users' hashes.
+    Every key carries its shard's number, so all the Secrets can be mounted in one folder:
+
+    - `passwd-<n>`: the hash lines of the boxes in that shard, exactly as `squid-passwd` holds them;
+    - `rules-<n>.conf` and `<profile>.<n>.*`: the group rules for those boxes (`group_files`). They name only files
+      in the same Secret, which squid sees change together.
+
+    The gate keeps its own rules in `squid-boxes`, and a box with extras its rule for them (`extras_files`); only
+    their hashes are here."""
+    by_shard: list[list[tuple[BoxEgress, dict[str, str]]]] = [[] for _ in range(PASSWD_SHARDS)]
+    for box, hashes in logins:
+        by_shard[box.shard].append((box, hashes))
+    out = []
+    for n, members in enumerate(by_shard):
+        lines = sorted(
+            (f"{user}:{line_hash}" for _, hashes in members for user, line_hash in hashes.items()),
+            key=lambda line: line.split(":", 1)[0],
+        )
+        files = {f"passwd-{n}": "".join(f"{line}\n" for line in lines)}
+        files |= group_files(
+            members,
+            SQUID_PASSWD_DIR,
+            _shard_names(n),
+            f"rules-{n}.conf",
+            f"# login shard {n}: generated by the hosted controller, do not edit",
+            grouped,
+        )
+        out.append(files)
+    return out
+
+
+def extras_files(box: BoxEgress) -> dict[str, str]:
+    """In a group layout, a box with extras: a rule for its extras alone, as `squid-boxes` key `<id>.conf`, beside
+    the rules of its profile, which hold the rest of its lists. Both its logins may reach them, as both its own lists
+    hold them per box; but on the open web its agents' login reaches them already."""
+    if not box.extras or (box.open_web and not box.split):
+        return {}
+    i = box.box_id
+    conf = [
+        f"# {box.namespace}: generated by the hosted controller, do not edit",
+        f"acl x_{i} dstdomain -n {' '.join(box.extras)}",
+    ]
+    if not box.open_web:
+        conf += [f"acl b_{i} proxy_auth {box.user}", f"http_access allow CONNECT b_{i} x_{i}"]
+    if box.split:
+        conf += [f"acl c_{i} proxy_auth {box.ctl_user}", f"http_access allow CONNECT c_{i} x_{i}"]
+    return {f"{i}.conf": "\n".join(conf) + "\n"}
+
+
+def _object_size(data: Mapping[str, str]) -> int:
+    """A ConfigMap's or Secret's size as the API counts it against its limit: every key and value."""
+    return sum(len(k.encode()) + len(v.encode()) for k, v in data.items())
+
+
+def _check_size(name: str, data: Mapping[str, str]) -> None:
+    """Refuse a pass that would write more into `name` than the API takes, before it writes anything, and warn
+    when an object is three-quarters full, while there's still time to act."""
+    size = _object_size(data)
+    if size > OBJECT_LIMIT:
+        logger.error(
+            "Egress: %s would hold %d bytes, over the %d the API takes; nothing written",
+            name,
+            size,
+            OBJECT_LIMIT,
+        )
+        raise EgressConfigError(f"{name} would be over the API's size limit ({size} bytes)")
+    if size > OBJECT_WARN:
+        logger.warning(
+            "Egress: %s holds %d of the %d bytes the API takes", name, size, OBJECT_LIMIT
+        )
 
 
 class EgressKube(Protocol):
@@ -778,6 +1030,159 @@ class EgressKube(Protocol):
     def patch_boxes_files(self, changes: dict[str, str | None]) -> None: ...  # None removes a key
     def passwd(self) -> str: ...
     def set_passwd(self, text: str) -> None: ...
+    def passwd_shard(self, n: int) -> dict[str, str]: ...  # `squid-passwd-<n>`'s data, decoded
+    def patch_passwd_shard(
+        self, n: int, changes: dict[str, str | None]
+    ) -> None: ...  # None removes a key
+    def passwd_shard_or_none(
+        self, n: int
+    ) -> dict[str, str] | None: ...  # None when it isn't there, or this account may not read it
+    def squid_reads(
+        self,
+    ) -> (
+        dict[str, str] | None
+    ): ...  # `squid-reads`' data; None when it isn't there or can't be read
+
+
+# How long a box's login, once read and checked, is trusted without reading its Secret again (`LoginCache`). A login
+# Secret only this generator writes (render-user makes it empty) changes by hand at most, and that is healed by then.
+LOGIN_RECHECK_S = 600.0
+
+
+@dataclass
+class _KnownLogin:
+    split: bool
+    hashes: dict[str, str]  # user -> the hash line squid has for it
+    read_at: float
+
+
+class LoginCache:
+    """What a pass learned about each box's login, kept in memory between passes (never written anywhere):
+
+    - a login read and checked is trusted for up to `LOGIN_RECHECK_S` (from half of it, spread by box): its Secret
+      isn't read again, and nothing is hashed,
+      while the box is unchanged (split or not) and squid still has the same hash line for each of its users;
+    - a password once proven to match a hash (sha512-crypt, about 5 ms each) isn't proven again: kept by the user,
+      a digest of the password and the hash line, so any change to either is checked afresh.
+
+    A box gone from the map is dropped from both at the end of the pass it went in. So a pass reads and hashes only
+    new and changed boxes, and those whose time is up, instead of every box every pass."""
+
+    def __init__(
+        self, clock: Callable[[], float] = time.monotonic, recheck_s: float = LOGIN_RECHECK_S
+    ):
+        self._clock = clock
+        self._recheck_s = recheck_s
+        self._logins: dict[str, _KnownLogin] = {}
+        self._proven: dict[str, tuple[str, str]] = {}  # user -> (password digest, hash line)
+
+    def now(self) -> float:
+        return self._clock()
+
+    def trusted(
+        self, box: BoxEgress, known: Mapping[str, str], now: float
+    ) -> dict[str, str] | None:
+        """The box's hashes, if its login can be trusted without reading it; None to read and check it."""
+        entry = self._logins.get(box.namespace)
+        if entry is None or entry.split != box.split or now - entry.read_at >= self._due_after(box):
+            return None
+        if any(known.get(user) != line_hash for user, line_hash in entry.hashes.items()):
+            return None  # squid's copy changed: check the login against it again
+        return dict(entry.hashes)
+
+    def _due_after(self, box: BoxEgress) -> float:
+        """Between half and all of `recheck_s`, fixed per box, so the boxes read in one pass come due spread out
+        rather than all in one later pass."""
+        spread = int.from_bytes(hashlib.sha256(box.namespace.encode()).digest()[:2], "big") / 65536
+        return self._recheck_s * (0.5 + 0.5 * spread)
+
+    def checked(self, box: BoxEgress, hashes: Mapping[str, str], now: float) -> None:
+        self._logins[box.namespace] = _KnownLogin(box.split, dict(hashes), now)
+
+    def made(self, user: str, password: str, line_hash: str) -> None:
+        """A login this pass made: its password is the hash's own, so it needn't be proven at its next check."""
+        self._proven[user] = (hashlib.sha256(password.encode()).hexdigest(), line_hash)
+
+    def forget(self, namespace: str) -> None:
+        self._logins.pop(namespace, None)
+
+    def knows(self, box: BoxEgress) -> bool:
+        """Whether a pass of this process has read and checked the box's login (trusted or due again)."""
+        return box.namespace in self._logins
+
+    def matches(self, user: str, password: str, line_hash: str) -> bool:
+        digest = hashlib.sha256(password.encode()).hexdigest()
+        if self._proven.get(user) == (digest, line_hash):
+            return True
+        if hash_matches(password, line_hash):
+            self._proven[user] = (digest, line_hash)
+            return True
+        return False
+
+    def keep_only(self, boxes: Sequence[BoxEgress]) -> None:
+        namespaces = {box.namespace for box in boxes}
+        users = {user for box in boxes for user in (box.user, box.ctl_user)}
+        self._logins = {ns: entry for ns, entry in self._logins.items() if ns in namespaces}
+        self._proven = {user: proof for user, proof in self._proven.items() if user in users}
+
+    def __len__(self) -> int:
+        return len(self._logins)
+
+
+def _take_out_gone_logins(
+    kube: EgressKube,
+    boxes: Sequence[BoxEgress],
+    current_passwd: str,
+    current_shards: Sequence[Mapping[str, str]],
+) -> None:
+    """A pass too large to write: take out only the hash lines of boxes no longer in the map, from `squid-passwd`
+    and every login shard, so a removed box's login stops working however full things are. That only ever shrinks
+    them. Nothing else is written: new boxes wait, with the alert, until there's room."""
+    gone = _drop_gone_lines(kube, boxes, current_passwd, dict(enumerate(current_shards)))
+    logger.error(
+        "Egress ALERT: what squid reads would be over the API's size limit; nothing new written, %d removed"
+        " login(s) taken out.",
+        gone,
+    )
+
+
+def _drop_gone_lines(
+    kube: EgressKube,
+    boxes: Sequence[BoxEgress],
+    current_passwd: str,
+    current_shards: Mapping[int, Mapping[str, str]],
+) -> int:
+    """Takes out of `squid-passwd` and the given login shards (by number) the hash lines of users no box in `boxes`
+    has, and writes nothing else: only ever shrinks them. How many lines went."""
+    present = {user for box in boxes for user in (box.user, box.ctl_user)}
+
+    def kept(text: str) -> str:
+        lines = [line for line in text.splitlines() if line.split(":", 1)[0] in present]
+        return "".join(f"{line}\n" for line in lines)
+
+    gone = 0
+    for n, shard in sorted(current_shards.items()):
+        key = f"passwd-{n}"
+        if key in shard and kept(shard[key]) != shard[key]:
+            gone += len(shard[key].splitlines()) - len(kept(shard[key]).splitlines())
+            kube.patch_passwd_shard(n, {key: kept(shard[key])})
+    if kept(current_passwd) != current_passwd:
+        gone += len(current_passwd.splitlines()) - len(kept(current_passwd).splitlines())
+        kube.set_passwd(kept(current_passwd))
+    return gone
+
+
+def take_out_removed_while_held(kube: EgressKube, boxes: Sequence[BoxEgress]) -> int:
+    """While egress holds (`pass_layout` gives no layout), a removed box still loses its login: its hash lines are
+    taken out of `squid-passwd` and every login shard this account can read. Nothing is added or changed, and a shard
+    it can't read is left as it is. How many lines went."""
+    read = getattr(kube, "passwd_shard_or_refused", None)
+    shards: dict[int, Mapping[str, str]] = {}
+    for n in range(PASSWD_SHARDS):
+        data: object = read(n) if read is not None else kube.passwd_shard_or_none(n)
+        if isinstance(data, dict):
+            shards[n] = data
+    return _drop_gone_lines(kube, boxes, kube.passwd(), shards)
 
 
 @dataclass
@@ -787,6 +1192,14 @@ class EgressResult:
     skipped: int = 0  # boxes whose login Secret is missing: render-user hasn't created it yet
     files_changed: int = 0
     passwd_changed: bool = False
+    shards_changed: int = 0
+    logins_read: int = (
+        0  # login Secrets read this pass (with a `LoginCache`, only new, changed and due ones)
+    )
+    seconds: float = 0.0  # how long the pass took
+    deferred: int = (
+        0  # boxes kept as squid has them for a first write, and checked after it (`reconcile_once`)
+    )
 
 
 def _ensure_login(
@@ -796,6 +1209,9 @@ def _ensure_login(
     known: Mapping[str, str],
     make_password: Callable[[], str],
     make_salt: Callable[[], str],
+    matches: Callable[[str, str, str], bool] = lambda _user, password, line_hash: hash_matches(
+        password, line_hash
+    ),
 ) -> tuple[dict[str, str], bool, dict[str, str]] | None:
     """The box's login Secret as it should be (only the URL keys P7 allows), whether that changes it, and each of
     its users' hashes for `squid-passwd`. A login is kept while its URL is ours for that user and `known` (today's
@@ -810,7 +1226,7 @@ def _ensure_login(
     for key, user in wanted:
         password = login_from_url(current.get(key), user, proxy)
         line_hash = known.get(user)
-        if password is not None and line_hash is not None and hash_matches(password, line_hash):
+        if password is not None and line_hash is not None and matches(user, password, line_hash):
             values[key] = current[key]
             hashes[user] = line_hash
         else:
@@ -829,22 +1245,129 @@ def reconcile_once(
     make_password: Callable[[], str] = new_password,
     make_salt: Callable[[], str] = new_salt,
     rules: HostRules = NO_RULES,
+    layout: str = LAYOUT_PER_BOX,
+    cache: LoginCache | None = None,
 ) -> EgressResult:
+    """One pass: every box's login made or kept, and what squid reads written. No layout changes a login: the same
+    users, passwords and hash lines, read by the same helper.
+
+    With `cache`, boxes it doesn't know yet but squid already has every hash line for (after a restart, nearly every
+    box: proving each login again is minutes at 10,000 boxes) go last. The pass writes once with them kept exactly as
+    squid has them, so new and changed boxes get their logins, and removed boxes lose theirs, straight away; then it
+    reads and checks those boxes and writes again with whatever that changes."""
+    first = _reconcile_pass(
+        kube, boxes, proxy, make_password, make_salt, rules, layout, cache, defer=cache is not None
+    )
+    if not first.deferred:
+        return first
+    second = _reconcile_pass(
+        kube, boxes, proxy, make_password, make_salt, rules, layout, cache, defer=False
+    )
+    second.logins_made += first.logins_made
+    second.logins_read += first.logins_read
+    second.files_changed += first.files_changed
+    second.passwd_changed = second.passwd_changed or first.passwd_changed
+    second.shards_changed += first.shards_changed
+    second.seconds += first.seconds
+    second.deferred = first.deferred
+    return second
+
+
+def _reconcile_pass(
+    kube: EgressKube,
+    boxes: list[BoxEgress],
+    proxy: str,
+    make_password: Callable[[], str],
+    make_salt: Callable[[], str],
+    rules: HostRules,
+    layout: str,
+    cache: LoginCache | None,
+    defer: bool,
+) -> EgressResult:
+    """One write of what squid reads (`reconcile_once`). With `defer`, a box `cache` doesn't know whose every hash
+    line squid has is kept as squid has it, unread and unchecked (`EgressResult.deferred`).
+
+    `layout` (`run` picks it each pass, `pass_layout`):
+    - `per-box`, the default here: each box's rules in `squid-boxes` and every hash in `squid-passwd`, as always.
+    - `shared`: the rules move to group rules in `squid-boxes` (`shared_group_files`), one set per profile, and a
+      box has nothing of its own there but a rule for its extras (`extras_files`). `squid-passwd` is as `per-box`
+      writes it. squid reads `squid-boxes` as before, so the cluster needs no change.
+    - `sharded`: as `shared`, but the hash lines and the group rules spread over the login shard Secrets
+      (`shard_files`), which the cluster must make and mount first. A login is kept wherever its hash is, so no box
+      gets a new login; and `squid-passwd` keeps only its lines still current, never a new one, so a box keeps
+      working while squid's copy of each catches up, and it only shrinks.
+    - `unsharding`, the way out of `sharded`: as `shared`, but it reads the shards too, so it keeps every login whose
+      hash is only there, writes every hash line back into `squid-passwd`, then empties the shards. The other layouts
+      never touch the shards: straight from `sharded`, a box made while sharded would get a new login, and the
+      shards' old lines would let a removed box's login in for as long as squid still reads them, so `run` never
+      writes `shared` while a shard holds anything (`pass_layout`)."""
+    if layout not in LAYOUTS:
+        raise EgressConfigError(f"not a layout: {layout!r}")
+    sharded = layout == LAYOUT_SHARDED
+    unsharding = layout == LAYOUT_UNSHARDING
+    started = time.monotonic()
     result = EgressResult(boxes=len(boxes))
     files: dict[str, str] = host_rule_files(rules) | shared_files()
     passwd_lines: list[str] = []
+    logins: list[tuple[BoxEgress, dict[str, str]]] = []
     current = kube.boxes_files()
     current_passwd = kube.passwd()
+    current_shards = (
+        [kube.passwd_shard(n) for n in range(PASSWD_SHARDS)] if sharded or unsharding else []
+    )
     known = passwd_hashes(current_passwd)
+    for n, shard in enumerate(current_shards):
+        known |= passwd_hashes(shard.get(f"passwd-{n}", ""))
+    in_groups = grouped_boxes(boxes) if layout != LAYOUT_PER_BOX else set()
     for box in boxes:
+        grouped = box.box_id in in_groups
+        users = [box.user, *([box.ctl_user] if box.split else [])]
+        if defer and cache is not None and not cache.knows(box) and all(u in known for u in users):
+            result.deferred += 1
+            as_squid_has = {user: known[user] for user in users}
+            files.update(extras_files(box) if grouped else box_files(box))
+            passwd_lines += [f"{user}:{line_hash}" for user, line_hash in as_squid_has.items()]
+            logins.append((box, as_squid_has))
+            continue
         # One box's Secret failing never stops the others, and its error is named by type only, never its text,
         # which could quote what was being written.
         try:
-            ensured = _ensure_login(kube, box, proxy, known, make_password, make_salt)
-            if ensured is not None and ensured[1]:
-                kube.set_login(box.namespace, ensured[0])
-                result.logins_made += 1
+            now = cache.now() if cache is not None else 0.0
+            hashes = cache.trusted(box, known, now) if cache is not None else None
+            ensured: tuple[dict[str, str], bool, dict[str, str]] | None
+            if hashes is not None:
+                ensured = (
+                    {},
+                    False,
+                    hashes,
+                )  # read and checked lately, and squid still has its hashes
+            else:
+                result.logins_read += 1
+                ensured = _ensure_login(
+                    kube,
+                    box,
+                    proxy,
+                    known,
+                    make_password,
+                    make_salt,
+                    *(() if cache is None else (cache.matches,)),
+                )
+                if ensured is not None and ensured[1]:
+                    kube.set_login(box.namespace, ensured[0])
+                    result.logins_made += 1
+                    if cache is not None:
+                        for key, user in ((URL_KEY, box.user), (CTL_URL_KEY, box.ctl_user)):
+                            password = login_from_url(ensured[0].get(key), user, proxy)
+                            if password is not None and user in ensured[2]:
+                                cache.made(user, password, ensured[2][user])
+                if cache is not None:
+                    if ensured is None:
+                        cache.forget(box.namespace)
+                    else:
+                        cache.checked(box, ensured[2], now)
         except Exception as error:
+            if cache is not None:
+                cache.forget(box.namespace)
             # A passing API error must not cut the box off: it keeps what squid already has for it.
             result.skipped += 1
             logger.warning(
@@ -860,11 +1383,17 @@ def reconcile_once(
                     if k in (f"{i}.conf", f"{i}.list", f"{i}.ctl.list")
                 }
             )
-            passwd_lines += [
-                line
-                for line in current_passwd.splitlines()
-                if line.split(":", 1)[0] in (box.user, box.ctl_user)
-            ]
+            # In a group layout its profile's rules keep it, with its hashes as squid has them now.
+            kept = {u: known[u] for u in (box.user, box.ctl_user) if u in known}
+            if unsharding:
+                passwd_lines += [f"{user}:{line_hash}" for user, line_hash in kept.items()]
+            else:
+                passwd_lines += [
+                    line
+                    for line in current_passwd.splitlines()
+                    if line.split(":", 1)[0] in (box.user, box.ctl_user)
+                ]
+            logins.append((box, kept))
             continue
         if ensured is None:
             result.skipped += 1
@@ -874,36 +1403,151 @@ def reconcile_once(
                 LOGIN_SECRET,
             )
             continue
-        files.update(box_files(box))
+        files.update(extras_files(box) if grouped else box_files(box))
         passwd_lines += [f"{user}:{line_hash}" for user, line_hash in ensured[2].items()]
+        logins.append((box, ensured[2]))
+    if layout in (LAYOUT_SHARED, LAYOUT_UNSHARDING):
+        files |= shared_group_files(logins, in_groups)
+    shards = shard_files(logins, in_groups) if sharded else []
+    if sharded:
+        wanted = {
+            f"{user}:{line_hash}" for _, hashes in logins for user, line_hash in hashes.items()
+        }
+        passwd_lines = [line for line in current_passwd.splitlines() if line in wanted]
+    passwd = "\n".join(sorted(passwd_lines, key=lambda line: line.split(":", 1)[0])) + (
+        "\n" if passwd_lines else ""
+    )
+    if layout != LAYOUT_PER_BOX:
+        try:
+            _check_size(BOXES_CONFIGMAP, files)
+            _check_size(PASSWD_SECRET, {PASSWD_KEY: passwd})
+            for n, data in enumerate(shards):
+                _check_size(passwd_shard_secret(n), data)
+        except EgressConfigError:
+            # Full: nothing new is written, but a removed box never keeps its login (fail closed).
+            _take_out_gone_logins(kube, boxes, current_passwd, current_shards)
+            raise
+    # Sharded: new hashes and the rules that name them first, then the box files that may drop a box's own rules,
+    # then the hashes that go, so a box moving between the two is let in by one or the other while squid catches up.
+    for n, data in enumerate(shards):
+        shard_changes: dict[str, str | None] = {
+            k: v for k, v in data.items() if current_shards[n].get(k) != v
+        }
+        shard_changes.update({k: None for k in current_shards[n] if k not in data})
+        if shard_changes:
+            kube.patch_passwd_shard(n, shard_changes)
+            result.shards_changed += 1
     changes: dict[str, str | None] = {k: v for k, v in files.items() if current.get(k) != v}
     changes.update({k: None for k in current if k not in files})
     if changes:
         kube.patch_boxes_files(changes)
         result.files_changed = len(changes)
-    passwd = "\n".join(sorted(passwd_lines, key=lambda line: line.split(":", 1)[0])) + (
-        "\n" if passwd_lines else ""
-    )
     if current_passwd != passwd:
         kube.set_passwd(passwd)
         result.passwd_changed = True
-    logger.info(
-        "Egress: %d boxes, %d logins made, %d skipped, %d files changed, passwords %s",
+    # Unsharding: only once `squid-boxes` and `squid-passwd` hold everything, so no box waits on squid's copy.
+    for n, shard in enumerate(current_shards if unsharding else []):
+        if shard:
+            emptied: dict[str, str | None] = {key: None for key in shard}
+            kube.patch_passwd_shard(n, emptied)
+            result.shards_changed += 1
+    if cache is not None:
+        cache.keep_only(boxes)
+    result.seconds = time.monotonic() - started
+    summary = [
         result.boxes,
         result.logins_made,
         result.skipped,
         result.files_changed,
         "changed" if result.passwd_changed else "unchanged",
-    )
+    ]
+    if cache is not None:
+        # The pass time as fixed key=value fields (and `extra`, for a structured log handler): the controller has no
+        # metrics client, so this line is the measure of how long a new box waits for its login.
+        logger.info(
+            "Egress (%s layout): %d boxes, %d logins made, %d skipped, %d files changed, passwords %s, "
+            "%d login shards changed, %d logins read, in %.1fs; egress_pass_seconds=%.3f egress_logins_read=%d"
+            " egress_boxes=%d",
+            layout,
+            *summary,
+            result.shards_changed,
+            result.logins_read,
+            result.seconds,
+            result.seconds,
+            result.logins_read,
+            result.boxes,
+            extra={
+                "egress_pass_seconds": round(result.seconds, 3),
+                "egress_logins_read": result.logins_read,
+                "egress_boxes": result.boxes,
+                "egress_layout": layout,
+            },
+        )
+    elif layout == LAYOUT_PER_BOX:
+        logger.info(
+            "Egress: %d boxes, %d logins made, %d skipped, %d files changed, passwords %s", *summary
+        )
+    else:
+        logger.info(
+            "Egress (%s layout): %d boxes, %d logins made, %d skipped, %d files changed, passwords %s, "
+            "%d login shards changed",
+            layout,
+            *summary,
+            result.shards_changed,
+        )
     return result
 
 
 # ---- the Kubernetes calls, and no others ----
 
 
+def _decoded(name: str, secret: object) -> dict[str, str]:
+    data = secret.get("data") if isinstance(secret, dict) else None
+    out = {}
+    for key, value in (data or {}).items():
+        try:
+            out[key] = base64.b64decode(value, validate=True).decode()
+        except (ValueError, UnicodeDecodeError):
+            raise EgressConfigError(f"{name}: a value is not valid base64 text") from None
+    return out
+
+
+def _box_map_entries(secret: dict) -> dict[str, str]:
+    """One `box-map` shard: machine id to box namespace, refused whole if any entry is off."""
+    boxes: dict[str, str] = {}
+    for key, value in _decoded(BOX_MAP_SECRET, secret).items():
+        namespace = value.strip()
+        if not NAMESPACE_RE.fullmatch(namespace):
+            raise EgressConfigError("box-map: an entry is not a user box namespace")
+        try:
+            boxes[str(UUID(key))] = namespace
+        except ValueError:
+            raise EgressConfigError("box-map: a key is not a machine id") from None
+    return boxes
+
+
+def _owner_entries(secret: dict) -> dict[str, str]:
+    """One `box-owners` shard: box-keyed namespace to its owner's keyed id, a bad entry skipped with an alert."""
+    owners: dict[str, str] = {}
+    for key, value in _decoded(BOX_OWNERS_SECRET, secret).items():
+        owner = value.strip()
+        if not is_box_keyed(key):
+            logger.error("box-owners ALERT: an entry is not a box-keyed namespace; skipped.")
+            continue
+        if not KEYED_ID_RE.fullmatch(owner):
+            logger.error(
+                "box-owners ALERT: %s's owner is not a keyed id; skipped, so it gets no egress.",
+                key,
+            )
+            continue
+        owners[key] = owner
+    return owners
+
+
 class EgressKubeApi:
-    """get and patch on three named objects: each box's login Secret, and squid's ConfigMap and Secret in
-    `egress-proxy`. Never a list, a create, or squid's pods."""
+    """get and patch on named objects: each box's login Secret, and squid's ConfigMap and Secrets in `egress-proxy`
+    (`squid-passwd`, and the login shards `squid-passwd-0` to `-15` in the sharded layout). Never a list, a create, or squid's
+    pods."""
 
     def __init__(
         self,
@@ -919,80 +1563,66 @@ class EgressKubeApi:
 
     def _secret_data(self, namespace: str, name: str) -> dict[str, str]:
         """A Secret's data, each value base64-decoded strictly. Any error (a 403, a 404) is raised as it is."""
-        secret = self._call("GET", f"/api/v1/namespaces/{namespace}/secrets/{name}")
-        data = secret.get("data") if isinstance(secret, dict) else None
-        out = {}
-        for key, value in (data or {}).items():
-            try:
-                out[key] = base64.b64decode(value, validate=True).decode()
-            except (ValueError, UnicodeDecodeError):
-                raise EgressConfigError(f"{name}: a value is not valid base64 text") from None
-        return out
+        return _decoded(name, self._call("GET", f"/api/v1/namespaces/{namespace}/secrets/{name}"))
+
+    def _list(self, base: str, decode: Callable[[dict], dict[str, str]]) -> ShardedList:
+        """One of the add-only lists in `switch-hosted`, every shard by name (`list_shards`), and only whole
+        (`list_shards.require_complete`): past its base's seal, a list whose shards this account may not read
+        changes nothing on squid. Any error but a later shard's 404 is raised as it is."""
+        return list_shards.require_complete(
+            list_shards.read_list(
+                base,
+                lambda shard: self._call(
+                    "GET", f"/api/v1/namespaces/{self._hosted_ns}/secrets/{shard}"
+                ),
+                decode,
+            )
+        )
 
     def box_map(self) -> dict[str, str]:
-        """`box-map`, read by name (the generator's `get` on that one name): machine id to box namespace,
-        refused whole if any entry is off, as the mounted map is."""
-        boxes: dict[str, str] = {}
-        for key, value in self._secret_data(self._hosted_ns, BOX_MAP_SECRET).items():
-            namespace = value.strip()
-            if not NAMESPACE_RE.fullmatch(namespace):
-                raise EgressConfigError("box-map: an entry is not a user box namespace")
-            try:
-                boxes[str(UUID(key))] = namespace
-            except ValueError:
-                raise EgressConfigError("box-map: a key is not a machine id") from None
+        """`box-map`, every shard read by name (the generator's `get` on those names): machine id to box namespace,
+        refused whole if any entry is off, as the mounted map is. A machine id in two shards with different
+        namespaces is left out, so neither gets a login."""
+        boxes = dict(self._list(BOX_MAP_SECRET, _box_map_entries).entries)
         if len(set(boxes.values())) != len(boxes):
             raise EgressConfigError("box-map: a namespace is listed more than once")
         return boxes
 
     def box_owners(self) -> dict[str, str]:
-        """`box-owners`, read by name (the generator's `get` on that one name): box-keyed namespace to its owner's
-        keyed id.
+        """`box-owners`, every shard read by name (the generator's `get` on those names): box-keyed namespace to its
+        owner's keyed id.
 
         Unlike the box map, a bad entry is skipped, not the whole list refused. The list is add-only, so a bad entry
         could never be taken out again, and refusing the whole list would hold every box's egress at the last good
         pass for good (and give none at all after a restart). Skipped, the bad entry's box has no owner here, so it
         gets no login (fail closed, as `parse_egress` does for any box-keyed box with no owner), and every other box
         is unaffected. Each skip is logged as an alert, naming the namespace only when it is a box-keyed name, and
-        never the value."""
-        owners: dict[str, str] = {}
-        for key, value in self._secret_data(self._hosted_ns, BOX_OWNERS_SECRET).items():
-            owner = value.strip()
-            if not is_box_keyed(key):
-                logger.error("box-owners ALERT: an entry is not a box-keyed namespace; skipped.")
-                continue
-            if not KEYED_ID_RE.fullmatch(owner):
-                logger.error(
-                    "box-owners ALERT: %s's owner is not a keyed id; skipped, so it gets no egress.",
-                    key,
-                )
-                continue
-            owners[key] = owner
-        return owners
+        never the value. A namespace in two shards with different owners is left out the same way."""
+        return dict(self._list(BOX_OWNERS_SECRET, _owner_entries).entries)
 
-    def box_removals(self) -> dict[str, str]:
-        """`box-removals` in `switch-hosted`, by name: retired box namespaces, which get no login. A list not made yet
-        is empty; any other error is raised, and the caller keeps every box."""
+    def box_removals(self) -> set[str]:
+        """`box-removals` in `switch-hosted`, every shard by name: retired box namespaces, which get no login. A
+        namespace in two shards (whatever their machine ids) is retired all the same. A list not made yet is empty;
+        any other error is raised, and the caller keeps every box."""
         try:
-            secret = self._call(
-                "GET", f"/api/v1/namespaces/{self._hosted_ns}/secrets/{REMOVALS_SECRET}"
-            )
+            return self._list(REMOVALS_SECRET, removals_from_secret).keys_anywhere()
         except HTTPError as error:
             if error.code == 404:
-                return {}
+                return set()
             raise
-        return removals_from_secret(secret)
 
     def live_box_map(self) -> dict[str, str]:
-        """The box map less its retired boxes. If `box-removals` can't be read, the whole map, logged."""
+        """The box map less its retired boxes. If `box-removals` (or any shard of it) can't be read, nothing is
+        served from this read (`EgressConfigError`): squid's files stay as they are until it can be, so a retired
+        box never gets its login back from a map that couldn't be checked."""
         boxes = self.box_map()
         try:
-            return live_boxes(boxes, self.box_removals())
+            removals = self.box_removals()
         except Exception as error:
-            logger.warning(
-                "box-removals unreadable (%s); keeping every box's login.", type(error).__name__
-            )
-            return boxes
+            raise EgressConfigError(
+                f"box-removals can't be read ({type(error).__name__}); nothing changed"
+            ) from None
+        return live_boxes(boxes, removals)
 
     def egress_held(self) -> set[str] | None:
         """`egress-held` in `switch-hosted`, read by name (the generator's `get` on that one name): the box namespaces
@@ -1067,6 +1697,67 @@ class EgressKubeApi:
             "PATCH",
             f"/api/v1/namespaces/{self._ns}/secrets/{PASSWD_SECRET}",
             {"data": {PASSWD_KEY: base64.b64encode(text.encode()).decode()}},
+        )
+
+    def passwd_shard(self, n: int) -> dict[str, str]:
+        """`squid-passwd-<n>`, which the cluster makes before the sharded layout is switched on, and keeps until
+        unsharding has emptied it. Missing, the pass
+        fails, logged, and squid keeps what it has."""
+        try:
+            return self._secret_data(self._ns, passwd_shard_secret(n))
+        except HTTPError as error:
+            if error.code == 404:
+                logger.error(
+                    "Egress: %s is missing; the sharded and unsharding layouts need every login shard Secret",
+                    passwd_shard_secret(n),
+                )
+            raise
+
+    def passwd_shard_or_none(self, n: int) -> dict[str, str] | None:
+        """`squid-passwd-<n>`, or None when it isn't there (404) or this account may not read it (403): a cluster
+        that never had the sharded layout. Any other error is raised."""
+        try:
+            return self._secret_data(self._ns, passwd_shard_secret(n))
+        except HTTPError as error:
+            if error.code in (403, 404):
+                return None
+            raise
+
+    def squid_reads(self) -> dict[str, str] | None:
+        """`squid-reads` (`SQUID_READS_CONFIGMAP`), which squid's wrapper writes once it has loaded the login shards;
+        None when it isn't there (404) or this account may not read it (403). Any other error is raised."""
+        try:
+            cm = self._call(
+                "GET", f"/api/v1/namespaces/{self._ns}/configmaps/{SQUID_READS_CONFIGMAP}"
+            )
+        except HTTPError as error:
+            if error.code in (403, 404):
+                return None
+            raise
+        data = cm.get("data") if isinstance(cm, dict) else None
+        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+    def passwd_shard_or_refused(self, n: int) -> dict[str, str] | str | None:
+        """`squid-passwd-<n>`; None when it isn't there (404); `REFUSED` when this account may not read it (403), which
+        `shards_left` tells apart from missing. Any other error is raised."""
+        try:
+            return self._secret_data(self._ns, passwd_shard_secret(n))
+        except HTTPError as error:
+            if error.code == 404:
+                return None
+            if error.code == 403:
+                return REFUSED
+            raise
+
+    def patch_passwd_shard(self, n: int, changes: dict[str, str | None]) -> None:
+        data = {
+            k: (None if v is None else base64.b64encode(v.encode()).decode())
+            for k, v in changes.items()
+        }
+        self._call(
+            "PATCH",
+            f"/api/v1/namespaces/{self._ns}/secrets/{passwd_shard_secret(n)}",
+            {"data": data},
         )
 
 
@@ -1195,6 +1886,84 @@ def without_held(boxes: list[BoxEgress], held: set[str] | None) -> list[BoxEgres
 CHECK_S = 3.0  # how often the box map and settings are read (two `get`s by name)
 
 
+class ShardsUnreadable(EgressConfigError):
+    """A login shard this account may not read (403) on a cluster where the sharded layout has been: it may hold
+    logins, so nothing is decided from it."""
+
+
+#: `passwd_shard_or_refused`'s answer for a shard this account may not read (403).
+REFUSED = "refused"
+
+
+def shards_left(kube: EgressKube, sharded_known: bool = False) -> list[int]:
+    """The login shards that still hold anything. A missing one (404) is empty. One this account may not read (403)
+    is empty only on a cluster that never had the sharded layout; where it has been (`sharded_known`: this process
+    saw the shards hold logins, or squid's word on them; or another shard exists, or `squid-reads` does), a refused
+    shard may hold logins, so it raises `ShardsUnreadable` and nothing is written."""
+    read = getattr(kube, "passwd_shard_or_refused", None)
+    left, refused, exists = [], [], False
+    for n in range(PASSWD_SHARDS):
+        data: object = read(n) if read is not None else kube.passwd_shard_or_none(n)
+        if data == REFUSED:
+            refused.append(n)
+            continue
+        if isinstance(data, dict):
+            exists = True
+            if any(data.values()):
+                left.append(n)
+    if refused and (sharded_known or exists or left or kube.squid_reads() is not None):
+        raise ShardsUnreadable(", ".join(passwd_shard_secret(n) for n in refused))
+    return left
+
+
+def shards_beyond(kube: EgressKube) -> bool:
+    """Whether a login shard past this release's last exists (`squid-passwd-<PASSWD_SHARDS>`): a newer generator with
+    more shards made it, and this one rolled back to. It neither reads nor empties a shard it doesn't know, so a
+    login only there would stay live for as long as squid reads it. Missing (404) or not readable by this account
+    (403, a cluster whose rules name no further shard) is no."""
+    return kube.passwd_shard_or_none(PASSWD_SHARDS) is not None
+
+
+def squid_reads_shards(kube: EgressKube) -> int | None:
+    """How many login shards squid's wrapper says squid reads (`squid-reads`), or None when it says nothing (missing,
+    unreadable, or not a number)."""
+    data = kube.squid_reads()
+    value = (data or {}).get(SQUID_READS_KEY, "").strip()
+    return int(value) if value.isdigit() else None
+
+
+def sharded_proven(kube: EgressKube) -> bool:
+    """Whether squid has said it reads every login shard: `squid-reads` names exactly `PASSWD_SHARDS`. The sharded
+    layout puts a new box's hash lines only in the shards, so until squid reads them a new box would reach nothing."""
+    return squid_reads_shards(kube) == PASSWD_SHARDS
+
+
+def pass_layout(kube: EgressKube, sharded_known: bool = False) -> tuple[str | None, str]:
+    """The layout this pass writes, with why, or None to write nothing. There's no setting: it follows what squid's
+    wrapper says in `squid-reads`.
+
+    - It says squid reads all `PASSWD_SHARDS` login shards: `sharded`.
+    - It says `0` (squid still reads them, and is about to stop): `unsharding` while they hold anything, which moves
+      every login back into `squid-passwd` and then empties them; `shared` once they're empty. The way back.
+    - Anything else, or nothing: `shared` while the shards hold nothing. If they hold logins, nothing is written
+      (an alert): a new box would reach nothing in `sharded`, and in `shared` the shards' lines for removed boxes
+      would stay live for as long as squid still reads them."""
+    reads = squid_reads_shards(kube)
+    if reads == PASSWD_SHARDS:
+        return LAYOUT_SHARDED, "squid reads the login shards"
+    try:
+        left = shards_left(kube, sharded_known)
+    except ShardsUnreadable as refused:
+        return None, f"{refused} unreadable"
+    if reads == 0:
+        if left:
+            return LAYOUT_UNSHARDING, "squid is leaving the login shards; moving their logins back"
+        return LAYOUT_SHARED, "squid is leaving the login shards, and they're empty"
+    if left:
+        return None, ", ".join(passwd_shard_secret(n) for n in left)
+    return LAYOUT_SHARED, "squid hasn't said it reads the login shards"
+
+
 def run(
     kube: EgressKube,
     load: Callable[[], list[BoxEgress]],
@@ -1210,12 +1979,20 @@ def run(
     squid's files) runs at once when what they say changed, so a new or removed box reaches squid within
     seconds, and otherwise every `interval`, as before. A failed pass is retried after a wait that doubles
     from `check` up to `interval`. A read that is refused leaves squid's current files as they are: the error
-    says which part, and nothing is rewritten; it is logged once, then again each `interval` while it lasts."""
+    says which part, and nothing is rewritten; it is logged once, then again each `interval` while it lasts.
+    Each pass's layout follows what squid says it reads (`pass_layout`)."""
     last: tuple[list[BoxEgress], HostRules] | None = None
     last_pass: float | None = None
     retry_at = 0.0
     backoff = check
     refused_logged: float | None = None
+    beyond_logged: float | None = None
+    held_logged: float | None = None
+    said: str | None = None  # the layout last said
+    # Whether this process has seen the sharded layout in use: from then on a shard it may not read is never empty.
+    sharded_known = False
+    # What each pass learned about the logins: the next reads and hashes only new, changed and due ones.
+    cache = LoginCache(clock)
     while not stop():
         now = clock()
         try:
@@ -1232,9 +2009,60 @@ def run(
             due = last_pass is None or (boxes, rules) != last or now - last_pass >= interval
             if due and now >= retry_at:
                 try:
-                    reconcile_once(kube, boxes, proxy, rules=rules)
+                    if shards_beyond(kube):
+                        if beyond_logged is None or now - beyond_logged >= interval:
+                            logger.error(
+                                "Egress ALERT: %s exists, past this generator's last login shard; a newer generator"
+                                " made it, so nothing written until it runs again.",
+                                passwd_shard_secret(PASSWD_SHARDS),
+                            )
+                            beyond_logged = now
+                        sleep(check)
+                        continue
+                    beyond_logged = None
+                    layout, why = pass_layout(kube, sharded_known)
+                    sharded_known = sharded_known or layout in (
+                        None,
+                        LAYOUT_SHARDED,
+                        LAYOUT_UNSHARDING,
+                    )
+                    if layout is None:
+                        # Held: nothing new is written, but a removed box never keeps its login (fail closed).
+                        gone = take_out_removed_while_held(kube, boxes)
+                        if held_logged is None or now - held_logged >= interval or gone:
+                            logger.error(
+                                "Egress ALERT: the login shards hold logins or can't be read (%s) and squid doesn't"
+                                " say it reads them (%s); nothing new written until it does, or says 0 to leave"
+                                " them; %d removed login(s) taken out.",
+                                why,
+                                SQUID_READS_CONFIGMAP,
+                                gone,
+                            )
+                            held_logged = now
+                        sleep(check)
+                        continue
+                    held_logged = None
+                    if layout != said:
+                        logger.info("Egress: the %s layout (%s).", layout, why)
+                        said = layout
+                    reconcile_once(kube, boxes, proxy, rules=rules, layout=layout, cache=cache)
                 except Exception as error:
                     logger.error("Egress: pass failed (%s); retrying", type(error).__name__)
+                    # A pass that failed (a login shard refused, say) still takes removed boxes' logins out where it
+                    # can, writing nothing else: a removed box never keeps its login while it's retried.
+                    try:
+                        gone = take_out_removed_while_held(kube, boxes)
+                    except Exception as also:
+                        logger.warning(
+                            "Egress: removed logins not taken out either (%s)", type(also).__name__
+                        )
+                    else:
+                        if gone:
+                            logger.error(
+                                "Egress ALERT: the pass failed; %d removed login(s) taken out, nothing else"
+                                " written.",
+                                gone,
+                            )
                     retry_at = now + backoff
                     backoff = min(backoff * 2, interval)
                 else:

@@ -16,12 +16,14 @@ import signal
 import ssl
 import time
 from collections.abc import Callable
+from dataclasses import replace as with_fields
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
+from . import list_shards
 from .box_image_update import BoxImageKubeApi
 from .box_names import REMOVALS_SECRET
 from .box_operator import (
@@ -37,12 +39,14 @@ from .box_operator import (
     PRESS_HELD_DATA,
     ROLLOUT_CONFIGMAP,
     ROLLOUT_KEY,
+    ROLLOUT_RECHECK_S,
     UPDATE_FAILURES,
     BoxMapConflict,
     BoxOperator,
     Refused,
     config_from,
 )
+from .list_shards import ShardedList, ShardWrite
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +100,7 @@ _LISTS = (BOX_MAP_SECRET, POOL_MAP_SECRET, BOX_OWNERS_SECRET, REMOVALS_SECRET)
 
 class OperatorKubeApi:
     """The calls the operator makes, and no others: create (or read back) the fixed objects in a box namespace, and
-    read and replace the one box map Secret. Every namespace is checked against the box pattern before any call."""
+    read and write the add-only lists' shards. Every namespace is checked against the box pattern before any call."""
 
     def __init__(self, server: str, token_file: Path, ca_file: str):
         self._server = server.rstrip("/")
@@ -120,6 +124,18 @@ class OperatorKubeApi:
         with opener(self._ctx).open(req, timeout=CALL_TIMEOUT_S) as r:
             raw = r.read()
             return json.loads(raw) if raw else None
+
+    def open_list(self, path: str, timeout: float) -> Any:
+        """A GET whose reply is read as it streams in (the box StatefulSet LIST, `box_listing`)."""
+        req = Request(
+            self._server + path,
+            method="GET",
+            headers={
+                "Authorization": "Bearer " + read_token(self._token_file),
+                "Accept": "application/json",
+            },
+        )
+        return opener(self._ctx).open(req, timeout=timeout)
 
     def create_or_get(self, obj: dict) -> dict | None:
         kind, meta = obj["kind"], obj["metadata"]
@@ -197,54 +213,81 @@ class OperatorKubeApi:
         except (URLError, OSError):
             return None
 
-    def box_map(self) -> tuple[dict[str, str], str]:
+    def box_map(self) -> tuple[dict[str, str], ShardedList]:
         return self.read_list(BOX_MAP_SECRET)
 
-    def write_box_map(self, boxes: dict[str, str], resource_version: str) -> None:
-        self.write_list(BOX_MAP_SECRET, boxes, resource_version)
+    def write_box_map(self, boxes: dict[str, str], read: ShardedList) -> None:
+        self.write_list(BOX_MAP_SECRET, boxes, read)
 
-    def read_list(self, name: str) -> tuple[dict[str, str], str]:
-        """One of the three add-only lists in `switch-hosted` (`box-map`, `pool-map`, `box-owners`), by name."""
+    def read_list(self, name: str) -> tuple[dict[str, str], ShardedList]:
+        """One of the four add-only lists in `switch-hosted` (`box-map`, `pool-map`, `box-owners`,
+        `box-removals`), every shard by name (`list_shards`), with the list as read, which `write_list` takes back.
+        An id in two shards with different values is left out of the entries (an alert names it), and is never
+        written; every other id is read and written as usual. `box-removals` keeps it all the same: a namespace
+        retired twice is retired."""
         if name not in _LISTS:
             raise ValueError("not one of the operator's lists")
-        secret = self._call("GET", f"/api/v1/namespaces/{HOME_NAMESPACE}/secrets/{name}")
-        data = secret.get("data") or {}
-        if not isinstance(data, dict):
-            raise ValueError("a list is not keys to values")
-        entries = {key: base64.b64decode(value).decode() for key, value in data.items()}
-        # Kept for the write: replacing the Secret whole must keep its labels and annotations, or the cluster's
-        # rule that they stay as they are refuses the write.
-        meta = secret["metadata"]
-        self._list_meta()[name] = {
-            key: dict(meta[key])
-            for key in ("labels", "annotations")
-            if isinstance(meta.get(key), dict)
-        }
-        return entries, meta["resourceVersion"]
+        read = list_shards.read_list(
+            name,
+            lambda shard: self._call("GET", f"/api/v1/namespaces/{HOME_NAMESPACE}/secrets/{shard}"),
+            list_shards.decode_lenient,
+        )
+        entries = dict(read.entries)
+        if name == REMOVALS_SECRET:
+            entries.update({key: min(found) for key, found in read.conflicts.items()})
+        return entries, read
 
-    def _list_meta(self) -> dict[str, dict[str, dict[str, str]]]:
-        return self.__dict__.setdefault("_lists_meta", {})
-
-    def write_list(self, name: str, data: dict[str, str], resource_version: str) -> None:
-        """Replaced whole at the version read (a 409 means someone wrote between: read again), with the labels and
-        annotations that read found. The cluster's policy refuses any change to or removal of an existing entry,
-        and any change to its labels or annotations."""
-        if name not in _LISTS:
+    def write_list(self, name: str, data: dict[str, str], read: ShardedList) -> None:
+        """`data` is the list as read with one entry added or changed. It goes into the shard `plan_write` picks:
+        replaced whole at the version read (a 409 means someone wrote between: read again), or made new when the
+        newest is sealed (a 409 means someone made it first: read again). An existing shard keeps its labels and
+        annotations, which the cluster's policy holds it to; a shard made new is `Opaque` with `SHARD_LABELS`
+        only (nothing copied from the base), never an annotation. If the cluster refuses making `<list>-1` (its rules don't name shards yet), the
+        entry goes into the base past its seal instead, as before shards."""
+        if name not in _LISTS or read.base != name:
             raise ValueError("not one of the operator's lists")
-        body = {
+        if name == REMOVALS_SECRET:
+            data = {key: value for key, value in data.items() if key not in read.conflicts}
+        planned = list_shards.plan_write(read, data)
+        try:
+            self._write_shard(name, planned, read)
+        except HTTPError as error:
+            if planned.replaces is not None or planned.index != 1 or error.code not in (403, 422):
+                if planned.index > 0 and error.code in (403, 422):
+                    list_shards.shard_refused(planned.name, error.code)
+                raise
+            list_shards.shard_refused(planned.name, error.code)
+            # Today's cluster: the base, past its seal, as before shards.
+            self._write_shard(
+                name, list_shards.plan_write(with_fields(read, shards_allowed=False), data), read
+            )
+
+    def _write_shard(self, name: str, planned: ShardWrite, read: ShardedList) -> None:
+        if planned.replaces is not None:
+            metadata: dict[str, Any] = {
+                "resourceVersion": planned.replaces.version,
+                **{key: dict(value) for key, value in planned.replaces.meta.items()},
+            }
+        else:
+            # A fixed set, never the base's: no other tool's labels or annotations on a shard it didn't make.
+            metadata = {"labels": dict(list_shards.SHARD_LABELS)}
+        body: dict[str, Any] = {
             "apiVersion": "v1",
             "kind": "Secret",
-            "metadata": {
-                "name": name,
-                "namespace": HOME_NAMESPACE,
-                "resourceVersion": resource_version,
-                **self._list_meta().get(name, {}),
-            },
+            "metadata": {"name": planned.name, "namespace": HOME_NAMESPACE, **metadata},
             "type": "Opaque",
-            "data": {key: base64.b64encode(value.encode()).decode() for key, value in data.items()},
+            "data": {
+                key: base64.b64encode(value.encode()).decode()
+                for key, value in planned.entries.items()
+            },
         }
+        collection = f"/api/v1/namespaces/{HOME_NAMESPACE}/secrets"
         try:
-            self._call("PUT", f"/api/v1/namespaces/{HOME_NAMESPACE}/secrets/{name}", body)
+            if planned.replaces is None:
+                self._call("POST", collection, body)
+                logger.info("List %s: shard %s made.", name, planned.name)
+            else:
+                self._call("PUT", f"{collection}/{planned.name}", body)
         except HTTPError as error:
             if error.code == 409:
                 raise BoxMapConflict() from None
@@ -502,7 +545,18 @@ def main() -> int:
     kube = OperatorKubeApi(server, SA_DIR / "token", str(SA_DIR / "ca.crt"))
     core = OperatorCoreApi(core_url, core_token_file, core_ca)
     # The update pass moves asleep boxes to the configured image, through the one write the cluster lets it make.
-    operator = BoxOperator(core, kube, config, rollout_kube=BoxImageKubeApi(kube._call))
+    operator = BoxOperator(
+        core,
+        kube,
+        config,
+        rollout_kube=BoxImageKubeApi(
+            kube._call,
+            kube.open_list,
+            every_s=ROLLOUT_RECHECK_S,
+            stale_s=3 * ROLLOUT_RECHECK_S,
+            background=True,
+        ),
+    )
     stopping = {"now": False}
     signal.signal(signal.SIGTERM, lambda *_: stopping.__setitem__("now", True))
     logger.info("%s", start_line(config))
