@@ -122,6 +122,22 @@ export function deviceCodeIn(lines: readonly string[]): string | null {
   return null;
 }
 
+/**
+ * A code a device sign-in names with a label of its own, whatever its shape:
+ * Kiro's `Code: …` (Builder ID, Identity Center) and `And confirm the code:
+ * …` (Google and GitHub, 3.10.0), for a code `deviceCodeIn` would not take
+ * for one. Null where no line labels one.
+ */
+export function labelledCodeIn(lines: readonly string[]): string | null {
+  for (const line of lines) {
+    const match = /(?:^|\s)(?:confirm the code|code):\s*([A-Za-z0-9][A-Za-z0-9-]{3,63})\s*$/i.exec(
+      line.trim()
+    );
+    if (match) return match[1]!;
+  }
+  return null;
+}
+
 /** A long-lived token `claude setup-token` prints once the sign-in is done. */
 const SETUP_TOKEN = /sk-ant-oat\d+-[A-Za-z0-9_-]{20,}/g;
 

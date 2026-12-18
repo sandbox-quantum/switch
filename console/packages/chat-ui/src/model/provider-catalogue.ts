@@ -328,7 +328,7 @@ const BROWSER_HINTS: Record<string, string> = {
     'Sign in with your Cursor account on a page that opens in a new tab; the machine notices by itself. The sign-in stays on the machine, where its agents use it.',
   antigravity:
     'Sign in with your Google account on a page that opens in a new tab, then paste back the code the page shows. The sign-in stays on the machine, where its agents use it.',
-  kiro: 'Sign in with your AWS Builder ID on a page that opens in a new tab, and type in the code shown here. The sign-in stays on the machine, where its agents use it. A Kiro account made with Google, GitHub or IAM Identity Center signs in on the machine itself, or with a Kiro API key.',
+  kiro: 'Choose the account your Kiro account was made with (an AWS Builder ID, Google, GitHub or your organization’s IAM Identity Center), sign in on a page that opens in a new tab, and type in the code shown here. The sign-in stays on the machine, where its agents use it.',
   copilot:
     'Sign in with your GitHub account on a page that opens in a new tab, and type in the code shown here. Copilot then uses your own Copilot plan.',
 };

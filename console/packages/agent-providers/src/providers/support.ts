@@ -1008,7 +1008,8 @@ export const MUSE_SUPPORT: ProviderSupport = {
 
 /**
  * Kiro CLI signs in with a Kiro API key (paid Kiro plans only), or through
- * its device flow on a machine nobody sits at, with an AWS Builder ID; the
+ * its device flow on a machine nobody sits at, with an AWS Builder ID (its
+ * default), Google, GitHub or IAM Identity Center, as the person chooses; the
  * CLI keeps that login on the machine itself. A login stored there wins over
  * the key, which its check says (`KIRO_KEY_UNUSED`).
  */

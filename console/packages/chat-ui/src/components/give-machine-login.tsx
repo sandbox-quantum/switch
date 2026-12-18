@@ -6,6 +6,14 @@ import type {
   BrowserSignInState,
   MachineLoginInput,
 } from '../contracts/machine-logins';
+import {
+  KIRO_ACCOUNTS,
+  KIRO_SIGN_IN_DRAFT,
+  kiroAccountName,
+  type KiroAccount,
+  type KiroSignInDraft,
+  kiroSignInOptions,
+} from '../model/kiro-sign-in';
 import type { ModelKeySupport } from '../model/model-key-login';
 import {
   browserAlternative,
@@ -135,7 +143,11 @@ export function GiveMachineLogin({
   const [operationId, setOperationId] = useState<string | null>(null);
   const announced = useRef<string | null>(null);
   const [signInId, setSignInId] = useState<string | null>(null);
+  const [kiro, setKiro] = useState<KiroSignInDraft>(KIRO_SIGN_IN_DRAFT);
   const name = providerName;
+  // Kiro signs in with the account a person's Kiro account was made with, chosen here.
+  const kiroChoice = provider === 'kiro' && kind === 'browser' ? kiroSignInOptions(kiro) : null;
+  const signInAccount = provider === 'kiro' ? kiroAccountName(kiro.via) : account;
   const alternative = browserAlternative(provider, kinds);
   if (kinds.some((each) => each.value === 'browser') && !browser)
     throw new Error('A browser sign-in is offered without a way to run it.');
@@ -181,7 +193,10 @@ export function GiveMachineLogin({
   });
 
   const starting = useMutation({
-    mutationFn: () => browser!.start(),
+    mutationFn: () => {
+      if (kiroChoice && 'problem' in kiroChoice) throw new Error(kiroChoice.problem);
+      return browser!.start(kiroChoice?.options);
+    },
     onSuccess: (id) => setSignInId(id),
   });
   const signIn = useQuery({
@@ -252,6 +267,7 @@ export function GiveMachineLogin({
     resetTakeBack();
     starting.reset();
     setSignInId(null);
+    setKiro(KIRO_SIGN_IN_DRAFT);
   };
 
   const pickKey = async (file: File | undefined) => {
@@ -350,6 +366,48 @@ export function GiveMachineLogin({
                 giving.reset();
               }}
             />
+          )}
+          {kiroChoice && !succeeded && (
+            <div className="space-y-2">
+              <SegmentedControl<KiroAccount>
+                value={kiro.via}
+                onChange={(via) => {
+                  setKiro({ ...kiro, via });
+                  starting.reset();
+                  setSignInId(null);
+                }}
+                options={KIRO_ACCOUNTS.map((each) => ({ ...each, disabled: signingIn }))}
+                ariaLabel="Kiro account"
+              />
+              <p className="text-xs text-foreground-muted">
+                Choose the one your Kiro account was made with: signing in with another makes a new,
+                empty Kiro account.
+              </p>
+              {kiro.via === 'identity-center' && (
+                <div className="flex gap-2">
+                  <label className="flex-1 space-y-1 text-xs text-foreground-muted">
+                    <span>Start URL</span>
+                    <Input
+                      aria-label="Identity Center start URL"
+                      placeholder="https://my-org.awsapps.com/start"
+                      value={kiro.startUrl}
+                      onChange={(event) => setKiro({ ...kiro, startUrl: event.target.value })}
+                      disabled={signingIn}
+                    />
+                  </label>
+                  <label className="w-32 space-y-1 text-xs text-foreground-muted">
+                    <span>Region</span>
+                    <Input
+                      aria-label="Identity Center region"
+                      placeholder="us-east-1"
+                      value={kiro.region}
+                      onChange={(event) => setKiro({ ...kiro, region: event.target.value })}
+                      disabled={signingIn}
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
           )}
           {kind === 'browser' && alternative && !succeeded && (
             <p className="text-xs text-foreground-muted">
@@ -472,7 +530,7 @@ export function GiveMachineLogin({
               machineName={machineName}
               provider={provider}
               providerName={name}
-              account={account}
+              account={signInAccount}
               state={signInState}
               sendCode={(code) => browser!.sendCode(signInId!, code)}
               openPage={browser!.openPage}
@@ -593,6 +651,8 @@ export function GiveMachineLogin({
         {kind === 'browser' && !succeeded && !signingIn && (
           <Button
             size="sm"
+            disabled={kiroChoice !== null && 'problem' in kiroChoice}
+            title={kiroChoice && 'problem' in kiroChoice ? kiroChoice.problem : undefined}
             onClick={() => {
               setSignInId(null);
               starting.mutate();

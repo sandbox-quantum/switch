@@ -4,7 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setGrokBuildEnabled } from '@switch-console/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { type BrowserSignInProvider, type SignInPage, startBrowserSignIn } from './browser-sign-in';
+import {
+  type BrowserSignInProvider,
+  kiroLoginArgs,
+  type SignInPage,
+  startBrowserSignIn,
+} from './browser-sign-in';
 
 const TOKEN = `sk-ant-oat01-${'a'.repeat(40)}AA`;
 
@@ -101,6 +106,19 @@ printf '\\033[?25l Logging in...'
 sleep 0.2
 [ "$FAKE_FAIL" = 1 ] && { printf '\\nerror: the device code expired\\n'; exit 1; }
 printf '\\nLogged in successfully\\n'
+`;
+
+/**
+ * Stands in for Kiro 3.10.0's social device sign-in, `kiro-cli login --social
+ * google --use-device-flow`, in the words its binary holds for it; the code's
+ * shape is not one a device code usually has. It writes the arguments it got.
+ */
+const FAKE_KIRO_SOCIAL = `#!/bin/sh
+printf '%s\\n' "$*" > "$(dirname "$0")/kiro-args"
+printf 'Starting social device flow login for Google\\n'
+printf 'To sign in with Google, visit:\\nhttps://app.kiro.dev/signin/device\\nAnd confirm the code: K7Q2M9\\n'
+sleep 0.2
+printf 'Signed in with Google\\n'
 `;
 
 /**
@@ -404,6 +422,83 @@ exit 1
       if (before === undefined) delete process.env.KIRO_API_KEY;
       else process.env.KIRO_API_KEY = before;
     }
+  });
+
+  it('signs Kiro in with the account chosen: Google by its social device flow', async () => {
+    const binary = await fake('kiro-cli', FAKE_KIRO_SOCIAL);
+    const pages: SignInPage[] = [];
+    const signIn = startBrowserSignIn({
+      provider: 'kiro',
+      binaryPath: binary,
+      timeoutMs: 20_000,
+      signal: new AbortController().signal,
+      onPage: (page) => pages.push(page),
+      kiro: { via: 'google' },
+    });
+    await expect(signIn.done).resolves.toEqual({ kind: 'kept-on-machine' });
+    expect(pages.at(-1)).toEqual({
+      url: 'https://app.kiro.dev/signin/device',
+      userCode: 'K7Q2M9',
+      needsCode: false,
+    });
+    expect(execFileSync('cat', [join(binary, '..', 'kiro-args')], { encoding: 'utf8' })).toBe(
+      'login --social google --use-device-flow\n'
+    );
+  });
+
+  it('gives kiro-cli login the flags of each account it offers, by device flow', () => {
+    expect(kiroLoginArgs(undefined)).toEqual(['login', '--use-device-flow']);
+    expect(kiroLoginArgs({ via: 'builder-id' })).toEqual([
+      'login',
+      '--license',
+      'free',
+      '--use-device-flow',
+    ]);
+    expect(kiroLoginArgs({ via: 'github' })).toEqual([
+      'login',
+      '--social',
+      'github',
+      '--use-device-flow',
+    ]);
+    expect(
+      kiroLoginArgs({
+        via: 'identity-center',
+        startUrl: ' https://example-org.awsapps.com/start ',
+        region: 'eu-west-1',
+      })
+    ).toEqual([
+      'login',
+      '--license',
+      'pro',
+      '--identity-provider',
+      'https://example-org.awsapps.com/start',
+      '--region',
+      'eu-west-1',
+      '--use-device-flow',
+    ]);
+    const idc = (startUrl: string, region: string) => () =>
+      kiroLoginArgs({ via: 'identity-center', startUrl, region });
+    expect(idc('http://example-org.awsapps.com/start', 'eu-west-1')).toThrow(/https/);
+    expect(idc('not a url', 'eu-west-1')).toThrow(/not a web address/);
+    expect(idc('https://example-org.awsapps.com/start', '')).toThrow(/region/);
+    expect(idc('https://example-org.awsapps.com/start', 'eu-west-1; rm')).toThrow(/region/);
+  });
+
+  it('refuses a Kiro Identity Center sign-in it would start with a bad region, running nothing', async () => {
+    const binary = await fake('kiro-cli', FAKE_KIRO_SOCIAL);
+    const signIn = startBrowserSignIn({
+      provider: 'kiro',
+      binaryPath: binary,
+      timeoutMs: 20_000,
+      signal: new AbortController().signal,
+      onPage: () => {},
+      kiro: {
+        via: 'identity-center',
+        startUrl: 'https://example-org.awsapps.com/start',
+        region: 'x',
+      },
+    });
+    await expect(signIn.done).rejects.toThrow(/not an AWS region/);
   });
 
   it('fails when Kiro ends without signing in', async () => {
