@@ -649,21 +649,90 @@ def test_before_squid_says_it_reads_the_shards_the_shared_layout_is_written_quie
     assert "the shared layout (squid hasn't said it reads the login shards)" in caplog.text
 
 
-def test_sharded_unproven_while_the_shards_hold_logins_writes_nothing(caplog):
+def _users_in(kube: FakeKube) -> set[str]:
+    users = set(passwd_hashes(kube.passwd_text))
+    for n, shard in enumerate(kube.shards):
+        users |= set(passwd_hashes((shard or {}).get(f"passwd-{n}", "")))
+    return users
+
+
+def test_sharded_unproven_while_the_shards_hold_logins_adds_nothing_but_takes_removed_logins_out(
+    caplog,
+):
     """Proven once and written, then squid's word gone (its pod restarted, say): the shards hold logins, so neither
-    layout can be written without cutting a box off or keeping a removed one. Nothing is written, and it pages."""
+    layout can be written without cutting a box off. Nothing is added or changed (a new box waits), and it pages; but
+    a box removed meanwhile loses its login on the next pass, from the shards and `squid-passwd` alike."""
     boxes = every_kind_of_box(False, False)
     kube = FakeKube(_logins(boxes))
     _sharded_loop(kube, boxes, rounds=1)
     assert any(w[0] == "shard" for w in kube.writes)
-    before = squid_of(kube).users
+    gone = boxes[2]
+    assert gone.user in _users_in(kube)
+    files = dict(kube.files)
     kube.squid_reads_data = None
     kube.writes.clear()
     kube.logins["agents-user-k1-new"] = {}
-    _sharded_loop(kube, [*boxes, BoxEgress("agents-user-k1-new", ())])
-    assert kube.writes == []
-    assert squid_of(kube).users == before
+    rest = [b for b in boxes if b is not gone]
+    _sharded_loop(kube, [*rest, BoxEgress("agents-user-k1-new", ())])
+    users = _users_in(kube)
+    assert gone.user not in users and gone.ctl_user not in users
+    assert "box-k1-new" not in users  # nothing added
+    assert all(b.user in users for b in rest)
+    assert kube.files == files and not any(w[0] in ("files", "login") for w in kube.writes)
     assert "Egress ALERT: the login shards hold logins" in caplog.text
+
+
+def test_a_refused_shard_still_lets_a_removed_box_lose_its_login_from_every_readable_one(caplog):
+    """An unrelated login shard returns 403 while squid says it reads them all: the pass can't be written whole, but
+    the removed box's login goes from every shard egress can read, on that pass."""
+    boxes = every_kind_of_box(False, False)
+    kube = FakeKube(_logins(boxes))
+    _sharded_loop(kube, boxes, rounds=1)
+    gone = boxes[2]
+    unrelated = next(n for n in range(PASSWD_SHARDS) if n != gone.shard)
+    kube.refused = {unrelated}
+    kube.writes.clear()
+    _sharded_loop(kube, [b for b in boxes if b is not gone], rounds=1)
+    users = _users_in(kube)
+    assert gone.user not in users and gone.ctl_user not in users
+    assert not any(w[0] in ("files", "login") for w in kube.writes)
+    assert "removed login(s) taken out" in caplog.text
+
+
+def test_shards_used_then_all_refused_and_squid_reads_gone_holds_in_the_same_process(caplog):
+    """`sharded_known`: in one process, the shards are used, then every one returns 403 and `squid-reads` goes. There's
+    nothing in the cluster to say shards were ever used, but this process saw them, so it never takes them as empty
+    and writes the shared layout over them: nothing is written, and it pages."""
+    boxes = every_kind_of_box(False, False)
+    kube = FakeKube(_logins(boxes))
+    clock = {"now": 0.0}
+    passes = {"n": 0}
+    real = egress_lists.reconcile_once
+
+    def counted(*args, **kwargs):  # type: ignore[no-untyped-def]
+        passes["n"] += 1
+        result = real(*args, **kwargs)
+        if passes["n"] == 1:  # after the first, sharded pass
+            kube.refused = set(range(PASSWD_SHARDS))
+            kube.squid_reads_data = None
+            kube.writes.clear()
+        return result
+
+    def sleep(seconds: float) -> None:
+        clock["now"] += seconds
+
+    original = egress_lists.reconcile_once
+    egress_lists.reconcile_once = counted
+    try:
+        egress_lists.run(
+            kube, lambda: boxes, PROXY, stop=lambda: clock["now"] >= 90, sleep=sleep,
+            clock=lambda: clock["now"], load_rules=lambda: RULES,
+        )  # fmt: skip
+    finally:
+        egress_lists.reconcile_once = original
+    assert passes["n"] == 1
+    assert not any(w[0] == "files" for w in kube.writes)
+    assert "can't be read" in caplog.text
 
 
 def test_sharded_proven_writes_the_shards():
