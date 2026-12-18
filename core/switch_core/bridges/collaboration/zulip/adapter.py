@@ -197,9 +197,16 @@ EVENT_TYPES = (
     "realm_user",
 )
 #: What a register returns with the queue: the organization's settings, its
-#: people and bots, the bot's channels, and the newest message id, which
-#: divides what catch-up reads from what the queue delivers.
-FETCH_EVENT_TYPES = ("realm", "realm_user", "subscription", "message")
+#: people and bots, the bot's channels, the default channels' ids, and the
+#: newest message id, which divides what catch-up reads from what the queue
+#: delivers.
+FETCH_EVENT_TYPES = (
+    "realm",
+    "realm_user",
+    "subscription",
+    "message",
+    "default_streams",
+)
 #: The first feature level that lets a client ask for a longer-lived queue.
 _IDLE_QUEUE_TIMEOUT_LEVEL = 481
 _IDLE_QUEUE_TIMEOUT_SECONDS = 3600
@@ -1569,6 +1576,59 @@ class ZulipAdapter(PlatformAdapter):
         self._last_event_id = last_event_id
         self._acked_event_id = last_event_id
         await self._save_position(force=True)
+        if stored is None:
+            await self._join_default_channels(registered)
+
+    async def _join_default_channels(self, registered: dict[str, Any]) -> None:
+        """Join the organization's default channels, the ones Zulip puts every
+        new member in, when the bot first connects. Each becomes a room as any
+        channel the bot is added to does, its welcome offering the agents to
+        invite. A private one, or one Zulip won't let the bot join, is left
+        out, said in the log, and the connection works without it."""
+        names: list[str] = []
+        for stream_id in registered.get("realm_default_streams", []):
+            if self._subscribed is not None and stream_id in self._subscribed:
+                continue
+            try:
+                stream = (await self._call("GET", f"/api/v1/streams/{stream_id}"))[
+                    "stream"
+                ]
+            except (ZulipError, httpx.HTTPError, OutboundURLRefused) as exc:
+                logger.warning(
+                    "Could not read Zulip default channel %s, so the Switch bot "
+                    "doesn't join it: %s",
+                    stream_id,
+                    exc,
+                )
+                continue
+            if stream.get("invite_only") or stream.get("is_archived"):
+                logger.info(
+                    "The Switch bot doesn't join Zulip default channel %s: it is "
+                    "private or archived",
+                    stream_id,
+                )
+                continue
+            names.append(str(stream["name"]))
+        if not names:
+            return
+        try:
+            await self._call(
+                "POST",
+                "/api/v1/users/me/subscriptions",
+                data={"subscriptions": json.dumps([{"name": name} for name in names])},
+            )
+        except (ZulipError, httpx.HTTPError, OutboundURLRefused) as exc:
+            logger.warning(
+                "Zulip didn't let the Switch bot join the organization's default "
+                "channels (%s), so someone adds it to the channels they want: %s",
+                ", ".join(names),
+                exc,
+            )
+            return
+        logger.info(
+            "The Switch bot joined the organization's default channels: %s",
+            ", ".join(names),
+        )
 
     async def _line_up_channels(
         self, before: set[int], subscriptions: list[dict[str, Any]]

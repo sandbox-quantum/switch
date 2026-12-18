@@ -43,7 +43,13 @@ In Switch Console or the dashboard, under **Messaging apps**, connect Zulip:
    with Switch's picture, and connects it. If Zulip won't let your account
    make bots, it says so and who can change that.
 
-Then subscribe the bot to the channels you want Switch in.
+The bot joins the organization's default channels as it first connects
+(the ones Zulip puts every new member in, under **Organization settings →
+Default channels**), whichever way it was connected. Each becomes a room with
+a welcome whose poll offers your agents to invite. A private or archived
+default channel is left out, and so is one Zulip won't let the bot join,
+which the server's log names. Subscribe the bot to any other channel you
+want Switch in.
 
 Your account stays the [agent bots owner](#agents-as-bots-of-their-own), so
 each agent gets a bot of its own too. The bot belongs to you: if your account
@@ -289,7 +295,8 @@ account of the person you name as the agent bots owner.
   someone Switch can't name, since Zulip doesn't say who added it. An agent
   anyone may address joins the room; for any other the room gets a notice
   with an Invite vote, which only someone the agent takes requests from can
-  use. A channel with no room gets no room from it.
+  use. A channel with no room gets no room from it: add the Switch bot
+  first, which the default channels already have.
 
 ## Reliability
 

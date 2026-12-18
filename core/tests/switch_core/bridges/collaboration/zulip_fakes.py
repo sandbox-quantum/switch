@@ -163,6 +163,9 @@ class FakeZulip:
         }
         self.users: dict[int, dict[str, Any]] = {}
         self.streams: dict[int, dict[str, Any]] = {}
+        # The organization's default channels, which Zulip puts every new
+        # member in, by id.
+        self.default_streams: list[int] = []
         self.messages: dict[int, dict[str, Any]] = {}
         self.unread: set[int] = set()
         self.reactions: dict[int, set[tuple[int, str]]] = {}
@@ -1080,6 +1083,8 @@ class FakeZulip:
             ]
         if "message" in fetched:
             answer["max_message_id"] = max(self.messages, default=-1)
+        if "default_streams" in fetched:
+            answer["realm_default_streams"] = list(self.default_streams)
         return ok(**answer)
 
     async def _events(self, params: dict[str, str]) -> httpx.Response:

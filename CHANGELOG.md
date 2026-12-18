@@ -100,7 +100,9 @@ version of their own to them without also giving them a release of their own.
   stored. Connecting a bot made in Zulip still works, under "Use your bot
   instead". Deleting the connection deactivates the bot Switch made and the
   agents' bots, unless another connection to the same organization still
-  posts as them; a bot made in Zulip is left to whoever made it.
+  posts as them; a bot made in Zulip is left to whoever made it. On its
+  first connect the bot joins the organization's public default channels,
+  each a room whose welcome offers the agents to invite.
 - **On Zulip each agent can post as a bot of its own**, with its own name and
   picture, and `@` completes to it, since Zulip can't show one bot's message
   under another name. A connection given an agent bots owner (the email and

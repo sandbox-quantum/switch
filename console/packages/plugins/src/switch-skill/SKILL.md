@@ -1035,6 +1035,9 @@ can read it and Switch stores its messages.
   can't name, since Zulip doesn't say who added it: an agent anyone may
   address joins the room, and for any other the room gets a notice with an
   Invite vote, which only someone the agent takes requests from can use.
+  This needs the Switch bot in the channel already. It joins the
+  organization's default channels when Zulip is connected, and any other
+  channel once someone adds it there.
 - **`remove_agent_from_room`** — take an agent out of a room by name, the
   opposite of `invite_agent_to_room`; any session it had there is
   disconnected. You need not be in the room. Allowed when your owner is the
