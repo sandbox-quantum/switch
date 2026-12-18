@@ -27,6 +27,7 @@ vi.hoisted(() => {
 const rpcMock = vi.hoisted(() => ({
   getSkillLimits: vi.fn(),
   getSkill: vi.fn(),
+  updateSkill: vi.fn(),
   listSkills: vi.fn(),
   listAgentSkills: vi.fn(),
   shareSkill: vi.fn(),
@@ -750,6 +751,42 @@ describe('sticky save bar on own skill', () => {
     ).toBe('Original note');
 
     // Leaving the page via "Skills" does not prompt for unsaved changes.
+    showModal.mockClear();
+    await act(async () => button('Skills')?.click());
+    expect(showModal).not.toHaveBeenCalled();
+  });
+
+  it('clears the save bar and shows All changes saved after saving an empty title or trailing spaces', async () => {
+    const initial = skill({ readVisibility: 'private' });
+    rpcMock.getSkill.mockResolvedValue(initial);
+    rpcMock.updateSkill.mockImplementation(async ({ changes }) => ({
+      ...initial,
+      title: changes.title ?? initial.title,
+      slug: changes.slug ?? initial.slug,
+      description: changes.description ?? initial.description,
+    }));
+    await mount(page('sk-1'));
+
+    // Case 1: saving with an empty title falls back to slug and clears the dirty bar.
+    await setInputValue(field('Title'), '');
+    expect(button('Save changes')).toBeDefined();
+    await act(async () => button('Save changes')?.click());
+    await act(async () => {});
+    expect(field('Title').value).toBe('release-notes');
+    expect(button('Save changes')).toBeUndefined();
+    expect(container.textContent).toContain('All changes saved');
+
+    // Case 2: saving with trailing spaces in title/description trims them and clears the dirty bar.
+    await setInputValue(field('Title'), 'Release notes   ');
+    await setInputValue(field('When should an agent use this skill?'), 'Write release notes.   ');
+    expect(button('Save changes')).toBeDefined();
+    await act(async () => button('Save changes')?.click());
+    await act(async () => {});
+    expect(field('Title').value).toBe('Release notes');
+    expect(field('When should an agent use this skill?').value).toBe('Write release notes.');
+    expect(button('Save changes')).toBeUndefined();
+    expect(container.textContent).toContain('All changes saved');
+
     showModal.mockClear();
     await act(async () => button('Skills')?.click());
     expect(showModal).not.toHaveBeenCalled();

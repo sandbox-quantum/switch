@@ -1719,6 +1719,9 @@ function SkillEditor({
       if (supportsFiles) {
         setFileRows((prev) => prev.filter((r) => !r.removed));
       }
+      setTitle(nextValues.title);
+      setSlug(nextValues.slug);
+      setDescription(nextValues.description);
       setBaseline(nextValues);
       setDirty(false);
       setSaved(true);
