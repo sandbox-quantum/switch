@@ -594,6 +594,8 @@ class TestAccountsTheDaemonCouldNotDelete:
             if record.levelno == logging.WARNING and ACI_A in record.getMessage()
         ]
         assert NUMBER_A not in warning
+        assert "nothing of it is left" not in warning
+        assert "moved aside by hand, delete them too" in warning, warning
         await date_missing(world, ACI_A, KEPT_MISSING)
         await world.upkeep.run_once()
         assert await daemon_row(world, ACI_A) is None

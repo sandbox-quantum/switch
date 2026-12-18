@@ -974,9 +974,10 @@ class SignalUpkeep:
             done.deleted_unlisted.append(aci)
             metrics().increment(SIGNAL_ACCOUNTS_DELETED, {"reason": candidate.reason})
             logger.warning(
-                "The server's Signal daemon deleted Signal account %s, which "
-                "Switch ended when the daemon could not delete it: nothing of "
-                "it is left on the daemon's volume",
+                "The server's Signal daemon deleted what it had of Signal "
+                "account %s, which Switch ended when the daemon could not "
+                "delete it. If its files were moved aside by hand, delete "
+                "them too: they hold its keys",
                 aci,
             )
 

@@ -545,13 +545,15 @@ on the volume, and the daemon's next restart may fail on them for every
 workspace. switch-core logs a warning naming its ACI, and a disconnect still
 ends the install and tells the admin. Remove the files by hand as in
 [A corrupt account stops the daemon](#a-corrupt-account-stops-the-daemon),
-steps 1 to 4, finding the account's entry in `accounts.json` by its ACI. A
-restart is enough only if the failure was transient, such as a lock on the
+steps 1 to 4, finding the account's entry in `accounts.json` by its ACI,
+then delete the moved files: nobody links an account Switch ended back, and
+they hold its keys. A restart is enough only if the failure was transient, such as a lock on the
 files held for a moment. Switch keeps that account however long the daemon
 leaves it out, and keeps asking the daemon to delete it: about once an hour,
-and when the daemon lists it. Once the files can be opened they are deleted,
-and once they are gone there is nothing left to delete, and Switch forgets
-the account.
+and when the daemon lists it. Once the files can be opened they are deleted.
+Once they are gone from `data/`, signal-cli finds nothing left to delete and
+Switch forgets the account; it can't tell whether files moved elsewhere were
+deleted, so its warning says to check.
 
 The daemon's log won't show that ACI. `--scrub-log` masks numbers and ids to
 their last two digits or characters, and signal-cli names an account by its

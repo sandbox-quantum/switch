@@ -225,11 +225,12 @@ _TAKEN = (
     "That Signal account is already connected to another Switch workspace on "
     "this server."
 )
-#: Said wherever Switch deletes an account the phone linked: deleting it on
-#: the daemon leaves the phone listing a device that will never be back.
+#: Said wherever Switch deletes an account the phone linked, which it asks
+#: the daemon to do until it is done: deleting it on the daemon leaves the
+#: phone listing a device that will never be back.
 _REMOVE_DEVICE = (
-    "Switch removed what this link made, so remove the new “Switch” device "
-    "under Linked devices on the phone."
+    "Switch deletes what this link made from its daemon, so remove the new "
+    "“Switch” device under Linked devices on the phone."
 )
 _LINKED_LATE = f"The phone finished linking after this link ended. {_REMOVE_DEVICE}"
 

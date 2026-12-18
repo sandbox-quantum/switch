@@ -373,7 +373,7 @@ describe('LinkDevicePanel', () => {
     'says what the phone still shows when a link ended (%s) as the phone finished',
     async (status) => {
       const said =
-        'The phone finished linking after this link ended. Switch removed what this link made, so remove the new “Switch” device under Linked devices on the phone.';
+        'The phone finished linking after this link ended. Switch deletes what this link made from its daemon, so remove the new “Switch” device under Linked devices on the phone.';
       const host = fakeHost({ readLink: vi.fn(async () => link({ status, error: said })) });
       show(host);
       await start();
@@ -387,7 +387,8 @@ describe('LinkDevicePanel', () => {
   it('keeps reading a link that ended until it says the phone finished, for a while', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      const said = 'Switch removed what this link made, so remove the new “Switch” device.';
+      const said =
+        'Switch deletes what this link made from its daemon, so remove the new “Switch” device.';
       const readLink = vi
         .fn<DeviceLinkHost['readLink']>()
         .mockResolvedValueOnce(link({ status: 'cancelled' }))

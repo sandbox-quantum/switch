@@ -94,8 +94,8 @@ OWN_URL = "http://127.0.0.1:8080"
 #: whose files it could not load.
 _COULD_NOT_LOAD = (-32602, "Failed to load the given account", None)
 REMOVE_DEVICE = (
-    "Switch removed what this link made, so remove the new “Switch” device "
-    "under Linked devices on the phone."
+    "Switch deletes what this link made from its daemon, so remove the new "
+    "“Switch” device under Linked devices on the phone."
 )
 
 
