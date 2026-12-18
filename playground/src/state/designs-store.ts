@@ -30,6 +30,8 @@ export type Snapshot = {
   stream: { state: ChatStreamState; detail: string | null };
   rooms: ReadonlyMap<string, RoomHistory>;
   activity: ReadonlyMap<string, ReadonlyMap<string, ChatActivityItem>>;
+  /** Each open room's people, by user id: the names they are shown by. */
+  people: ReadonlyMap<string, ReadonlyMap<string, string>>;
 };
 
 const setTimer = (fn: () => void, ms: number) => {
@@ -61,6 +63,8 @@ export class DesignsStore {
   /** Messages the stream delivered for rooms whose history is loading. */
   private early = new Map<string, ChatMessage[]>();
   private activity = new Map<string, Map<string, ChatActivityItem>>();
+  private people = new Map<string, Map<string, string>>();
+  private peopleLoading = new Set<string>();
   private snapshot: Snapshot;
   private readonly chatStream: ChatStream;
   private readonly activityStream: ChatActivityStream;
@@ -153,7 +157,30 @@ export class DesignsStore {
     if (this.rooms.has(roomId)) return;
     this.rooms.set(roomId, { messages: [], hasMore: false, loading: true, error: null });
     this.publish();
-    await Promise.all([this.loadPage(roomId, null), this.loadActivity(roomId)]);
+    await Promise.all([
+      this.loadPage(roomId, null),
+      this.loadActivity(roomId),
+      this.loadPeople(roomId),
+    ]);
+  }
+
+  /** Reads a room's people again, after someone joined it. */
+  async loadPeople(roomId: string): Promise<void> {
+    if (this.peopleLoading.has(roomId)) return;
+    this.peopleLoading.add(roomId);
+    try {
+      const members = await designs.listChatMembers(roomId);
+      this.people.set(roomId, new Map(members.map((member) => [member.userId, member.name])));
+      this.publish();
+    } catch (error) {
+      warn("Could not load a design room's people", {
+        event: "playground_people_failed",
+        roomId,
+        error: describe(error),
+      });
+    } finally {
+      this.peopleLoading.delete(roomId);
+    }
   }
 
   async loadOlder(roomId: string): Promise<void> {
@@ -218,6 +245,9 @@ export class DesignsStore {
   private onMessage(message: ChatMessage): void {
     const room = this.rooms.get(message.roomId);
     if (room === undefined) return;
+    const userId = message.sender.userId;
+    if (userId !== null && this.people.get(message.roomId)?.has(userId) === false)
+      void this.loadPeople(message.roomId);
     if (room.loading) {
       this.early.set(message.roomId, [...(this.early.get(message.roomId) ?? []), message]);
     } else {
@@ -249,6 +279,7 @@ export class DesignsStore {
       stream: this.chatStream.state,
       rooms: new Map(this.rooms),
       activity: new Map(this.activity),
+      people: new Map(this.people),
     };
   }
 

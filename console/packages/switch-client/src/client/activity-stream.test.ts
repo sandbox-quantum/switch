@@ -157,4 +157,29 @@ describe('ChatActivityStream', () => {
     expect(timers.filter((each) => !each.cancelled && each.ms < 60_000)).toEqual([]);
     stream.stop();
   });
+
+  it('does not report a stop followed at once by a start as a dropped feed', async () => {
+    const warn = vi.fn();
+    let opened = 0;
+    const stream = new ChatActivityStream({
+      open: (signal) => {
+        opened++;
+        return new Promise<Response>((_, reject) =>
+          signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+        );
+      },
+      isUnauthorized: () => false,
+      warn,
+      backoffMs: () => 60_000,
+      setTimer: () => () => {},
+      sink: { activity: () => {}, approval: () => {}, resync: () => {}, state: () => {} },
+    });
+    stream.start();
+    await vi.waitFor(() => expect(opened).toBe(1));
+    stream.stop();
+    stream.start();
+    await vi.waitFor(() => expect(opened).toBe(2));
+    expect(warn).not.toHaveBeenCalled();
+    stream.stop();
+  });
 });

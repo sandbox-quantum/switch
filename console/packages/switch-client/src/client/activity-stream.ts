@@ -47,6 +47,11 @@ export class ChatActivityStream {
   /** Ends the backoff wait early; set only while the loop is waiting to retry. */
   private wake: (() => void) | null = null;
   private attempt = 0;
+  /**
+   * Stopped while a connection was open or waiting: if `start` comes before
+   * the loop notices, the abort that stop caused is not a drop.
+   */
+  private restarted = false;
   /** A server without the feed: not asked again until the next `start`. */
   private tooOld = false;
   private current: { state: ChatStreamState; detail: string | null } = {
@@ -76,6 +81,7 @@ export class ChatActivityStream {
 
   stop(): void {
     this.stopped = true;
+    this.restarted = this.running;
     this.wake?.();
     this.abort?.abort();
     this.abort = null;
@@ -90,6 +96,10 @@ export class ChatActivityStream {
           throw new Error('The server closed the activity feed.');
         } catch (error) {
           if (this.stopped) return;
+          if (this.restarted) {
+            this.restarted = false;
+            continue;
+          }
           const detail = this.tooOld
             ? SERVER_TOO_OLD_FOR_ACTIVITY
             : error instanceof Error
@@ -119,6 +129,7 @@ export class ChatActivityStream {
   }
 
   private async connectOnce(): Promise<void> {
+    this.restarted = false;
     const abort = new AbortController();
     this.abort = abort;
     const stall = { cancel: (): void => {} };

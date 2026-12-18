@@ -48,7 +48,7 @@ export function InviteDialog({
     setError(null);
     try {
       await action();
-      await load();
+      await Promise.all([load(), store.loadPeople(chat.roomId)]);
     } catch (failure) {
       setError(describe(failure));
     } finally {

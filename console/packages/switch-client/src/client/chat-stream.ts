@@ -144,6 +144,11 @@ export class ChatStream {
   /** Ends the backoff wait early; set only while the loop is waiting to retry. */
   private wake: (() => void) | null = null;
   private attempt = 0;
+  /**
+   * Stopped while a connection was open or waiting: if `start` comes before
+   * the loop notices, the abort that stop caused is not a drop.
+   */
+  private restarted = false;
   private current: { state: ChatStreamState; detail: string | null } = {
     state: 'connecting',
     detail: null,
@@ -178,6 +183,7 @@ export class ChatStream {
 
   stop(): void {
     this.stopped = true;
+    this.restarted = this.running;
     this.wake?.();
     this.abort?.abort();
     this.abort = null;
@@ -198,6 +204,10 @@ export class ChatStream {
           throw new Error('The server closed the live feed.');
         } catch (error) {
           if (this.stopped) return;
+          if (this.restarted) {
+            this.restarted = false;
+            continue;
+          }
           const detail = error instanceof Error ? error.message : String(error);
           if (this.deps.isUnauthorized(error)) {
             this.setState('offline', detail);
@@ -226,6 +236,7 @@ export class ChatStream {
   }
 
   private async connectOnce(): Promise<void> {
+    this.restarted = false;
     this.setState('connecting', null);
     const chats = await this.deps.listChats();
     if (this.stopped) return;

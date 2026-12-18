@@ -19,11 +19,11 @@ function working(items: ReadonlyMap<string, ChatActivityItem> | undefined): { ag
   });
 }
 
-function Message({ message }: { message: ChatMessage }) {
+function Message({ message, senderName }: { message: ChatMessage; senderName: string }) {
   return (
     <li className={`message message-${message.sender.kind}`}>
       <div className="meta">
-        <span className="sender">{message.sender.name}</span>
+        <span className="sender">{senderName}</span>
         <span className="muted">{new Date(message.sentAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
       </div>
       <div className="body">{message.body}</div>
@@ -37,7 +37,7 @@ function Message({ message }: { message: ChatMessage }) {
 /** The room's messages, newest at the bottom, what its agents are doing, and the box to write in. */
 export function ChatColumn({ chat }: { chat: ChatSummary }) {
   const store = useDesignsStore();
-  const { rooms, activity } = useDesigns();
+  const { rooms, activity, people } = useDesigns();
   const room = rooms.get(chat.roomId);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -84,6 +84,16 @@ export function ChatColumn({ chat }: { chat: ChatSummary }) {
     const agent = chat.agents.find((candidate) => candidate.id === agentId);
     return agent ? (agent.displayName ?? agent.name) : "An agent";
   };
+  const roomPeople = people.get(chat.roomId);
+  const senderName = (message: ChatMessage) => {
+    const { agentId, userId, name } = message.sender;
+    if (agentId !== null) {
+      const agent = chat.agents.find((candidate) => candidate.id === agentId);
+      if (agent) return agent.displayName ?? agent.name;
+    }
+    if (userId !== null) return roomPeople?.get(userId) ?? name;
+    return name;
+  };
 
   return (
     <section className="chat-column">
@@ -100,7 +110,7 @@ export function ChatColumn({ chat }: { chat: ChatSummary }) {
         ) : (
           <ul className="plain">
             {room.messages.map((message) => (
-              <Message key={message.messageId} message={message} />
+              <Message key={message.messageId} message={message} senderName={senderName(message)} />
             ))}
           </ul>
         )}
