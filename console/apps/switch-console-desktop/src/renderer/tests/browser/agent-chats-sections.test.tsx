@@ -200,7 +200,7 @@ it("puts Connectors under the agent's profile, before Agent settings, and opens 
     [...container.querySelectorAll('[role="toolbar"][aria-label="Agent"] button')].map((b) =>
       b.getAttribute('aria-label')
     )
-  ).toEqual(['Connectors', 'Agent settings', 'Turn off agent', 'Move to another device…']);
+  ).toEqual(['Connectors', 'Agent settings', 'Turn off agent', 'Change device or AI provider…']);
   expect(navItem('Connectors').getAttribute('aria-pressed')).toBe('false');
 
   await act(async () => navItem('Connectors').click());

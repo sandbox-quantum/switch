@@ -110,13 +110,13 @@ const PROVIDERS = [
   servedProvider("cursor", "Cursor"),
 ];
 
-const onMove = vi.fn();
+const onChangePlacement = vi.fn();
 const onManagedChanged = vi.fn();
 
 function renderSettings(
   agent: AgentDetail,
   managedAgent: ManagedAgentView | null,
-  move: (() => void) | null = onMove,
+  changePlacement: (() => void) | null = onChangePlacement,
   runForOwner: WorkspaceManagedAgent | null = null,
 ) {
   api.fetchAgent.mockResolvedValue(agent);
@@ -132,7 +132,7 @@ function renderSettings(
               managedAgent={managedAgent}
               runForOwner={runForOwner}
               onManagedChanged={onManagedChanged}
-              onMove={move}
+              onChangePlacement={changePlacement}
             />
           </>
         ),
@@ -173,7 +173,7 @@ beforeEach(() => {
   management.fetchControllers.mockReset().mockResolvedValue([]);
   agentsClient.getManagedAgent.mockReset().mockResolvedValue(managed());
   agentsClient.updateManagedAgent.mockReset().mockResolvedValue({});
-  onMove.mockReset();
+  onChangePlacement.mockReset();
   onManagedChanged.mockReset().mockResolvedValue(undefined);
 });
 
@@ -191,18 +191,27 @@ describe("AgentSettingsView", () => {
     expect(screen.getByRole("heading", { level: 2, name: "General" })).toBeTruthy();
     for (const row of ["Auto mode", "Bypass permissions", "Can manage agents", "Who can talk to your agent", "Directory", "Run in its own process"])
       expect(screen.getAllByText(row).length).toBeGreaterThan(0);
-    expect(screen.getByText("Runs on laptop.")).toBeTruthy();
+    expect(await screen.findByText("Claude Code running on laptop")).toBeTruthy();
     expect(screen.getByText("Let this agent create agents on your devices.")).toBeTruthy();
-    expect(await screen.findByText("Claude Code")).toBeTruthy();
+    expect((await screen.findAllByText("Claude Code")).length).toBeGreaterThan(0);
     expect((screen.getByRole("button", { name: /^Advanced configuration/ })).textContent).toContain("opus · high");
     expect(screen.getByRole("heading", { level: 2, name: "Danger zone" })).toBeTruthy();
     expect(screen.queryByText("Unsaved changes")).toBeNull();
   });
 
+  it("shows the provider and the device it runs on in one row, and changes both with the wizard", async () => {
+    const user = userEvent.setup();
+    renderSettings(detail(), managed());
+    const change = await screen.findByRole("button", { name: "Change device or AI provider…" });
+    expect(screen.getByText("Claude Code running on laptop")).toBeTruthy();
+    await user.click(change);
+    expect(onChangePlacement).toHaveBeenCalled();
+  });
+
   it("saves the description, instructions and an advanced setting together from the save bar, changing only what was edited", async () => {
     const user = userEvent.setup();
     renderSettings(detail(), managed());
-    await screen.findByText("Claude Code");
+    await screen.findAllByText("Claude Code");
     await editDescription(user, "Writes specs");
     const instructions = screen.getByRole("textbox", { name: /Agent instructions/ });
     await user.clear(instructions);
@@ -252,7 +261,7 @@ describe("AgentSettingsView", () => {
     const user = userEvent.setup();
     agentsClient.updateManagedAgent.mockRejectedValue(new Error("Claude Code is not signed in on laptop."));
     renderSettings(detail(), managed());
-    await screen.findByText("Claude Code");
+    await screen.findAllByText("Claude Code");
     await editDescription(user, "Writes specs");
     await user.click(screen.getByRole("switch", { name: "Bypass permissions" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
@@ -282,21 +291,14 @@ describe("AgentSettingsView", () => {
   it("leaves without asking when nothing is unsaved", async () => {
     const user = userEvent.setup();
     renderSettings(detail(), managed());
-    await screen.findByText("Claude Code");
+    await screen.findAllByText("Claude Code");
     await user.click(screen.getByRole("link", { name: "Somewhere else" }));
     expect(await screen.findByText("Elsewhere")).toBeTruthy();
   });
 
-  it("moves the agent from the Device row", async () => {
-    const user = userEvent.setup();
-    renderSettings(detail(), managed());
-    await user.click(await screen.findByRole("button", { name: "Change…" }));
-    expect(onMove).toHaveBeenCalled();
-  });
-
   it("shows an agent on Switch Cloud as running there, with no device to change to", async () => {
     renderSettings(detail(), managed({ controller_kind: "ec2", controller_name: "i-0abc" }), null);
-    expect(await screen.findByText("Runs on Switch Cloud.")).toBeTruthy();
+    expect(await screen.findByText("Claude Code running on Switch Cloud")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Change…" })).toBeNull();
     expect(screen.queryByText(/i-0abc/)).toBeNull();
     expect(
@@ -391,7 +393,7 @@ describe("AgentSettingsView for the platform operator and someone else's agent",
         "This agent runs on Bob's device bob-laptop. Only its owner can see and change how it runs.",
       ),
     ).toBeTruthy();
-    expect(await screen.findByText("Claude Code")).toBeTruthy();
+    expect((await screen.findAllByText("Claude Code")).length).toBeGreaterThan(0);
     expect(screen.queryByRole("textbox", { name: /Agent instructions/ })).toBeNull();
     expect(screen.queryByText("Directory")).toBeNull();
     expect(screen.getByRole("switch", { name: "Can manage agents" }).hasAttribute("data-disabled")).toBe(true);

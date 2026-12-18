@@ -2985,7 +2985,9 @@ class ManagementService:
                 icon_url = new_icon_url(request.name)
         except InvalidIconUrl as exc:
             raise ManagementError(422, reason_codes.VALIDATION_ERROR, str(exc)) from exc
-        spec, options, metadata = _known_agent_registration(definition, None)
+        spec, options, metadata = _known_agent_registration(
+            definition, None, provider_changed=False
+        )
         placement = controller.kind if controller is not None else "none"
         await session.commit()
         try:
@@ -3086,7 +3088,8 @@ class ManagementService:
             if definition is not None
             else str(existing.definition.get("provider"))
         )
-        if existing.definition.get("provider") != provider:
+        provider_changed = existing.definition.get("provider") != provider
+        if provider_changed:
             self._require_offered(provider)
         if definition is not None:
             self._require_model_login_config_offered(definition, existing.definition)
@@ -3097,7 +3100,8 @@ class ManagementService:
             target_controller_id,
             provider,
             check_placement=existing.controller_id != target_controller_id
-            or (target_state == "running" and existing.desired_state != "running"),
+            or (target_state == "running" and existing.desired_state != "running")
+            or provider_changed,
         )
 
     async def patch_managed_agent(
@@ -3171,10 +3175,11 @@ class ManagementService:
         was_auto_approve = existing is not None and bool(
             existing.definition.get("auto_approve")
         )
-        if (
-            existing is None
-            or existing.definition.get("provider") != definition.provider
-        ):
+        provider_changed = (
+            existing is not None
+            and existing.definition.get("provider") != definition.provider
+        )
+        if existing is None or provider_changed:
             self._require_offered(definition.provider)
         self._require_model_login_config_offered(
             definition, existing.definition if existing is not None else None
@@ -3189,7 +3194,7 @@ class ManagementService:
             owner_id,
             target.controller_id,
             definition.provider,
-            check_placement=moved or to_running,
+            check_placement=moved or to_running or provider_changed,
         )
         directory = definition.directory
         if (
@@ -3225,7 +3230,7 @@ class ManagementService:
         previous_controller_id = existing.controller_id if existing else None
         if existing is None or existing.definition != target.definition:
             spec, options, metadata = _known_agent_registration(
-                definition, agent.metadata_
+                definition, agent.metadata_, provider_changed=provider_changed
             )
             await session.commit()
             await protocol.update_agent(
@@ -3255,6 +3260,8 @@ class ManagementService:
                 expected_revision=expected_revision,
             )
             affected = {previous_controller_id, target.controller_id}
+            if provider_changed:
+                await self._drop_provider_room_settings(session, agent.id)
             if previous_controller_id is not None and moved:
                 await self.operations.cancel_open(
                     session,
@@ -3316,6 +3323,22 @@ class ManagementService:
         self.user_changes.publish(tenant_id, row.owner_id, MANAGED_AGENT, agent_id)
         self.presence.unbind(agent_id, DETACH_UNASSIGNED)
         self._nudge(tenant_id, revisions)
+
+    async def _drop_provider_room_settings(
+        self, session: AsyncSession, agent_id: str
+    ) -> None:
+        """Clear the model and advanced settings the agent has in each room,
+        which were its old provider's, keeping the room's instructions."""
+        by_room = (await self.rooms.agent_settings_by_room(session, [agent_id])).get(
+            agent_id, {}
+        )
+        for room_id, settings in by_room.items():
+            kept = RoomAgentSettings.model_validate(settings).model_copy(
+                update={"model": None, "advanced_config": {}}
+            )
+            await self.rooms.set_agent_settings(
+                session, room_id, agent_id, kept.stored()
+            )
 
     async def room_settings(
         self, session: AsyncSession, tenant_id: str, agent_id: str, room_id: str
@@ -3678,26 +3701,33 @@ def with_directory(
 
 
 def _known_agent_registration(
-    definition: DefinitionV1, existing_metadata: dict[str, Any] | None
+    definition: DefinitionV1,
+    existing_metadata: dict[str, Any] | None,
+    *,
+    provider_changed: bool,
 ) -> tuple[KnownAgent, Any, dict[str, Any]]:
     """The known-agent spec, options and metadata a definition registers with.
 
     Options the definition does not speak to (Claude Code's `channels_enabled`,
-    say) keep whatever the agent already had. An agent already registered as
-    a different known type is refused rather than silently converted.
+    say) keep whatever the agent already had. A managed agent changing provider
+    (`provider_changed`) is registered as the new provider's type, with none
+    of the old type's options; any other agent registered as a different known
+    type (one being adopted) is refused rather than silently converted.
     """
     spec = provider_known_agent(definition.provider)
     known_type = spec.provider.known_agent_type
     metadata = dict(existing_metadata) if isinstance(existing_metadata, dict) else {}
     current_type = metadata.get("known_agent_type")
-    if current_type is not None and current_type != known_type:
+    if current_type is not None and current_type != known_type and not provider_changed:
         raise ManagementError(
             409,
             reason_codes.VALIDATION_ERROR,
             f"This agent is registered as {current_type!r}, which does not run "
             f"provider {definition.provider!r}.",
         )
-    current_options = metadata.get("known_agent_options")
+    current_options = (
+        metadata.get("known_agent_options") if current_type == known_type else None
+    )
     raw_options = dict(current_options) if isinstance(current_options, dict) else {}
     raw_options["auto_session"] = True
     raw_options["repo_dir"] = definition.directory

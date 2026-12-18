@@ -14,7 +14,9 @@ describe('AgentProfileActions', () => {
     );
     const turnOnButton = within(container).getByRole('button', { name: /turn on agent/i });
     expect(turnOnButton).not.toBeDisabled();
-    const moveButton = within(container).getByRole('button', { name: /move to another device/i });
+    const moveButton = within(container).getByRole('button', {
+      name: /change device or ai provider/i,
+    });
     expect(moveButton).not.toBeDisabled();
   });
 
@@ -29,7 +31,9 @@ describe('AgentProfileActions', () => {
     );
     const turnOffButton = within(container).getByRole('button', { name: /turn off agent/i });
     expect(turnOffButton).not.toBeDisabled();
-    const moveButton = within(container).getByRole('button', { name: /move to another device/i });
+    const moveButton = within(container).getByRole('button', {
+      name: /change device or ai provider/i,
+    });
     expect(moveButton).not.toBeDisabled();
   });
 
@@ -44,7 +48,9 @@ describe('AgentProfileActions', () => {
     );
     const turnOffButton = within(container).getByRole('button', { name: /turn off agent/i });
     expect(turnOffButton).toBeDisabled();
-    const moveButton = within(container).getByRole('button', { name: /move to another device/i });
+    const moveButton = within(container).getByRole('button', {
+      name: /change device or ai provider/i,
+    });
     expect(moveButton).toBeDisabled();
   });
 });
