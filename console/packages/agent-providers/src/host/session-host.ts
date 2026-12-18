@@ -94,7 +94,7 @@ export const hostInboxRecordSchema = z.discriminatedUnion('type', [
     compactions: z
       .array(
         z.object({
-          trigger: z.enum(['auto', 'manual']),
+          trigger: z.enum(['auto', 'manual', 'early']),
           tokensBefore: z.number().int().nonnegative().nullable(),
           tokensAfter: z.number().int().nonnegative().nullable(),
         })
@@ -131,6 +131,8 @@ const UNKNOWN_DELIVERY = 'Sent to the running turn; the agent may not have recei
 
 /** How long a turn's end waits for the provider to say how full its context is. */
 const CONTEXT_READ_MS = 3000;
+/** How long an early compaction waits after a turn for the provider to report the session ready. */
+const READY_AFTER_TURN_MS = 15_000;
 
 /** What a turn's end tells Switch beyond its status. */
 export type TurnEnd = {
@@ -186,6 +188,12 @@ export type HostSessionStart = {
    * that cannot be resumed is never quietly replaced by a new one.
    */
   importHistory?: boolean;
+  /**
+   * Compact the provider's context as soon as a turn ends with at least this
+   * many tokens in it, before the next turn starts. Null or absent leaves
+   * compaction to the provider.
+   */
+  compactAtTokens?: number | null;
   /**
    * Told each time the provider asks to run a connector's tool, before the
    * request is published, so a notice it raises comes ahead of the card.
@@ -285,6 +293,12 @@ export class HostedSession {
   private resetting = false;
   private resetPending = false;
   private decisionPending = false;
+  /** Compacting early between turns: the next turn waits for it. */
+  private compacting = false;
+  /** An early compaction left the context past the threshold; none is tried until it is under it. */
+  private earlyCompactionStalled = false;
+  /** Waiting for the provider to report the session ready after a turn, to compact early. */
+  private readonly readyWaiters = new Set<() => void>();
   private decisionCode = 'RESET_OUTCOME_UNKNOWN';
   private readonly unsubscribe: () => void;
   private readonly timer: ReturnType<typeof setInterval>;
@@ -820,6 +834,198 @@ export class HostedSession {
     await this.publish({ type: 'session.upsert', session: structuredClone(this.config.session) });
   }
 
+  /** Marks the session busy compacting and measures the context about to be compacted. */
+  private async startCompaction(): Promise<ContextFill | null> {
+    this.config.session.status = 'running';
+    await this.publish({
+      type: 'session.upsert',
+      session: structuredClone(this.config.session),
+    });
+    await this.publish({
+      type: 'notice',
+      level: 'info',
+      code: 'COMPACTION_STARTED',
+      message: 'Compacting provider context…',
+    });
+    return this.measureContext();
+  }
+
+  /**
+   * Has the provider compact its context, measured at `before`, and measures
+   * it again once every event the compaction raised is in. A compaction that
+   * fails, or whose outcome is unknown, faults the host.
+   */
+  private async compactContext(
+    before: ContextFill | null
+  ): Promise<{ before: ContextFill | null; after: ContextFill | null }> {
+    let timeout: ReturnType<typeof setTimeout>;
+    try {
+      await Promise.race([
+        this.adapter.compactSession!(this.config.session.sessionId),
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(
+            () => reject(new Error('Native compaction outcome is unknown after 180 seconds.')),
+            180000
+          );
+        }),
+      ]);
+      await this.eventSerial;
+      return { before, after: await this.measureContext() };
+    } catch (error) {
+      await this.fail(error);
+      throw error;
+    } finally {
+      clearTimeout(timeout!);
+    }
+  }
+
+  private async finishCompaction(after: ContextFill | null, message: string): Promise<void> {
+    await this.publish({ type: 'notice', level: 'info', code: 'COMPACTION_COMPLETED', message });
+    this.config.session.status = 'ready';
+    this.noteContext(after);
+    await this.publish({
+      type: 'session.upsert',
+      session: structuredClone(this.config.session),
+    });
+  }
+
+  /**
+   * After a turn: compacts early when the turn left the context at or past
+   * the agent's threshold, then starts the next turn. The compaction waits
+   * for the provider to say it is ready again, which some say only after the
+   * turn has ended; no turn starts in the meantime.
+   */
+  private async afterTurn(turnId: string, context: ContextFill | null): Promise<void> {
+    if (this.compactsEarly(context)) {
+      this.compacting = true;
+      try {
+        if (await this.settledReady()) await this.compactEarly(turnId, context!);
+      } finally {
+        this.compacting = false;
+      }
+    }
+    await this.runNext();
+  }
+
+  /**
+   * Whether the context a turn left is due an early compaction. One that
+   * did not bring the context under the threshold is not tried again until
+   * the context has been under it, so a threshold below what the session
+   * cannot shed does not compact after every turn.
+   */
+  private compactsEarly(context: ContextFill | null): boolean {
+    const threshold = this.config.compactAtTokens;
+    if (!threshold || !context) return false;
+    if (context.usedTokens < threshold) {
+      this.earlyCompactionStalled = false;
+      return false;
+    }
+    return (
+      !this.earlyCompactionStalled &&
+      this.config.session.capabilities.compact &&
+      Boolean(this.adapter.compactSession) &&
+      this.activeTurn === null &&
+      !this.compacting &&
+      !this.awaitingAnswer() &&
+      !this.shuttingDown &&
+      !this.stopped &&
+      !this.fault &&
+      !this.resetting &&
+      !this.decisionPending
+    );
+  }
+
+  /**
+   * Waits up to `READY_AFTER_TURN_MS` for the provider to report the session
+   * ready, and says whether it is, with nothing standing in the way of a
+   * compaction.
+   */
+  private async settledReady(): Promise<boolean> {
+    if (this.config.session.status !== 'ready') {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          this.readyWaiters.delete(done);
+          resolve();
+        };
+        timer = setTimeout(done, READY_AFTER_TURN_MS);
+        this.readyWaiters.add(done);
+      });
+    }
+    return (
+      this.config.session.status === 'ready' &&
+      this.activeTurn === null &&
+      !this.awaitingAnswer() &&
+      !this.shuttingDown &&
+      !this.stopped &&
+      !this.fault &&
+      !this.resetting &&
+      !this.decisionPending
+    );
+  }
+
+  private async compactEarly(turnId: string, context: ContextFill): Promise<void> {
+    const threshold = this.config.compactAtTokens!;
+    await this.startCompaction();
+    const { before, after } = await this.compactContext(context);
+    const stalled = after !== null && after.usedTokens >= threshold;
+    this.earlyCompactionStalled = stalled;
+    await this.finishCompaction(
+      after,
+      `Compacted the provider context early, past ${tokenCount(threshold)} tokens${compactedSize(before, after)}.`
+    );
+    if (stalled)
+      await this.publish({
+        type: 'notice',
+        level: 'warning',
+        code: 'EARLY_COMPACTION_STALLED',
+        message: `Compacting left ${tokenCount(after.usedTokens)} tokens in context, still past ${tokenCount(threshold)}; it is not compacted early again until it is under that.`,
+      });
+    await this.noteCompactedEarly(turnId, context, after);
+  }
+
+  /**
+   * Adds an early compaction to the turn that set it off, with the context it
+   * left, and reports the turn again: its summary says it, rather than a
+   * message of its own.
+   */
+  private async noteCompactedEarly(
+    turnId: string,
+    before: ContextFill,
+    after: ContextFill | null
+  ): Promise<void> {
+    const turn = this.snapshot().turns.find((entry) => entry.turnId === turnId);
+    if (!turn || this.shuttingDown || this.stopped || this.resetting) return;
+    const compactions = [
+      ...(this.compactions.get(turnId) ?? []),
+      {
+        trigger: 'early' as const,
+        tokensBefore: before.usedTokens,
+        tokensAfter: after?.usedTokens ?? null,
+      },
+    ];
+    const context = after ?? this.contexts.get(turnId) ?? null;
+    const usage = this.usage.get(turnId) ?? [];
+    const errorKind = this.errorKinds.get(turnId) ?? null;
+    await this.inbox.append({
+      type: 'finished',
+      commandId: turnId,
+      ...(errorKind !== null ? { errorKind } : {}),
+      ...(usage.length > 0 ? { usage } : {}),
+      ...(context ? { context } : {}),
+      compactions,
+    });
+    this.compactions.set(turnId, compactions);
+    if (context) this.contexts.set(turnId, context);
+    await this.publish({
+      type: 'turn.upsert',
+      turnId,
+      commandId: turn.commandId,
+      status: turn.status,
+    });
+  }
+
   private async refreshModels(): Promise<void> {
     const generation = ++this.modelGeneration;
     const compact =
@@ -1251,6 +1457,7 @@ export class HostedSession {
         this.decisionPending && body.type === 'session.reset' && session.status === 'error';
       if (
         this.activeTurn ||
+        this.compacting ||
         this.queue.length ||
         (session.status !== 'ready' && !decisionReset) ||
         this.snapshot().requests.some((r) => r.state === 'open' || r.state === 'submitting')
@@ -1317,49 +1524,11 @@ export class HostedSession {
       } else if (body.type === 'session.compact') {
         await this.inbox.append({ type: 'dispatched', commandId: command.commandId });
         this.dispatched.add(command.commandId);
-        this.config.session.status = 'running';
-        await this.publish({
-          type: 'session.upsert',
-          session: structuredClone(this.config.session),
-        });
-        await this.publish({
-          type: 'notice',
-          level: 'info',
-          code: 'COMPACTION_STARTED',
-          message: 'Compacting provider context…',
-        });
-        const before = await this.measureContext();
-        let timeout: ReturnType<typeof setTimeout>;
-        try {
-          await Promise.race([
-            this.adapter.compactSession!(session.sessionId),
-            new Promise<never>((_, reject) => {
-              timeout = setTimeout(
-                () => reject(new Error('Native compaction outcome is unknown after 180 seconds.')),
-                180000
-              );
-            }),
-          ]);
-          await this.eventSerial;
-          const after = await this.measureContext();
-          await this.publish({
-            type: 'notice',
-            level: 'info',
-            code: 'COMPACTION_COMPLETED',
-            message: `Provider context compaction completed${compactedSize(before, after)}. The transcript remains available.`,
-          });
-          this.config.session.status = 'ready';
-          this.noteContext(after);
-          await this.publish({
-            type: 'session.upsert',
-            session: structuredClone(this.config.session),
-          });
-        } catch (error) {
-          await this.fail(error);
-          throw error;
-        } finally {
-          clearTimeout(timeout!);
-        }
+        const { before, after } = await this.compactContext(await this.startCompaction());
+        await this.finishCompaction(
+          after,
+          `Provider context compaction completed${compactedSize(before, after)}. The transcript remains available.`
+        );
       } else if (body.type === 'session.model.set') {
         await this.inbox.append({ type: 'dispatched', commandId: command.commandId });
         this.dispatched.add(command.commandId);
@@ -1512,7 +1681,7 @@ export class HostedSession {
   private async queueMessage(command: Command): Promise<void> {
     if (command.body.type !== 'message.send') return;
     const turnId = command.commandId;
-    const wasQueued = this.activeTurn !== null || this.queue.length > 0;
+    const wasQueued = this.activeTurn !== null || this.compacting || this.queue.length > 0;
     await this.publish({
       type: 'turn.upsert',
       turnId,
@@ -1636,7 +1805,8 @@ export class HostedSession {
   }
 
   private async runNext(): Promise<void> {
-    if (this.activeTurn || this.shuttingDown || this.stopped || this.fault) return;
+    if (this.activeTurn || this.compacting || this.shuttingDown || this.stopped || this.fault)
+      return;
     const command = this.queue.shift();
     if (!command || command.body.type !== 'message.send') return;
     this.activeTurn = command.commandId;
@@ -2015,6 +2185,8 @@ export class HostedSession {
         code: 'STEERED_UNREAD',
         message: unreadSteeredNotice(event.unreadSteered),
       });
+    if (event.type === 'session.state.changed' && event.status !== 'running')
+      for (const wake of [...this.readyWaiters]) wake();
     if (event.type === 'turn.completed') {
       // Box mode: interrupted without anyone asking, so the provider was killed
       // under it, as when the whole box gets SIGTERM on a clean stop. Owe the
@@ -2036,8 +2208,9 @@ export class HostedSession {
         'provider'
       );
       this.activeTurn = null;
-      void this.runNext().catch((error: unknown) => this.fail(error));
-      await this.publishContext(this.contexts.get(event.turnId) ?? null);
+      const context = this.contexts.get(event.turnId) ?? null;
+      await this.publishContext(context);
+      void this.afterTurn(event.turnId, context).catch((error: unknown) => this.fail(error));
     }
   }
 

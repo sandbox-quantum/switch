@@ -402,6 +402,8 @@ export function forRoom(template: SharedHostConfig, roomId: string | null): Shar
   if (room.agentDefinition)
     next.start.input.agentDefinition = structuredClone(room.agentDefinition);
   else delete next.start.input.agentDefinition;
+  if (room.compactAtTokens === undefined) delete next.compactAtTokens;
+  else next.compactAtTokens = room.compactAtTokens;
   if (next.execution) {
     next.execution.codexConfig = room.codexConfig;
     next.execution.skill = room.skill;
@@ -424,6 +426,8 @@ export function withDefinitionOf(
   if (model) next.start.input.model = structuredClone(model);
   else delete next.start.input.model;
   next.start.input.runtimeMode = template.start.input.runtimeMode;
+  if (template.compactAtTokens === undefined) delete next.compactAtTokens;
+  else next.compactAtTokens = template.compactAtTokens;
   // The environment carries the provider login the agent signs in with: a
   // session created before a login was given, changed or withdrawn takes the
   // current one. Only the session's own id stays its own.

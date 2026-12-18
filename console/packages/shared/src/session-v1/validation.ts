@@ -154,7 +154,7 @@ const turn = z.strictObject({
   compactions: z
     .array(
       z.strictObject({
-        trigger: z.enum(['auto', 'manual']),
+        trigger: z.enum(['auto', 'manual', 'early']),
         tokensBefore: z.number().int().nonnegative().nullable(),
         tokensAfter: z.number().int().nonnegative().nullable(),
       })

@@ -101,7 +101,7 @@ export type SessionContext = { usedTokens: number; windowTokens: number | null; 
 export type TurnContext = { usedTokens: number; windowTokens: number | null };
 /** A compaction the provider made during a turn; sizes null where it does not say. */
 export type TurnCompaction = {
-  trigger: 'auto' | 'manual';
+  trigger: 'auto' | 'manual' | 'early';
   tokensBefore: number | null;
   tokensAfter: number | null;
 };

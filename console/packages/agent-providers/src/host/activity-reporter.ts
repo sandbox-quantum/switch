@@ -82,7 +82,7 @@ export type ActivityRow = {
   context?: { used_tokens: number; window_tokens: number | null };
   /** The compactions the provider made during the turn, on its own row once it has ended. */
   compactions?: {
-    trigger: 'auto' | 'manual';
+    trigger: 'auto' | 'manual' | 'early';
     tokens_before: number | null;
     tokens_after: number | null;
   }[];

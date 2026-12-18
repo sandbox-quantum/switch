@@ -37,6 +37,7 @@ from switch_core.providers.advanced_fields import (
     CLAUDE_FIELDS,
     CODEX_FIELDS,
     OPENCODE_FIELDS,
+    PI_FIELDS,
     AdvancedField,
 )
 
@@ -522,6 +523,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         id="pi",
         steers_mid_turn=True,
         label="Pi",
+        advanced_fields=PI_FIELDS,
         # Never Pi's own `/login`: it offers a Claude Pro or Max subscription.
         sign_in_command=None,
         flag=ADDITIONAL_AGENT_PROVIDERS,
