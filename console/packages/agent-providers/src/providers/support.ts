@@ -686,6 +686,19 @@ const GOOSE_PROVIDERS: Readonly<Partial<Record<ModelProvider, string>>> = {
   groq: 'openai',
 };
 
+/**
+ * Goose's own default host for each model provider it takes on a person's
+ * computer, set for a session whose login names no endpoint: Goose reads a
+ * variable before its `config.yaml`, so a host left there by `goose
+ * configure` (or another tool) doesn't take the given key elsewhere.
+ */
+const GOOSE_DEFAULT_HOSTS: Readonly<Partial<Record<ModelProvider, Record<string, string>>>> = {
+  anthropic: { ANTHROPIC_HOST: 'https://api.anthropic.com' },
+  openai: { OPENAI_HOST: 'https://api.openai.com', OPENAI_BASE_PATH: 'v1/chat/completions' },
+  google: { GOOGLE_HOST: 'https://generativelanguage.googleapis.com' },
+  openrouter: { OPENROUTER_HOST: 'https://openrouter.ai' },
+};
+
 /** The Bedrock models Goose 1.62 calls on Mantle by name rather than by the shape of their id. */
 const GOOSE_MANTLE_MODELS: readonly string[] = [
   'google.gemma-4-31b',
@@ -715,9 +728,13 @@ function gooseBoxModelRefusal(provider: ModelProvider, model: string): string | 
 /**
  * Goose has no account: it is the provider (`GOOSE_PROVIDER`), the model
  * (`GOOSE_MODEL`, which it will not start without) and that provider's key.
- * An endpoint for OpenAI is its host and the path of its chat completions.
- * The key is read from the environment only, never the keyring a headless
- * machine has none of.
+ * An endpoint for OpenAI is its host and the path of its chat completions;
+ * with none, the provider's own host is set (`GOOSE_DEFAULT_HOSTS`). The key
+ * is read from the environment only, never the keyring a headless machine
+ * has none of. On Bedrock, an endpoint set in the AWS environment or profile
+ * is ignored, so the key goes only to Bedrock in its region; an `AWS_REGION`
+ * or `AWS_PROFILE` in Goose's own `config.yaml` still wins, as Goose 1.62
+ * copies those over its environment before it reads them.
  */
 export const GOOSE_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,
@@ -745,7 +762,7 @@ export const GOOSE_SUPPORT: ProviderSupport = {
     const login = modelKeyOf(given);
     if (login.provider === 'vertex' || login.provider === 'groq')
       throw new Error(offTheBox('Goose', GOOSE_SUPPORT, login.provider));
-    const endpoint: Record<string, string> = {};
+    const endpoint: Record<string, string> = { ...GOOSE_DEFAULT_HOSTS[login.provider] };
     if (login.baseUrl && login.provider === 'anthropic') endpoint.ANTHROPIC_HOST = login.baseUrl;
     if (login.baseUrl && login.provider === 'openai') {
       const url = new URL(login.baseUrl);
@@ -755,7 +772,7 @@ export const GOOSE_SUPPORT: ProviderSupport = {
     }
     const key =
       login.provider === 'amazon-bedrock'
-        ? bedrock(login)
+        ? { ...bedrock(login), AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: 'true' }
         : { [GOOSE_KEYS[login.provider]!]: login.key };
     return {
       GOOSE_PROVIDER: GOOSE_PROVIDERS[login.provider]!,
@@ -1132,6 +1149,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'CLAUDE_CODE_SKIP_BEDROCK_AUTH',
   'ANTHROPIC_BEDROCK_BASE_URL',
   'AWS_ENDPOINT_URL_BEDROCK_RUNTIME',
+  'AWS_IGNORE_CONFIGURED_ENDPOINT_URLS',
   'AWS_EC2_METADATA_DISABLED',
   'AWS_BEDROCK_FORCE_HTTP1',
   CLINE_GATEWAY_SETTINGS,

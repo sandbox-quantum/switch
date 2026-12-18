@@ -354,6 +354,7 @@ describe("each CLI's variables for a model provider key", () => {
       GOOSE_DISABLE_KEYRING: '1',
       AWS_BEARER_TOKEN_BEDROCK: KEY,
       AWS_REGION: 'eu-central-1',
+      AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: 'true',
     });
     expect(
       providerLoginEnvironment(
@@ -361,6 +362,34 @@ describe("each CLI's variables for a model provider key", () => {
         given('goose', { provider: 'google', key: KEY, model: 'gemini-3-pro' })
       )
     ).toMatchObject({ GOOSE_PROVIDER: 'google', GOOGLE_API_KEY: KEY });
+  });
+
+  it('Goose: a login with no endpoint sets its provider’s own host, over one left in config.yaml', () => {
+    const env = (provider: 'anthropic' | 'openai' | 'google' | 'openrouter') =>
+      providerLoginEnvironment('/root', given('goose', { provider, key: KEY, model: 'm' }));
+    expect(env('anthropic')).toMatchObject({ ANTHROPIC_HOST: 'https://api.anthropic.com' });
+    expect(env('openai')).toMatchObject({
+      OPENAI_HOST: 'https://api.openai.com',
+      OPENAI_BASE_PATH: 'v1/chat/completions',
+    });
+    expect(env('google')).toMatchObject({
+      GOOGLE_HOST: 'https://generativelanguage.googleapis.com',
+    });
+    expect(env('openrouter')).toMatchObject({ OPENROUTER_HOST: 'https://openrouter.ai' });
+    // Only the chosen provider's host: the others are never read.
+    expect(env('anthropic').OPENAI_HOST).toBeUndefined();
+    // An endpoint of the login's own still wins.
+    expect(
+      providerLoginEnvironment(
+        '/root',
+        given('goose', {
+          provider: 'anthropic',
+          key: KEY,
+          model: 'm',
+          baseUrl: 'https://llm.example.test',
+        })
+      )
+    ).toMatchObject({ ANTHROPIC_HOST: 'https://llm.example.test' });
   });
 
   it('Goose on a box: the model provider’s usual model where the login names none', () => {
