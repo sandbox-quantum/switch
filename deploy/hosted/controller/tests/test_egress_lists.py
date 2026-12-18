@@ -2016,3 +2016,50 @@ def test_c1_an_unchanged_pass_over_ten_thousand_boxes_reads_and_hashes_nothing(l
     second = reconcile_once(kube, boxes, PROXY, layout=layout, cache=cache)
     assert kube.reads == [] and hashes["n"] == 0 and second.logins_read == 0
     assert kube.writes == []
+
+
+def test_c1_each_pass_logs_its_time_as_structured_fields(caplog):
+    """The controller has no metrics client: the pass time goes out as fixed key=value fields in the pass's log line,
+    and as `extra` on the record for a structured handler."""
+    from switch_hosted_controller.egress_lists import LoginCache
+
+    kube = FakeKube({"agents-user-ada": {}})
+    with caplog.at_level(logging.INFO, logger="switch_hosted_controller.egress_lists"):
+        reconcile_once(kube, [BoxEgress("agents-user-ada", ())], PROXY, cache=LoginCache())
+    (record,) = [r for r in caplog.records if "egress_pass_seconds=" in r.getMessage()]
+    assert re.search(
+        r"egress_pass_seconds=\d+\.\d{3} egress_logins_read=1 egress_boxes=1", record.getMessage()
+    )
+    assert record.egress_logins_read == 1 and record.egress_boxes == 1  # type: ignore[attr-defined]
+    assert isinstance(record.egress_pass_seconds, float)  # type: ignore[attr-defined]
+
+
+def test_while_holding_a_map_not_read_whole_takes_no_login_out(caplog):
+    """Removals while egress holds happen only on a box map and box-removals read whole (`require_complete`): a list
+    read in part makes the load fail, so the pass, and its removals, never run, and no live box loses its login."""
+    from switch_hosted_controller import egress_lists, list_shards
+
+    kube = FakeKube({"agents-user-ada": {}, "agents-user-bo": {}})
+    boxes = [BoxEgress("agents-user-ada", ()), BoxEgress("agents-user-bo", ())]
+    reconcile_once(kube, boxes, PROXY, layout="sharded")
+    kube.squid_reads_data = None  # the shards hold logins, squid's word gone: egress holds
+    before = (kube.passwd_text, [dict(s or {}) for s in kube.shards])
+    kube.writes.clear()
+
+    def incomplete():  # type: ignore[no-untyped-def]
+        raise list_shards.ListIncomplete(
+            "box-map"
+        )  # past its seal, a shard this account can't read
+
+    clock = {"now": 0.0}
+    egress_lists.run(
+        kube,
+        incomplete,
+        PROXY,
+        stop=lambda: clock["now"] >= 30,
+        sleep=lambda s: clock.__setitem__("now", clock["now"] + s),
+        clock=lambda: clock["now"],
+    )
+    assert kube.writes == []
+    assert (kube.passwd_text, [dict(s or {}) for s in kube.shards]) == before
+    assert "refused, nothing changed" in caplog.text

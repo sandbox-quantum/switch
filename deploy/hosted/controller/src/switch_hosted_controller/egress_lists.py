@@ -1462,14 +1462,26 @@ def _reconcile_pass(
         "changed" if result.passwd_changed else "unchanged",
     ]
     if cache is not None:
+        # The pass time as fixed key=value fields (and `extra`, for a structured log handler): the controller has no
+        # metrics client, so this line is the measure of how long a new box waits for its login.
         logger.info(
             "Egress (%s layout): %d boxes, %d logins made, %d skipped, %d files changed, passwords %s, "
-            "%d login shards changed, %d logins read, in %.1fs",
+            "%d login shards changed, %d logins read, in %.1fs; egress_pass_seconds=%.3f egress_logins_read=%d"
+            " egress_boxes=%d",
             layout,
             *summary,
             result.shards_changed,
             result.logins_read,
             result.seconds,
+            result.seconds,
+            result.logins_read,
+            result.boxes,
+            extra={
+                "egress_pass_seconds": round(result.seconds, 3),
+                "egress_logins_read": result.logins_read,
+                "egress_boxes": result.boxes,
+                "egress_layout": layout,
+            },
         )
     elif layout == LAYOUT_PER_BOX:
         logger.info(
