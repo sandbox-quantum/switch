@@ -2181,7 +2181,9 @@ it.each([0, 1])(
     const openStream: OpenAgentStream = Object.assign(
       (deps: AgentStreamDeps) => openSwitchStream(deps),
       {
-        openSecret: Object.assign(() => 'example-secret-value', { controllerId: 'controller-1' }),
+        openSecret: Object.assign(async () => 'example-secret-value', {
+          controllerId: 'controller-1',
+        }),
       }
     );
 
@@ -2288,7 +2290,9 @@ it('hands a running session a secret given after it started, records it, and sto
   hosts.busy(session.sessionRoot, false);
   const openStream: OpenAgentStream = Object.assign(
     (deps: AgentStreamDeps) => openSwitchStream(deps),
-    { openSecret: Object.assign(() => 'example-live-value', { controllerId: 'controller-1' }) }
+    {
+      openSecret: Object.assign(async () => 'example-live-value', { controllerId: 'controller-1' }),
+    }
   );
   const abort = new AbortController();
   const run = runAgentHost(

@@ -206,7 +206,9 @@ describe('giving an agent a secret', () => {
         machineId: 'controller-1',
       })
     ).toEqual({ state: 'refused', reason: CANNOT_DELIVER_SECRETS });
-    await expect(give(input())).rejects.toThrow('This machine cannot deliver secrets yet');
+    await expect(give(input())).rejects.toThrow(
+      "This machine's agent controller is too old to deliver secrets"
+    );
     expect(mocks.createAgentSecret).not.toHaveBeenCalled();
     expect(mocks.putAgentSecretGrant).not.toHaveBeenCalled();
   });

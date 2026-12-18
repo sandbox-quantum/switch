@@ -1039,9 +1039,9 @@ export type OpenAgentStream = ((deps: AgentStreamDeps) => AgentEventStream) & {
   /** A host in the controller's own process: the controller's box valve, directly. */
   boxValve?: BoxValve;
   /**
-   * A host in the controller's own process: opens the agent's secrets with
-   * the controller's key, which never leaves that process. Absent elsewhere,
-   * where a session cannot be given its secrets.
+   * Opens the agent's secrets with the controller's key, which never leaves
+   * the controller's process: directly for a host in that process, or over
+   * its hub. Absent elsewhere, where a session cannot be given its secrets.
    */
   openSecret?: SecretOpener;
 };

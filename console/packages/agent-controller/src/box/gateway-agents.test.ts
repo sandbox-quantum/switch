@@ -136,6 +136,7 @@ const ensure = (
     runtime,
     relay,
     log: silentLogger,
+    controllerId: 'controller-1',
     box: { front: (id, current, saved) => resolveGateway(id, owner, current, saved, gw) },
   });
 

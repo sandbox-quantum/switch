@@ -17,6 +17,7 @@ import { PROVIDER_RUNTIMES, providerRuntime } from '../providers/registry';
 import {
   executionEnvironment,
   prepareSharedConfig,
+  readSharedCredentials,
   sessionServiceGrants,
   servicesUnavailableNotice,
   sharedConfigSchema,
@@ -220,6 +221,32 @@ it('gives the provider the host’s own MCP server and no Switch identity', asyn
     expect(prepared.input.env).toEqual({ CONFIGURED: 'yes' });
     // The host itself still reports to Switch as the agent.
     expect(prepared).toMatchObject({ agentApiUrl: 'https://switch.test', token: 'agent-token' });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('reads the controller that opens secrets over the hub, and a file without one as before', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
+  try {
+    const credentialsPath = join(root, 'credentials.json');
+    const config = {
+      session: { agentId: 'agent' },
+      execution: { credentialsPath },
+    } as unknown as Parameters<typeof readSharedCredentials>[0];
+    const env = {
+      SWITCH_API_ENDPOINT: 'http://127.0.0.1:4321',
+      SWITCH_API_TOKEN: 'swlr_placeholder',
+      SWITCH_AGENT_ID: 'agent',
+      SWITCH_AGENT_HUB: 'ws://127.0.0.1:4321/hub',
+    };
+    await writeFile(
+      credentialsPath,
+      JSON.stringify({ env: { ...env, SWITCH_CONTROLLER_ID: 'controller-1' } })
+    );
+    expect((await readSharedCredentials(config)).SWITCH_CONTROLLER_ID).toBe('controller-1');
+    await writeFile(credentialsPath, JSON.stringify({ env }));
+    expect(await readSharedCredentials(config)).toEqual(env);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

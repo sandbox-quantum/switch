@@ -9,6 +9,10 @@ import {
   type HubClientMessage,
   hubClientMessageSchema,
   type HubServerMessage,
+  type SealedLogin,
+  sealedLoginSchema,
+  type SecretScope,
+  secretScopeSchema,
 } from '@switch-console/agent-providers';
 import { type RawData, type WebSocket, WebSocketServer } from 'ws';
 import type { AgentHub } from './agent-hub';
@@ -107,6 +111,16 @@ export class HubSocket {
       onTicketRefused?: (agentId: string, reason: string) => void;
       /** A ticketed hello taken: the host is up. */
       onTicketTaken?: (agentId: string) => void;
+      /**
+       * Opens one of `agentId`'s secrets with the controller's key, for an
+       * agent host that asks (`open_secret`); the agent is the one the
+       * upgrade names, never one the message does. Without it, every ask is
+       * answered that this hub opens none.
+       */
+      openSecret?: (
+        agentId: string,
+        grant: { scope: SecretScope; sealed: SealedLogin }
+      ) => Promise<string>;
     }
   ) {
     this.server = new WebSocketServer({
@@ -375,10 +389,39 @@ export class HubSocket {
         else call?.reject(new Error(message.error));
         return;
       }
+      if (message.type === 'open_secret') {
+        void openSecret(message);
+        return;
+      }
       entry.stream.replacePlacements(message.placements).then(
         ({ refusedRooms }) => send({ type: 'result', id: message.id, refusedRooms }),
         (error: unknown) => send({ type: 'result', id: message.id, error: errorMessage(error) })
       );
+    };
+
+    /** Answers one `open_secret`: the value, or why it did not open. The value is never logged. */
+    const openSecret = async (message: HubClientMessage & { type: 'open_secret' }) => {
+      const { id } = message;
+      const scope = secretScopeSchema.safeParse(message.scope);
+      const sealed = sealedLoginSchema.safeParse(message.sealed);
+      if (!this.deps.openSecret)
+        return send({ type: 'secret', id, error: 'this agent controller opens no secrets' });
+      if (!scope.success || !sealed.success)
+        return send({ type: 'secret', id, error: 'the secret it was asked to open is malformed' });
+      try {
+        const value = await this.deps.openSecret(agentId, {
+          scope: scope.data,
+          sealed: sealed.data,
+        });
+        send({ type: 'secret', id, value } satisfies HubServerMessage);
+      } catch (error) {
+        log.warn('Did not open a secret an agent host asked for', {
+          agentId,
+          secret: scope.data.name,
+          error: errorMessage(error),
+        });
+        send({ type: 'secret', id, error: errorMessage(error) } satisfies HubServerMessage);
+      }
     };
 
     ws.on('message', receive);

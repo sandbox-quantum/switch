@@ -121,6 +121,8 @@ type UnitState = { activeState: string; result: string; mainPid: number };
  * against its schema, and never run.
  */
 export class SystemdRuntime implements AgentRuntime {
+  /** Each agent's unit ends its sessions with it, so the controller opens their secrets over the hub. */
+  readonly hubSecrets = true;
   private readonly names: ReturnType<typeof separateUserNames>;
   private readonly bundle: LaunchedBundle;
 
