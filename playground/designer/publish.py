@@ -26,7 +26,9 @@ def item_ref(token: str) -> str:
     parts = token.split(".")
     if len(parts) != 3 or parts[0] != "v1":
         sys.exit("That is not a pass from Switch: ask get_item_pass for one.")
-    payload = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+    payload = json.loads(
+        base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4))
+    )
     if payload.get("access") != "write":
         sys.exit('That pass is for reading: ask get_item_pass with access "write".')
     return payload["ref"]
@@ -47,9 +49,13 @@ def zipped(folder: Path) -> bytes:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Publish a design to the design store.")
+    parser = argparse.ArgumentParser(
+        description="Publish a design to the design store."
+    )
     parser.add_argument("--url", required=True, help="the url get_item_pass answered")
-    parser.add_argument("--pass", dest="token", required=True, help="a write pass from get_item_pass")
+    parser.add_argument(
+        "--pass", dest="token", required=True, help="a write pass from get_item_pass"
+    )
     parser.add_argument("folder", type=Path, help="the folder with the built page")
     args = parser.parse_args()
     body = zipped(args.folder)
@@ -57,7 +63,10 @@ def main() -> None:
         f"{args.url.rstrip('/')}/items/{item_ref(args.token)}/versions",
         data=body,
         method="POST",
-        headers={"Authorization": f"Bearer {args.token}", "Content-Type": "application/zip"},
+        headers={
+            "Authorization": f"Bearer {args.token}",
+            "Content-Type": "application/zip",
+        },
     )
     try:
         with urllib.request.urlopen(request, timeout=60) as response:
@@ -67,7 +76,9 @@ def main() -> None:
         sys.exit(f"The design store refused the upload ({error.code}): {detail}")
     except urllib.error.URLError as error:
         sys.exit(f"Could not reach the design store at {args.url}: {error.reason}")
-    print(f"Published version {answer['version']} ({answer['files']} files, {answer['bytes']} bytes).")
+    print(
+        f"Published version {answer['version']} ({answer['files']} files, {answer['bytes']} bytes)."
+    )
 
 
 if __name__ == "__main__":

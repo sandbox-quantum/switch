@@ -23,6 +23,7 @@
     "edit_role",
     "get_advanced_config",
     "get_agent_detail",
+    "get_item_pass",
     "get_my_context",
     "get_role_detail",
     "get_room_detail",
@@ -46,6 +47,7 @@
     "list_references",
     "list_roles",
     "list_room_groups",
+    "list_room_items",
     "list_room_schedules",
     "list_rooms",
     "list_service_resources",
@@ -135,6 +137,11 @@
     },
     {
       "route": "DELETE /gateway/chats/{room_id}/hidden",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "DELETE /gateway/chats/{room_id}/items/{item_id}",
       "auth": "session",
       "flags": []
     },
@@ -263,6 +270,11 @@
     },
     {
       "route": "DELETE /gateway/packages/{package_id}/references/{reference_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "DELETE /gateway/plugins/{slug}",
       "auth": "session",
       "flags": []
     },
@@ -575,6 +587,11 @@
     },
     {
       "route": "GET /gateway/chats/{room_id}/commands",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/chats/{room_id}/items",
       "auth": "session",
       "flags": []
     },
@@ -928,6 +945,11 @@
     },
     {
       "route": "GET /gateway/packages/{package_id}/rooms",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/plugins",
       "auth": "session",
       "flags": []
     },
@@ -1576,6 +1598,16 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/chats/{room_id}/items",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/chats/{room_id}/items/{item_id}/pass",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/chats/{room_id}/members",
       "auth": "session",
       "flags": []
@@ -1978,6 +2010,16 @@
     },
     {
       "route": "POST /gateway/packages/{package_id}/references/{reference_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/plugins",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/plugins/{slug}/secret",
       "auth": "session",
       "flags": []
     },
