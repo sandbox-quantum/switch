@@ -5,6 +5,7 @@ import type { RuntimeMode } from '../adapter';
 import { cliVersionAtLeast } from '../cli-flag';
 import { explainCopilotFailure } from './org-policy';
 import { checkCopilotSignIn, COPILOT_LOGIN, verifyCopilotSignIn } from './sign-in';
+import { withGitHubTokenExpiry } from './token-expiry';
 
 /**
  * The `allow_all` session option to set for a runtime mode. It is Copilot's
@@ -106,8 +107,9 @@ export const copilotAcp: AcpProviderHooks = {
   // and with a custom provider too, so the handshake cannot tell.
   checkSignIn: checkCopilotSignIn,
   // A token in the environment is taken as given and one in the keychain
-  // can't be read, so a given or rechecked login is tried with a prompt.
-  verifySignIn: verifyCopilotSignIn,
+  // can't be read, so a given or rechecked login is tried with a prompt; a
+  // given token that signs in has its expiry asked of GitHub.
+  verifySignIn: async (input) => withGitHubTokenExpiry(await verifyCopilotSignIn(input), input.env),
   // Copilot's session modes are workflows (agent, plan, autopilot) and an ACP
   // session starts in agent mode, so none is set. Its permission level is the
   // `allow_all` session option: auto mode is its Assisted review, and Switch

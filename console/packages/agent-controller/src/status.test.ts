@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import {
+  bedrockLoginCredential,
   generateSealingKeyPair,
   providerRuntimeIds,
   providerUnsupportedReason,
@@ -902,7 +903,7 @@ describe('ProviderStatuses with logins given to the machine', () => {
   function sealedAnswer(
     credential: string,
     revision = 1,
-    kind: 'setup-token' | 'vertex' | 'auth-json' | 'api-key' = 'setup-token',
+    kind: 'setup-token' | 'vertex' | 'auth-json' | 'api-key' | 'bedrock' = 'setup-token',
     provider: 'claude' | 'codex' | 'opencode' | 'antigravity' = 'claude'
   ): SealedLoginResponse {
     return {
@@ -1494,6 +1495,102 @@ describe('ProviderStatuses with logins given to the machine', () => {
     });
     runtime.loginReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
     expect((await statuses.check('claude')).auth_problem).toBeUndefined();
+  });
+
+  describe('a given login that expires by itself', () => {
+    /** A short-term Bedrock API key's shape, signed at `signed` for `seconds`: a placeholder, signed by nothing. */
+    const shortTermKey = (signed: string, seconds: number) =>
+      `bedrock-api-key-${Buffer.from(
+        `bedrock.amazonaws.com/?Action=CallWithBearerToken&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=${signed}&X-Amz-Expires=${seconds}&X-Amz-SignedHeaders=host&X-Amz-Signature=placeholder&Version=1`
+      ).toString('base64')}`;
+    const bedrock = (key: string) =>
+      sealedAnswer(bedrockLoginCredential({ key, region: 'eu-west-1' }), 2, 'bedrock');
+
+    it('says when a short-term Bedrock key stops working, beside "signed in"', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      answer = bedrock(shortTermKey('20260101T080000Z', 43_200));
+      const statuses = build(runtime);
+      const status = await statuses.check('claude');
+      expect(status).toMatchObject({ auth: 'ok', auth_source: 'sealed' });
+      expect(status.auth_problem).toContain('stops working by 2026-01-01 20:00 UTC');
+      expect(status.auth_problem).toContain('Give a long-term key');
+      expect(await statuses.givenLogin('claude')).not.toBeNull();
+    });
+
+    it('reads one past its expiry as expired, and gives it to no agent', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      answer = bedrock(shortTermKey('20251231T200000Z', 43_200));
+      const statuses = build(runtime);
+      const status = await statuses.check('claude');
+      expect(status).toMatchObject({
+        auth: 'expired',
+        auth_source: 'sealed',
+        reason: 'provider_login_expired',
+      });
+      expect(status.auth_problem).toBe(
+        'The claude login given to this machine has expired: its short-term Bedrock API key stopped working by 2026-01-01 08:00 UTC. Give it a new key, or a long-term one.'
+      );
+      expect(await statuses.givenLogin('claude')).toBeNull();
+    });
+
+    it('reads one past its expiry as expired, saying when, though its check refused it too', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      runtime.loginReadiness = {
+        status: 'unauthenticated',
+        message: 'Bearer Token has expired',
+        models: [],
+      };
+      answer = bedrock(shortTermKey('20251231T200000Z', 43_200));
+      const status = await build(runtime).check('claude');
+      expect(status).toMatchObject({ auth: 'expired', reason: 'provider_login_expired' });
+      expect(status.auth_problem).toContain('stopped working by 2026-01-01 08:00 UTC');
+    });
+
+    it('does not ask the box’s check about one past its expiry', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      answer = bedrock(shortTermKey('20251231T200000Z', 43_200));
+      const asked: string[] = [];
+      const statuses = buildBox(runtime, async (login) => {
+        asked.push(login.provider);
+        return 'ok';
+      });
+      expect(await statuses.check('claude')).toMatchObject({ auth: 'expired' });
+      expect(asked).toEqual([]);
+    });
+
+    it('says nothing of a long-term Bedrock key, which says no expiry', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      answer = bedrock('ABSK-placeholder-long-term-key');
+      expect((await build(runtime).check('claude')).auth_problem).toBeUndefined();
+    });
+
+    it('says when a login expires where its check learned it, and reads it expired after', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      runtime.loginReadiness = {
+        status: 'authenticated',
+        message: 'Signed in.',
+        models: [],
+        expiresAt: '2026-02-01T00:00:00.000Z',
+      };
+      answer = sealedAnswer('sk-ant-oat-given', 3);
+      expect(await build(runtime).check('claude')).toMatchObject({
+        auth: 'ok',
+        auth_problem: 'This login expires at 2026-02-01 00:00 UTC.',
+      });
+      runtime.loginReadiness = { ...runtime.loginReadiness, expiresAt: '2025-12-01T00:00:00.000Z' };
+      expect(await build(runtime).check('claude')).toMatchObject({
+        auth: 'expired',
+        reason: 'provider_login_expired',
+        auth_problem:
+          'The claude login given to this machine has expired: it expired at 2025-12-01 00:00 UTC. Give it a new one.',
+      });
+    });
   });
 
   it('uses a given Vertex AI login once Claude signs in with it', async () => {

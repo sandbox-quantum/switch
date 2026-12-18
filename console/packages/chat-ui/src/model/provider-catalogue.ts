@@ -219,7 +219,7 @@ const API_KEY_HINTS: Record<string, string> = {
   junie:
     'Paste a Junie API key, made at junie.jetbrains.com/cli, or give your organisation’s JetBrains service account (AI Seats, from JetBrains Console): its client ID and secret, and a workspace ID if it is not the account’s default. Its use is billed to that key or account.',
   copilot:
-    'Paste a fine-grained GitHub personal access token with the Copilot Requests permission, made at github.com/settings/personal-access-tokens. Copilot then uses your own Copilot plan.',
+    'Paste a fine-grained GitHub personal access token with the Copilot Requests permission, made at github.com/settings/personal-access-tokens, or a GitHub OAuth token (gho_…), such as `gh auth token` prints. A classic token (ghp_…) is refused. Copilot then uses your own Copilot plan.',
   cline: 'Paste a Cline API key, made in your Cline account at app.cline.bot.',
   kiro: 'Paste a Kiro API key (ksk_…), made at app.kiro.dev. Only paid Kiro plans (Pro, Pro+, Pro Max and Power) have API keys. A Kiro login already stored on the machine is used instead of the key: run kiro-cli logout there first.',
   'deepseek-harness':
@@ -244,6 +244,8 @@ const MODEL_KEY_HINTS: Record<string, string> = {
  * on. Qwen's are on OpenAI-compatible endpoints (Qwen Code's own list).
  */
 const MODEL_KEY_ENDPOINT_HINTS: Record<string, string> = {
+  cline:
+    'An Anthropic or OpenAI endpoint of your own also works: name the model as that endpoint serves it.',
   qwen: 'For Qwen models, pick OpenAI and give an Alibaba Cloud Model Studio or QwenCloud key with that service’s endpoint, such as https://dashscope-intl.aliyuncs.com/compatible-mode/v1 or https://maas.qwencloudapi.com/compatible-mode/v1.',
 };
 
@@ -351,7 +353,7 @@ const BROWSER_HINTS: Record<string, string> = {
   claude:
     'Sign in with your Claude account on the page that opens. Claude then shows a code: paste it here.',
   codex:
-    'Sign in with your ChatGPT account on a page that opens in a new tab, and type in the code shown here.',
+    'Sign in with your ChatGPT account on a page that opens in a new tab, and type in the code shown here. Device code sign-in must be turned on first: in your ChatGPT security settings, or by your workspace admin.',
   opencode:
     'Sign in with your ChatGPT account on a page that opens in a new tab, and type in the code shown here. OpenCode then uses your ChatGPT subscription.',
   cursor:
@@ -488,7 +490,7 @@ export function loginHint(
   if (namedGrokBuild(provider, name))
     return 'Paste an xAI API key (`xai-…`, made at console.x.ai), or a Cursor API key for a machine with Cursor’s older CLI.';
   if (provider === 'cursor')
-    return 'Paste a Cursor API key, made in the Cursor dashboard under API Keys, or a team service account’s key (Enterprise: Settings → API Keys → Service Accounts), billed to your team’s usage.';
+    return 'Paste a Cursor API key, made in the Cursor dashboard under Settings → API Keys, or a team service account’s key (Enterprise: Settings → API Keys → Service Accounts), billed to your team’s usage.';
   return `Paste a ${name} API key.`;
 }
 

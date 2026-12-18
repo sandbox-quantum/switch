@@ -474,6 +474,110 @@ describe("each CLI's variables for a model provider key", () => {
     ).toMatchObject({ ANTHROPIC_HOST: 'https://llm.example.test' });
   });
 
+  it('xAI and Groq on a machine of the person’s own: each CLI’s own provider of them', () => {
+    const own = (provider: string, login: Parameters<typeof modelKeyLoginCredential>[0]) =>
+      providerLoginEnvironment('/root', given(provider, login));
+    // Goose's own Groq provider, not OpenAI at Groq's path as on a box: it needs no host.
+    expect(own('goose', { provider: 'groq', key: KEY, model: 'openai/gpt-oss-120b' })).toEqual({
+      GOOSE_PROVIDER: 'groq',
+      GOOSE_MODEL: 'openai/gpt-oss-120b',
+      GOOSE_DISABLE_KEYRING: '1',
+      GROQ_API_KEY: KEY,
+    });
+    expect(own('goose', { provider: 'xai', key: KEY, model: 'grok-4.5' })).toEqual({
+      GOOSE_PROVIDER: 'xai',
+      GOOSE_MODEL: 'grok-4.5',
+      GOOSE_DISABLE_KEYRING: '1',
+      XAI_API_KEY: KEY,
+    });
+    expect(own('pi', { provider: 'xai', key: KEY })).toMatchObject({
+      XAI_API_KEY: KEY,
+      GROQ_API_KEY: '',
+      OPENAI_API_KEY: '',
+      [PI_LOGIN_PROVIDER]: 'xai',
+    });
+    expect(own('pi', { provider: 'groq', key: KEY, model: 'openai/gpt-oss-120b' })).toMatchObject({
+      GROQ_API_KEY: KEY,
+      XAI_API_KEY: '',
+      [PI_LOGIN_MODEL]: 'groq/openai/gpt-oss-120b',
+    });
+    expect(own('cline', { provider: 'xai', key: KEY })).toEqual({
+      CLINE_API_KEY: KEY,
+      CLINE_PROVIDER: 'xai',
+      CLINE_MODEL: '',
+      SWITCH_CLINE_PROVIDER_SETTINGS: '',
+    });
+    expect(own('cline', { provider: 'groq', key: KEY })).toMatchObject({ CLINE_PROVIDER: 'groq' });
+    expect(own('junie', { provider: 'xai', key: KEY, model: 'grok-4.5' })).toEqual({
+      JUNIE_API_KEY: '',
+      JUNIE_GROK_API_KEY: KEY,
+      JUNIE_LLM_PROVIDER: 'xai',
+      JUNIE_MODEL: 'grok-4.5',
+    });
+    for (const cli of ['goose', 'pi', 'cline'])
+      expect(providerRuntime(cli).modelKey?.providers, cli).toEqual(
+        expect.arrayContaining(['xai', 'groq'])
+      );
+    expect(providerRuntime('junie').modelKey?.providers).toContain('xai');
+  });
+
+  it('Cline: an endpoint of the person’s own in the settings file its launch writes', () => {
+    const own = (login: Parameters<typeof modelKeyLoginCredential>[0]) =>
+      providerLoginEnvironment('/root', given('cline', login));
+    const compatible = own({
+      provider: 'openai',
+      key: KEY,
+      model: 'qwen3-coder',
+      baseUrl: 'https://llm.example.test/v1/',
+    });
+    // Cline's OpenAI Compatible provider, which runs any model the endpoint serves.
+    expect(compatible).toMatchObject({
+      CLINE_API_KEY: KEY,
+      CLINE_PROVIDER: 'openai-compatible',
+      CLINE_MODEL: 'qwen3-coder',
+    });
+    expect(JSON.parse(compatible.SWITCH_CLINE_PROVIDER_SETTINGS!)).toEqual({
+      provider: 'openai-compatible',
+      model: 'qwen3-coder',
+      baseUrl: 'https://llm.example.test/v1',
+    });
+    // Anthropic's endpoint as its SDK takes it; Cline's client takes it at /v1. No key in it.
+    const anthropic = own({
+      provider: 'anthropic',
+      key: KEY,
+      baseUrl: 'https://proxy.example.test',
+    });
+    expect(anthropic.CLINE_PROVIDER).toBe('anthropic');
+    expect(JSON.parse(anthropic.SWITCH_CLINE_PROVIDER_SETTINGS!)).toEqual({
+      provider: 'anthropic',
+      baseUrl: 'https://proxy.example.test/v1',
+    });
+    expect(anthropic.SWITCH_CLINE_PROVIDER_SETTINGS).not.toContain(KEY);
+    // Without one, blank: an endpoint given before does not stay.
+    expect(own({ provider: 'openai', key: KEY })).toMatchObject({
+      CLINE_PROVIDER: 'openai-native',
+      SWITCH_CLINE_PROVIDER_SETTINGS: '',
+    });
+    expect(providerRuntime('cline').modelKey?.baseUrl).toBe(true);
+  });
+
+  it('Pi on a box: offline, as the box lets it reach no catalogue host, but on OpenRouter', () => {
+    const onBox = (provider: 'anthropic' | 'openrouter' | 'groq') =>
+      PI_SUPPORT.gatewayModelKeyEnvironment!({
+        provider,
+        endpoint: 'http://127.0.0.1:41000',
+        token: 'gateway-token-placeholder',
+      });
+    expect(onBox('anthropic').PI_OFFLINE).toBe('1');
+    expect(onBox('groq').PI_OFFLINE).toBe('1');
+    // OpenRouter's catalogue is the key's own model list, which the gateway fronts.
+    expect(onBox('openrouter')).not.toHaveProperty('PI_OFFLINE');
+    // Off the box Pi refreshes its catalogue as it does by itself.
+    expect(
+      providerLoginEnvironment('/root', given('pi', { provider: 'anthropic', key: KEY }))
+    ).not.toHaveProperty('PI_OFFLINE');
+  });
+
   it('Goose on a box: the model provider’s usual model where the login names none', () => {
     const onBox = (provider: 'anthropic' | 'xai' | 'amazon-bedrock', region?: string) =>
       GOOSE_SUPPORT.gatewayModelKeyEnvironment!({
@@ -553,9 +657,6 @@ describe("each CLI's variables for a model provider key", () => {
       'Cline takes no Vertex AI login, on a Switch Cloud box or elsewhere.'
     );
     // One a box takes for it: only there.
-    expect(() =>
-      providerLoginEnvironment('/root', given('goose', { provider: 'groq', key: KEY, model: 'm' }))
-    ).toThrow('Goose takes a Groq login only on a Switch Cloud box, through its provider gateway.');
     expect(() => providerLoginEnvironment('/root', given('pi', vertex))).toThrow(
       'Pi takes a Vertex AI login only on a Switch Cloud box, through its provider gateway.'
     );
@@ -786,6 +887,7 @@ describe("each CLI's variables for a model provider key", () => {
       CLINE_API_KEY: KEY,
       CLINE_PROVIDER: 'bedrock',
       CLINE_MODEL: 'eu.anthropic.claude-sonnet-5',
+      SWITCH_CLINE_PROVIDER_SETTINGS: '',
       AWS_REGION: 'eu-central-1',
     });
     // Cline's own names for the others; with no model, Cline picks the provider's default.
@@ -799,6 +901,7 @@ describe("each CLI's variables for a model provider key", () => {
         CLINE_API_KEY: KEY,
         CLINE_PROVIDER: id,
         CLINE_MODEL: '',
+        SWITCH_CLINE_PROVIDER_SETTINGS: '',
       });
     // A Cline API key runs on Cline's own provider, whatever the machine names.
     expect(
@@ -810,12 +913,12 @@ describe("each CLI's variables for a model provider key", () => {
         credential: KEY,
       })
     ).toEqual({ CLINE_API_KEY: KEY, CLINE_PROVIDER: 'cline', CLINE_MODEL: '' });
-    // Cline takes an endpoint only from its own saved settings, never from a login.
+    // An endpoint for Anthropic or OpenAI only: it goes in Cline's own settings file.
     expect(
       hostedCredentialSchema.safeParse(
         given('cline', { provider: 'openai', key: KEY, baseUrl: 'https://x.test/v1' })
       ).success
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it('Factory Droid and Mistral Vibe: their API key', () => {

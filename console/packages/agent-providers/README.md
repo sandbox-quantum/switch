@@ -230,7 +230,7 @@ lack `import.meta.main`) it reads the provider as unusable and a launch refuses
 with the same words. Model choices are its `[provider, model]` route pairs. It
 is not offered on Windows until verified there, and it stays behind the
 `additional_agent_providers` flag and off Switch Cloud while it is a 0.x
-preview (its SAFETY.md says it is not production-ready): promoting it at 1.0
+preview (the SAFETY.md in its repository, deepseek-ai/deepseek-harness, says it is not production-ready): promoting it at 1.0
 means a conformance run of 9/10 or better on that release (on DeepSeek's own
 API, which needs a key), moving `DSH_INSTALL_VERSION` and
 `DSH_GATE_VERSIONS` to it, setting `flag=None` on its core entry and dropping it
@@ -330,7 +330,9 @@ tool; that is asked as a question. On V2 the model list is the session's
 `session/set_model`; on V3 it is the `model` config option. Sub-agent tasks are tool calls with
 `_meta.kiro.kind` set to `agent-subtask`.
 
-**Mistral Vibe** signs in with a Mistral API key, read from `MISTRAL_API_KEY`,
+**Mistral Vibe** signs in by default with a Mistral account, in a browser
+(`vibe-acp --setup` on the machine). Switch gives it a Mistral API key in
+`MISTRAL_API_KEY`, which wins over a saved sign-in; Vibe also reads a key from
 `$VIBE_HOME/.env` or the OS keyring. Its handshake offers browser sign-in
 either way, so its sign-in check asks Vibe's read-only `_auth/status` instead.
 Sessions are given no keyring bus and the check runs without one too, so on

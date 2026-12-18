@@ -234,6 +234,11 @@ describe('a flagged provider given only its own API key', () => {
     expect(loginHint('copilot', 'GitHub Copilot', 'api-key', 'key')).toContain(
       'Copilot Requests permission'
     );
+    // GitHub's own OAuth tokens work too; a classic token doesn't.
+    expect(loginHint('copilot', 'GitHub Copilot', 'api-key', 'key')).toContain('(gho_…)');
+    expect(loginHint('copilot', 'GitHub Copilot', 'api-key', 'key')).toContain(
+      'A classic token (ghp_…) is refused.'
+    );
     expect(loginHint('droid', 'Factory Droid', 'api-key', 'key')).toContain('Factory API key');
     expect(loginHint('cline', 'Cline CLI', 'api-key', 'key')).toContain('Cline API key');
     // A blank model on Bedrock runs the region's Claude model, as the form's hint says, not Cline's default.
@@ -245,6 +250,11 @@ describe('a flagged provider given only its own API key', () => {
     );
     expect(loginHint('junie', 'Junie', 'api-key', 'key')).toContain('junie.jetbrains.com/cli');
     expect(loginHint('junie', 'Junie', 'api-key', 'key')).toContain('JetBrains service account');
+    // Where the form takes an endpoint (a machine of your own), Cline says what to name with one.
+    expect(loginHint('cline', 'Cline CLI', 'model-key', 'key', true)).toContain(
+      'name the model as that endpoint serves it'
+    );
+    expect(loginHint('cline', 'Cline CLI', 'model-key', 'key', false)).not.toContain('endpoint');
   });
 
   it('is removed from a Switch Cloud device like any given login, not signed out there', () => {
@@ -321,6 +331,12 @@ describe('loginHint', () => {
     expect(loginHint('codex', 'Codex', 'api-key', 'key')).toBe('Paste an OpenAI API key.');
     // A person's own key or a team service account's, which Cursor reads the same way.
     expect(loginHint('cursor', 'Cursor CLI', 'api-key', 'key')).toContain('service account');
+  });
+
+  it('says Codex device code sign-in must be turned on in ChatGPT first', () => {
+    expect(loginHint('codex', 'Codex', 'browser', 'key')).toContain(
+      'Device code sign-in must be turned on first: in your ChatGPT security settings, or by your workspace admin.'
+    );
   });
 
   it('asks Grok Build for an xAI API key, or a Cursor one for the older CLI', () => {

@@ -147,7 +147,7 @@ function resultLine(stdout: string): { sessionId?: unknown; exitCode?: unknown }
  * Anything else is not taken for a sign-out: the login may well work.
  *
  * Copilot uses a COPILOT_GITHUB_TOKEN only when it is shaped like a token it
- * takes (`github_pat_`, `gho_`, `ghu_`, `ghs_`): it refuses a classic one
+ * takes (`github_pat_`, `gho_`, `ghu_`, as GitHub's docs list them): it refuses a classic one
  * (`ghp_`), and ignores anything else, so a made-up token reads as no sign-in
  * at all rather than a 401. A token given through Switch (`givenToken`) is
  * told as not accepted, with what a valid one is; the advice for a person's

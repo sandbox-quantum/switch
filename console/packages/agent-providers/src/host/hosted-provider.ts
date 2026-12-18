@@ -227,7 +227,7 @@ export async function materializeHostedProvider(
     // session signed out, or signed in as whoever the machine already has.
     if (!isLegacyAntigravityRuntime(binaryPath))
       throw new Error(
-        `This agent's Antigravity sign-in was made for Antigravity ACP (antigravity-acp), which Google's agy CLI cannot use. Run ${AGY_LOGIN} on this device, or set GEMINI_API_KEY there, and disconnect the Antigravity login Switch holds for the agent.`
+        `This agent's Antigravity sign-in was made for Antigravity ACP (antigravity-acp), which Google's agy CLI cannot use. Run ${AGY_LOGIN} on this device, or set GEMINI_API_KEY there to a Gemini API key, which Switch signs each session in with, and disconnect the Antigravity login Switch holds for the agent.`
       );
     env.GEMINI_HOME = join(root, ANTIGRAVITY_HOME);
     await writeAuthentication(env.GEMINI_HOME, ANTIGRAVITY_LOGIN, credential.credential);
