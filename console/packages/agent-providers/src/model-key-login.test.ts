@@ -9,7 +9,7 @@ import {
   modelKeyRefusal,
   parseModelKeyLogin,
 } from './model-key-login';
-import { PI_BASE_URL_ENV } from './pi/extension';
+import { PI_BASE_URL_ENV, PI_OPENAI_COMPATIBLE_MODEL_ENV } from './pi/extension';
 import { PI_LOGIN_MODEL, PI_LOGIN_PROVIDER } from './pi/sign-in';
 import { defaultModel } from './providers/default-models';
 import { providerRuntime } from './providers/registry';
@@ -244,6 +244,7 @@ describe("each CLI's variables for a model provider key", () => {
       GROQ_API_KEY: '',
       GOOGLE_CLOUD_API_KEY: '',
       ...Object.fromEntries(Object.values(PI_BASE_URL_ENV).map((name) => [name, ''])),
+      [PI_OPENAI_COMPATIBLE_MODEL_ENV]: '',
       [PI_LOGIN_MODEL]: 'openai/gpt-5.6',
       [PI_LOGIN_PROVIDER]: 'openai',
     });
@@ -256,6 +257,24 @@ describe("each CLI's variables for a model provider key", () => {
       ANTHROPIC_API_KEY: KEY,
       [PI_BASE_URL_ENV.anthropic]: 'https://llm.example.test',
       [PI_BASE_URL_ENV.openai]: '',
+      [PI_OPENAI_COMPATIBLE_MODEL_ENV]: '',
+    });
+    // An OpenAI-compatible endpoint's model, which Pi's catalogue does not know.
+    expect(
+      providerLoginEnvironment(
+        '/root',
+        given('pi', {
+          provider: 'openai',
+          key: KEY,
+          baseUrl: 'https://llm.example.test/v1',
+          model: 'qwen3-coder',
+        })
+      )
+    ).toMatchObject({
+      OPENAI_API_KEY: KEY,
+      [PI_BASE_URL_ENV.openai]: 'https://llm.example.test/v1',
+      [PI_OPENAI_COMPATIBLE_MODEL_ENV]: 'qwen3-coder',
+      [PI_LOGIN_MODEL]: 'openai/qwen3-coder',
     });
     expect(
       providerLoginEnvironment(

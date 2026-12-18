@@ -316,6 +316,26 @@ describe('starting a session', () => {
     });
   });
 
+  it('starts on the model of an OpenAI-compatible endpoint a login names', async () => {
+    const { pi } = await start({
+      env: {
+        HOME: home,
+        SWITCH_PI_OPENAI_BASE_URL: 'https://llm.example.test/v1',
+        SWITCH_PI_OPENAI_COMPATIBLE_MODEL: 'qwen3-coder',
+        SWITCH_PI_LOGIN_MODEL: 'openai/qwen3-coder',
+        SWITCH_PI_LOGIN_PROVIDER: 'openai',
+      },
+    });
+    // The extension reads these from Pi's environment and registers the model.
+    expect(pi.env).toMatchObject({
+      SWITCH_PI_OPENAI_BASE_URL: 'https://llm.example.test/v1',
+      SWITCH_PI_OPENAI_COMPATIBLE_MODEL: 'qwen3-coder',
+    });
+    expect(pi.commands('set_model')).toEqual([
+      expect.objectContaining({ provider: 'openai', modelId: 'qwen3-coder' }),
+    ]);
+  });
+
   it('still refuses a model without its provider where no login names one', async () => {
     await expect(start({ model: { id: 'eu.anthropic.claude-opus-5' } })).rejects.toThrow(
       'Pi names models provider/model; eu.anthropic.claude-opus-5 is not one.'

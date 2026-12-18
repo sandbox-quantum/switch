@@ -24,7 +24,7 @@ import {
   parseModelKeyLogin,
 } from '../model-key-login';
 import { MUSE_BASE_URL_ENV } from '../muse/muse-adapter';
-import { PI_BASE_URL_ENV } from '../pi/extension';
+import { PI_BASE_URL_ENV, PI_OPENAI_COMPATIBLE_MODEL_ENV } from '../pi/extension';
 import { PI_LOGIN_MODEL, PI_LOGIN_PROVIDER } from '../pi/sign-in';
 import { parseVertexLogin, VERTEX_CREDENTIALS_FILE, vertexEnvironment } from '../vertex-login';
 import { defaultModel } from './default-models';
@@ -576,7 +576,9 @@ function piLoginModel(login: {
 
 /**
  * Pi signs in to a model provider with that provider's own key, never with a
- * Claude subscription. A credential saved in Pi's own `auth.json` would win
+ * Claude subscription. An OpenAI key at an endpoint of the person's own runs
+ * the login's model there over Chat Completions (`PI_OPENAI_COMPATIBLE_MODEL_ENV`),
+ * as Pi knows only OpenAI's own models. A credential saved in Pi's own `auth.json` would win
  * over that key, so a session on a given login (`PI_LOGIN_PROVIDER`) runs on an
  * agent directory of its own without it (the adapter's `loginAgentDir`). Its
  * model provider ids are Switch's. Pi reads no
@@ -614,6 +616,8 @@ export const PI_SUPPORT: ProviderSupport = {
     return only(PI_KEYS, {
       ...PI_ANTHROPIC_TOKENS,
       ...only(PI_BASE_URL_ENV, endpoint),
+      [PI_OPENAI_COMPATIBLE_MODEL_ENV]:
+        login.provider === 'openai' && login.baseUrl ? (login.model ?? '') : '',
       ...(login.provider === 'amazon-bedrock'
         ? bedrock(login)
         : { [PI_KEYS[login.provider]]: login.key }),
@@ -634,6 +638,7 @@ export const PI_SUPPORT: ProviderSupport = {
       ...only(PI_BASE_URL_ENV, {
         [PI_BASE_URL_ENV[pi]]: `${login.endpoint}${PI_GATEWAY_PATHS[login.provider]}`,
       }),
+      [PI_OPENAI_COMPATIBLE_MODEL_ENV]: '',
       [PI_KEYS[login.provider]]: login.token,
       ...where,
       ...piLoginModel(login),
@@ -1139,6 +1144,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   PI_LOGIN_MODEL,
   PI_LOGIN_PROVIDER,
   ...Object.values(PI_BASE_URL_ENV),
+  PI_OPENAI_COMPATIBLE_MODEL_ENV,
   DSH_LOGIN_ROUTE,
 ];
 
