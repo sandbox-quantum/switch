@@ -14,13 +14,7 @@ import {
   turnEndNotice,
 } from '@switch-console/switch-client/contracts/chats';
 import type { ChatCardAnswer } from '@switch-console/switch-client/contracts/ui-spec';
-import {
-  foldTurnEndNotices,
-  placeRequests,
-  placeTurns,
-  splitTurn,
-  type TurnActivity,
-} from '@switch-console/switch-client/model/activity-join';
+import { placeActivity } from '@switch-console/switch-client/model/activity-placement';
 import { hiddenStopRows } from '@switch-console/switch-client/model/stop-rows';
 import type { AgentActivity } from '@switch-console/switch-client/stores/chat-activity-store';
 import type {
@@ -344,64 +338,8 @@ export const ChatTimelineView = observer(function ChatTimelineView({
         null)
       : null
   );
-  const turnsByMessage = new Map<string, { activity: AgentActivity; turn: TurnActivity }[]>();
-  /** Each turn's work log, in parts by the message each shows under (`splitTurn`). */
-  const blocksByAnchor = new Map<
-    string,
-    { activity: AgentActivity; turn: TurnActivity; withReasoning: boolean; last: boolean }[]
-  >();
-  /** Requests shown after the agent's text that led up to them rather than with their turn. */
-  const requestsByAnchor = new Map<
-    string,
-    { activity: AgentActivity; requests: ChatApproval[] }[]
-  >();
-  /** Each turn's requests that stay in its work log, by `agentId:turnId`. */
-  const blockRequests = new Map<string, ChatApproval[]>();
-  /** Turn-end notices shown on their turn's status row, by message id → `agentId:turnId`. */
-  const foldedNotices = new Map<string, string>();
-  const boundTurns = new Map(activities.map((activity) => [activity, activity.turns()]));
-  for (const [activity, bound] of boundTurns) {
-    for (const [messageId, turn] of bound) {
-      const list = turnsByMessage.get(messageId) ?? [];
-      list.push({ activity, turn });
-      turnsByMessage.set(messageId, list);
-    }
-    for (const [anchorId, turns] of placeTurns(timeline.messages, activity.agentId, bound)) {
-      for (const turn of turns) {
-        const parts = splitTurn(timeline.messages, activity.agentId, bound, anchorId, turn);
-        // The part that carries the turn's state, and the requests placed with it.
-        const blockAnchor = parts[parts.length - 1].anchorId;
-        parts.forEach((part, index) =>
-          blocksByAnchor.set(part.anchorId, [
-            ...(blocksByAnchor.get(part.anchorId) ?? []),
-            {
-              activity,
-              turn: part.turn,
-              withReasoning: part.reasoning,
-              last: index === parts.length - 1,
-            },
-          ])
-        );
-        for (const [requestAnchor, requests] of placeRequests(
-          timeline.messages,
-          activity.agentId,
-          bound,
-          anchorId,
-          turn
-        )) {
-          if (requestAnchor === blockAnchor)
-            blockRequests.set(`${activity.agentId}:${turn.turnId}`, requests);
-          else
-            requestsByAnchor.set(requestAnchor, [
-              ...(requestsByAnchor.get(requestAnchor) ?? []),
-              { activity, requests },
-            ]);
-        }
-      }
-    }
-    for (const [noticeId, turnId] of foldTurnEndNotices(timeline.messages, activity.agentId, bound))
-      foldedNotices.set(noticeId, `${activity.agentId}:${turnId}`);
-  }
+  const { turnsByMessage, blocksByAnchor, requestsByAnchor, blockRequests, foldedNotices } =
+    placeActivity(timeline.messages, activities);
   const endReasons = new Map(
     timeline.messages.flatMap((message) => {
       const turnKey = foldedNotices.get(message.messageId);
