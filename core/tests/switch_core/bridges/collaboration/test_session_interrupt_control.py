@@ -32,9 +32,6 @@ from __future__ import annotations
 from typing import Any
 
 from switch_core.bridges.collaboration.adapter import TurnActivity
-from switch_core.bridges.collaboration.session.renderers import (
-    INTERRUPT_LABEL,
-)
 from switch_core.bridges.collaboration.session.renderers.slack import (
     _MAX_POST_BYTES,
     STREAM_SLOTS,
@@ -166,7 +163,8 @@ async def test_a_running_turn_gets_a_stop_button_below_its_steps() -> None:
     assert list(drawn)[-1] == control["block_id"]
     assert all(block["type"] == "plan" for block in list(drawn.values())[:-1])
     assert control["type"] == "actions"
-    assert _button(control)["text"]["text"] == INTERRUPT_LABEL
+    assert _button(control)["text"]["text"] == "Stop"
+    assert "style" not in _button(control)
 
 
 async def test_the_button_carries_the_turn_it_was_drawn_against() -> None:
@@ -203,7 +201,8 @@ async def test_a_queued_turns_control_says_what_it_actually_stops() -> None:
     control = _control(_streamed(client))
     assert control["type"] == "section"
     assert "stays queued" in control["text"]["text"]
-    assert _button(control)["text"]["text"] == INTERRUPT_LABEL
+    assert _button(control)["text"]["text"] == "Stop"
+    assert "style" not in _button(control)
 
 
 async def test_a_session_with_nothing_running_gets_no_control() -> None:

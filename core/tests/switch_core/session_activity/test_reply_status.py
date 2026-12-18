@@ -420,3 +420,32 @@ async def test_an_ended_turn_does_not_take_a_later_turns_post(
     await asyncio.sleep(0.3)
     assert platform.status_on("C:4.2") is None
     assert platform.statuses.count(("C:4.1", None)) == 1
+
+
+async def test_a_post_sent_with_the_status_is_not_drawn_on_again(
+    service, publisher, platform, bridged, session_factory
+):
+    await _turn(service, bridged.room_id, "running", 1)
+    await _agent_posts(session_factory, bridged, publisher, "C:8.1")
+    await platform.wait_until(lambda: platform.status_on("C:8.1") is not None)
+
+    status = await publisher.status_for_post(bridged.channel_id, AGENT, ASKED)
+    assert status is not None
+    assert status.activity.turn.status == "running"
+    assert status.activity.interrupt_turn_id == "turn-1"
+    publisher.took_status(status, "C:8.2")
+    await _agent_posts(session_factory, bridged, publisher, "C:8.2")
+
+    await platform.wait_until(lambda: platform.left_on("C:8.1"))
+    await asyncio.sleep(0.2)
+    assert all(drawn != "C:8.2" for drawn, _ in platform.draws)
+
+
+async def test_no_status_is_offered_for_another_channel(
+    service, publisher, platform, bridged, session_factory
+):
+    await _turn(service, bridged.room_id, "running", 1)
+    await _agent_posts(session_factory, bridged, publisher, "C:9.1")
+    await platform.wait_until(lambda: platform.status_on("C:9.1") is not None)
+
+    assert await publisher.status_for_post("C-elsewhere", AGENT, ASKED) is None

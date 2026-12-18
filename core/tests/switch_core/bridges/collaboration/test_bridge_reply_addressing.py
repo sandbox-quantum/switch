@@ -298,7 +298,10 @@ async def test_a_join_greeting_is_posted_as_the_platform_words_it() -> None:
             posted.append(text)
             return "-100:9"
 
-    bridge = SimpleNamespace(_adapter=_Greeter())
+    async def no_status(channel_id: str, event: object) -> None:
+        return None
+
+    bridge = SimpleNamespace(_adapter=_Greeter(), _status_for_post=no_status)
     event = SimpleNamespace(
         event_id="$hi",
         body="Hey there! Tag @scout if you need me.",
