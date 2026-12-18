@@ -148,7 +148,8 @@ export function keepsSignInFiles(box: ProviderBox | null): boolean {
 /**
  * How a box runs a provider whose own API key its agents hold (`kept`): the
  * gateway does not speak its API, so the key goes in their environment. Only
- * that key is offered on a box: never a subscription or a shared login.
+ * that key is offered on a box, never a browser sign-in or a shared login,
+ * though the key may bill the person's own plan (Copilot's token theirs).
  */
 const KEPT_KEY_BOX: ProviderBox = {
   login: 'kept',
@@ -975,7 +976,11 @@ export const CLINE_SUPPORT: ProviderSupport = {
   },
 };
 
-/** Mistral Vibe signs in with a Mistral API key. */
+/**
+ * Mistral Vibe is given a Mistral API key (`MISTRAL_API_KEY`), which wins
+ * over its own sign-in. Its default sign-in is a Mistral account's, made on
+ * the machine itself (`vibe-acp --setup`), which Switch gives no login for.
+ */
 export const MISTRAL_VIBE_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,
   loginKinds: ['api-key'],
@@ -1025,8 +1030,9 @@ export const KIRO_SUPPORT: ProviderSupport = {
  * maybe at another endpoint, or an Amazon Bedrock API key. That route goes in
  * `DSH_LOGIN_ROUTE`, which each session turns into a `--patch` overlay, and
  * needs the model. A machine's own `DEEPSEEK_BASE_URL` still applies to a
- * DeepSeek key. Kept off Switch Cloud while it is a 0.x preview, which its own
- * SAFETY.md says is not production-ready.
+ * DeepSeek key. Kept off Switch Cloud while it is a 0.x preview, which the
+ * SAFETY.md in its repository (deepseek-ai/deepseek-harness) says is not
+ * production-ready.
  */
 export const DEEPSEEK_HARNESS_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,

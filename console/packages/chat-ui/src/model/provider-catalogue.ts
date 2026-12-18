@@ -201,7 +201,7 @@ const API_KEY_HINTS: Record<string, string> = {
   'mistral-vibe': 'Paste a Mistral API key, made in Mistral’s console under API keys.',
   junie: 'Paste a Junie API key, made at junie.jetbrains.com/cli. Its use is billed to that key.',
   copilot:
-    'Paste a fine-grained GitHub personal access token with the Copilot Requests permission, made at github.com/settings/personal-access-tokens. Copilot then uses your own Copilot plan.',
+    'Paste a fine-grained GitHub personal access token with the Copilot Requests permission, made at github.com/settings/personal-access-tokens, or a GitHub OAuth token (gho_…), such as `gh auth token` prints. A classic token (ghp_…) is refused. Copilot then uses your own Copilot plan.',
   cline: 'Paste a Cline API key, made in your Cline account at app.cline.bot.',
   kiro: 'Paste a Kiro API key (ksk_…), made at app.kiro.dev. Only paid Kiro plans (Pro, Pro+, Pro Max and Power) have API keys. A Kiro login already stored on the machine is used instead of the key: run kiro-cli logout there first.',
   'deepseek-harness':
@@ -320,7 +320,7 @@ const BROWSER_HINTS: Record<string, string> = {
   claude:
     'Sign in with your Claude account on the page that opens. Claude then shows a code: paste it here.',
   codex:
-    'Sign in with your ChatGPT account on a page that opens in a new tab, and type in the code shown here.',
+    'Sign in with your ChatGPT account on a page that opens in a new tab, and type in the code shown here. Device code sign-in must be turned on first: in your ChatGPT security settings, or by your workspace admin.',
   opencode:
     'Sign in with your ChatGPT account on a page that opens in a new tab, and type in the code shown here. OpenCode then uses your ChatGPT subscription.',
   cursor:
@@ -448,6 +448,8 @@ export function loginHint(
     return 'Paste an OpenCode Go API key, made in your OpenCode account at opencode.ai. OpenCode then uses your OpenCode Go subscription.';
   if (namedGrokBuild(provider, name))
     return 'Paste an xAI API key (`xai-…`, made at console.x.ai), or a Cursor API key for a machine with Cursor’s older CLI.';
+  if (provider === 'cursor')
+    return 'Paste a Cursor API key, made in the Cursor dashboard under Settings → API Keys.';
   return `Paste a ${name} API key.`;
 }
 

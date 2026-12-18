@@ -211,6 +211,11 @@ describe('a flagged provider given only its own API key', () => {
     expect(loginHint('copilot', 'GitHub Copilot', 'api-key', 'key')).toContain(
       'Copilot Requests permission'
     );
+    // GitHub's own OAuth tokens work too; a classic token doesn't.
+    expect(loginHint('copilot', 'GitHub Copilot', 'api-key', 'key')).toContain('(gho_…)');
+    expect(loginHint('copilot', 'GitHub Copilot', 'api-key', 'key')).toContain(
+      'A classic token (ghp_…) is refused.'
+    );
     expect(loginHint('droid', 'Factory Droid', 'api-key', 'key')).toContain('Factory API key');
     expect(loginHint('cline', 'Cline CLI', 'api-key', 'key')).toContain('Cline API key');
     // A blank model on Bedrock runs the region's Claude model, as the form's hint says, not Cline's default.
@@ -291,7 +296,15 @@ describe('loginHint', () => {
 
   it("asks Codex for an OpenAI API key, by OpenAI's name", () => {
     expect(loginHint('codex', 'Codex', 'api-key', 'key')).toBe('Paste an OpenAI API key.');
-    expect(loginHint('cursor', 'Cursor CLI', 'api-key', 'key')).toBe('Paste a Cursor CLI API key.');
+    expect(loginHint('cursor', 'Cursor CLI', 'api-key', 'key')).toBe(
+      'Paste a Cursor API key, made in the Cursor dashboard under Settings → API Keys.'
+    );
+  });
+
+  it('says Codex device code sign-in must be turned on in ChatGPT first', () => {
+    expect(loginHint('codex', 'Codex', 'browser', 'key')).toContain(
+      'Device code sign-in must be turned on first: in your ChatGPT security settings, or by your workspace admin.'
+    );
   });
 
   it('asks Grok Build for an xAI API key, or a Cursor one for the older CLI', () => {

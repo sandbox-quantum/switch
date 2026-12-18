@@ -496,8 +496,8 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         supports_auto_mode=False,
         # A DeepSeek API key, or a model provider's key of one's own, routed
         # through the pi-ai adapter dsh ships. Kept off Switch Cloud (no
-        # `cloud`) while it is a 0.x preview: its SAFETY.md says it is not
-        # production-ready.
+        # `cloud`) while it is a 0.x preview: the SAFETY.md in its repository
+        # (deepseek-ai/deepseek-harness) says it is not production-ready.
         login_kinds=("api-key", "model-key"),
         model_key=ModelKeySupport(
             providers=("anthropic", "openai", "amazon-bedrock"),
