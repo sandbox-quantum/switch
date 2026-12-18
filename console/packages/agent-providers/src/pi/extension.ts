@@ -134,6 +134,14 @@ export function piMcpToolPrefix(server: string): string {
   return `mcp__${server.replaceAll('-', '_')}__`;
 }
 
+/** Pi's agent directory under `env`: `PI_CODING_AGENT_DIR`, else `~/.pi/agent`. */
+export function piAgentDir(env: Record<string, string>): string {
+  return (
+    env.PI_CODING_AGENT_DIR?.replace(/^~(?=$|[/\\])/, env.HOME || homedir()) ||
+    join(env.HOME || homedir(), '.pi', 'agent')
+  );
+}
+
 /**
  * Refuses a session whose MCP server the user's own Pi configuration would
  * replace or pass for: a server in `mcp.json` takes precedence over one an
@@ -146,9 +154,7 @@ export async function assertNoShadowingServers(
   cwd: string,
   env: Record<string, string>
 ): Promise<void> {
-  const agentDir =
-    env.PI_CODING_AGENT_DIR?.replace(/^~(?=$|[/\\])/, env.HOME || homedir()) ||
-    join(env.HOME || homedir(), '.pi', 'agent');
+  const agentDir = piAgentDir(env);
   for (const file of [join(agentDir, 'mcp.json'), join(cwd, '.pi', 'mcp.json')]) {
     let text: string;
     try {

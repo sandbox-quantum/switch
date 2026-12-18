@@ -232,6 +232,9 @@ describe("each CLI's variables for a model provider key", () => {
         given('pi', { provider: 'openai', key: KEY, model: 'gpt-5.6' })
       )
     ).toEqual({
+      // Read ahead of ANTHROPIC_API_KEY: an inherited Claude subscription token would win.
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_OAUTH_TOKEN: '',
       ANTHROPIC_API_KEY: '',
       OPENAI_API_KEY: KEY,
       GEMINI_API_KEY: '',
@@ -290,6 +293,10 @@ describe("each CLI's variables for a model provider key", () => {
     expect(box(PI_SUPPORT, 'eu-west-1', 'eu.anthropic.claude-opus-5')[PI_LOGIN_MODEL]).toBe(
       'amazon-bedrock/eu.anthropic.claude-opus-5'
     );
+    expect(box(PI_SUPPORT, 'eu-west-1')).toMatchObject({
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_OAUTH_TOKEN: '',
+    });
     const cline = box(CLINE_SUPPORT, 'ap-northeast-1');
     expect(cline.CLINE_MODEL).toBe('apac.anthropic.claude-opus-5-5');
     expect(JSON.parse(cline.SWITCH_CLINE_PROVIDER_SETTINGS!)).toMatchObject({

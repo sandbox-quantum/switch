@@ -322,6 +322,53 @@ describe('starting a session', () => {
     );
   });
 
+  it('on a given login, runs Pi on an agent directory without the person’s auth.json, keeping the rest', async () => {
+    const own = join(home, '.pi', 'agent');
+    await mkdir(join(own, 'extensions'), { recursive: true });
+    await writeFile(join(own, 'auth.json'), JSON.stringify({ anthropic: { type: 'oauth' } }));
+    await writeFile(join(own, 'settings.json'), '{"theme":"dark"}');
+    await writeFile(join(own, 'models.json'), '{"providers":{}}');
+    const { adapter, pi } = await start({
+      env: { HOME: home, SWITCH_PI_LOGIN_MODEL: '', SWITCH_PI_LOGIN_PROVIDER: 'openai' },
+    });
+    const agentDir = pi.env.PI_CODING_AGENT_DIR!;
+    expect(agentDir).toBe(join(sessionDir(pi), 'agent'));
+    expect((await readdir(agentDir)).sort()).toEqual([
+      'extensions',
+      'models.json',
+      'sessions',
+      'settings.json',
+    ]);
+    expect(await readFile(join(agentDir, 'settings.json'), 'utf8')).toBe('{"theme":"dark"}');
+    // Conversations are saved in the person's own sessions folder, so a session resumes.
+    expect(await realpath(join(agentDir, 'sessions'))).toBe(await realpath(join(own, 'sessions')));
+    await adapter.stopSession('s');
+    expect((await readdir(own)).sort()).toEqual([
+      'auth.json',
+      'extensions',
+      'models.json',
+      'sessions',
+      'settings.json',
+    ]);
+  });
+
+  it('takes the person’s agent directory from PI_CODING_AGENT_DIR, and leaves it alone without a login', async () => {
+    const own = join(home, 'pi-profile');
+    await mkdir(own, { recursive: true });
+    await writeFile(join(own, 'auth.json'), '{}');
+    await writeFile(join(own, 'settings.json'), '{}');
+    const given = await start({
+      env: { HOME: home, PI_CODING_AGENT_DIR: '~/pi-profile', SWITCH_PI_LOGIN_PROVIDER: 'openai' },
+    });
+    expect((await readdir(given.pi.env.PI_CODING_AGENT_DIR!)).sort()).toEqual([
+      'sessions',
+      'settings.json',
+    ]);
+    await given.adapter.stopSession('s');
+    const own2 = await start({ env: { HOME: home, PI_CODING_AGENT_DIR: '~/pi-profile' } });
+    expect(own2.pi.env.PI_CODING_AGENT_DIR).toBe('~/pi-profile');
+  });
+
   it("refuses an MCP server that the user's Pi configuration would take for the session's", async () => {
     const agentDir = join(home, '.pi', 'agent');
     await mkdir(agentDir, { recursive: true });

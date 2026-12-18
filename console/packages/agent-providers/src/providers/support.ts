@@ -528,6 +528,13 @@ const PI_KEYS: Readonly<Record<ModelProvider, string>> = {
   vertex: 'GOOGLE_CLOUD_API_KEY',
 };
 
+/**
+ * Anthropic credentials Pi reads ahead of `ANTHROPIC_API_KEY`: a bearer token,
+ * then an OAuth token such as a Claude subscription's. Blank, so one the
+ * sessions inherit is not used instead of the given login.
+ */
+const PI_ANTHROPIC_TOKENS = { ANTHROPIC_AUTH_TOKEN: '', ANTHROPIC_OAUTH_TOKEN: '' };
+
 /** Pi's id for each model provider, as its models are named (`<id>/<model>`). */
 const PI_PROVIDERS: Readonly<Record<ModelProvider, keyof typeof PI_BASE_URL_ENV>> = {
   anthropic: 'anthropic',
@@ -569,7 +576,10 @@ function piLoginModel(login: {
 
 /**
  * Pi signs in to a model provider with that provider's own key, never with a
- * Claude subscription. Its model provider ids are Switch's. Pi reads no
+ * Claude subscription. A credential saved in Pi's own `auth.json` would win
+ * over that key, so a session on a given login (`PI_LOGIN_PROVIDER`) runs on an
+ * agent directory of its own without it (the adapter's `loginAgentDir`). Its
+ * model provider ids are Switch's. Pi reads no
  * endpoint from its environment, so an Anthropic or OpenAI endpoint goes to
  * the Switch extension every session loads (`PI_BASE_URL_ENV`), which
  * registers it as that provider's base URL. On a Switch Cloud box that is how
@@ -602,6 +612,7 @@ export const PI_SUPPORT: ProviderSupport = {
         ? { [PI_BASE_URL_ENV[login.provider]]: login.baseUrl }
         : {};
     return only(PI_KEYS, {
+      ...PI_ANTHROPIC_TOKENS,
       ...only(PI_BASE_URL_ENV, endpoint),
       ...(login.provider === 'amazon-bedrock'
         ? bedrock(login)
@@ -619,6 +630,7 @@ export const PI_SUPPORT: ProviderSupport = {
           ? { GOOGLE_CLOUD_PROJECT: login.project ?? '', GOOGLE_CLOUD_LOCATION: login.region ?? '' }
           : {};
     return only(PI_KEYS, {
+      ...PI_ANTHROPIC_TOKENS,
       ...only(PI_BASE_URL_ENV, {
         [PI_BASE_URL_ENV[pi]]: `${login.endpoint}${PI_GATEWAY_PATHS[login.provider]}`,
       }),
@@ -1121,6 +1133,9 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'OPENAI_HOST',
   'OPENAI_MODEL',
   'OPENROUTER_API_KEY',
+  // Pi's, blanked so an inherited one does not beat the login.
+  'ANTHROPIC_AUTH_TOKEN',
+  'ANTHROPIC_OAUTH_TOKEN',
   PI_LOGIN_MODEL,
   PI_LOGIN_PROVIDER,
   ...Object.values(PI_BASE_URL_ENV),
