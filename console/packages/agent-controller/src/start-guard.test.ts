@@ -157,7 +157,8 @@ describe('guardVerdict', () => {
   });
 });
 
-describe('reverting and confirming', () => {
+// The guard runs only under systemd on Linux; Windows can't fsync a folder.
+describe.skipIf(process.platform === 'win32')('reverting and confirming', () => {
   let dir: string;
   let releasesDir: string;
   let database: string;
@@ -611,7 +612,8 @@ describe('reverting and confirming', () => {
   });
 });
 
-describe('arming', () => {
+// The guard runs only under systemd on Linux; Windows can't fsync a folder.
+describe.skipIf(process.platform === 'win32')('arming', () => {
   let dir: string;
   let releasesDir: string;
   let database: string;
