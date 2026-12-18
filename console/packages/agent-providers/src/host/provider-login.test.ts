@@ -149,6 +149,31 @@ describe('provider logins handed to an agent host', () => {
       }).success
     ).toBe(false);
   });
+
+  it('takes Antigravity’s Vertex AI login only at global, us or eu, saying why', () => {
+    const at = (provider: 'claude' | 'antigravity', region: string) => ({
+      ...login,
+      provider,
+      kind: 'vertex' as const,
+      credential: JSON.stringify({
+        ...JSON.parse(vertexCredentialFixture()),
+        region,
+      }),
+    });
+    for (const region of ['global', 'us', 'eu'])
+      expect(hostedCredentialSchema.safeParse(at('antigravity', region)).success, region).toBe(
+        true
+      );
+    for (const region of ['europe-west1', 'us-central1', 'asia']) {
+      const parsed = hostedCredentialSchema.safeParse(at('antigravity', region));
+      expect(parsed.success, region).toBe(false);
+      expect(parsed.error?.issues[0]?.message).toMatch(
+        new RegExp(`only at location global, us or eu.*not at ${region}`)
+      );
+      // Claude Code takes any region.
+      expect(hostedCredentialSchema.safeParse(at('claude', region)).success, region).toBe(true);
+    }
+  });
 });
 
 describe("Claude Code's Amazon Bedrock login on a machine of the person's own", () => {

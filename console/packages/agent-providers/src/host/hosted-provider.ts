@@ -14,6 +14,7 @@ import {
   VERTEX_PROVIDERS_ONLY,
   VERTEX_VARIABLES,
   vertexEnvironment,
+  vertexSessionCredentials,
 } from '../vertex-login';
 import { ensureLoginDirectory } from './login-directory';
 import { importOpenCodeConsole, OPENCODE_CONSOLE_MARKER } from './opencode-console';
@@ -178,10 +179,13 @@ export async function materializeHostedProvider(
       throw new Error(
         "Antigravity signs in through Vertex AI only with Google's agy CLI. Install it on this device and select it in provider setup."
       );
+    if (!signsInThroughVertex(credential.provider)) throw new Error(VERTEX_PROVIDERS_ONLY);
     await writeAuthentication(
       root,
       VERTEX_CREDENTIALS_FILE,
-      JSON.stringify(parseVertexLogin(credential.credential).credentials)
+      JSON.stringify(
+        vertexSessionCredentials(credential.provider, parseVertexLogin(credential.credential))
+      )
     );
     return;
   }

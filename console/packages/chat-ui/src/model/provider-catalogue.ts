@@ -417,6 +417,8 @@ export function loginHint(
   vertexFrom: VertexFrom,
   endpoint = false
 ): string {
+  if (kind === 'vertex' && provider === 'antigravity')
+    return `${loginHint('claude', name, kind, vertexFrom)} Antigravity runs on Vertex AI at location global, us or eu (on Switch Cloud, global only), and bills the project given here.`;
   if (kind === 'vertex')
     return vertexFrom === 'key'
       ? `${name} signs in to Google Vertex AI with a service account key. Make one for a service account that can use only Vertex AI (roles/aiplatform.user), and paste its JSON or pick its file.`

@@ -418,7 +418,10 @@ so a key OpenAI turns down never replaces one that works.
   `agy` CLI only, not the retired `antigravity-acp`) gets `AGY_ADC_AUTH=true`,
   `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_QUOTA_PROJECT` (the project),
   `GOOGLE_CLOUD_LOCATION` (the region) and the same
-  `GOOGLE_APPLICATION_CREDENTIALS`, with `GEMINI_API_KEY` blanked. Each agy
+  `GOOGLE_APPLICATION_CREDENTIALS`, with `GEMINI_API_KEY` blanked. Its copy of
+  the credential names the login's project as `quota_project_id`, which agy
+  bills over `GOOGLE_CLOUD_QUOTA_PROJECT`, and its login is taken only at
+  location `global`, `us` or `eu`, where Google serves agy's models. Each agy
   process also gets `BAICODE_MANAGEMENT_ENDPOINT_URL`, pointing at a loopback
   relay in the agent host that passes agy's Business AI Code calls to Google
   unchanged, but answers Google's refusal to bill the model catalog to a
