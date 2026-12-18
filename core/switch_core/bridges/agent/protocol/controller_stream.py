@@ -434,7 +434,20 @@ class _ControllerStream:
             )
             # Messages held while its cloud device woke, sent by this stream
             # from `cursor` or moved past it first: before anything is sent.
-            await self._held.deliver_on_attach(self._tenant, agent_id, cursor)
+            try:
+                await self._held.deliver_on_attach(self._tenant, agent_id, cursor)
+            except Exception as exc:
+                if transient_failure(exc):
+                    raise
+                # The agent is attached all the same: what it is owed stays
+                # owed, and the sweep tells the room if it never arrives.
+                logger.error(
+                    "[CONTROLLER] controller=%s agent=%s: could not deliver the "
+                    "messages held while its device woke",
+                    conn.controller_id,
+                    agent_id,
+                    exc_info=True,
+                )
             conn.resume_cursors[agent_id] = cursor
             conn.sent_cursors[agent_id] = cursor
             attached = _Attached(
