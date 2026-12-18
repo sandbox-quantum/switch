@@ -280,6 +280,8 @@ _STOP_LABEL = "Stop"
 # The header of a status left behind on an earlier post: the live one is under
 # the agent's latest.
 _LEFT_HEADER = "Continuing below"
+# A header that shows as nothing: Slack will not take an empty one.
+_BLANK_TITLE = "\u2800"
 
 _DANGEROUS = {"decline", "cancel"}
 
@@ -1381,7 +1383,22 @@ def render_left_status(
     over, how it ended. It has no stop control: only the live status has one.
     """
     if _live(items, turn):
-        line = _LEFT_HEADER
+        return SlackMessage(
+            text=_LEFT_HEADER,
+            blocks=[
+                {
+                    "type": "plan",
+                    "title": _BLANK_TITLE,
+                    "tasks": [
+                        {
+                            "task_id": "continuing-below",
+                            "title": _LEFT_HEADER,
+                            "status": "in_progress",
+                        }
+                    ],
+                }
+            ],
+        )
     else:
         line = _status_plan(
             items, turn, finished_order, elapsed_seconds, None, step_seconds

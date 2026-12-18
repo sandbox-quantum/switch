@@ -116,7 +116,6 @@ from switch_core.session_activity.cards import (
 )
 from switch_core.session_activity.listener import AgentSessionActivityListener, Change
 from switch_core.session_activity.reply_status import (
-    LEFT_FOR,
     Reply,
     asked_at_root,
     latest_reply,
@@ -1747,7 +1746,7 @@ class AgentSessionActivityPublisher:
                     exc_info=True,
                 )
         await self._drop_older_left(drawing)
-        await self._clear_left(key, drawing, reply, now)
+        await self._clear_left(key, drawing, reply, now, settled)
         if settled:
             self._live_turns.pop(key, None)
             if not drawing.left:
@@ -1940,18 +1939,20 @@ class AgentSessionActivityPublisher:
             )
 
     async def _clear_left(
-        self, key: _Key, drawing: _OnPosts, reply: Reply | None, now: datetime
+        self,
+        key: _Key,
+        drawing: _OnPosts,
+        reply: Reply | None,
+        now: datetime,
+        settled: bool,
     ) -> None:
         """Take down every status the turn left behind on earlier posts, all
         at once, `LEFT_FOR` after the agent's latest post; until then, come
         back when that is due."""
         if not drawing.left:
             return
-        if reply is not None:
-            wait = (reply.sent_at + LEFT_FOR - now).total_seconds()
-            if wait > 0:
-                self._enqueue_later(key, wait + 0.2, _SOON)
-                return
+        if not settled:
+            return
         for ref in drawing.left:
             try:
                 await self._adapter.show_status_on_post(drawing.channel_id, ref, None)
