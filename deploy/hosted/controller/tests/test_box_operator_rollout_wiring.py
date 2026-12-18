@@ -1169,3 +1169,44 @@ def test_while_boxes_are_behind_on_a_critical_update_passes_come_every_few_secon
     op.run_once()
     assert rollout_kube.reads == reads
     assert CRITICAL_RECHECK_S <= 10
+
+
+def test_the_saved_progress_always_fits_a_config_map_at_50000_boxes() -> None:
+    """Found by QA: at about 6,100 boxes moved the saved progress passed the 1 MiB a ConfigMap holds. Everything that
+    could be saved for 50,000 boxes now fits, and reads back."""
+    from switch_hosted_controller.box_image_rollout import Check, Moved
+    from switch_hosted_controller.box_operator import (
+        MAX_PROGRESS_FAILED,
+        ROLLOUT_SAVE_MAX_BYTES,
+        progress_from_json,
+        rollout_from_json,
+        saved_texts,
+    )
+
+    boxes = [f"agents-box-k1-{i:016x}" for i in range(50_000)]
+    state = Rollout(
+        image=TARGET,
+        moved={ns: Moved(ns, "rest", float(i), woke_at=float(i)) for i, ns in enumerate(boxes)},
+        checks={ns: Check(awake_since=1.0, last_awake=2.0, owner="o" * 43) for ns in boxes[:5_000]},
+        failed=set(boxes[:MAX_PROGRESS_FAILED]),
+        uncounted=set(boxes[:2_000]),
+        counted=set(boxes[2_000:MAX_PROGRESS_FAILED]),
+        counted_owners={f"{i:043d}" for i in range(MAX_PROGRESS_FAILED)},
+        proven=set(boxes),
+        seen_well=set(boxes),
+        pressed=set(boxes[:MAX_PROGRESS_FAILED]),
+    )
+    held = "x" * 50_000
+    text, progress = saved_texts(state, 60_000.0, 1_000_000.0, len(held))
+    assert progress is not None
+    assert len(text) + len(progress) + len(held) <= ROLLOUT_SAVE_MAX_BYTES
+    back = rollout_from_json(text, 60_000.0, 1_000_000.0)
+    assert back.moved and all(not m.ready for m in back.moved.values())
+    # The latest moves are the ones kept.
+    assert max(int(ns[-16:], 16) for ns in back.moved) == 49_999
+    progress_from_json(progress, back, 60_000.0, 1_000_000.0)
+    assert back.failed  # the failed boxes are cut last
+    # A small rollout keeps everything.
+    small = Rollout(image=TARGET, moved={ns: Moved(ns, "rest", 1.0) for ns in boxes[:100]})
+    text, _ = saved_texts(small, 10.0, 1_000_000.0)
+    assert len(rollout_from_json(text, 10.0, 1_000_000.0).moved) == 100

@@ -730,7 +730,8 @@ MAX_HEALTH_ASKED = 20_000
 # keeps the last good pass's movable boxes, and nothing moves.
 ROLLOUT_FAILED_PASSES_ALERT = 5
 # Where the update pass's progress is kept, so a restarted operator carries on: a ConfigMap in the home namespace,
-# never on a box. It holds image digests, box namespaces and ages, nothing about a person.
+# never on a box. It holds image digests, box namespaces and ages, and owners only as Core's keyed ids (one-way
+# hashes, so a failed wake counts once per owner): never a name, address or user id.
 ROLLOUT_CONFIGMAP = "box-rollout"
 ROLLOUT_KEY = "state"
 # The rest of the progress, beside `state` in the same ConfigMap: how the wakes on the target went (wakes checked and
@@ -755,13 +756,29 @@ PROGRESS_REFUSED_RETRY_S = 3600.0
 # of its own, so an older operator (which reads only `state`, and refuses any other shape there) never sees it. An
 # administrator clears a box by deleting it from this list (or the key); a new target clears them all.
 PRESS_HELD_DATA = "press_held"
-# The most boxes the saved progress names: well above any ceiling, so a corrupt one can't grow without bound.
+# The most boxes the saved progress names when read back: well above what's written, so a corrupt one can't grow
+# without bound (and what an operator from before reads at most).
 MAX_ROLLOUT_MOVED = 10_000
+# The most moves `state` names (about 100 bytes each): only those not yet ready (one ready is on the target and never
+# moved again), the latest first. A move left out changes only the counts: every wake on the target is still
+# checked from the live boxes.
+MAX_SAVED_MOVES = 6_000
+# `state`, the progress beside it and the boxes a press moved back, together, stay under this (a ConfigMap holds at
+# most 1 MiB, its metadata included): the longer lists are cut further until they do (`saved_texts`).
+ROLLOUT_SAVE_MAX_BYTES = 900_000
+# How far the lists are cut, in turn, until everything fits: a share of each cap.
+SAVE_SCALES = (1.0, 0.5, 0.25, 0.1, 0.0)
 
 
-def rollout_to_json(state: Rollout, now: float, wall: float) -> str:
+def rollout_to_json(
+    state: Rollout, now: float, wall: float, max_moves: int = MAX_SAVED_MOVES
+) -> str:
     """The update pass's progress as saved: each moved box's age rather than its time (the operator's clock is
-    monotonic and starts again with it), and the wall-clock time it was saved."""
+    monotonic and starts again with it), and the wall-clock time it was saved. Only the moves not yet ready, at
+    most `max_moves` of them, the latest kept."""
+    kept = sorted(
+        (m for m in state.moved.values() if not m.ready), key=lambda m: (-m.at, m.namespace)
+    )
     return json.dumps(
         {
             "image": state.image,
@@ -774,12 +791,26 @@ def rollout_to_json(state: Rollout, now: float, wall: float) -> str:
                     "age_s": max(0.0, now - m.at),
                     "ready": m.ready,
                 }
-                for m in sorted(state.moved.values(), key=lambda m: m.namespace)
+                for m in sorted(kept[: max(0, max_moves)], key=lambda m: m.namespace)
             ],
         },
         sort_keys=True,
         separators=(",", ":"),
     )
+
+
+def saved_texts(
+    state: Rollout, now: float, wall: float, extra: int = 0, progress: bool = True
+) -> tuple[str, str | None]:
+    """`state` and the progress beside it (None when `progress` is off), cut until they fit with `extra` bytes more
+    (the boxes a press moved back) in `ROLLOUT_SAVE_MAX_BYTES`. The failed boxes are cut last."""
+    text, rest = "", None
+    for scale in SAVE_SCALES:
+        text = rollout_to_json(state, now, wall, int(MAX_SAVED_MOVES * scale))
+        rest = progress_to_json(state, now, wall, scale) if progress else None
+        if len(text) + len(rest or "") + extra <= ROLLOUT_SAVE_MAX_BYTES:
+            break
+    return text, rest
 
 
 def rollout_from_json(text: str, now: float, wall: float) -> Rollout:
@@ -820,13 +851,20 @@ def rollout_from_json(text: str, now: float, wall: float) -> Rollout:
     return state
 
 
-def progress_to_json(state: Rollout, now: float, wall: float) -> str:
-    """The rest of the update pass's progress as saved (`ROLLOUT_PROGRESS_KEY`), with ages rather than times."""
+def progress_to_json(state: Rollout, now: float, wall: float, scale: float = 1.0) -> str:
+    """The rest of the update pass's progress as saved (`ROLLOUT_PROGRESS_KEY`), with ages rather than times. Its
+    lists cut to `scale` of their caps (`saved_texts`); the failed boxes only once nothing else is left."""
 
     def age(at: float | None) -> float | None:
         return None if at is None else max(0.0, now - at)
 
-    checks = sorted(state.checks.items())[:MAX_PROGRESS_BOXES]
+    boxes, proven, failed = (
+        int(MAX_PROGRESS_BOXES * scale),
+        int(MAX_PROGRESS_PROVEN * scale),
+        int(MAX_PROGRESS_FAILED * scale),
+    )
+    kept_failed = MAX_PROGRESS_FAILED if scale > 0 else MAX_PROGRESS_FAILED // 10
+    checks = sorted(state.checks.items())[:boxes]
     moved = sorted(
         (
             m
@@ -834,20 +872,20 @@ def progress_to_json(state: Rollout, now: float, wall: float) -> str:
             if (m.woke_at is not None and not m.ready) or m.came_ready
         ),
         key=lambda m: (not m.came_ready, m.namespace),
-    )[:MAX_PROGRESS_BOXES]
+    )[:boxes]
     return json.dumps(
         {
             "image": state.image,
             "saved_at": wall,
             "checked": state.checked,
             "failures": state.failures,
-            "failed": sorted(state.failed)[:MAX_PROGRESS_FAILED],
-            "uncounted": sorted(state.uncounted)[:MAX_PROGRESS_FAILED],
-            "counted_owners": sorted(state.counted_owners)[:MAX_PROGRESS_FAILED],
-            "counted": sorted(state.counted)[:MAX_PROGRESS_FAILED],
-            "proven": sorted(state.proven)[:MAX_PROGRESS_PROVEN],
-            "seen_well": sorted(state.seen_well)[:MAX_PROGRESS_PROVEN],
-            "pressed": sorted(state.pressed)[:MAX_PROGRESS_FAILED],
+            "failed": sorted(state.failed)[:kept_failed],
+            "uncounted": sorted(state.uncounted)[:failed],
+            "counted_owners": sorted(state.counted_owners)[:failed],
+            "counted": sorted(state.counted)[:failed],
+            "proven": sorted(state.proven)[:proven],
+            "seen_well": sorted(state.seen_well)[:proven],
+            "pressed": sorted(state.pressed)[:failed],
             "movable_refused_age_s": age(state.movable_refused_since),
             "movable_refused_alerted": state.movable_refused_alerted,
             "stop_reason": state.stop_reason,
@@ -3061,14 +3099,15 @@ class BoxOperator:
                 len(state.failed),
                 MAX_PROGRESS_FAILED,
             )
-        text = rollout_to_json(state, now, self._wall())
-        progress = (
-            progress_to_json(state, now, self._wall())
-            if now >= self._progress_refused_until
-            else None
+        held = self._press_held_text()
+        text, progress = saved_texts(
+            state,
+            now,
+            self._wall(),
+            len(held or ""),
+            progress=now >= self._progress_refused_until,
         )
         try:
-            held = self._press_held_text()
             try:
                 self._rollout_version = self._kube.write_rollout_state(
                     text, self._rollout_version, progress, held
