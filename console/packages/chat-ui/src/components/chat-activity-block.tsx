@@ -1,12 +1,15 @@
-import { useQuery } from '@tanstack/react-query';
-import { observer } from 'mobx-react-lite';
-import { type ComponentProps, type ReactNode, useEffect, useState } from 'react';
-import type { ChatActivityItem, ChatApproval } from '@switch-console/switch-client/contracts/activity';
+import type {
+  ChatActivityItem,
+  ChatApproval,
+} from '@switch-console/switch-client/contracts/activity';
 import {
   DEVICE_UPDATE_REASON,
   DEVICE_UPDATE_STOP_TEXT,
   interruptedLabel,
 } from '@switch-console/switch-client/contracts/chats';
+import { useQuery } from '@tanstack/react-query';
+import { observer } from 'mobx-react-lite';
+import { type ComponentProps, type ReactNode, useEffect, useState } from 'react';
 import { reasoningLabel } from '../contracts/reasoning';
 import { AgentAvatar } from '../host';
 import {

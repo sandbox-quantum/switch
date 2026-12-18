@@ -1,5 +1,5 @@
-import { describe, it, expect, vi } from 'vitest';
 import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
+import { describe, it, expect, vi } from 'vitest';
 import type { ChatsStore } from '../stores/chats-store';
 import { stubChatHost } from '../testing';
 import { chatActions, confirmLeaveChat, type ChatRemovalContext } from './chat-actions';

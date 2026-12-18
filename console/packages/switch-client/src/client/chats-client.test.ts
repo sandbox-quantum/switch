@@ -54,7 +54,9 @@ describe('ChatsClient room kinds', () => {
   });
 
   it('reads a server older than room kinds as answering ordinary chats', async () => {
-    const { chats } = client(null, () => ({ chats: [{ ...summary('r1', null), roomKind: undefined }] }));
+    const { chats } = client(null, () => ({
+      chats: [{ ...summary('r1', null), roomKind: undefined }],
+    }));
     expect((await chats.listChats()).map((chat) => chat.roomId)).toEqual(['r1']);
   });
 
@@ -111,7 +113,9 @@ describe('AgentDirectory', () => {
       call: async (path) => {
         paths.push(path);
         return path === '/agents'
-          ? new Response(JSON.stringify([agent('a1', 'alpha')]), { headers: { 'X-Next-Cursor': 'c2' } })
+          ? new Response(JSON.stringify([agent('a1', 'alpha')]), {
+              headers: { 'X-Next-Cursor': 'c2' },
+            })
           : new Response(JSON.stringify([agent('a2', 'designer')]));
       },
       warn: vi.fn(),

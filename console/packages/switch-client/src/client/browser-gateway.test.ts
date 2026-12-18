@@ -24,18 +24,31 @@ describe('browserGateway', () => {
       'fetch',
       vi.fn(
         async () =>
-          new Response(JSON.stringify({ detail: { code: 'BAD_ROOM_KIND', message: 'Not a kind.' } }), {
-            status: 422,
-          })
+          new Response(
+            JSON.stringify({ detail: { code: 'BAD_ROOM_KIND', message: 'Not a kind.' } }),
+            {
+              status: 422,
+            }
+          )
       )
     );
     const error = await call('/chats', {}).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(GatewayRequestError);
-    expect(error).toMatchObject({ kind: 'http', status: 422, apiCode: 'BAD_ROOM_KIND', message: 'Not a kind.' });
+    expect(error).toMatchObject({
+      kind: 'http',
+      status: 422,
+      apiCode: 'BAD_ROOM_KIND',
+      message: 'Not a kind.',
+    });
   });
 
   it('tells a signed-out caller apart', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ detail: 'Not authenticated' }), { status: 401 })));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () => new Response(JSON.stringify({ detail: 'Not authenticated' }), { status: 401 })
+      )
+    );
     await expect(call('/auth/session', {})).rejects.toMatchObject({ kind: 'unauthorized' });
   });
 });

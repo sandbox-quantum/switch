@@ -65,7 +65,9 @@ export function browserGateway(options: {
       response = await fetch(`${options.base}${path}`, {
         method: request.method ?? 'GET',
         credentials: 'include',
-        headers: json ? { 'Content-Type': 'application/json', ...options.headers } : options.headers,
+        headers: json
+          ? { 'Content-Type': 'application/json', ...options.headers }
+          : options.headers,
         body: request.formData ?? (json ? JSON.stringify(request.body) : undefined),
         signal: request.signal,
       });

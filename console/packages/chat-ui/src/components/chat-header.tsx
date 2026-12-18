@@ -1,9 +1,9 @@
+import { type ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { MoreVertical, RotateCw } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import type { ReactNode } from 'react';
-import { type ChatSummary } from '@switch-console/switch-client/contracts/chats';
-import { chatAgentNaming } from '../model/agent-naming';
 import { AgentAvatar, useChatHost } from '../host';
+import { chatAgentNaming } from '../model/agent-naming';
 import { failureText } from '../model/failures';
 import { Button } from '../primitives/button';
 import {

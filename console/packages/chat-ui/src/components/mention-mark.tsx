@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react';
 import type { ChatAgent } from '@switch-console/switch-client/contracts/chats';
+import type { ReactNode } from 'react';
 import { useChatHost } from '../host';
 import { cn } from '../model/cn';
 import { MENTION_BADGE } from '../model/mentions';

@@ -1,4 +1,9 @@
-import { type AuthConfig, authConfigSchema, type SessionState, sessionStateSchema } from '../contracts/session';
+import {
+  type AuthConfig,
+  authConfigSchema,
+  type SessionState,
+  sessionStateSchema,
+} from '../contracts/session';
 import type { ChatsClientDeps } from './chats-client';
 
 /** What the session client needs: how to call the gateway as the browser or app signs in. */
@@ -34,7 +39,8 @@ export class SessionClient {
   async signIn(email: string, password: string): Promise<SessionState> {
     await this.deps.call('/auth/login', { method: 'POST', body: { email, password } });
     const state = await this.session();
-    if (state === null) throw new Error('Switch accepted the sign-in, but the session it made is not readable.');
+    if (state === null)
+      throw new Error('Switch accepted the sign-in, but the session it made is not readable.');
     return state;
   }
 

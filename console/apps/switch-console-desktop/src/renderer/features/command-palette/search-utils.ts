@@ -1,5 +1,5 @@
-import { type ChatSummary, chatAgentLabel } from '@switch-console/switch-client/contracts/chats';
 import { isConsoleDirectChatSummary } from '@switch-console/chat-ui/model/agent-conversations';
+import { type ChatSummary, chatAgentLabel } from '@switch-console/switch-client/contracts/chats';
 import { managedAgentLabel } from '@renderer/features/managed-agents/managed-agent-state';
 import type { ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
 import { matchQuality, type SearchItem, type SearchItemKind } from '@shared/core/search';

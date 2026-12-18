@@ -13,10 +13,12 @@ export class AgentDirectory {
     const agents: DirectoryAgent[] = [];
     let cursor: string | null = null;
     do {
-      const path: string = cursor === null ? '/agents' : `/agents?${new URLSearchParams({ cursor })}`;
+      const path: string =
+        cursor === null ? '/agents' : `/agents?${new URLSearchParams({ cursor })}`;
       const response = await this.deps.call(path, {});
       const rows: unknown = await response.json();
-      if (!Array.isArray(rows)) throw new Error('Switch answered the agent list with something other than a list.');
+      if (!Array.isArray(rows))
+        throw new Error('Switch answered the agent list with something other than a list.');
       for (const row of rows) {
         const parsed = directoryAgentSchema.safeParse(row);
         if (parsed.success) agents.push(parsed.data);

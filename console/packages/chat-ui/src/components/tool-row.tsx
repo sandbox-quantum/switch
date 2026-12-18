@@ -1,5 +1,5 @@
-import { useState } from 'react';
 import type { ChatActivityItem } from '@switch-console/switch-client/contracts/activity';
+import { useState } from 'react';
 import type { ToolDetail } from '../contracts/reasoning';
 import { useChatHost } from '../host';
 import { toolDuration, toolStartedAt, type ToolState } from '../model/activity-join';

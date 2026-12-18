@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
 import type { ChatMessage } from '@switch-console/switch-client/contracts/chats';
+import { describe, expect, it } from 'vitest';
 import { hiddenStopRows } from '../model/stop-rows';
 
 const human = { kind: 'human' } as ChatMessage['sender'];

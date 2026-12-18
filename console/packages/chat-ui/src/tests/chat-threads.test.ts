@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
 import type { ChatMessage } from '@switch-console/switch-client/contracts/chats';
+import { describe, expect, it } from 'vitest';
 import { messageAnchorId, snippetOf, threadChip } from '../model/chat-threads';
 import { messageText } from '../model/message-text';
 

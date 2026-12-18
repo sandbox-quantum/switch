@@ -1,5 +1,8 @@
+import type {
+  ChatAgentChange,
+  ChatAgentChangeSettled,
+} from '@switch-console/switch-client/contracts/chats';
 import { useEffect, useState } from 'react';
-import type { ChatAgentChange, ChatAgentChangeSettled } from '@switch-console/switch-client/contracts/chats';
 import { Button } from '../primitives/button';
 
 /** How long a press waits for Switch's answer before its buttons may be pressed again. */

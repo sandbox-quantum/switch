@@ -1,4 +1,8 @@
-import { type ChatActivityItem, type ChatApproval, TURN_ITEM_ID } from '@switch-console/switch-client/contracts/activity';
+import {
+  type ChatActivityItem,
+  type ChatApproval,
+  TURN_ITEM_ID,
+} from '@switch-console/switch-client/contracts/activity';
 import {
   type ChatMessage,
   DEVICE_UPDATE_REASON,

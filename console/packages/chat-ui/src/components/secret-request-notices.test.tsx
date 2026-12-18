@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
+import type {
+  ChatAgent,
+  ChatMessage,
+  ChatSecretRequest,
+} from '@switch-console/switch-client/contracts/chats';
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ChatAgent, ChatMessage, ChatSecretRequest } from '@switch-console/switch-client/contracts/chats';
 import { type AnswerSecretRequestProps, ChatHostProvider } from '../host';
 import { ChatTimeline, type TimelineApi } from '../stores/chat-timeline-store';
 import { stubChatHost } from '../testing';
@@ -11,7 +15,8 @@ import { ChatTimelineView } from './chat-timeline';
 
 afterEach(cleanup);
 
-const ASKED = 'helper asked its owner for a secret. Only Ada can answer, in Switch Console or the dashboard.';
+const ASKED =
+  'helper asked its owner for a secret. Only Ada can answer, in Switch Console or the dashboard.';
 const TOLD = 'Your secret request r_1 was granted; call list_my_secrets.';
 
 const api: TimelineApi = {

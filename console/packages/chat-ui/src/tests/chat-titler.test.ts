@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
 import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
+import { describe, expect, it, vi } from 'vitest';
 import { ChatTitler } from '../stores/chat-titler';
 
 function summary(roomId: string, channelType: ChatSummary['channelType'] = 'direct'): ChatSummary {

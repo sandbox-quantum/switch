@@ -1,6 +1,4 @@
 import { ChatComposer } from '@switch-console/chat-ui/components/chat-composer';
-import type { ChatApproval } from '@switch-console/switch-client/contracts/activity';
-import type { ChatAgent } from '@switch-console/switch-client/contracts/chats';
 import { ChatHostProvider } from '@switch-console/chat-ui/host';
 import {
   type ActivityApi,
@@ -8,6 +6,8 @@ import {
 } from '@switch-console/chat-ui/stores/chat-activity-store';
 import { ChatTimeline, type TimelineApi } from '@switch-console/chat-ui/stores/chat-timeline-store';
 import { stubChatHost } from '@switch-console/chat-ui/testing';
+import type { ChatApproval } from '@switch-console/switch-client/contracts/activity';
+import type { ChatAgent } from '@switch-console/switch-client/contracts/chats';
 /**
  * A message typed while an agent waits on a question is not taken as the
  * answer: it waits its turn. The composer says so and points at the question,

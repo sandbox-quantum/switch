@@ -1,6 +1,9 @@
-import { activityEventsPath, chatEventsPath } from '@switch-console/switch-client/client/chats-client';
 import { ChatActivityStream } from '@switch-console/switch-client/client/activity-stream';
 import { ChatStream, defaultBackoffMs } from '@switch-console/switch-client/client/chat-stream';
+import {
+  activityEventsPath,
+  chatEventsPath,
+} from '@switch-console/switch-client/client/chats-client';
 import type { ChatStreamState } from '@switch-console/switch-client/contracts/chats';
 import { GatewayError, gatewayRequest } from '@main/core/switch-servers/gateway-client';
 import { withWorkspaceSession } from '@main/core/workspaces/workspace-session';

@@ -1,5 +1,5 @@
-import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { isConsoleGroupChatSummary } from '@switch-console/chat-ui/model/agent-conversations';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import type { RemoteRoomSummary } from '@shared/core/switch-servers/switch-servers';
 
 /**

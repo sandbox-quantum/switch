@@ -1,7 +1,12 @@
+import type {
+  ChatAgent,
+  ChatAttachment,
+  ChatCommand,
+  ChatSummary,
+} from '@switch-console/switch-client/contracts/chats';
 import { createContext, type ComponentType, type ReactNode, useContext } from 'react';
 import type { RequestAsker } from './components/chat-approval-card';
 import type { SecretRequestAnswer } from './components/secret-request-card';
-import type { ChatAgent, ChatAttachment, ChatCommand, ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import type { AgentActivities } from './stores/chat-activity-store';
 import type { ChatsStore } from './stores/chats-store';
 

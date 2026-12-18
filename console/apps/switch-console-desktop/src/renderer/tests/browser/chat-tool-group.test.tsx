@@ -1,11 +1,11 @@
 import { ChatActivityBlock } from '@switch-console/chat-ui/components/chat-activity-block';
-import type { ChatActivityItem } from '@switch-console/switch-client/contracts/activity';
 import { ChatHostProvider } from '@switch-console/chat-ui/host';
 import {
   type ActivityApi,
   AgentActivities,
 } from '@switch-console/chat-ui/stores/chat-activity-store';
 import { stubChatHost } from '@switch-console/chat-ui/testing';
+import type { ChatActivityItem } from '@switch-console/switch-client/contracts/activity';
 /**
  * A turn's tool calls: only the latest gets a full line, the ones before it
  * fold into one "N tool calls" line that names failures and opens in place.

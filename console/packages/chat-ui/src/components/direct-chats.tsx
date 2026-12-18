@@ -1,5 +1,5 @@
-import { runInAction } from 'mobx';
 import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
+import { runInAction } from 'mobx';
 import { chatDraftKey, moveChatDraft, readChatDraft, unsavedChatKey } from '../stores/chat-drafts';
 import type { ChatsStore } from '../stores/chats-store';
 import {

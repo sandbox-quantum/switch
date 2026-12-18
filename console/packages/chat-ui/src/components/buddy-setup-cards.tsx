@@ -1,7 +1,7 @@
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, CheckCircle2 } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import {
   BUDDY_PLATFORMS,
   type BuddyHandoffSpace,

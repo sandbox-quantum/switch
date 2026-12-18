@@ -1,12 +1,23 @@
+import type { ChatApproval } from '@switch-console/switch-client/contracts/activity';
+import type {
+  ChatAgent,
+  ChatKickoff,
+  ChatMessage,
+  ChatSecretRequest,
+} from '@switch-console/switch-client/contracts/chats';
+import {
+  awaitingAgentStart,
+  DEVICE_UPDATE_REASON,
+  interruptedLabel,
+  isSessionStartingNotice,
+  liveSessionStartingNotices,
+  turnEndNotice,
+} from '@switch-console/switch-client/contracts/chats';
+import type { ChatCardAnswer } from '@switch-console/switch-client/contracts/ui-spec';
 import { format, isToday, isYesterday } from 'date-fns';
 import { CornerUpLeft, Loader2, RotateCw, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { Fragment, type ReactNode, useEffect, useState } from 'react';
-import type { ChatApproval } from '@switch-console/switch-client/contracts/activity';
-import type { ChatAgent, ChatKickoff, ChatMessage, ChatSecretRequest } from '@switch-console/switch-client/contracts/chats';
-import { awaitingAgentStart, DEVICE_UPDATE_REASON, interruptedLabel, isSessionStartingNotice, liveSessionStartingNotices, turnEndNotice } from '@switch-console/switch-client/contracts/chats';
-import { chatAgentNaming } from '../model/agent-naming';
-import type { ChatCardAnswer } from '@switch-console/switch-client/contracts/ui-spec';
 import { AgentAvatar, BridgePlatformLabel, useChatHost } from '../host';
 import {
   foldTurnEndNotices,
@@ -16,6 +27,7 @@ import {
   type TurnActivity,
 } from '../model/activity-join';
 import { agentInitials } from '../model/agent-avatar';
+import { chatAgentNaming } from '../model/agent-naming';
 import { buddyPresetChatForName } from '../model/buddy-welcome-message';
 import { messageAnchorId, threadChip } from '../model/chat-threads';
 import { cn } from '../model/cn';

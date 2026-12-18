@@ -1,12 +1,4 @@
 import {
-  chatActivityItemSchema,
-  type ChatActivityItem,
-  type ChatApproval,
-  type RoomActivity,
-  SERVER_TOO_OLD_FOR_ACTIVITY,
-} from '@switch-console/switch-client/contracts/activity';
-import type { ChatMessage } from '@switch-console/switch-client/contracts/chats';
-import {
   bindTurns,
   foldTurnEndNotices,
   groupTurns,
@@ -26,6 +18,14 @@ import {
   type ActivityApi,
   AgentActivities,
 } from '@switch-console/chat-ui/stores/chat-activity-store';
+import {
+  chatActivityItemSchema,
+  type ChatActivityItem,
+  type ChatApproval,
+  type RoomActivity,
+  SERVER_TOO_OLD_FOR_ACTIVITY,
+} from '@switch-console/switch-client/contracts/activity';
+import type { ChatMessage } from '@switch-console/switch-client/contracts/chats';
 import { describe, expect, it, vi } from 'vitest';
 import { consoleFailures } from '@renderer/features/chats/chat-errors';
 import { RpcError } from '@shared/lib/ipc/rpc-error';

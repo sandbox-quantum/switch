@@ -1,4 +1,7 @@
-import type { ChatActivityItem, ChatApproval } from '@switch-console/switch-client/contracts/activity';
+import type {
+  ChatActivityItem,
+  ChatApproval,
+} from '@switch-console/switch-client/contracts/activity';
 import type {
   ChatMessage,
   ChatRemovalReason,

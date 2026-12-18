@@ -1,6 +1,10 @@
+import type {
+  ChatCardAnswer,
+  UIButton,
+  UISpec,
+} from '@switch-console/switch-client/contracts/ui-spec';
 import { ExternalLink } from 'lucide-react';
 import type { ReactNode } from 'react';
-import type { ChatCardAnswer, UIButton, UISpec } from '@switch-console/switch-client/contracts/ui-spec';
 import { useChatHost } from '../host';
 import { cn } from '../model/cn';
 import { Button } from '../primitives/button';

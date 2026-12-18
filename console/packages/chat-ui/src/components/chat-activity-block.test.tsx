@@ -1,5 +1,3 @@
-import { act, render } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatActivityItem } from '@switch-console/switch-client/contracts/activity';
 import {
   type ChatMessage,
@@ -8,6 +6,8 @@ import {
   interruptedLabel,
   turnEndNotice,
 } from '@switch-console/switch-client/contracts/chats';
+import { act, render } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { groupTurns, type TurnActivity } from '../model/activity-join';
 import type { AgentActivity } from '../stores/chat-activity-store';
 import { withChatHost } from '../testing';

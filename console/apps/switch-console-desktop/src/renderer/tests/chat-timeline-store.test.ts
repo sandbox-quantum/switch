@@ -1,10 +1,10 @@
-import type { ChatMessage } from '@switch-console/switch-client/contracts/chats';
 import { configureFailures } from '@switch-console/chat-ui/model/failures';
 import {
   ChatTimeline,
   type ChatFile,
   type TimelineApi,
 } from '@switch-console/chat-ui/stores/chat-timeline-store';
+import type { ChatMessage } from '@switch-console/switch-client/contracts/chats';
 import { isObservableArray } from 'mobx';
 import { describe, expect, it, vi } from 'vitest';
 import { consoleFailures } from '@renderer/features/chats/chat-errors';

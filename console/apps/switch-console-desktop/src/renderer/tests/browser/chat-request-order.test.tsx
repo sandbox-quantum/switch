@@ -1,7 +1,5 @@
 import { NO_ENTRANCE } from '@switch-console/chat-ui/components/chat-entrance';
 import { ChatTimelineView } from '@switch-console/chat-ui/components/chat-timeline';
-import type { ChatActivityItem, ChatApproval } from '@switch-console/switch-client/contracts/activity';
-import type { ChatMessage } from '@switch-console/switch-client/contracts/chats';
 import { ChatHostProvider } from '@switch-console/chat-ui/host';
 import {
   type ActivityApi,
@@ -9,6 +7,11 @@ import {
 } from '@switch-console/chat-ui/stores/chat-activity-store';
 import { ChatTimeline, type TimelineApi } from '@switch-console/chat-ui/stores/chat-timeline-store';
 import { stubChatHost } from '@switch-console/chat-ui/testing';
+import type {
+  ChatActivityItem,
+  ChatApproval,
+} from '@switch-console/switch-client/contracts/activity';
+import type { ChatMessage } from '@switch-console/switch-client/contracts/chats';
 /**
  * An agent's question form reads after the text its turn posted before it,
  * not above it under the person's message that started the turn.

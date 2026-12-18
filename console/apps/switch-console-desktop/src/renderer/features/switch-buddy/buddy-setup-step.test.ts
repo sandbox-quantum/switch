@@ -1,4 +1,3 @@
-import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import {
   buddyBridge,
   buddyHandedOffPlatform,
@@ -9,6 +8,7 @@ import {
   buddySetupStep,
   buddyTiles,
 } from '@switch-console/chat-ui/model/buddy-setup-step';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { describe, expect, it } from 'vitest';
 import type { LinkedIdentity, RemoteBridge } from '@shared/core/switch-servers/switch-servers';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
