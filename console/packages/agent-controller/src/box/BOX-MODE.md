@@ -62,7 +62,7 @@ Each item below is gated on box mode, with a test for box on and one showing box
   | CLI | Anthropic | OpenAI | Gemini API | Vertex AI Claude | Vertex AI Gemini | Bedrock | xAI | OpenRouter | Groq |
   |---|---|---|---|---|---|---|---|---|---|
   | Claude Code | yes | | | yes | | yes | | | |
-  | Goose | yes | yes | yes | | | yes | yes | yes | yes |
+  | Goose | yes | yes | yes | | | yes, not Mantle models | yes | yes | yes |
   | Pi | yes | yes | yes | | yes | yes | yes | yes | yes |
   | Qwen Code | yes | yes | yes | | | Mantle regions only | yes | yes | yes |
   | Cline | yes | yes | yes | | | yes | yes | yes | yes |
@@ -73,7 +73,10 @@ Each item below is gated on box mode, with a test for box on and one showing box
     flag on.
   - Antigravity's own Vertex AI login is offered on every server, its box model login only with the flag on, and
     either only to a box whose controller reports `provider.antigravity_vertex` (below).
-  - Goose has no Vertex AI host setting and mints its own Google token, so it gets no Vertex AI.
+  - Goose has no Vertex AI host setting and mints its own Google token, so it gets no Vertex AI. On Bedrock it calls
+    OpenAI's GPT models and Gemma 4 through Bedrock's Mantle API at `bedrock-mantle.<region>.api.aws`, with no setting
+    to point it elsewhere, so a Goose login on one of those models is refused with the reason
+    (`gooseCallsMantle` in `support.ts`).
   - Qwen Code takes a Vertex AI token only from a token exchange, which the gateway doesn't serve, so it gets no
     Vertex AI. Neither does Cline: its Claude on Vertex AI needs that exchange too, and though its Gemini there could
     reach the gateway with a key, a Vertex AI login doesn't say which of the two it is for, so Cline is offered no
@@ -86,9 +89,12 @@ Each item below is gated on box mode, with a test for box on and one showing box
   Bedrock API key, its region and an optional model, such as an inference profile id). On a box the gateway holds the
   key, and Claude Code runs in Bedrock mode with the gateway as `ANTHROPIC_BEDROCK_BASE_URL` and
   `CLAUDE_CODE_SKIP_BEDROCK_AUTH=1`, its token in the path as for Vertex AI. On a person's own computer or a device
-  the same login sets `AWS_BEARER_TOKEN_BEDROCK` and `AWS_REGION`.
+  the same login sets `AWS_BEARER_TOKEN_BEDROCK` and `AWS_REGION`. Its model may be an application inference profile
+  ARN in the key's region: the gateway's route is bound to that one ARN, the only one it lets through, and any other
+  ARN is refused when the login is given.
 - The gateway's Bedrock and Vertex AI calls go to the host of the login's own region (and, for Vertex AI, its own
-  project), from the region lists in `cloud-regions.ts`; a region not in them is refused.
+  project), from the region lists in `cloud-regions.ts`; a region not in them is refused. Vertex AI's `us` and `eu`
+  multi-regions have hosts of their own (`aiplatform.us.rep.googleapis.com`, `aiplatform.eu.rep.googleapis.com`).
 - Box model logins, with `additional_agent_providers` on. A person gives a model login once, on the box's AI providers
   page (Model logins), and every provider on the box that can use that model provider and has no login of its own
   signs in with it; its row says it uses the box's login. A provider's own login wins. Where more than one box model

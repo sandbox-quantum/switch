@@ -298,6 +298,10 @@ describe('modelKeyOn', () => {
 describe('loginHint', () => {
   it('says where each Vertex AI login is read from', () => {
     expect(loginHint('claude', 'Claude Code', 'vertex', 'key')).toContain('roles/aiplatform.user');
+    const agy = loginHint('antigravity', 'Antigravity', 'vertex', 'key');
+    expect(agy).toContain('Antigravity signs in to Google Vertex AI with a service account key');
+    expect(agy).toContain('at location global, us or eu (on Switch Cloud, global only)');
+    expect(loginHint('claude', 'Claude Code', 'vertex', 'key')).not.toContain('global, us or eu');
     expect(loginHint('claude', 'Claude Code', 'vertex', 'this-computer')).toContain(
       'made on this computer'
     );

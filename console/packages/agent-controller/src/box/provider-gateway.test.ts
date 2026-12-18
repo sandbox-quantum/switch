@@ -693,6 +693,7 @@ describe('xAI, OpenRouter and Groq on a model key', () => {
       [
         ['POST', '/api/v1/chat/completions'],
         ['GET', '/api/v1/models'],
+        ['GET', '/api/v1/models/user'],
       ],
     ],
     [
@@ -747,6 +748,10 @@ describe('xAI, OpenRouter and Groq on a model key', () => {
         ['GET', '/v1/api-key'],
         ['GET', '/api/v1/credits'],
         ['GET', '/api/v1/keys'],
+        ['GET', '/api/v1/models/user'],
+        ['POST', '/api/v1/models/user'],
+        ['GET', '/api/v1/models/user%2f..%2fkeys'],
+        ['GET', '/api/v1/models/other'],
         ['POST', '/openai/v1/batches'],
         ['POST', '/openai/v1/files'],
         ['POST', '/v1/messages'],
@@ -772,8 +777,12 @@ describe('xAI, OpenRouter and Groq on a model key', () => {
     }
   );
 
-  it('passes on OpenRouter’s app attribution, and only to OpenRouter', async () => {
-    const attribution = { 'http-referer': 'https://example.com', 'x-title': 'Switch' };
+  it('passes on OpenRouter’s app attribution and session, and only to OpenRouter', async () => {
+    const attribution = {
+      'http-referer': 'https://example.com',
+      'x-title': 'Switch',
+      'x-session-id': 'session-1',
+    };
     const openrouter = gateway.mint('agent-r', bareKey('openrouter', KEY));
     const groq = gateway.mint('agent-g', bareKey('groq', KEY));
     await call(gateway.endpoint, '/api/v1/chat/completions', {
@@ -785,6 +794,7 @@ describe('xAI, OpenRouter and Groq on a model key', () => {
     expect(upstream.seen[0]!.headers).toMatchObject(attribution);
     expect(upstream.seen[1]!.headers['http-referer']).toBeUndefined();
     expect(upstream.seen[1]!.headers['x-title']).toBeUndefined();
+    expect(upstream.seen[1]!.headers['x-session-id']).toBeUndefined();
   });
 
   it('fronts each only to its own host', () => {
@@ -995,6 +1005,71 @@ describe('Gemini on Vertex AI', () => {
   });
 });
 
+describe('Claude on a Vertex AI multi-region', () => {
+  function multiRegion(region: 'us' | 'eu'): GatewayRoute {
+    return {
+      ...vertexRoute(),
+      upstream: `https://aiplatform.${region}.rep.googleapis.com`,
+      vertex: { project: 'p1', region },
+    };
+  }
+
+  it.each(['us', 'eu'] as const)(
+    'forwards Claude Code’s calls at %s to that multi-region’s own host',
+    async (region) => {
+      const host = `https://aiplatform.${region}.rep.googleapis.com`;
+      expect(upstreamFor('vertex', { project: 'p1', region })).toBe(host);
+      const token = gateway.mint('agent-v', multiRegion(region));
+      const base = `/v1/projects/p1/locations/${region}/publishers/anthropic/models/claude-sonnet-5`;
+      for (const method of ['streamRawPredict', 'rawPredict', 'countTokens'])
+        expect(
+          (await call(baseUrlWithToken(gateway.endpoint, token), `${base}:${method}`)).status,
+          method
+        ).toBe(200);
+      expect(chosen.map(String)).toEqual(
+        ['streamRawPredict', 'rawPredict', 'countTokens'].map((m) => `${host}${base}:${m}`)
+      );
+      expect(upstream.seen[0]!.headers.authorization).toBe('Bearer fake-google-access-token');
+    }
+  );
+
+  it('refuses another location in the path, and another host for the login', async () => {
+    const token = gateway.mint('agent-v', multiRegion('eu'));
+    const base = baseUrlWithToken(gateway.endpoint, token);
+    for (const location of ['us', 'global', 'europe-west1', 'EU', 'eu.rep'])
+      expect(
+        (
+          await call(
+            base,
+            `/v1/projects/p1/locations/${location}/publishers/anthropic/models/claude-sonnet-5:rawPredict`
+          )
+        ).status,
+        location
+      ).toBe(403);
+    expect(upstream.seen).toEqual([]);
+    for (const upstreamHost of [
+      'https://aiplatform.us.rep.googleapis.com',
+      'https://eu-aiplatform.googleapis.com',
+      'https://aiplatform.eu.rep.googleapis.com.attacker.example',
+      VERTEX_GLOBAL,
+    ])
+      expect(
+        () => gateway.mint('agent-w', { ...multiRegion('eu'), upstream: upstreamHost }),
+        upstreamHost
+      ).toThrow('only to its own API host');
+    for (const region of ['asia', 'US', 'eu.rep'])
+      expect(
+        () =>
+          gateway.mint('agent-w', {
+            ...vertexRoute(),
+            upstream: `https://aiplatform.${region}.rep.googleapis.com`,
+            vertex: { project: 'p1', region },
+          }),
+        region
+      ).toThrow('not a Vertex AI region');
+  });
+});
+
 describe('Amazon Bedrock on a Bedrock API key', () => {
   const KEY = 'ABSK-REAL-BEDROCK-KEY-OF-AGENT';
   const EU = 'https://bedrock-runtime.eu-central-1.amazonaws.com';
@@ -1004,7 +1079,7 @@ describe('Amazon Bedrock on a Bedrock API key', () => {
     return { ...bareKey('bedrock', KEY, upstream), bedrock: { region } };
   }
 
-  it.each(['converse', 'converse-stream', 'invoke', 'invoke-with-response-stream'])(
+  it.each(['converse', 'converse-stream', 'invoke', 'invoke-with-response-stream', 'count-tokens'])(
     'forwards %s to the login’s own region with the real key as a bearer token',
     async (operation) => {
       expect(upstreamFor('bedrock', { region: 'eu-central-1' })).toBe(EU);
@@ -1105,6 +1180,10 @@ describe('Amazon Bedrock on a Bedrock API key', () => {
       ['GET', `/model/${SENT}/converse`],
       ['POST', `/model/${SENT}/invoke-async`],
       ['POST', `/model/${SENT}/converse/x`],
+      ['GET', `/model/${SENT}/count-tokens`],
+      ['POST', `/model/${SENT}/count-tokens/x`],
+      ['POST', `/model/${SENT}/count_tokens`],
+      ['POST', `/model/${SENT}/count-tokens%2f..%2finvoke`],
       ['POST', '/model//converse'],
       ['POST', '/model/-x/converse'],
       ['POST', `/model/${'a'.repeat(300)}/converse`],
@@ -1164,6 +1243,117 @@ describe('Amazon Bedrock on a Bedrock API key', () => {
     expect(gateway.has('agent-b')).toBe(false);
     const us = 'https://bedrock-runtime.us-east-1.amazonaws.com';
     expect(gateway.mint('agent-b', bedrockRoute('us-east-1', us))).toMatch(/^swpg_/);
+  });
+
+  describe('an application inference profile ARN', () => {
+    const ARN = 'arn:aws:bedrock:eu-central-1:111122223333:application-inference-profile/abc123';
+    const ENCODED = encodeURIComponent(ARN);
+    const bound = (profileArn = ARN): GatewayRoute => ({
+      ...bedrockRoute(),
+      bedrock: { region: 'eu-central-1', profileArn },
+    });
+
+    it('forwards the login’s own ARN, as Claude Code sends it, to the login’s region', async () => {
+      const token = gateway.mint('agent-b', bound());
+      const base = baseUrlWithToken(gateway.endpoint, token);
+      for (const operation of ['invoke-with-response-stream', 'invoke', 'count-tokens'])
+        expect((await call(base, `/model/${ENCODED}/${operation}`)).status, operation).toBe(200);
+      // Lower-case escapes, and `:` left as it is, decode to the same ARN.
+      const mixed = ARN.replace('/', '%2f');
+      expect((await call(base, `/model/${mixed}/converse`)).status).toBe(200);
+      expect(chosen.map(String)).toEqual([
+        `${EU}/model/${ENCODED}/invoke-with-response-stream`,
+        `${EU}/model/${ENCODED}/invoke`,
+        `${EU}/model/${ENCODED}/count-tokens`,
+        `${EU}/model/${ENCODED}/converse`,
+      ]);
+      expect(upstream.seen[0]!.headers.authorization).toBe(`Bearer ${KEY}`);
+      // Model ids still go through beside it.
+      expect((await call(base, `/model/${SENT}/invoke`)).status).toBe(200);
+    });
+
+    it('refuses any other ARN, encoding or path, even with an ARN bound', async () => {
+      const token = gateway.mint('agent-b', bound());
+      const headers = { authorization: `Bearer ${token}` };
+      const other = (from: string, to: string) => encodeURIComponent(ARN.replace(from, to));
+      for (const [method, path] of [
+        ['POST', `/model/${other('abc123', 'abc124')}/invoke`],
+        ['POST', `/model/${other('111122223333', '444455556666')}/invoke`],
+        ['POST', `/model/${other('application-inference-profile', 'inference-profile')}/invoke`],
+        ['POST', `/model/${encodeURIComponent(`${ARN}/x`)}/invoke`],
+        ['POST', `/model/${encodeURIComponent(ARN).replace('%2F', '%252F')}/invoke`],
+        ['POST', `/model/${ARN}/invoke`],
+        ['POST', `/model/${ENCODED}/invoke-async`],
+        ['GET', `/model/${ENCODED}/invoke`],
+        ['POST', `/model/${ENCODED.replace('%2F', '%5C')}/invoke`],
+        ['POST', `/model/${SENT}/invoke%2f..%2finvoke`],
+        ['GET', `/inference-profiles/${ENCODED}`],
+      ] as const)
+        expect(
+          (
+            await call(gateway.endpoint, path, {
+              method,
+              ...(method === 'GET' ? { body: '' } : {}),
+              headers,
+            })
+          ).status,
+          `${method} ${path}`
+        ).toBe(403);
+      expect(upstream.seen).toEqual([]);
+    });
+
+    it('lets no other route take an encoded `/`, nor a login with no ARN bound take an ARN', async () => {
+      const plain = gateway.mint('agent-b', bedrockRoute());
+      expect(
+        (
+          await call(gateway.endpoint, `/model/${ENCODED}/invoke`, {
+            headers: { authorization: `Bearer ${plain}` },
+          })
+        ).status
+      ).toBe(403);
+      // Vertex's model segment would match it, but no route but Bedrock's takes one.
+      const vertex = gateway.mint('agent-v', vertexRoute());
+      expect(
+        (
+          await call(
+            baseUrlWithToken(gateway.endpoint, vertex),
+            '/v1/projects/p1/locations/global/publishers/anthropic/models/a%2Fb:rawPredict'
+          )
+        ).status
+      ).toBe(403);
+      const anthropic = gateway.mint('agent-a', anthropicKey(REAL_A));
+      expect(
+        (
+          await call(gateway.endpoint, '/v1/messages%2F..%2Fcount_tokens', {
+            headers: { 'x-api-key': anthropic },
+          })
+        ).status
+      ).toBe(403);
+      expect(upstream.seen).toEqual([]);
+    });
+
+    it('binds only an application inference profile ARN in the route’s own region, and only for Bedrock', () => {
+      for (const arn of [
+        ARN.replace('eu-central-1', 'us-east-1'),
+        ARN.replace('application-inference-profile', 'inference-profile'),
+        ARN.replace('arn:aws:', 'arn:aws-cn:'),
+        `${ARN}/x`,
+        'eu.anthropic.claude-sonnet-5',
+        '',
+      ])
+        expect(() => gateway.mint('agent-b', bound(arn)), arn).toThrow(
+          'only an application inference profile ARN in its own region'
+        );
+      const MANTLE = 'https://bedrock-mantle.eu-central-1.api.aws';
+      expect(() =>
+        gateway.mint('agent-q', {
+          ...bareKey('bedrock-mantle', KEY, MANTLE),
+          bedrock: { region: 'eu-central-1', profileArn: ARN },
+        })
+      ).toThrow('only an application inference profile ARN in its own region');
+      expect(gateway.has('agent-b')).toBe(false);
+      expect(gateway.has('agent-q')).toBe(false);
+    });
   });
 
   it('passes an AWS event stream back byte for byte, as it comes', async () => {

@@ -75,8 +75,8 @@ PARTS: dict[str, tuple[str, ...]] = {
     # with Google's token host for Vertex, and Codex's ChatGPT backend with OpenAI's sign-in, where a ChatGPT
     # sign-in's refresh token is renewed and Codex's browser sign-in runs), and OpenCode Go (opencode.ai), which
     # OpenCode signs in with; xAI, OpenRouter, Groq and the Gemini API; and the regional hosts of Bedrock (its runtime
-    # and its Mantle API) and Vertex, one for each region in the gateway's lists (`cloud-regions.ts`, which a test
-    # holds equal to these). Claude
+    # and its Mantle API) and Vertex (its regions and its us and eu multi-regions), one for each region in the
+    # gateway's lists (`cloud-regions.ts`, which a test holds equal to these). Claude
     # Code's browser sign-in (`claude setup-token`) gets its token from platform.claude.com. On a split box only the
     # controller's login may reach them, so every AI call goes through the gateway, which holds the key, so the key
     # never reaches the agents. A provider the gateway doesn't forward stays off this list. Squid reads them from one
@@ -169,6 +169,8 @@ PARTS: dict[str, tuple[str, ...]] = {
         "asia-south1-aiplatform.googleapis.com",
         "asia-southeast1-aiplatform.googleapis.com",
         "australia-southeast1-aiplatform.googleapis.com",
+        "aiplatform.us.rep.googleapis.com",
+        "aiplatform.eu.rep.googleapis.com",
     ),
     # What the agents' own Cursor and Antigravity CLIs call: those two keep their login on the box and talk to their
     # providers directly (`kept-logins.ts` in the controller's box mode). Cursor: its API (sign-in poll, token

@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { grokBuildEnabled } from '@switch-console/shared';
-import { parseBedrockLogin } from '../bedrock-login';
+import { bedrockModelBoxRefusal, parseBedrockLogin } from '../bedrock-login';
 import {
   CLINE_GATEWAY_SETTINGS,
   CLINE_PROVIDERS,
@@ -104,6 +104,12 @@ export type ProviderBox = {
    * (`modelKey.providers`): the gateway path is its own.
    */
   modelProviders: readonly ModelProvider[];
+  /**
+   * Why a box can't run the CLI on `model` of a model provider it fronts for
+   * it, or null where it can: a model the CLI sends somewhere the gateway
+   * can't be put in front of. Absent: every model of `modelProviders` runs.
+   */
+  modelRefusal?: (provider: ModelProvider, model: string) => string | null;
 };
 
 /** Where `box` holds a login of `kind`: its own mode for that kind (`loginModes`), else `login`. */
@@ -280,6 +286,33 @@ export function claudeBedrockEnvironment(credential: string): Record<string, str
     AWS_REGION: login.region,
     ANTHROPIC_MODEL: login.model ?? defaultModel('amazon-bedrock', login.region),
   };
+}
+
+/**
+ * Why a Switch Cloud box can't run `support`'s CLI on a login of a kind it
+ * takes, for what the login holds (a Bedrock model its gateway won't call:
+ * `bedrockModelBoxRefusal`; a model the CLI sends past the gateway:
+ * `ProviderBox.modelRefusal`), in words to show as they are; null where it
+ * can. A login that can't be read is null here: its own check says what is
+ * wrong with it.
+ */
+export function boxLoginRefusal(
+  support: Pick<ProviderSupport, 'box'> | null,
+  login: GivenLoginCredential
+): string | null {
+  let key: { provider: ModelProvider; model?: string | undefined; region?: string | undefined };
+  try {
+    if (login.kind === 'bedrock')
+      key = { provider: 'amazon-bedrock', ...parseBedrockLogin(login.credential) };
+    else if (login.kind === 'model-key') key = parseModelKeyLogin(login.credential);
+    else return null;
+  } catch {
+    return null;
+  }
+  const bedrock =
+    key.provider === 'amazon-bedrock' ? bedrockModelBoxRefusal(key.model, key.region ?? '') : null;
+  if (bedrock) return bedrock;
+  return key.model ? (support?.box?.modelRefusal?.(key.provider, key.model) ?? null) : null;
 }
 
 export const CLAUDE_SUPPORT: ProviderSupport = {
@@ -663,11 +696,54 @@ const GOOSE_PROVIDERS: Readonly<Partial<Record<ModelProvider, string>>> = {
 };
 
 /**
+ * Goose's own default host for each model provider it takes on a person's
+ * computer, set for a session whose login names no endpoint: Goose reads a
+ * variable before its `config.yaml`, so a host left there by `goose
+ * configure` (or another tool) doesn't take the given key elsewhere.
+ */
+const GOOSE_DEFAULT_HOSTS: Readonly<Partial<Record<ModelProvider, Record<string, string>>>> = {
+  anthropic: { ANTHROPIC_HOST: 'https://api.anthropic.com' },
+  openai: { OPENAI_HOST: 'https://api.openai.com', OPENAI_BASE_PATH: 'v1/chat/completions' },
+  google: { GOOGLE_HOST: 'https://generativelanguage.googleapis.com' },
+  openrouter: { OPENROUTER_HOST: 'https://openrouter.ai' },
+};
+
+/** The Bedrock models Goose 1.62 calls on Mantle by name rather than by the shape of their id. */
+const GOOSE_MANTLE_MODELS: readonly string[] = [
+  'google.gemma-4-31b',
+  'google.gemma-4-26b-a4b',
+  'google.gemma-4-e2b',
+];
+
+/**
+ * Whether Goose sends Bedrock calls for `model` to Bedrock's Mantle API
+ * rather than its runtime: OpenAI's GPT models (`openai.gpt-5.5`, `gpt-5.5`,
+ * with or without a reasoning effort after them) and Gemma 4, as Goose 1.62's
+ * `mantle_model_id` picks them. Goose calls Mantle at
+ * `bedrock-mantle.<region>.api.aws` with no setting to point it elsewhere, so
+ * on a box it would go past the gateway.
+ */
+export function gooseCallsMantle(model: string): boolean {
+  if (GOOSE_MANTLE_MODELS.includes(model)) return true;
+  const base = model.replace(/^openai\./, '').replace(/-(none|low|medium|high|xhigh)$/i, '');
+  return /^gpt-\d/i.test(base);
+}
+
+function gooseBoxModelRefusal(provider: ModelProvider, model: string): string | null {
+  if (provider !== 'amazon-bedrock' || !gooseCallsMantle(model)) return null;
+  return `Goose calls ${model} through Bedrock's Mantle API at an address of its own, which Switch Cloud can't put its gateway in front of. Give Goose a Claude or other Bedrock model it calls through Bedrock's runtime, such as eu.anthropic.claude-opus-5-5, or an OpenAI key for GPT models.`;
+}
+
+/**
  * Goose has no account: it is the provider (`GOOSE_PROVIDER`), the model
  * (`GOOSE_MODEL`, which it will not start without) and that provider's key.
- * An endpoint for OpenAI is its host and the path of its chat completions.
- * The key is read from the environment only, never the keyring a headless
- * machine has none of.
+ * An endpoint for OpenAI is its host and the path of its chat completions;
+ * with none, the provider's own host is set (`GOOSE_DEFAULT_HOSTS`). The key
+ * is read from the environment only, never the keyring a headless machine
+ * has none of. On Bedrock, an endpoint set in the AWS environment or profile
+ * is ignored, so the key goes only to Bedrock in its region; an `AWS_REGION`
+ * or `AWS_PROFILE` in Goose's own `config.yaml` still wins, as Goose 1.62
+ * copies those over its environment before it reads them.
  */
 export const GOOSE_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,
@@ -678,21 +754,24 @@ export const GOOSE_SUPPORT: ProviderSupport = {
     baseUrl: true,
   },
   // Not Vertex AI: Goose calls the region's host itself, and mints its own
-  // token from a service account.
-  box: modelKeyGatewayBox([
-    'anthropic',
-    'openai',
-    'google',
-    'amazon-bedrock',
-    'xai',
-    'openrouter',
-    'groq',
-  ]),
+  // token from a service account. Nor Bedrock's Mantle models, for the same reason.
+  box: {
+    ...modelKeyGatewayBox([
+      'anthropic',
+      'openai',
+      'google',
+      'amazon-bedrock',
+      'xai',
+      'openrouter',
+      'groq',
+    ]),
+    modelRefusal: gooseBoxModelRefusal,
+  },
   loginEnvironment: (_root, given) => {
     const login = modelKeyOf(given);
     if (login.provider === 'vertex' || login.provider === 'groq')
       throw new Error(offTheBox('Goose', GOOSE_SUPPORT, login.provider));
-    const endpoint: Record<string, string> = {};
+    const endpoint: Record<string, string> = { ...GOOSE_DEFAULT_HOSTS[login.provider] };
     if (login.baseUrl && login.provider === 'anthropic') endpoint.ANTHROPIC_HOST = login.baseUrl;
     if (login.baseUrl && login.provider === 'openai') {
       const url = new URL(login.baseUrl);
@@ -702,7 +781,7 @@ export const GOOSE_SUPPORT: ProviderSupport = {
     }
     const key =
       login.provider === 'amazon-bedrock'
-        ? bedrock(login)
+        ? { ...bedrock(login), AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: 'true' }
         : { [GOOSE_KEYS[login.provider]!]: login.key };
     return {
       GOOSE_PROVIDER: GOOSE_PROVIDERS[login.provider]!,
@@ -1080,6 +1159,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'CLAUDE_CODE_SKIP_BEDROCK_AUTH',
   'ANTHROPIC_BEDROCK_BASE_URL',
   'AWS_ENDPOINT_URL_BEDROCK_RUNTIME',
+  'AWS_IGNORE_CONFIGURED_ENDPOINT_URLS',
   'AWS_EC2_METADATA_DISABLED',
   'AWS_BEDROCK_FORCE_HTTP1',
   CLINE_GATEWAY_SETTINGS,

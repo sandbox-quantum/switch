@@ -1,8 +1,11 @@
 import {
   antigravityGatewayEnvironment,
+  bedrockModelBoxRefusal,
   boxLoginMode,
+  boxLoginRefusal,
   defaultModel,
   type GoogleCredentials,
+  isApplicationProfileArn,
   MUSE_BASE_URL_ENV,
   type ModelKeyLogin,
   PROVIDER_RUNTIMES,
@@ -282,6 +285,21 @@ function vertexRoute(
  */
 const BEDROCK_THROUGH_MANTLE: readonly string[] = ['qwen'];
 
+/**
+ * A Bedrock route's binding: the login's region, and its model where that is
+ * an application inference profile ARN there, the one ARN the gateway lets
+ * its CLI name. Null for a model the box can't call (`bedrockModelBoxRefusal`).
+ */
+function bedrockBinding(
+  region: string,
+  model: string | undefined
+): { region: string; profileArn?: string } | null {
+  if (bedrockModelBoxRefusal(model, region) !== null) return null;
+  return model !== undefined && isApplicationProfileArn(model, region)
+    ? { region, profileArn: model }
+    : { region };
+}
+
 /** A model key's credential as each model provider takes it: the header for Anthropic and OpenAI, the bare key where the route says where it goes. */
 async function bareKey(key: string) {
   return { header: 'authorization', value: key };
@@ -341,8 +359,9 @@ function modelKeyRoute(
         ? 'bedrock-mantle'
         : 'bedrock';
       const host = upstream(provider, { region });
-      return host
-        ? { provider, upstream: host, credential: () => bareKey(key.key), bedrock: { region } }
+      const bedrock = provider === 'bedrock' ? bedrockBinding(region, key.model) : { region };
+      return host && bedrock
+        ? { provider, upstream: host, credential: () => bareKey(key.key), bedrock }
         : null;
     }
     case 'vertex':
@@ -373,6 +392,7 @@ function modelKeyPlan(login: GivenLogin, caches: LoginCaches): GatewayPlan | nul
     return null;
   const key = parseModelKeyLogin(login.credential);
   if (key.baseUrl !== undefined || !box.modelProviders.includes(key.provider)) return null;
+  if (boxLoginRefusal(runtime, login) !== null) return null;
   const route = modelKeyRoute(login, key, caches);
   if (!route) return null;
   const project = key.provider === 'vertex' ? key.project : undefined;
@@ -403,7 +423,9 @@ function modelKeyPlan(login: GivenLogin, caches: LoginCaches): GatewayPlan | nul
  * host of the login's region with its Bedrock API key as a bearer token.
  * Claude Code runs in its Bedrock mode with AWS auth skipped, so it sends no
  * credential of its own, and its token travels in the base URL, as for
- * Vertex AI. Null for a region the gateway has no host for.
+ * Vertex AI. Its model may be an application inference profile ARN in the
+ * key's region, which the route names as the one ARN Claude Code may send.
+ * Null for a region the gateway has no host for, or a model it won't call.
  */
 function claudeBedrockPlan(login: GivenLogin): GatewayPlan | null {
   const parsed = parseBedrockLogin(login.credential);
@@ -413,12 +435,14 @@ function claudeBedrockPlan(login: GivenLogin): GatewayPlan | null {
   } catch {
     return null;
   }
+  const bedrock = bedrockBinding(parsed.region, parsed.model);
+  if (!bedrock) return null;
   return {
     route: {
       provider: 'bedrock',
       upstream,
       credential: () => bareKey(parsed.key),
-      bedrock: { region: parsed.region },
+      bedrock,
     },
     env: (endpoint, token) => ({
       ...CLAUDE_CLEARED,

@@ -14,9 +14,11 @@ import { PI_LOGIN_MODEL, PI_LOGIN_PROVIDER } from './pi/sign-in';
 import { defaultModel } from './providers/default-models';
 import { providerRuntime } from './providers/registry';
 import {
+  boxLoginRefusal,
   CLINE_SUPPORT,
   claudeBedrockEnvironment,
   GOOSE_SUPPORT,
+  gooseCallsMantle,
   PI_SUPPORT,
   QWEN_SUPPORT,
 } from './providers/support';
@@ -352,6 +354,7 @@ describe("each CLI's variables for a model provider key", () => {
       GOOSE_DISABLE_KEYRING: '1',
       AWS_BEARER_TOKEN_BEDROCK: KEY,
       AWS_REGION: 'eu-central-1',
+      AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: 'true',
     });
     expect(
       providerLoginEnvironment(
@@ -359,6 +362,34 @@ describe("each CLI's variables for a model provider key", () => {
         given('goose', { provider: 'google', key: KEY, model: 'gemini-3-pro' })
       )
     ).toMatchObject({ GOOSE_PROVIDER: 'google', GOOGLE_API_KEY: KEY });
+  });
+
+  it('Goose: a login with no endpoint sets its provider’s own host, over one left in config.yaml', () => {
+    const env = (provider: 'anthropic' | 'openai' | 'google' | 'openrouter') =>
+      providerLoginEnvironment('/root', given('goose', { provider, key: KEY, model: 'm' }));
+    expect(env('anthropic')).toMatchObject({ ANTHROPIC_HOST: 'https://api.anthropic.com' });
+    expect(env('openai')).toMatchObject({
+      OPENAI_HOST: 'https://api.openai.com',
+      OPENAI_BASE_PATH: 'v1/chat/completions',
+    });
+    expect(env('google')).toMatchObject({
+      GOOGLE_HOST: 'https://generativelanguage.googleapis.com',
+    });
+    expect(env('openrouter')).toMatchObject({ OPENROUTER_HOST: 'https://openrouter.ai' });
+    // Only the chosen provider's host: the others are never read.
+    expect(env('anthropic').OPENAI_HOST).toBeUndefined();
+    // An endpoint of the login's own still wins.
+    expect(
+      providerLoginEnvironment(
+        '/root',
+        given('goose', {
+          provider: 'anthropic',
+          key: KEY,
+          model: 'm',
+          baseUrl: 'https://llm.example.test',
+        })
+      )
+    ).toMatchObject({ ANTHROPIC_HOST: 'https://llm.example.test' });
   });
 
   it('Goose on a box: the model provider’s usual model where the login names none', () => {
@@ -375,6 +406,41 @@ describe("each CLI's variables for a model provider key", () => {
       defaultModel('amazon-bedrock', 'eu-central-1')
     );
     expect(onBox('amazon-bedrock', 'eu-central-1').GOOSE_MODEL).not.toBe('');
+  });
+
+  it('Goose on a box: refuses a Bedrock model it would call past the gateway, on Mantle', () => {
+    for (const model of [
+      'openai.gpt-5.5',
+      'openai.gpt-5.6-terra',
+      'openai.gpt-5.5-high',
+      'gpt-5.4',
+      'gpt-4o',
+      'google.gemma-4-31b',
+    ])
+      expect(gooseCallsMantle(model), model).toBe(true);
+    for (const model of [
+      'eu.anthropic.claude-opus-5-5',
+      'openai.gpt-oss-120b-1:0',
+      'google.gemma-3-27b-it',
+      'arn:aws:bedrock:eu-west-1:111122223333:application-inference-profile/abc123',
+    ])
+      expect(gooseCallsMantle(model), model).toBe(false);
+    const bedrock = (provider: string, model: string) =>
+      given(provider, { provider: 'amazon-bedrock', key: KEY, model, region: 'eu-west-1' });
+    expect(boxLoginRefusal(GOOSE_SUPPORT, bedrock('goose', 'openai.gpt-5.5'))).toMatch(
+      /Goose calls openai\.gpt-5\.5 through Bedrock's Mantle API/
+    );
+    expect(
+      boxLoginRefusal(GOOSE_SUPPORT, bedrock('goose', 'eu.anthropic.claude-opus-5-5'))
+    ).toBeNull();
+    // Only Goose sends them past the gateway, and only for Bedrock.
+    expect(boxLoginRefusal(PI_SUPPORT, bedrock('pi', 'openai.gpt-5.5'))).toBeNull();
+    expect(
+      boxLoginRefusal(
+        GOOSE_SUPPORT,
+        given('goose', { provider: 'openai', key: KEY, model: 'gpt-5.5' })
+      )
+    ).toBeNull();
   });
 
   it('says a model provider a CLI takes nowhere is taken nowhere, not only on a box', () => {

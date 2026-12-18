@@ -298,7 +298,28 @@ it('writes a Vertex AI login’s Google credential, and signs agy in with applic
     GOOGLE_CLOUD_LOCATION: 'global',
     GOOGLE_APPLICATION_CREDENTIALS: path,
   });
-  expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(AUTHORIZED_USER_FIXTURE);
+  expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({
+    ...AUTHORIZED_USER_FIXTURE,
+    quota_project_id: 'acme-ai',
+  });
+});
+
+it('bills the form’s project, not the one a Google sign-in names, for agy only', async () => {
+  const signIn = { ...AUTHORIZED_USER_FIXTURE, quota_project_id: 'someone-elses-project' };
+  const path = join(root, 'provider-home', 'google-credentials.json');
+  await materializeHostedProvider(
+    root,
+    {},
+    { ...vertex(signIn), provider: 'antigravity' },
+    '/home/u/.local/bin/agy'
+  );
+  expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({
+    ...signIn,
+    quota_project_id: 'acme-ai',
+  });
+  // Claude Code names its project itself: its copy is the credential as given.
+  await materializeHostedProvider(root, {}, vertex(signIn), 'fixture-cli');
+  expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(signIn);
 });
 
 it('refuses a Vertex AI login for the retired antigravity-acp runtime, which cannot use it', async () => {

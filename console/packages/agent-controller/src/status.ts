@@ -2,10 +2,12 @@ import { mkdir, statfs } from 'node:fs/promises';
 import { arch, freemem, platform, release, totalmem } from 'node:os';
 import { join } from 'node:path';
 import {
+  boxLoginRefusal,
   execProvider,
   findOnPath,
   keepsSignInFiles,
   modelProviderLabel,
+  PROVIDER_RUNTIMES,
   type ProviderReadiness,
   providerRuntime,
   providerUnsupportedReason,
@@ -364,9 +366,17 @@ function due(entry: ProviderEntry | undefined, now: number): boolean {
 
 /**
  * Why a given login can't be used on this machine, and what to give instead, in
- * words main's Console shows as they are. Nothing of the login itself.
+ * words main's Console shows as they are. Nothing of the login's secret: what
+ * it holds is read only to name a model or region the box can't call.
  */
-export function unusableLoginMessage(login: Pick<GivenLogin, 'provider' | 'kind'>): string {
+export function unusableLoginMessage(
+  login: Pick<GivenLogin, 'provider' | 'kind' | 'credential'>
+): string {
+  const refusal = boxLoginRefusal(
+    PROVIDER_RUNTIMES.find((runtime) => runtime.id === login.provider) ?? null,
+    login
+  );
+  if (refusal) return refusal;
   if (login.provider === 'codex' && login.kind === 'auth-json')
     return 'Switch Cloud uses a Codex sign-in file only when it holds a ChatGPT sign-in (from `codex login`). Sign Codex in with the browser, or add an OpenAI API key.';
   if (login.provider === 'opencode' && login.kind === 'auth-json')

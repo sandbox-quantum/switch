@@ -3,7 +3,12 @@ import { modelKeyRefusal, parseModelKeyLogin } from '../model-key-login';
 import { PROVIDER_RUNTIMES, providerRuntime } from '../providers/registry';
 import { GIVEN_LOGIN_KINDS } from '../providers/support';
 import { refineBedrockCredential, refineVertexCredential } from '../sealed-login';
-import { signsInThroughVertex, VERTEX_PROVIDERS_ONLY } from '../vertex-login';
+import {
+  parseVertexLogin,
+  signsInThroughVertex,
+  VERTEX_PROVIDERS_ONLY,
+  vertexRegionRefusal,
+} from '../vertex-login';
 
 /** The providers an agent host applies a login given to its machine for: those with a `loginEnvironment`. */
 const GIVEN_LOGIN_PROVIDERS = PROVIDER_RUNTIMES.filter(
@@ -29,6 +34,15 @@ export const hostedCredentialSchema = z.discriminatedUnion('status', [
           message: VERTEX_PROVIDERS_ONLY,
         });
       refineVertexCredential(login, context);
+      if (login.kind === 'vertex' && signsInThroughVertex(login.provider)) {
+        let refusal: string | null = null;
+        try {
+          refusal = vertexRegionRefusal(login.provider, parseVertexLogin(login.credential).region);
+        } catch {
+          // An unreadable login: refineVertexCredential says so.
+        }
+        if (refusal) context.addIssue({ code: 'custom', path: ['credential'], message: refusal });
+      }
       if (login.kind === 'bedrock' && login.provider !== 'claude')
         context.addIssue({
           code: 'custom',

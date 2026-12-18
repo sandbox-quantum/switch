@@ -10,9 +10,16 @@ import {
 import type { AddressInfo, Socket } from 'node:net';
 import { Transform, type TransformCallback } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { isApplicationProfileArn } from '@switch-console/agent-providers';
 import type { Logger } from '../log';
 import { ChatgptRefreshRefused } from './chatgpt-tokens';
-import { isBedrockRegion, isMantleRegion, isVertexRegion, VERTEX_GLOBAL } from './cloud-regions';
+import {
+  isBedrockRegion,
+  isMantleRegion,
+  isVertexRegion,
+  VERTEX_GLOBAL,
+  VERTEX_MULTI_REGIONS,
+} from './cloud-regions';
 import { proxiedUpstreamSend } from './proxy-transport';
 import { TokenRefused } from './vertex-tokens';
 
@@ -96,8 +103,12 @@ export type GatewayRoute = {
   rejected?: (value: string) => Promise<void>;
   /** Vertex only: the one project and region this login may call. */
   vertex?: { project: string; region: string };
-  /** Bedrock and Bedrock Mantle only: the one region this login may call. */
-  bedrock?: { region: string };
+  /**
+   * Bedrock and Bedrock Mantle only: the one region this login may call, and
+   * for Bedrock the one application inference profile ARN it may name as a
+   * model (the login's own model, in that region), which no other ARN may.
+   */
+  bedrock?: { region: string; profileArn?: string };
   /**
    * Anthropic only: `anthropic-beta` flags the login needs, added to those
    * the CLI sends. A Claude setup token is an OAuth token, which Anthropic
@@ -171,6 +182,12 @@ type AllowedRoute = {
   to?: (match: RegExpExecArray, route: GatewayRoute) => string | null;
   keyIn?: 'authorization' | 'x-api-key' | 'x-goog-api-key';
   projectInPath?: true;
+  /**
+   * An encoded `/` may come in the path, in the model id: one the route's
+   * `to` lets through only as the login's own application inference profile
+   * ARN (`GatewayRoute.bedrock.profileArn`). Every other route refuses one.
+   */
+  profileArnInPath?: true;
   keepsAlive?: (match: RegExpExecArray, query: URLSearchParams) => boolean;
 };
 
@@ -300,6 +317,13 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
       keyIn: 'authorization',
     },
     { method: 'GET', path: /^\/api\/v1\/models$/, name: 'models', keyIn: 'authorization' },
+    // The models the key's account may use, which Pi asks for with the key.
+    {
+      method: 'GET',
+      path: /^\/api\/v1\/models\/user$/,
+      name: 'models_user',
+      keyIn: 'authorization',
+    },
     // OpenRouter's Anthropic-shaped API, which takes the key as a bearer
     // token. Pi calls it with its one OpenRouter base URL (`…/api/v1`) and
     // the Anthropic SDK's own `/v1/messages` after it.
@@ -354,18 +378,22 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
   // Bedrock's runtime on its region's host. A model or inference profile id
   // (`anthropic.claude-…-v1:0`, `eu.anthropic.claude-…-v1:0`) comes as it is
   // or percent-encoded (`…-v1%3A0`, as Goose, Pi and Cline send it), is
-  // checked decoded, and goes on encoded. An ARN, with its `/`, isn't
-  // forwarded: an encoded `/` or `\` is refused before any route is matched.
+  // checked decoded, and goes on encoded. An ARN, with its `/`, is forwarded
+  // only when it is the login's own application inference profile
+  // (`GatewayRoute.bedrock.profileArn`), which Claude Code sends encoded as its
+  // model id; any other encoded `/`, and every encoded `\`, is refused.
+  // `count-tokens` is free: Claude Code counts a conversation's tokens with it.
   bedrock: [
     {
       method: 'POST',
-      path: /^\/model\/([^/]{1,768})\/(converse|converse-stream|invoke|invoke-with-response-stream)$/,
+      path: /^\/model\/([^/]{1,768})\/(converse|converse-stream|invoke|invoke-with-response-stream|count-tokens)$/,
       name: 'bedrock_runtime',
-      to: (match) => {
-        const id = bedrockModelId(match[1]!);
+      to: (match, route) => {
+        const id = bedrockModelId(match[1]!, route.bedrock?.profileArn);
         return id === null ? null : `/model/${encodeURIComponent(id)}/${match[2]}`;
       },
       keyIn: 'authorization',
+      profileArnInPath: true,
     },
   ],
   // Bedrock's Mantle API, Anthropic-shaped, on its region's host: for Qwen,
@@ -397,14 +425,19 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
 /** A Bedrock model or inference profile id, decoded: letters, digits, `.`, `_`, `-` and `:`. */
 const BEDROCK_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
 
-/** The model id in a Bedrock path, decoded once and checked; null if it isn't one. */
-function bedrockModelId(segment: string): string | null {
+/**
+ * The model id in a Bedrock path, decoded once and checked: a model or
+ * inference profile id, or exactly the login's own application inference
+ * profile ARN (`profileArn`). Null for anything else.
+ */
+function bedrockModelId(segment: string, profileArn: string | undefined): string | null {
   let id: string;
   try {
     id = decodeURIComponent(segment);
   } catch {
     return null;
   }
+  if (profileArn !== undefined && id === profileArn) return id;
   return BEDROCK_MODEL_ID.test(id) ? id : null;
 }
 
@@ -427,7 +460,8 @@ const PROVIDER_HOSTS: Record<
 /**
  * The only upstream a provider's route may name: https, on that provider's
  * host, with no port, path or user. For Vertex, the host of the login's own
- * region (`VERTEX_REGIONS`), and the global host for `global`; for Bedrock,
+ * region (`VERTEX_REGIONS`), the multi-region's for `us` and `eu`
+ * (`VERTEX_MULTI_REGIONS`), and the global host for `global`; for Bedrock,
  * the runtime host of the login's own region (`BEDROCK_REGIONS`), and for
  * Bedrock Mantle its Mantle host (`MANTLE_REGIONS`).
  */
@@ -450,6 +484,8 @@ export function upstreamFor(
   if (!where?.project) throw new Error('A Vertex route needs its project and region.');
   if (!isVertexRegion(where.region)) throw new Error('This is not a Vertex AI region.');
   if (where.region === VERTEX_GLOBAL) return 'https://aiplatform.googleapis.com';
+  if (VERTEX_MULTI_REGIONS.includes(where.region))
+    return `https://aiplatform.${where.region}.rep.googleapis.com`;
   return `https://${where.region}-aiplatform.googleapis.com`;
 }
 
@@ -462,6 +498,14 @@ function checkRoute(route: GatewayRoute): void {
   const where = bedrock ? route.bedrock : route.vertex;
   if (route.upstream !== upstreamFor(route.provider, where))
     throw new Error(`The provider gateway sends ${route.provider} calls only to its own API host.`);
+  const arn = route.bedrock?.profileArn;
+  if (
+    arn !== undefined &&
+    (route.provider !== 'bedrock' || !isApplicationProfileArn(arn, route.bedrock!.region))
+  )
+    throw new Error(
+      'A Bedrock route names only an application inference profile ARN in its own region.'
+    );
 }
 
 /**
@@ -506,13 +550,15 @@ const REQUEST_HEADERS: Record<GatewayProvider, ReadonlySet<string>> = {
   'opencode-go': new Set([...COMMON_REQUEST, 'anthropic-version', 'anthropic-beta']),
   xai: new Set(COMMON_REQUEST),
   // OpenRouter's app attribution (the app's site, name and categories), nothing
-  // about an account; and the Anthropic SDK's version and features, for its
-  // Anthropic-shaped route.
+  // about an account; the session a call belongs to (Pi's `x-session-id`),
+  // which OpenRouter groups a session's calls by; and the Anthropic SDK's
+  // version and features, for its Anthropic-shaped route.
   openrouter: new Set([
     ...COMMON_REQUEST,
     'http-referer',
     'x-title',
     'x-openrouter-categories',
+    'x-session-id',
     'anthropic-version',
     'anthropic-beta',
   ]),
@@ -851,7 +897,9 @@ export class ProviderGateway {
     try {
       if (!raw.startsWith('/') || raw.startsWith('//')) throw new Refusal(400, 'not_origin_form');
       const url = new URL(raw, 'http://gateway.invalid');
-      if (/%2f|%5c/i.test(raw.split('?')[0]!)) throw new Refusal(403, 'route');
+      const rawPath = raw.split('?')[0]!;
+      if (/%5c/i.test(rawPath)) throw new Refusal(403, 'route');
+      const encodedSlash = /%2f/i.test(rawPath);
       // A CLI that sends no credential of its own (Claude Code on Vertex with
       // its own auth skipped) is given a base URL carrying its token instead.
       const inPath = TOKEN_IN_PATH.exec(url.pathname);
@@ -861,6 +909,7 @@ export class ProviderGateway {
       provider = state.route.provider;
       const { allowed, upstreamPath, match } = this.route(state, method, path);
       routeName = allowed.name;
+      if (encodedSlash && !allowed.profileArnInPath) throw new Refusal(403, 'route');
       const keepAlive = allowed.keepsAlive?.(match, url.searchParams) === true;
       const length = header(req.headers, 'content-length');
       if (length !== null && Number(length) > this.limits.maxBodyBytes)

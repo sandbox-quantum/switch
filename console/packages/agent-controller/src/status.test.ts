@@ -1264,19 +1264,73 @@ describe('ProviderStatuses with logins given to the machine', () => {
     });
 
     it('says what to give instead for each kind it can refuse, with nothing of the login', () => {
-      expect(unusableLoginMessage({ provider: 'claude', kind: 'vertex' })).toMatch(
+      expect(unusableLoginMessage({ provider: 'claude', kind: 'vertex', credential: '' })).toMatch(
         /can't use Vertex AI in this login's region/
       );
-      expect(unusableLoginMessage({ provider: 'codex', kind: 'auth-json' })).toMatch(
-        /add an OpenAI API key/
-      );
-      expect(unusableLoginMessage({ provider: 'opencode', kind: 'auth-json' })).toMatch(
-        /holds a ChatGPT sign-in\. Give OpenCode an OpenCode Go API key instead/
-      );
+      expect(
+        unusableLoginMessage({ provider: 'codex', kind: 'auth-json', credential: '' })
+      ).toMatch(/add an OpenAI API key/);
+      expect(
+        unusableLoginMessage({ provider: 'opencode', kind: 'auth-json', credential: '' })
+      ).toMatch(/holds a ChatGPT sign-in\. Give OpenCode an OpenCode Go API key instead/);
       // On v2 the product is Switch Cloud: "cloud machine" means a v1 machine.
       for (const kind of ['auth-json', 'vertex', 'setup-token'] as const)
         for (const provider of ['codex', 'claude', 'cursor'] as const)
-          expect(unusableLoginMessage({ provider, kind })).not.toMatch(/cloud machine/i);
+          expect(unusableLoginMessage({ provider, kind, credential: '' })).not.toMatch(
+            /cloud machine/i
+          );
+    });
+
+    it('says which Bedrock model the box won’t call, and what to give instead', () => {
+      const bedrock = (model: string, region = 'eu-west-1') =>
+        JSON.stringify({ v: 1, key: 'ABSK-not-a-key', region, model });
+      const arn = (region: string, kind = 'application-inference-profile/abc123') =>
+        `arn:aws:bedrock:${region}:111122223333:${kind}`;
+      expect(
+        unusableLoginMessage({
+          provider: 'claude',
+          kind: 'bedrock',
+          credential: bedrock(arn('us-east-1')),
+        })
+      ).toMatch(/is in us-east-1, but the Bedrock API key is for eu-west-1/);
+      expect(
+        unusableLoginMessage({
+          provider: 'claude',
+          kind: 'bedrock',
+          credential: bedrock(arn('eu-west-1', 'inference-profile/eu.anthropic.claude-opus-5-5')),
+        })
+      ).toMatch(/must be an application inference profile's/);
+      expect(
+        unusableLoginMessage({
+          provider: 'goose',
+          kind: 'model-key',
+          credential: JSON.stringify({
+            v: 1,
+            provider: 'amazon-bedrock',
+            key: 'ABSK-not-a-key',
+            region: 'eu-west-1',
+            model: arn('eu-west-1', 'provisioned-model/abc'),
+          }),
+        })
+      ).toMatch(/must be an application inference profile's/);
+      expect(
+        unusableLoginMessage({
+          provider: 'goose',
+          kind: 'model-key',
+          credential: JSON.stringify({
+            v: 1,
+            provider: 'amazon-bedrock',
+            key: 'ABSK-not-a-key',
+            region: 'eu-west-1',
+            model: 'openai.gpt-5.5',
+          }),
+        })
+      ).toMatch(/Goose calls openai\.gpt-5\.5 through Bedrock's Mantle API/);
+      // A routable ARN, or a login that can't be read, gets the kind's own words.
+      for (const credential of [bedrock(arn('eu-west-1')), '{not json'])
+        expect(unusableLoginMessage({ provider: 'claude', kind: 'bedrock', credential })).toMatch(
+          /its region isn't one the box's gateway calls/
+        );
     });
   });
 
