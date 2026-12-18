@@ -179,7 +179,7 @@ describe("a skill's page, for everyone else", () => {
     await screen.findByText(/If Ada Lovelace shares it again, your agents go back to the live skill\./);
     expect(screen.queryByRole("button", { name: /Attach/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Remove from scout" }));
-    const dialog = await screen.findByRole("dialog", { name: 'Detach "Release notes"?' });
+    const dialog = await screen.findByRole("dialog", { name: "Detach \u201cRelease notes\u201d?" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Detach" }));
     // Off its last agent the copy is gone: back to the list.
     await waitFor(() => expect(router.state.location.pathname).toBe("/resources"));
@@ -290,7 +290,7 @@ describe("an agent's Skills section", () => {
     fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
 
     fireEvent.click(screen.getByRole("button", { name: "Detach Release notes", hidden: true }));
-    const dialog = await screen.findByRole("dialog", { name: 'Detach "Release notes"?' });
+    const dialog = await screen.findByRole("dialog", { name: "Detach \u201cRelease notes\u201d?" });
     expect(dialog.textContent).toContain("you won't be able to attach it again");
     expect(calls.some((call) => call.method === "DELETE")).toBe(false);
     fireEvent.click(within(dialog).getByRole("button", { name: "Detach" }));

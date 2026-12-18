@@ -87,11 +87,18 @@ vi.mock('@renderer/features/switch-servers/switch-rooms-store', () => ({
   },
 }));
 vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
-  workspacesStore: { idOnServerInScope: () => 'ws', serverIdFor: () => 'srv', activeId: 'ws' },
+  workspacesStore: {
+    idOnServerInScope: () => 'ws',
+    onServerInScope: () => null,
+    serverIdFor: () => 'srv',
+    activeId: 'ws',
+  },
 }));
 vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
   switchServersStore: {
     servers: [{ id: 'srv', name: 'Server', managed: false }],
+    isConnected: () => true,
+    isUnreachable: () => false,
     statusFor: () => ({
       connected: true,
       user: {
@@ -450,7 +457,7 @@ describe("an agent's Skills section, where skills can be shared", () => {
     expect(row('kept').textContent).toContain('No longer updated');
     await act(async () => detachIn(row('kept'))?.click());
     expect(rpcMock.detachAgentSkill).not.toHaveBeenCalled();
-    expect(asked().title).toBe('Detach "Triage"?');
+    expect(asked().title).toBe('Detach \u201cTriage\u201d?');
 
     await act(async () => asked().run?.());
     expect(rpcMock.detachAgentSkill).toHaveBeenCalledWith({
@@ -601,7 +608,7 @@ describe('a copy you keep of a skill someone stopped sharing', () => {
     expect(button(/Attach to agent/)).toBeUndefined();
     expect(button(/Duplicate to my Library/)).toBeDefined();
     await act(async () => button('Remove from scout')?.click());
-    expect(asked().title).toBe('Detach "Triage"?');
+    expect(asked().title).toBe('Detach \u201cTriage\u201d?');
     await act(async () => asked().run?.());
     expect(rpcMock.detachAgentSkill).toHaveBeenCalledWith({
       workspaceId: 'ws',
@@ -877,9 +884,7 @@ describe('sticky save bar on own skill', () => {
     expect(field('When should an agent use this skill?').disabled).toBe(false);
   });
 
-  it('shows not-found at once after a single getSkill call when titlebar and panel share skillDetailQueryOptions', async () => {
-    const { skillDetailQueryOptions } = await import('@renderer/features/library/skill-queries');
-    const { useQuery } = await import('@tanstack/react-query');
+  it('shows not-found at once after a single getSkill call with the real TitlebarSlot mounted', async () => {
     rpcMock.getSkill.mockRejectedValue(
       new RpcError({
         __switchConsoleRpcError: true,
@@ -888,16 +893,17 @@ describe('sticky save bar on own skill', () => {
         data: { status: 404, detail: 'Skill not found' },
       })
     );
-    function TitlebarAndPanel() {
-      // Mirrors LibraryTitlebar + SkillDetailView sharing the same query options.
-      useQuery(skillDetailQueryOptions('ws', 'sk-gone', true));
-      return page('sk-gone');
-    }
+    navBox.current = observable({
+      params: { serverId: 'srv', kind: 'skills', skillId: 'sk-gone' } as Record<string, unknown>,
+    });
+    const TitlebarSlot = libraryView.TitlebarSlot!;
+    const LibraryPanel = libraryView.MainPanel;
     const qc = new QueryClient();
     await act(async () => {
       root.render(
         <QueryClientProvider client={qc}>
-          <TitlebarAndPanel />
+          <TitlebarSlot />
+          <LibraryPanel />
         </QueryClientProvider>
       );
     });
@@ -906,6 +912,7 @@ describe('sticky save bar on own skill', () => {
     expect(container.textContent).toContain(
       "This skill isn't available. Its owner may have stopped sharing it."
     );
+    navBox.current = null;
   });
 
   it('preserves skills list search text across opening a skill and clicking ‹ Skills', async () => {

@@ -35,6 +35,8 @@ export type SkillAttachCandidate = OldControllerAgent & {
 export type GroupedAttachCandidates = {
   /** Pickable agents whose controller supports skills. */
   ready: SkillAttachCandidate[];
+  /** Agents whose own skill list is still loading (disabled with "Checking…", not under "Can't attach"). */
+  checking: SkillAttachCandidate[];
   /** Pickable agents whose controller needs an update before it can use skills. */
   waiting: SkillAttachCandidate[];
   /** Flat keyboard-navigable order: `ready` followed by `waiting`. */
@@ -97,13 +99,16 @@ export function groupAttachCandidates(
   const pickedSet = new Set(pickedIds);
   const needle = query.trim().toLowerCase();
   const ready: SkillAttachCandidate[] = [];
+  const checking: SkillAttachCandidate[] = [];
   const waiting: SkillAttachCandidate[] = [];
   const blocked: SkillAttachCandidate[] = [];
 
   for (const candidate of candidates) {
     if (pickedSet.has(candidate.id)) continue;
     if (!matchesQuery(candidate, needle)) continue;
-    if (candidate.loading || candidate.blockReason !== null) {
+    if (candidate.loading) {
+      checking.push(candidate);
+    } else if (candidate.blockReason !== null) {
       blocked.push(candidate);
     } else if (candidate.oldController) {
       waiting.push(candidate);
@@ -114,6 +119,7 @@ export function groupAttachCandidates(
 
   return {
     ready,
+    checking,
     waiting,
     pickable: [...ready, ...waiting],
     blocked,

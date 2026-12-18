@@ -8,7 +8,7 @@ import type { SkillPanelAgent } from "@switch-console/chat-ui/model/skill-page";
 import { Button as ChatButton } from "@switch-console/chat-ui/primitives/button";
 import { Copy, Lock, Snowflake, Trash2 } from "lucide-react";
 import { Alert, Stack, TextField, Typography } from "@mui/material";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
@@ -86,11 +86,6 @@ export default function SkillReadOnlyView({
   const [detaching, setDetaching] = useState<SkillPanelAgent | null>(null);
   const [removingAgentId, setRemovingAgentId] = useState<string | null>(null);
   const [removeAgentError, setRemoveAgentError] = useState<string | null>(null);
-
-  useEffect(() => {
-    setRemoveAgentError(null);
-    setRemovingAgentId(null);
-  }, [skill.id]);
   const kept = skill.kept ?? null;
   // Seen only because the viewer is an admin and sharing is off: Remove is all.
   const hidden = skill.hidden_by_sharing_off === true;

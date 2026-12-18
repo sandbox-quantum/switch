@@ -242,7 +242,7 @@ export function detachKeptQuestion(skill: Pick<SkillSummary, "title" | "attached
   const first =
     "It's no longer shared, so you won't be able to attach it again. Duplicate it first if you want to keep a copy.";
   return {
-    title: `Detach "${skill.title}"?`,
+    title: `Detach \u201c${skill.title}\u201d?`,
     description:
       skill.attached_agents_count > 1 ? lines(first, "Your other agents that have it keep it.") : first,
     confirmLabel: "Detach",

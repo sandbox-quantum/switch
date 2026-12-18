@@ -219,6 +219,7 @@ describe('detail & block formatting', () => {
     const checking = agent({ id: 'r2', name: 'Checking', loading: true });
     const grouped = groupAttachCandidates([ready, checking], [], '');
     expect(grouped.pickable.map((c) => c.id)).toEqual(['r1']);
-    expect(grouped.blocked.map((c) => c.id)).toEqual(['r2']);
+    expect(grouped.checking.map((c) => c.id)).toEqual(['r2']);
+    expect(grouped.blocked.map((c) => c.id)).toEqual([]);
   });
 });

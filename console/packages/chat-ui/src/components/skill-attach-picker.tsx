@@ -246,7 +246,9 @@ export function SkillAttachPicker({
             onMouseDown={(event) => event.preventDefault()}
             className={cn('mt-1 max-h-60 overflow-y-auto p-1 outline-hidden', MENU_SURFACE_CLASS)}
           >
-            {grouped.pickable.length === 0 && grouped.blocked.length === 0 ? (
+            {grouped.pickable.length === 0 &&
+            grouped.checking.length === 0 &&
+            grouped.blocked.length === 0 ? (
               <p className="px-2.5 py-2 text-sm text-foreground-muted">
                 {query.trim() === ''
                   ? 'All your agents are picked.'
@@ -255,6 +257,29 @@ export function SkillAttachPicker({
             ) : (
               <>
                 {grouped.ready.map((candidate, index) => renderPickableRow(candidate, index))}
+
+                {grouped.checking.map((candidate) => (
+                  <div
+                    key={candidate.id}
+                    role="option"
+                    aria-selected={false}
+                    aria-disabled="true"
+                    onMouseDown={(event) => event.preventDefault()}
+                    className="flex cursor-default items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm opacity-55"
+                  >
+                    <marks.AgentAvatar
+                      agentId={candidate.id}
+                      name={candidate.name}
+                      iconUrl={candidate.iconUrl}
+                      serverId={serverId}
+                      size={22}
+                    />
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate text-foreground">{candidate.name}</span>
+                      <span className="truncate text-xs text-foreground-muted">Checking…</span>
+                    </span>
+                  </div>
+                ))}
 
                 {grouped.waiting.length > 0 && (
                   <>
@@ -297,9 +322,9 @@ export function SkillAttachPicker({
                         />
                         <span className="flex min-w-0 flex-1 flex-col">
                           <span className="truncate text-foreground">{candidate.name}</span>
-                          {(candidate.loading || candidate.blockReason !== null) && (
+                          {candidate.blockReason !== null && (
                             <span className="truncate text-xs text-foreground-muted">
-                              {candidate.loading ? 'Checking…' : candidate.blockReason}
+                              {candidate.blockReason}
                             </span>
                           )}
                         </span>
