@@ -397,6 +397,17 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **Dashboard pages open on one address.** Where switch-core serves the
+  dashboard, a page opened at another address than `GATEWAY_PUBLIC_URL` (the
+  API's own hostname, say) is sent there with its path and query, so the
+  session it signs in with is the one connector sign-ins come back to. Only
+  pages move: the API, agents and the files an open page loads answer wherever
+  they are asked for. Where single sign-on returns to another host than
+  `GATEWAY_PUBLIC_URL`, pages stay where they are, since sending them away
+  could leave people signed out. A connector started from the wrong address
+  now names both: "You're on <this address>; GitHub returns sign-ins to
+  <that address>. Open Switch at <that address>…", rather than naming one
+  address in a way that read as the same address twice.
 - **One stuck box removal no longer holds up every other.** The box operator
   lets go of a removal that hasn't moved on for 15 minutes and logs
   `Box operator ALERT: removal of <namespace> stuck: <reason>`, naming the

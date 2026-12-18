@@ -345,6 +345,27 @@ async def test_connects_from_the_web_and_returns_to_the_connector_page(github_ap
     assert (await complete(client, state)).status_code == 400
 
 
+async def test_a_page_open_at_another_host_is_told_both_addresses(github_app):
+    """GitHub returns the browser to the App's origin, where the session cookie
+    is missing for a page open on another host. Naming only the origin read as
+    the same address twice to someone already on a Switch address."""
+    client, github, identity, factory = github_app
+    client.cookies.set("switch_auth", await _signed_in(factory, identity["user"]))
+    refused = await client.post(
+        BASE + "/flows/web", headers={"origin": "https://switch-api.example.com"}
+    )
+    same_host = await client.post(
+        BASE + "/flows/web", headers={"origin": "https://switch.example.com:8443"}
+    )
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == (
+        "You're on https://switch-api.example.com; GitHub returns sign-ins to "
+        "https://switch.example.com. Open Switch at https://switch.example.com "
+        "and connect from there."
+    )
+    assert same_host.status_code == 200, same_host.text
+
+
 async def test_a_web_sign_in_finishes_only_in_its_owners_browser(github_app):
     client, github, identity, factory = github_app
     session_cookie = await _signed_in(factory, identity["user"])

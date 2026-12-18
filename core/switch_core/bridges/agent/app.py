@@ -52,7 +52,7 @@ from switch_core.db.stores.skill_blob_store import SkillBlobStorageUnavailableEr
 from switch_core.db.stores.skill_store import SkillFilesMissingError
 from switch_core.feature_flags import agent_secrets_enabled, skills_enabled
 from switch_core.gateway.admission import WAIT_S
-from switch_core.gateway.ui import GatewayUi, GatewayUiMiddleware
+from switch_core.gateway.ui import GatewayUi, GatewayUiMiddleware, dashboard_home
 from switch_core.logging_context import log_context
 from switch_core.observability.http import MetricsMiddleware, route_label
 from switch_core.open_gate import OpenGate
@@ -285,7 +285,17 @@ def create_agent_bridge_app(
     # Outside the bearer middleware and the breaker, because a page load carries
     # a cookie and no agent key; inside the metrics, so page loads are counted.
     if gateway_ui is not None:
-        app.add_middleware(GatewayUiMiddleware, ui=gateway_ui, router=app.router)
+        app.add_middleware(
+            GatewayUiMiddleware,
+            ui=gateway_ui,
+            router=app.router,
+            home=dashboard_home(
+                config.gateway_public_url,
+                config.gateway_oidc_redirect_url
+                if config.gateway_sso_enabled
+                else None,
+            ),
+        )
     # Outside the bearer middleware, so a request rejected for bad credentials
     # is still counted and timed — an authentication failure is traffic, and a
     # spike of it is the thing you most want a dashboard to show.
