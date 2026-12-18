@@ -634,10 +634,12 @@ _ONCE_REFUSED = [
 # not only on the runs that draw it. The test rests on these: without this
 # list a save path with no size limit passes on every seed tried, and one that
 # lets `?` keys through passes on most.
-def _header_short_of_the_limit_by(short: int, described: str = "") -> str:
-    """A file whose header, `name: notes`, the `described` line if any and a
+def _header_short_of_the_limit_by(
+    short: int, described: str = "", name: str = "notes"
+) -> str:
+    """A file whose header, `name: <name>`, the `described` line if any and a
     filler line, is `short` bytes under the header limit."""
-    lines = f"name: notes\n{described}\n" if described else "name: notes\n"
+    lines = f"name: {name}\n{described}\n" if described else f"name: {name}\n"
     room = get_skill_limits().max_frontmatter_bytes - len(f"{lines}filler: ")
     return f"---\n{lines}filler: {'y' * (room - short)}\n---\n\n# Hi\n"
 
@@ -659,14 +661,14 @@ _PAST_A_LIMIT = [
 # whose description is empty, with the header a byte or a few and some tens of
 # bytes under its limit: delivery writes the name in as the description, so
 # what is saved has to have room for it.
-def _cleared_near_the_limit(short: int, described: str) -> _Save:
-    content = _header_short_of_the_limit_by(short, described)
+def _cleared_near_the_limit(short: int, described: str, name: str = "notes") -> _Save:
+    content = _header_short_of_the_limit_by(short, described, name)
     lines = content.split("\n")[1:-4]
     header: tuple[Entry, ...] = (("name", (lines[0],)),)
     if described:
         header += (("description", (lines[1],)),)
     return _Save(
-        "notes",
+        name,
         "",
         False,
         content,
@@ -680,6 +682,10 @@ _PAST_A_LIMIT += [
     for short in (1, 5, 40)
     for described in ("", 'description: ""')
 ]
+# Delivery writes the name line again too, and `a---b` comes out five bytes
+# longer (quoted, its third dash escaped): 26 bytes under is too near the limit
+# for the name and the description both, 30 is not.
+_PAST_A_LIMIT += [_cleared_near_the_limit(short, "", "a---b") for short in (26, 30)]
 # Ordinary saves that an edit has to store, one for each way a value runs
 # over several lines: the edit replaces all of the value's lines. The test
 # rests on these too: without this list an edit that leaves a value's
@@ -868,25 +874,28 @@ def test_clearing_the_description_of_a_header_without_one_changes_nothing() -> N
 
 
 @pytest.mark.parametrize(
-    ("described", "short"),
+    ("described", "short", "name"),
     [
-        ("", 1),
-        ('description: ""', 1),
+        ("", 1, "notes"),
+        ('description: ""', 1, "notes"),
         # The save itself writes `description: ""` over a bare key, three
         # bytes more, so this header has room for that and not for the name.
-        ("description:", 4),
+        ("description:", 4, "notes"),
+        # Delivery writes `a---b` quoted with a dash escaped, five bytes more
+        # than the name line as written.
+        ("", 26, "a---b"),
     ],
 )
 def test_clearing_the_description_is_refused_where_delivery_could_not_add_one(
-    described: str, short: int
+    described: str, short: int, name: str
 ) -> None:
     """Delivery writes `description: <name>` into a header whose description
     is missing or empty. A header too near its limit to hold that line is
     refused at the save, saying why, as it would otherwise be saved and then
     skipped at delivery."""
-    content = _header_short_of_the_limit_by(short, described)
+    content = _header_short_of_the_limit_by(short, described, name)
     with pytest.raises(ValueError, match="with room for the description line agents"):
-        render_skill_markdown("notes", "", content, fallback_to_frontmatter=False)
+        render_skill_markdown(name, "", content, fallback_to_frontmatter=False)
 
 
 # Another key's value carried over to the margin, with a line there that

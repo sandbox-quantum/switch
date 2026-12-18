@@ -786,9 +786,14 @@ def _require_room_for_delivery(header_lines: list[str], nl: str, slug: str) -> N
     """A header saved with an empty description has the skill's name written
     in as its description when it is delivered. Refuse one that would then be
     past the header limit, rather than save a skill that is never delivered."""
-    delivered = nl.join(
-        _set_frontmatter_key_in_place(header_lines, "description", slug)
+    # As delivery writes it: the name line again, which may come out longer
+    # (`a---b` is written quoted, its third dash escaped), then the
+    # description.
+    delivered_lines = _set_frontmatter_key_in_place(header_lines, "name", slug)
+    delivered_lines = _set_frontmatter_key_in_place(
+        delivered_lines, "description", slug
     )
+    delivered = nl.join(delivered_lines)
     limit = get_skill_limits().max_frontmatter_bytes
     if len(delivered.encode("utf-8")) > limit:
         raise ValueError(
