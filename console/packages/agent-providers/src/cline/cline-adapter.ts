@@ -1,7 +1,12 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { acpInitialize, createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
+import {
+  acpInitialize,
+  createAcpAdapter,
+  readSkillToolTitle,
+  type AcpAdapter,
+} from '../acp/acp-adapter';
 import type { AcpAdapterOptions, AcpLaunch, AcpLaunchInput, AcpProviderHooks } from '../acp/hooks';
 import {
   modelConfigOption,
@@ -384,6 +389,22 @@ export function clineMcpServerOf(toolCall: AcpToolCall): string | undefined {
   return end > 0 ? name.slice(0, end) : undefined;
 }
 
+/**
+ * An MCP tool call's title without the input Cline puts after it
+ * (`switch__post_message: {"body":"56"}`): `server.tool`, as Codex titles one,
+ * or `read_skill: <skill>` for a skill read. The input stays in the call's
+ * detail. Undefined for Cline's own tools, whose summary reads as words.
+ */
+export function clineToolTitle(toolCall: AcpToolCall): string | undefined {
+  const name = clineToolName(toolCall);
+  const server = clineMcpServerOf(toolCall);
+  if (server === undefined) return undefined;
+  const tool = name.slice(server.length + 2);
+  if (tool === 'read_skill')
+    return readSkillToolTitle({ ...toolCall, title: name }) ?? `${server}.${tool}`;
+  return `${server}.${tool}`;
+}
+
 /** Cline CLI's `cline --acp`. */
 export const clineAcp: AcpProviderHooks = {
   provider: 'cline',
@@ -447,6 +468,7 @@ export const clineAcp: AcpProviderHooks = {
   // runtime mode is applied to its permission requests.
   sessionMode: () => 'act',
   mcpServerOf: clineMcpServerOf,
+  toolTitle: clineToolTitle,
   itemType: (toolCall) => (clineToolName(toolCall) === 'spawn_agent' ? 'subagent' : undefined),
   toolKind: (toolCall) => CLINE_TOOL_KINDS.get(clineToolName(toolCall)),
 };

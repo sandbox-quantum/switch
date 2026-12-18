@@ -43,6 +43,7 @@ vi.mock('node:child_process', () => ({
 const {
   clineAcp,
   clineMcpServerOf,
+  clineToolTitle,
   clineMcpSettings,
   clineProviderSettingsPath,
   createClineAdapter,
@@ -246,6 +247,25 @@ it('names the MCP server of a tool call and marks spawned agents as subagents', 
   expect(clineMcpServerOf({ toolCallId: '4' })).toBeUndefined();
   expect(clineAcp.itemType?.({ toolCallId: '5', title: 'spawn_agent: review' })).toBe('subagent');
   expect(clineAcp.itemType?.({ toolCallId: '6', title: 'editor: a.ts' })).toBeUndefined();
+});
+
+it('titles an MCP tool call by server and tool, leaving out the input Cline appends', () => {
+  // As Cline 3.0.76 titled the walk's reply in the room.
+  expect(clineToolTitle({ toolCallId: '1', title: 'switch__post_message: {"body":"56"}' })).toBe(
+    'switch.post_message'
+  );
+  expect(clineToolTitle({ toolCallId: '2', title: 'switch__list_members' })).toBe(
+    'switch.list_members'
+  );
+  expect(
+    clineToolTitle({
+      toolCallId: '3',
+      title: 'switch__read_skill: {"name":"deploy"}',
+      rawInput: { name: 'deploy' },
+    })
+  ).toBe('read_skill: deploy');
+  // Cline's own tools keep their summary, which reads as words.
+  expect(clineToolTitle({ toolCallId: '4', title: 'run_commands: ls -la' })).toBeUndefined();
 });
 
 it('writes stdio and HTTP servers in the shape Cline reads', () => {

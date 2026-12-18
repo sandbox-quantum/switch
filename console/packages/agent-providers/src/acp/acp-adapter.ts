@@ -277,7 +277,7 @@ type Emittable<T = ProviderRuntimeEvent> = T extends ProviderRuntimeEvent
  * option); what differs between CLIs comes from {@link AcpProviderHooks}.
  */
 /** Format `read_skill` MCP calls across ACP providers with the skill name and optional path. */
-function readSkillToolTitle(call: AcpToolCall): string | undefined {
+export function readSkillToolTitle(call: AcpToolCall): string | undefined {
   const title = call.title?.trim() ?? '';
   if (title !== 'read_skill' && !/(?:__|[_/:.])read_skill$/.test(title)) return undefined;
   const input = call.rawInput;
