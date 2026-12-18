@@ -90,7 +90,7 @@ from switch_core.bridges.collaboration.models import BridgeOperationError
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.budgets import BudgetGuard
 from switch_core.channel_links import channel_web_url
-from switch_core.chats import is_console_chat, people_are_members
+from switch_core.chats import is_console_chat, people_are_members, room_kind_of
 from switch_core.chats.service import ChatError
 from switch_core.clients.actor import AgentActor, SystemActor
 from switch_core.clients.admin_messages import PLATFORM_MARKER as _PLATFORM_MARKER
@@ -448,6 +448,21 @@ class AgentDeletionResult:
     bridge_failures: list[str]
 
 
+async def inherited_room_kind(
+    session: AsyncSession, from_room_id: str | None
+) -> str | None:
+    """The client app's kind a room with no channel made from `from_room_id`
+    takes when the agent names none: asked in an app's room for a new one, an
+    agent need not know the app's kind for the room to appear there. A room
+    with a channel is the channel's, so the caller asks only for one without."""
+    if from_room_id is None:
+        return None
+    source = await session.get(Room, from_room_id)
+    if source is None:
+        return None
+    return room_kind_of(source)
+
+
 def _describe_room(room: Room) -> RoomDescriptor:
     return RoomDescriptor(
         id=room.id,
@@ -458,6 +473,7 @@ def _describe_room(room: Room) -> RoomDescriptor:
         archived=room.archived_at is not None,
         frozen=room.frozen_at is not None,
         bridge_id=room.bridge_id,
+        room_kind=room_kind_of(room),
     )
 
 
@@ -3681,6 +3697,7 @@ class AgentCore:
         from_room_id: str | None = None,
         *,
         include_owner: bool,
+        room_kind: str | None,
     ) -> RoomCreateResult:
         """Create a room. The caller agent's owner_id is used as the acting
         user for attachment authorization and as the new room's owner.
@@ -3692,6 +3709,11 @@ class AgentCore:
         `from_room_id` is the room the agent is working in: the new room goes
         into that room's run (see `agent_runs`), and is refused if the run is
         paused or stopped or the agent is already creating a room.
+
+        `room_kind` stamps the room as a client app's (`chats.ROOM_KIND_KEY`),
+        and a room of a kind starts in Mentions only, as the rooms the app
+        makes itself do. A room with no channel made from a room of a kind
+        takes that kind when none is given.
 
         `group_name`, when given, files the room under an existing room group.
         It may be a path, a bare name or an id, and is resolved to a group id
@@ -3714,6 +3736,8 @@ class AgentCore:
                 require_group_filing(owner_is_admin)
             group_id = await self._resolve_group_name(session, group_name)
             owner = await session.get(User, owner_id) if owner_id else None
+            if room_kind is None and internal_only and bridge_id is None:
+                room_kind = await inherited_room_kind(session, from_room_id)
             # The invite rule, as for any agent put into a room: judged as the
             # owner, who owns the new room (`room_invites`).
             await require_agent_may_add_to_new_room(
@@ -3795,6 +3819,8 @@ class AgentCore:
                 acting_user_id=owner_id,
                 acting_is_admin=owner_is_admin,
                 acting_is_operator=acting.is_operator,
+                room_kind=room_kind,
+                follow_ups_off=room_kind is not None,
             )
             try:
                 result = await self.room_service.create_room(config)
@@ -5466,6 +5492,7 @@ class AgentCore:
             name=room.name,
             description=room.description,
             channel_url=await self.channel_web_url(room),
+            room_kind=room_kind_of(room),
             channel_type=room.channel_type,
             admin_mode=room.admin_mode,
             instructions=room.instructions,

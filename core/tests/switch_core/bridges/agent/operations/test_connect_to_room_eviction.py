@@ -84,7 +84,9 @@ def _protocol(
     store: _RecordingSessionStore,
     metadata: dict[str, Any] | None = None,
 ) -> Any:
-    room = SimpleNamespace(id=ROOM, name="Room One", description="A room")
+    room = SimpleNamespace(
+        id=ROOM, name="Room One", description="A room", room_kind=None
+    )
     agent = SimpleNamespace(
         id=AGENT, name="agent-one", integration_profile=_PROFILE, metadata_=metadata
     )

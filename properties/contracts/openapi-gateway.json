@@ -1087,6 +1087,11 @@
             "in": "query",
             "name": "limit",
             "required": false
+          },
+          {
+            "in": "query",
+            "name": "roomKind",
+            "required": false
           }
         ],
         "responses": [
@@ -1106,9 +1111,16 @@
     "/chats/activity/events": {
       "GET": {
         "has_request_body": false,
-        "parameters": [],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "roomKind",
+            "required": false
+          }
+        ],
         "responses": [
-          "200"
+          "200",
+          "422"
         ]
       }
     },
@@ -1136,9 +1148,16 @@
     "/chats/archived": {
       "GET": {
         "has_request_body": false,
-        "parameters": [],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "roomKind",
+            "required": false
+          }
+        ],
         "responses": [
-          "200"
+          "200",
+          "422"
         ]
       }
     },
@@ -1149,6 +1168,11 @@
           {
             "in": "query",
             "name": "after",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "roomKind",
             "required": false
           }
         ],

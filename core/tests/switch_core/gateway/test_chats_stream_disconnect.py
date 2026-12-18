@@ -57,6 +57,7 @@ async def test_a_feed_cancelled_mid_read_lets_the_read_finish(
         _Service(),  # type: ignore[arg-type]
         "tenant",
         SimpleNamespace(id="user"),  # type: ignore[arg-type]
+        room_kind=None,
         ping_seconds=60,
         recheck_seconds=60,
         reread_seconds=60,
@@ -97,6 +98,7 @@ async def test_a_chat_feed_that_leaves_while_queued_never_reads(
         "tenant",
         SimpleNamespace(id="user"),  # type: ignore[arg-type]
         {},
+        room_kind=None,
         ping_seconds=60,
         recheck_seconds=60,
         reread_seconds=60,
@@ -117,6 +119,7 @@ async def test_a_chat_feed_that_leaves_while_queued_never_reads(
         "tenant",
         SimpleNamespace(id="user"),  # type: ignore[arg-type]
         {},
+        room_kind=None,
         ping_seconds=60,
         recheck_seconds=60,
         reread_seconds=60,
@@ -142,6 +145,7 @@ async def test_an_activity_feed_that_leaves_while_queued_never_reads(
         service,  # type: ignore[arg-type]
         "tenant",
         SimpleNamespace(id="user"),  # type: ignore[arg-type]
+        room_kind=None,
         ping_seconds=60,
         recheck_seconds=60,
         reread_seconds=60,
@@ -162,6 +166,7 @@ async def test_an_activity_feed_that_leaves_while_queued_never_reads(
         service,  # type: ignore[arg-type]
         "tenant",
         SimpleNamespace(id="user"),  # type: ignore[arg-type]
+        room_kind=None,
         ping_seconds=60,
         recheck_seconds=60,
         reread_seconds=60,
