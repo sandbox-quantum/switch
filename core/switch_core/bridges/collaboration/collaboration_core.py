@@ -5417,7 +5417,10 @@ class CollaborationCore:
                 self._bridge_id,
                 interaction.message_ref,
             )
-            await tell("There's nothing running here to stop any more.")
+            # Where the status sits on the agent's own posts, it already shows
+            # the work is over; a private note would only repeat it.
+            if not self._adapter.draws_status_on_posts:
+                await tell("There's nothing running here to stop any more.")
             return
         actor_id = await self._identify_actor(interaction)
         if actor_id is None:
@@ -5437,9 +5440,10 @@ class CollaborationCore:
             target.running_turn_id is None
             or target.running_turn_id != interaction.value
         ):
-            await tell(
-                "The agent had already finished that work, so nothing was stopped."
-            )
+            if not self._adapter.draws_status_on_posts:
+                await tell(
+                    "The agent had already finished that work, so nothing was stopped."
+                )
             return
         try:
             await self._session_activity_service.authorize_room_control(
@@ -5496,6 +5500,10 @@ class CollaborationCore:
             ),
             {"action": "interrupt", "via": "room", "all_agents": False},
         )
+        # Where the status sits on the agent's own posts, it shows the turn
+        # stopping, and that is all a stop adds.
+        if self._adapter.draws_status_on_posts:
+            return
         await tell(
             "Switch has asked the agent to stop its current work. The activity "
             "message will say when it has."
