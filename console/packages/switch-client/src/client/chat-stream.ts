@@ -7,6 +7,7 @@ import {
   type ChatSummary,
   chatSummarySchema,
 } from '../contracts/chats';
+import { itemFrameSchema, itemRemovedFrameSchema, type RoomItem } from '../contracts/items';
 
 /**
  * One live feed of a person's chats on one server and tenant.
@@ -28,6 +29,9 @@ export type ChatStreamSink = {
   summary: (chat: ChatSummary) => void;
   removed: (roomId: string, reason: ChatRemovalReason) => void;
   state: (state: ChatStreamState, detail: string | null) => void;
+  /** An item on a room made or changed; for apps that show items, none otherwise. */
+  item?: (item: RoomItem) => void;
+  itemRemoved?: (roomId: string, itemId: string) => void;
 };
 
 export type ChatStreamDeps = {
@@ -284,15 +288,33 @@ export class ChatStream {
     }
   }
 
+  /** Moves the room's cursor to `seq`; false for an event already delivered. */
+  private advance(roomId: string, seq: number): boolean {
+    const cursor = this.cursors.get(roomId);
+    if (cursor !== undefined && seq <= cursor) return false;
+    this.cursors.set(roomId, seq);
+    return true;
+  }
+
   private handle(frame: Frame): void {
     const data: unknown = JSON.parse(frame.data);
     switch (frame.event) {
       case 'message': {
         const message = chatMessageSchema.parse(data);
-        const cursor = this.cursors.get(message.roomId);
-        if (cursor !== undefined && message.seq <= cursor) return;
-        this.cursors.set(message.roomId, message.seq);
+        if (!this.advance(message.roomId, message.seq)) return;
         this.deps.sink.message(message);
+        return;
+      }
+      case 'item': {
+        const { roomId, seq, item } = itemFrameSchema.parse(data);
+        if (!this.advance(roomId, seq)) return;
+        this.deps.sink.item?.(item);
+        return;
+      }
+      case 'item.removed': {
+        const { roomId, seq, itemId } = itemRemovedFrameSchema.parse(data);
+        if (!this.advance(roomId, seq)) return;
+        this.deps.sink.itemRemoved?.(roomId, itemId);
         return;
       }
       case 'chat': {

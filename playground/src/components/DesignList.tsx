@@ -67,6 +67,7 @@ function NewDesign() {
         kind: "group",
       });
       store.changed(chat);
+      await store.setUpDesign(chat.roomId, chat.name, designer.id);
       setName("");
       navigate({ page: "design", roomId: chat.roomId });
     } catch (failure) {

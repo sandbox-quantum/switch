@@ -10,7 +10,8 @@ import type {
   ChatStreamState,
   ChatSummary,
 } from "@switch-console/switch-client/contracts/chats";
-import { DESIGN_ROOM_KIND } from "../config";
+import type { RoomItem } from "@switch-console/switch-client/contracts/items";
+import { DESIGN_ITEM_TYPE, DESIGN_PLUGIN, DESIGN_ROOM_KIND } from "../config";
 import { call, describe, designs, isUnauthorized, warn } from "../switch";
 
 const PAGE = 50;
@@ -32,6 +33,10 @@ export type Snapshot = {
   activity: ReadonlyMap<string, ReadonlyMap<string, ChatActivityItem>>;
   /** Each open room's people, by user id: the names they are shown by. */
   people: ReadonlyMap<string, ReadonlyMap<string, string>>;
+  /** Each open room's items, by id; absent until loaded. */
+  items: ReadonlyMap<string, ReadonlyMap<string, RoomItem>>;
+  itemErrors: ReadonlyMap<string, string>;
+  routingErrors: ReadonlyMap<string, string>;
 };
 
 const setTimer = (fn: () => void, ms: number) => {
@@ -64,6 +69,9 @@ export class DesignsStore {
   private early = new Map<string, ChatMessage[]>();
   private activity = new Map<string, Map<string, ChatActivityItem>>();
   private people = new Map<string, Map<string, string>>();
+  private items = new Map<string, Map<string, RoomItem>>();
+  private itemErrors = new Map<string, string>();
+  private routingErrors = new Map<string, string>();
   private peopleLoading = new Set<string>();
   private snapshot: Snapshot;
   private readonly chatStream: ChatStream;
@@ -101,6 +109,11 @@ export class DesignsStore {
           this.publish();
         },
         state: () => this.publish(),
+        item: (item) => this.itemChanged(item),
+        itemRemoved: (roomId, itemId) => {
+          this.items.get(roomId)?.delete(itemId);
+          this.publish();
+        },
       },
     });
     this.activityStream = new ChatActivityStream({
@@ -161,7 +174,76 @@ export class DesignsStore {
       this.loadPage(roomId, null),
       this.loadActivity(roomId),
       this.loadPeople(roomId),
+      this.loadItems(roomId),
     ]);
+  }
+
+  async loadItems(roomId: string): Promise<void> {
+    try {
+      const items = await designs.listItems(roomId);
+      const held = this.items.get(roomId) ?? new Map<string, RoomItem>();
+      for (const item of items) {
+        const known = held.get(item.itemId);
+        if (known === undefined || known.revision <= item.revision) held.set(item.itemId, item);
+      }
+      this.items.set(roomId, held);
+      if (items.some((item) => item.type === DESIGN_ITEM_TYPE)) this.itemErrors.delete(roomId);
+    } catch (error) {
+      this.itemErrors.set(roomId, describe(error));
+    }
+    this.publish();
+  }
+
+  /**
+   * Makes a new design room what the playground needs: every message that
+   * names nobody goes to the designer (other agents still answer when named),
+   * and the design is attached. Each failure is kept for the room to show.
+   */
+  async setUpDesign(roomId: string, title: string, designerId: string): Promise<void> {
+    await Promise.all([this.routeToDesigner(roomId, designerId), this.createDesignItem(roomId, title)]);
+  }
+
+  async routeToDesigner(roomId: string, designerId: string): Promise<void> {
+    try {
+      await designs.setRoomRouting(roomId, { mode: "one_agent", agentId: designerId });
+      this.routingErrors.delete(roomId);
+    } catch (error) {
+      this.routingErrors.set(
+        roomId,
+        `Messages that name nobody may not reach the designer: setting the room's routing failed (${describe(error)}).`,
+      );
+    }
+    this.publish();
+  }
+
+  /**
+   * Attaches the room's design to it. A failure is kept for the room's
+   * design panel to show, with a way to try again, since the room exists.
+   */
+  async createDesignItem(roomId: string, title: string): Promise<void> {
+    try {
+      const item = await designs.createItem(roomId, {
+        plugin: DESIGN_PLUGIN,
+        type: DESIGN_ITEM_TYPE,
+        title,
+      });
+      this.itemErrors.delete(roomId);
+      const held = this.items.get(roomId);
+      if (held !== undefined) held.set(item.itemId, item);
+    } catch (error) {
+      this.itemErrors.set(roomId, `Could not set up the design: ${describe(error)}`);
+    }
+    this.publish();
+  }
+
+  /** An item made or changed, here or by the stream; an older revision never replaces a newer one. */
+  itemChanged(item: RoomItem): void {
+    const held = this.items.get(item.roomId);
+    if (held === undefined) return;
+    const known = held.get(item.itemId);
+    if (known !== undefined && known.revision > item.revision) return;
+    held.set(item.itemId, item);
+    this.publish();
   }
 
   /** Reads a room's people again, after someone joined it. */
@@ -280,6 +362,9 @@ export class DesignsStore {
       rooms: new Map(this.rooms),
       activity: new Map(this.activity),
       people: new Map(this.people),
+      items: new Map([...this.items].map(([roomId, held]) => [roomId, new Map(held)])),
+      itemErrors: new Map(this.itemErrors),
+      routingErrors: new Map(this.routingErrors),
     };
   }
 

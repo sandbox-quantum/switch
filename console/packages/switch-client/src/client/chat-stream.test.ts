@@ -73,6 +73,7 @@ function harness(lists: ChatSummary[][], unauthorized = false) {
   const messages: ChatMessage[] = [];
   const removed: [string, string][] = [];
   const summaries: ChatSummary[] = [];
+  const items: string[] = [];
   const opened: string[] = [];
   const feeds: ReturnType<typeof feed>[] = [];
   const timers: { fn: () => void; ms: number; cancelled: boolean }[] = [];
@@ -103,6 +104,8 @@ function harness(lists: ChatSummary[][], unauthorized = false) {
       summary: (c) => summaries.push(c),
       removed: (roomId, reason) => removed.push([roomId, reason]),
       state: (state, detail) => states.push({ state, detail }),
+      item: (item) => items.push(`${item.itemId}@${item.revision}`),
+      itemRemoved: (roomId, itemId) => items.push(`removed:${roomId}/${itemId}`),
     },
   };
   const fireRetry = () => {
@@ -111,7 +114,7 @@ function harness(lists: ChatSummary[][], unauthorized = false) {
     timer.cancelled = true;
     timer.fn();
   };
-  return { deps, states, messages, removed, summaries, opened, feeds, timers, fireRetry };
+  return { deps, states, messages, removed, summaries, items, opened, feeds, timers, fireRetry };
 }
 
 describe('sseFrames', () => {
@@ -311,5 +314,32 @@ describe('ChatStream', () => {
     await vi.waitFor(() => expect(stream.state.state).toBe('offline'));
     expect(stream.state.detail).toBe('Signed out');
     expect(() => h.fireRetry()).toThrow('No retry is waiting.');
+  });
+
+  it('passes on items made and changed, and resumes after them', async () => {
+    const h = harness([[summary('room-a', 5)]]);
+    const stream = new ChatStream(h.deps);
+    stream.start();
+    await vi.waitFor(() => expect(h.feeds).toHaveLength(1));
+    const item = (revision: number) => ({
+      itemId: 'i1',
+      roomId: 'room-a',
+      plugin: { slug: 'design-store', name: 'Design store', baseUrl: 'http://store' },
+      type: 'design',
+      ref: 'r1',
+      title: 'Landing',
+      summary: {},
+      revision,
+      updatedAt: '2026-01-01T00:00:00Z',
+    });
+    h.feeds[0]!.send('item', { roomId: 'room-a', seq: 6, item: item(1) });
+    h.feeds[0]!.send('message', message('room-a', 7));
+    h.feeds[0]!.send('item', { roomId: 'room-a', seq: 6, item: item(1) });
+    h.feeds[0]!.send('item.removed', { roomId: 'room-a', seq: 8, itemId: 'i1' });
+    h.feeds[0]!.send('ready', {});
+    await vi.waitFor(() => expect(stream.state.state).toBe('live'));
+    expect(h.items).toEqual(['i1@1', 'removed:room-a/i1']);
+    expect(stream.cursor('room-a')).toBe(8);
+    stream.stop();
   });
 });

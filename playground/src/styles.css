@@ -60,7 +60,12 @@ input, textarea { font: inherit; border: 1px solid var(--line); border-radius: 6
 .composer { display: flex; gap: 8px; padding: 8px; border-top: 1px solid var(--line); }
 .composer textarea { flex: 1; resize: none; }
 .chat-column > .error { padding: 0 12px; }
-.design-panel { display: flex; align-items: center; justify-content: center; }
+.design-panel { display: flex; align-items: center; justify-content: center; min-height: 0; }
+.design-panel-live { flex-direction: column; align-items: stretch; justify-content: flex-start; }
+.design-bar { display: flex; align-items: center; gap: 12px; padding: 6px 12px; border-bottom: 1px solid var(--line); background: white; font-size: 13px; }
+.design-bar .link { color: var(--accent); }
+.design-frame { flex: 1; width: 100%; border: none; background: white; }
+.centered-block { display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .dialog-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.3); display: flex; align-items: center; justify-content: center; }
 .dialog { background: white; border-radius: 8px; padding: 16px 20px; width: 480px; max-height: 80vh; overflow-y: auto; }
 .dialog header { display: flex; align-items: center; justify-content: space-between; }
@@ -68,3 +73,4 @@ input, textarea { font: inherit; border: 1px solid var(--line); border-radius: 6
 .dialog h3 { font-size: 14px; margin: 16px 0 6px; }
 .roster li { display: flex; align-items: center; gap: 6px; padding: 4px 0; }
 .roster li button { margin-left: auto; }
+.banner { margin: 0; padding: 6px 16px; background: #fde7e5; }

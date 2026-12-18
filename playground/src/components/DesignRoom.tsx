@@ -2,13 +2,14 @@ import type { SessionState } from "@switch-console/switch-client/contracts/sessi
 import { useEffect, useState } from "react";
 import { useDesigns, useDesignsStore } from "../state/designs-context";
 import { ChatColumn } from "./ChatColumn";
+import { DesignPanel } from "./DesignPanel";
 import { InviteDialog } from "./InviteDialog";
 import { StreamBadge } from "./StreamBadge";
 
 /** One design: the chat with its agents on the left, the design itself on the right. */
 export function DesignRoom({ roomId, session }: { roomId: string; session: SessionState }) {
   const store = useDesignsStore();
-  const { chats, stream } = useDesigns();
+  const { chats, stream, routingErrors } = useDesigns();
   const [inviting, setInviting] = useState(false);
   const chat = chats?.find((candidate) => candidate.roomId === roomId);
 
@@ -39,11 +40,10 @@ export function DesignRoom({ roomId, session }: { roomId: string; session: Sessi
         <StreamBadge stream={stream} />
         <button onClick={() => setInviting(true)}>Invite</button>
       </header>
+      {routingErrors.get(roomId) && <p className="error banner">{routingErrors.get(roomId)}</p>}
       <div className="room-body">
         <ChatColumn chat={chat} />
-        <section className="design-panel">
-          <p className="muted">The design will show here.</p>
-        </section>
+        <DesignPanel chat={chat} />
       </div>
       {inviting && <InviteDialog chat={chat} session={session} onClose={() => setInviting(false)} />}
     </main>

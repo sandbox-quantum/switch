@@ -99,6 +99,57 @@ describe('ChatsClient room kinds', () => {
   });
 });
 
+describe('ChatsClient items and routing', () => {
+  it("lists, creates and asks passes for a room's items", async () => {
+    const item = {
+      itemId: 'i1',
+      roomId: 'r1',
+      plugin: { slug: 'design-store', name: 'Design store', baseUrl: 'http://store' },
+      type: 'design',
+      ref: 'ref1',
+      title: 'Landing',
+      summary: {},
+      revision: 0,
+      updatedAt: '2026-01-01T00:00:00Z',
+    };
+    const { chats, calls } = client('design', (path) =>
+      path.endsWith('/pass')
+        ? { pass: 'v1.a.b', url: 'http://store', expiresAt: '2026-01-01T00:05:00Z' }
+        : path.endsWith('/items') && calls.at(-1)?.request.method === 'POST'
+          ? { item }
+          : { items: [item] }
+    );
+    expect(await chats.listItems('r1')).toEqual([item]);
+    expect(
+      await chats.createItem('r1', { plugin: 'design-store', type: 'design', title: 'Landing' })
+    ).toEqual(item);
+    expect((await chats.itemPass('r1', 'i1', 'read')).pass).toBe('v1.a.b');
+    expect(
+      calls.map((call) => [call.path, call.request.method ?? 'GET', call.request.body ?? null])
+    ).toEqual([
+      ['/chats/r1/items', 'GET', null],
+      ['/chats/r1/items', 'POST', { plugin: 'design-store', type: 'design', title: 'Landing' }],
+      ['/chats/r1/items/i1/pass', 'POST', { access: 'read' }],
+    ]);
+  });
+
+  it('sends every untagged message to one agent', async () => {
+    const { chats, calls } = client('design', () => ({
+      mode: 'one_agent',
+      agent: { id: 'a1', name: 'designer' },
+      source: 'room',
+    }));
+    expect(await chats.setRoomRouting('r1', { mode: 'one_agent', agentId: 'a1' })).toEqual({
+      mode: 'one_agent',
+      agent: { id: 'a1', name: 'designer' },
+    });
+    expect(calls[0]).toEqual({
+      path: '/rooms/r1/routing',
+      request: { method: 'PUT', body: { mode: 'one_agent', agent: 'a1' } },
+    });
+  });
+});
+
 describe('AgentDirectory', () => {
   const agent = (id: string, name: string) => ({
     id,

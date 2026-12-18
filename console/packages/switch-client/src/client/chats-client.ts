@@ -1,4 +1,4 @@
-import type { z } from 'zod';
+import { z } from 'zod';
 import {
   type ChatApproval,
   type ChatApprovalAnswer,
@@ -31,6 +31,21 @@ import {
   type WorkspaceMember,
   workspaceMemberSchema,
 } from '../contracts/chats';
+import {
+  type ItemAccess,
+  type ItemPass,
+  itemPassSchema,
+  type RoomItem,
+  roomItemCreatedSchema,
+  roomItemListSchema,
+} from '../contracts/items';
+
+/** A room's routing as a routing write answers it; only what a client app needs. */
+export const roomRoutingSchema = z.object({
+  mode: z.enum(['auto_route', 'follow_ups', 'mentions_only', 'one_agent']),
+  agent: z.object({ id: z.string(), name: z.string() }).nullable(),
+});
+export type RoomRouting = z.infer<typeof roomRoutingSchema>;
 
 type Warn = (message: string, context: Record<string, unknown>) => void;
 
@@ -447,6 +462,70 @@ export class ChatsClient {
   }
 
   /** Rename uses the room route: a chat's name is its room's name. */
+  /**
+   * What a message that names nobody does in the room (`PUT /rooms/{id}/routing`):
+   * `one_agent` sends every such message to `agentId`, while a message that
+   * names an agent still reaches that agent. Changing it is for the room's
+   * owner and room admins.
+   */
+  async setRoomRouting(
+    roomId: string,
+    routing:
+      | { mode: 'one_agent'; agentId: string }
+      | { mode: 'auto_route' | 'follow_ups' | 'mentions_only' | 'default' }
+  ): Promise<RoomRouting> {
+    return roomRoutingSchema.parse(
+      await (
+        await this.call(`/rooms/${encodeURIComponent(roomId)}/routing`, {
+          method: 'PUT',
+          body: {
+            mode: routing.mode,
+            agent: routing.mode === 'one_agent' ? routing.agentId : null,
+          },
+        })
+      ).json()
+    );
+  }
+
+  /** The items plug-ins keep for the room. */
+  async listItems(roomId: string): Promise<RoomItem[]> {
+    return (await this.json(`${room(roomId)}/items`, roomItemListSchema)).items;
+  }
+
+  /**
+   * Attaches a new item of a plug-in's type to the room. `ref` is the
+   * plug-in's own id for it; Switch makes one when it is left out.
+   */
+  async createItem(
+    roomId: string,
+    input: {
+      plugin: string;
+      type: string;
+      title: string;
+      ref?: string;
+      summary?: Record<string, unknown>;
+    }
+  ): Promise<RoomItem> {
+    return (
+      await this.json(`${room(roomId)}/items`, roomItemCreatedSchema, {
+        method: 'POST',
+        body: input,
+      })
+    ).item;
+  }
+
+  async removeItem(roomId: string, itemId: string): Promise<void> {
+    await this.call(`${room(roomId)}/items/${encodeURIComponent(itemId)}`, { method: 'DELETE' });
+  }
+
+  /** A pass for the item, to show its plug-in, which checks it; it lasts a few minutes. */
+  async itemPass(roomId: string, itemId: string, access: ItemAccess): Promise<ItemPass> {
+    return this.json(`${room(roomId)}/items/${encodeURIComponent(itemId)}/pass`, itemPassSchema, {
+      method: 'POST',
+      body: { access },
+    });
+  }
+
   async renameChat(roomId: string, name: string): Promise<void> {
     await this.call(`/rooms/${encodeURIComponent(roomId)}`, { method: 'PATCH', body: { name } });
   }
