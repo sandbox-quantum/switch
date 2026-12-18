@@ -44,7 +44,14 @@ from .box_names import (
     live_boxes,
     user_namespace,
 )
-from .box_scaler import EGRESS_HELD_CONFIGMAP, NAMESPACE_RE, ScalerConfigError, removals_from_secret
+from .box_scaler import (
+    EGRESS_HELD_CONFIGMAP,
+    EGRESS_LOGIN_HOSTS_CONFIGMAP,
+    NAMESPACE_RE,
+    ScalerConfigError,
+    login_hosts_of,
+    removals_from_secret,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -74,9 +81,10 @@ PARTS: dict[str, tuple[str, ...]] = {
     # The hosts the controller's provider gateway forwards to (`provider-gateway.ts`: Anthropic, OpenAI and Vertex,
     # with Google's token host for Vertex, and Codex's ChatGPT backend with OpenAI's sign-in, where a ChatGPT
     # sign-in's refresh token is renewed and Codex's browser sign-in runs), and OpenCode Go (opencode.ai), which
-    # OpenCode signs in with; xAI, OpenRouter, Groq and the Gemini API; and the regional hosts of Bedrock (its runtime
-    # and its Mantle API) and Vertex, one for each region in the gateway's lists (`cloud-regions.ts`, which a test
-    # holds equal to these). Claude
+    # OpenCode signs in with; DeepSeek's API, for DeepSeek Harness; xAI, OpenRouter, Groq and the Gemini API; and the
+    # regional hosts of Bedrock (its runtime and its Mantle API) and Vertex (its regions and its us and eu
+    # multi-regions), one for each region in the gateway's lists (`cloud-regions.ts`, which a test holds equal to
+    # these). Claude
     # Code's browser sign-in (`claude setup-token`) gets its token from platform.claude.com. On a split box only the
     # controller's login may reach them, so every AI call goes through the gateway, which holds the key, so the key
     # never reaches the agents. A provider the gateway doesn't forward stays off this list. Squid reads them from one
@@ -90,6 +98,7 @@ PARTS: dict[str, tuple[str, ...]] = {
         "auth.openai.com",
         "platform.claude.com",
         "opencode.ai",
+        "api.deepseek.com",
         "api.x.ai",
         "openrouter.ai",
         "api.groq.com",
@@ -169,6 +178,8 @@ PARTS: dict[str, tuple[str, ...]] = {
         "asia-south1-aiplatform.googleapis.com",
         "asia-southeast1-aiplatform.googleapis.com",
         "australia-southeast1-aiplatform.googleapis.com",
+        "aiplatform.us.rep.googleapis.com",
+        "aiplatform.eu.rep.googleapis.com",
     ),
     # What the agents' own Cursor and Antigravity CLIs call: those two keep their login on the box and talk to their
     # providers directly (`kept-logins.ts` in the controller's box mode). Cursor: its API (sign-in poll, token
@@ -206,8 +217,10 @@ PARTS: dict[str, tuple[str, ...]] = {
     "provider-droid": (
         "app.factory.ai",
         "api.factory.ai",
+        "prem.factory.ai",
         "app.eu.factory.ai",
         "api.eu.factory.ai",
+        "prem.eu.factory.ai",
     ),
     "provider-cline": ("api.cline.bot", "app.cline.bot"),
     "provider-junie": (
@@ -224,6 +237,24 @@ PARTS: dict[str, tuple[str, ...]] = {
         "auth.meta.com",
         "dev.meta.ai",
     ),
+    # Qwen Code on the Qwen subscription sign-in a box keeps (Qwen OAuth, `qwen serve`'s sign-in in the controller):
+    # Qwen's sign-in and renewal host, and the API its sessions call with that sign-in (checked with Qwen Code 0.29.7
+    # behind a logging proxy). A model provider's key for it is fronted by the gateway, on `ai-providers`.
+    "provider-qwen": ("auth.qwen.ai", "api.qwen.ai"),
+    # What a flagged provider's browser sign-in needs that its agents never call, run by the controller: Copilot's
+    # device sign-in (`copilot login --device-code`), which asks github.com for a device code and then for the token
+    # (`/login/device/code`, `/login/oauth/access_token`). On a split box's controller login only, where the flagged
+    # providers are on (`CONTROLLER_PROVIDER_PARTS`): squid can't tell those paths from the rest of github.com, so the
+    # agents never get it, which stays the operator's `github` part. An unsplit box doesn't get it either, as its
+    # agents share its one login; there Copilot signs in with a pasted token unless the box has the `github` part.
+    "provider-copilot-sign-in": ("github.com",),
+    # Mistral Vibe with a Mistral API key: Mistral's API, and the chat, console and sign-in hosts Vibe 3.2.2 reaches.
+    "provider-mistral-vibe": (
+        "api.mistral.ai",
+        "chat.mistral.ai",
+        "console.mistral.ai",
+        "auth.mistral.ai",
+    ),
 }
 # The `ai-providers` part, written once beside the boxes' files rather than into each box's list, which would put
 # every regional Bedrock and Vertex host into `squid-boxes` once per box. A box that may reach the part names this
@@ -238,7 +269,11 @@ PROVIDER_PARTS = (
     "provider-cline",
     "provider-junie",
     "provider-muse",
+    "provider-qwen",
+    "provider-mistral-vibe",
 )
+# The flagged providers' parts on a split box's controller login alone (`BoxEgress.ctl_hosts`), where they are on.
+CONTROLLER_PROVIDER_PARTS = ("provider-copilot-sign-in",)
 # switch-core's flag for the providers `PROVIDER_PARTS` serve, read from the same list it reads (`ENV_FEATURE_FLAGS`).
 FLAGGED_PROVIDERS_FLAG = "additional_agent_providers"
 OPTIONAL_PARTS = (
@@ -252,6 +287,9 @@ OPTIONAL_PARTS = (
         "provider-cline",
         "provider-junie",
         "provider-muse",
+        "provider-qwen",
+        "provider-copilot-sign-in",
+        "provider-mistral-vibe",
     }
 )  # ai-providers follows the split rule, provider-clis is on for every box, and each provider's part for every box
 # where the flagged providers are on (`flagged_providers`): none is an operator's choice
@@ -283,6 +321,10 @@ class BoxEgress:
     # switch-core's flagged providers (`additional_agent_providers` in `FEATURE_FLAGS_ENABLED`): the box's agents may
     # reach the hosts of each provider whose key they hold (`PROVIDER_PARTS`). Off, the lists are as before them.
     flagged_providers: bool = False
+    # Hosts a login given to this box needs its agents to reach (`egress-login-hosts`: a GHE.com tenant's API and
+    # Copilot API, for a Copilot token made there), while it holds it. Only with the flagged providers on, as Copilot
+    # is one; only `login_hosts_of`'s shapes.
+    login_hosts: tuple[str, ...] = ()
 
     @property
     def box_id(self) -> str:
@@ -312,11 +354,18 @@ class BoxEgress:
             *(PROVIDER_PARTS if self.flagged_providers else ()),
             *self.parts,
         ] + ([] if self.split else ["ai-providers"])
-        return sorted({h for n in names for h in PARTS[n]} | set(self.extras))
+        logins = set(login_hosts_of(list(self.login_hosts))) if self.flagged_providers else set()
+        return sorted({h for n in names for h in PARTS[n]} | set(self.extras) | logins)
 
     def ctl_hosts(self) -> list[str]:
-        """The controller's login's list, on a split box only: the box's list plus the provider hosts."""
-        return sorted(set(self.agent_hosts()) | set(PARTS["ai-providers"]))
+        """The controller's login's list, on a split box only: the box's list plus the provider hosts, and where the
+        flagged providers are on, the hosts only their browser sign-ins reach (`CONTROLLER_PROVIDER_PARTS`)."""
+        sign_in = (
+            {h for n in CONTROLLER_PROVIDER_PARTS for h in PARTS[n]}
+            if self.flagged_providers and self.fixed_hosts is None
+            else set()
+        )
+        return sorted(set(self.agent_hosts()) | set(PARTS["ai-providers"]) | sign_in)
 
 
 def load_egress(
@@ -1016,6 +1065,31 @@ class EgressKubeApi:
                 logger.error("egress-held ALERT: an entry is not a box namespace; skipped.")
         return held
 
+    def egress_login_hosts(self) -> dict[str, tuple[str, ...]]:
+        """`egress-login-hosts` in `switch-hosted`, read by name: each box namespace's login hosts, as the scaler
+        wrote them from Core's list. Empty when it can't be read, missing included: no box then gets a login host,
+        which fails closed (a login needing one isn't reached), and it's logged. An entry that isn't a box namespace,
+        and a host of another shape, are dropped."""
+        try:
+            cm = self._call(
+                "GET",
+                f"/api/v1/namespaces/{self._hosted_ns}/configmaps/{EGRESS_LOGIN_HOSTS_CONFIGMAP}",
+            )
+        except Exception as error:
+            logger.warning(
+                "egress-login-hosts not readable (%s); no box gets a login host.",
+                type(error).__name__,
+            )
+            return {}
+        hosts: dict[str, tuple[str, ...]] = {}
+        for key, value in ((cm.get("data") if isinstance(cm, dict) else None) or {}).items():
+            each = login_hosts_of(value.split() if isinstance(value, str) else None)
+            if NAMESPACE_RE.fullmatch(key) and each:
+                hosts[key] = each
+            else:
+                logger.warning("egress-login-hosts: an entry is not a box's login hosts; skipped.")
+        return hosts
+
     def settings(self) -> str:
         """The operator's egress settings, as the text of `egress-settings`' one key."""
         data = self._secret_data(self._own_ns, SETTINGS_SECRET)
@@ -1189,6 +1263,14 @@ def without_held(boxes: list[BoxEgress], held: set[str] | None) -> list[BoxEgres
     return [box for box in boxes if box.namespace not in held]
 
 
+def with_login_hosts(
+    boxes: list[BoxEgress], hosts: Mapping[str, tuple[str, ...]]
+) -> list[BoxEgress]:
+    """The boxes, each with the login hosts the scaler wrote for its namespace (`egress-login-hosts`), and none for
+    a box it wrote none for."""
+    return [replace(box, login_hosts=tuple(hosts.get(box.namespace, ()))) for box in boxes]
+
+
 # ---- the loop ----
 
 
@@ -1308,17 +1390,20 @@ def main(env: Mapping[str, str] | None = None, sa_dir: Path = SA_DIR) -> int:
     signal.signal(signal.SIGTERM, lambda *_: stopping.__setitem__("now", True))
     run(
         api,
-        lambda: without_held(
-            parse_egress(
-                api.settings(),
-                api.live_box_map(),
-                parts,
-                split,
-                open_web,
-                api.box_owners(),
-                flagged_providers=flagged,
+        lambda: with_login_hosts(
+            without_held(
+                parse_egress(
+                    api.settings(),
+                    api.live_box_map(),
+                    parts,
+                    split,
+                    open_web,
+                    api.box_owners(),
+                    flagged_providers=flagged,
+                ),
+                api.egress_held(),
             ),
-            api.egress_held(),
+            api.egress_login_hosts(),
         ),
         proxy,
         stop=lambda: stopping["now"],

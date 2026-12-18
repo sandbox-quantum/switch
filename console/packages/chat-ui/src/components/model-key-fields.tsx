@@ -80,7 +80,8 @@ function modelPlaceholder(draft: { provider: ModelProvider; region: string }): s
 
 /**
  * Under an empty Bedrock model field, the model used instead for the region
- * typed: the CLI's own Bedrock default would be a US-only model.
+ * typed: a CLI's own Bedrock default can be one a key from another region is
+ * refused, or one the CLI doesn't list.
  */
 export function BedrockModelDefault({ model, region }: { model: string; region: string }) {
   const fallback = model.trim() === '' ? bedrockDefaultModel(region) : null;

@@ -10,9 +10,16 @@ import {
 import type { AddressInfo, Socket } from 'node:net';
 import { Transform, type TransformCallback } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { isApplicationProfileArn } from '@switch-console/agent-providers';
 import type { Logger } from '../log';
 import { ChatgptRefreshRefused } from './chatgpt-tokens';
-import { isBedrockRegion, isMantleRegion, isVertexRegion, VERTEX_GLOBAL } from './cloud-regions';
+import {
+  isBedrockRegion,
+  isMantleRegion,
+  isVertexRegion,
+  VERTEX_GLOBAL,
+  VERTEX_MULTI_REGIONS,
+} from './cloud-regions';
 import { proxiedUpstreamSend } from './proxy-transport';
 import { TokenRefused } from './vertex-tokens';
 
@@ -47,6 +54,8 @@ export function baseUrlWithToken(endpoint: string, token: string): string {
 /**
  * The provider APIs the gateway fronts. `chatgpt` is Codex's ChatGPT backend;
  * `opencode-go` is OpenCode's subscription (OpenCode Go) on opencode.ai;
+ * `deepseek` is DeepSeek's Anthropic-shaped API and its web tools, for
+ * DeepSeek Harness;
  * `gemini` is the Gemini API; `bedrock` is Amazon Bedrock's runtime, on a
  * Bedrock API key, and `bedrock-mantle` its Anthropic-shaped Mantle API on the
  * same key.
@@ -68,7 +77,8 @@ export type GatewayProvider =
   | 'gemini'
   | 'bedrock'
   | 'bedrock-mantle'
-  | 'muse';
+  | 'muse'
+  | 'deepseek';
 
 /** The headers a route adds upstream: the credential, and any headers bound to it. Never logged. */
 export type GatewayCredential = { header: string; value: string; extra?: Record<string, string> };
@@ -96,8 +106,19 @@ export type GatewayRoute = {
   rejected?: (value: string) => Promise<void>;
   /** Vertex only: the one project and region this login may call. */
   vertex?: { project: string; region: string };
-  /** Bedrock and Bedrock Mantle only: the one region this login may call. */
-  bedrock?: { region: string };
+  /**
+   * Bedrock and Bedrock Mantle only: the one region this login may call, and
+   * for Bedrock the one application inference profile ARN it may name as a
+   * model (the login's own model, in that region), which no other ARN may.
+   */
+  bedrock?: { region: string; profileArn?: string };
+  /**
+   * Anthropic only: `anthropic-beta` flags the login needs, added to those
+   * the CLI sends. A Claude setup token is an OAuth token, which Anthropic
+   * takes only with `oauth-2025-04-20`, and Claude Code sends that flag for
+   * its own OAuth variable but not for `ANTHROPIC_AUTH_TOKEN`.
+   */
+  anthropicBetas?: readonly string[];
 };
 
 export type GatewayLimits = {
@@ -164,6 +185,12 @@ type AllowedRoute = {
   to?: (match: RegExpExecArray, route: GatewayRoute) => string | null;
   keyIn?: 'authorization' | 'x-api-key' | 'x-goog-api-key';
   projectInPath?: true;
+  /**
+   * An encoded `/` may come in the path, in the model id: one the route's
+   * `to` lets through only as the login's own application inference profile
+   * ARN (`GatewayRoute.bedrock.profileArn`). Every other route refuses one.
+   */
+  profileArnInPath?: true;
   keepsAlive?: (match: RegExpExecArray, query: URLSearchParams) => boolean;
 };
 
@@ -186,6 +213,14 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
     { method: 'POST', path: /^\/v1\/messages$/, name: 'messages' },
     { method: 'POST', path: /^\/v1\/messages\/count_tokens$/, name: 'count_tokens' },
     { method: 'GET', path: /^\/v1\/models$/, name: 'models' },
+    // Hermes takes an Anthropic base URL only on Anthropic's own hosts or
+    // under `/anthropic`, so it is given the gateway's `/anthropic`.
+    {
+      method: 'POST',
+      path: /^\/anthropic\/v1\/messages$/,
+      name: 'messages',
+      to: () => '/v1/messages',
+    },
   ],
   openai: [
     { method: 'POST', path: /^\/v1\/responses$/, name: 'responses' },
@@ -260,6 +295,14 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
       to: () => `${OPENCODE_GO}/anthropic/v1/messages`,
       keyIn: 'x-api-key',
     },
+    // Pi's Anthropic SDK adds `/v1` to the base URL it is given.
+    {
+      method: 'POST',
+      path: /^\/v1\/messages$/,
+      name: 'messages',
+      to: () => `${OPENCODE_GO}/anthropic/v1/messages`,
+      keyIn: 'x-api-key',
+    },
     {
       method: 'POST',
       path: /^\/models\/([A-Za-z0-9._-]+):(streamGenerateContent|generateContent)$/,
@@ -293,6 +336,13 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
       keyIn: 'authorization',
     },
     { method: 'GET', path: /^\/api\/v1\/models$/, name: 'models', keyIn: 'authorization' },
+    // The models the key's account may use, which Pi asks for with the key.
+    {
+      method: 'GET',
+      path: /^\/api\/v1\/models\/user$/,
+      name: 'models_user',
+      keyIn: 'authorization',
+    },
     // OpenRouter's Anthropic-shaped API, which takes the key as a bearer
     // token. Pi calls it with its one OpenRouter base URL (`…/api/v1`) and
     // the Anthropic SDK's own `/v1/messages` after it.
@@ -320,7 +370,9 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
     { method: 'GET', path: /^\/openai\/v1\/models$/, name: 'models', keyIn: 'authorization' },
   ],
   // The Gemini API: its native routes take the key in `x-goog-api-key`, its
-  // OpenAI-shaped ones as a bearer token.
+  // OpenAI-shaped ones as a bearer token. Antigravity calls the native routes
+  // in agy's enterprise gateway mode, and gives up on a streamed answer whose
+  // headers take 60 s, so a slow one is kept alive, as on Vertex AI.
   gemini: [
     {
       method: 'POST',
@@ -329,6 +381,8 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
       ),
       name: 'generate_content',
       keyIn: 'x-goog-api-key',
+      keepsAlive: (match, query) =>
+        match[1] === 'streamGenerateContent' && query.get('alt') === 'sse',
     },
     { method: 'GET', path: /^\/v1beta\/models$/, name: 'models', keyIn: 'x-goog-api-key' },
     {
@@ -347,17 +401,29 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
   // Bedrock's runtime on its region's host. A model or inference profile id
   // (`anthropic.claude-…-v1:0`, `eu.anthropic.claude-…-v1:0`) comes as it is
   // or percent-encoded (`…-v1%3A0`, as Goose, Pi and Cline send it), is
-  // checked decoded, and goes on encoded. An ARN, with its `/`, isn't
-  // forwarded: an encoded `/` or `\` is refused before any route is matched.
+  // checked decoded, and goes on encoded. An ARN, with its `/`, is forwarded
+  // only when it is the login's own application inference profile
+  // (`GatewayRoute.bedrock.profileArn`), which Claude Code sends encoded as its
+  // model id; any other encoded `/`, and every encoded `\`, is refused.
+  // `count-tokens` is free: Claude Code counts a conversation's tokens with it.
   bedrock: [
     {
       method: 'POST',
-      path: /^\/model\/([^/]{1,768})\/(converse|converse-stream|invoke|invoke-with-response-stream)$/,
+      path: /^\/model\/([^/]{1,768})\/(converse|converse-stream|invoke|invoke-with-response-stream|count-tokens)$/,
       name: 'bedrock_runtime',
-      to: (match) => {
-        const id = bedrockModelId(match[1]!);
+      to: (match, route) => {
+        const id = bedrockModelId(match[1]!, route.bedrock?.profileArn);
         return id === null ? null : `/model/${encodeURIComponent(id)}/${match[2]}`;
       },
+      keyIn: 'authorization',
+      profileArnInPath: true,
+    },
+    // Claude's Messages API, which the runtime host serves under `/anthropic`:
+    // Mistral Vibe's Bedrock provider, the model named in the body.
+    {
+      method: 'POST',
+      path: /^\/anthropic\/v1\/messages$/,
+      name: 'bedrock_messages',
       keyIn: 'authorization',
     },
   ],
@@ -372,7 +438,10 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
     },
   ],
   // Meta's Muse Code API on api.meta.ai: its model catalog at the origin root
-  // (`/muse-code/models`), Responses API under `/v1`, and built-in search.
+  // (`/muse-code/models`), Responses API under `/v1`, built-in search, and the
+  // config and page-open calls its 1.4.28 binary names on the same origin.
+  // Telemetry and feedback stay refused: telemetry goes to api.meta.ai itself
+  // whatever the base URL, and Switch turns it off (`muse-adapter.ts`).
   muse: [
     { method: 'POST', path: /^\/v1\/responses$/, name: 'responses', keyIn: 'authorization' },
     {
@@ -384,20 +453,59 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
     { method: 'GET', path: /^\/muse-code\/models$/, name: 'models', keyIn: 'authorization' },
     { method: 'GET', path: /^\/v1\/models$/, name: 'v1_models', keyIn: 'authorization' },
     { method: 'POST', path: /^\/muse-code\/search$/, name: 'search', keyIn: 'authorization' },
+    { method: 'GET', path: /^\/muse-code\/config$/, name: 'config', keyIn: 'authorization' },
+    {
+      method: 'POST',
+      path: /^\/muse-code\/browser_open$/,
+      name: 'browser_open',
+      keyIn: 'authorization',
+    },
+  ],
+  // DeepSeek's API for DeepSeek Harness: Anthropic's Messages API under
+  // `/anthropic`, with the Files API it puts a turn's images in, the key in
+  // `x-api-key`; and its web search and fetch tools, the key as a bearer token.
+  deepseek: [
+    {
+      method: 'POST',
+      path: /^\/anthropic\/v1\/messages$/,
+      name: 'messages',
+      keyIn: 'x-api-key',
+    },
+    { method: 'POST', path: /^\/anthropic\/v1\/files$/, name: 'files', keyIn: 'x-api-key' },
+    { method: 'GET', path: /^\/anthropic\/v1\/files$/, name: 'files', keyIn: 'x-api-key' },
+    {
+      method: 'GET',
+      path: /^\/anthropic\/v1\/files\/[A-Za-z0-9_-]{1,128}$/,
+      name: 'file',
+      keyIn: 'x-api-key',
+    },
+    {
+      method: 'DELETE',
+      path: /^\/anthropic\/v1\/files\/[A-Za-z0-9_-]{1,128}$/,
+      name: 'file',
+      keyIn: 'x-api-key',
+    },
+    { method: 'POST', path: /^\/v1\/tools\/search$/, name: 'search', keyIn: 'authorization' },
+    { method: 'POST', path: /^\/v1\/tools\/fetch$/, name: 'fetch', keyIn: 'authorization' },
   ],
 };
 
 /** A Bedrock model or inference profile id, decoded: letters, digits, `.`, `_`, `-` and `:`. */
 const BEDROCK_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
 
-/** The model id in a Bedrock path, decoded once and checked; null if it isn't one. */
-function bedrockModelId(segment: string): string | null {
+/**
+ * The model id in a Bedrock path, decoded once and checked: a model or
+ * inference profile id, or exactly the login's own application inference
+ * profile ARN (`profileArn`). Null for anything else.
+ */
+function bedrockModelId(segment: string, profileArn: string | undefined): string | null {
   let id: string;
   try {
     id = decodeURIComponent(segment);
   } catch {
     return null;
   }
+  if (profileArn !== undefined && id === profileArn) return id;
   return BEDROCK_MODEL_ID.test(id) ? id : null;
 }
 
@@ -415,12 +523,14 @@ const PROVIDER_HOSTS: Record<
   groq: 'api.groq.com',
   gemini: 'generativelanguage.googleapis.com',
   muse: 'api.meta.ai',
+  deepseek: 'api.deepseek.com',
 };
 
 /**
  * The only upstream a provider's route may name: https, on that provider's
  * host, with no port, path or user. For Vertex, the host of the login's own
- * region (`VERTEX_REGIONS`), and the global host for `global`; for Bedrock,
+ * region (`VERTEX_REGIONS`), the multi-region's for `us` and `eu`
+ * (`VERTEX_MULTI_REGIONS`), and the global host for `global`; for Bedrock,
  * the runtime host of the login's own region (`BEDROCK_REGIONS`), and for
  * Bedrock Mantle its Mantle host (`MANTLE_REGIONS`).
  */
@@ -443,6 +553,8 @@ export function upstreamFor(
   if (!where?.project) throw new Error('A Vertex route needs its project and region.');
   if (!isVertexRegion(where.region)) throw new Error('This is not a Vertex AI region.');
   if (where.region === VERTEX_GLOBAL) return 'https://aiplatform.googleapis.com';
+  if (VERTEX_MULTI_REGIONS.includes(where.region))
+    return `https://aiplatform.${where.region}.rep.googleapis.com`;
   return `https://${where.region}-aiplatform.googleapis.com`;
 }
 
@@ -450,9 +562,19 @@ function checkRoute(route: GatewayRoute): void {
   const bedrock = route.provider === 'bedrock' || route.provider === 'bedrock-mantle';
   if ((route.vertex && route.provider !== 'vertex') || (route.bedrock && !bedrock))
     throw new Error(`A ${route.provider} route is bound to no project or region.`);
+  if (route.anthropicBetas && route.provider !== 'anthropic')
+    throw new Error(`A ${route.provider} route takes no Anthropic beta flags.`);
   const where = bedrock ? route.bedrock : route.vertex;
   if (route.upstream !== upstreamFor(route.provider, where))
     throw new Error(`The provider gateway sends ${route.provider} calls only to its own API host.`);
+  const arn = route.bedrock?.profileArn;
+  if (
+    arn !== undefined &&
+    (route.provider !== 'bedrock' || !isApplicationProfileArn(arn, route.bedrock!.region))
+  )
+    throw new Error(
+      'A Bedrock route names only an application inference profile ARN in its own region.'
+    );
 }
 
 /**
@@ -481,9 +603,11 @@ const REQUEST_HEADERS: Record<GatewayProvider, ReadonlySet<string>> = {
     'x-goog-api-client',
   ]),
   // What Codex sends its backend about the session and the request's shape;
-  // the account (`chatgpt-account-id`) is the login's, added upstream.
+  // the account (`chatgpt-account-id`) is the login's, added upstream. Pi
+  // compresses its request body with zstd, which the backend takes.
   chatgpt: new Set([
     ...COMMON_REQUEST,
+    'content-encoding',
     'openai-beta',
     'originator',
     'session_id',
@@ -497,13 +621,15 @@ const REQUEST_HEADERS: Record<GatewayProvider, ReadonlySet<string>> = {
   'opencode-go': new Set([...COMMON_REQUEST, 'anthropic-version', 'anthropic-beta']),
   xai: new Set(COMMON_REQUEST),
   // OpenRouter's app attribution (the app's site, name and categories), nothing
-  // about an account; and the Anthropic SDK's version and features, for its
-  // Anthropic-shaped route.
+  // about an account; the session a call belongs to (Pi's `x-session-id`),
+  // which OpenRouter groups a session's calls by; and the Anthropic SDK's
+  // version and features, for its Anthropic-shaped route.
   openrouter: new Set([
     ...COMMON_REQUEST,
     'http-referer',
     'x-title',
     'x-openrouter-categories',
+    'x-session-id',
     'anthropic-version',
     'anthropic-beta',
   ]),
@@ -512,8 +638,11 @@ const REQUEST_HEADERS: Record<GatewayProvider, ReadonlySet<string>> = {
   gemini: new Set([...COMMON_REQUEST, 'x-goog-api-client']),
   // How the answer is streamed and served, and the AWS SDKs' own request ids;
   // never a SigV4 header, a session token or a guardrail of the agent's choosing.
+  // The Anthropic SDK's version and features, for the Messages route.
   bedrock: new Set([
     ...COMMON_REQUEST,
+    'anthropic-version',
+    'anthropic-beta',
     'x-amzn-bedrock-accept',
     'x-amzn-bedrock-trace',
     'x-amzn-bedrock-performanceconfig-latency',
@@ -525,6 +654,16 @@ const REQUEST_HEADERS: Record<GatewayProvider, ReadonlySet<string>> = {
   'bedrock-mantle': new Set([...COMMON_REQUEST, 'anthropic-version', 'anthropic-beta', 'x-app']),
   // Muse Code's client and session-correlation headers; its `x-tbh-*` headers go through MUSE_HEADER.
   muse: new Set([...COMMON_REQUEST, 'x-client-id', 'x-meta-ai-gateway-session-id', 'traceparent']),
+  // The Anthropic SDK's version and features, and DeepSeek Harness's own
+  // session and compaction marks (its user id is a random one of its own).
+  deepseek: new Set([
+    ...COMMON_REQUEST,
+    'anthropic-version',
+    'anthropic-beta',
+    'x-deepseek-harness-user-id',
+    'x-deepseek-harness-session-id',
+    'x-deepseek-harness-compact',
+  ]),
 };
 /** The SDKs' own descriptive headers (language, version, retry count): allowed for every provider. */
 const SDK_HEADER = /^x-stainless-[a-z0-9-]{1,40}$/;
@@ -554,6 +693,8 @@ const QUERY: Record<GatewayProvider, Record<string, readonly string[] | RegExp>>
   bedrock: {},
   'bedrock-mantle': {},
   muse: {},
+  // Paging through the Files API's list.
+  deepseek: { after_id: /^[A-Za-z0-9_-]{1,128}$/, limit: /^[0-9]{1,4}$/ },
 };
 
 /** Response headers never passed back. */
@@ -842,7 +983,9 @@ export class ProviderGateway {
     try {
       if (!raw.startsWith('/') || raw.startsWith('//')) throw new Refusal(400, 'not_origin_form');
       const url = new URL(raw, 'http://gateway.invalid');
-      if (/%2f|%5c/i.test(raw.split('?')[0]!)) throw new Refusal(403, 'route');
+      const rawPath = raw.split('?')[0]!;
+      if (/%5c/i.test(rawPath)) throw new Refusal(403, 'route');
+      const encodedSlash = /%2f/i.test(rawPath);
       // A CLI that sends no credential of its own (Claude Code on Vertex with
       // its own auth skipped) is given a base URL carrying its token instead.
       const inPath = TOKEN_IN_PATH.exec(url.pathname);
@@ -852,6 +995,7 @@ export class ProviderGateway {
       provider = state.route.provider;
       const { allowed, upstreamPath, match } = this.route(state, method, path);
       routeName = allowed.name;
+      if (encodedSlash && !allowed.profileArnInPath) throw new Refusal(403, 'route');
       const keepAlive = allowed.keepsAlive?.(match, url.searchParams) === true;
       const length = header(req.headers, 'content-length');
       if (length !== null && Number(length) > this.limits.maxBodyBytes)
@@ -882,7 +1026,10 @@ export class ProviderGateway {
         ),
         method,
         headers: {
-          ...requestHeaders(route.provider, req.headers, keyAsRouteSends(allowed, credential)),
+          ...withBetas(
+            requestHeaders(route.provider, req.headers, keyAsRouteSends(allowed, credential)),
+            route.anthropicBetas ?? []
+          ),
           ...(keepAlive ? { 'accept-encoding': 'identity' } : {}),
         },
       });
@@ -1201,6 +1348,20 @@ function requestHeaders(
     headers[name.toLowerCase()] = value;
   headers[credential.header.toLowerCase()] = credential.value;
   return headers;
+}
+
+/** `headers` with each of `betas` in `anthropic-beta`, after the flags already there. */
+function withBetas(headers: OutgoingHttpHeaders, betas: readonly string[]): OutgoingHttpHeaders {
+  if (betas.length === 0) return headers;
+  const sent = headers['anthropic-beta'];
+  const flags = (Array.isArray(sent) ? sent.join(',') : String(sent ?? ''))
+    .split(',')
+    .map((flag) => flag.trim())
+    .filter(Boolean);
+  return {
+    ...headers,
+    'anthropic-beta': [...new Set([...flags, ...betas])].join(','),
+  };
 }
 
 /** The credential as `allowed` sends it: its key in the route's own header, where it has one. */

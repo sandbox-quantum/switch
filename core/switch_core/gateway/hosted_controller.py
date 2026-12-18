@@ -41,6 +41,7 @@ from switch_core.db.stores.hosted_machine_store import (
 )
 from switch_core.gateway.cloud_controllers import (
     LATE_GRACE,
+    LOGIN_HOSTS_KEY,
     CloudEnrollmentUnavailable,
     clear_spent_codes,
     cloud_enrollment,
@@ -79,6 +80,7 @@ from switch_core.providers.hosted import (
     HostedControllerSettings,
     open_to_all,
 )
+from switch_core.providers.login_hosts import valid_login_hosts
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.telemetry import emit_after_commit
 from switch_core.telemetry.people import as_person
@@ -347,6 +349,12 @@ def machine_item(machine: CloudMachine) -> dict:
         item["egress"] = machine.desired_state != "deleted" and (
             machine.state != "error" or in_grace
         )
+        # Hosts a login given to the box needs its agents to reach (a
+        # GHE.com tenant's, for a Copilot token made there), while it holds
+        # it: the egress lists let this box's agents through to them alone.
+        login_hosts = valid_login_hosts((machine.heartbeat or {}).get(LOGIN_HOSTS_KEY))
+        if login_hosts:
+            item["login_hosts"] = login_hosts
     return item
 
 

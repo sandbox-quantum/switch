@@ -1492,7 +1492,10 @@ machine's AI providers page. With the experimental providers on, a model login
 (for Anthropic, OpenAI, Gemini, Vertex AI, Amazon Bedrock, xAI, OpenRouter or
 Groq) given there once signs in every provider on the machine that can use it,
 unless the provider has its own login. The key stays with the machine's
-gateway: an agent there never sees it.
+gateway: an agent there never sees it. The same page also signs Pi and Cline in
+with a ChatGPT subscription (through the browser), Pi with an OpenCode Go key,
+Antigravity with a Gemini API key, and OpenCode with a model provider's key,
+each held by the gateway too.
 
 **Relay a refusal as it is.** When the machine cannot take the agent, nothing
 is created and the error says why, with a reason code: `controller_offline`

@@ -13,6 +13,7 @@ import {
   type KeyStatus,
   proxiedAsk,
   proxiedOpenAiModels,
+  proxiedOpenAiResponses,
   proxiedOpenCodeGoUsage,
   verdictFor,
 } from './login-check';
@@ -154,14 +155,24 @@ describe('the given-login check of a Codex API key', () => {
     credential,
   });
 
-  function withOpenAi(answer: number | 'network') {
+  function withOpenAi(answer: number | 'network', responsesAnswer: number | 'network' = 403) {
     const keys: string[] = [];
+    const asked: string[] = [];
     const models: KeyStatus = async (key) => {
       keys.push(key);
       if (answer === 'network') throw new Error(`connect ECONNREFUSED ${key}`);
       return answer;
     };
-    return { keys, check: givenLoginCheck(undefined, models) };
+    const responses: KeyStatus = async (key) => {
+      asked.push(key);
+      if (responsesAnswer === 'network') throw new Error(`connect ECONNREFUSED ${key}`);
+      return responsesAnswer;
+    };
+    return {
+      keys,
+      asked,
+      check: givenLoginCheck(undefined, models, undefined, undefined, responses),
+    };
   }
 
   it('passes a key OpenAI lists its models for, asking once with that key', async () => {
@@ -173,6 +184,30 @@ describe('the given-login check of a Codex API key', () => {
   it.each([401, 403])('rejects a key OpenAI refuses (HTTP %i)', async (status) => {
     expect(await withOpenAi(status).check(codexKey())).toBe('rejected');
   });
+
+  it('passes a key without the Models permission that Responses takes, asking Responses only then', async () => {
+    // Restricted keys with Models set to None: the list is forbidden, Responses answers 400 for the empty request.
+    const restricted = withOpenAi(403, 400);
+    expect(await restricted.check(codexKey())).toBe('ok');
+    expect(restricted.asked).toEqual(['sk-test-key-0001']);
+    const listed = withOpenAi(200, 400);
+    expect(await listed.check(codexKey())).toBe('ok');
+    expect(listed.asked).toEqual([]);
+    expect(await withOpenAi(401, 400).check(codexKey())).toBe('rejected');
+  });
+
+  it.each([
+    [403, 'rejected'],
+    [401, 'rejected'],
+    [200, 'ok'],
+    [503, 'unreachable'],
+    ['network', 'unreachable'],
+  ] as const)(
+    'reads Responses answering a key without the Models permission %s as %s',
+    async (answer, verdict) => {
+      expect(await withOpenAi(403, answer).check(codexKey())).toBe(verdict);
+    }
+  );
 
   it.each([408, 429, 500, 503, 404])(
     'knows nothing of the key when OpenAI answers HTTP %i',
@@ -227,6 +262,42 @@ describe('the given-login check of a Codex API key', () => {
     ]);
     expect(ended).toBe(true);
     expect(drained).toBe(true);
+  });
+
+  it('asks Responses with an empty request on its own host, the key only as the bearer', async () => {
+    const sent: { url: string; method: string; headers: Record<string, unknown>; body?: string }[] =
+      [];
+    const responses = proxiedOpenAiResponses(async (url, options) => {
+      const entry: (typeof sent)[number] = {
+        url: url.toString(),
+        method: options.method,
+        headers: options.headers as Record<string, unknown>,
+      };
+      sent.push(entry);
+      return {
+        request: {
+          end: (body?: string) => {
+            entry.body = body;
+          },
+          destroy: () => {},
+        } as never,
+        response: Promise.resolve({ statusCode: 400, resume: () => {} } as never),
+      };
+    });
+    expect(await responses('sk-test-key-0001')).toBe(400);
+    expect(sent).toEqual([
+      {
+        url: 'https://api.openai.com/v1/responses',
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer sk-test-key-0001',
+          accept: 'application/json',
+          'content-type': 'application/json',
+          'content-length': 2,
+        },
+        body: '{}',
+      },
+    ]);
   });
 });
 
@@ -351,6 +422,24 @@ describe('the given-login check of a model provider key', () => {
     expect(asked[0]!.url).not.toContain(KEY);
   });
 
+  it('tries Antigravity’s Gemini API key by listing the Gemini API’s models', async () => {
+    const login = {
+      status: 'connected',
+      provider: 'antigravity',
+      revision: '1',
+      kind: 'api-key',
+      credential: KEY,
+    } as GivenLogin;
+    const ok = asking({ status: 200, reason: null });
+    expect(await ok.check(login)).toBe('ok');
+    expect(ok.asked.map((each) => `${each.method} ${each.url}`)).toEqual([
+      'GET https://generativelanguage.googleapis.com/v1beta/models',
+    ]);
+    expect(ok.asked[0]!.headers['x-goog-api-key']).toBe(KEY);
+    expect(await asking({ status: 400, reason: 'API_KEY_INVALID' }).check(login)).toBe('rejected');
+    expect(await asking({ status: 503, reason: null }).check(login)).toBe('unreachable');
+  });
+
   it('tries a Bedrock key with a one-token Converse on its model, in its region', async () => {
     const { asked, check } = asking({ status: 200, reason: null });
     expect(
@@ -406,17 +495,25 @@ describe('the given-login check of a model provider key', () => {
     );
   });
 
-  it('asks nothing of a Bedrock key that names no model: its first call tries it', async () => {
-    const { asked, check } = asking('network');
-    const login = {
-      status: 'connected',
-      provider: 'claude',
-      revision: '1',
-      kind: 'bedrock',
-      credential: bedrockLoginCredential({ key: KEY, region: 'us-east-1' }),
-    } as GivenLogin;
-    expect(await check(login)).toBe('ok');
-    expect(asked).toEqual([]);
+  it('tries a Bedrock key that names no model on the model its agents run on', async () => {
+    const { asked, check } = asking({ status: 404, reason: 'ResourceNotFoundException' });
+    const login = (region: string) =>
+      ({
+        status: 'connected',
+        provider: 'claude',
+        revision: '1',
+        kind: 'bedrock',
+        credential: bedrockLoginCredential({ key: KEY, region }),
+      }) as GivenLogin;
+    expect(await check(login('ap-northeast-1'))).toBe('rejected');
+    expect(await check(login('eu-west-1'))).toBe('rejected');
+    await check(modelKey('amazon-bedrock', 'qwen', { region: 'ap-southeast-2', model: '' }));
+    expect(asked.map((each) => each.url)).toEqual([
+      'https://bedrock-runtime.ap-northeast-1.amazonaws.com/model/jp.anthropic.claude-opus-5-5/converse',
+      'https://bedrock-runtime.eu-west-1.amazonaws.com/model/eu.anthropic.claude-opus-5-5/converse',
+      'https://bedrock-mantle.ap-southeast-2.api.aws/anthropic/v1/messages',
+    ]);
+    expect(JSON.parse(asked[2]!.body!)).toMatchObject({ model: 'anthropic.claude-opus-5-5' });
   });
 
   it('refuses a Bedrock or Vertex AI key in a region the gateway has no host for, asking nothing', async () => {

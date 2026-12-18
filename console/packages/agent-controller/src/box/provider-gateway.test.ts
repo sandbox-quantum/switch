@@ -286,6 +286,44 @@ describe('what reaches the provider', () => {
     expect(seen.headers['anthropic-beta']).toBe('oauth-2025-04-20');
   });
 
+  it('adds the OAuth beta flag a setup token needs when the CLI does not send it', async () => {
+    // Claude Code 2.1.308 on ANTHROPIC_AUTH_TOKEN sends its own flags but not this one.
+    const token = gateway.mint('agent-b', {
+      ...anthropicBearer(REAL_B),
+      anthropicBetas: ['oauth-2025-04-20'],
+    });
+    await call(gateway.endpoint, '/v1/messages', {
+      headers: {
+        authorization: `Bearer ${token}`,
+        'anthropic-beta': 'claude-code-20250219,interleaved-thinking-2025-05-14',
+      },
+    });
+    await call(gateway.endpoint, '/v1/messages', {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    await call(gateway.endpoint, '/v1/messages', {
+      headers: { authorization: `Bearer ${token}`, 'anthropic-beta': 'oauth-2025-04-20' },
+    });
+    expect(upstream.seen.map((seen) => seen.headers['anthropic-beta'])).toEqual([
+      'claude-code-20250219,interleaved-thinking-2025-05-14,oauth-2025-04-20',
+      'oauth-2025-04-20',
+      'oauth-2025-04-20',
+    ]);
+    expect(upstream.seen[0]!.headers.authorization).toBe(`Bearer ${REAL_B}`);
+  });
+
+  it('adds no beta flag to a route that names none', async () => {
+    const token = gateway.mint('agent-a', anthropicKey(REAL_A));
+    await call(gateway.endpoint, '/v1/messages', { headers: { 'x-api-key': token } });
+    expect(upstream.seen[0]!.headers['anthropic-beta']).toBeUndefined();
+  });
+
+  it('takes Anthropic beta flags on an Anthropic route only', () => {
+    expect(() =>
+      gateway.mint('agent-o', { ...openaiKey(REAL_A), anthropicBetas: ['oauth-2025-04-20'] })
+    ).toThrow('takes no Anthropic beta flags');
+  });
+
   it('sends the call to the provider’s own host only', async () => {
     const token = gateway.mint('agent-a', anthropicKey(REAL_A));
     await call(gateway.endpoint, '/v1/messages', { headers: { 'x-api-key': token } });
@@ -449,6 +487,41 @@ describe('Codex on a ChatGPT sign-in', () => {
     expect(JSON.stringify(seen.headers)).not.toContain(token);
   });
 
+  it('serves Pi’s call: its token in the base URL, its placeholder token and account dropped, its zstd body as sent', async () => {
+    const { route } = chatgptRoute();
+    const token = gateway.mint('agent-p', route);
+    const body = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x58, 0x01, 0x02, 0x03]).toString(
+      'latin1'
+    );
+    const answer = await call(
+      `${baseUrlWithToken(gateway.endpoint, token)}/backend-api`,
+      '/codex/responses',
+      {
+        headers: {
+          authorization: 'Bearer placeholder.not-a-token.switch',
+          'chatgpt-account-id': 'switch-gateway',
+          'content-encoding': 'zstd',
+          originator: 'pi',
+          'openai-beta': 'responses=experimental',
+          'session-id': 's-1',
+        },
+        body,
+      }
+    );
+    expect(answer.status).toBe(200);
+    expect(chosen.map(String)).toEqual([`${CHATGPT}${RESPONSES}`]);
+    const seen = upstream.seen[0]!;
+    expect(seen.headers).toMatchObject({
+      authorization: 'Bearer ACCESS-1',
+      'chatgpt-account-id': 'acct-REAL',
+      'content-encoding': 'zstd',
+      originator: 'pi',
+    });
+    expect(seen.body).toBe(body);
+    expect(JSON.stringify(seen)).not.toContain('placeholder');
+    expect(JSON.stringify(seen)).not.toContain(GATEWAY_TOKEN_PREFIX);
+  });
+
   it('renews a refused token once and sends the same call again, never the old token twice', async () => {
     const { route, state } = chatgptRoute();
     upstream.respond = (res) => {
@@ -546,6 +619,8 @@ describe('OpenCode on an OpenCode Go key', () => {
     ['/chat/completions', 'authorization', 'POST', '/inference/go/openai/v1/chat/completions'],
     ['/responses', 'authorization', 'POST', '/inference/go/openai/v1/responses'],
     ['/messages', 'x-api-key', 'POST', '/inference/go/anthropic/v1/messages'],
+    // Pi's Anthropic SDK, which adds `/v1` to its base URL; its `beta=true` goes nowhere.
+    ['/v1/messages?beta=true', 'x-api-key', 'POST', '/inference/go/anthropic/v1/messages'],
     [
       '/models/gemini-x:streamGenerateContent?alt=sse&key=other',
       'x-goog-api-key',
@@ -599,7 +674,8 @@ describe('OpenCode on an OpenCode Go key', () => {
       '/v1/usage',
       '/inference/go/openai/v1/chat/completions',
       '/zen/v1/chat/completions',
-      '/v1/messages',
+      '/v1/chat/completions',
+      '/v1/messages/count_tokens',
       '/models/gemini-x:countTokens',
       '/models/a/b:streamGenerateContent',
       '/chat/completions/x',
@@ -655,6 +731,7 @@ describe('xAI, OpenRouter and Groq on a model key', () => {
       [
         ['POST', '/api/v1/chat/completions'],
         ['GET', '/api/v1/models'],
+        ['GET', '/api/v1/models/user'],
       ],
     ],
     [
@@ -709,6 +786,10 @@ describe('xAI, OpenRouter and Groq on a model key', () => {
         ['GET', '/v1/api-key'],
         ['GET', '/api/v1/credits'],
         ['GET', '/api/v1/keys'],
+        ['GET', '/api/v1/models/user'],
+        ['POST', '/api/v1/models/user'],
+        ['GET', '/api/v1/models/user%2f..%2fkeys'],
+        ['GET', '/api/v1/models/other'],
         ['POST', '/openai/v1/batches'],
         ['POST', '/openai/v1/files'],
         ['POST', '/v1/messages'],
@@ -734,8 +815,12 @@ describe('xAI, OpenRouter and Groq on a model key', () => {
     }
   );
 
-  it('passes on OpenRouter’s app attribution, and only to OpenRouter', async () => {
-    const attribution = { 'http-referer': 'https://example.com', 'x-title': 'Switch' };
+  it('passes on OpenRouter’s app attribution and session, and only to OpenRouter', async () => {
+    const attribution = {
+      'http-referer': 'https://example.com',
+      'x-title': 'Switch',
+      'x-session-id': 'session-1',
+    };
     const openrouter = gateway.mint('agent-r', bareKey('openrouter', KEY));
     const groq = gateway.mint('agent-g', bareKey('groq', KEY));
     await call(gateway.endpoint, '/api/v1/chat/completions', {
@@ -747,6 +832,7 @@ describe('xAI, OpenRouter and Groq on a model key', () => {
     expect(upstream.seen[0]!.headers).toMatchObject(attribution);
     expect(upstream.seen[1]!.headers['http-referer']).toBeUndefined();
     expect(upstream.seen[1]!.headers['x-title']).toBeUndefined();
+    expect(upstream.seen[1]!.headers['x-session-id']).toBeUndefined();
   });
 
   it('fronts each only to its own host', () => {
@@ -957,6 +1043,71 @@ describe('Gemini on Vertex AI', () => {
   });
 });
 
+describe('Claude on a Vertex AI multi-region', () => {
+  function multiRegion(region: 'us' | 'eu'): GatewayRoute {
+    return {
+      ...vertexRoute(),
+      upstream: `https://aiplatform.${region}.rep.googleapis.com`,
+      vertex: { project: 'p1', region },
+    };
+  }
+
+  it.each(['us', 'eu'] as const)(
+    'forwards Claude Code’s calls at %s to that multi-region’s own host',
+    async (region) => {
+      const host = `https://aiplatform.${region}.rep.googleapis.com`;
+      expect(upstreamFor('vertex', { project: 'p1', region })).toBe(host);
+      const token = gateway.mint('agent-v', multiRegion(region));
+      const base = `/v1/projects/p1/locations/${region}/publishers/anthropic/models/claude-sonnet-5`;
+      for (const method of ['streamRawPredict', 'rawPredict', 'countTokens'])
+        expect(
+          (await call(baseUrlWithToken(gateway.endpoint, token), `${base}:${method}`)).status,
+          method
+        ).toBe(200);
+      expect(chosen.map(String)).toEqual(
+        ['streamRawPredict', 'rawPredict', 'countTokens'].map((m) => `${host}${base}:${m}`)
+      );
+      expect(upstream.seen[0]!.headers.authorization).toBe('Bearer fake-google-access-token');
+    }
+  );
+
+  it('refuses another location in the path, and another host for the login', async () => {
+    const token = gateway.mint('agent-v', multiRegion('eu'));
+    const base = baseUrlWithToken(gateway.endpoint, token);
+    for (const location of ['us', 'global', 'europe-west1', 'EU', 'eu.rep'])
+      expect(
+        (
+          await call(
+            base,
+            `/v1/projects/p1/locations/${location}/publishers/anthropic/models/claude-sonnet-5:rawPredict`
+          )
+        ).status,
+        location
+      ).toBe(403);
+    expect(upstream.seen).toEqual([]);
+    for (const upstreamHost of [
+      'https://aiplatform.us.rep.googleapis.com',
+      'https://eu-aiplatform.googleapis.com',
+      'https://aiplatform.eu.rep.googleapis.com.attacker.example',
+      VERTEX_GLOBAL,
+    ])
+      expect(
+        () => gateway.mint('agent-w', { ...multiRegion('eu'), upstream: upstreamHost }),
+        upstreamHost
+      ).toThrow('only to its own API host');
+    for (const region of ['asia', 'US', 'eu.rep'])
+      expect(
+        () =>
+          gateway.mint('agent-w', {
+            ...vertexRoute(),
+            upstream: `https://aiplatform.${region}.rep.googleapis.com`,
+            vertex: { project: 'p1', region },
+          }),
+        region
+      ).toThrow('not a Vertex AI region');
+  });
+});
+
 describe('Amazon Bedrock on a Bedrock API key', () => {
   const KEY = 'ABSK-REAL-BEDROCK-KEY-OF-AGENT';
   const EU = 'https://bedrock-runtime.eu-central-1.amazonaws.com';
@@ -966,7 +1117,7 @@ describe('Amazon Bedrock on a Bedrock API key', () => {
     return { ...bareKey('bedrock', KEY, upstream), bedrock: { region } };
   }
 
-  it.each(['converse', 'converse-stream', 'invoke', 'invoke-with-response-stream'])(
+  it.each(['converse', 'converse-stream', 'invoke', 'invoke-with-response-stream', 'count-tokens'])(
     'forwards %s to the login’s own region with the real key as a bearer token',
     async (operation) => {
       expect(upstreamFor('bedrock', { region: 'eu-central-1' })).toBe(EU);
@@ -999,6 +1150,33 @@ describe('Amazon Bedrock on a Bedrock API key', () => {
     expect(chosen.map(String)).toEqual([`${EU}/model/${SENT}/invoke-with-response-stream`]);
     expect(upstream.seen[0]!.headers.authorization).toBe(`Bearer ${KEY}`);
     expect(upstream.seen[0]!.headers.accept).toBe('application/vnd.amazon.eventstream');
+  });
+
+  it('forwards Mistral Vibe’s Messages call to the runtime’s `/anthropic` route, the key as a bearer token', async () => {
+    const token = gateway.mint('agent-b', bedrockRoute());
+    const answer = await call(gateway.endpoint, '/anthropic/v1/messages', {
+      headers: {
+        'x-api-key': token,
+        'anthropic-version': '2023-06-01',
+        'x-vibe-session-id': 'session-1',
+      },
+      body: JSON.stringify({ model: PROFILE, max_tokens: 10, messages: [] }),
+    });
+    expect(answer.status).toBe(200);
+    expect(chosen.map(String)).toEqual([`${EU}/anthropic/v1/messages`]);
+    const seen = upstream.seen[0]!;
+    expect(seen.headers.authorization).toBe(`Bearer ${KEY}`);
+    expect(seen.headers['anthropic-version']).toBe('2023-06-01');
+    expect(seen.headers['x-api-key']).toBeUndefined();
+    expect(seen.headers['x-vibe-session-id']).toBeUndefined();
+    for (const path of [
+      '/anthropic/v1/messages/count_tokens',
+      '/anthropic/v1/models',
+      '/v1/messages',
+    ])
+      expect((await call(gateway.endpoint, path, { headers: { 'x-api-key': token } })).status).toBe(
+        403
+      );
   });
 
   it('passes on how the answer is served, never a signature, session token or guardrail', async () => {
@@ -1067,6 +1245,10 @@ describe('Amazon Bedrock on a Bedrock API key', () => {
       ['GET', `/model/${SENT}/converse`],
       ['POST', `/model/${SENT}/invoke-async`],
       ['POST', `/model/${SENT}/converse/x`],
+      ['GET', `/model/${SENT}/count-tokens`],
+      ['POST', `/model/${SENT}/count-tokens/x`],
+      ['POST', `/model/${SENT}/count_tokens`],
+      ['POST', `/model/${SENT}/count-tokens%2f..%2finvoke`],
       ['POST', '/model//converse'],
       ['POST', '/model/-x/converse'],
       ['POST', `/model/${'a'.repeat(300)}/converse`],
@@ -1126,6 +1308,117 @@ describe('Amazon Bedrock on a Bedrock API key', () => {
     expect(gateway.has('agent-b')).toBe(false);
     const us = 'https://bedrock-runtime.us-east-1.amazonaws.com';
     expect(gateway.mint('agent-b', bedrockRoute('us-east-1', us))).toMatch(/^swpg_/);
+  });
+
+  describe('an application inference profile ARN', () => {
+    const ARN = 'arn:aws:bedrock:eu-central-1:111122223333:application-inference-profile/abc123';
+    const ENCODED = encodeURIComponent(ARN);
+    const bound = (profileArn = ARN): GatewayRoute => ({
+      ...bedrockRoute(),
+      bedrock: { region: 'eu-central-1', profileArn },
+    });
+
+    it('forwards the login’s own ARN, as Claude Code sends it, to the login’s region', async () => {
+      const token = gateway.mint('agent-b', bound());
+      const base = baseUrlWithToken(gateway.endpoint, token);
+      for (const operation of ['invoke-with-response-stream', 'invoke', 'count-tokens'])
+        expect((await call(base, `/model/${ENCODED}/${operation}`)).status, operation).toBe(200);
+      // Lower-case escapes, and `:` left as it is, decode to the same ARN.
+      const mixed = ARN.replace('/', '%2f');
+      expect((await call(base, `/model/${mixed}/converse`)).status).toBe(200);
+      expect(chosen.map(String)).toEqual([
+        `${EU}/model/${ENCODED}/invoke-with-response-stream`,
+        `${EU}/model/${ENCODED}/invoke`,
+        `${EU}/model/${ENCODED}/count-tokens`,
+        `${EU}/model/${ENCODED}/converse`,
+      ]);
+      expect(upstream.seen[0]!.headers.authorization).toBe(`Bearer ${KEY}`);
+      // Model ids still go through beside it.
+      expect((await call(base, `/model/${SENT}/invoke`)).status).toBe(200);
+    });
+
+    it('refuses any other ARN, encoding or path, even with an ARN bound', async () => {
+      const token = gateway.mint('agent-b', bound());
+      const headers = { authorization: `Bearer ${token}` };
+      const other = (from: string, to: string) => encodeURIComponent(ARN.replace(from, to));
+      for (const [method, path] of [
+        ['POST', `/model/${other('abc123', 'abc124')}/invoke`],
+        ['POST', `/model/${other('111122223333', '444455556666')}/invoke`],
+        ['POST', `/model/${other('application-inference-profile', 'inference-profile')}/invoke`],
+        ['POST', `/model/${encodeURIComponent(`${ARN}/x`)}/invoke`],
+        ['POST', `/model/${encodeURIComponent(ARN).replace('%2F', '%252F')}/invoke`],
+        ['POST', `/model/${ARN}/invoke`],
+        ['POST', `/model/${ENCODED}/invoke-async`],
+        ['GET', `/model/${ENCODED}/invoke`],
+        ['POST', `/model/${ENCODED.replace('%2F', '%5C')}/invoke`],
+        ['POST', `/model/${SENT}/invoke%2f..%2finvoke`],
+        ['GET', `/inference-profiles/${ENCODED}`],
+      ] as const)
+        expect(
+          (
+            await call(gateway.endpoint, path, {
+              method,
+              ...(method === 'GET' ? { body: '' } : {}),
+              headers,
+            })
+          ).status,
+          `${method} ${path}`
+        ).toBe(403);
+      expect(upstream.seen).toEqual([]);
+    });
+
+    it('lets no other route take an encoded `/`, nor a login with no ARN bound take an ARN', async () => {
+      const plain = gateway.mint('agent-b', bedrockRoute());
+      expect(
+        (
+          await call(gateway.endpoint, `/model/${ENCODED}/invoke`, {
+            headers: { authorization: `Bearer ${plain}` },
+          })
+        ).status
+      ).toBe(403);
+      // Vertex's model segment would match it, but no route but Bedrock's takes one.
+      const vertex = gateway.mint('agent-v', vertexRoute());
+      expect(
+        (
+          await call(
+            baseUrlWithToken(gateway.endpoint, vertex),
+            '/v1/projects/p1/locations/global/publishers/anthropic/models/a%2Fb:rawPredict'
+          )
+        ).status
+      ).toBe(403);
+      const anthropic = gateway.mint('agent-a', anthropicKey(REAL_A));
+      expect(
+        (
+          await call(gateway.endpoint, '/v1/messages%2F..%2Fcount_tokens', {
+            headers: { 'x-api-key': anthropic },
+          })
+        ).status
+      ).toBe(403);
+      expect(upstream.seen).toEqual([]);
+    });
+
+    it('binds only an application inference profile ARN in the route’s own region, and only for Bedrock', () => {
+      for (const arn of [
+        ARN.replace('eu-central-1', 'us-east-1'),
+        ARN.replace('application-inference-profile', 'inference-profile'),
+        ARN.replace('arn:aws:', 'arn:aws-cn:'),
+        `${ARN}/x`,
+        'eu.anthropic.claude-sonnet-5',
+        '',
+      ])
+        expect(() => gateway.mint('agent-b', bound(arn)), arn).toThrow(
+          'only an application inference profile ARN in its own region'
+        );
+      const MANTLE = 'https://bedrock-mantle.eu-central-1.api.aws';
+      expect(() =>
+        gateway.mint('agent-q', {
+          ...bareKey('bedrock-mantle', KEY, MANTLE),
+          bedrock: { region: 'eu-central-1', profileArn: ARN },
+        })
+      ).toThrow('only an application inference profile ARN in its own region');
+      expect(gateway.has('agent-b')).toBe(false);
+      expect(gateway.has('agent-q')).toBe(false);
+    });
   });
 
   it('passes an AWS event stream back byte for byte, as it comes', async () => {
@@ -1247,7 +1540,22 @@ describe('Bedrock’s Mantle API on a Bedrock API key', () => {
   });
 });
 
-describe('Anthropic for Goose, Qwen and Junie', () => {
+describe('Anthropic for Goose, Qwen, Junie and Hermes', () => {
+  it('sends Hermes’s Messages call, made under `/anthropic`, to Anthropic’s own path', async () => {
+    const token = gateway.mint('agent-a', anthropicKey(REAL_A));
+    const answer = await call(gateway.endpoint, '/anthropic/v1/messages', {
+      headers: { 'x-api-key': token, 'anthropic-version': '2023-06-01' },
+    });
+    expect(answer.status).toBe(200);
+    expect(chosen.map(String)).toEqual([`${ANTHROPIC}/v1/messages`]);
+    expect(upstream.seen[0]!.headers['x-api-key']).toBe(REAL_A);
+    for (const path of ['/anthropic/v1/models', '/anthropic/models', '/anthropic/api/v1/models'])
+      expect(
+        (await call(gateway.endpoint, path, { ...GET, headers: { 'x-api-key': token } })).status,
+        path
+      ).toBe(403);
+  });
+
   it('forwards Goose’s model listing', async () => {
     const token = gateway.mint('agent-a', anthropicKey(REAL_A));
     const answer = await call(gateway.endpoint, '/v1/models', {
@@ -1623,6 +1931,30 @@ describe('Gemini on Vertex AI as Antigravity calls it', () => {
       });
       for (let i = 0; i < 40 && !upstreamClosed; i += 1) await delay(25);
       expect(upstreamClosed).toBe(true);
+    });
+
+    it('keeps agy’s stream alive on a Gemini API key too, with the key in x-goog-api-key', async () => {
+      const gemini = kept.mint('agent-k', bareKey('gemini', 'AIza-REAL-KEY'));
+      const answersAt = WAIT_MS + 5 * EVERY_MS;
+      upstream.respond = answerAfter(answersAt, 200, EVENT);
+      const answer = await call(kept.endpoint, `${STREAM}?alt=sse`, {
+        headers: { authorization: `Bearer ${gemini}`, 'x-goog-api-client': 'genai-go/1.36.0' },
+      });
+      expect(answer.status).toBe(200);
+      expect(answer.firstChunkAt).toBeLessThan(answersAt - 2 * EVERY_MS);
+      expect(answer.body.startsWith(': keepalive\n\n')).toBe(true);
+      expect(answer.body.endsWith(EVENT)).toBe(true);
+      const seen = upstream.seen.at(-1)!;
+      expect(seen.path).toBe(`${STREAM}?alt=sse`);
+      expect(seen.headers['x-goog-api-key']).toBe('AIza-REAL-KEY');
+      expect(seen.headers.authorization).toBeUndefined();
+      expect(seen.headers['accept-encoding']).toBe('identity');
+      // Not a call that isn't streamed.
+      upstream.respond = answerAfter(WAIT_MS + 60, 200, EVENT);
+      const plain = await call(kept.endpoint, '/v1beta/models/gemini-4-carbon:generateContent', {
+        headers: { authorization: `Bearer ${gemini}` },
+      });
+      expect(plain.firstChunkAt).toBeGreaterThanOrEqual(WAIT_MS + 40);
     });
 
     it('never holds open Claude’s calls, a call that isn’t streamed, or a stream not in SSE', async () => {
@@ -2099,6 +2431,27 @@ describe('Meta Muse Code API', () => {
     expect(chosen[1]?.toString()).toBe(`${META}/muse-code/models`);
   });
 
+  it('forwards the config and page-open calls Muse 1.4.28 makes on its API origin', async () => {
+    const token = gateway.mint('agent-m', bareKey('muse', KEY, META));
+    const headers = { authorization: `Bearer ${token}`, 'x-client-id': 'tbh:serve' };
+    const config = await call(gateway.endpoint, '/muse-code/config', {
+      method: 'GET',
+      body: '',
+      headers,
+    });
+    expect(config.status).toBe(200);
+    const open = await call(gateway.endpoint, '/muse-code/browser_open', {
+      body: JSON.stringify({ url: 'https://example.com/' }),
+      headers,
+    });
+    expect(open.status).toBe(200);
+    expect(chosen.map(String)).toEqual([
+      `${META}/muse-code/config`,
+      `${META}/muse-code/browser_open`,
+    ]);
+    for (const seen of upstream.seen) expect(seen.headers.authorization).toBe(`Bearer ${KEY}`);
+  });
+
   it('refuses every other path or method', async () => {
     const token = gateway.mint('agent-m', bareKey('muse', KEY, META));
     const headers = { authorization: `Bearer ${token}` };
@@ -2107,8 +2460,106 @@ describe('Meta Muse Code API', () => {
       ['POST', '/muse-code/models'],
       ['POST', '/muse-code/feedback'],
       ['POST', '/muse-code/telemetry/traces'],
+      ['POST', '/muse-code/config'],
+      ['GET', '/muse-code/config/other'],
+      ['GET', '/muse-code/browser_open'],
       ['POST', '/v1/files'],
       ['POST', '/v1/messages'],
+    ] as const)
+      expect(
+        (
+          await call(gateway.endpoint, path, {
+            method,
+            ...(method === 'GET' ? { body: '' } : {}),
+            headers,
+          })
+        ).status,
+        `${method} ${path}`
+      ).toBe(403);
+    expect(upstream.seen).toEqual([]);
+  });
+});
+
+describe('DeepSeek’s API for DeepSeek Harness', () => {
+  const KEY = 'sk-REAL-DEEPSEEK-KEY-OF-AGENT';
+  const DEEPSEEK = 'https://api.deepseek.com';
+
+  it('forwards its Messages and Files calls with the key in x-api-key, and its web tools with it as a bearer token', async () => {
+    expect(upstreamFor('deepseek')).toBe(DEEPSEEK);
+    const token = gateway.mint('agent-d', bareKey('deepseek', KEY, DEEPSEEK));
+    const turn = await call(gateway.endpoint, '/anthropic/v1/messages', {
+      headers: {
+        'x-api-key': token,
+        'anthropic-version': '2023-06-01',
+        'anthropic-beta': 'files-api-2025-04-14',
+        'x-deepseek-harness-session-id': 'session-1',
+        'x-deepseek-harness-user-id': 'user-1',
+        'x-deepseek-harness-compact': '1',
+        authorization: 'Bearer other',
+      },
+    });
+    expect(turn.status).toBe(200);
+    expect(upstream.seen[0]!.headers).toMatchObject({
+      'x-api-key': KEY,
+      'anthropic-version': '2023-06-01',
+      'anthropic-beta': 'files-api-2025-04-14',
+      'x-deepseek-harness-session-id': 'session-1',
+      'x-deepseek-harness-user-id': 'user-1',
+      'x-deepseek-harness-compact': '1',
+    });
+    expect(upstream.seen[0]!.headers.authorization).toBeUndefined();
+    const headers = { 'x-api-key': token };
+    expect((await call(gateway.endpoint, '/anthropic/v1/files', { headers })).status).toBe(200);
+    expect(
+      (
+        await call(gateway.endpoint, '/anthropic/v1/files?limit=100&after_id=file_1&purpose=x', {
+          ...GET,
+          headers,
+        })
+      ).status
+    ).toBe(200);
+    expect(
+      (await call(gateway.endpoint, '/anthropic/v1/files/file_1', { ...GET, headers })).status
+    ).toBe(200);
+    expect(
+      (
+        await call(gateway.endpoint, '/anthropic/v1/files/file_1', {
+          method: 'DELETE',
+          body: '',
+          headers,
+        })
+      ).status
+    ).toBe(200);
+    const search = await call(gateway.endpoint, '/v1/tools/search', {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(search.status).toBe(200);
+    expect(chosen.map(String)).toEqual([
+      `${DEEPSEEK}/anthropic/v1/messages`,
+      `${DEEPSEEK}/anthropic/v1/files`,
+      `${DEEPSEEK}/anthropic/v1/files?limit=100&after_id=file_1`,
+      `${DEEPSEEK}/anthropic/v1/files/file_1`,
+      `${DEEPSEEK}/anthropic/v1/files/file_1`,
+      `${DEEPSEEK}/v1/tools/search`,
+    ]);
+    expect(upstream.seen.at(-1)!.headers.authorization).toBe(`Bearer ${KEY}`);
+    expect(upstream.seen.at(-1)!.headers['x-api-key']).toBeUndefined();
+  });
+
+  it('refuses every other path or method', async () => {
+    const token = gateway.mint('agent-d', bareKey('deepseek', KEY, DEEPSEEK));
+    const headers = { 'x-api-key': token };
+    for (const [method, path] of [
+      ['POST', '/v1/messages'],
+      ['POST', '/chat/completions'],
+      ['POST', '/v1/chat/completions'],
+      ['GET', '/anthropic/v1/models'],
+      ['POST', '/anthropic/v1/messages/count_tokens'],
+      ['GET', '/anthropic/v1/files/file_1/content'],
+      ['PUT', '/anthropic/v1/files/file_1'],
+      ['GET', '/v1/tools/search'],
+      ['POST', '/v1/tools/other'],
+      ['GET', '/user/balance'],
     ] as const)
       expect(
         (

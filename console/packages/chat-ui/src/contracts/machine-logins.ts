@@ -44,12 +44,26 @@ export type BrowserSignInState =
   | { state: 'failed'; message: string };
 
 /**
+ * Which account a Kiro browser sign-in is with, as Switch sends it
+ * (`params.kiro`): Google or GitHub, or the organization's IAM Identity
+ * Center at its start URL and region. A Builder ID, Kiro's default, is sent
+ * as no choice at all, so a machine whose controller predates the choice
+ * still signs in with one.
+ */
+export type KiroSignInChoice =
+  | { via: 'google' | 'github' }
+  | { via: 'identity-center'; start_url: string; region: string };
+
+/** What a browser sign-in is started with, beside the provider: for Kiro, the account chosen. */
+export type BrowserSignInOptions = { kiro?: KiroSignInChoice };
+
+/**
  * What an app does for a browser sign-in on a machine: start it, read it,
  * send it the code, and open its page.
  */
 export type BrowserSignInHost = {
   /** Starts it; answers the operation the machine runs it as. */
-  start: () => Promise<string>;
+  start: (options?: BrowserSignInOptions) => Promise<string>;
   read: (operationId: string) => Promise<BrowserSignInState>;
   sendCode: (operationId: string, code: string) => Promise<void>;
   /**

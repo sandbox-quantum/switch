@@ -821,6 +821,45 @@ async def test_each_workspace_s_controller_reports_on_its_own(controller_app):
     assert controller_machine_idle(machine, timedelta(0), datetime.now(UTC))
 
 
+@pytest.mark.parametrize(("backend", "listed"), [("box", True), ("vm", False)])
+async def test_a_box_s_login_hosts_reach_the_egress_lists_while_its_controller_reports_them(
+    controller_app, backend: str, listed: bool
+):
+    """A Copilot token made in a GHE.com tenant: the box's controller reports
+    the tenant's hosts, which the machine list names for the egress lists
+    while it does, and only hosts of that shape. A v1 machine never has any."""
+    app = controller_app
+    await update_machine(app.factory, app.machine_id, backend=backend)
+    controller_id, _ = await enrolled(app, agents=0)
+    await report_status(
+        app,
+        controller_id,
+        sessions_running=0,
+        login_hosts=[
+            "api.octocorp.ghe.com",
+            "copilot-api.octocorp.ghe.com",
+            "evil.example.com",
+            "api.octocorp.ghe.com.example.com",
+        ],
+    )
+    (item,) = [
+        m for m in await list_machines(app.client) if m["machine_id"] == app.machine_id
+    ]
+    if listed:
+        assert item["login_hosts"] == [
+            "api.octocorp.ghe.com",
+            "copilot-api.octocorp.ghe.com",
+        ]
+    else:
+        assert "login_hosts" not in item
+    # The login withdrawn: the next report names none, and nor does the list.
+    await report_status(app, controller_id, sessions_running=0)
+    (item,) = [
+        m for m in await list_machines(app.client) if m["machine_id"] == app.machine_id
+    ]
+    assert "login_hosts" not in item
+
+
 async def test_a_message_after_the_last_report_keeps_the_machine_busy(controller_app):
     app = controller_app
     controller_id = await _idle_ready(app, minutes=30)

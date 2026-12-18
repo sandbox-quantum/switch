@@ -643,11 +643,12 @@ def run_services() -> Cluster:
 
     # The scaler (and the eviction watch, on the same account): a box started and stopped, its enrolment code set,
     # a Warning event on it, and the lists it reads and the one it writes.
-    cluster.put(
-        f"/api/v1/namespaces/{HOME}/configmaps/{box_scaler.EGRESS_HELD_CONFIGMAP}",
-        {"apiVersion": "v1", "kind": "ConfigMap",
-         "metadata": {"name": box_scaler.EGRESS_HELD_CONFIGMAP, "namespace": HOME}, "data": {}},
-    )  # fmt: skip
+    for configmap in (box_scaler.EGRESS_HELD_CONFIGMAP, box_scaler.EGRESS_LOGIN_HOSTS_CONFIGMAP):
+        cluster.put(
+            f"/api/v1/namespaces/{HOME}/configmaps/{configmap}",
+            {"apiVersion": "v1", "kind": "ConfigMap",
+             "metadata": {"name": configmap, "namespace": HOME}, "data": {}},
+        )  # fmt: skip
     scaler = _client(
         InClusterKubeApi, cluster, ("_token", ""), ("_token_file", None), ("_template_images", {})
     )
@@ -663,6 +664,10 @@ def run_services() -> Cluster:
         scaler.events(base)
     with cluster.acting(ACCOUNT["controller"], "scaler: a box held without its proxy login"):
         scaler.write_egress_held({base})
+    with cluster.acting(ACCOUNT["controller"], "scaler: a box's login hosts"):
+        scaler.write_egress_login_hosts(
+            {base: ("api.example-tenant.ghe.com", "copilot-api.example-tenant.ghe.com")}
+        )
     with (
         cluster.acting(ACCOUNT["controller"], "eviction watch: a Warning event on a box"),
         _fixed_clock(),
@@ -715,6 +720,7 @@ def run_services() -> Cluster:
         egress.box_owners()
         egress.box_removals()
         egress.egress_held()
+        egress.egress_login_hosts()
         egress.settings()
         egress.boxes_files()
         egress.passwd()

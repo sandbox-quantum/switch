@@ -23,6 +23,7 @@ import {
 } from '../readiness';
 import { JsonRpcError } from '../transport/stdio-json-rpc';
 import { junieOnGateway, prepareJunieGatewayHome } from './gateway-profile';
+import { JUNIE_SERVICE_ACCOUNT_VARIABLES } from './service-account';
 
 /**
  * Junie has no sign-in subcommand: the CLI's own Account screen signs it in,
@@ -30,7 +31,22 @@ import { junieOnGateway, prepareJunieGatewayHome } from './gateway-profile';
  */
 export const JUNIE_LOGIN = 'junie';
 export const JUNIE_SIGN_IN =
-  'Sign in to Junie on this device: run junie and choose Continue with JetBrains account or Use a Junie API key on its Account screen, or set JUNIE_API_KEY in the environment the session host runs with.';
+  'Sign in to Junie on this device: run junie and choose Continue with JetBrains account or Use a Junie API key on its Account screen, or set JUNIE_API_KEY, or a JetBrains service account in JUNIE_SERVICE_ACCOUNT_ID and JUNIE_SERVICE_ACCOUNT_SECRET, in the environment the session host runs with.';
+
+/**
+ * Junie's headless sign-in with a JetBrains Console service account that has
+ * AI access (its docs' "Environment variables"): both variables, and
+ * optionally JUNIE_WORKSPACE_ID for a workspace other than the account's
+ * default. Junie reads them itself; neither is checked before the first turn.
+ */
+export function junieServiceAccount(
+  env: Record<string, string>
+): 'complete' | 'incomplete' | undefined {
+  const id = Boolean(env[JUNIE_SERVICE_ACCOUNT_VARIABLES.id]?.trim());
+  const secret = Boolean(env[JUNIE_SERVICE_ACCOUNT_VARIABLES.secret]?.trim());
+  if (id && secret) return 'complete';
+  return id || secret ? 'incomplete' : undefined;
+}
 /** A signed-in account that JetBrains AI authorises no model for: no Junie licence, trial or key. */
 export const JUNIE_NO_MODELS =
   'Junie is signed in but offers no model, so every turn would be refused: the JetBrains account has no Junie licence or trial, and no Junie API key or provider key is configured. On the execution machine run junie and add a Junie API key on its Account screen, start a Junie subscription or trial, or set a JUNIE_<PROVIDER>_API_KEY for your own provider.';
@@ -237,7 +253,7 @@ const REFUSED =
 export function parseJunieTaskReply(
   stdout: string,
   stderr: string,
-  key: 'junie' | 'model-provider'
+  key: 'junie' | 'service-account' | 'model-provider'
 ): ProviderReadiness {
   const start = stdout.search(/^\{/m);
   let result: { sessionId?: unknown; errors?: unknown };
@@ -259,7 +275,9 @@ export function parseJunieTaskReply(
       'unauthenticated',
       key === 'junie'
         ? `Junie didn't accept the API key it was given (${refused.slice(0, 200)}). Give it a valid Junie API key.`
-        : `Junie's model provider didn't accept the key it was given (${refused.slice(0, 200)}). Give it a valid key for that model provider.`
+        : key === 'service-account'
+          ? `Junie didn't accept the JetBrains service account it was given (${refused.slice(0, 200)}). Check JUNIE_SERVICE_ACCOUNT_ID and JUNIE_SERVICE_ACCOUNT_SECRET, and that the account has AI access.`
+          : `Junie's model provider didn't accept the key it was given (${refused.slice(0, 200)}). Give it a valid key for that model provider.`
     );
   if (errors.length === 0)
     return readiness(
@@ -305,7 +323,7 @@ async function junieSessionModel(input: SignInCheckInput): Promise<string | unde
 
 /**
  * Sends Junie one short task with the key in the environment (JUNIE_API_KEY,
- * or a model provider's own), in an empty folder of its own, and reads
+ * a JetBrains service account's, or a model provider's own), in an empty folder of its own, and reads
  * whether it answered: Junie takes a key as given until a model call, and
  * `list-models` lists the same catalogue for any key. A JetBrains account
  * needs no prompt: its check already asks Junie which account it runs under
@@ -315,8 +333,11 @@ async function junieSessionModel(input: SignInCheckInput): Promise<string | unde
 export async function verifyJunieSignIn(
   input: SignInCheckInput
 ): Promise<ProviderReadiness | null> {
-  const ownProvider = !input.env.JUNIE_API_KEY?.trim() && junieOwnProvider(input.env);
-  if (!input.env.JUNIE_API_KEY?.trim() && !ownProvider) return null;
+  const serviceAccount =
+    !input.env.JUNIE_API_KEY?.trim() && junieServiceAccount(input.env) === 'complete';
+  const ownProvider =
+    !input.env.JUNIE_API_KEY?.trim() && !serviceAccount && junieOwnProvider(input.env);
+  if (!input.env.JUNIE_API_KEY?.trim() && !serviceAccount && !ownProvider) return null;
   const dir = await mkdtemp(join(tmpdir(), 'junie-test-prompt-'));
   try {
     // A task, unlike a session, picks no model for a provider key of one's
@@ -357,7 +378,11 @@ export async function verifyJunieSignIn(
     } catch (error) {
       ({ stdout, stderr } = commandOutputs(error));
     }
-    return parseJunieTaskReply(stdout, stderr, ownProvider ? 'model-provider' : 'junie');
+    return parseJunieTaskReply(
+      stdout,
+      stderr,
+      ownProvider ? 'model-provider' : serviceAccount ? 'service-account' : 'junie'
+    );
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -482,6 +507,12 @@ export const junieAcp: AcpProviderHooks = {
     'JUNIE_LLM_PROVIDER',
     ...OWN_PROVIDER_ENV,
     'JUNIE_LITELLM_API_KEY',
+    // A JetBrains service account's headless sign-in, and the proxies Junie
+    // sends its model calls through (config.json's `proxies`, inline).
+    'JUNIE_SERVICE_ACCOUNT_ID',
+    'JUNIE_SERVICE_ACCOUNT_SECRET',
+    'JUNIE_WORKSPACE_ID',
+    'JUNIE_PROXY_CONFIG',
   ],
   // A key is taken as given here and tried when a login is given or rechecked.
   verifySignIn: verifyJunieSignIn,
@@ -489,6 +520,19 @@ export const junieAcp: AcpProviderHooks = {
     // Junie reads the key itself; a bad one fails the first turn.
     if (env.JUNIE_API_KEY?.trim())
       return readiness('authenticated', 'Signs in with the Junie API key it was given.');
+    const serviceAccount = junieServiceAccount(env);
+    if (serviceAccount === 'complete')
+      return readiness(
+        'authenticated',
+        'Signs in with the JetBrains service account it was given (JUNIE_SERVICE_ACCOUNT_ID); Recheck tries it with one request.'
+      );
+    if (serviceAccount === 'incomplete')
+      return loginWontHelp(
+        readiness(
+          'unconfigured',
+          'A JetBrains service account needs both JUNIE_SERVICE_ACCOUNT_ID and JUNIE_SERVICE_ACCOUNT_SECRET; only one is set.'
+        )
+      );
     // The box checks the model provider's key itself, through its gateway.
     if (junieOnGateway(env))
       return readiness(

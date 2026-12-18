@@ -10,6 +10,7 @@ import pytest
 from switch_hosted_controller.egress_lists import (
     AI_PROVIDERS_LIST,
     AI_REFUSED_LIST,
+    CONTROLLER_PROVIDER_PARTS,
     PARTS,
     PROVIDER_PARTS,
     BoxEgress,
@@ -193,15 +194,21 @@ def test_with_the_flagged_providers_on_every_box_lets_its_agents_reach_each_kept
     assert PROVIDER_PARTS == tuple(sorted(PROVIDER_PARTS, key=list(PARTS).index))
     assert {
         name for name in PARTS if name.startswith("provider-") and name != "provider-clis"
-    } == set(PROVIDER_PARTS)
+    } == set(PROVIDER_PARTS) | set(CONTROLLER_PROVIDER_PARTS)
     for split in (False, True):
         box = BoxEgress("agents-user-ada", (), split=split, flagged_providers=True)
         files = box_files(box)
         for host in (
             "api.githubcopilot.com",
             "api.factory.ai",
+            # Droid's run hosts, which its own connectivity check fails without.
+            "prem.factory.ai",
+            "prem.eu.factory.ai",
             "api.cline.bot",
             "junie.jetbrains.com",
+            # Qwen Code on the subscription sign-in the box keeps.
+            "api.qwen.ai",
+            "auth.qwen.ai",
         ):
             assert host in files["ada.list"].split()
             if split:
@@ -210,15 +217,32 @@ def test_with_the_flagged_providers_on_every_box_lets_its_agents_reach_each_kept
     assert (
         "github.com" not in BoxEgress("agents-user-ada", (), flagged_providers=True).agent_hosts()
     )
-    for part in PROVIDER_PARTS:
+    for part in (*PROVIDER_PARTS, *CONTROLLER_PROVIDER_PARTS):
         with pytest.raises(EgressConfigError):
             parse_egress(json.dumps({"agents-user-ada": {"parts": [part]}}), BOXES, ())
 
 
+def test_copilots_device_sign_in_reaches_github_from_a_split_boxs_controller_only():
+    """The controller runs Copilot's device sign-in, which asks github.com for a device code and the token. Squid
+    can't bind it to those paths, so github.com goes on the controller's login alone, and only where the flagged
+    providers are on: never the agents', which keep the operator's `github` part for that."""
+    split = BoxEgress("agents-user-ada", (), split=True, flagged_providers=True)
+    files = box_files(split)
+    assert "github.com" in files["ada.ctl.list"].split()
+    assert "github.com" not in files["ada.list"].split()
+    assert "github.com" not in split.agent_hosts()
+    # Off, the controller's login is as before.
+    assert "github.com" not in BoxEgress("agents-user-ada", (), split=True).ctl_hosts()
+    # An unsplit box's one login is its agents' too, so it doesn't get it.
+    unsplit = BoxEgress("agents-user-ada", (), split=False, flagged_providers=True)
+    assert "github.com" not in box_files(unsplit)["ada.list"].split()
+
+
 def test_with_the_flagged_providers_off_no_box_reaches_their_hosts():
     """Off (prod today), every box's lists are as before the flagged providers: none of their hosts, split or not."""
-    flagged = {host for part in PROVIDER_PARTS for host in PARTS[part]} - set().union(
-        *(PARTS[n] for n in PARTS if n not in PROVIDER_PARTS)
+    flagged_parts = (*PROVIDER_PARTS, *CONTROLLER_PROVIDER_PARTS)
+    flagged = {host for part in flagged_parts for host in PARTS[part]} - set().union(
+        *(PARTS[n] for n in PARTS if n not in flagged_parts)
     )
     assert flagged
     for split in (False, True):
@@ -1377,6 +1401,66 @@ def test_a_held_box_gets_no_login_and_no_squid_include_and_others_are_untouched(
     )
 
 
+# ---- a login given to a box that names hosts of its own (`egress-login-hosts`) ----
+
+LOGIN_HOSTS_PATH = ("GET", "/api/v1/namespaces/switch-hosted/configmaps/egress-login-hosts")
+TENANT = ("api.octocorp.ghe.com", "copilot-api.octocorp.ghe.com")
+
+
+def test_a_box_s_login_hosts_reach_its_agents_alone_and_only_with_the_flagged_providers_on():
+    """A Copilot token made in a GHE.com tenant: that box's agents (and so its controller) reach the tenant's API and
+    Copilot API, and no other box does. With the flagged providers off, Copilot doesn't run on a box: nothing."""
+    from switch_hosted_controller.egress_lists import with_login_hosts
+
+    ada, bo = (
+        BoxEgress(ns, (), split=True, flagged_providers=True)
+        for ns in ("agents-user-ada", "agents-user-bo")
+    )
+    listed = with_login_hosts([ada, bo], {"agents-user-ada": TENANT})
+    files = {name: text for box in listed for name, text in box_files(box).items()}
+    for host in TENANT:
+        assert host in files["ada.list"].split() and host in files["ada.ctl.list"].split()
+        assert host not in files["bo.list"].split() and host not in files["bo.ctl.list"].split()
+    off = with_login_hosts(
+        [BoxEgress("agents-user-ada", (), split=True)], {"agents-user-ada": TENANT}
+    )
+    assert not set(TENANT) & set(off[0].agent_hosts())
+    # A shape it may not name is never listed, however it got there.
+    sneaked = BoxEgress(
+        "agents-user-ada", (), flagged_providers=True, login_hosts=("evil.example.com",)
+    )
+    assert "evil.example.com" not in sneaked.agent_hosts()
+
+
+def test_egress_login_hosts_is_read_by_name_keeping_only_box_namespaces_and_login_host_shapes(
+    caplog,
+):
+    from switch_hosted_controller.egress_lists import EgressKubeApi
+
+    data = {
+        BK: " ".join(TENANT),
+        "agents-user-ada": "api.octocorp.ghe.com evil.example.com",
+        "agents-user-bo": "evil.example.com",
+        "kube-system": " ".join(TENANT),
+    }
+    api = EgressKubeApi(FakeCall({LOGIN_HOSTS_PATH: {"data": data}}))
+    with caplog.at_level(logging.WARNING):
+        assert api.egress_login_hosts() == {
+            BK: TENANT,
+            "agents-user-ada": ("api.octocorp.ghe.com",),
+        }
+    assert "egress-login-hosts" in caplog.text
+
+
+@pytest.mark.parametrize("error", [HTTPError("u", 404, "x", None, None), OSError()])
+def test_egress_login_hosts_unreadable_gives_no_box_a_login_host(error, caplog):
+    from switch_hosted_controller.egress_lists import EgressKubeApi
+
+    with caplog.at_level(logging.WARNING):
+        assert EgressKubeApi(FakeCall({LOGIN_HOSTS_PATH: error})).egress_login_hosts() == {}
+    assert "egress-login-hosts not readable" in caplog.text
+
+
 # ---- retired boxes (`box-removals`) get no login ----
 
 
@@ -1640,12 +1724,17 @@ def test_the_ai_providers_part_holds_every_region_the_gateway_may_call_and_no_ot
     bedrock = {f"bedrock-runtime.{r}.amazonaws.com" for r in _ts_regions("BEDROCK_REGIONS")}
     mantle = {f"bedrock-mantle.{r}.api.aws" for r in _ts_regions("MANTLE_REGIONS")}
     vertex = {f"{r}-aiplatform.googleapis.com" for r in _ts_regions("VERTEX_REGIONS")}
+    vertex_multi = {
+        f"aiplatform.{r}.rep.googleapis.com" for r in _ts_regions("VERTEX_MULTI_REGIONS")
+    }
     part = set(PARTS["ai-providers"])
     assert len(PARTS["ai-providers"]) == len(part)
     assert {h for h in part if h.startswith("bedrock-runtime.")} == bedrock
     assert {h for h in part if h.startswith("bedrock-mantle.")} == mantle
     assert set(_ts_regions("MANTLE_REGIONS")) <= set(_ts_regions("BEDROCK_REGIONS"))
     assert {h for h in part if h.endswith("-aiplatform.googleapis.com")} == vertex
+    assert {h for h in part if h.endswith(".rep.googleapis.com")} == vertex_multi
+    assert vertex_multi == {"aiplatform.us.rep.googleapis.com", "aiplatform.eu.rep.googleapis.com"}
     assert set(_GATEWAY_HOSTS) <= part
     assert all(not h.startswith("*") and not h.startswith(".") for h in part)  # never a wildcard
 
@@ -1666,6 +1755,7 @@ def test_only_the_controllers_login_reaches_the_new_model_hosts():
             if box.open_web:
                 assert host in reached(files, "ai_ada")
     assert "europe-west1-aiplatform.googleapis.com" in new
+    assert "aiplatform.eu.rep.googleapis.com" in new
     assert "bedrock-runtime.eu-central-1.amazonaws.com" in new
     assert "bedrock-mantle.eu-west-1.api.aws" in new
 

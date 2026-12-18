@@ -55,6 +55,7 @@ from switch_core.management.schemas import (
     PatchManagedAgentRequest,
     PutManagedAgentRequest,
     SignInCodeRequest,
+    StartBrowserLoginRequest,
     UpdateControllerRequest,
     wire_time,
 )
@@ -389,12 +390,19 @@ async def start_browser_login(
     session: Session,
     user: CurrentUser,
     management: Management,
+    body: StartBrowserLoginRequest | None = None,
 ) -> dict[str, Any]:
     """Have this machine sign the provider in through a browser. Returns the
     `provider.login` operation (`method: "browser"`), whose `progress` names
-    the page to open, and whose result says whether the provider signs in."""
+    the page to open, and whose result says whether the provider signs in.
+    For Kiro the body may name the account to sign in with (`kiro`)."""
     return await management.start_browser_login(
-        session, require_tenant_id(), user.id, controller_id, provider
+        session,
+        require_tenant_id(),
+        user.id,
+        controller_id,
+        provider,
+        kiro=body.kiro if body is not None else None,
     )
 
 

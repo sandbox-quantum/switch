@@ -10,6 +10,7 @@ import {
   providerLabel,
   providerNewAgentAutoApprove,
   shellQuote,
+  startBrowserSignIn,
 } from "./management";
 import { servedProvider } from "../test/servedProviders";
 
@@ -90,6 +91,21 @@ describe("createManagedAgent", () => {
       controller_id: "c1",
       definition: { provider: "claude", auto_mode: true, auto_approve: false },
     });
+  });
+});
+
+describe("startBrowserSignIn", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("sends Kiro's account choice as the body, and no body otherwise", async () => {
+    const fetch = respond(200, { operation: { id: "op-1" } });
+    expect(await startBrowserSignIn("c-1", "claude")).toBe("op-1");
+    expect((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].body).toBeUndefined();
+    await startBrowserSignIn("c-1", "kiro", { kiro: { via: "google" } });
+    const [url, init] = fetch.mock.calls[1] as unknown as [string, RequestInit];
+    expect(url).toContain("/controllers/c-1/provider-logins/kiro/browser");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({ kiro: { via: "google" } });
   });
 });
 

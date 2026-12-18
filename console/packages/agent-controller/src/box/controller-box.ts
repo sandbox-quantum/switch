@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import {
+  flaggedLogin,
   type OpenAgentStream,
   type SealingKeyPair,
   type SecretOpener,
@@ -67,6 +68,7 @@ import {
   isKeptLoginProvider,
   keptGivenLogin,
   keptLoginEnvironment,
+  keptLoginHosts,
   writeKeptLogin,
 } from './kept-logins';
 import type { LauncherLink, LinkState } from './launcher-link';
@@ -209,6 +211,17 @@ export function frontable(login: GivenLogin, gateway: LoginCaches): boolean {
   }
 }
 
+/**
+ * Whether the box takes `login` up: one the gateway fronts or the agents
+ * hold (`frontable`), and one only the server's `additional_agent_providers`
+ * flag offers (`flaggedLogin`: Claude Code's Bedrock login, Antigravity's
+ * Gemini API key, OpenCode's model keys, Cursor's API key) only with it on.
+ */
+export function usableOnBox(login: GivenLogin, gateway: LoginCaches, flagOn: boolean): boolean {
+  if (!flagOn && flaggedLogin(login)) return false;
+  return frontable(login, gateway);
+}
+
 function sameGivenLogin(a: GivenLogin, b: GivenLogin): boolean {
   return a.provider === b.provider && a.kind === b.kind && a.revision === b.revision;
 }
@@ -237,6 +250,7 @@ export class BoxController {
   private runtime: AgentRuntime | null = null;
   private providers: ProviderStatuses | null = null;
   private modelLogins: BoxModelLogins | null = null;
+  private sealed: SealedLogins | null = null;
   /** Split mode only: true while the controller can't listen for the launcher (fail closed). */
   private launcherUnavailable = false;
   /** A restarted agents container not yet looked at afresh: no admits until it has. */
@@ -646,6 +660,7 @@ export class BoxController {
   } {
     const gateway = this.gateway;
     const offered = () => this.ctx.additionalProviders();
+    this.sealed = sealed;
     this.modelLogins = sealed
       ? new BoxModelLogins({
           fetch: (id) => sealed.fetchModelLogin(id),
@@ -656,8 +671,7 @@ export class BoxController {
     return {
       ...(gateway
         ? {
-            usable: (login: GivenLogin) =>
-              (login.kind !== 'bedrock' || offered()) && frontable(login, gateway),
+            usable: (login: GivenLogin) => usableOnBox(login, gateway, offered()),
           }
         : {}),
       ...(this.deps.checkGivenLogin ? { checkLogin: this.deps.checkGivenLogin } : {}),
@@ -696,6 +710,8 @@ export class BoxController {
           : (this.valve.memoryProblem ?? this.sourceCheck.problem),
       boxCounts: () => ({ valveParks: this.valve.enabled ? this.valve.parks : null }),
       gatewayCounts: () => (this.gateway ? this.gateway.gateway.counts() : null),
+      // A Copilot token made in a GHE.com tenant: its tenant's hosts, for egress.
+      loginHosts: () => keptLoginHosts(this.sealed?.latest('copilot') ?? null),
       operatorExec: split?.operatorExec === true,
       meminfo: readMeminfo,
       cpuPercent: () => this.cpu.percent(),

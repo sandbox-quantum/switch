@@ -4,7 +4,8 @@ import { lstat, open, readdir, readFile, rm, rmdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { grokBuildEnabled } from '@switch-console/shared';
 import { AGY_LOGIN, isLegacyAntigravityRuntime } from '../antigravity/runtime';
-import { refreshCodexAuthentication } from '../codex/home';
+import { shareCodexLogin } from '../codex/home';
+import { MUSE_CONFIG_HOME_ENV } from '../muse/sign-in';
 import { providerRuntime } from '../providers/registry';
 import { claudeBedrockEnvironment, grokBuildKeyVariable } from '../providers/support';
 import {
@@ -14,6 +15,7 @@ import {
   VERTEX_PROVIDERS_ONLY,
   VERTEX_VARIABLES,
   vertexEnvironment,
+  vertexSessionCredentials,
 } from '../vertex-login';
 import { ensureLoginDirectory } from './login-directory';
 import { importOpenCodeConsole, OPENCODE_CONSOLE_MARKER } from './opencode-console';
@@ -178,10 +180,13 @@ export async function materializeHostedProvider(
       throw new Error(
         "Antigravity signs in through Vertex AI only with Google's agy CLI. Install it on this device and select it in provider setup."
       );
+    if (!signsInThroughVertex(credential.provider)) throw new Error(VERTEX_PROVIDERS_ONLY);
     await writeAuthentication(
       root,
       VERTEX_CREDENTIALS_FILE,
-      JSON.stringify(parseVertexLogin(credential.credential).credentials)
+      JSON.stringify(
+        vertexSessionCredentials(credential.provider, parseVertexLogin(credential.credential))
+      )
     );
     return;
   }
@@ -201,9 +206,11 @@ export async function materializeHostedProvider(
         ? JSON.stringify({ OPENAI_API_KEY: credential.credential })
         : credential.credential;
     await writeAuthentication(sourceHome, CODEX_LOGIN, content);
-    if (env.CODEX_HOME !== sourceHome) await refreshCodexAuthentication(env.CODEX_HOME, sourceHome);
+    if (env.CODEX_HOME !== sourceHome) await shareCodexLogin(env.CODEX_HOME, sourceHome);
   } else if (credential.provider === 'opencode') {
     env.XDG_DATA_HOME = join(root, OPENCODE_DATA_HOME);
+    // A model provider's key goes in OpenCode's inline sign-in (`loginEnvironment`), never a file.
+    if (credential.kind === 'model-key') return;
     if (credential.kind === 'api-key') {
       await writeAuthentication(
         env.XDG_DATA_HOME,
@@ -215,21 +222,22 @@ export async function materializeHostedProvider(
     } else {
       await writeAuthentication(env.XDG_DATA_HOME, OPENCODE_LOGIN, credential.credential);
     }
-  } else if (credential.provider === 'antigravity') {
+  } else if (credential.provider === 'antigravity' && credential.kind === 'auth-json') {
     // The login Switch holds is the token file of the runtime Switch Console
     // used to install. Google's agy keeps its sign-in in the system keychain
     // and never reads that file, so handing it the token would leave the
     // session signed out, or signed in as whoever the machine already has.
     if (!isLegacyAntigravityRuntime(binaryPath))
       throw new Error(
-        `This agent's Antigravity sign-in was made for Antigravity ACP (antigravity-acp), which Google's agy CLI cannot use. Run ${AGY_LOGIN} on this device, or set GEMINI_API_KEY there, and disconnect the Antigravity login Switch holds for the agent.`
+        `This agent's Antigravity sign-in was made for Antigravity ACP (antigravity-acp), which Google's agy CLI cannot use. Run ${AGY_LOGIN} on this device, or set GEMINI_API_KEY there to a Gemini API key, which Switch signs each session in with, and disconnect the Antigravity login Switch holds for the agent.`
       );
     env.GEMINI_HOME = join(root, ANTIGRAVITY_HOME);
     await writeAuthentication(env.GEMINI_HOME, ANTIGRAVITY_LOGIN, credential.credential);
   } else if (credential.provider === 'muse' && credential.kind === 'auth-json') {
-    env.XDG_CONFIG_HOME = join(root, MUSE_CONFIG_HOME);
+    // Not XDG_CONFIG_HOME, which git's and every other tool's config follows.
+    env[MUSE_CONFIG_HOME_ENV] = join(root, MUSE_CONFIG_HOME);
     env.META_API_KEY = '';
-    await writeAuthentication(env.XDG_CONFIG_HOME, MUSE_LOGIN_FILE, credential.credential);
+    await writeAuthentication(env[MUSE_CONFIG_HOME_ENV], MUSE_LOGIN_FILE, credential.credential);
   }
 }
 
@@ -276,8 +284,9 @@ export async function clearHostedProvider(
     );
   const removed: string[] = [];
   const failures: string[] = [];
-  // Each Codex session copies the login into a home of its own; only copies
-  // of a login Switch wrote, as the agent may run on the machine's own.
+  // Each Codex session links the login into a home of its own (copies, from
+  // earlier builds); only those of a login Switch wrote, as the agent may run
+  // on the machine's own. A link is removed, never followed.
   if (sessionsBase !== null && (await exists(join(root, `${CODEX_LOGIN_FILE}.switch-credential`))))
     candidates.push(...(await codexSessionLogins(sessionsBase, failures)));
   const consoleDirectory = join(root, OPENCODE_CONSOLE_DIRECTORY);
@@ -315,10 +324,10 @@ export async function clearHostedProvider(
 }
 
 /**
- * The login copies in the Codex homes of the agent's sessions under
- * `sessionsBase` (`sharedSessionRoot`, then `prepareCodexSessionHome`):
- * `<session>/provider-home/<home>/auth.json`, never through a link. A folder
- * that cannot be read is added to `failures`.
+ * The login links (copies, from earlier builds) in the Codex homes of the
+ * agent's sessions under `sessionsBase` (`sharedSessionRoot`, then
+ * `prepareCodexSessionHome`): `<session>/provider-home/<home>/auth.json`,
+ * never through a link. A folder that cannot be read is added to `failures`.
  */
 async function codexSessionLogins(sessionsBase: string, failures: string[]): Promise<string[]> {
   const found: string[] = [];
