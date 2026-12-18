@@ -38,6 +38,8 @@ class Publisher:
 
 
 class Platform:
+    draws_status_on_posts = False
+
     def __init__(self) -> None:
         self.told: list[str] = []
 
@@ -256,3 +258,37 @@ async def test_what_a_refused_press_says_carries_no_internal_terms(
         told.extend(platform.told)
     assert len(told) == 5
     assert not any(said in text for text in told)
+
+
+async def test_where_the_status_is_on_the_agents_posts_a_stop_says_nothing(
+    service, people, room
+):
+    """The status shows the turn stopping, or already over; a private note
+    would only repeat it."""
+    registry = AgentConnectionRegistry()
+    conn = _watching(registry)
+    told: list[str] = []
+    for target, turn_id in [
+        (_target(room), "turn-1"),
+        (_target(room, "turn-2"), "turn-1"),
+        (None, "turn-1"),
+    ]:
+        bridge, platform = _bridge(service, registry, target, people.owner)
+        platform.draws_status_on_posts = True
+        await bridge._handle_inbound_interaction(_press(turn_id))
+        told.extend(platform.told)
+    assert len(conn.session_commands) == 1
+    assert told == []
+
+
+async def test_where_the_status_is_on_the_agents_posts_a_refusal_is_still_said(
+    service, people, room
+):
+    bridge, platform = _bridge(
+        service, AgentConnectionRegistry(), _target(room), people.owner
+    )
+    platform.draws_status_on_posts = True
+    await bridge._handle_inbound_interaction(_press())
+    assert platform.told == [
+        "The agent isn't connected to Switch right now, so it couldn't be told to stop."
+    ]
