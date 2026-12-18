@@ -50,6 +50,7 @@ from switch_core.delivery.wake_deliveries import (
     record_held,
 )
 from switch_core.management.bindings import load_bindings
+from switch_core.room_read_only import RoomReadOnly
 from switch_core.visibility.alerts import Condition, open_alerts
 from switch_core.visibility.box_identity import box_keyed_id
 from switch_core.visibility.keyed_id import KeyedIdKey
@@ -463,6 +464,9 @@ class Posts:
     calls: list[dict[str, Any]] = field(default_factory=list)
     fail: int = 0
     member: bool = True
+    # The room refuses every post for good, as a frozen or archived one does.
+    refuse: bool = False
+    tried: int = 0
 
     async def __call__(
         self,
@@ -474,6 +478,9 @@ class Posts:
         thread_root_id: str | None,
         client_txn_id: str,
     ) -> str | None:
+        self.tried += 1
+        if self.refuse:
+            raise RoomReadOnly("room", "frozen")
         if self.fail:
             self.fail -= 1
             raise RuntimeError("the post failed")
@@ -1012,3 +1019,158 @@ async def test_an_agent_placed_on_a_connected_box_but_not_bound_raises_a22(
     presence.bind(binding)
     assert await sweeper.check_unbound(datetime.now(UTC)) == []
     assert await _a22_open(harness) == []
+
+
+# ── QA fixes ──────────────────────────────────────────────────────────────────
+
+
+async def _freeze(harness: Harness, room_id: str) -> None:
+    async with tenant_session(harness.session_factory, TENANT_ZERO_ID) as session:
+        await session.execute(
+            update(Room).where(Room.id == room_id).values(archived_at=datetime.now(UTC))
+        )
+        await session.commit()
+
+
+async def test_a_frozen_or_archived_room_gets_nothing_and_leaves_the_sweep(
+    harness: Harness,
+) -> None:
+    controller, agent_id, room_id = await _setup(harness)
+    await _hold(harness, controller, agent_id, room_id, "hello?")
+    await _freeze(harness, room_id)
+    posts = Posts()
+
+    await _sweeper(harness, posts).sweep_once(_overdue())
+
+    assert posts.tried == 0
+    assert await _rows(harness, agent_id) == []
+
+
+async def test_nothing_is_delivered_into_a_frozen_or_archived_room(
+    harness: Harness,
+) -> None:
+    controller, agent_id, room_id = await _setup(harness)
+    held = await _hold(harness, controller, agent_id, room_id, "hello?")
+    await _freeze(harness, room_id)
+    past_it = await _head(harness, agent_id)
+
+    await WakeDeliveries(
+        harness.session_factory, harness.protocol.event_buffer
+    ).deliver_on_attach(TENANT_ZERO_ID, agent_id, past_it)
+
+    assert await _rows(harness, agent_id) == []
+    assert await _own_events(harness, agent_id, held.key) == [held.seq]
+
+
+async def test_a_room_that_refuses_the_line_for_good_is_settled_once(
+    harness: Harness,
+) -> None:
+    controller, agent_id, room_id = await _setup(harness)
+    await _hold(harness, controller, agent_id, room_id, "hello?")
+    posts = Posts(refuse=True)
+
+    await _sweeper(harness, posts).sweep_once(_overdue())
+    await _sweeper(harness, posts).sweep_once(_overdue())
+
+    assert posts.tried == 1
+    assert await _rows(harness, agent_id) == []
+
+
+async def test_no_held_message_stays_open_past_its_maximum_age(
+    harness: Harness,
+) -> None:
+    controller, agent_id, room_id = await _setup(harness)
+    await _hold(harness, controller, agent_id, room_id, "hello?")
+    posts = Posts(fail=1000)
+
+    await _sweeper(harness, posts).sweep_once(_overdue())
+    assert [row.state for row in await _rows(harness, agent_id)] == ["notifying"]
+
+    much_later = datetime.now(UTC) + wake_deliveries.MAX_OPEN_AGE + timedelta(seconds=1)
+    await _sweeper(harness, posts).sweep_once(much_later)
+
+    assert await _rows(harness, agent_id) == []
+
+
+async def test_hosted_agents_turned_off_while_it_waited_gets_that_line(
+    harness: Harness,
+) -> None:
+    controller, agent_id, room_id = await _setup(harness)
+    await _on_cloud_machine(harness, controller, last_seen_at=_ago(minutes=40))
+    machine_id = await _machine_of(harness, controller)
+    await _hold(harness, controller, agent_id, room_id, "hello?", machine_id=machine_id)
+    async with harness.session_factory() as session:
+        await session.execute(
+            update(TenantMember)
+            .where(TenantMember.user_id == controller.owner.id)
+            .values(hosted_enabled=False)
+        )
+        await session.commit()
+    posts = Posts()
+
+    await _sweeper(harness, posts).sweep_once(_overdue())
+
+    assert [call["body"] for call in posts.calls] == [
+        "Hosted agents are turned off for my owner, so I can't answer. This "
+        "message won't be answered later. Ask your workspace admin to turn them "
+        "back on."
+    ]
+
+
+async def test_a_suspended_owner_gets_the_pause_line_and_nothing_delivered(
+    harness: Harness,
+) -> None:
+    controller, agent_id, room_id = await _setup(harness)
+    held = await _hold(harness, controller, agent_id, room_id, "hello?")
+    async with harness.session_factory() as session:
+        await session.execute(
+            update(User)
+            .where(User.id == controller.owner.id)
+            .values(suspended_at=datetime.now(UTC), suspended_by_role="operator")
+        )
+        await session.commit()
+    past_it = await _head(harness, agent_id)
+    await WakeDeliveries(
+        harness.session_factory, harness.protocol.event_buffer
+    ).deliver_on_attach(TENANT_ZERO_ID, agent_id, past_it)
+    assert await _own_events(harness, agent_id, held.key) == [held.seq]
+    posts = Posts()
+
+    # Said at once, not at the timeout: it won't be answered.
+    await _sweeper(harness, posts).sweep_once(datetime.now(UTC))
+
+    assert [call["body"] for call in posts.calls] == [
+        "Switch has paused hosted agents for my owner, so I can't answer. "
+        "This message won't be answered later. Contact your workspace admin."
+    ]
+    assert await _own_events(harness, agent_id, held.key) == []
+    assert await _rows(harness, agent_id) == []
+
+
+async def test_the_unbound_paging_line_is_logged_once_a_spell(
+    harness: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    controller, agent_id, _room_id = await _setup(harness)
+    await _on_cloud_machine(harness, controller, last_seen_at=_ago(minutes=40))
+    presence = harness.protocol.connections.controllers
+    binding = presence.binding(agent_id)
+    assert binding is not None
+    presence.unbind(agent_id, "unassigned")
+    monkeypatch.setattr(wake_deliveries, "UNBOUND_ALERT_AFTER", timedelta(0))
+    sweeper = _sweeper(harness, Posts())
+
+    with caplog.at_level("WARNING", logger=wake_deliveries.__name__):
+        for _ in range(3):
+            await sweeper.check_unbound(datetime.now(UTC))
+        presence.bind(binding)
+        await sweeper.check_unbound(datetime.now(UTC))
+
+    paged = [
+        r
+        for r in caplog.records
+        if wake_deliveries.UNBOUND_ALERT_WORDS in r.getMessage()
+    ]
+    assert len(paged) == 1
+    assert any("bound to controller" in r.getMessage() for r in caplog.records)

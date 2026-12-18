@@ -12,9 +12,9 @@ an owner's update, A17 and A18, are described with `Condition`):
 - A7 the operator's cluster report arriving late;
 - A21 a message held while a box woke that its agent never took, and A22 an
   agent placed on a box whose connected controller it isn't bound to
-  (`delivery/wake_deliveries.py`). Besides their own clears, the evaluator
-  clears both after 24 hours and when the box is gone, and A21 once the
-  box's controller has reported since it was raised.
+  (`delivery/wake_deliveries.py`). Besides their own clears (a later held
+  message taken, the agent bound), the evaluator clears both after 24 hours
+  and when the box is gone.
 
 **Where alerts are kept.** Each raise and each clear is one row in
 `server_audit_events` (`alert.raised`, `alert.cleared`), with no actor, the
@@ -420,36 +420,16 @@ EVENT_BOX_CONDITIONS = frozenset(
 EVENT_ALERT_LIFETIME = timedelta(hours=24)
 
 
-def _reported_since(heartbeat: Mapping[str, Any] | None, since: datetime) -> bool:
-    """Whether any of the box's controllers reported after `since`."""
-    reports = (heartbeat or {}).get("controllers") or {}
-    if not isinstance(reports, Mapping):
-        return False
-    for report in reports.values():
-        at = report.get("at") if isinstance(report, Mapping) else None
-        if not isinstance(at, str):
-            continue
-        try:
-            moment = datetime.fromisoformat(at)
-        except ValueError:
-            continue
-        if moment.tzinfo is None:
-            moment = moment.replace(tzinfo=UTC)
-        if moment > since:
-            return True
-    return False
-
-
 def event_alert_verdicts(
     rows: Iterable[MachineRow],
     open_now: Iterable[OpenAlert],
     key: KeyedIdKey,
     now: datetime,
 ) -> list[Verdict]:
-    """Each open A21 and A22 kept, or cleared: after 24 hours; when its box
-    is gone (no verdict, so `apply_verdicts` clears it); and A21 once the
-    box's controller has reported since it was raised, which it does only
-    once it is up and attached again."""
+    """Each open A21 and A22 kept, or cleared after 24 hours, or when its box
+    is gone (no verdict, so `apply_verdicts` clears it). Otherwise only what
+    raised one clears it: A21 a later held message on the box taken, A22 the
+    agent bound."""
     by_box = {box_keyed_id(key, row): row for row in rows}
     out: list[Verdict] = []
     for alert in open_now:
@@ -458,10 +438,7 @@ def event_alert_verdicts(
         row = by_box.get(alert.target_id)
         if row is None:
             continue
-        stale = now - alert.raised_at >= EVENT_ALERT_LIFETIME or (
-            alert.condition is Condition.WAKE_DELIVERY_TIMEOUT
-            and _reported_since(row.heartbeat, alert.raised_at)
-        )
+        stale = now - alert.raised_at >= EVENT_ALERT_LIFETIME
         out.append(Verdict(alert.condition, alert.target_id, not stale, alert.figure))
     return out
 

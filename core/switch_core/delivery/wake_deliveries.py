@@ -43,8 +43,13 @@ saying the message is owed. A row holds ids only, never the message.
   raises the team's alert A21 for the box.
 
 Nothing is delivered, or said, for a person who has since left the room
-(or whose account went, which takes the row with it), for an agent no
-longer in the room (its own events went with it), or for a deleted message.
+(or whose account went, which takes the row with it), in a room frozen or
+archived since, for an agent no longer in the room (its own events went with
+it), or for a deleted message. For a suspended agent or owner nothing is
+delivered, and the room gets the pause line at once. A room that refuses the
+line for good settles the row, and no row stays open past `MAX_OPEN_AGE`.
+A21 clears only when a later held message on the box is taken (or, by the
+alert evaluator, after a day or once the box is gone).
 An agent on its owner's own computer, or on a cloud machine of the first
 kind, is never held here: their behaviour is as it was.
 
@@ -79,6 +84,8 @@ from switch_core.db.models import (
     CloudMachine,
     MachineWorkspace,
     Message,
+    Room,
+    User,
     WakeDelivery,
 )
 from switch_core.db.session_scope import tenant_session
@@ -93,10 +100,12 @@ from switch_core.delivery.device_lines import (
 from switch_core.gateway.cloud_controllers import waiting_for_room
 from switch_core.observability.catalogue import WAKE_DELIVERIES
 from switch_core.observability.metrics import metrics
+from switch_core.room_read_only import read_only_state
 from switch_core.tenant_context import no_tenant
 from switch_core.visibility.alerts import Condition, Verdict, apply_alert
 from switch_core.visibility.box_identity import box_keyed_id
 from switch_core.visibility.hosted_access import block_reason_in
+from switch_core.visibility.reason_codes import StopReason
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -122,6 +131,10 @@ WAKE_ROOM_TIMEOUT = timedelta(minutes=10)
 #: what a person can make Core hold by writing to an agent whose box sleeps.
 #: Messages past it wait as the agent's own events, as they always did.
 MAX_HELD_PER_AGENT = 20
+#: The most any held message stays open, whatever happens to it: past this
+#: one still open (a line that keeps failing to post, say) is deleted with an
+#: error, so nothing holds a workspace in the sweep for ever.
+MAX_OPEN_AGE = timedelta(hours=1)
 #: How often the sweep looks, in every process.
 SWEEP_INTERVAL_SECONDS = 5.0
 #: How long an agent placed on a box whose controller is connected here may
@@ -286,6 +299,41 @@ async def _sender_left(session: AsyncSession, row: WakeDelivery) -> bool:
     return not still
 
 
+@dataclass(frozen=True)
+class _Stop:
+    """Why nothing more is delivered for a held message: `why` for the log,
+    and the fixed line the room is owed for it, or None when nothing may be
+    said there (the person left, or the room takes no posts)."""
+
+    why: str
+    line: str | None
+
+
+async def _undeliverable(session: AsyncSession, row: WakeDelivery) -> _Stop | None:
+    """Whether the message is no longer to be delivered: the person who sent
+    it left the room, the room was frozen or archived, or the agent or its
+    owner was suspended. None while none of those holds."""
+    if await _sender_left(session, row):
+        return _Stop("the person who sent it left the room", None)
+    room = await session.get(Room, row.room_id)
+    if room is None or read_only_state(room) is not None:
+        return _Stop("the room takes no new posts", None)
+    agent = await session.get(Agent, row.agent_id)
+    suspended = agent is None or agent.suspended_at is not None
+    if not suspended and agent is not None and agent.owner_id is not None:
+        suspended = bool(
+            await session.scalar(
+                select(User.suspended_at.is_not(None)).where(User.id == agent.owner_id)
+            )
+        )
+    if suspended:
+        return _Stop(
+            "the agent or its owner is suspended",
+            _hosted_block_message(StopReason.PAUSED_BY_SWITCH.value, None),
+        )
+    return None
+
+
 async def _taken(session: AsyncSession, row: WakeDelivery, *, sent: bool) -> bool:
     """Whether the agent has the message in hand: a turn or a queued message
     names it. Once it was sent (`sent`), also a turn in the room since it was
@@ -370,11 +418,11 @@ class WakeDeliveries:
                 return
             owed: list[tuple[WakeDelivery, int]] = []
             for row in rows:
-                seq = (
-                    None
-                    if await _sender_left(session, row)
-                    else await _own_event_seq(session, row)
-                )
+                stop = await _undeliverable(session, row)
+                if stop is not None and stop.line is not None:
+                    # Not delivered: the sweep tells the room why.
+                    continue
+                seq = None if stop is not None else await _own_event_seq(session, row)
                 if seq is None:
                     await _settle(session, row, "cancelled")
                 else:
@@ -480,6 +528,8 @@ class WakeDeliverySweeper:
         self._unbound_since: dict[tuple[str, str], float] = {}
         # Boxes this process raised A22 for, by machine id.
         self._unbound_raised: set[str] = set()
+        # Pairs whose paging line was logged, so it is logged once a spell.
+        self._unbound_logged: set[tuple[str, str]] = set()
         self._next_unbound_check = 0.0
 
     async def run_forever(self) -> None:
@@ -566,6 +616,18 @@ class WakeDeliverySweeper:
             ).all()
             for row in rows:
                 sent = row.delivered_at is not None
+                if now - row.created_at >= MAX_OPEN_AGE:
+                    logger.error(
+                        "A message held while a cloud device woke stayed open "
+                        "past %s (agent %s, delivery %s, state %s); deleted",
+                        MAX_OPEN_AGE,
+                        row.agent_id,
+                        row.id,
+                        row.state,
+                    )
+                    await _settle(session, row, "cancelled")
+                    cancelled += 1
+                    continue
                 if row.state == "notifying":
                     # Its line was owed by a pass that didn't finish: posted
                     # again under the same key, which posts nothing twice.
@@ -573,9 +635,19 @@ class WakeDeliverySweeper:
                         self._owed(row, await self._notice_for(session, tenant_id, row))
                     )
                     continue
-                if await _sender_left(session, row):
-                    await _settle(session, row, "cancelled")
-                    cancelled += 1
+                if (stop := await _undeliverable(session, row)) is not None:
+                    logger.info(
+                        "Held message for agent %s not delivered: %s (delivery %s)",
+                        row.agent_id,
+                        stop.why,
+                        row.id,
+                    )
+                    if stop.line is None:
+                        await _settle(session, row, "cancelled")
+                        cancelled += 1
+                    else:
+                        await self._expire(session, row)
+                        owed.append(self._owed(row, stop.line))
                 elif await _taken(session, row, sent=sent):
                     if row.machine_id is not None:
                         taken_on.add(row.machine_id)
@@ -588,14 +660,7 @@ class WakeDeliverySweeper:
                     cancelled += 1
                 elif await self._overdue(session, row, now):
                     text = await self._notice_for(session, tenant_id, row)
-                    await session.execute(
-                        delete(AgentEventRow).where(
-                            AgentEventRow.agent_id == row.agent_id,
-                            AgentEventRow.message_key == row.message_key,
-                            AgentEventRow.room_id == row.room_id,
-                        )
-                    )
-                    row.state = "notifying"
+                    await self._expire(session, row)
                     owed.append(self._owed(row, text))
             await session.commit()
         for machine_id in taken_on:
@@ -605,6 +670,19 @@ class WakeDeliverySweeper:
         for line in owed:
             await self._tell_room(tenant_id, line, now)
         return SweepResult(done=done, expired=len(owed), cancelled=cancelled)
+
+    @staticmethod
+    async def _expire(session: AsyncSession, row: WakeDelivery) -> None:
+        """The room is to be told: the message's own event goes, so it is
+        never delivered after, and the row waits for the line to post."""
+        await session.execute(
+            delete(AgentEventRow).where(
+                AgentEventRow.agent_id == row.agent_id,
+                AgentEventRow.message_key == row.message_key,
+                AgentEventRow.room_id == row.room_id,
+            )
+        )
+        row.state = "notifying"
 
     @staticmethod
     def _owed(row: WakeDelivery, text: str) -> _Owed:
@@ -630,6 +708,20 @@ class WakeDeliverySweeper:
                 thread_root_id=line.reply_thread_root,
                 client_txn_id=notice_key(line.delivery_id),
             )
+        except PermissionError as refused:
+            # The room refuses posts for good (frozen, archived, or the agent
+            # may not post there): settled, said once.
+            logger.warning(
+                "Room %s refused the line that agent %s didn't get to a held "
+                "message (delivery %s): %s; settled without it",
+                line.room_id,
+                line.agent_id,
+                line.delivery_id,
+                type(refused).__name__,
+            )
+            await self._delete(tenant_id, line.delivery_id)
+            _count("cancelled", line.cause)
+            return
         except Exception:
             logger.exception(
                 "Could not tell room %s that agent %s didn't get to a held "
@@ -639,14 +731,7 @@ class WakeDeliverySweeper:
                 line.delivery_id,
             )
             return
-        async with tenant_session(self._session_factory, tenant_id) as session:
-            await session.execute(
-                delete(WakeDelivery).where(
-                    WakeDelivery.id == line.delivery_id,
-                    WakeDelivery.state == "notifying",
-                )
-            )
-            await session.commit()
+        await self._delete(tenant_id, line.delivery_id)
         _count("expired", line.cause)
         box = await self._box_id(line.machine_id)
         logger.error(
@@ -661,6 +746,16 @@ class WakeDeliverySweeper:
             await self._alert(
                 Condition.WAKE_DELIVERY_TIMEOUT, line.machine_id, raised=True, now=now
             )
+
+    async def _delete(self, tenant_id: str, delivery_id: str) -> None:
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            await session.execute(
+                delete(WakeDelivery).where(
+                    WakeDelivery.id == delivery_id,
+                    WakeDelivery.state == "notifying",
+                )
+            )
+            await session.commit()
 
     async def _box_id(self, machine_id: str | None) -> str | None:
         """The box's keyed id, the only way an alert or a paging line names it."""
@@ -739,7 +834,16 @@ class WakeDeliverySweeper:
             if clock - since >= UNBOUND_ALERT_AFTER.total_seconds():
                 overdue.append(pair)
                 boxes_overdue.add(machine_id)
+        for pair in self._unbound_logged - set(overdue):
+            self._unbound_logged.discard(pair)
+            logger.warning(
+                "Agent %s is bound to controller %s again, or no longer placed there",
+                *pair,
+            )
         for agent_id, controller_id in overdue:
+            if (agent_id, controller_id) in self._unbound_logged:
+                continue
+            self._unbound_logged.add((agent_id, controller_id))
             logger.error(
                 "%s (box %s, controller %s, agent %s)",
                 UNBOUND_ALERT_WORDS,
