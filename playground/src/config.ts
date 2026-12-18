@@ -9,6 +9,7 @@ export const DESIGN_ITEM_TYPE = "design";
 export const CLIENT_NAME = "playground";
 
 function designerAgent(): string {
+  if (new URLSearchParams(window.location.search).has("sample")) return "designer";
   const name = (import.meta.env.VITE_DESIGNER_AGENT as string | undefined)?.trim();
   if (!name)
     throw new Error(

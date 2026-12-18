@@ -33,6 +33,14 @@ dashboard's and the playground's dev addresses: Switch refuses sign-ins and
 changes from an origin it does not know. If you set `GATEWAY_EXTRA_ORIGINS` in
 `.env`, add `http://localhost:5174` there instead.
 
+## Looking at it without a server
+
+`http://localhost:5174/?sample` runs the playground on sample data: a stand-in
+for Switch's gateway (`src/sample/gateway.ts`) answers the same routes in the
+same shapes, so the screens, the client library and its contracts are all
+exercised, with a designer mid-work and a request waiting for an answer.
+`?sample=empty` shows the first-run screen. A ribbon says it is sample data.
+
 ## How it reaches Switch
 
 The dev server proxies `/gateway` to Switch (`PLAYGROUND_SWITCH_URL`, default

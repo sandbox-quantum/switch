@@ -1,5 +1,5 @@
-import type { AuthConfig, SessionState } from "@switch-console/switch-client/contracts/session";
 import { oidcLoginPath } from "@switch-console/switch-client/client/session-client";
+import type { AuthConfig, SessionState } from "@switch-console/switch-client/contracts/session";
 import { type FormEvent, useEffect, useState } from "react";
 import { describe, session } from "../switch";
 
@@ -12,7 +12,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: (state: SessionState) => vo
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    session.authConfig().then(setConfig, (failure: unknown) => setError(describe(failure)));
+    session.authConfig().then(setConfig, (failure: unknown) => setError(`Could not read how to sign in: ${describe(failure)}`));
   }, []);
 
   const submit = async (event: FormEvent) => {
@@ -29,35 +29,51 @@ export function SignIn({ onSignedIn }: { onSignedIn: (state: SessionState) => vo
   };
 
   const next = `${window.location.pathname}${window.location.hash}`;
+  const sso = config?.oidc
+    ? config.oidcOptions.length > 0
+      ? config.oidcOptions.map((option) => ({ key: option.id, label: option.label, href: `/gateway${oidcLoginPath(option.id, next)}` }))
+      : [{ key: "sso", label: config.oidcLabel ?? "single sign-on", href: `/gateway${oidcLoginPath(null, next)}` }]
+    : [];
+
   return (
-    <main className="centered sign-in">
-      <h1>Design playground</h1>
-      <p className="muted">Sign in with your Switch account.</p>
+    <>
+      <div>
+        <h1>Design with an agent</h1>
+        <p className="muted" style={{ margin: "6px 0 0" }}>
+          Sign in with your Switch account.
+        </p>
+      </div>
+      {config === null && !error && (
+        <>
+          <div className="skel" style={{ height: 38 }} />
+          <div className="skel" style={{ height: 38 }} />
+        </>
+      )}
       {config?.passwordLogin && (
         <form onSubmit={(event) => void submit(event)}>
-          <input type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus />
-          <input type="password" placeholder="Password" value={password} onChange={(e) => setPassword(e.target.value)} required />
-          <button type="submit" disabled={busy}>
+          <div className="field">
+            <label htmlFor="email">Email</label>
+            <input id="email" className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus autoComplete="username" />
+          </div>
+          <div className="field">
+            <label htmlFor="password">Password</label>
+            <input id="password" className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" />
+          </div>
+          <button type="submit" className="btn big" disabled={busy}>
             {busy ? "Signing in…" : "Sign in"}
           </button>
         </form>
       )}
-      {config?.oidc &&
-        (config.oidcOptions.length > 0
-          ? config.oidcOptions.map((option) => (
-              <a key={option.id} className="button" href={`/gateway${oidcLoginPath(option.id, next)}`}>
-                Continue with {option.label}
-              </a>
-            ))
-          : (
-              <a className="button" href={`/gateway${oidcLoginPath(null, next)}`}>
-                Continue with {config.oidcLabel ?? "single sign-on"}
-              </a>
-            ))}
+      {config?.passwordLogin && sso.length > 0 && <div className="or">or</div>}
+      {sso.map((each) => (
+        <a key={each.key} className="btn ghost big" href={each.href}>
+          Continue with {each.label}
+        </a>
+      ))}
       {config !== null && !config.passwordLogin && !config.oidc && (
-        <p className="error">This Switch server offers no way to sign in from a browser.</p>
+        <div className="inline-error">This Switch server offers no way to sign in from a browser.</div>
       )}
-      {error && <p className="error">{error}</p>}
-    </main>
+      {error && <div className="inline-error">{error}</div>}
+    </>
   );
 }
