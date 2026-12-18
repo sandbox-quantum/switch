@@ -27,7 +27,6 @@ from switch_core.agent_display_name import (
     agent_label_with_identifier,
     normalise_display_name,
 )
-from switch_core.agent_exposure import others_can_address
 from switch_core.agent_icon import (
     drop_third_party_avatar,
     generated_icon_url,
@@ -81,6 +80,7 @@ from switch_core.bridges.agent.protocol.types import (
 )
 from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.bridges.agent.room_access_cache import RoomAccessCache
+from switch_core.bridges.agent.turn_asker import acts_with_owner_rights
 from switch_core.bridges.collaboration.adapter import (
     AgentIdentity,
     AgentIdentityConflict,
@@ -4150,8 +4150,10 @@ class AgentCore:
         part in it (`RoomStore.involves`, which counts an agent of theirs in
         it); an agent nobody owns is in the rooms it is itself in. An agent
         that takes requests from people other than its owner gets the "in the
-        room" tier at most (`others_can_address`): otherwise anyone who may
-        address it could change the room with its owner's rights.
+        room" tier at most (`others_can_address`), unless the action is a
+        change to the room's settings and this request is its owner's alone
+        (`acts_with_owner_rights`): otherwise anyone who may address it could
+        change the room with its owner's rights.
         `owns_target` is whether the owner owns the thing acted on. Raises
         ValueError if the room is missing and `RoomPermissionError`, with the
         reason, if the owner may not.
@@ -4162,7 +4164,7 @@ class AgentCore:
         if room is None:
             raise ValueError(f"Room not found: {room_id}")
         principal = acting
-        owner_rights = not await others_can_address(session, agent)
+        owner_rights = await acts_with_owner_rights(session, agent, owner_id, action)
         outside = RoomCaller(principal, in_room=False, owner_rights=owner_rights)
         if room_policy.allows(outside, room, action, owns_target=owns_target):
             return room
@@ -4198,7 +4200,9 @@ class AgentCore:
             RoomCaller(
                 acting,
                 in_room=False,
-                owner_rights=not await others_can_address(session, agent),
+                owner_rights=await acts_with_owner_rights(
+                    session, agent, acting.id, "configure"
+                ),
             ),
             room,
             "configure",
@@ -4972,7 +4976,9 @@ class AgentCore:
             RoomCaller(
                 acting,
                 in_room=where.in_room,
-                owner_rights=not await others_can_address(session, agent),
+                owner_rights=await acts_with_owner_rights(
+                    session, agent, owner_id, "configure"
+                ),
                 room_admin=where.room_admin,
             ),
             room,

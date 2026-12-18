@@ -33,12 +33,12 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from switch_core.bridges.agent.admission import TokenLookups
 from switch_core.bridges.agent.auth import BearerAuthMiddleware, OIDCTokenValidator
+from switch_core.bridges.agent.callctx import CallContext, call_context
 from switch_core.bridges.agent.operations import (
     all_operations,
     declared_operations,
     get_operation,
 )
-from switch_core.bridges.agent.operations.callctx import CallContext, call_context
 from switch_core.bridges.agent.operations.context import init_operations_protocol
 
 if TYPE_CHECKING:

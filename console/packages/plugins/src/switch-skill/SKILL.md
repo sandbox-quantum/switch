@@ -754,7 +754,11 @@ that takes requests from you (or any of theirs if you can manage agents), and
 unlink a resource your owner owns from a room they take part in. If people
 other than your owner may address you, you don't get your owner's room-owner
 or room-admin rights: you may add to a room your owner takes part in, but not
-change it. A refusal says which of these it was; relay it rather than retrying.
+change it. The one exception is changing a room's settings (its name,
+description, instructions, roles, links and schedules) when your owner alone
+asked, in messages of their own; if anyone else's message is part of what you
+are answering, or Switch can't tell, that is refused too. A refusal says which
+of these it was; relay it rather than retrying.
 
 **How much one person may create.** A server caps what each person and each
 workspace creates: agents (by default 100 a person and 500 a workspace, with

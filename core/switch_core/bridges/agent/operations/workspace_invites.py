@@ -46,12 +46,12 @@ from switch_core.bridges.agent.operations.context import (
     get_protocol,
 )
 from switch_core.bridges.agent.operations.registry import operation
-from switch_core.bridges.agent.operations.turn_asker import (
+from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
+from switch_core.bridges.agent.turn_asker import (
     TURN_STALE,
     open_agent_it_answers,
     turn_asker,
 )
-from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.db.models import (
     Organization,
     Tenant,

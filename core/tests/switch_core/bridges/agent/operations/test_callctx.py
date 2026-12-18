@@ -1,4 +1,4 @@
-"""switch_core.bridges.agent.operations.callctx: the finalisation edge of
+"""switch_core.bridges.agent.callctx: the finalisation edge of
 `call_context`.
 
 Mirrors `test_request_context.py`'s finalisation case for `log_context`, but for the call

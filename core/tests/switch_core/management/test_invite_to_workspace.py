@@ -19,12 +19,12 @@ import pytest
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.bridges.agent.operations import context as op_context
-from switch_core.bridges.agent.operations.callctx import (
+from switch_core.bridges.agent.callctx import (
     CallContext,
     CallerSession,
     call_context,
 )
+from switch_core.bridges.agent.operations import context as op_context
 from switch_core.bridges.agent.operations.workspace_invites import invite_to_workspace
 from switch_core.bridges.agent.protocol.agent_detail import addressing_policy_for
 from switch_core.db.models import (

@@ -14,8 +14,8 @@ from typing import Any
 
 from fastmcp.server.middleware import MiddlewareContext
 
+from switch_core.bridges.agent.callctx import current_call_context
 from switch_core.bridges.agent.mcp import server as mcp_server
-from switch_core.bridges.agent.operations.callctx import current_call_context
 from switch_core.logging_context import current_log_context
 
 AGENT = "agent-1"
