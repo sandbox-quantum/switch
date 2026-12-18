@@ -797,7 +797,7 @@ describe("AIProvidersPage: a Switch Cloud box's model logins", () => {
     );
   });
 
-  it("offers Antigravity a Vertex AI login at global only on a box that runs it on one, and none on another", async () => {
+  it("offers Antigravity a Vertex AI login at global only on a box that runs it on one, and none on another, and never a sign-in file", async () => {
     for (const antigravity_vertex of [true, false]) {
       answer({
         "GET /management/controllers": [
@@ -815,6 +815,9 @@ describe("AIProvidersPage: a Switch Cloud box's model logins", () => {
         { timeout: 5000 },
       );
       const vertex = screen.queryByLabelText("Vertex AI", { selector: "button" });
+      // agy reads no sign-in file, so a box is never given one.
+      expect(screen.queryByLabelText("Sign-in file", { selector: "button" })).toBeNull();
+      expect(screen.queryByText(/acp_token\.json/)).toBeNull();
       if (antigravity_vertex) {
         expect(vertex).toBeTruthy();
         fireEvent.click(vertex!);

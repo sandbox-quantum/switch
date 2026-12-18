@@ -178,7 +178,7 @@ const SIGN_IN_FILES: Record<string, string> = {
   opencode:
     'Pick the sign-in file OpenCode writes when you sign in (`opencode auth login`): `~/.local/share/opencode/auth.json`.',
   antigravity:
-    'Pick the sign-in file Antigravity writes when Switch Console signs it in: `~/.local/state/switch/antigravity-acp/antigravity-acp/acp_token.json`.',
+    'Pick the sign-in file an older Antigravity ACP install writes (`antigravity-acp --login`): `~/.local/state/switch/antigravity-acp/antigravity-acp/acp_token.json`. Google’s agy CLI does not read one: sign it in with a browser, or give it a Vertex AI login.',
 };
 
 /** What a provider's own API key is called, where "API key" alone would not say whose. */

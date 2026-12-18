@@ -16,7 +16,10 @@ import {
   providerSupportFromServer,
   supportOf,
 } from './provider-catalogue';
-import { registeredSupport as s } from './registered-provider-support.testing';
+import {
+  REGISTERED_SUPPORT,
+  registeredSupport as s,
+} from './registered-provider-support.testing';
 
 describe('providerLoginKinds', () => {
   it('offers a browser what can be pasted or picked, a sign-in file among them', () => {
@@ -123,6 +126,20 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
       expect(providerLoginKinds(s('opencode'), thisComputer, true)).toEqual([
         { value: 'api-key', label: 'OpenCode Go API key' },
       ]);
+  });
+
+  it('offers no provider a sign-in file there: a box signs in through a browser or is given a key', () => {
+    for (const { id: provider } of REGISTERED_SUPPORT)
+      for (const thisComputer of [true, false])
+        for (const antigravityVertex of [true, false])
+          expect(
+            providerLoginKinds(
+              cloudSupportOn(s(provider), { antigravityVertex }),
+              thisComputer,
+              true
+            ).map((kind) => kind.value),
+            provider
+          ).not.toContain('auth-json');
   });
 
   it('offers a provider kept off Switch Cloud nothing there', () => {
@@ -343,6 +360,13 @@ describe('loginHint', () => {
       '~/.local/share/opencode/auth.json'
     );
     expect(loginHint('antigravity', 'Antigravity', 'auth-json', 'key')).toContain('acp_token.json');
+  });
+
+  it("says Antigravity's sign-in file is an older install's, which agy does not read", () => {
+    const hint = loginHint('antigravity', 'Antigravity', 'auth-json', 'key');
+    expect(hint).toContain('antigravity-acp --login');
+    expect(hint).toContain('agy CLI does not read one');
+    expect(hint).not.toContain('when Switch Console signs it in');
   });
 
   it("tells Qwen Code's key form Qwen OAuth has ended, and where Qwen models are when it takes an endpoint", () => {
