@@ -75,7 +75,9 @@ const now = new Date('2026-12-11T12:00:00Z');
 describe("a provider's row on a Switch Cloud box with model logins", () => {
   it('says it uses the box’s login, and can still be given its own', () => {
     const row = providerRow(goose({ boxModelLogin: 'anthropic' }), box, now, [], on, anthropic);
-    expect(row.source).toBe("Uses the box's Anthropic login");
+    // Short enough for its column, said in full on hover.
+    expect(row.source).toBe("Box's Anthropic login");
+    expect(row.sourceDetail).toBe("Uses the box's Anthropic login");
     expect(row.canGive).toBe(true);
     expect(row.givesOwnLogin).toBe(true);
     expect(row.canRemove).toBe(false);
@@ -86,6 +88,9 @@ describe("a provider's row on a Switch Cloud box with model logins", () => {
     expect(row.source).toBe('Sent from Switch Console');
     expect(row.canGive).toBe(false);
     expect(row.canRemove).toBe(true);
+    // Removed, the box's login that fits takes over.
+    expect(row.takeover).toBe('anthropic');
+    expect(providerRow(goose(), box, now, ['goose'], on, []).takeover).toBeNull();
   });
 
   it('reads as before with no box login that fits, or none offered', () => {
@@ -95,7 +100,7 @@ describe("a provider's row on a Switch Cloud box with model logins", () => {
     // Claude Code signs in with the box's Anthropic, Vertex AI or Bedrock login, not Groq.
     const groqOnly = boxModelLogins([{ provider: 'model:groq', revision: 1, updatedAt: null }]);
     const claude = providerRow(goose({ provider: 'claude' }), box, now, [], on, groqOnly);
-    expect(claude.source).not.toContain('Uses the box');
+    expect(claude.source).not.toContain('Box');
   });
 
   it('says nothing of a box login for a provider not signed in yet, or signed in on the box itself', () => {
@@ -124,7 +129,7 @@ describe("a provider's row on a Switch Cloud box with model logins", () => {
 
   it('says the box login the box reported, past a refused first one', () => {
     expect(providerRow(onBedrock, box, now, [], on, both).source).toBe(
-      "Uses the box's Amazon Bedrock login"
+      "Box's Amazon Bedrock login"
     );
     const claude = providerRow(refused, box, now, [], on, both);
     expect(claude.source).toBeNull();
@@ -142,7 +147,7 @@ describe("a provider's row on a Switch Cloud box with model logins", () => {
     const antigravity = (extra: Partial<MachineProviderDetail>) =>
       providerRow(goose({ provider: 'antigravity', ...extra }), onVertex, now, [], on, vertex);
     const onBoxLogin = antigravity({ boxModelLogin: 'vertex' });
-    expect(onBoxLogin.source).toBe("Uses the box's Vertex AI login");
+    expect(onBoxLogin.source).toBe("Box's Vertex AI login");
     expect(onBoxLogin.canRemove).toBe(false);
     expect(antigravity({ authSource: 'local' }).canRemove).toBe(true);
     expect(antigravity({ authSource: 'local' }).removesGivenOnly).toBe(false);

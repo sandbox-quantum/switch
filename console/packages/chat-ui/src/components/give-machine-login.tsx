@@ -29,6 +29,8 @@ import { Spinner } from '../primitives/spinner';
 import { Textarea } from '../primitives/textarea';
 import { BrowserSignInPanel } from './browser-sign-in';
 import {
+  BedrockModelDefault,
+  bedrockModelPlaceholder,
   keyIsServiceAccount,
   ModelKeyDetails,
   type ModelKeyDraft,
@@ -523,11 +525,12 @@ export function GiveMachineLogin({
                   aria-label="Model"
                   autoComplete="off"
                   spellCheck={false}
-                  placeholder="eu.anthropic.claude-sonnet-5"
+                  placeholder={bedrockModelPlaceholder(bedrock.region)}
                   value={bedrock.model}
                   onChange={(event) => setBedrock({ ...bedrock, model: event.target.value })}
                   disabled={waiting}
                 />
+                <BedrockModelDefault model={bedrock.model} region={bedrock.region} />
               </label>
               <label className="w-36 space-y-1 text-xs text-foreground-muted">
                 <span>AWS region</span>

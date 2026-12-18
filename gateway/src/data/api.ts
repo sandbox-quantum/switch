@@ -251,6 +251,10 @@ export interface AgentDetail extends AgentSummary {
    * server that predates it.
    */
   mid_turn_delivery?: "steer" | "queue";
+  // Whether the agent's CLI can take a message into a running turn at all:
+  // false where `mid_turn_delivery` changes nothing, null for an agent of no
+  // known provider, absent from a server that predates it.
+  steers_mid_turn?: boolean | null;
   // Its owner's alone: letting it manage their agents, and granting it their
   // service connections (only where the server runs them, and only to an
   // agent run from a known agent type). Seeing and removing the grants it

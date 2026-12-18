@@ -88,7 +88,7 @@ describe('a box model login as a provider signs in with it', () => {
 
   it('names a model for a CLI that will not start without one', () => {
     const login = givenLoginFromBoxModelLogin('goose', boxLogin('anthropic'))!;
-    expect(parseModelKeyLogin(login.credential).model).toBe('claude-sonnet-5');
+    expect(parseModelKeyLogin(login.credential).model).toBe('claude-opus-5-5');
     expect(
       parseModelKeyLogin(givenLoginFromBoxModelLogin('pi', boxLogin('anthropic'))!.credential).model
     ).toBeUndefined();
@@ -436,6 +436,28 @@ describe('a provider signing in with the box’s model login', () => {
       ),
     });
     expect(await providers.givenLogin('goose')).toBeNull();
+  });
+
+  it('says a box login a provider refuses on its first check was not accepted, and why', async () => {
+    // Cline on a box's Gemini login whose model it won't run: not "Sign-in expired".
+    give('model:google', 'model-key', key('google', { model: 'gemini-2.5-flash' }));
+    const { providers, runtime } = statuses({ check: async () => 'ok' });
+    const why =
+      "Cline doesn't run gemini-2.5-flash for gemini: it would use gemini-4-neon instead, so this login isn't used. Give it a model Cline lists for gemini.";
+    runtime.loginReadiness = {
+      status: 'unconfigured',
+      message: why,
+      models: [],
+      loginHelps: false,
+    };
+    expect(await providers.check('cline', { verify: true })).toMatchObject({
+      auth: 'missing',
+      reason: 'provider_login_missing',
+      auth_source: 'sealed',
+      box_model_login: 'google',
+      auth_problem: `The box's Google Gemini login didn't work: ${why}`,
+    });
+    expect(providers.loginProblem('cline')).toEqual({ code: 'login_rejected', message: why });
   });
 
   it('refuses a box model login sent to be checked that the box could not use, asking nothing', async () => {

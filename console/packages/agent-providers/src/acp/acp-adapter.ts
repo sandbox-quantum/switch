@@ -279,7 +279,7 @@ type Emittable<T = ProviderRuntimeEvent> = T extends ProviderRuntimeEvent
  * option); what differs between CLIs comes from {@link AcpProviderHooks}.
  */
 /** Format `read_skill` MCP calls across ACP providers with the skill name and optional path. */
-function readSkillToolTitle(call: AcpToolCall): string | undefined {
+export function readSkillToolTitle(call: AcpToolCall): string | undefined {
   const title = call.title?.trim() ?? '';
   if (title !== 'read_skill' && !/(?:__|[_/:.])read_skill$/.test(title)) return undefined;
   const input = call.rawInput;
@@ -499,6 +499,7 @@ export class AcpAdapter implements ProviderAdapter {
           `${hooks.label} offered no models for this session, so it cannot run ${input.model.id}.`
         );
       if (input.model) await this.setModel(state.id, input.model);
+      else await this.selectLaunchModel(state, hooks.launchModel?.(input.env));
       const nativeSessionId = `${prefix?.prefix ?? ''}${state.nativeId}`;
       this.emit(state, { type: 'session.started', nativeSessionId });
       this.emit(state, { type: 'session.state.changed', status: 'ready' });
@@ -566,22 +567,28 @@ export class AcpAdapter implements ProviderAdapter {
         throw new SteerNotSentError(`Not steered into the running turn: ${blocked}`);
       if (running && !blocked) {
         const context = state.context;
-        const answer = await state.client.request<{ outcome?: unknown }>(steerMethod, {
-          sessionId: state.nativeId,
-          prompt: await this.promptContent(state, input, context),
-        });
-        if (answer.outcome === 'injected') {
+        const prompt = await this.promptContent(state, input, context);
+        // An agent that refuses the request (a build without it) has taken
+        // nothing: the message queues, or the host queues it.
+        const answer = await state.client
+          .request<{ outcome?: unknown }>(steerMethod, { sessionId: state.nativeId, prompt })
+          .catch((cause: unknown) => ({ refused: errorText(cause) }));
+        if ('refused' in answer) {
+          if (input.expectedTurnId)
+            throw new SteerNotSentError(`${this.hooks.label} refused the steer: ${answer.refused}`);
+        } else if (answer.outcome === 'injected') {
           if (state.context === context) state.context = '';
           return { turnId: input.turnId, steeredInto: running };
+        } else {
+          if (answer.outcome !== 'promptRequired')
+            throw new ProviderSessionError(
+              this.hooks.provider,
+              state.id,
+              `${this.hooks.label} answered a steer with ${JSON.stringify(answer)}.`
+            );
+          if (input.expectedTurnId)
+            throw new SteerNotSentError(`${this.hooks.label} had no running turn to steer.`);
         }
-        if (answer.outcome !== 'promptRequired')
-          throw new ProviderSessionError(
-            this.hooks.provider,
-            state.id,
-            `${this.hooks.label} answered a steer with ${JSON.stringify(answer)}.`
-          );
-        if (input.expectedTurnId)
-          throw new SteerNotSentError(`${this.hooks.label} had no running turn to steer.`);
       }
     } else if (state.steering) {
       const turnId = state.turn;
@@ -994,6 +1001,23 @@ export class AcpAdapter implements ProviderAdapter {
     }
   }
 
+  /**
+   * `hooks.launchModel`'s model, where the session started on another and
+   * lists none by that id: selected as the agent's own picker would, without
+   * the check that it is offered.
+   */
+  private async selectLaunchModel(state: State, model: string | undefined): Promise<void> {
+    if (!model || state.models.some((choice) => choice.id === model)) return;
+    const current = modelConfigOption(state.configOptions)?.currentValue ?? state.currentModelId;
+    if (current === model) return;
+    if (modelConfigOption(state.configOptions)) {
+      await this.requestConfigOption(state, 'model', model);
+      return;
+    }
+    await state.client.request('session/set_model', { sessionId: state.nativeId, modelId: model });
+    state.currentModelId = model;
+  }
+
   /** The session config option a saved model option key sets. */
   private optionConfigId(key: string): string {
     return this.hooks.modelOptionAliases?.[key] ?? key;
@@ -1370,8 +1394,9 @@ export class AcpAdapter implements ProviderAdapter {
         output.rejected === true ||
         output.permissionDenied === true ||
         (typeof output.exitCode === 'number' && output.exitCode !== 0));
-    const resultText = output ? JSON.stringify(output, null, 2) : '';
-    const toolText = [text, resultText].filter(Boolean).join('\n');
+    const toolText =
+      this.hooks.toolResultText?.(update, text) ??
+      [text, output ? JSON.stringify(output, null, 2) : ''].filter(Boolean).join('\n');
     const item: ProviderItem = {
       id: update.toolCallId,
       type:

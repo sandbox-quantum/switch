@@ -13,9 +13,9 @@ import {
 } from '@switch-console/chat-ui/model/box-model-logins';
 import type { ModelProvider } from '@switch-console/chat-ui/model/model-key-login';
 import {
+  keptOffCloud,
   type MachineProviderOption,
   machineProviderOptions as optionsOnMachine,
-  offCloudTag,
 } from '@switch-console/chat-ui/model/provider-catalogue';
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -134,7 +134,7 @@ export function MachineProviderPicker({
         acceptsLogins={machine.acceptsLogins}
         loginOffered={(id) => machineLoginKinds(machine, id, flags).kinds.length > 0}
         loginInCard={false}
-        offCloud={(id) => offCloudTag(providerSupportOn(id, flags))}
+        keptOffCloud={(id) => keptOffCloud(providerSupportOn(id, flags))}
         giveLogin={(provider, onClose) => (
           <GiveMachineLogin
             serverId={serverId}

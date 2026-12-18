@@ -1,5 +1,6 @@
 import "@switch-console/chat-ui/theme.css";
 import type { ManagedAgentDefinition, ManagedAgentView } from "@switch-console/chat-ui/client/agents-client";
+import { cantStartLine } from "@switch-console/chat-ui/model/agent-start-failure";
 import {
   AdvancedConfigDisclosure,
   summariseValues,
@@ -16,7 +17,9 @@ import {
   advancedConfigOf,
 } from "@switch-console/chat-ui/components/new-agent-dialog";
 import { AgentAvatar } from "@switch-console/chat-ui/host";
+import { unlistedModelsNote } from "@switch-console/chat-ui/model/box-model-logins";
 import { failureText } from "@switch-console/chat-ui/model/failures";
+import { isModelProvider } from "@switch-console/chat-ui/model/model-key-login";
 import { Badge } from "@switch-console/chat-ui/primitives/badge";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import {
@@ -227,6 +230,13 @@ export function AgentSettingsView({
     },
   });
   const agent = agentQuery.data;
+  // What the agent's machine last reported (why it can't start, say) may have
+  // changed since the page holding it loaded: a link from the agent's own
+  // "can't start" message lands here without reloading it.
+  useEffect(() => {
+    void onManagedChanged();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per agent opened
+  }, [agentId]);
 
   if (agentQuery.isPending) return <PageMessage>Loading…</PageMessage>;
   if (!agent)
@@ -378,7 +388,10 @@ function AgentSettings({
           warning: true,
         }
       : {
-          text: `Couldn't read ${deviceLabel ?? "its device"}'s models, so this isn't checked. You can enter a model alias or ID.`,
+          text: unlistedModelsNote(
+            deviceLabel ?? "its device",
+            reported?.boxModelLogin && isModelProvider(reported.boxModelLogin) ? reported.boxModelLogin : null,
+          ),
           warning: false,
         };
 
@@ -399,6 +412,7 @@ function AgentSettings({
           )
         }
         error={error}
+        notice={managed ? cantStartLine(managed.desired_state, managed.status) : null}
         identity={{
           avatar: canEdit ? (
             <AgentIconPicker
@@ -470,6 +484,7 @@ function AgentSettings({
             {agent.mid_turn_delivery !== undefined && (
               <MidTurnDeliverySetting
                 steer={agent.mid_turn_delivery === "steer"}
+                cannotSteer={agent.steers_mid_turn === false}
                 disabled={!canEdit || saveNow.pending}
                 onChange={(mode) =>
                   void saveNow.run(

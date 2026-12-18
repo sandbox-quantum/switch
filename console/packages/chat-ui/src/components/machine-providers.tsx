@@ -3,6 +3,7 @@ import { KeyRound, LogOut, RefreshCw } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { ProviderAccess } from '../model/cloud-machine-state';
 import { cn } from '../model/cn';
+import type { ModelProvider } from '../model/model-key-login';
 import { Button } from '../primitives/button';
 import {
   Dialog,
@@ -49,6 +50,11 @@ export type MachineProviderRow = {
   canRecheck: boolean;
   /** Switch holds a login for it on this machine, which can be taken back from here. */
   canRemove: boolean;
+  /**
+   * The box model login it moves to once that login is removed
+   * (`boxLoginTakeover`); absent or null where none fits, so its agents stop.
+   */
+  takeover?: ModelProvider | null;
   /**
    * Remove takes back only the login Switch gave it, leaving a sign-in the
    * machine keeps for it and uses (Antigravity's Google sign-in on Switch Cloud).
@@ -371,7 +377,7 @@ function ProviderRow({
               description={
                 row.removesGivenOnly
                   ? removeGivenLoginDescription(name, machineName)
-                  : removeLoginDescription(name, machineName)
+                  : removeLoginDescription(name, machineName, row.takeover ?? null)
               }
               remove={async () => {
                 const asked = Date.now();

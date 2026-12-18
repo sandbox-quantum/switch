@@ -357,6 +357,30 @@ describe('MachineProvidersTable', () => {
     );
   });
 
+  it('says a box model login takes over when one fits the provider whose login is removed', async () => {
+    renderWith(
+      <MachineProvidersTable
+        access={ONLINE}
+        machineName="Switch Cloud"
+        rows={[
+          row({
+            signIn: { tone: 'ok', label: 'Signed in', detail: null },
+            canRemove: true,
+            takeover: 'amazon-bedrock',
+          }),
+        ]}
+        host={host({ removeLogin: vi.fn(async () => {}) })}
+      />
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: "Remove Claude's login from Switch Cloud" })
+    );
+    expect(
+      screen.getByText(/Claude agents on Switch Cloud switch to the box’s Amazon Bedrock login\./)
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/stop working/)).toBeNull();
+  });
+
   it('says a Remove beside a sign-in the machine keeps takes back only the login Switch gave', async () => {
     const removeLogin = vi.fn(async () => {});
     renderWith(

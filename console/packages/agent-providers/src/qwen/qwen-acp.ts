@@ -101,6 +101,31 @@ function qwenMcpServer(toolCall: AcpToolCall): string | undefined {
   return typeof meta?.toolName === 'string' ? /^mcp__(.+?)__./.exec(meta.toolName)?.[1] : undefined;
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * What a Qwen tool call shows when it finishes (`toolResultText`), checked
+ * with Qwen Code 0.29.7. Its `rawOutput` is a record of its own beside the
+ * `content` it shows: a shell command's `shell_result` (its output, exit code
+ * and process ids), the whole file `write_file` wrote and its diff stats, or
+ * a one-line summary of the content (`glob`'s "Found 1 matching file(s)").
+ * So a command shows its output, as other providers' commands do, and every
+ * other tool its content, or with none its summary or diff.
+ */
+export function qwenToolResultText(toolCall: AcpToolCall, content: string): string | undefined {
+  const output: unknown = toolCall.rawOutput;
+  if (output === undefined || output === null) return undefined;
+  if (isRecord(output) && output.type === 'shell_result')
+    return [output.output, output.error]
+      .filter((part): part is string => typeof part === 'string' && part !== '')
+      .join('\n');
+  if (content) return content;
+  if (typeof output === 'string') return output;
+  if (isRecord(output) && typeof output.fileDiff === 'string') return output.fileDiff;
+  return undefined;
+}
+
 interface QwenQuestion {
   question?: unknown;
   header?: unknown;
@@ -225,6 +250,7 @@ export const qwenAcp: AcpProviderHooks = {
     }
   },
   mcpServerOf: qwenMcpServer,
+  toolResultText: qwenToolResultText,
   itemType: (toolCall) =>
     (toolCall._meta as { toolName?: unknown } | undefined)?.toolName === 'agent'
       ? 'subagent'

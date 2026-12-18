@@ -39,10 +39,10 @@ import {
   browserSignInOffer,
   cloudSupportOn,
   fixedVertexRegion,
+  keptOffCloud,
   loginHint,
   machineProviderOptions,
   modelKeyOn,
-  offCloudTag,
   providerLoginKinds,
   providerReportSettled,
 } from "@switch-console/chat-ui/model/provider-catalogue";
@@ -901,7 +901,11 @@ function providerCards(
       controller?.status?.observed_at ?? null,
     ),
   );
-  return options.map(({ id, name, ready, problem }) => {
+  // Switch Cloud leaves out the providers no cloud box runs: a card for one could never be picked.
+  const offered = cloud
+    ? options.filter((option) => option.ready || !keptOffCloud(providerSupport(providers, option.id)))
+    : options;
+  return offered.map(({ id, name, ready, problem }) => {
     const support = cloudSupportOn(providerSupport(providers, id), {
       antigravityVertex: controller?.antigravity_vertex,
     });
@@ -926,8 +930,6 @@ function providerCards(
     if (ready && apiKeyOnly && givenThroughSwitch(controller, id))
       return { ...card, tag: "Connected", tone: "ready", disabled: false };
     if (ready) return { ...card, tag: `Signed in on ${deviceName}`, tone: "ready", disabled: false };
-    const offCloud = cloud ? offCloudTag(support) : null;
-    if (offCloud) return { ...card, tag: offCloud, tone: "plain", disabled: true };
     if (cloud && (problem === "not installed" || problem === "not available"))
       return { ...card, tag: "Coming soon", tone: "plain", disabled: true };
     if (problem === "not installed")
