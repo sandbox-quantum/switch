@@ -182,3 +182,19 @@ it('keeps the end of a long path, which is the part a reader looks for', () => {
   expect(shortPath('/Users/me/repo/src/stores/chat.ts')).toBe('…/src/stores/chat.ts');
   expect(shortPath('src/a.ts')).toBe('src/a.ts');
 });
+
+describe('presentTool on a custom connector', () => {
+  const call = item('mcp__custom-820e3bd1__ask_wiki_question');
+  it('names the connector, not its slug', () => {
+    expect(presentTool(call, null, 'Deepwiki').verb).toBe('Deepwiki: ask wiki question');
+  });
+  it('says so when the name is not known, never the hex', () => {
+    expect(presentTool(call, null, null).verb).toBe('Custom connector: ask wiki question');
+    expect(presentTool(call, null).verb).toBe('Custom connector: ask wiki question');
+  });
+  it('leaves a built-in connector as it was', () => {
+    expect(presentTool(item('mcp__linear__list_issues'), null, 'Deepwiki').verb).toBe(
+      'linear: list issues'
+    );
+  });
+});
