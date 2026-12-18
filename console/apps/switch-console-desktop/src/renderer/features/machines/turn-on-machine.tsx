@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { rpc } from '@renderer/lib/ipc';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
+import { type MachineSetupChoice, setupChoice } from './setup-choice';
 
 /** The server as the person knows it: its name, and its address when that says more. */
 export function serverForConsent(server: Pick<SwitchServer, 'name' | 'url'> | null): string {
@@ -38,8 +39,7 @@ export function machineConsent(input: { server: string; label: string; sshHost: 
   };
 }
 
-/** What the person chose at setup: an SSH host can run this Console's own controller instead of the standard one. */
-export type MachineSetupChoice = { useConsoleController: boolean };
+export type { MachineSetupChoice } from './setup-choice';
 
 /**
  * The one way a computer becomes a machine of a server's workspace from
@@ -129,12 +129,13 @@ export const MachineConsentPrompt = observer(function MachineConsentPrompt({
     queryKey: ['host-controller-setup-offer', workspaceId],
     queryFn: () => rpc.hostControllers.setupOffer({ workspaceId: workspaceId! }),
     enabled: sshHost !== null && workspaceId !== null,
-    staleTime: 60_000,
+    // Asked afresh each time: the server's flag or release may have changed.
+    staleTime: 0,
   });
-  // Null until the person changes it: the default follows the build.
-  const [chosen, setChosen] = useState<boolean | null>(null);
-  const offered = sshHost !== null && offer.data?.release != null;
-  const useConsoleController = offered && (chosen ?? offer.data?.devBuild ?? false);
+  // Unset until the person changes it, for this host and workspace only.
+  const target = `${sshHost ?? ''}|${workspaceId ?? ''}`;
+  const [chosen, setChosen] = useState<{ target: string; value: boolean } | null>(null);
+  const { offered, checked, choice } = setupChoice({ sshHost, offer: offer.data, chosen, target });
   return (
     <div
       role="group"
@@ -146,8 +147,8 @@ export const MachineConsentPrompt = observer(function MachineConsentPrompt({
       {offered && (
         <label className="flex cursor-pointer items-start gap-2 text-foreground">
           <Checkbox
-            checked={useConsoleController}
-            onCheckedChange={(checked) => setChosen(checked === true)}
+            checked={checked}
+            onCheckedChange={(value) => setChosen({ target, value: value === true })}
             className="mt-0.5"
           />
           <span className="flex flex-col gap-0.5">
@@ -167,7 +168,7 @@ export const MachineConsentPrompt = observer(function MachineConsentPrompt({
         <Button
           size="sm"
           disabled={sshHost !== null && workspaceId !== null && offer.isPending}
-          onClick={() => onConfirm({ useConsoleController })}
+          onClick={() => onConfirm(choice)}
         >
           {confirmLabel}
         </Button>

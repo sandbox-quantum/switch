@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -135,6 +135,13 @@ describe('serviceIdentity', () => {
     expect(other.unit).toMatch(/^switch-agent-controller-[0-9a-f]{8}$/);
     expect(other.label).toMatch(/^com\.switch\.agent-controller\.[0-9a-f]{8}$/);
     expect(serviceIdentity('/srv/other').unit).not.toBe(other.unit);
+  });
+
+  it('names a data folder as Switch Console works it out after enroll (shared vectors)', () => {
+    const { vectors } = JSON.parse(
+      readFileSync(new URL('./testing/service-unit-vectors.json', import.meta.url), 'utf8')
+    ) as { vectors: { dataDir: string; unit: string }[] };
+    for (const vector of vectors) expect(serviceIdentity(vector.dataDir).unit).toBe(vector.unit);
   });
 });
 

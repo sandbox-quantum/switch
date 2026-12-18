@@ -18,16 +18,25 @@ export const hostControllersController = createRPCController({
   setupOffer: (params: { workspaceId: string }): Promise<HostControllerSetupOffer> =>
     hostControllerService.setupOffer(params.workspaceId),
 
-  /** `useConsoleController`: this Console's own controller rather than the standard one. */
+  /**
+   * `useConsoleController`: this Console's own controller (true) or the
+   * standard one (false); absent when the person wasn't asked, which a
+   * development build of Console takes as its own.
+   */
   enable: (params: {
     sshHost: string;
     serverId: string;
     workspaceId: string;
     useConsoleController?: boolean;
   }): Promise<void> =>
-    hostControllerService.enable(params.sshHost, params.serverId, params.workspaceId, {
-      useConsoleController: params.useConsoleController === true,
-    }),
+    hostControllerService.enable(
+      params.sshHost,
+      params.serverId,
+      params.workspaceId,
+      typeof params.useConsoleController === 'boolean'
+        ? { useConsoleController: params.useConsoleController }
+        : {}
+    ),
 
   restart: (params: { sshHost: string; serverId: string }): Promise<void> =>
     hostControllerService.restart(params.sshHost, params.serverId),

@@ -81,9 +81,8 @@ export const prepareResultSchema = z.object({
   directory: z.string(),
   present: z.boolean(),
   systemd: z.boolean(),
-  // Absent from nothing Console runs today; defaulted so a test's fixture needn't say.
-  platform: z.string().default('linux'),
-  npm: z.boolean().default(false),
+  platform: z.string(),
+  npm: z.boolean(),
 });
 
 export type PrepareResult = z.infer<typeof prepareResultSchema>;
@@ -445,7 +444,8 @@ console.log(JSON.stringify({ removedBase }));
  * Removes the release packages in a standard install's base folder that no
  * controller there runs any more: the bootstrap's install, which the
  * controller's own pruning never reaches. Nothing while any controller in it
- * has an update pending, whose guard may go back to one of them.
+ * has an update pending, whose guard may go back to one of them, nor while
+ * any controller's `current` can't be read.
  *
  * Options: `{ base }`.
  */
@@ -456,13 +456,18 @@ const kept = new Set();
 let pending = false;
 let servers = [];
 try { servers = fs.readdirSync(path.join(base, 'workspace-controllers')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+let unreadable = false;
 for (const server of servers)
   for (const name of fs.readdirSync(path.join(base, 'workspace-controllers', server))) {
     const releases = path.join(base, 'workspace-controllers', server, name, 'releases');
+    // current before the marker: an update armed in between is then seen pending.
+    try { kept.add(fs.realpathSync(path.join(releases, 'current'))); }
+    catch (e) { if (e.code !== 'ENOENT') unreadable = true; }
     if (fs.existsSync(path.join(releases, 'pending-update.json'))) pending = true;
-    try { kept.add(fs.realpathSync(path.join(releases, 'current'))); } catch (e) {}
   }
 const removed = [];
+// A current that can't be read might name any of them: nothing goes.
+if (unreadable) pending = true;
 if (!pending)
   for (const name of fs.readdirSync(base))
     if (/^package-/.test(name) && !kept.has(fs.realpathSync(path.join(base, name)))) {

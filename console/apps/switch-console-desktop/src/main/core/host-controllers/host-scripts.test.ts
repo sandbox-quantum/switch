@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -73,11 +73,27 @@ setInterval(() => {}, 1000);
 let home: string;
 let bundle: string;
 
-async function run(script: string, options: unknown): Promise<unknown> {
+async function run(
+  script: string,
+  options: unknown,
+  env: Record<string, string> = {}
+): Promise<unknown> {
   const { stdout } = await execute(process.execPath, ['-e', script, JSON.stringify(options)], {
-    env: { ...process.env, HOME: home },
+    env: { ...process.env, HOME: home, ...env },
   });
   return JSON.parse(stdout.trim().split('\n').at(-1) ?? '');
+}
+
+/** A `systemctl` on PATH that only writes down what it was asked, so no test reaches the machine's own. */
+function stubSystemctl(): { path: string; calls: () => string[] } {
+  const bin = join(home, 'stub-bin');
+  const log = join(home, 'systemctl.log');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'systemctl'), `#!/bin/sh\necho "$*" >> '${log}'\n`, { mode: 0o755 });
+  return {
+    path: `${bin}:/usr/bin:/bin`,
+    calls: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []),
+  };
 }
 
 function dataDir(): string {
@@ -128,6 +144,20 @@ describe('looking the host over', () => {
     expect(second.present).toBe(true);
     expect(existsSync(join(directory, stale))).toBe(false);
   });
+
+  it.skipIf(!existsSync(join(dirname(process.execPath), 'npm')))(
+    'finds npm beside the node it runs under when npm is not on the PATH',
+    async () => {
+      const prepared = prepareResultSchema.parse(
+        await run(
+          PREPARE_SCRIPT,
+          { bundleName: 'agent-controller-x.mjs', hash: 'x' },
+          { PATH: '/nowhere' }
+        )
+      );
+      expect(prepared.npm).toBe(true);
+    }
+  );
 
   it('knows which Node can run the controller', () => {
     expect(nodeIsNewEnough('22.13.0')).toBe(true);
@@ -425,6 +455,17 @@ describe('a standard install on the host', () => {
     expect(readdirSync(base()).sort()).toEqual(['package-0.33.4-dev.2', 'workspace-controllers']);
   });
 
+  it('removes nothing while a controller’s current link cannot be read', async () => {
+    const releases = join(workspace('workspace-a'), 'releases');
+    mkdirSync(releases, { recursive: true });
+    // A link to itself: reading it fails, and not because it is missing.
+    symlinkSync(join(releases, 'current'), join(releases, 'current'));
+    expect(pruneResultSchema.parse(await run(PRUNE_PACKAGES_SCRIPT, { base: base() }))).toEqual({
+      pending: true,
+      removed: [],
+    });
+  });
+
   it('removes its units and data folder, and the base with its packages once no controller is left', async () => {
     controllerOn('workspace-a', 'package-0.33.4-dev.1');
     controllerOn('workspace-b', 'package-0.33.4-dev.2');
@@ -432,17 +473,28 @@ describe('a standard install on the host', () => {
     mkdirSync(units, { recursive: true });
     for (const unit of ['switch-agent-controller-aaaa', 'switch-agent-controller-aaaa-start-guard'])
       writeFileSync(join(units, `${unit}.service`), '');
+    const systemctl = stubSystemctl();
     const stop = (name: string, unit: string | null) =>
-      run(STANDARD_STOP_SCRIPT, { unit, dataDir: workspace(name), base: base(), wipe: true });
+      run(
+        STANDARD_STOP_SCRIPT,
+        { unit, dataDir: workspace(name), base: base(), wipe: true },
+        { PATH: systemctl.path }
+      );
 
     expect(await stop('workspace-a', 'switch-agent-controller-aaaa')).toEqual({
       removedBase: false,
     });
     expect(readdirSync(units)).toEqual([]);
+    // The guard first: inside its window it could start the service again.
+    expect(systemctl.calls().filter((call) => call.includes('disable'))).toEqual([
+      '--user disable --now switch-agent-controller-aaaa-start-guard.service',
+      '--user disable --now switch-agent-controller-aaaa.service',
+    ]);
     expect(existsSync(workspace('workspace-a'))).toBe(false);
     expect(existsSync(join(base(), 'package-0.33.4-dev.2'))).toBe(true);
 
-    // The last one, with no unit installed yet (an install-service that failed).
+    // The last one goes with the base. No unit is named when only a package was
+    // written (a release refused, or a host that did not enroll).
     expect(await stop('workspace-b', null)).toEqual({ removedBase: true });
     expect(existsSync(base())).toBe(false);
   });

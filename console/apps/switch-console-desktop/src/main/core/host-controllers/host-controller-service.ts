@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { MovedAgentsHereError } from '@shared/core/agent-migration/agent-migration';
 import type {
@@ -347,15 +347,17 @@ export class HostControllerService {
   /**
    * Installs, enrolls and starts the controller on the host, for the server:
    * the standard install where it can (see the class), this Console's own
-   * controller otherwise or when `useConsoleController` asks for it. A
-   * standard install that fails is cleaned up and today's install is tried
-   * once, with the reason kept.
+   * controller otherwise or when `useConsoleController` asks for it. Left
+   * unsaid (the person wasn't asked), a development build of Console uses
+   * its own. A standard install that fails is cleaned up and today's install
+   * is tried once, with the reason kept. `reason` keeps the one a host had
+   * when it is enrolled again.
    */
   async enable(
     sshHost: string,
     serverId: string,
     workspaceId: string,
-    options: { useConsoleController?: boolean } = {}
+    options: { useConsoleController?: boolean; reason?: HostControllerReason } = {}
   ): Promise<void> {
     await this.exclusive(sshHost, serverId, async () => {
       if (await this.deps.records.get(sshHost, serverId))
@@ -365,11 +367,19 @@ export class HostControllerService {
       if (server === null) throw new Error('Console no longer knows this Switch server.');
       const urlProblem = serverUrlProblem(server);
       if (urlProblem) throw new Error(urlProblem);
-      const release = options.useConsoleController ? null : await this.releaseFor(workspaceId);
+      const ownController = options.useConsoleController ?? (this.deps.devBuild ? true : undefined);
+      const release = ownController ? null : await this.releaseFor(workspaceId);
       const shell = await this.deps.shell(sshHost);
       try {
         const { prepared, bundle } = await this.deploy(shell, sshHost, serverId);
-        let reason = consoleControllerReason(options, this.deps.devBuild, release, prepared);
+        let reason =
+          options.reason ??
+          consoleControllerReason(
+            { useConsoleController: ownController },
+            this.deps.devBuild,
+            release,
+            prepared
+          );
         if (reason === null && release) {
           try {
             await this.enableStandard(
@@ -477,58 +487,69 @@ export class HostControllerService {
     release: OfferedRelease
   ): Promise<void> {
     const { sshHost, serverId, workspaceId, server } = target;
+    if (!RELEASE_VERSION.test(release.version))
+      throw new Error(`The server names '${release.version}', which is not a release version.`);
     const base = standardHostBase(serverId);
-    this.setPhase(sshHost, serverId, {
-      kind: 'installing',
-      step: `Installing the agent controller ${release.version}…`,
-    });
-    const installed = parseLast(
-      await shell.script(INSTALL_RELEASE_SCRIPT, [
-        JSON.stringify({
-          node: prepared.execPath,
-          bootstrap,
-          prefix: posix.join(base, `package-${release.version}`),
-          version: release.version,
-          url: release.url,
-          sha256: release.sha256,
-        }),
-      ]),
-      (value) => installReleaseResultSchema.parse(value)
-    );
-    if (!installed.ok) throw new Error(`The release could not be installed: ${installed.reason}`);
-    this.setPhase(sshHost, serverId, { kind: 'installing', step: 'Enrolling the host…' });
-    const code = await this.deps.management.enrollmentCode(workspaceId);
-    const outcome = parseLast(
-      await shell.script(ENROLL_SCRIPT, [
-        JSON.stringify({
-          node: prepared.execPath,
-          bundle: installed.cli,
-          server,
-          code,
-          name: prepared.hostname,
-          dataDir: base,
-        }),
-      ]),
-      (value) => enrollResultSchema.parse(value)
-    );
-    if (!outcome.ok) throw new Error(`The host could not be enrolled: ${outcome.reason}`);
-    if (!outcome.controllerId)
-      throw new Error('The controller enrolled, but did not say which controller it is.');
-    const enrolled: StandardHostRecord = {
-      kind: 'standard',
-      sshHost,
-      serverId,
-      controllerId: outcome.controllerId,
-      workspaceId,
-      name: prepared.hostname,
-      base,
-      dataDir: outcome.dataDir,
-      unit: '',
-      node: prepared.execPath,
-      installedVersion: release.version,
-      enrolledAt: new Date(this.deps.now()).toISOString(),
-    };
+    const packageDir = posix.join(base, `package-${release.version}`);
+    let enrolled: StandardHostRecord | null = null;
     try {
+      this.setPhase(sshHost, serverId, {
+        kind: 'installing',
+        step: `Installing the agent controller ${release.version}…`,
+      });
+      const installed = parseLast(
+        await shell.script(INSTALL_RELEASE_SCRIPT, [
+          JSON.stringify({
+            node: prepared.execPath,
+            bootstrap,
+            prefix: packageDir,
+            version: release.version,
+            url: release.url,
+            sha256: release.sha256,
+          }),
+        ]),
+        (value) => installReleaseResultSchema.parse(value)
+      );
+      if (!installed.ok) throw new Error(`The release could not be installed: ${installed.reason}`);
+      this.setPhase(sshHost, serverId, { kind: 'installing', step: 'Enrolling the host…' });
+      const code = await this.deps.management.enrollmentCode(workspaceId);
+      const outcome = parseLast(
+        await shell.script(ENROLL_SCRIPT, [
+          JSON.stringify({
+            node: prepared.execPath,
+            bundle: installed.cli,
+            server,
+            code,
+            name: prepared.hostname,
+            dataDir: base,
+          }),
+        ]),
+        (value) => enrollResultSchema.parse(value)
+      );
+      if (!outcome.ok) throw new Error(`The host could not be enrolled: ${outcome.reason}`);
+      if (!outcome.controllerId)
+        throw new Error('The controller enrolled, but did not say which controller it is.');
+      enrolled = {
+        kind: 'standard',
+        sshHost,
+        serverId,
+        controllerId: outcome.controllerId,
+        workspaceId,
+        name: prepared.hostname,
+        base,
+        dataDir: outcome.dataDir,
+        // Known before the service is installed, so a failure part-way, or
+        // Console stopping, still leaves a record that names the unit to remove.
+        unit: standardUnitName(outcome.dataDir),
+        node: prepared.execPath,
+        installedVersion: release.version,
+        enrolledAt: new Date(this.deps.now()).toISOString(),
+      };
+      await this.deps.records.set(enrolled);
+      if (!posix.isAbsolute(outcome.dataDir))
+        throw new Error(
+          `The controller did not say which folder it enrolled in, so its service can't be named.`
+        );
       this.setPhase(sshHost, serverId, { kind: 'installing', step: 'Starting the controller…' });
       const service = parseLast(
         await shell.script(INSTALL_SERVICE_SCRIPT, [
@@ -537,8 +558,10 @@ export class HostControllerService {
         (value) => installServiceResultSchema.parse(value)
       );
       if (!service.ok) throw new Error(`The service could not be installed: ${service.reason}`);
-      enrolled.unit = service.unit;
-      await this.deps.records.set(enrolled);
+      if (service.unit !== enrolled.unit)
+        throw new Error(
+          `The controller installed its service as ${service.unit}, not the ${enrolled.unit} Console expected.`
+        );
       await this.waitUntilUp(enrolled);
       this.deps.log.info('Installed the standard agent controller on an SSH host', {
         sshHost,
@@ -548,8 +571,26 @@ export class HostControllerService {
         unit: enrolled.unit,
       });
     } catch (error) {
-      await this.abandon(shell, enrolled);
+      if (enrolled) await this.abandon(shell, enrolled);
+      else await this.removeUnenrolled(shell, base, packageDir);
       throw error;
+    }
+  }
+
+  /**
+   * Before enrolling, a standard install has written only its package: that
+   * goes, and the base folder with it when nothing else is left there.
+   */
+  private async removeUnenrolled(shell: HostShell, base: string, packageDir: string) {
+    try {
+      await shell.script(STANDARD_STOP_SCRIPT, [
+        JSON.stringify({ unit: null, dataDir: packageDir, base, wipe: true }),
+      ]);
+    } catch (error) {
+      this.deps.log.warn('Could not remove a standard install that did not enroll', {
+        base,
+        error: message(error),
+      });
     }
   }
 
@@ -697,10 +738,16 @@ export class HostControllerService {
         controllerId: record.controllerId,
       });
     });
-    await this.enable(sshHost, serverId, record.workspaceId, {
-      useConsoleController:
-        record.kind === 'console' && (record.reason === 'chosen' || record.reason === 'dev_build'),
-    });
+    // The same way it was before: its own controller stays its own, with the
+    // reason it had, and a standard one is installed the standard way again.
+    await this.enable(
+      sshHost,
+      serverId,
+      record.workspaceId,
+      record.kind === 'console'
+        ? { useConsoleController: true, reason: record.reason ?? 'installed_before' }
+        : { useConsoleController: false }
+    );
   }
 
   /**
@@ -717,7 +764,14 @@ export class HostControllerService {
         `${sshHost} runs ${moved.join(', ')} as managed agents for this Console, so it cannot be removed yet. Delete those agents first.`,
         moved
       );
-    for (const record of records) await this.disable(sshHost, record.serverId, { force: true });
+    // A host can hold two records for a server (a standard install, and this
+    // Console's own controller set up again beside it from an older Console),
+    // and `all()` shows one at a time: go on until none is left.
+    for (let round = 0; round < 3; round++) {
+      const left = (await this.deps.records.all()).filter((record) => record.sshHost === sshHost);
+      if (left.length === 0) return;
+      for (const record of left) await this.disable(sshHost, record.serverId, { force: true });
+    }
   }
 
   /** The release the server names, or null, with a server that can't be asked read as naming none. */
@@ -917,6 +971,18 @@ export function consoleControllerReason(
   if (!prepared.npm) return 'no_npm';
   return null;
 }
+
+/**
+ * The user unit the controller's `install-service` names a standard
+ * install's service: a hash of its data folder (`serviceIdentity` in the
+ * controller, pinned by `service-unit-vectors.json`), without `.service`.
+ */
+export function standardUnitName(dataDir: string): string {
+  return `switch-agent-controller-${createHash('sha256').update(dataDir).digest('hex').slice(0, 8)}`;
+}
+
+/** The versions a controller release has: `x.y.z` or `x.y.z-<dot-separated identifiers>`. */
+const RELEASE_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
 
 /** The CLI a standard install runs, through its releases folder's `current`. */
 function standardCli(dataDir: string): string {

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { MovedAgentsHereError } from '@shared/core/agent-migration/agent-migration';
 import type { HostControllerStateEvent } from '@shared/core/host-controllers/host-controllers';
@@ -10,6 +11,7 @@ import {
   type OfferedRelease,
   STANDARD_START_TIMEOUT_MS,
   serverUrlProblem,
+  standardUnitName,
 } from './host-controller-service';
 import {
   ENROLL_SCRIPT,
@@ -62,6 +64,8 @@ let release: OfferedRelease | null;
 let online: boolean;
 let devBuild: boolean;
 let clock: number;
+/** A record of this Console's controller that a standard one hides, until that one goes. */
+let shadowed: ConsoleHostRecord | null;
 
 const RELEASE: OfferedRelease = {
   version: '0.33.4-dev.1002.ga99bd0c',
@@ -70,6 +74,7 @@ const RELEASE: OfferedRelease = {
 };
 const BASE = `~/.local/state/switch/agent-controller/server-${SERVER}`;
 const PLACED = `/home/ada/.local/state/switch/agent-controller/server-${SERVER}/workspace-controllers/switch.example.com/workspace-${WORKSPACE}`;
+const UNIT = standardUnitName(PLACED);
 const CLI = `/home/ada/.local/state/switch/agent-controller/server-${SERVER}/package-${RELEASE.version}/lib/node_modules/switch-agent-controller/cli.mjs`;
 
 function fakeShell(): HostShell {
@@ -137,7 +142,7 @@ function fakeShell(): HostShell {
           host.running = true;
           return JSON.stringify({ pid: 4242 });
         case 'status':
-          if (parsed.unit === 'switch-agent-controller-1a2b3c4d.service')
+          if (parsed.unit === `${UNIT}.service`)
             return JSON.stringify({
               running: host.standardState === 'running',
               state: host.standardState === 'running' ? 'active' : 'failed',
@@ -182,6 +187,10 @@ function deps(): HostControllerDeps {
       delete: async (sshHost, serverId, kind) => {
         calls.push(`forget ${kind}`);
         records.delete(`${sshHost}|${serverId}`);
+        if (kind === 'standard' && shadowed) {
+          records.set(`${sshHost}|${serverId}`, shadowed);
+          shadowed = null;
+        }
       },
     },
     management: {
@@ -231,7 +240,7 @@ beforeEach(() => {
     platform: 'linux',
     npm: true,
     installRelease: { ok: true, cli: CLI },
-    installService: { ok: true, unit: 'switch-agent-controller-1a2b3c4d' },
+    installService: { ok: true, unit: UNIT },
     standardState: 'running',
   };
   calls = [];
@@ -245,6 +254,7 @@ beforeEach(() => {
   online = true;
   devBuild = false;
   clock = Date.parse('2026-10-01T00:00:00Z');
+  shadowed = null;
 });
 
 describe('making an SSH host a machine', () => {
@@ -586,7 +596,10 @@ describe('the standard install', () => {
     host.enroll = { ok: true, controllerId: 'controller-7', dataDir: PLACED };
   });
 
-  it('installs the release the server names with this Console’s bundle, enrolls and installs the service from it, and waits until it is online', async () => {
+  const PACKAGE = `${BASE}/package-${RELEASE.version}`;
+  const upload = `upload /home/ada/.local/state/switch/sdk-host/agent-controller-${HASH}.mjs.tmp`;
+
+  it('installs the release the server names with this Console’s bundle, records it with its unit as soon as it enrolls, installs the service, and waits until it is online', async () => {
     online = false;
     let reads = 0;
     const service = new HostControllerService({
@@ -604,20 +617,20 @@ describe('the standard install', () => {
     expect(calls).toEqual([
       'release',
       'prepare',
-      `upload /home/ada/.local/state/switch/sdk-host/agent-controller-${HASH}.mjs.tmp`,
+      upload,
       'rename',
       'install-release',
       'code',
       'enroll',
-      'install-service',
       'record',
+      'install-service',
       'status',
       'status',
     ]);
     expect(options['install-release']).toEqual({
       node: '/usr/bin/node',
       bootstrap: `/home/ada/.local/state/switch/sdk-host/agent-controller-${HASH}.mjs`,
-      prefix: `${BASE}/package-${RELEASE.version}`,
+      prefix: PACKAGE,
       version: RELEASE.version,
       url: RELEASE.url,
       sha256: RELEASE.sha256,
@@ -637,11 +650,24 @@ describe('the standard install', () => {
       name: 'build-box.internal',
       base: BASE,
       dataDir: PLACED,
-      unit: 'switch-agent-controller-1a2b3c4d',
+      unit: UNIT,
       node: '/usr/bin/node',
       installedVersion: RELEASE.version,
       enrolledAt: '2026-10-01T00:00:00.000Z',
     });
+  });
+
+  it('names the unit as the controller does, from the shared vectors', async () => {
+    const { vectors } = JSON.parse(
+      readFileSync(
+        new URL(
+          '../../../../../../packages/agent-controller/src/testing/service-unit-vectors.json',
+          import.meta.url
+        ),
+        'utf8'
+      )
+    ) as { vectors: { dataDir: string; unit: string }[] };
+    for (const vector of vectors) expect(standardUnitName(vector.dataDir)).toBe(vector.unit);
   });
 
   it.each([
@@ -659,40 +685,79 @@ describe('the standard install', () => {
     }
   );
 
-  it('installs this Console’s controller when the person asks for it, without asking for the release; on a development build that is said as such', async () => {
+  it('installs this Console’s controller when the person asks for it, without asking for the release', async () => {
     await new HostControllerService(deps()).enable(HOST, SERVER, WORKSPACE, {
       useConsoleController: true,
     });
     expect(calls).not.toContain('release');
     expect(records.get(`${HOST}|${SERVER}`)).toMatchObject({ kind: 'console', reason: 'chosen' });
-    records.clear();
+  });
+
+  it('on a development build, takes not being asked as this Console’s controller, and installs the standard one only when unticked', async () => {
     devBuild = true;
-    await new HostControllerService(deps()).enable(HOST, SERVER, WORKSPACE, {
-      useConsoleController: true,
-    });
+    await new HostControllerService(deps()).enable(HOST, SERVER, WORKSPACE);
+    expect(calls).not.toContain('release');
     expect(records.get(`${HOST}|${SERVER}`)).toMatchObject({
       kind: 'console',
       reason: 'dev_build',
     });
+    records.clear();
+    calls = [];
+    await new HostControllerService(deps()).enable(HOST, SERVER, WORKSPACE, {
+      useConsoleController: false,
+    });
+    expect(records.get(`${HOST}|${SERVER}`)).toMatchObject({ kind: 'standard' });
   });
 
-  it('falls back once, as install_failed, when the release cannot be installed, with nothing enrolled to undo', async () => {
+  it('removes the package and falls back once, as install_failed, when the release cannot be installed or the host is refused', async () => {
     host.installRelease = { ok: false, reason: 'has SHA-256 0000, not the one Switch named' };
     await new HostControllerService(deps()).enable(HOST, SERVER, WORKSPACE);
     expect(calls).toEqual([
       'release',
       'prepare',
-      `upload /home/ada/.local/state/switch/sdk-host/agent-controller-${HASH}.mjs.tmp`,
+      upload,
       'rename',
       'install-release',
+      'standard-stop',
       'code',
       'enroll',
       'record',
       'start',
     ]);
+    expect(options['standard-stop']).toEqual({
+      unit: null,
+      dataDir: PACKAGE,
+      base: BASE,
+      wipe: true,
+    });
     expect(records.get(`${HOST}|${SERVER}`)).toMatchObject({
       kind: 'console',
       reason: 'install_failed',
+    });
+
+    records.clear();
+    calls = [];
+    host.installRelease = { ok: true, cli: CLI };
+    host.enroll = { ok: false, reason: 'The enrollment code is invalid or expired.' };
+    await expect(new HostControllerService(deps()).enable(HOST, SERVER, WORKSPACE)).rejects.toThrow(
+      /could not be enrolled/
+    );
+    expect(calls.slice(0, 8)).toEqual([
+      'release',
+      'prepare',
+      upload,
+      'rename',
+      'install-release',
+      'code',
+      'enroll',
+      'standard-stop',
+    ]);
+    expect(calls).not.toContain('revoke');
+    expect(options['standard-stop']).toEqual({
+      unit: null,
+      dataDir: PACKAGE,
+      base: BASE,
+      wipe: true,
     });
   });
 
@@ -701,23 +766,30 @@ describe('the standard install', () => {
       'the service cannot be installed',
       (): void => void (host.installService = { ok: false, reason: 'no systemd user manager' }),
     ],
+    [
+      'the service comes up under another name',
+      (): void =>
+        void (host.installService = { ok: true, unit: 'switch-agent-controller-ffffffff' }),
+    ],
     ['the service fails', (): void => void (host.standardState = 'failed')],
     ['it never comes online', (): void => void (online = false)],
   ] as const)(
-    'revokes and removes what it enrolled when %s, then falls back',
+    'revokes it and removes its unit by the name it recorded when %s, then falls back',
     async (_why, arrange) => {
       arrange();
       await new HostControllerService(deps()).enable(HOST, SERVER, WORKSPACE);
-      const cleanup = calls.slice(
-        calls.indexOf('install-service') + 1,
-        calls.indexOf('code', calls.indexOf('install-service'))
-      );
-      expect(cleanup.filter((call) => call !== 'record' && call !== 'status')).toEqual([
+      const after = calls.slice(calls.indexOf('install-service') + 1);
+      expect(after.slice(after.indexOf('revoke'), after.indexOf('revoke') + 3)).toEqual([
         'revoke',
         'standard-stop',
         'forget standard',
       ]);
-      expect(options['standard-stop']).toMatchObject({ dataDir: PLACED, base: BASE, wipe: true });
+      expect(options['standard-stop']).toEqual({
+        unit: UNIT,
+        dataDir: PLACED,
+        base: BASE,
+        wipe: true,
+      });
       expect(records.get(`${HOST}|${SERVER}`)).toMatchObject({
         kind: 'console',
         reason: 'install_failed',
@@ -729,29 +801,50 @@ describe('the standard install', () => {
     }
   );
 
-  it('is never outdated, restarts by its unit without redeploying, reads its key through current, and is tidied once', async () => {
+  it('is never outdated, so healing never redeploys it', async () => {
     const service = new HostControllerService(deps());
     await service.enable(HOST, SERVER, WORKSPACE);
-    const record = records.get(`${HOST}|${SERVER}`)!;
-    expect(await service.outdated(record)).toBe(false);
+    expect(await service.outdated(records.get(`${HOST}|${SERVER}`)!)).toBe(false);
+  });
 
+  it('is restarted by its unit, without redeploying', async () => {
+    const service = new HostControllerService(deps());
+    await service.enable(HOST, SERVER, WORKSPACE);
+    calls = [];
+    await service.restart(HOST, SERVER);
+    expect(calls).toEqual(['standard-restart']);
+    expect(options['standard-restart']).toEqual({ unit: UNIT });
+  });
+
+  it('has its key read through current', async () => {
+    const service = new HostControllerService(deps());
+    await service.enable(HOST, SERVER, WORKSPACE);
+    await service.sealingPublicKey(records.get(`${HOST}|${SERVER}`)!);
+    expect(options['sealing-key']).toEqual({
+      node: '/usr/bin/node',
+      bundle: `${PLACED}/releases/current/lib/node_modules/switch-agent-controller/cli.mjs`,
+      dataDir: PLACED,
+    });
+  });
+
+  it('has its spare packages tidied once, and says it runs the standard controller', async () => {
+    const service = new HostControllerService(deps());
+    await service.enable(HOST, SERVER, WORKSPACE);
     calls = [];
     await service.overview(HOST, SERVER, WORKSPACE);
     const overview = await service.overview(HOST, SERVER, WORKSPACE);
     expect(calls.filter((call) => call === 'prune')).toEqual(['prune']);
     expect(options.prune).toEqual({ base: BASE });
     expect(overview.runs).toEqual({ kind: 'standard', installedVersion: RELEASE.version });
+  });
 
-    calls = [];
-    await service.restart(HOST, SERVER);
-    expect(calls).toEqual(['standard-restart']);
-    expect(options['standard-restart']).toEqual({ unit: 'switch-agent-controller-1a2b3c4d' });
-
-    await service.sealingPublicKey(record);
-    expect(options['sealing-key']).toEqual({
-      node: '/usr/bin/node',
-      bundle: `${PLACED}/releases/current/lib/node_modules/switch-agent-controller/cli.mjs`,
-      dataDir: PLACED,
+  it('refuses a release version that is not one before it goes into a path', async () => {
+    release = { ...RELEASE, version: '../../etc' };
+    await new HostControllerService(deps()).enable(HOST, SERVER, WORKSPACE);
+    expect(calls).not.toContain('install-release');
+    expect(records.get(`${HOST}|${SERVER}`)).toMatchObject({
+      kind: 'console',
+      reason: 'install_failed',
     });
   });
 
@@ -762,17 +855,49 @@ describe('the standard install', () => {
     await service.disable(HOST, SERVER, { force: false });
     expect(calls).toEqual(['revoke', 'standard-stop', 'forget standard']);
     expect(options['standard-stop']).toEqual({
-      unit: 'switch-agent-controller-1a2b3c4d',
+      unit: UNIT,
       dataDir: PLACED,
       base: BASE,
       wipe: true,
     });
   });
 
-  it('enrolls a host that chose this Console’s controller again the same way', async () => {
+  it('when the host is removed, turns off this Console’s controller left beside it too', async () => {
+    const service = new HostControllerService(deps());
+    await service.enable(HOST, SERVER, WORKSPACE);
+    shadowed = {
+      kind: 'console',
+      sshHost: HOST,
+      serverId: SERVER,
+      controllerId: 'controller-old',
+      workspaceId: WORKSPACE,
+      name: 'build-box.internal',
+      supervision: 'systemd',
+      dataDir: DATA_DIR,
+      bundle: `/home/ada/.local/state/switch/sdk-host/agent-controller-${HASH}.mjs`,
+      sharedHost: '/home/ada/.local/state/switch/sdk-host/shared-host-b.mjs',
+      node: '/usr/bin/node',
+      path: '/usr/bin',
+      enrolledAt: '2026-10-02T00:00:00.000Z',
+    };
+    calls = [];
+    await service.forgetHost(HOST);
+    expect(calls).toEqual([
+      'revoke',
+      'standard-stop',
+      'forget standard',
+      'revoke',
+      'stop',
+      'forget console',
+    ]);
+    expect(records.size).toBe(0);
+  });
+
+  it('enrolls a host again the way it was: this Console’s controller keeps its reason, on any build', async () => {
     const service = new HostControllerService(deps());
     await service.enable(HOST, SERVER, WORKSPACE, { useConsoleController: true });
-    online = false;
+    const record = records.get(`${HOST}|${SERVER}`) as ConsoleHostRecord;
+    records.set(`${HOST}|${SERVER}`, { ...record, reason: undefined });
     let first = true;
     const again = new HostControllerService({
       ...deps(),
@@ -787,7 +912,10 @@ describe('the standard install', () => {
     calls = [];
     await again.enrollAgain(HOST, SERVER);
     expect(calls).not.toContain('install-release');
-    expect(records.get(`${HOST}|${SERVER}`)).toMatchObject({ kind: 'console', reason: 'chosen' });
+    expect(records.get(`${HOST}|${SERVER}`)).toMatchObject({
+      kind: 'console',
+      reason: 'installed_before',
+    });
   });
 });
 
