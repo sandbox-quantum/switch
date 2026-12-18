@@ -7,6 +7,7 @@
 import { DEFAULT_SKILL_LIMITS } from '@switch-console/chat-ui/model/skill-files';
 import { Dialog } from '@switch-console/chat-ui/primitives/dialog';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { observable, runInAction } from 'mobx';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -44,7 +45,18 @@ const rpcMock = vi.hoisted(() => ({
 }));
 const workspaceAdmin = vi.hoisted(() => ({ value: false }));
 const showModal = vi.hoisted(() => vi.fn());
-const navigate = vi.hoisted(() => vi.fn());
+const navBox = vi.hoisted(() => ({
+  current: null as { params: Record<string, unknown> } | null,
+}));
+const navigate = vi.hoisted(() =>
+  vi.fn((viewId: string, params?: Record<string, unknown>) => {
+    if (viewId === 'library' && params && navBox.current) {
+      runInAction(() => {
+        navBox.current!.params = params;
+      });
+    }
+  })
+);
 const toastMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@renderer/lib/ipc', () => ({
@@ -52,13 +64,48 @@ vi.mock('@renderer/lib/ipc', () => ({
   rpc: { workspaces: rpcMock },
 }));
 vi.mock('@renderer/features/switch-servers/workspace-admin', () => ({
+  administersWorkspaceInScope: () => workspaceAdmin.value,
   passesTenantAdminInScope: () => workspaceAdmin.value,
 }));
 vi.mock('@renderer/lib/layout/navigation-provider', () => ({
   useNavigate: () => ({ navigate }),
+  useParams: () => ({ params: navBox.current ? navBox.current.params : {} }),
+}));
+vi.mock('@renderer/lib/hooks/useFeatureFlags', () => ({
+  useFeatureFlags: () => ({ skills: true }),
+}));
+vi.mock('@renderer/lib/hooks/useTheme', () => ({
+  useTheme: () => ({ effectiveTheme: 'emlight' }),
+}));
+vi.mock('@renderer/features/switch-rooms/open-room', () => ({ openRoom: async () => {} }));
+vi.mock('@renderer/features/switch-servers/use-listed-rooms', () => ({
+  useReadableRoomsInWorkspace: () => [],
+}));
+vi.mock('@renderer/features/switch-servers/switch-rooms-store', () => ({
+  switchRoomsStore: {
+    roomPermissions: () => ({ canWrite: true, canManage: true, canUnlink: true }),
+  },
+}));
+vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
+  workspacesStore: { idOnServerInScope: () => 'ws', serverIdFor: () => 'srv', activeId: 'ws' },
+}));
+vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
+  switchServersStore: {
+    servers: [{ id: 'srv', name: 'Server', managed: false }],
+    statusFor: () => ({
+      connected: true,
+      user: {
+        id: 'me',
+        server: {
+          contracts: { 'gateway-api': { speaks: 20, accepts: 1 } },
+        },
+      },
+    }),
+  },
 }));
 vi.mock('@renderer/lib/modal/modal-provider', () => ({
   useShowModal: (id: string) => (args: unknown) => showModal(id, args),
+  showModal: vi.fn(),
 }));
 vi.mock('@renderer/lib/modal/use-close-guard', () => ({ useCloseGuard: () => {} }));
 vi.mock('@renderer/lib/hooks/use-toast', () => ({ toast: toastMock }));
@@ -67,6 +114,7 @@ vi.mock('@renderer/features/managed-agents/use-managed-agents', () => ({
   useManagedAgents: () => ({ data: managedAgents.list, isPending: false, isError: false }),
 }));
 
+import { libraryView } from '@renderer/features/library/library-view';
 import { AttachSkillModal } from '@renderer/features/library/skill-attach-dialog';
 import { SkillsPanel } from '@renderer/features/library/skills-panel';
 import { AgentSkillsTab } from '@renderer/features/managed-agents/agent-skills-tab';
@@ -860,42 +908,45 @@ describe('sticky save bar on own skill', () => {
     );
   });
 
-  it('preserves skills list search text when controlled across opening a skill and returning', async () => {
-    const { useState } = await import('react');
-    rpcMock.listSkills.mockResolvedValue([skill({ id: 'sk-1', title: 'Release notes' })]);
-    rpcMock.getSkill.mockResolvedValue(skill({ id: 'sk-1', title: 'Release notes' }));
-    function Host() {
-      const [openId, setOpenId] = useState<string | null>(null);
-      const [query, setQuery] = useState('');
-      return (
-        <div>
-          <button type="button" onClick={() => setOpenId(openId ? null : 'sk-1')}>
-            Toggle skill
-          </button>
-          <SkillsPanel
-            serverId="srv"
-            workspaceId="ws"
-            skillId={openId}
-            createNonce={0}
-            sharing
-            query={query}
-            onQueryChange={setQuery}
-          />
-        </div>
-      );
-    }
-    await mount(<Host />);
+  it('preserves skills list search text across opening a skill and clicking ‹ Skills', async () => {
+    const repoHealth = skill({ id: 'sk-repo', slug: 'repo-health', title: 'Repo Health' });
+    const releaseNotes = skill({ id: 'sk-rel', slug: 'release-notes', title: 'Release notes' });
+    rpcMock.listSkills.mockResolvedValue([repoHealth, releaseNotes]);
+    rpcMock.getSkill.mockResolvedValue(repoHealth);
+    navBox.current = observable({
+      params: { serverId: 'srv', kind: 'skills' } as Record<string, unknown>,
+    });
+    const LibraryPanel = libraryView.MainPanel;
+    await mount(<LibraryPanel />);
+
     const search = container.querySelector<HTMLInputElement>(
       'input[placeholder="Search skills…"]'
     )!;
-    await setInputValue(search, 'Release');
-    expect(search.value).toBe('Release');
-    await act(async () => button('Toggle skill')?.click());
+    await setInputValue(search, 'repo');
+    expect(search.value).toBe('repo');
+    expect(container.textContent).toContain('Repo Health');
+    expect(container.textContent).not.toContain('Release notes');
+
+    // Open the skill via its real card button, then return via the real ‹ Skills back button.
+    const repoCard = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open Repo Health"]'
+    );
+    expect(repoCard).not.toBeNull();
+    await act(async () => repoCard!.click());
     await act(async () => {});
-    await act(async () => button('Toggle skill')?.click());
+    expect(navBox.current.params.skillId).toBe('sk-repo');
+
+    const backButton = button('Skills');
+    expect(backButton).toBeDefined();
+    await act(async () => backButton!.click());
     await act(async () => {});
+    expect(navBox.current.params.skillId).toBeUndefined();
+
     expect(
       container.querySelector<HTMLInputElement>('input[placeholder="Search skills…"]')?.value
-    ).toBe('Release');
+    ).toBe('repo');
+    expect(container.textContent).toContain('Repo Health');
+    expect(container.textContent).not.toContain('Release notes');
+    navBox.current = null;
   });
 });

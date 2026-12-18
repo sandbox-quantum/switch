@@ -384,6 +384,8 @@ const LibraryPanel = observer(function LibraryPanel() {
               sharing={skillsSharingSupported}
               mineOnly={filter.mineOnly}
               onMineOnlyChange={(mineOnly) => setFilter({ ...filter, mineOnly })}
+              query={skillQuery}
+              onQueryChange={setSkillQuery}
               fromAgent={fromAgent}
             />
           ) : onTypes ? (
