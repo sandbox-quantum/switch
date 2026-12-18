@@ -10,6 +10,7 @@ import {
 } from '@sandboxaq/switch-agent-runtime';
 import type { SwitchIdentity } from '@sandboxaq/switch-agent-runtime/hosted';
 import { z } from 'zod';
+import { withoutProviderTag } from '../adapter';
 import { isProcessAlive } from '../process-alive';
 import { secretInstantNow } from '../sealed-secret';
 import {
@@ -2271,7 +2272,7 @@ export async function runAgentHost(
                   startFailures.delete(sessionId);
                   startFailures.set(sessionId, {
                     kind,
-                    detail: error.failure,
+                    detail: withoutProviderTag(error.failure),
                     at: new Date().toISOString(),
                   });
                   reportStartFailure();

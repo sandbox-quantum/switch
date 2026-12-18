@@ -3225,7 +3225,8 @@ it('keeps a message whose session cannot start, tells the room once in plain wor
   paths.root = root;
   const config = await spawning(root);
   const hosts = sessionHosts();
-  hosts.fail = SIGN_IN;
+  // As a provider error reads: its log tag never reaches the owner's page.
+  hosts.fail = `[codex:3f1c] ${SIGN_IN}`;
   hosts.failKind = 'no_login';
   const calls = switchOperations({ owner: 'ada' });
   const error = vi.spyOn(console, 'error').mockImplementation(() => {});
