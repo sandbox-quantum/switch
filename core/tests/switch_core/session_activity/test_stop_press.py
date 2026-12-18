@@ -103,13 +103,16 @@ def _press(turn_id: str = "turn-1", message_ref: str = STATUS_POST):
     )
 
 
-def _target(room: str, running: str | None = "turn-1") -> StopTarget:
+def _target(
+    room: str, running: str | None = "turn-1", background: str | None = None
+) -> StopTarget:
     return StopTarget(
         agent_id=AGENT,
         session_id=SESSION,
         room_id=room,
         thread_id="sw_asked",
         running_turn_id=running,
+        background_turn_id=background,
     )
 
 
@@ -134,6 +137,24 @@ async def test_a_press_is_relayed_to_the_session_as_an_interrupt(service, people
         "messageId": None,
     }
     assert "asked the agent to stop" in platform.told[0]
+
+
+async def test_a_press_on_a_turn_still_at_work_in_the_background_is_relayed(
+    service, people, room
+):
+    registry = AgentConnectionRegistry()
+    conn = _watching(registry)
+    bridge, platform = _bridge(
+        service,
+        registry,
+        _target(room, running=None, background="turn-1"),
+        people.owner,
+    )
+
+    await bridge._handle_inbound_interaction(_press())
+
+    [command] = conn.session_commands
+    assert command["body"] == {"type": "turn.interrupt", "turnId": "current"}
 
 
 async def test_a_stop_says_nothing_more_where_the_status_shows_it(

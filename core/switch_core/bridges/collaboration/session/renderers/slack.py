@@ -1342,7 +1342,9 @@ def render_activity_plan(
     # bytes that must survive whatever trimming the steps need, and a message
     # that dropped its stop button to make room for one more step line would
     # have traded the only thing on it a reader can act on.
-    control = _interrupt_block(interrupt_turn_id, turn, STREAM_SLOTS[len(blocks)])
+    control = _interrupt_block(
+        interrupt_turn_id, items, turn, STREAM_SLOTS[len(blocks)]
+    )
     if control is not None:
         blocks.append(control)
     return SlackMessage(text=escape_mrkdwn(blocks[0]["title"]), blocks=blocks)
@@ -1377,7 +1379,9 @@ def render_left_status(
     ]
     blocks = [plan]
     _fit_details(blocks, _MAX_POST_BYTES)
-    control = _interrupt_block(interrupt_turn_id, turn, STREAM_SLOTS[len(blocks)])
+    control = _interrupt_block(
+        interrupt_turn_id, items, turn, STREAM_SLOTS[len(blocks)]
+    )
     if control is not None:
         blocks.append(control)
     return SlackMessage(text=escape_mrkdwn(plan["title"]), blocks=blocks)
@@ -1436,7 +1440,7 @@ def render_activity_stream(
     _fit_details(blocks, _MAX_STREAM_BYTES)
     title = blocks[0]["title"]
     slot = STREAM_SLOTS[len(blocks)]
-    control = _interrupt_block(interrupt_turn_id, turn, slot)
+    control = _interrupt_block(interrupt_turn_id, items, turn, slot)
     if control is None:
         return StreamedActivity(
             title=title, blocks=blocks, spent_control=_spent_control(slot)
@@ -1487,14 +1491,15 @@ def _live(items: list[Item], turn: TurnUpsert) -> bool:
 
 
 def _interrupt_block(
-    interrupt_turn_id: str | None, turn: TurnUpsert, block_id: str
+    interrupt_turn_id: str | None, items: list[Item], turn: TurnUpsert, block_id: str
 ) -> dict[str, Any] | None:
     """The stop control, or None where there is nothing for it to stop.
 
     Three things have to hold before it is drawn, and each removes it on its
-    own. There has to be a running turn to name — a session between turns has
-    nothing to interrupt, and a button that can only be refused is worse than no
-    button. The message's own turn has to be unfinished — a reader scrolling
+    own. There has to be a turn to name: a running one, or one whose work runs
+    on in the background — a session with neither has nothing to interrupt, and
+    a button that can only be refused is worse than no button. The message's
+    own turn has to be unfinished or still at work in the background — a reader scrolling
     past yesterday's turn is not offered a control over today's work, whatever
     is running now. And the caller has to have found the session interruptible
     at all; a session whose provider cannot be interrupted never gets one.
@@ -1523,7 +1528,9 @@ def _interrupt_block(
     stream and in an ordinary post, and a stream accepts one replacing the other
     under the same `block_id`, which is what a turn leaving the queue does.
     """
-    if interrupt_turn_id is None or turn.status in TURN_ENDED:
+    # A turn that ended with work still running in the background keeps it:
+    # stopping stops the turn and all of that work.
+    if interrupt_turn_id is None or not _live(items, turn):
         return None
     button = {
         "type": "button",

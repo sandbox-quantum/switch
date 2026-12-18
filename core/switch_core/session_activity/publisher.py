@@ -203,6 +203,9 @@ class StopTarget:
     thread_id: str | None
     # The session's running turn now, which the pressed control must still name.
     running_turn_id: str | None
+    # The message's own turn while work it started runs on in the background
+    # after it ended: its control names it, and a press stops that work.
+    background_turn_id: str | None
 
 
 @dataclass
@@ -1751,8 +1754,18 @@ class AgentSessionActivityPublisher:
         open_kinds: set[str],
     ) -> tuple[TurnActivity, str]:
         """What a status on the agent's posts draws, and the state it is
-        redrawn on a change of."""
-        interrupt_turn_id = None if view.ended else running
+        redrawn on a change of.
+
+        Its stop control stays while the turn's work runs on in the
+        background after the turn ended, naming the turn: stopping stops
+        the turn and all of that work."""
+        interrupt_turn_id = (
+            running
+            if not view.ended
+            else running or view.row.turn_id
+            if view.in_background
+            else None
+        )
         elapsed = view.elapsed_seconds(now)
         awaiting: Literal["approval", "answer"] | None = (
             "approval"
@@ -2851,6 +2864,9 @@ class AgentSessionActivityPublisher:
             room_id=view.row.room_id,
             thread_id=view.row.thread_id,
             running_turn_id=running,
+            background_turn_id=view.row.turn_id
+            if view.ended and view.in_background
+            else None,
         )
 
     async def _turn_at(

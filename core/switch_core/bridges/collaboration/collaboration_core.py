@@ -5435,8 +5435,12 @@ class CollaborationCore:
             )
             return
         if (
-            target.running_turn_id is None
-            or target.running_turn_id != interaction.value
+            interaction.value
+            not in (
+                target.running_turn_id,
+                target.background_turn_id,
+            )
+            or interaction.value is None
         ):
             await tell(
                 "The agent had already finished that work, so nothing was stopped."
