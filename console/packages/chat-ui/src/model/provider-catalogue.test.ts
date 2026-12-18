@@ -344,6 +344,23 @@ describe('loginHint', () => {
       '~/.local/share/opencode/auth.json'
     );
     expect(loginHint('antigravity', 'Antigravity', 'auth-json', 'key')).toContain('acp_token.json');
+    expect(loginHint('muse', 'Muse Code', 'auth-json', 'key')).toContain(
+      'Meta account (`muse login`): `~/.config/muse/auth.json`'
+    );
+  });
+
+  it('names what Muse Code signs in with: a Meta account, or a Meta API key in META_API_KEY', () => {
+    expect(providerLoginKinds(s('muse'), false)).toEqual([
+      { value: 'api-key', label: 'Meta API key' },
+      { value: 'auth-json', label: 'Sign-in file' },
+    ]);
+    const key = loginHint('muse', 'Muse Code', 'api-key', 'key');
+    expect(key).toContain('Meta API key');
+    expect(key).toContain('META_API_KEY');
+    expect(key).not.toContain('Muse Code API key');
+    const browser = loginHint('muse', 'Muse Code', 'browser', 'key');
+    expect(browser).toContain('Meta account');
+    expect(browser).not.toContain('Muse Code account');
   });
 
   it("tells Qwen Code's key form Qwen OAuth has ended, and where Qwen models are when it takes an endpoint", () => {
