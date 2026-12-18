@@ -205,7 +205,7 @@ const API_KEY_HINTS: Record<string, string> = {
   cline: 'Paste a Cline API key, made in your Cline account at app.cline.bot.',
   kiro: 'Paste a Kiro API key (ksk_…), made at app.kiro.dev. Only paid Kiro plans (Pro, Pro+, Pro Max and Power) have API keys. A Kiro login already stored on the machine is used instead of the key: run kiro-cli logout there first.',
   'deepseek-harness':
-    'Paste a DeepSeek API key (sk-…), made on platform.deepseek.com under API keys. A key already saved in DeepSeek Harness on the machine (from dsh web) is used instead of this one.',
+    'Paste a DeepSeek API key (sk-…), made on platform.deepseek.com under API keys.',
 };
 
 /** What a provider's model provider key form says above its fields, where it needs saying. */

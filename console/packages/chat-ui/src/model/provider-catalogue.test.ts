@@ -323,7 +323,7 @@ describe('loginHint', () => {
     expect(hint).toContain('kiro-cli logout');
   });
 
-  it('asks DeepSeek Harness for a DeepSeek API key or a model provider key, saying a saved key wins', () => {
+  it('asks DeepSeek Harness for a DeepSeek API key or a model provider key, which beats a saved one', () => {
     expect(providerLoginKinds(s('deepseek-harness'), true)).toEqual([
       { value: 'api-key', label: 'DeepSeek API key' },
       { value: 'model-key', label: 'Model provider key' },
@@ -331,7 +331,8 @@ describe('loginHint', () => {
     expect(providerLoginKinds(s('deepseek-harness'), false, true)).toEqual([]);
     const hint = loginHint('deepseek-harness', 'DeepSeek Harness', 'api-key', 'key');
     expect(hint).toContain('platform.deepseek.com');
-    expect(hint).toContain('used instead of this one');
+    // A key given through Switch wins over one saved in dsh (its sessions read none).
+    expect(hint).not.toContain('used instead of this one');
     expect(loginHint('deepseek-harness', 'DeepSeek Harness', 'model-key', 'key')).toContain(
       'instead of DeepSeek’s own'
     );
