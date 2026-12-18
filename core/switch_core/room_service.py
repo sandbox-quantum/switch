@@ -1285,6 +1285,7 @@ class RoomService:
                         "error": "the platform would not add you to the channel",
                     }
                 )
+                return failures
         await collaboration_core.ensure_external_users_in_room(
             room_id, transport_room_id, [creator.external_user_id]
         )
@@ -1367,18 +1368,23 @@ class RoomService:
                         {creator.external_user_id} if creator is not None else ()
                     ),
                 )
+                missed = {failure["id"] for failure in failures}
                 await collaboration_core.ensure_users_in_room(
-                    room_id, transport_room_id, user_names
+                    room_id,
+                    transport_room_id,
+                    [name for name in user_names if name not in missed],
                 )
             return failures
 
         failures = await cls._add_users_to_channel(
             collaboration_core, external_channel_id, user_names
         )
-        await collaboration_core.ensure_users_in_room(
-            room_id, transport_room_id, user_names
-        )
         missed = {failure["id"] for failure in failures}
+        await collaboration_core.ensure_users_in_room(
+            room_id,
+            transport_room_id,
+            [name for name in user_names if name not in missed],
+        )
         if any(name not in missed for name in user_names):
             return failures
         logger.info(
@@ -2716,6 +2722,10 @@ class RoomService:
         )
         by_id = {resolved[name]: name for name in resolved_names}
         unresolved.extend(by_id.get(fid, fid) for fid in failed_ids)
+        failed = set(failed_ids)
+        resolved_names = [
+            name for name in resolved_names if resolved[name] not in failed
+        ]
         people_before = await self._people_in_room(room.id)
         await collaboration_core.ensure_users_in_room(
             room.id, room.transport_room_id, resolved_names
