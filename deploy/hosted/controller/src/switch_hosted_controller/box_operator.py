@@ -112,7 +112,7 @@ FAILURES = ("name_refused", "policy_refused", "object_refused", "box_map_failed"
 BIND_FAILURES = ("bind_machine_mismatch", "bind_closed", "bind_owner_taken")
 POOL, BIND, UPDATE = "pool", "bind", "update"
 # Where an `update` action (a box moved at its owner's press) stopped: not this machine's live box, the rollout not
-# open to it (paused, stopped, canaries not yet proven, or no pass yet on this target), the box awake, the box changed
+# open to it (paused, stopped, or no pass yet on this target), the box awake, the box changed
 # between the read and the write, an image to move back to that isn't allowed, or the cluster refusing.
 UPDATE_FAILURES = (
     "update_not_mapped",
@@ -167,8 +167,9 @@ class BoxSize:
     memory_limit: str
 
 
-# Box namespaces at most in the update pass's canary list: a handful of test boxes, not a share of everyone.
-MAX_CANARY_BOXES = 50
+# Keys an older `rollout:` block may still have, read and ignored: there are no canary boxes now (every box moves at
+# its next quiet moment, and an owner's Update is offered from publication).
+IGNORED_ROLLOUT_KEYS = ("canary", "canary_needs_core")
 # `rollout.resume`: any short word; a new one lifts a stop.
 RESUME_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 # The longest a moved box may take to come ready after its wake before the rollout stops: a day.
@@ -177,37 +178,35 @@ MAX_READY_WITHIN_S = 24 * 3600.0
 
 @dataclass(frozen=True)
 class RolloutConfig:
-    """The `rollout:` block: whether the update pass is paused, the box namespaces it moves first, how long a moved
-    box may take to come ready after its next wake before the rollout stops, and the update's urgency (the same word
-    Core gets in `HOSTED_BOX_UPDATE`): `critical` moves every asleep box at once, `high` and `low` wait for a canary
-    to prove the image first."""
+    """The `rollout:` block: whether the update pass is paused, how long a moved box may take to come ready after its
+    next wake before the rollout stops, and the update's urgency (the same word Core gets in `HOSTED_BOX_UPDATE`):
+    `critical` moves every asleep box at once with no cap, `high` and `low` under the speed limit. `ignored`: the keys
+    from before it took and ignored (`IGNORED_ROLLOUT_KEYS`)."""
 
     paused: bool = False
-    canary: frozenset[str] = frozenset()
     ready_within_s: float = DEFAULT_READY_WITHIN_S
     urgency: str = "low"
     # How long a box ready on the target must stay ready, without a break, before its wake is proven.
     soak_s: float = DEFAULT_SOAK_S
-    # The stop threshold: this many failed wakes, or this share of the wakes checked if more (a canary's: at once).
+    # The stop threshold: this many failed wakes, or this share of the wakes checked if more.
     stop_after_failures: int = DEFAULT_STOP_AFTER_FAILURES
     stop_failure_share: float = DEFAULT_STOP_FAILURE_SHARE
     # Change it to lift a stop once the cause is dealt with; None: nothing to lift.
     resume: str | None = None
     # The most boxes moved in one pass (a speed limit, not batches).
     max_moves_per_pass: int = DEFAULT_MAX_MOVES_PER_PASS
-    # A canary proves the image only on Core's word (false: readiness and the soak, for a Core from before).
-    canary_needs_core: bool = True
+    ignored: tuple[str, ...] = ()
 
 
 def rollout_config_from(raw: Any) -> RolloutConfig:
-    """`rollout:`, refused whole if anything in it is off. Absent: the pass runs, with no canary boxes."""
+    """`rollout:`, refused whole if anything in it is off. Absent: the pass runs with the defaults. The keys from
+    before canaries went (`IGNORED_ROLLOUT_KEYS`) are taken, whatever they hold, and ignored."""
     if raw is None:
         return RolloutConfig()
     if not isinstance(raw, dict):
         raise ConfigError("rollout must be an object")
     unknown = set(raw) - {
         "paused",
-        "canary",
         "ready_within_s",
         "urgency",
         "soak_s",
@@ -215,23 +214,13 @@ def rollout_config_from(raw: Any) -> RolloutConfig:
         "stop_failure_share",
         "resume",
         "max_moves_per_pass",
-        "canary_needs_core",
+        *IGNORED_ROLLOUT_KEYS,
     }
     if unknown:
         raise ConfigError(f"unknown rollout keys: {sorted(unknown)}")
     paused = raw.get("paused", False)
     if not isinstance(paused, bool):
         raise ConfigError("rollout.paused must be true or false")
-    canary = raw.get("canary", [])
-    if (
-        not isinstance(canary, list)
-        or len(canary) > MAX_CANARY_BOXES
-        or not all(isinstance(ns, str) and KNOWN_BOX_NAMESPACE_RE.fullmatch(ns) for ns in canary)
-        or len(set(canary)) != len(canary)
-    ):
-        raise ConfigError(
-            f"rollout.canary must be a list of at most {MAX_CANARY_BOXES} distinct box namespaces"
-        )
     ready = raw.get("ready_within_s", DEFAULT_READY_WITHIN_S)
     if (
         not isinstance(ready, (int, float))
@@ -263,12 +252,8 @@ def rollout_config_from(raw: Any) -> RolloutConfig:
     moves = raw.get("max_moves_per_pass", DEFAULT_MAX_MOVES_PER_PASS)
     if not isinstance(moves, int) or isinstance(moves, bool) or not 1 <= moves <= 10_000:
         raise ConfigError("rollout.max_moves_per_pass must be a whole number from 1 to 10000")
-    needs_core = raw.get("canary_needs_core", True)
-    if not isinstance(needs_core, bool):
-        raise ConfigError("rollout.canary_needs_core must be true or false")
     return RolloutConfig(
         paused=paused,
-        canary=frozenset(canary),
         ready_within_s=float(ready),
         urgency=urgency,
         soak_s=float(soak),
@@ -276,7 +261,7 @@ def rollout_config_from(raw: Any) -> RolloutConfig:
         stop_failure_share=float(share),
         resume=resume,
         max_moves_per_pass=moves,
-        canary_needs_core=needs_core,
+        ignored=tuple(key for key in IGNORED_ROLLOUT_KEYS if key in raw),
     )
 
 
@@ -693,11 +678,11 @@ MOVABLE_KEY = "rollout_movable"
 # Core refusing the movable list this long (a Core from before left in place, or a list it won't take) raises an
 # ALERT: meanwhile Core stops every box behind, with deadlines counted from publication.
 MOVABLE_REFUSED_ALERT_S = 2 * 3600.0
-# With it go whether the rollout's canaries are proven (`rollout_canaries_passed`), which Core offers an owner's update
-# on, and the configured release names by digest (`image_names`): a Core from before refuses them with the movable
-# list, and they're dropped with it.
+# With it go whether an owner's update is taken now (`rollout_canaries_passed`, a name from when canaries had to prove
+# the target first: Core offers Update on it) and the configured release names by digest (`image_names`): a Core from
+# before refuses them with the movable list, and they're dropped with it.
 CANARIES_KEY = "rollout_canaries_passed"
-# Whether any canary boxes are configured: Core never offers an owner's update without them.
+# Always true: a Core from before offers an owner's update only when both keys are, and there are no canaries now.
 CANARIES_CONFIGURED_KEY = "rollout_canaries_configured"
 # How many boxes a press moved back are held off the target (`Rollout.press_held`), for Core's gauge.
 PRESS_HELD_KEY = "rollout_press_held"
@@ -749,7 +734,7 @@ ROLLOUT_FAILED_PASSES_ALERT = 5
 ROLLOUT_CONFIGMAP = "box-rollout"
 ROLLOUT_KEY = "state"
 # The rest of the progress, beside `state` in the same ConfigMap: how the wakes on the target went (wakes checked and
-# failed, the boxes that failed, the wakes being checked), whether a canary has proven the target, why it stopped, the
+# failed, the boxes that failed, the wakes being checked), why it stopped, the
 # last `rollout.resume` word acted on, and when each moved box woke and whether it came ready. A key of its own because
 # an operator from before refuses `state` with any key it doesn't know; it reads `state` alone and writes it alone, so
 # this key goes when one writes, and a later operator then carries on from `state` as from before. Read leniently:
@@ -854,7 +839,6 @@ def progress_to_json(state: Rollout, now: float, wall: float) -> str:
         {
             "image": state.image,
             "saved_at": wall,
-            "canary_passed": state.canary_passed,
             "checked": state.checked,
             "failures": state.failures,
             "failed": sorted(state.failed)[:MAX_PROGRESS_FAILED],
@@ -872,8 +856,6 @@ def progress_to_json(state: Rollout, now: float, wall: float) -> str:
             "held": state.held,
             "urgency": state.urgency,
             "history": [[image, urgency] for image, urgency in state.history],
-            "gate_age_s": age(state.gate_since),
-            "gate_alerted": state.gate_alerted,
             "checks": {
                 ns: {
                     "awake_age_s": age(c.awake_since),
@@ -934,9 +916,6 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
         aged = _age(value)
         return None if aged is None else now - aged - away
 
-    canary_passed = raw.get("canary_passed", False)
-    if not isinstance(canary_passed, bool):
-        raise ValueError("canary_passed isn't true or false")
     stop_reason = raw.get("stop_reason")
     if stop_reason not in (None, "canary", "failures"):
         raise ValueError("the stop reason is off")
@@ -964,10 +943,6 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
     held = raw.get("held", False)
     if not isinstance(held, bool):
         raise ValueError("held isn't true or false")
-    gate_since = at(raw.get("gate_age_s"))
-    gate_alerted = raw.get("gate_alerted", False)
-    if not isinstance(gate_alerted, bool):
-        raise ValueError("gate_alerted isn't true or false")
     failed = raw.get("failed", [])
     uncounted = raw.get("uncounted", [])
     counted_owners = raw.get("counted_owners", [])
@@ -1043,11 +1018,8 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
     state.movable_refused_alerted = refused_alerted
     # The wakes this progress names are known: any other box awake now woke since, and is checked.
     state.baseline_done = True
-    state.canary_passed = canary_passed
     state.stop_reason = stop_reason if state.stopped is not None else None
     state.resumed = resumed
-    state.gate_since = gate_since
-    state.gate_alerted = gate_alerted
     state.generation = generation
     state.held = held
     state.urgency = urgency
@@ -2116,12 +2088,12 @@ class BoxOperator:
         self._rollout_saved: str | None = None
         self._rollout_version: str | None = None
         self._rollout_failed_passes = 0
+        # The keys from before canaries went have been warned about (`RolloutConfig.ignored`), once per process.
+        self._ignored_said = False
         self._progress_refused_until = 0.0
         self._health: Health | None = None
         self._health_for: str | None = None  # the target image Core's word on health is about
         self._health_refused_until = 0.0
-        # The target Core last said whose the canaries are for.
-        self._canaries_checked_for: str | None = None
         # The (target, generation) Core last echoed back.
         self._generation_told: tuple[str, int] | None = None
         # When Core was last asked, and whether its answer named boxes to move first (then it's asked every few
@@ -2188,7 +2160,7 @@ class BoxOperator:
                     report["rollout"] = self._rollout_summary
                     report[MOVABLE_KEY] = sorted(self._rollout.movable)
                     report[CANARIES_KEY] = self._update_open()
-                    report[CANARIES_CONFIGURED_KEY] = bool(self._config.rollout.canary)
+                    report[CANARIES_CONFIGURED_KEY] = True
                     report[PRESS_HELD_KEY] = len(self._rollout.press_held)
                     names = self.image_names()
                     if names:
@@ -2584,24 +2556,22 @@ class BoxOperator:
         }
 
     def _press_allowed(self) -> bool:
-        """What any move at an owner's press needs, whatever the target: an update pass, canaries configured, and
-        the rollout neither held, paused nor stopped."""
+        """What any move at an owner's press needs, whatever the target: an update pass, and the rollout neither held,
+        paused nor stopped."""
         return (
             self._rollout_kube is not None
-            and bool(self._config.rollout.canary)
             and not self._rollout_held
             and not self._config.rollout.paused
             and self._rollout.stopped is None
         )
 
     def _update_open(self) -> bool:
-        """Whether a box may be moved at its owner's press now: the last update pass ran on the configured target,
-        found its canaries proven (so never with none configured), and the rollout is neither paused, stopped nor
-        held."""
+        """Whether a box may be moved at its owner's press now: the last update pass ran on the configured target (so
+        from publication on), and the rollout is neither paused, stopped nor held."""
         return (
             self._press_allowed()
             and self._rollout.image == self._config.image
-            and self._rollout.canaries_passed
+            and self._rollout.update_open
         )
 
     def update(self, action: ProvisionAction) -> None:
@@ -2637,8 +2607,8 @@ class BoxOperator:
                 action.target_image
             ):
                 # The target moved on after Core began restarting the box: it finishes on the version its owner pressed
-                # for, so long as that's still allowed and the rollout neither paused, stopped, held nor without
-                # canaries, and the newer one is offered after.
+                # for, so long as that's still allowed and the rollout neither paused, stopped nor held, and the newer
+                # one is offered after.
                 if not self._press_allowed():
                     raise ProvisionFailed("update_rollout_closed")
                 image = next(
@@ -2793,10 +2763,12 @@ class BoxOperator:
             if self._rollout_held:
                 self._rollout_summary = None
                 return  # unreadable progress: nothing moves until someone clears it
-            if not rollout.canary_needs_core:
+            if rollout.ignored and not self._ignored_said:
+                self._ignored_said = True
                 logger.warning(
-                    "Box image update: rollout.canary_needs_core is off, so a canary proves the image on readiness"
-                    " alone; turn it back on once Core is upgraded."
+                    "Box image update: rollout.%s ignored: there are no canary boxes now, and every box moves at its"
+                    " next quiet moment. Remove it from the configuration.",
+                    " and rollout.".join(rollout.ignored),
                 )
             boxes, _ = self._kube.box_map()
             live = sorted(set(live_boxes(boxes, self._removals()).values()))
@@ -2804,7 +2776,6 @@ class BoxOperator:
             settings = RolloutSettings(
                 image=self._config.image,
                 allowed=self._config.allowed_images,
-                canary=rollout.canary,
                 paused=rollout.paused,
                 ready_within_s=rollout.ready_within_s,
                 urgency=rollout.urgency,
@@ -2813,7 +2784,6 @@ class BoxOperator:
                 stop_failure_share=rollout.stop_failure_share,
                 resume=rollout.resume,
                 max_moves_per_pass=rollout.max_moves_per_pass,
-                canary_needs_core=rollout.canary_needs_core,
             )
             health = self._health if self._health_for == self._config.image else None
             self._rollout = rollout_pass(
@@ -2851,7 +2821,6 @@ class BoxOperator:
         settings = RolloutSettings(
             image=self._config.image,
             allowed=self._config.allowed_images,
-            canary=rollout.canary,
             paused=rollout.paused,
             urgency=rollout.urgency,
         )
@@ -2863,32 +2832,18 @@ class BoxOperator:
         self._save_rollout(now)
 
     def _ask_core(self, now: float, always: bool = False) -> None:
-        """Asks Core about the boxes whose wake the pass is checking (`Rollout.ask`), for the next pass, and to wake
-        the canaries asleep on the target while the gate holds (`Rollout.wake`): Core wakes only a box it put to
-        sleep as idle, never one held (paused, suspended). Never raises: without an answer the pass goes on readiness
-        and the soak alone, and a canary waits for a message to wake it."""
+        """Asks Core about the boxes whose wake the pass is checking (`Rollout.ask`), for the next pass. Never raises:
+        without an answer the pass goes on readiness and the soak alone."""
         if self._rollout_held:
             return  # unreadable progress: nothing moves, nothing asked, until someone clears it
         short = short_digest(self._config.image)
         ask = sorted(self._rollout.ask)[:MAX_HEALTH_ASKED]
-        wake = sorted(self._rollout.wake)[:MAX_CANARY_BOXES]
-        canaries = (
-            sorted(self._config.rollout.canary)
-            if self._canaries_checked_for != self._config.image
-            else []
-        )
         generation = (self._config.image, self._rollout.generation)
         tell = self._generation_told != generation
         if (
             short is None
             or not (
-                always
-                or ask
-                or wake
-                or canaries
-                or tell
-                or self._move_first_pending
-                or self._rollout.critical_left
+                always or ask or tell or self._move_first_pending or self._rollout.critical_left
             )
             or now < self._health_refused_until
         ):
@@ -2900,10 +2855,6 @@ class BoxOperator:
             "generation": self._rollout.generation,
             "urgency": self._config.rollout.urgency,
         }
-        if wake:
-            report["wake"] = wake
-        if canaries:
-            report["canaries"] = canaries
         try:
             answer = self._core.rollout_health(report)
         except HTTPError as error:
@@ -2938,7 +2889,6 @@ class BoxOperator:
                 RolloutSettings(
                     image=self._config.image,
                     allowed=self._config.allowed_images,
-                    canary=rollout.canary,
                     paused=rollout.paused,
                     urgency=rollout.urgency,
                 ),
@@ -2952,21 +2902,6 @@ class BoxOperator:
             generation = (self._config.image, kept)
         if kept == self._rollout.generation:
             self._generation_told = generation
-        if canaries:
-            self._canaries_checked_for = self._config.image
-            customers = answer.get("customer_canaries")
-            if isinstance(customers, list) and customers:
-                logger.warning(
-                    "Box image update: configured canary box(es) belong to a customer, not the team: %s. A canary"
-                    " takes every new image first, so it must be one of the team's own boxes.",
-                    " ".join(sorted(ns for ns in customers if isinstance(ns, str))),
-                )
-        woken = answer.get("woken")
-        if wake and isinstance(woken, list) and woken:
-            logger.info(
-                "Core woke %d canary box(es) asleep on the target image so they can prove it.",
-                len(woken),
-            )
         ran_before = answer.get("ran_before")
         self._health_for = self._config.image
         self._health = Health(
@@ -3061,16 +2996,14 @@ class BoxOperator:
         self._rollout_held = False
         self._rollout_saved = rollout_to_json(self._rollout, now, self._wall())
         logger.info(
-            "Box image update progress read back: %d box(es) moved%s%s",
+            "Box image update progress read back: %d box(es) moved%s",
             len(self._rollout.moved),
-            ", canary passed" if self._rollout.canary_passed else "",
             ", stopped" if self._rollout.stopped else "",
         )
 
     def _load_progress(self, state: Rollout, now: float) -> None:
         """The rest of the progress (`ROLLOUT_PROGRESS_KEY`) onto `state`, when it's there, readable and for its
-        target. Without it (saved by an operator from before, say), the counts start from nothing, a canary has to
-        prove the target again, and a `rollout.resume` word already in the configuration counts as acted on."""
+        target. Without it (saved by an operator from before, say), the counts start from nothing, and a `rollout.resume` word already in the configuration counts as acted on."""
         try:
             text = self._kube.rollout_progress()
             if text is not None:
@@ -3101,9 +3034,6 @@ class BoxOperator:
                 sorted(moved.items()),
                 state.stop_reason,
                 state.resumed,
-                state.canary_passed,
-                state.gate_since is None,
-                state.gate_alerted,
                 state.generation,
                 state.held,
                 state.urgency,

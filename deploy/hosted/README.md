@@ -384,7 +384,7 @@ current target) is held; one whose image Core doesn't know wakes as usual.
 When an update is published on top of another, every box goes to the newest
 image, at the highest urgency among the updates it hasn't received yet: a box
 still behind a critical update is handled exactly as for a critical update
-(no canary wait, no email, a running reply cut 15 minutes after it's due,
+(no move cap, no email, a running reply cut 15 minutes after it's due,
 the same limits), while a box already
 past it takes the newest update at its own urgency. A box's deadline is never
 later than any of those updates' own. Core keeps the last 20 targets it has
@@ -406,24 +406,20 @@ once it runs either image.
 The operator checks every wake of a box on the new image: it must come ready
 within `rollout.ready_within_s` (15 minutes) and stay ready for
 `rollout.soak_s` (5 minutes) without a break, with Core reporting its
-controllers connected and no container restart. A canary's failed wake stops
-the rollout; anyone else's count towards `rollout.stop_after_failures` (3) or
-`rollout.stop_failure_share` (2%) of the wakes checked, whichever is more.
-To carry on after a stop, set `rollout.resume` to a new word. Canaries
-(`rollout.canary`) must be the team's own boxes, never a customer's: a canary
-takes every new image first. Core checks whose they are (a Switch operator's
-or the deployment administrator's count as the team's), and the operator
-warns once per target about any that belong to a customer. Core wakes a
-canary left asleep on the new image so it can prove it, and a canary proves
-it only when Core says it's healthy: with a Core from before this, the gate
-stays shut until Core is upgraded (or `rollout.canary_needs_core: false`,
-which the operator warns about on every pass: turn it back on once Core is
-upgraded).
+controllers connected and no container restart. Failed wakes count towards
+`rollout.stop_after_failures` (3) or `rollout.stop_failure_share` (2%) of the
+wakes checked, whichever is more, at most one per owner; reaching it stops the
+rollout. To carry on after a stop, set `rollout.resume` to a new word.
+There are no canary boxes: a low or high update moves every asleep
+box from its first pass on the new target, and each owner can press Update in
+Settings › Devices as soon as the target is published (not while the rollout
+is paused or stopped). An older configuration's `rollout.canary` and
+`rollout.canary_needs_core` are accepted and ignored, with one warning.
 Only boxes that ran well before their move count towards the stop. One pass
-moves at most `rollout.max_moves_per_pass` boxes (150). The operator's
-progress is saved in the `box-rollout` ConfigMap: `state` (the moves, in the
-shape older operators read) and `progress` beside it (the counts, the
-canary's pass, the wakes being checked).
+moves at most `rollout.max_moves_per_pass` boxes (150) for a low or high
+update. The operator's progress is saved in the `box-rollout` ConfigMap:
+`state` (the moves, in the shape older operators read) and `progress` beside
+it (the counts and the wakes being checked).
 
 A v1 machine installs security updates every day and reboots itself
 within 7 days of one that needs a reboot, a new kernel say, even while sessions

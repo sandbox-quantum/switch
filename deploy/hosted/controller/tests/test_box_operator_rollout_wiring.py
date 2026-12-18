@@ -64,12 +64,10 @@ def operator(kube: FakeKube, rollout_kube, clock: Clock, **config) -> BoxOperato
 
 def test_the_rollout_block_is_read_and_checked() -> None:
     assert cfg().rollout == RolloutConfig()
-    read = cfg(rollout={"paused": True, "canary": [BOX_A], "ready_within_s": 600}).rollout
-    assert (read.paused, read.canary, read.ready_within_s) == (True, frozenset([BOX_A]), 600.0)
+    read = cfg(rollout={"paused": True, "ready_within_s": 600}).rollout
+    assert (read.paused, read.ready_within_s, read.ignored) == (True, 600.0, ())
     for bad in (
         {"paused": "yes"},
-        {"canary": ["not-a-box"]},
-        {"canary": [BOX_A, BOX_A]},
         {"ready_within_s": 5},
         {"ready_within_s": True},
         {"target": TARGET},
@@ -84,18 +82,18 @@ def test_each_round_runs_the_pass_over_the_live_boxes_at_most_once_a_minute() ->
     kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
     rollout_kube = RolloutKube([BOX_A, BOX_B])
     clock = Clock()
-    op = operator(kube, rollout_kube, clock, rollout={"canary": [BOX_A]})
+    op = operator(kube, rollout_kube, clock)
     op.run_once()
-    # The canary first, on its own.
-    assert rollout_kube.written == [(BOX_A, TARGET)]
+    # Every asleep box at once: no canary first.
+    assert sorted(rollout_kube.written) == [(BOX_A, TARGET), (BOX_B, TARGET)]
     reads = rollout_kube.reads
     op.run_once()
     assert rollout_kube.reads == reads  # not again within the minute
     clock.now += ROLLOUT_RECHECK_S
     op.run_once()
     assert rollout_kube.reads > reads
-    # Progress is kept: the canary isn't moved twice, and nothing else moves until it comes ready.
-    assert rollout_kube.written == [(BOX_A, TARGET)]
+    # Progress is kept: nothing is moved twice.
+    assert sorted(rollout_kube.written) == [(BOX_A, TARGET), (BOX_B, TARGET)]
 
 
 def test_a_retired_box_is_left_alone() -> None:
@@ -135,9 +133,10 @@ def test_a_failed_pass_keeps_the_last_movable_boxes_and_repeated_failures_alert(
     kube = FakeKube()
     kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
     rollout_kube = RolloutKube([BOX_A, BOX_B])
-    rollout_kube.sts[BOX_A]["spec"]["replicas"] = 1  # the canary is awake: movable, not moved
+    rollout_kube.sts[BOX_A]["spec"]["replicas"] = 1  # awake: movable, not moved
+    rollout_kube.sts[BOX_B]["spec"]["template"]["spec"]["containers"][0]["image"] = TARGET
     clock = Clock()
-    op = operator(kube, rollout_kube, clock, rollout={"canary": [BOX_A]})
+    op = operator(kube, rollout_kube, clock)
     op.run_once()
     assert op._core.reports[-1]["rollout_movable"] == [BOX_A]
     good = op._core.reports[-1]["rollout"]
@@ -169,70 +168,46 @@ def test_without_its_kube_there_is_no_pass() -> None:
 
 
 def test_a_restarted_operator_carries_on_where_the_last_one_left_off() -> None:
-    """Progress is saved in the home namespace (`box-rollout`), never on a box: a new operator reads it back, so
-    it neither moves the canary again nor moves anyone else before the canary comes ready."""
+    """Progress is saved in the home namespace (`box-rollout`), never on a box: a new operator reads it back, so it
+    doesn't move a box again or lose the wakes it was checking."""
     kube = FakeKube()
     kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
     rollout_kube = RolloutKube([BOX_A, BOX_B])
-    first = operator(
-        kube,
-        rollout_kube,
-        Clock(),
-        rollout={"canary": [BOX_A], "canary_needs_core": False, "soak_s": 0},
-    )
+    rollout_kube.sts[BOX_B]["spec"]["replicas"] = 1  # awake: waits for its next sleep
+    first = operator(kube, rollout_kube, Clock(), rollout={"soak_s": 0})
     first.run_once()
     assert rollout_kube.written == [(BOX_A, TARGET)]
     saved, version = kube.rollout_saved
     assert BOX_A in saved and TARGET in saved and version == "1"
 
     # A new operator (a restart): a fresh clock and nothing in memory.
-    restarted = operator(
-        kube,
-        rollout_kube,
-        Clock(),
-        rollout={"canary": [BOX_A], "canary_needs_core": False, "soak_s": 0},
-    )
+    restarted = operator(kube, rollout_kube, Clock(), rollout={"soak_s": 0})
     restarted.run_once()
-    assert rollout_kube.written == [(BOX_A, TARGET)]  # not moved again, and B still waits for it
-    assert restarted._rollout.moved[BOX_A].stage == "canary"
-
-    # Without the saved progress, a new operator still holds B: the canary is on the target but hasn't run it
-    # yet. Once it has woken and come ready on it, B goes.
-    kube_lost = FakeKube()
-    kube_lost.boxes = {"m-a": BOX_A, "m-b": BOX_B}
-    rollout_kube.written.clear()
-    operator(
-        kube_lost,
-        rollout_kube,
-        Clock(),
-        rollout={"canary": [BOX_A], "canary_needs_core": False, "soak_s": 0},
-    ).run_once()
-    assert rollout_kube.written == []
-    rollout_kube.sts[BOX_A]["spec"]["replicas"] = 1
-    rollout_kube.sts[BOX_A]["status"] = {"readyReplicas": 1}
-    kube_ready = FakeKube()
-    kube_ready.boxes = {"m-a": BOX_A, "m-b": BOX_B}
-    operator(
-        kube_ready,
-        rollout_kube,
-        Clock(),
-        rollout={"canary": [BOX_A], "canary_needs_core": False, "soak_s": 0},
-    ).run_once()
-    assert rollout_kube.written == [(BOX_B, TARGET)]
+    assert rollout_kube.written == [(BOX_A, TARGET)]  # not moved again
+    assert restarted._rollout.moved[BOX_A].stage == "rest"
+    rollout_kube.sts[BOX_B]["spec"]["replicas"] = 0  # B falls asleep: it moves
+    restarted._rollout_checked = None
+    restarted.run_once()
+    assert rollout_kube.written == [(BOX_A, TARGET), (BOX_B, TARGET)]
 
 
 def test_the_time_a_box_has_had_to_come_ready_counts_the_restart_too() -> None:
     from switch_hosted_controller.box_image_rollout import Moved
     from switch_hosted_controller.box_operator import rollout_from_json, rollout_to_json
 
-    state = Rollout(image=TARGET, moved={BOX_A: Moved(BOX_A, "canary", 100.0)})
+    state = Rollout(image=TARGET, moved={BOX_A: Moved(BOX_A, "rest", 100.0)})
     text = rollout_to_json(state, now=400.0, wall=10_000.0)  # moved 300s ago
     back = rollout_from_json(text, now=5.0, wall=10_600.0)  # a new clock, 600s later
     assert back.moved[BOX_A].at == 5.0 - 300.0 - 600.0
     assert (back.image, back.moved[BOX_A].stage, back.moved[BOX_A].ready) == (
         TARGET,
-        "canary",
+        "rest",
         False,
+    )
+    # Saved by an operator that moved canaries first: a canary is one of the rest now.
+    old = text.replace('"stage":"rest"', '"stage":"canary"')
+    assert (
+        old != text and rollout_from_json(old, now=5.0, wall=10_600.0).moved[BOX_A].stage == "rest"
     )
 
 
@@ -292,27 +267,28 @@ def test_progress_written_meanwhile_is_read_again(caplog) -> None:  # type: igno
     assert kube.rollout_saved[1] == "51"
 
 
-def test_a_rollout_halted_by_a_failed_canary_stays_halted_after_a_restart() -> None:
+def test_a_stopped_rollout_stays_stopped_after_a_restart() -> None:
     kube = FakeKube()
     kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
     rollout_kube = RolloutKube([BOX_A, BOX_B])
+    rollout_kube.sts[BOX_B]["spec"]["replicas"] = 1  # awake: not moved yet
     clock = Clock()
-    op = operator(kube, rollout_kube, clock, rollout={"canary": [BOX_A], "ready_within_s": 600})
+    rollout = {"ready_within_s": 600, "stop_after_failures": 1}
+    op = operator(kube, rollout_kube, clock, rollout=rollout)
     op.run_once()
     assert rollout_kube.written == [(BOX_A, TARGET)]
-    # The canary wakes but never comes ready: past its time from the wake, the rollout stops.
+    # A wakes but never comes ready: past its time from the wake, the rollout stops.
     rollout_kube.sts[BOX_A]["spec"]["replicas"] = 1
     clock.now += ROLLOUT_RECHECK_S
-    op.run_once()  # the wake is seen, and the canary is timed from here
+    op.run_once()  # the wake is seen, and A is timed from here
     assert op._rollout.stopped is None
     clock.now += 601 + ROLLOUT_RECHECK_S
     op.run_once()
     assert op._rollout.stopped == BOX_A
     assert BOX_A in kube.rollout_saved[0]
 
-    restarted = operator(
-        kube, rollout_kube, Clock(), rollout={"canary": [BOX_A], "ready_within_s": 600}
-    )
+    rollout_kube.sts[BOX_B]["spec"]["replicas"] = 0
+    restarted = operator(kube, rollout_kube, Clock(), rollout=rollout)
     restarted.run_once()
     assert restarted._rollout.stopped == BOX_A
     assert rollout_kube.written == [(BOX_A, TARGET)]  # B never moved
@@ -322,13 +298,14 @@ def test_each_claim_reports_the_last_pass_s_summary() -> None:
     kube = FakeKube()
     kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
     clock = Clock()
-    op = operator(kube, RolloutKube([BOX_A, BOX_B]), clock, rollout={"canary": [BOX_A]})
+    op = operator(kube, RolloutKube([BOX_A, BOX_B]), clock)
     op.run_once()
     summary = op._core.reports[-1]["rollout"]
     assert summary["image"] == "a" * 12
-    assert summary["stage"] == "canary"
+    assert summary["stage"] == "rest"
     assert summary["blocked"] == []
-    assert summary["boxes"]["canary"] == {"moved": 1, "waiting_to_wake": 1, "ready": 0}
+    assert summary["boxes"]["rest"] == {"moved": 2, "waiting_to_wake": 2, "ready": 0}
+    assert "canary" not in summary["boxes"]
     # Nothing in it names a box.
     assert BOX_A not in repr(summary) and BOX_B not in repr(summary)
 
@@ -349,11 +326,11 @@ def test_the_rollout_urgency_is_read_and_checked() -> None:
             cfg(rollout={"urgency": bad})
 
 
-def test_a_critical_rollout_moves_every_asleep_box_in_one_pass_canary_or_not() -> None:
+def test_a_critical_rollout_moves_every_asleep_box_in_one_pass() -> None:
     kube = FakeKube()
     kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
     rollout_kube = RolloutKube([BOX_A, BOX_B])
-    op = operator(kube, rollout_kube, Clock(), rollout={"canary": [BOX_A], "urgency": "critical"})
+    op = operator(kube, rollout_kube, Clock(), rollout={"urgency": "critical"})
     op.run_once()
     assert sorted(rollout_kube.written) == sorted([(BOX_A, TARGET), (BOX_B, TARGET)])
     assert op._core.reports[-1]["rollout"]["stage"] == "critical"
@@ -361,13 +338,14 @@ def test_a_critical_rollout_moves_every_asleep_box_in_one_pass_canary_or_not() -
 
 def test_each_claim_names_the_boxes_the_pass_would_move_now() -> None:
     """Beside the summary (which names no box), `rollout_movable` lists the boxes whose turn has come, so Core only
-    puts those to sleep: while the canary is unproven, B is left be."""
+    puts those to sleep: every box behind on the target, from the first pass."""
     kube = FakeKube()
     kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
     rollout_kube = RolloutKube([BOX_A, BOX_B])
-    op = operator(kube, rollout_kube, Clock(), rollout={"canary": [BOX_A]})
+    rollout_kube.sts[BOX_B]["spec"]["replicas"] = 1  # awake
+    op = operator(kube, rollout_kube, Clock())
     op.run_once()
-    assert op._core.reports[-1]["rollout_movable"] == [BOX_A]
+    assert op._core.reports[-1]["rollout_movable"] == [BOX_A, BOX_B]
     assert BOX_B not in repr(op._core.reports[-1]["rollout"])
 
 
@@ -375,11 +353,11 @@ def test_a_saved_rollout_from_before_with_a_tenth_stage_carries_on_as_the_rest()
     kube = FakeKube()
     kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
     rollout_kube = RolloutKube([BOX_A, BOX_B])
-    operator(kube, rollout_kube, Clock(), rollout={"canary": [BOX_A]}).run_once()
+    operator(kube, rollout_kube, Clock()).run_once()
     saved, version = kube.rollout_saved
-    assert '"stage":"canary"' in saved
-    kube.rollout_saved = (saved.replace('"stage":"canary"', '"stage":"tenth"'), version)
-    restarted = operator(kube, rollout_kube, Clock(), rollout={"canary": [BOX_A]})
+    assert '"stage":"rest"' in saved
+    kube.rollout_saved = (saved.replace('"stage":"rest"', '"stage":"tenth"', 1), version)
+    restarted = operator(kube, rollout_kube, Clock())
     restarted.run_once()
     assert not restarted._rollout_held
     assert restarted._rollout.moved[BOX_A].stage == "rest"
@@ -387,14 +365,14 @@ def test_a_saved_rollout_from_before_with_a_tenth_stage_carries_on_as_the_rest()
 
 def test_a_box_saved_mid_stage_by_an_older_operator_holds_no_one_up() -> None:
     """An older operator moved B in its `tenth` batch and waited for it to wake before moving anyone else. Its saved
-    progress still loads, and with the canary proven, C moves at once instead of waiting for B."""
+    progress still loads (its canary is one of the rest now), and C moves at once instead of waiting for B."""
     box_c = "agents-user-k1-00000000000000cc"
     kube = FakeKube()
     kube.boxes = {"m-a": BOX_A, "m-b": BOX_B, "m-c": box_c}
     rollout_kube = RolloutKube([BOX_A, BOX_B, box_c])
-    canary = rollout_kube.sts[BOX_A]
-    canary["spec"]["template"]["spec"]["containers"][0]["image"] = TARGET
-    canary["spec"]["replicas"], canary["status"] = 1, {"readyReplicas": 1}
+    box_a = rollout_kube.sts[BOX_A]
+    box_a["spec"]["template"]["spec"]["containers"][0]["image"] = TARGET
+    box_a["spec"]["replicas"], box_a["status"] = 1, {"readyReplicas": 1}
     rollout_kube.sts[BOX_B]["spec"]["template"]["spec"]["containers"][0]["image"] = TARGET
     entry = '{{"age_s":10,"namespace":"{}","ready":{},"stage":"{}"}}'
     moved = ",".join([entry.format(BOX_A, "true", "canary"), entry.format(BOX_B, "false", "tenth")])
@@ -402,12 +380,7 @@ def test_a_box_saved_mid_stage_by_an_older_operator_holds_no_one_up() -> None:
         f'{{"image":"{TARGET}","moved":[{moved}],"saved_at":0,"stopped":null}}',
         "1",
     )
-    op = operator(
-        kube,
-        rollout_kube,
-        Clock(),
-        rollout={"canary": [BOX_A], "canary_needs_core": False, "soak_s": 0},
-    )
+    op = operator(kube, rollout_kube, Clock(), rollout={"soak_s": 0})
     op.run_once()
     assert not op._rollout_held
     assert op._rollout.moved[BOX_B].stage == "rest"
@@ -434,7 +407,7 @@ def test_the_operator_asks_core_about_the_boxes_it_checks_and_uses_the_answer() 
     kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
     rollout_kube = RolloutKube([BOX_A, BOX_B])
     clock = Clock()
-    op = operator(kube, rollout_kube, clock, rollout={"canary": [BOX_A], "soak_s": 60})
+    op = operator(kube, rollout_kube, clock, rollout={"soak_s": 60})
     op._core.health = lambda report: {
         "image": report["image"],
         "healthy": [],
@@ -453,7 +426,7 @@ def test_the_operator_asks_core_about_the_boxes_it_checks_and_uses_the_answer() 
     for _ in range(3):
         clock.now += ROLLOUT_RECHECK_S
         op.run_once()
-    assert not op._rollout.canary_passed  # ready, but Core says its controller isn't connected
+    assert BOX_A not in op._rollout.proven  # ready, but Core says its controller isn't connected
     op._core.health = lambda report: {
         "image": report["image"],
         "healthy": report["check"],
@@ -463,7 +436,7 @@ def test_the_operator_asks_core_about_the_boxes_it_checks_and_uses_the_answer() 
     op.run_once()  # asked again; the answer is for the next pass
     clock.now += ROLLOUT_RECHECK_S
     op.run_once()
-    assert op._rollout.canary_passed
+    assert BOX_A in op._rollout.proven
     assert (BOX_B, TARGET) in rollout_kube.written
 
 
@@ -473,16 +446,14 @@ def test_a_core_from_before_isn_t_asked_again_for_an_hour_and_readiness_decides(
     rollout_kube = RolloutKube([BOX_A, BOX_B])
     clock = Clock()
     caplog.set_level("INFO")
-    op = operator(kube, rollout_kube, clock, rollout={"canary": [BOX_A], "soak_s": 60})
-    op.run_once()  # asked to wake the canary, moved asleep
+    op = operator(kube, rollout_kube, clock, rollout={"soak_s": 60})
+    op.run_once()  # asked once, to tell Core the generation
     assert op._core.health_asked == [
         {
             "image": "a" * 12,
             "check": [],
             "generation": 0,
             "urgency": "low",
-            "wake": [BOX_A],
-            "canaries": [BOX_A],
         }
     ]
     assert "Core doesn't say how boxes are doing" in caplog.text
@@ -493,20 +464,8 @@ def test_a_core_from_before_isn_t_asked_again_for_an_hour_and_readiness_decides(
     clock.now += ROLLOUT_RECHECK_S
     op.run_once()
     assert len(op._core.health_asked) == 1
-    # A canary proves the image only on Core's word: with a Core from before, the gate stays shut.
-    assert not op._rollout.canary_passed
-    # Rolling out with a Core from before takes saying so.
-    kube2 = FakeKube()
-    kube2.boxes = {"m-a": BOX_A, "m-b": BOX_B}
-    rollout_kube2 = RolloutKube([BOX_A, BOX_B])
-    config = {"canary": [BOX_A], "soak_s": 60, "canary_needs_core": False}
-    op2 = operator(kube2, rollout_kube2, clock, rollout=config)
-    op2.run_once()
-    _awake_ready(rollout_kube2, BOX_A)
-    for _ in range(3):
-        clock.now += ROLLOUT_RECHECK_S
-        op2.run_once()
-    assert op2._rollout.canary_passed
+    # With a Core from before, readiness and the soak decide.
+    assert BOX_A in op._rollout.proven
 
 
 def test_the_stop_threshold_and_resume_are_read_and_checked() -> None:
@@ -558,12 +517,7 @@ def test_state_keeps_the_shape_an_older_operator_reads_and_the_rest_goes_beside_
     kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
     rollout_kube = RolloutKube([BOX_A, BOX_B])
     clock = Clock()
-    op = operator(
-        kube,
-        rollout_kube,
-        clock,
-        rollout={"canary": [BOX_A], "canary_needs_core": False, "soak_s": 0},
-    )
+    op = operator(kube, rollout_kube, clock, rollout={"soak_s": 0})
     op.run_once()
     _awake_ready(rollout_kube, BOX_A)
     clock.now += ROLLOUT_RECHECK_S
@@ -572,35 +526,410 @@ def test_state_keeps_the_shape_an_older_operator_reads_and_the_rest_goes_beside_
     import json
 
     progress = json.loads(kube.progress_saved)
-    assert progress["canary_passed"] is True and progress["checked"] == 1
+    assert progress["checked"] == 1 and "canary_passed" not in progress
     assert progress["moved"][BOX_A]["came_ready"] is True
 
 
-def test_a_restart_doesn_t_close_the_canary_gate_again() -> None:
+def test_a_restart_takes_presses_again_from_its_first_pass() -> None:
     kube = FakeKube()
     kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
     rollout_kube = RolloutKube([BOX_A, BOX_B])
     rollout_kube.sts[BOX_B]["spec"]["replicas"] = 1  # B is busy, so it hasn't moved yet
     clock = Clock()
-    config = {"canary": [BOX_A], "canary_needs_core": False, "soak_s": 120}
-    op = operator(kube, rollout_kube, clock, rollout=config)
+    op = operator(kube, rollout_kube, clock)
+    op.run_once()
+    assert op._rollout.update_open
+    restarted = operator(kube, rollout_kube, Clock())
+    assert not restarted._rollout.update_open  # not before its own first pass
+    rollout_kube.sts[BOX_B]["spec"]["replicas"] = 0
+    restarted.run_once()
+    assert restarted._rollout.update_open
+    assert (BOX_B, TARGET) in rollout_kube.written
+
+
+def test_a_new_resume_word_lifts_a_saved_stop_once_across_restarts(caplog) -> None:  # type: ignore[no-untyped-def]
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
+    rollout_kube = RolloutKube([BOX_A, BOX_B])
+    clock = Clock()
+    op = operator(
+        kube,
+        rollout_kube,
+        clock,
+        rollout={"ready_within_s": 60, "soak_s": 0, "stop_after_failures": 1},
+    )
+    op.run_once()
+    _wake(rollout_kube, BOX_A, False)
+    for _ in range(3):
+        clock.now += ROLLOUT_RECHECK_S
+        op.run_once()
+    assert op._rollout.stopped == BOX_A
+    caplog.set_level("WARNING")
+    config = {"ready_within_s": 60, "soak_s": 0, "stop_after_failures": 1, "resume": "fixed"}
+    resumed = operator(kube, rollout_kube, Clock(), rollout=config)
+    resumed.run_once()
+    assert resumed._rollout.stopped is None
+    assert "resumed by rollout.resume" in caplog.text
+    # Restarted again with the same word: it was acted on, and saved as such.
+    again = operator(kube, rollout_kube, Clock(), rollout=config)
+    again.run_once()
+    assert again._rollout.resumed == "fixed"
+    assert caplog.text.count("resumed by rollout.resume") == 1
+
+
+@pytest.mark.parametrize(
+    "progress",
+    [
+        "not json",
+        '{"image": "registry.example/other@sha256:' + "c" * 64 + '", "saved_at": 1, "checked": 9}',
+        '{"image": "' + TARGET + '", "saved_at": 1, "checked": -1}',
+        '{"image": "' + TARGET + '", "saved_at": 1, "failed": ["not-a-box"]}',
+    ],
+)
+def test_progress_beside_the_moves_that_is_off_is_set_aside_never_holding_the_rollout(
+    progress: str, caplog
+) -> None:  # type: ignore[no-untyped-def]
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A}
+    rollout_kube = RolloutKube([BOX_A])
+    kube.rollout_saved = (f'{{"image":"{TARGET}","moved":[],"saved_at":0,"stopped":null}}', "1")
+    kube.progress_saved = progress
+    caplog.set_level("WARNING")
+    op = operator(kube, rollout_kube, Clock())
+    op.run_once()
+    assert not op._rollout_held
+    assert op._rollout.checked == 0
+    assert "progress beside the moves not used" in caplog.text
+    assert rollout_kube.written == [(BOX_A, TARGET)]
+
+
+def test_a_cluster_that_refuses_the_progress_key_still_gets_the_moves_saved(caplog) -> None:  # type: ignore[no-untyped-def]
+    from urllib.error import HTTPError
+
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A}
+    write = kube.write_rollout_state
+
+    def refusing(state, resource_version, progress, press_held=None):  # type: ignore[no-untyped-def]
+        if progress is not None:
+            raise HTTPError("/configmaps", 422, "refused", {}, None)  # type: ignore[arg-type]
+        return write(state, resource_version, progress, press_held)
+
+    kube.write_rollout_state = refusing  # type: ignore[method-assign]
+    caplog.set_level("WARNING")
+    operator(kube, RolloutKube([BOX_A]), Clock()).run_once()
+    assert BOX_A in kube.rollout_saved[0] and kube.progress_saved is None
+    assert "saving the moves alone for an hour" in caplog.text
+
+
+def test_the_progress_beside_the_moves_reads_back_with_the_time_away_counted() -> None:
+    from switch_hosted_controller.box_image_rollout import Check, Moved
+    from switch_hosted_controller.box_operator import progress_from_json, progress_to_json
+
+    state = Rollout(
+        image=TARGET,
+        moved={
+            BOX_A: Moved(BOX_A, "rest", 100.0, woke_at=200.0),
+            BOX_B: Moved(BOX_B, "rest", 100.0),
+        },
+        stopped=BOX_B,
+        stop_reason="failures",
+        resumed="w1",
+        checked=12,
+        failures=3,
+        failed={BOX_B},
+        checks={
+            BOX_A: Check(awake_since=200.0, last_awake=390.0, was_ready=True, ready_since=300.0)
+        },
+        proven={"agents-box-k1-00000000000000aa"},
+    )
+    text = progress_to_json(state, now=400.0, wall=10_000.0)
+    back = Rollout(image=TARGET, moved={BOX_A: Moved(BOX_A, "rest", 0.0)}, stopped=BOX_B)
+    progress_from_json(text, back, now=5.0, wall=10_600.0)  # a new clock, 600s later
+    assert (back.checked, back.failures, back.failed) == (12, 3, {BOX_B})
+    assert (back.stop_reason, back.resumed, back.proven) == ("failures", "w1", state.proven)
+    check = back.checks[BOX_A]
+    assert (check.awake_since, check.last_awake, check.ready_since, check.was_ready) == (
+        5.0 - 200.0 - 600.0,
+        5.0 - 10.0 - 600.0,
+        5.0 - 100.0 - 600.0,
+        True,
+    )
+    assert back.moved[BOX_A].woke_at == 5.0 - 200.0 - 600.0
+    assert back.baseline_done
+
+
+def test_a_proof_in_progress_carries_on_across_a_restart() -> None:
+    """A woken box is half way through its soak when the operator restarts: the new one finishes the same soak (its
+    wake and readiness times come back from the saved progress), rather than starting it again."""
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
+    rollout_kube = RolloutKube([BOX_A, BOX_B])
+    config = {"soak_s": 300}
+    clock = Clock()
+    wall = [50_000.0]
+    op = BoxOperator(
+        FakeCore(),
+        kube,
+        cfg(allowed_images=[OLD], rollout=config),
+        clock=clock,
+        rollout_kube=rollout_kube,
+        wall=lambda: wall[0],
+    )
     op.run_once()
     _awake_ready(rollout_kube, BOX_A)
+    for _ in range(3):  # ready for 120s of its 300
+        clock.now += ROLLOUT_RECHECK_S
+        wall[0] += ROLLOUT_RECHECK_S
+        op.run_once()
+    assert BOX_A in op._rollout.checks and BOX_A not in op._rollout.proven
+    wall[0] += 30  # away for half a minute
+    restarted_clock = Clock()
+    restarted = BoxOperator(
+        FakeCore(),
+        kube,
+        cfg(allowed_images=[OLD], rollout=config),
+        clock=restarted_clock,
+        rollout_kube=rollout_kube,
+        wall=lambda: wall[0],
+    )
+    restarted.run_once()
+    check = restarted._rollout.checks[BOX_A]
+    assert (
+        check.ready_since is not None
+        and restarted_clock.now - check.ready_since == pytest.approx(150.0)
+    )
+    for _ in range(2):
+        restarted_clock.now += ROLLOUT_RECHECK_S
+        wall[0] += ROLLOUT_RECHECK_S
+        restarted.run_once()
+    assert BOX_A not in restarted._rollout.proven  # 270s ready
+    restarted_clock.now += ROLLOUT_RECHECK_S
+    wall[0] += ROLLOUT_RECHECK_S
+    restarted.run_once()
+    assert BOX_A in restarted._rollout.proven  # 330s: the same soak, finished
+
+
+def test_a_rollout_block_written_before_the_new_keys_still_loads_with_their_defaults() -> None:
+    read = cfg(
+        rollout={"paused": False, "canary": [BOX_A], "ready_within_s": 900, "urgency": "high"}
+    ).rollout
+    assert (read.soak_s, read.stop_after_failures, read.stop_failure_share, read.resume) == (
+        300.0,
+        3,
+        0.02,
+        None,
+    )
+
+
+def test_core_s_word_on_which_boxes_ran_before_reaches_the_pass() -> None:
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
+    rollout_kube = RolloutKube([BOX_A, BOX_B])
+    clock = Clock()
+    op = operator(kube, rollout_kube, clock, rollout={"soak_s": 0, "ready_within_s": 120})
+    op._core.health = lambda report: {
+        "image": report["image"],
+        "healthy": [],
+        "not_healthy": report["check"],
+        "ran_before": [],
+        "never_ran": report["check"],
+    }
+    op.run_once()  # both moved
+    for ns in (BOX_A, BOX_B):
+        rollout_kube.sts[ns]["spec"]["replicas"] = 1
     for _ in range(4):
         clock.now += ROLLOUT_RECHECK_S
         op.run_once()
-    assert op._rollout.canary_passed
-    rollout_kube.sts[BOX_A]["spec"]["replicas"] = 0  # the canary sleeps again
-    clock.now += ROLLOUT_RECHECK_S
+    assert op._rollout.failed == {BOX_A, BOX_B} and op._rollout.uncounted == {BOX_A, BOX_B}
+    assert op._rollout.failures == 0 and op._rollout.stopped is None
+
+
+def test_a_large_fleet_moves_at_the_cap_and_every_round_still_claims() -> None:
+    boxes = [f"agents-box-k1-{i:016x}" for i in range(1, 1001)]
+    kube = FakeKube()
+    kube.boxes = {f"m-{i}": ns for i, ns in enumerate(boxes)}
+    rollout_kube = RolloutKube(boxes)
+    clock = Clock()
+    op = operator(kube, rollout_kube, clock, rollout={"urgency": "critical"})
+    for round_ in range(1, 4):
+        op.run_once()
+        assert len(op._core.reports) == round_  # the claim still goes each round
+        assert len(rollout_kube.written) == 150 * round_
+        clock.now += ROLLOUT_RECHECK_S
+    assert cfg(rollout={"max_moves_per_pass": 20}).rollout.max_moves_per_pass == 20
+    for bad in (0, 10_001, 1.5, True):
+        with pytest.raises(ConfigError):
+            cfg(rollout={"max_moves_per_pass": bad})
+
+
+def test_a_configuration_from_before_with_canaries_still_loads_and_is_warned_about_once(
+    caplog,
+) -> None:  # type: ignore[no-untyped-def]
+    """`rollout.canary` and `rollout.canary_needs_core` from before there were no canaries: taken, whatever they hold,
+    and ignored, with one warning per process. Every box moves at its next quiet moment."""
+    read = cfg(rollout={"canary": [BOX_A], "canary_needs_core": False}).rollout
+    assert read.ignored == ("canary", "canary_needs_core")
+    assert cfg(rollout={"canary": "anything"}).rollout.ignored == ("canary",)
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
+    rollout_kube = RolloutKube([BOX_A, BOX_B])
+    clock = Clock()
+    op = operator(kube, rollout_kube, clock, rollout={"canary": [BOX_A], "canary_needs_core": True})
+    caplog.set_level("WARNING")
+    for _ in range(3):
+        op.run_once()
+        clock.now += ROLLOUT_RECHECK_S
+    assert sorted(rollout_kube.written) == [(BOX_A, TARGET), (BOX_B, TARGET)]
+    assert caplog.text.count("rollout.canary and rollout.canary_needs_core ignored") == 1
+    assert all("canaries" not in r and "wake" not in r for r in op._core.health_asked)
+
+
+def test_a_box_core_holds_for_a_critical_move_is_moved_at_once() -> None:
+    """Core holds a woken box's start because it's behind on a critical update (the operator may not know: its
+    history lost, say). The operator moves it as soon as Core says, without waiting for its next pass."""
+    from switch_hosted_controller.box_operator import CRITICAL_RECHECK_S
+
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
+    rollout_kube = RolloutKube([BOX_A, BOX_B])
+    rollout_kube.sts[BOX_B]["spec"]["replicas"] = 1  # awake at the pass
+    clock = Clock()
+    op = operator(kube, rollout_kube, clock)
+    held: list[str] = []
+    op._core.health = lambda report: {
+        "image": report["image"],
+        "healthy": [],
+        "not_healthy": [],
+        "move_first": list(held),
+        "generation": report.get("generation"),
+    }
     op.run_once()
-    restarted = operator(kube, rollout_kube, Clock(), rollout=config)
+    assert rollout_kube.written == [(BOX_A, TARGET)]  # B is awake
     rollout_kube.sts[BOX_B]["spec"]["replicas"] = 0
-    restarted.run_once()
-    assert restarted._rollout.canary_passed
-    assert (
-        BOX_B,
-        TARGET,
-    ) in rollout_kube.written  # no second soak of a canary that's asleep anyway
+    held.append(BOX_B)
+    clock.now += CRITICAL_RECHECK_S  # well before the next pass
+    op.run_once()
+    assert (BOX_B, TARGET) in rollout_kube.written
+    assert op._rollout.moved[BOX_B].stage == "critical"
+
+
+def test_while_core_holds_wakes_the_operator_asks_again_within_seconds() -> None:
+    from switch_hosted_controller.box_operator import CRITICAL_RECHECK_S
+
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A}
+    rollout_kube = RolloutKube([BOX_A])
+    rollout_kube.sts[BOX_A]["spec"]["replicas"] = 1
+    clock = Clock()
+    op = operator(kube, rollout_kube, clock, rollout={})
+    op._core.health = lambda report: {
+        "image": report["image"],
+        "healthy": [],
+        "not_healthy": [],
+        "move_first": ["agents-box-k1-00000000000000ee"],
+        "generation": report.get("generation"),
+    }
+    op.run_once()
+    asked = len(op._core.health_asked)
+    clock.now += CRITICAL_RECHECK_S
+    op.run_once()
+    assert len(op._core.health_asked) == asked + 1
+
+
+def test_the_operator_asks_core_every_few_seconds_whatever_it_remembers() -> None:
+    """A held wake or a critical target may exist that the operator knows nothing of (its history lost): it asks
+    Core every few seconds all the same, so a held box is moved within seconds."""
+    from switch_hosted_controller.box_operator import CRITICAL_RECHECK_S
+
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A}
+    rollout_kube = RolloutKube([BOX_A])
+    rollout_kube.sts[BOX_A]["spec"]["template"]["spec"]["containers"][0]["image"] = TARGET
+    clock = Clock()
+    op = operator(kube, rollout_kube, clock, rollout={})
+    op._core.health = lambda report: {
+        "image": report["image"],
+        "healthy": [],
+        "not_healthy": [],
+        "generation": report.get("generation"),
+    }
+    op.run_once()
+    asked = len(op._core.health_asked)
+    for _ in range(3):
+        clock.now += CRITICAL_RECHECK_S
+        op.run_once()
+    assert len(op._core.health_asked) == asked + 3
+
+
+def test_while_boxes_are_behind_on_critical_or_wakes_are_held_claims_skip_the_long_wait() -> None:
+    """The claim's 25-second long-poll would hold the 5-second critical passes and held-wake moves back to every 25
+    seconds: while either may be pending, the claim answers at once (the loop then pauses 5 seconds)."""
+    waits: list[bool] = []
+
+    class Core(FakeCore):
+        def claim(self, report=None, wait=True):  # type: ignore[no-untyped-def]
+            waits.append(wait)
+            return super().claim(report)
+
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A}
+    rollout_kube = RolloutKube([BOX_A])
+    rollout_kube.sts[BOX_A]["spec"]["replicas"] = 1  # awake behind a critical update
+    op = BoxOperator(
+        Core(),
+        kube,
+        cfg(allowed_images=[OLD], rollout={"urgency": "critical"}),
+        clock=Clock(),
+        rollout_kube=rollout_kube,
+    )
+    op.run_once()
+    assert waits == [False]
+    calm = BoxOperator(
+        Core(), FakeKube(), cfg(allowed_images=[OLD]), clock=Clock(), rollout_kube=RolloutKube([])
+    )
+    waits.clear()
+    calm.run_once()
+    assert waits == [True]
+
+
+def test_with_unreadable_progress_nothing_moves_even_at_core_s_request() -> None:
+    from switch_hosted_controller.box_operator import CRITICAL_RECHECK_S
+
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A}
+    kube.rollout_saved = ("not json", "7")
+    rollout_kube = RolloutKube([BOX_A])
+    clock = Clock()
+    op = operator(kube, rollout_kube, clock)
+    op._core.health = lambda report: {
+        "image": report["image"],
+        "healthy": [],
+        "not_healthy": [],
+        "move_first": [BOX_A],
+    }
+    op._rollout.image = (
+        TARGET  # as if a pass on this target had run before the progress turned unreadable
+    )
+    for _ in range(3):
+        op.run_once()
+        clock.now += CRITICAL_RECHECK_S
+    assert op._rollout_held and rollout_kube.written == []
+    assert op._core.__dict__.get("health_asked", []) == []
+
+
+def test_an_operator_that_lost_its_count_carries_on_from_core_s() -> None:
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A}
+    op = operator(kube, RolloutKube([BOX_A]), Clock(), rollout={})
+    op._core.health = lambda report: {
+        "image": report["image"],
+        "healthy": [],
+        "not_healthy": [],
+        "generation": 3,
+    }
+    op.run_once()
+    assert op._rollout.generation == 3
 
 
 def _run(restart_at: int | None):  # type: ignore[no-untyped-def]
@@ -669,228 +998,6 @@ def test_saved_by_an_operator_from_before_it_carries_on_from_state_alone() -> No
     assert rollout_kube.written == []
 
 
-def test_a_new_resume_word_lifts_a_saved_stop_once_across_restarts(caplog) -> None:  # type: ignore[no-untyped-def]
-    kube = FakeKube()
-    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
-    rollout_kube = RolloutKube([BOX_A, BOX_B])
-    clock = Clock()
-    op = operator(
-        kube, rollout_kube, clock, rollout={"canary": [BOX_A], "ready_within_s": 60, "soak_s": 0}
-    )
-    op.run_once()
-    _wake(rollout_kube, BOX_A, False)
-    for _ in range(3):
-        clock.now += ROLLOUT_RECHECK_S
-        op.run_once()
-    assert op._rollout.stopped == BOX_A
-    caplog.set_level("WARNING")
-    config = {"canary": [BOX_A], "ready_within_s": 60, "soak_s": 0, "resume": "fixed"}
-    resumed = operator(kube, rollout_kube, Clock(), rollout=config)
-    resumed.run_once()
-    assert resumed._rollout.stopped is None
-    assert "resumed by rollout.resume" in caplog.text
-    # Restarted again with the same word: it was acted on, and saved as such.
-    again = operator(kube, rollout_kube, Clock(), rollout=config)
-    again.run_once()
-    assert again._rollout.resumed == "fixed"
-    assert caplog.text.count("resumed by rollout.resume") == 1
-
-
-@pytest.mark.parametrize(
-    "progress",
-    [
-        "not json",
-        '{"image": "registry.example/other@sha256:' + "c" * 64 + '", "saved_at": 1, "checked": 9}',
-        '{"image": "' + TARGET + '", "saved_at": 1, "checked": -1}',
-        '{"image": "' + TARGET + '", "saved_at": 1, "failed": ["not-a-box"]}',
-    ],
-)
-def test_progress_beside_the_moves_that_is_off_is_set_aside_never_holding_the_rollout(
-    progress: str, caplog
-) -> None:  # type: ignore[no-untyped-def]
-    kube = FakeKube()
-    kube.boxes = {"m-a": BOX_A}
-    rollout_kube = RolloutKube([BOX_A])
-    kube.rollout_saved = (f'{{"image":"{TARGET}","moved":[],"saved_at":0,"stopped":null}}', "1")
-    kube.progress_saved = progress
-    caplog.set_level("WARNING")
-    op = operator(kube, rollout_kube, Clock())
-    op.run_once()
-    assert not op._rollout_held
-    assert op._rollout.checked == 0
-    assert "progress beside the moves not used" in caplog.text
-    assert rollout_kube.written == [(BOX_A, TARGET)]
-
-
-def test_a_cluster_that_refuses_the_progress_key_still_gets_the_moves_saved(caplog) -> None:  # type: ignore[no-untyped-def]
-    from urllib.error import HTTPError
-
-    kube = FakeKube()
-    kube.boxes = {"m-a": BOX_A}
-    write = kube.write_rollout_state
-
-    def refusing(state, resource_version, progress, press_held=None):  # type: ignore[no-untyped-def]
-        if progress is not None:
-            raise HTTPError("/configmaps", 422, "refused", {}, None)  # type: ignore[arg-type]
-        return write(state, resource_version, progress, press_held)
-
-    kube.write_rollout_state = refusing  # type: ignore[method-assign]
-    caplog.set_level("WARNING")
-    operator(kube, RolloutKube([BOX_A]), Clock()).run_once()
-    assert BOX_A in kube.rollout_saved[0] and kube.progress_saved is None
-    assert "saving the moves alone for an hour" in caplog.text
-
-
-def test_the_progress_beside_the_moves_reads_back_with_the_time_away_counted() -> None:
-    from switch_hosted_controller.box_image_rollout import Check, Moved
-    from switch_hosted_controller.box_operator import progress_from_json, progress_to_json
-
-    state = Rollout(
-        image=TARGET,
-        moved={
-            BOX_A: Moved(BOX_A, "canary", 100.0, woke_at=200.0),
-            BOX_B: Moved(BOX_B, "rest", 100.0),
-        },
-        stopped=BOX_B,
-        stop_reason="failures",
-        resumed="w1",
-        checked=12,
-        failures=3,
-        failed={BOX_B},
-        canary_passed=True,
-        checks={
-            BOX_A: Check(awake_since=200.0, last_awake=390.0, was_ready=True, ready_since=300.0)
-        },
-        proven={"agents-box-k1-00000000000000aa"},
-    )
-    text = progress_to_json(state, now=400.0, wall=10_000.0)
-    back = Rollout(image=TARGET, moved={BOX_A: Moved(BOX_A, "canary", 0.0)}, stopped=BOX_B)
-    progress_from_json(text, back, now=5.0, wall=10_600.0)  # a new clock, 600s later
-    assert (back.checked, back.failures, back.failed, back.canary_passed) == (12, 3, {BOX_B}, True)
-    assert (back.stop_reason, back.resumed, back.proven) == ("failures", "w1", state.proven)
-    check = back.checks[BOX_A]
-    assert (check.awake_since, check.last_awake, check.ready_since, check.was_ready) == (
-        5.0 - 200.0 - 600.0,
-        5.0 - 10.0 - 600.0,
-        5.0 - 100.0 - 600.0,
-        True,
-    )
-    assert back.moved[BOX_A].woke_at == 5.0 - 200.0 - 600.0
-    assert back.baseline_done
-
-
-def test_a_proof_in_progress_carries_on_across_a_restart() -> None:
-    """The canary is half way through its soak when the operator restarts: the new one finishes the same soak (its
-    wake and readiness times come back from the saved progress), rather than starting it again."""
-    kube = FakeKube()
-    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
-    rollout_kube = RolloutKube([BOX_A, BOX_B])
-    config = {"canary": [BOX_A], "canary_needs_core": False, "soak_s": 300}
-    clock = Clock()
-    wall = [50_000.0]
-    op = BoxOperator(
-        FakeCore(),
-        kube,
-        cfg(allowed_images=[OLD], rollout=config),
-        clock=clock,
-        rollout_kube=rollout_kube,
-        wall=lambda: wall[0],
-    )
-    op.run_once()
-    _awake_ready(rollout_kube, BOX_A)
-    for _ in range(3):  # ready for 120s of its 300
-        clock.now += ROLLOUT_RECHECK_S
-        wall[0] += ROLLOUT_RECHECK_S
-        op.run_once()
-    assert BOX_A in op._rollout.checks and not op._rollout.canary_passed
-    wall[0] += 30  # away for half a minute
-    restarted_clock = Clock()
-    restarted = BoxOperator(
-        FakeCore(),
-        kube,
-        cfg(allowed_images=[OLD], rollout=config),
-        clock=restarted_clock,
-        rollout_kube=rollout_kube,
-        wall=lambda: wall[0],
-    )
-    restarted.run_once()
-    check = restarted._rollout.checks[BOX_A]
-    assert (
-        check.ready_since is not None
-        and restarted_clock.now - check.ready_since == pytest.approx(150.0)
-    )
-    for _ in range(2):
-        restarted_clock.now += ROLLOUT_RECHECK_S
-        wall[0] += ROLLOUT_RECHECK_S
-        restarted.run_once()
-    assert not restarted._rollout.canary_passed  # 270s ready
-    restarted_clock.now += ROLLOUT_RECHECK_S
-    wall[0] += ROLLOUT_RECHECK_S
-    restarted.run_once()
-    assert restarted._rollout.canary_passed  # 330s: the same soak, finished
-    assert (BOX_B, TARGET) in rollout_kube.written
-
-
-def test_a_rollout_block_written_before_the_new_keys_still_loads_with_their_defaults() -> None:
-    read = cfg(
-        rollout={"paused": False, "canary": [BOX_A], "ready_within_s": 900, "urgency": "high"}
-    ).rollout
-    assert (read.soak_s, read.stop_after_failures, read.stop_failure_share, read.resume) == (
-        300.0,
-        3,
-        0.02,
-        None,
-    )
-
-
-def test_core_s_word_on_which_boxes_ran_before_reaches_the_pass() -> None:
-    kube = FakeKube()
-    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
-    rollout_kube = RolloutKube([BOX_A, BOX_B])
-    clock = Clock()
-    op = operator(kube, rollout_kube, clock, rollout={"soak_s": 0, "ready_within_s": 120})
-    op._core.health = lambda report: {
-        "image": report["image"],
-        "healthy": [],
-        "not_healthy": report["check"],
-        "ran_before": [],
-        "never_ran": report["check"],
-    }
-    op.run_once()  # both moved
-    for ns in (BOX_A, BOX_B):
-        rollout_kube.sts[ns]["spec"]["replicas"] = 1
-    for _ in range(4):
-        clock.now += ROLLOUT_RECHECK_S
-        op.run_once()
-    assert op._rollout.failed == {BOX_A, BOX_B} and op._rollout.uncounted == {BOX_A, BOX_B}
-    assert op._rollout.failures == 0 and op._rollout.stopped is None
-
-
-def test_a_large_fleet_moves_at_the_cap_and_every_round_still_claims() -> None:
-    boxes = [f"agents-box-k1-{i:016x}" for i in range(1, 1001)]
-    kube = FakeKube()
-    kube.boxes = {f"m-{i}": ns for i, ns in enumerate(boxes)}
-    rollout_kube = RolloutKube(boxes)
-    clock = Clock()
-    op = operator(kube, rollout_kube, clock, rollout={"urgency": "critical"})
-    for round_ in range(1, 4):
-        op.run_once()
-        assert len(op._core.reports) == round_  # the claim still goes each round
-        assert len(rollout_kube.written) == 150 * round_
-        clock.now += ROLLOUT_RECHECK_S
-    assert cfg(rollout={"max_moves_per_pass": 20}).rollout.max_moves_per_pass == 20
-    for bad in (0, 10_001, 1.5, True):
-        with pytest.raises(ConfigError):
-            cfg(rollout={"max_moves_per_pass": bad})
-
-
-def test_canary_needs_core_is_read_and_checked() -> None:
-    assert cfg().rollout.canary_needs_core is True
-    assert cfg(rollout={"canary_needs_core": False}).rollout.canary_needs_core is False
-    with pytest.raises(ConfigError):
-        cfg(rollout={"canary_needs_core": "no"})
-
-
 def test_core_refusing_the_movable_boxes_for_two_hours_pages_once(caplog) -> None:  # type: ignore[no-untyped-def]
     """Without the list, Core goes back to stopping every box behind, with deadlines from publication: fine for a
     moment (a Core from before mid-deploy), worth a page when it lasts."""
@@ -923,42 +1030,6 @@ def test_core_refusing_the_movable_boxes_for_two_hours_pages_once(caplog) -> Non
     clock.now += 3601
     op.run_once()
     assert op._rollout.movable_refused_since is None
-
-
-def test_a_canary_that_is_a_customer_s_box_is_warned_about_once_per_target(caplog) -> None:  # type: ignore[no-untyped-def]
-    kube = FakeKube()
-    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
-    rollout_kube = RolloutKube([BOX_A, BOX_B])
-    clock = Clock()
-    op = operator(kube, rollout_kube, clock, rollout={"canary": [BOX_A], "soak_s": 60})
-    op._core.health = lambda report: {
-        "image": report["image"],
-        "healthy": [],
-        "not_healthy": [],
-        "customer_canaries": list(report.get("canaries", [])),
-    }
-    caplog.set_level("WARNING")
-    for _ in range(3):
-        op.run_once()
-        clock.now += ROLLOUT_RECHECK_S
-    asked = [r for r in op._core.health_asked if "canaries" in r]
-    assert [r["canaries"] for r in asked] == [[BOX_A]]  # asked once for this target
-    lines = [r.message for r in caplog.records if "belong to a customer" in r.message]
-    assert len(lines) == 1 and BOX_A in lines[0]
-
-
-def test_with_canary_needs_core_off_every_pass_warns(caplog) -> None:  # type: ignore[no-untyped-def]
-    kube = FakeKube()
-    kube.boxes = {"m-a": BOX_A}
-    clock = Clock()
-    op = operator(
-        kube, RolloutKube([BOX_A]), clock, rollout={"canary": [BOX_A], "canary_needs_core": False}
-    )
-    caplog.set_level("WARNING")
-    for _ in range(3):
-        op.run_once()
-        clock.now += ROLLOUT_RECHECK_S
-    assert caplog.text.count("rollout.canary_needs_core is off") == 3
 
 
 def test_the_generation_is_told_to_core_and_survives_a_restart() -> None:
@@ -1098,146 +1169,3 @@ def test_while_boxes_are_behind_on_a_critical_update_passes_come_every_few_secon
     op.run_once()
     assert rollout_kube.reads == reads
     assert CRITICAL_RECHECK_S <= 10
-
-
-def test_a_box_core_holds_for_a_critical_move_is_moved_at_once_gate_or_not() -> None:
-    """Core holds a woken box's start because it's behind on a critical update (the operator may not know: its
-    history lost, say). The operator moves it as soon as Core says, past the canary gate."""
-    kube = FakeKube()
-    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
-    rollout_kube = RolloutKube([BOX_A, BOX_B])
-    clock = Clock()
-    op = operator(kube, rollout_kube, clock, rollout={"canary": [BOX_A]})
-    held: list[str] = []
-    op._core.health = lambda report: {
-        "image": report["image"],
-        "healthy": [],
-        "not_healthy": [],
-        "move_first": list(held),
-        "generation": report.get("generation"),
-    }
-    op.run_once()
-    assert rollout_kube.written == [(BOX_A, TARGET)]  # B waits for the canary
-    held.append(BOX_B)
-    clock.now += ROLLOUT_RECHECK_S
-    op.run_once()
-    assert (BOX_B, TARGET) in rollout_kube.written
-    assert op._rollout.moved[BOX_B].stage == "critical"
-
-
-def test_while_core_holds_wakes_the_operator_asks_again_within_seconds() -> None:
-    from switch_hosted_controller.box_operator import CRITICAL_RECHECK_S
-
-    kube = FakeKube()
-    kube.boxes = {"m-a": BOX_A}
-    rollout_kube = RolloutKube([BOX_A])
-    rollout_kube.sts[BOX_A]["spec"]["replicas"] = 1
-    clock = Clock()
-    op = operator(kube, rollout_kube, clock, rollout={})
-    op._core.health = lambda report: {
-        "image": report["image"],
-        "healthy": [],
-        "not_healthy": [],
-        "move_first": ["agents-box-k1-00000000000000ee"],
-        "generation": report.get("generation"),
-    }
-    op.run_once()
-    asked = len(op._core.health_asked)
-    clock.now += CRITICAL_RECHECK_S
-    op.run_once()
-    assert len(op._core.health_asked) == asked + 1
-
-
-def test_the_operator_asks_core_every_few_seconds_whatever_it_remembers() -> None:
-    """A held wake or a critical target may exist that the operator knows nothing of (its history lost): it asks
-    Core every few seconds all the same, so a held box is moved within seconds."""
-    from switch_hosted_controller.box_operator import CRITICAL_RECHECK_S
-
-    kube = FakeKube()
-    kube.boxes = {"m-a": BOX_A}
-    rollout_kube = RolloutKube([BOX_A])
-    rollout_kube.sts[BOX_A]["spec"]["template"]["spec"]["containers"][0]["image"] = TARGET
-    clock = Clock()
-    op = operator(kube, rollout_kube, clock, rollout={})
-    op._core.health = lambda report: {
-        "image": report["image"],
-        "healthy": [],
-        "not_healthy": [],
-        "generation": report.get("generation"),
-    }
-    op.run_once()
-    asked = len(op._core.health_asked)
-    for _ in range(3):
-        clock.now += CRITICAL_RECHECK_S
-        op.run_once()
-    assert len(op._core.health_asked) == asked + 3
-
-
-def test_while_boxes_are_behind_on_critical_or_wakes_are_held_claims_skip_the_long_wait() -> None:
-    """The claim's 25-second long-poll would hold the 5-second critical passes and held-wake moves back to every 25
-    seconds: while either may be pending, the claim answers at once (the loop then pauses 5 seconds)."""
-    waits: list[bool] = []
-
-    class Core(FakeCore):
-        def claim(self, report=None, wait=True):  # type: ignore[no-untyped-def]
-            waits.append(wait)
-            return super().claim(report)
-
-    kube = FakeKube()
-    kube.boxes = {"m-a": BOX_A}
-    rollout_kube = RolloutKube([BOX_A])
-    rollout_kube.sts[BOX_A]["spec"]["replicas"] = 1  # awake behind a critical update
-    op = BoxOperator(
-        Core(),
-        kube,
-        cfg(allowed_images=[OLD], rollout={"urgency": "critical"}),
-        clock=Clock(),
-        rollout_kube=rollout_kube,
-    )
-    op.run_once()
-    assert waits == [False]
-    calm = BoxOperator(
-        Core(), FakeKube(), cfg(allowed_images=[OLD]), clock=Clock(), rollout_kube=RolloutKube([])
-    )
-    waits.clear()
-    calm.run_once()
-    assert waits == [True]
-
-
-def test_with_unreadable_progress_nothing_moves_even_at_core_s_request() -> None:
-    from switch_hosted_controller.box_operator import CRITICAL_RECHECK_S
-
-    kube = FakeKube()
-    kube.boxes = {"m-a": BOX_A}
-    kube.rollout_saved = ("not json", "7")
-    rollout_kube = RolloutKube([BOX_A])
-    clock = Clock()
-    op = operator(kube, rollout_kube, clock)
-    op._core.health = lambda report: {
-        "image": report["image"],
-        "healthy": [],
-        "not_healthy": [],
-        "move_first": [BOX_A],
-    }
-    op._rollout.image = (
-        TARGET  # as if a pass on this target had run before the progress turned unreadable
-    )
-    for _ in range(3):
-        op.run_once()
-        clock.now += CRITICAL_RECHECK_S
-    assert op._rollout_held and rollout_kube.written == []
-    assert op._core.__dict__.get("health_asked", []) == []
-
-
-def test_an_operator_that_lost_its_count_carries_on_from_core_s() -> None:
-    kube = FakeKube()
-    kube.boxes = {"m-a": BOX_A}
-    op = operator(kube, RolloutKube([BOX_A]), Clock(), rollout={})
-    op._core.health = lambda report: {
-        "image": report["image"],
-        "healthy": [],
-        "not_healthy": [],
-        "generation": 3,
-    }
-    op.run_once()
-    assert op._rollout.generation == 3
