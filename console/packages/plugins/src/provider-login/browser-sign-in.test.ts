@@ -49,8 +49,9 @@ sleep 0.2
 if [ "$FAKE_WRITE" = 1 ]; then
   [ "$AGENT_CLI_CREDENTIAL_STORE" = file ] || { echo "would use a keyring"; exit 2; }
   [ -z "$XDG_CONFIG_HOME" ] || { echo "an XDG folder of the machine's"; exit 2; }
-  mkdir -p "$HOME/.config/cursor"
+  mkdir -p "$HOME/.config/cursor" "$HOME/.cursor"
   printf '{"accessToken":"at","refreshToken":"rt"}' > "$HOME/.config/cursor/auth.json"
+  [ "$FAKE_TEAM" = 1 ] && printf '{"version":1,"permissions":{"allow":[]},"authInfo":{"teamId":42,"activeTeamId":42}}' > "$HOME/.cursor/cli-config.json"
 fi
 echo "Login successful!"
 `;
@@ -309,6 +310,20 @@ exit 1
     await expect(signIn.done).resolves.toEqual({
       kind: 'login-files',
       files: { '.config/cursor/auth.json': '{"accessToken":"at","refreshToken":"rt"}' },
+    });
+  });
+
+  it('keeps the account and team the Cursor sign-in chose, and none of its other settings', async () => {
+    const { signIn } = start('cursor', await fake('agent', FAKE_CURSOR), 20_000, {
+      keepLoginFiles: true,
+      env: { FAKE_WRITE: '1', FAKE_TEAM: '1' },
+    });
+    await expect(signIn.done).resolves.toEqual({
+      kind: 'login-files',
+      files: {
+        '.config/cursor/auth.json': '{"accessToken":"at","refreshToken":"rt"}',
+        '.cursor/cli-config.json': '{"authInfo":{"teamId":42,"activeTeamId":42}}',
+      },
     });
   });
 

@@ -52,7 +52,7 @@ export type SignedInLogin = { kind: 'setup-token' | 'auth-json' | 'api-key'; cre
  * (with the scope it signed in for). The first of each is the login itself.
  */
 export const KEPT_LOGIN_FILES = {
-  cursor: ['.config/cursor/auth.json'],
+  cursor: ['.config/cursor/auth.json', '.cursor/cli-config.json'],
   antigravity: [
     '.gemini/antigravity-cli/antigravity-oauth-token',
     '.config/antigravity/credential-user-scope',
@@ -60,6 +60,18 @@ export const KEPT_LOGIN_FILES = {
   muse: ['.config/muse/auth.json'],
 } as const satisfies Record<string, readonly string[]>;
 export type KeptLoginProvider = keyof typeof KEPT_LOGIN_FILES;
+
+/**
+ * Login files that are also the CLI's own settings, of which only one key is
+ * the login's: Cursor's `~/.cursor/cli-config.json`, whose `authInfo` holds
+ * the account and the team chosen at sign-in (`activeTeamId`, which Cursor's
+ * CLI sends as `x-cursor-team-id` with every request). A sign-in passes on
+ * that key alone, and keeping or forgetting the login changes only that key,
+ * so the agents' other settings in the file stay as they were.
+ */
+export const KEPT_LOGIN_SETTINGS: Readonly<Record<string, string>> = {
+  '.cursor/cli-config.json': 'authInfo',
+};
 
 /**
  * How a sign-in ended: with a login to give the machine, or (Cursor,
@@ -163,6 +175,18 @@ export function copilotTokenIn(text: string): string | null {
   return typeof token === 'string' && token.trim() ? token.trim() : null;
 }
 
+/** The value under `key` in a JSON object `text`, or undefined where it holds none or is no object. */
+export function settingsKey(text: string, key: string): unknown {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function quoted(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
@@ -235,7 +259,8 @@ function underTerminal(file: string, args: string[]): { file: string; args: stri
  *
  * With `keepLoginFiles`, Cursor and Antigravity sign in with a home of their
  * own and their file store (never a keyring), and it ends with the files
- * they wrote (`KEPT_LOGIN_FILES`).
+ * they wrote (`KEPT_LOGIN_FILES`): for Cursor, beside `auth.json`, the
+ * account and team it chose, from its `cli-config.json`.
  *
  * Fails with the CLI's last lines when it ends without a login, and kills it
  * on `timeoutMs`, on `signal` and on `cancel`. The login is never logged.
@@ -565,16 +590,28 @@ export function startBrowserSignIn(input: {
     });
   }
 
-  /** The login files the CLI wrote under `home`: the first must be there, the others are read if they are. */
+  /**
+   * The login files the CLI wrote under `home`: the first must be there, the
+   * others are read if they are. Of a settings file (`KEPT_LOGIN_SETTINGS`)
+   * only the login's key is kept, and none where the file holds no such key.
+   */
   async function readKept(home: string, paths: readonly string[]): Promise<Record<string, string>> {
     const files: Record<string, string> = {};
     for (const [index, path] of paths.entries()) {
+      let text: string;
       try {
-        files[path] = await readFile(join(home, path), 'utf8');
+        text = await readFile(join(home, path), 'utf8');
       } catch (error) {
         if (index > 0 && (error as NodeJS.ErrnoException).code === 'ENOENT') continue;
         throw new Error(`signed in but wrote no login at ~/${path}: ${(error as Error).message}`);
       }
+      const key = KEPT_LOGIN_SETTINGS[path];
+      if (key === undefined) {
+        files[path] = text;
+        continue;
+      }
+      const value = settingsKey(text, key);
+      if (value !== undefined) files[path] = JSON.stringify({ [key]: value });
     }
     if (!files[paths[0]!]?.trim()) throw new Error(`signed in but left ~/${paths[0]} empty.`);
     return files;

@@ -123,7 +123,8 @@ Each item below is gated on box mode, with a test for box on and one showing box
     provider gateway like a pasted one.
   - Cursor, Antigravity and Muse Code: their browser sign-ins read a login from their own files, so the gateway can't front
     those. The sign-in runs with a home of its own and their file store, and the files it writes (Cursor's
-    `~/.config/cursor/auth.json`, agy's `~/.gemini/antigravity-cli/antigravity-oauth-token` and
+    `~/.config/cursor/auth.json`, with the account and team it chose (`authInfo`, put into the agents'
+    `~/.cursor/cli-config.json` beside their other settings), agy's `~/.gemini/antigravity-cli/antigravity-oauth-token` and
     `~/.config/antigravity/credential-user-scope`, Muse Code's `~/.config/muse/auth.json`) are put in the agents' home (`kept-logins.ts`): `/data/home` on an
     unsplit box, and on a split box `/data/agents/home`, written by the launcher (`keep-login` order). Both are on
     the box's data volume, so the login outlives a restart and an automatic image update (which changes only the

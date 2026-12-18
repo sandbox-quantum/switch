@@ -58,6 +58,51 @@ describe('a login kept on the box', () => {
     expect((await stat(join(home, '.config/cursor'))).mode & 0o777).toBe(0o700);
   });
 
+  it('keeps the Cursor team chosen at sign-in in the agents’ cli-config.json, and their other settings', async () => {
+    const config = join(home, '.cursor/cli-config.json');
+    await mkdir(join(home, '.cursor'), { recursive: true });
+    await writeFile(
+      config,
+      JSON.stringify({ permissions: { allow: ['Shell(ls)'] }, authInfo: { activeTeamId: 1 } })
+    );
+    await writeKeptLogin(home, 'cursor', {
+      '.config/cursor/auth.json': '{"accessToken":"a"}',
+      '.cursor/cli-config.json': JSON.stringify({
+        authInfo: { email: 'person@example.com', teamId: 42, activeTeamId: 42 },
+      }),
+    });
+    expect(JSON.parse(await readFile(config, 'utf8'))).toEqual({
+      permissions: { allow: ['Shell(ls)'] },
+      authInfo: { email: 'person@example.com', teamId: 42, activeTeamId: 42 },
+    });
+    expect((await stat(config)).mode & 0o777).toBe(0o600);
+    // A sign-in that chose no team leaves no team of an older one behind.
+    await writeKeptLogin(home, 'cursor', { '.config/cursor/auth.json': '{"accessToken":"b"}' });
+    expect(JSON.parse(await readFile(config, 'utf8'))).toEqual({
+      permissions: { allow: ['Shell(ls)'] },
+    });
+    // Signing out takes the login's account and team, never the file.
+    await writeKeptLogin(home, 'cursor', {
+      '.config/cursor/auth.json': '{}',
+      '.cursor/cli-config.json': '{"authInfo":{"activeTeamId":7}}',
+    });
+    await forgetKeptLogin(home, 'cursor');
+    expect(JSON.parse(await readFile(config, 'utf8'))).toEqual({
+      permissions: { allow: ['Shell(ls)'] },
+    });
+    await expect(stat(join(home, '.config/cursor/auth.json'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
+  it('makes no cli-config.json for a Cursor login that has no team to keep', async () => {
+    await writeKeptLogin(home, 'cursor', { '.config/cursor/auth.json': '{}' });
+    await forgetKeptLogin(home, 'cursor');
+    await expect(stat(join(home, '.cursor/cli-config.json'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
   /**
    * @property controller.removed-login-stops-agents
    */
