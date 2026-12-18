@@ -1629,6 +1629,118 @@ describe('ClaudeAdapter background subagents', () => {
     await adapter.stopAll();
   });
 
+  it('stops every background task, not ambient ones, when asked once no turn runs', async () => {
+    const { sdk, adapter } = await startSession();
+    const query = sdk.latest();
+    query.emit(
+      task('background_tasks_changed', {
+        tasks: [
+          { task_id: 'agent-1', task_type: 'local_agent', description: 'Review the diff' },
+          { task_id: 'bash-1', task_type: 'local_bash', description: 'Watch the build' },
+          { task_id: 'watcher', task_type: 'local_bash', description: 'w', ambient: true },
+        ],
+      })
+    );
+    await vi.waitFor(() => expect(adapter.hasBackgroundWork(SESSION)).toBe(true));
+    await adapter.stopBackgroundWork(SESSION);
+    expect(query.stoppedTasks).toEqual(['agent-1', 'bash-1']);
+    expect(query.interruptCount).toBe(0);
+    await adapter.stopAll();
+  });
+
+  it('keeps an ended task as work through the run that takes it up, until no run follows', async () => {
+    const { sdk, adapter, recorder } = await startSession();
+    const query = sdk.latest();
+    const ids = () =>
+      recorder.ofType('session.background').map((e) => e.tasks.map((t) => t.taskId));
+    query.emit(
+      task('background_tasks_changed', {
+        tasks: [{ task_id: 'bash-1', task_type: 'local_bash', description: 'Wait a bit' }],
+      })
+    );
+    // It ends with no turn open: Claude Code wakes the agent on it.
+    query.emit(task('background_tasks_changed', { tasks: [] }));
+    query.emit(task('init', {}));
+    query.emit(
+      task('background_tasks_changed', {
+        tasks: [{ task_id: 'bash-2', task_type: 'local_bash', description: 'Wait again' }],
+      })
+    );
+    query.emit(resultMessage([], { origin: { kind: 'task-notification' } }));
+    await vi.waitFor(() => expect(ids().at(-1)).toEqual(['bash-2', 'bash-1']));
+    // The wake-up run ended, and nothing more is left to take up.
+    await vi.waitFor(() => expect(ids().at(-1)).toEqual(['bash-2']), { timeout: 4_000 });
+    query.emit(task('background_tasks_changed', { tasks: [] }));
+    query.emit(task('init', {}));
+    query.emit(resultMessage([], { origin: { kind: 'task-notification' } }));
+    await vi.waitFor(() => expect(ids().at(-1)).toEqual([]), { timeout: 4_000 });
+    expect(ids()).toEqual([
+      ['bash-1'],
+      ['bash-1'],
+      ['bash-2', 'bash-1'],
+      ['bash-2'],
+      ['bash-2'],
+      [],
+    ]);
+    await adapter.stopAll();
+  });
+
+  it('lets a task the turn took up go once no run follows the turn', async () => {
+    const { sdk, adapter, recorder } = await startSession();
+    await adapter.sendTurn({ sessionId: SESSION, turnId: 'turn-1', text: 'go' });
+    const query = sdk.latest();
+    const [sent] = await query.waitForSent(1);
+    query.emit(
+      task('background_tasks_changed', {
+        tasks: [{ task_id: 'bash-1', task_type: 'local_bash', description: 'Wait a bit' }],
+      })
+    );
+    query.emit(task('background_tasks_changed', { tasks: [] }));
+    query.emit(resultMessage([String(sent?.uuid)]));
+    await recorder.waitFor('turn.completed', () => true, 1_000);
+    const last = () => recorder.ofType('session.background').at(-1)?.tasks.length;
+    expect(last()).toBe(1);
+    await vi.waitFor(() => expect(last()).toBe(0), { timeout: 4_000 });
+    await adapter.stopAll();
+  });
+
+  it('stops the run taking up an ended task, and does not wait on tasks it stopped', async () => {
+    const { sdk, adapter, recorder } = await startSession();
+    const query = sdk.latest();
+    const shell = { task_id: 'bash-1', task_type: 'local_bash', description: 'Wait a bit' };
+    const other = { task_id: 'bash-2', task_type: 'local_bash', description: 'Watch' };
+    query.emit(task('background_tasks_changed', { tasks: [shell, other] }));
+    query.emit(task('background_tasks_changed', { tasks: [other] }));
+    await recorder.waitFor('session.background', (e) => e.tasks[0]?.taskId === 'bash-2', 1_000);
+    await adapter.stopBackgroundWork(SESSION);
+    expect(query.interruptCount).toBe(1);
+    expect(query.stoppedTasks).toEqual(['bash-2']);
+    query.emit(task('background_tasks_changed', { tasks: [] }));
+    await recorder.waitFor('session.background', (e) => e.tasks.length === 0, 1_000);
+    await adapter.stopAll();
+  });
+
+  it('stops the background tasks with the turn, and says which would not stop', async () => {
+    const { sdk, adapter, recorder } = await startSession();
+    const query = sdk.latest();
+    query.emit(
+      task('background_tasks_changed', {
+        tasks: [
+          { task_id: 'agent-1', task_type: 'local_agent', description: 'Review the diff' },
+          { task_id: 'bash-1', task_type: 'local_bash', description: 'Watch the build' },
+        ],
+      })
+    );
+    await vi.waitFor(() => expect(adapter.hasBackgroundWork(SESSION)).toBe(true));
+    query.failStopTask = 'agent-1';
+    await adapter.interruptTurn(SESSION);
+    expect(query.interruptCount).toBe(1);
+    expect(query.stoppedTasks).toEqual(['bash-1']);
+    const warning = await recorder.waitFor('runtime.warning', () => true, 1_000);
+    expect(warning.message).toContain('Failed to stop 1 of 2 background tasks.');
+    await adapter.stopAll();
+  });
+
   it('reports the live background work, shells included, without ambient tasks', async () => {
     const { sdk, adapter, recorder } = await startSession();
     sdk.latest().emit(

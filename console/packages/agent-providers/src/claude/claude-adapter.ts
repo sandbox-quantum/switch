@@ -256,8 +256,25 @@ interface SessionState {
    * the session is still at work after the turn ends.
    */
   subagentTasks: Map<string, { backgrounded: boolean }>;
+  /** The CLI's background tasks, as `background_tasks_changed` last listed them. */
+  backgroundTasks: BackgroundTask[];
+  /**
+   * Background tasks that ended but the agent may not have taken up yet.
+   * Claude Code wakes the agent on a task's end, in a run of its own, unless
+   * the turn running then folds it in. They are still reported as work until
+   * a run ends with no other run starting within `WAKE_GRACE_MS`: otherwise
+   * the session would look idle for the moment between a task ending and the
+   * agent taking it up.
+   */
+  awaitingWake: BackgroundTask[];
+  wakeGrace: ReturnType<typeof setTimeout> | null;
+  /** Tasks stopped on request, whose end wakes nothing worth waiting for. */
+  stoppedTaskIds: Set<string>;
   childActivity: Map<string, { turnId: string; item: ProviderItem; resultSeen: boolean }>;
 }
+
+/** How long after a run ends a run taking up an ended background task may start. */
+const WAKE_GRACE_MS = 2_000;
 
 /** Task types that are agents doing work, rather than shells or tool calls. */
 const SUBAGENT_TASK_TYPES = new Set(['local_agent', 'remote_agent', 'local_workflow']);
@@ -661,6 +678,10 @@ export class ClaudeAdapter implements ProviderAdapter {
       usage: new CumulativeUsage(),
       unreportedUsage: [],
       subagentTasks: new Map(),
+      backgroundTasks: [],
+      awaitingWake: [],
+      wakeGrace: null,
+      stoppedTaskIds: new Set(),
       childActivity: new Map(),
     };
     this.sessions.set(input.sessionId, session);
@@ -755,6 +776,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     return historyFromClaudeMessages(messages);
   }
 
+  /** Stops the turn, and every task it left running in the background. */
   async interruptTurn(sessionId: string): Promise<void> {
     const session = this.requireSession(sessionId);
     try {
@@ -764,6 +786,36 @@ export class ClaudeAdapter implements ProviderAdapter {
         cause,
       });
     }
+    // The interrupt may already have ended some of them; one that will not
+    // stop is said, without undoing the interrupt that did.
+    await this.stopBackgroundWork(sessionId).catch((error: unknown) =>
+      this.emit(session, {
+        type: 'runtime.warning',
+        message: error instanceof Error ? error.message : String(error),
+      })
+    );
+  }
+
+  async stopBackgroundWork(sessionId: string): Promise<void> {
+    const session = this.requireSession(sessionId);
+    const ids = session.backgroundTasks.map((task) => task.taskId);
+    for (const id of ids) session.stoppedTaskIds.add(id);
+    if (session.awaitingWake.length > 0) {
+      // The agent may be taking up a task that ended: that run is part of
+      // the work being stopped.
+      if (!session.turn) await session.query.interrupt();
+      this.endWakeWait(session);
+    }
+    const results = await Promise.allSettled(ids.map((id) => session.query.stopTask(id)));
+    const failed = ids.filter((_, i) => results[i]?.status === 'rejected');
+    for (const id of failed) session.stoppedTaskIds.delete(id);
+    if (failed.length > 0)
+      throw new ProviderSessionError(
+        PROVIDER,
+        sessionId,
+        `Failed to stop ${failed.length} of ${ids.length} background tasks.`,
+        { cause: results.find((result) => result.status === 'rejected')?.reason }
+      );
   }
 
   async respondToRequest(
@@ -984,7 +1036,19 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   private handleMessage(session: SessionState, message: SDKMessage): void {
-    if (message.type === 'result') this.recordUsage(session, message);
+    if (message.type === 'result') {
+      this.recordUsage(session, message);
+      if (session.awaitingWake.length > 0 && session.wakeGrace === null)
+        session.wakeGrace = setTimeout(() => this.endWakeWait(session), WAKE_GRACE_MS);
+    } else if (
+      session.wakeGrace !== null &&
+      (message.type === 'assistant' || (message.type === 'system' && message.subtype === 'init'))
+    ) {
+      // A run started: the one taking the ended tasks up, or one that will
+      // be followed by it. Wait for it to end.
+      clearTimeout(session.wakeGrace);
+      session.wakeGrace = null;
+    }
     this.trackSubagentTasks(session, message);
     if (session.compaction) {
       if (message.type === 'system' && message.subtype === 'compact_boundary')
@@ -1016,16 +1080,21 @@ export class ClaudeAdapter implements ProviderAdapter {
             status: session.turn ? 'running' : 'ready',
           });
         } else if (message.subtype === 'background_tasks_changed') {
-          this.emit(session, {
-            type: 'session.background',
-            tasks: message.tasks
-              .filter((task) => !task.ambient)
-              .map((task) => ({
-                taskId: task.task_id,
-                description: task.description,
-                kind: backgroundKind(task.task_type),
-              })),
-          });
+          const live = message.tasks
+            .filter((task) => !task.ambient)
+            .map((task) => ({
+              taskId: task.task_id,
+              description: task.description,
+              kind: backgroundKind(task.task_type),
+            }));
+          const liveIds = new Set(live.map((task) => task.taskId));
+          for (const task of session.backgroundTasks) {
+            if (liveIds.has(task.taskId)) continue;
+            if (session.stoppedTaskIds.delete(task.taskId)) continue;
+            session.awaitingWake.push(task);
+          }
+          session.backgroundTasks = live;
+          this.reportBackground(session);
         }
         return;
       case 'stream_event':
@@ -1055,6 +1124,26 @@ export class ClaudeAdapter implements ProviderAdapter {
       default:
         return;
     }
+  }
+
+  private endWakeWait(session: SessionState): void {
+    if (session.wakeGrace !== null) clearTimeout(session.wakeGrace);
+    session.wakeGrace = null;
+    if (session.awaitingWake.length === 0 || session.exited) return;
+    session.awaitingWake = [];
+    this.reportBackground(session);
+  }
+
+  /** Reports the background work: what runs, and what ended but the agent has yet to take up. */
+  private reportBackground(session: SessionState): void {
+    const live = new Set(session.backgroundTasks.map((task) => task.taskId));
+    this.emit(session, {
+      type: 'session.background',
+      tasks: [
+        ...session.backgroundTasks,
+        ...session.awaitingWake.filter((task) => !live.has(task.taskId)),
+      ],
+    });
   }
 
   /**
@@ -1575,6 +1664,8 @@ export class ClaudeAdapter implements ProviderAdapter {
     if (session.exited) return;
     session.exited = true;
     session.stopping = true;
+    if (session.wakeGrace !== null) clearTimeout(session.wakeGrace);
+    session.wakeGrace = null;
     this.sessions.delete(session.sessionId);
 
     for (const [requestId, pending] of [...session.pendingApprovals]) {

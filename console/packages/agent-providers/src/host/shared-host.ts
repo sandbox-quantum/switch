@@ -757,8 +757,9 @@ export async function runSharedHost(
     // ── What reaches the host ────────────────────────────────────────────────
     /**
      * A room control names the session's generation and turn as `current`:
-     * Switch keeps neither, so the host puts in its own. Null for an
-     * interrupt with no turn running, which has nothing to stop.
+     * Switch keeps neither, so the host puts in its own: the running turn,
+     * or else the latest whose work runs on in the background. Null when
+     * there is neither, which has nothing to stop.
      */
     const current = (command: Command): Command | null => {
       const snapshot = host!.snapshot();
@@ -766,7 +767,9 @@ export async function runSharedHost(
         command.epoch === CURRENT ? { ...command, epoch: snapshot.session.epoch } : command;
       if (resolved.body.type !== 'turn.interrupt' || resolved.body.turnId !== CURRENT)
         return resolved;
-      const running = snapshot.turns.find((turn) => turn.status === 'running');
+      const running =
+        snapshot.turns.find((turn) => turn.status === 'running') ??
+        [...snapshot.turns].reverse().find((turn) => (turn.background?.length ?? 0) > 0);
       if (!running) return null;
       return { ...resolved, body: { ...resolved.body, turnId: running.turnId } };
     };

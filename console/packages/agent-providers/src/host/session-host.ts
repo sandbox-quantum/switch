@@ -1341,11 +1341,18 @@ export class HostedSession {
           this.resetting = false;
         }
       } else if (body.type === 'turn.interrupt') {
-        if (body.turnId !== this.activeTurn) throw new Error('Turn is no longer active.');
-        this.interruptsAsked.add(body.turnId);
-        await this.inbox.append({ type: 'dispatched', commandId: command.commandId });
-        this.dispatched.add(command.commandId);
-        await this.adapter.interruptTurn(session.sessionId);
+        if (body.turnId === this.activeTurn) {
+          this.interruptsAsked.add(body.turnId);
+          await this.inbox.append({ type: 'dispatched', commandId: command.commandId });
+          this.dispatched.add(command.commandId);
+          await this.adapter.interruptTurn(session.sessionId);
+        } else if (this.activeTurn === null && this.adapter.stopBackgroundWork) {
+          // The turn ended, and work it started runs on in the background:
+          // stopping it stops that work.
+          await this.inbox.append({ type: 'dispatched', commandId: command.commandId });
+          this.dispatched.add(command.commandId);
+          await this.adapter.stopBackgroundWork(session.sessionId);
+        } else throw new Error('Turn is no longer active.');
       } else if (body.type === 'session.stop') {
         await this.inbox.append({ type: 'dispatched', commandId: command.commandId });
         this.dispatched.add(command.commandId);

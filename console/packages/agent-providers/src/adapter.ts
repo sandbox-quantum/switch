@@ -238,6 +238,12 @@ export interface ProviderAdapter {
   compactSession?(sessionId: string): Promise<void>;
   canCompact?(sessionId: string): Promise<boolean>;
   listModels?(sessionId: string): Promise<ModelChoice[]>;
+  /**
+   * Stops the work the agent left running in the background (`session.background`)
+   * once no turn runs. `interruptTurn` stops it too, with the turn. Absent means
+   * the provider runs nothing in the background past a turn.
+   */
+  stopBackgroundWork?(sessionId: string): Promise<void>;
   setModel?(sessionId: string, model: ModelSelection): Promise<void>;
   /**
    * How full the conversation's context window is now, as the provider
