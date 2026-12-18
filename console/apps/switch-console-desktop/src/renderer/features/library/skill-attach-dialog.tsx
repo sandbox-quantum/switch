@@ -1,6 +1,12 @@
+import { SkillAttachPicker } from '@switch-console/chat-ui/components/skill-attach-picker';
+import {
+  formatAttachBlockReason,
+  listedNames,
+  type SkillAttachCandidate,
+  type SkillAttachPlaceKind,
+} from '@switch-console/chat-ui/model/skill-attach-picker';
 import { Alert, AlertDescription } from '@switch-console/chat-ui/primitives/alert';
 import { Button } from '@switch-console/chat-ui/primitives/button';
-import { Checkbox } from '@switch-console/chat-ui/primitives/checkbox';
 import {
   DialogContentArea,
   DialogDescription,
@@ -12,12 +18,15 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { useState } from 'react';
 import { managedAgentLabel } from '@renderer/features/managed-agents/managed-agent-state';
+import { CONSOLE_PARTICIPANT_MARKS } from '@renderer/lib/components/participant-picker';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';
 import { type BaseModalProps, useShowModal } from '@renderer/lib/modal/modal-provider';
 import { useCloseGuard } from '@renderer/lib/modal/use-close-guard';
 import { ModalLayout } from '@renderer/lib/ui/modal-layout';
+import { isCloudMachine, type ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
+import { providerDisplayName } from '@shared/core/providers/agent-provider-registry';
 import type { LibrarySkillSummary } from '@shared/core/switch-servers/skills';
 import { invalidateSkills, isSkillNotFound } from './skill-queries';
 import {
@@ -30,6 +39,24 @@ import { useAttachTargets } from './use-attach-targets';
 
 /** `gone`: the skill stopped being shared (or was deleted) while the dialog was open. */
 export type AttachSkillResult = 'attached' | 'gone';
+
+const ATTACH_PICKER_INPUT = 'skill-attach-agents';
+
+function placeKindFor(agent: ManagedAgentView): SkillAttachPlaceKind {
+  if (agent.machine && isCloudMachine(agent.machine)) return 'cloud';
+  if (agent.machine?.kind === 'console') return 'console';
+  return 'controller';
+}
+
+function providerLabelFor(agent: ManagedAgentView): string {
+  const provider = agent.definition?.provider;
+  if (!provider) return '';
+  try {
+    return providerDisplayName(provider) ?? provider;
+  } catch {
+    return provider;
+  }
+}
 
 type Props = BaseModalProps<AttachSkillResult> & {
   serverId: string;
@@ -48,16 +75,17 @@ type Props = BaseModalProps<AttachSkillResult> & {
 };
 
 /**
- * Attach a skill someone shares to several of the caller's agents at once. An
- * agent that can't take it is listed with the reason rather than left out, so
- * nobody wonders where it went.
+ * Attach a skill (own or shared) to several of the caller's agents at once,
+ * using the shared chip-field picker. Agents that can't take it appear greyed
+ * out with the reason; old-controller agents are grouped under one header and
+ * trigger a single grouped notice per machine when picked.
  */
 export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onClose }: Props) {
   const queryClient = useQueryClient();
   const showAddAgentModal = useShowModal('addAgentModal');
   const targets = useAttachTargets(serverId, workspaceId, skill);
   const { agents } = targets;
-  const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
+  const [pickedIds, setPickedIds] = useState<string[]>([]);
   // What each attempt came to: true once attached here, else why it failed.
   const [outcome, setOutcome] = useState<Readonly<Record<string, true | string>>>({});
   const [busy, setBusy] = useState(false);
@@ -65,35 +93,88 @@ export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onCl
   const [goneAfter, setGoneAfter] = useState<readonly string[] | null>(null);
   // Only "Done" closes it then, so the page behind always learns the skill is gone.
   useCloseGuard(busy || goneAfter !== null);
-  const attachedAny = Object.values(outcome).some((each) => each === true);
-  const failedAny = Object.values(outcome).some((each) => each !== true);
 
-  const rows = targets.rows.map((row) => {
+  const loading = targets.isPending || targets.rows.some((row) => row.isPending);
+  const succeededLabels = agents
+    .filter((agent) => outcome[agent.agentId] === true)
+    .map(managedAgentLabel);
+  const failedEntries = agents
+    .filter((agent) => typeof outcome[agent.agentId] === 'string')
+    .map((agent) => ({
+      agentId: agent.agentId,
+      label: managedAgentLabel(agent),
+      reason: outcome[agent.agentId] as string,
+    }));
+  const attachedAny = succeededLabels.length > 0;
+  const failedAny = failedEntries.length > 0;
+
+  const candidates: SkillAttachCandidate[] = targets.rows.map((row) => {
     const result = outcome[row.agent.agentId];
-    const block = result === true ? { kind: 'attached' as const, text: 'attached' } : row.block;
-    const warning = block === null ? row.warning : null;
-    return { ...row, result, block, warning };
+    const blockReason =
+      result === true
+        ? 'Attached just now'
+        : row.block !== null
+          ? formatAttachBlockReason(row.block.text)
+          : null;
+    return {
+      id: row.agent.agentId,
+      name: row.label,
+      uniqueName: row.agent.name !== row.label ? row.agent.name : null,
+      iconUrl: row.agent.iconUrl ?? null,
+      provider: providerLabelFor(row.agent),
+      placeName: row.agent.machine?.name ?? null,
+      placeKind: placeKindFor(row.agent),
+      oldController: row.agent.controllerSupportsSkills === false,
+      blockReason,
+    };
   });
 
   const allAlreadyAttached =
-    rows.length > 0 &&
+    !loading &&
+    targets.rows.length > 0 &&
     !attachedAny &&
     !failedAny &&
-    rows.every((row) => !row.isPending && row.block?.kind === 'attached');
+    targets.rows.every((row) => row.block?.kind === 'attached');
 
-  const toggle = (agentId: string, on: boolean) => {
-    const next = new Set(chosen);
-    if (on) next.add(agentId);
-    else next.delete(agentId);
-    setChosen(next);
+  const handlePickedChange = (nextIds: string[]) => {
+    setPickedIds(nextIds);
+    // Clear error lines for failed agents the user removed from the picks.
+    if (failedAny) {
+      const nextSet = new Set(nextIds);
+      const cleaned: Record<string, true | string> = {};
+      for (const [id, value] of Object.entries(outcome)) {
+        if (value === true || nextSet.has(id)) cleaned[id] = value;
+      }
+      setOutcome(cleaned);
+    }
+  };
+
+  const finishOrClose = () => {
+    if (busy || goneAfter !== null) return;
+    if (attachedAny) {
+      const succeeded = agents
+        .filter((agent) => outcome[agent.agentId] === true)
+        .map((agent) => ({
+          label: managedAgentLabel(agent),
+          controllerSupportsSkills: agent.controllerSupportsSkills,
+          machine: agent.machine,
+        }));
+      if (succeeded.length > 0) {
+        toast(attachSuccessToast(succeeded));
+      }
+      onSuccess('attached');
+    } else {
+      onClose();
+    }
   };
 
   const attach = async () => {
+    if (pickedIds.length === 0) return;
     setBusy(true);
     const next: Record<string, true | string> = { ...outcome };
     const newlyAttachedIds: string[] = [];
     let gone = false;
-    for (const agentId of chosen) {
+    for (const agentId of pickedIds) {
       try {
         await rpc.workspaces.attachAgentSkill({ workspaceId, agentId, skillId: skill.id });
         next[agentId] = true;
@@ -137,13 +218,16 @@ export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onCl
       onSuccess('attached');
       return;
     }
-    // The ones that failed stay listed with why; ticking one again retries it.
+    // Failed agents stay as chips with their error so the user can retry or remove them.
     setOutcome(next);
-    setChosen(new Set());
+    setPickedIds(pickedIds.filter((id) => next[id] !== true));
     setBusy(false);
   };
 
   const now = new Date();
+  const none = !targets.isPending && !targets.isError && agents.length === 0;
+  const closeOnly = targets.isError || none || allAlreadyAttached;
+
   return (
     <ModalLayout
       header={
@@ -185,49 +269,28 @@ export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onCl
             <Button type="button" onClick={() => onSuccess('gone')}>
               Done
             </Button>
-          ) : (agents.length === 0 && !targets.isPending) || allAlreadyAttached ? (
-            <Button type="button" variant="outline" onClick={onClose}>
+          ) : closeOnly ? (
+            <Button type="button" variant="outline" onClick={finishOrClose}>
               Close
             </Button>
           ) : (
             <>
-              <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
-                Cancel
+              <Button type="button" variant="outline" onClick={finishOrClose} disabled={busy}>
+                {failedAny || attachedAny ? 'Done' : 'Cancel'}
               </Button>
-              {failedAny && chosen.size === 0 ? (
+              {(!attachedAny || pickedIds.length > 0) && (
                 <Button
                   type="button"
-                  onClick={() => {
-                    if (attachedAny) {
-                      const succeeded = agents
-                        .filter((agent) => outcome[agent.agentId] === true)
-                        .map((agent) => ({
-                          label: managedAgentLabel(agent),
-                          controllerSupportsSkills: agent.controllerSupportsSkills,
-                          machine: agent.machine,
-                        }));
-                      if (succeeded.length > 0) {
-                        toast(attachSuccessToast(succeeded));
-                      }
-                      onSuccess('attached');
-                    } else {
-                      onClose();
-                    }
-                  }}
-                >
-                  Done
-                </Button>
-              ) : (
-                <Button
-                  type="button"
-                  disabled={busy || chosen.size === 0}
+                  disabled={busy || loading || pickedIds.length === 0}
                   onClick={() => void attach()}
                 >
                   {busy
                     ? 'Attaching…'
-                    : chosen.size === 0
-                      ? 'Attach'
-                      : `Attach to ${agentsText(chosen.size)}`}
+                    : failedAny && pickedIds.length > 0
+                      ? 'Try again'
+                      : pickedIds.length === 0
+                        ? 'Attach'
+                        : `Attach to ${agentsText(pickedIds.length)}`}
                 </Button>
               )}
             </>
@@ -246,9 +309,7 @@ export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onCl
               {failureText(targets.error, 'Could not read your agents.')}
             </AlertDescription>
           </Alert>
-        ) : targets.isPending ? (
-          <p className="text-sm text-foreground-muted">Loading your agents…</p>
-        ) : agents.length === 0 ? (
+        ) : none ? (
           <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-border p-6 text-center">
             <p className="text-sm text-foreground-muted">
               You don&apos;t have any agents in this workspace yet.
@@ -267,38 +328,34 @@ export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onCl
           </div>
         ) : (
           <>
+            <SkillAttachPicker
+              candidates={candidates}
+              pickedIds={pickedIds}
+              onChange={handlePickedChange}
+              serverId={serverId}
+              inputId={ATTACH_PICKER_INPUT}
+              loading={loading}
+              disabled={allAlreadyAttached}
+              busy={busy}
+              autoFocus={!allAlreadyAttached && !loading}
+              vocabulary="machine"
+              marks={CONSOLE_PARTICIPANT_MARKS}
+            />
             {allAlreadyAttached && (
-              <p className="text-sm text-foreground-muted">
+              <p className="text-xs text-foreground-muted">
                 All your agents already have this skill.
               </p>
             )}
-            <ul aria-label="Your agents" className="flex flex-col">
-              {rows.map(({ agent, label, isPending, result, block, warning }) => {
-                const checked = block?.kind === 'attached' || chosen.has(agent.agentId);
-                const error = typeof result === 'string' ? result : null;
-                return (
-                  <li key={agent.agentId} className="flex flex-col gap-0.5 py-1.5">
-                    <label className="flex items-center gap-2.5 text-sm text-foreground">
-                      <Checkbox
-                        checked={checked}
-                        disabled={busy || block !== null || isPending}
-                        onCheckedChange={(on) => toggle(agent.agentId, on)}
-                      />
-                      <span className="min-w-0 truncate">{label}</span>
-                      {block && (
-                        <span className="shrink-0 text-xs text-foreground-muted">{block.text}</span>
-                      )}
-                    </label>
-                    {warning && (
-                      <p className="pl-[26px] text-xs text-amber-800 emdark:text-amber-300">
-                        {warning}
-                      </p>
-                    )}
-                    {error && <p className="pl-[26px] text-xs text-destructive">{error}</p>}
-                  </li>
-                );
-              })}
-            </ul>
+            {succeededLabels.length > 0 && (
+              <p className="text-xs text-foreground-muted">
+                Attached to {listedNames(succeededLabels)}.
+              </p>
+            )}
+            {failedEntries.map((entry) => (
+              <p key={entry.agentId} role="alert" className="text-xs text-destructive">
+                {entry.label} was not attached: {entry.reason}
+              </p>
+            ))}
           </>
         )}
       </DialogContentArea>

@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, RouterProvider, createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -54,6 +55,7 @@ const theirs = (over: Partial<SkillDetail> = {}) =>
   });
 
 function openSkill(id = "s1") {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter(
     [
       { path: "/resources/skills/:id", element: <SkillDetailPage /> },
@@ -61,7 +63,11 @@ function openSkill(id = "s1") {
     ],
     { initialEntries: [`/resources/skills/${id}`] },
   );
-  render(<RouterProvider router={router} />);
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
   return router;
 }
 
@@ -210,6 +216,11 @@ describe("a skill's page, for everyone else", () => {
 });
 
 describe("attaching a shared skill to several agents", () => {
+  const renderAttach = (ui: React.ReactElement) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
+  };
+
   it("names the agents that got it when it stops being shared partway", async () => {
     const agent = (agent_id: string, name: string) => ({
       agent_id,
@@ -219,6 +230,7 @@ describe("attaching a shared skill to several agents", () => {
       can_edit: true,
     });
     answer({
+      "GET /agents/avatar-settings": [200, { third_party_avatars_enabled: false }],
       "GET /management/agents": [200, [agent("a1", "Scout"), agent("a2", "Triage")]],
       "GET /agents/a1/skills": [200, []],
       "GET /agents/a2/skills": [200, []],
@@ -227,12 +239,13 @@ describe("attaching a shared skill to several agents", () => {
     });
     const onDone = vi.fn();
     const onClose = vi.fn();
-    render(<AttachSkillDialog skill={theirs()} onClose={onClose} onDone={onDone} />);
+    renderAttach(<AttachSkillDialog skill={theirs()} onClose={onClose} onDone={onDone} />);
 
+    const input = await screen.findByRole<HTMLInputElement>("combobox", { name: "Add agents" });
+    await waitFor(() => expect(input.disabled).toBe(false));
+    fireEvent.focus(input);
     for (const name of ["Scout", "Triage"]) {
-      const box = await screen.findByRole<HTMLInputElement>("checkbox", { name });
-      await waitFor(() => expect(box.disabled).toBe(false));
-      fireEvent.click(box);
+      fireEvent.click(await screen.findByRole("option", { name: new RegExp(name) }));
     }
     fireEvent.click(screen.getByRole("button", { name: "Attach to 2 agents" }));
 
@@ -244,6 +257,61 @@ describe("attaching a shared skill to several agents", () => {
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(onDone).toHaveBeenCalledWith("gone");
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("groups old-controller agents and shows one notice per device only when picked", async () => {
+    answer({
+      "GET /agents/avatar-settings": [200, { third_party_avatars_enabled: false }],
+      "GET /management/agents": [
+        200,
+        [
+          {
+            agent_id: "a1",
+            name: "scout",
+            display_name: "Scout",
+            controller_supports_skills: false,
+            controller_kind: "controller",
+            controller_name: "mac-mini",
+            can_edit: true,
+          },
+          {
+            agent_id: "a2",
+            name: "ops",
+            display_name: "Ops",
+            controller_supports_skills: false,
+            controller_kind: "controller",
+            controller_name: "mac-mini",
+            can_edit: true,
+          },
+          {
+            agent_id: "a3",
+            name: "docs",
+            display_name: "Docs helper",
+            controller_supports_skills: true,
+            can_edit: true,
+          },
+        ],
+      ],
+      "GET /agents/a1/skills": [200, []],
+      "GET /agents/a2/skills": [200, []],
+      "GET /agents/a3/skills": [200, [theirs()]],
+    });
+    renderAttach(<AttachSkillDialog skill={theirs()} onClose={vi.fn()} onDone={vi.fn()} />);
+
+    const input = await screen.findByRole<HTMLInputElement>("combobox", { name: "Add agents" });
+    await waitFor(() => expect(input.disabled).toBe(false));
+    fireEvent.focus(input);
+
+    const listbox = screen.getByRole("listbox", { name: "Your agents" });
+    expect(listbox.textContent).toContain("Needs an update before it can use skills");
+    expect(screen.getByRole("option", { name: /Docs helper/ }).getAttribute("aria-disabled")).toBe("true");
+    expect(screen.queryByRole("status")).toBeNull();
+
+    fireEvent.click(screen.getByRole("option", { name: /Scout/ }));
+    fireEvent.click(screen.getByRole("option", { name: /Ops/ }));
+    expect(screen.getByRole("status").textContent).toContain(
+      "Scout and Ops won't use it until the agent controller on mac-mini is updated. They'll still be attached now.",
+    );
   });
 });
 
@@ -486,6 +554,7 @@ describe("attaching from the skill page (picker and + Attach chip)", () => {
           },
         ],
       ],
+      "GET /agents/avatar-settings": [200, { third_party_avatars_enabled: false }],
       "GET /agents/a-old/skills": [200, []],
       "POST /agents/a-old/skills/s1": [201, skill()],
     });
@@ -496,13 +565,15 @@ describe("attaching from the skill page (picker and + Attach chip)", () => {
 
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("Yours. Changes you save reach these agents automatically.")).toBeTruthy();
-    expect(
-      within(dialog).getByText(
-        "Switch Console on Studio Mac is too old to deliver skills. It'll be attached now and starts working once Switch Console there is updated.",
-      ),
-    ).toBeTruthy();
+    expect(within(dialog).queryByRole("status")).toBeNull();
 
-    fireEvent.click(within(dialog).getByRole("checkbox", { name: /Ops helper/ }));
+    const input = within(dialog).getByRole<HTMLInputElement>("combobox", { name: "Add agents" });
+    await waitFor(() => expect(input.disabled).toBe(false));
+    fireEvent.focus(input);
+    fireEvent.click(await within(dialog).findByRole("option", { name: /Ops helper/ }));
+    expect(within(dialog).getByRole("status").textContent).toContain(
+      "Ops helper won't use it until Switch Console on Studio Mac is updated. It'll still be attached now.",
+    );
     fireEvent.click(within(dialog).getByRole("button", { name: "Attach to 1 agent" }));
     await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/agents/a-old/skills/s1")).toBe(true));
     await screen.findByText(
@@ -752,14 +823,16 @@ describe("when something the page does in place fails", () => {
         200,
         [{ agent_id: "a1", name: "Scout", display_name: null, controller_supports_skills: true, can_edit: true }],
       ],
+      "GET /agents/avatar-settings": [200, { third_party_avatars_enabled: false }],
       "GET /agents/a1/skills": [200, []],
       "POST /agents/a1/skills/s1": [200, theirs()],
     });
     openSkill();
     fireEvent.click(await screen.findByRole("button", { name: "Attach to agent…" }));
-    const box = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Scout" });
-    await waitFor(() => expect(box.disabled).toBe(false));
-    fireEvent.click(box);
+    const input = await screen.findByRole<HTMLInputElement>("combobox", { name: "Add agents" });
+    await waitFor(() => expect(input.disabled).toBe(false));
+    fireEvent.focus(input);
+    fireEvent.click(await screen.findByRole("option", { name: /Scout/ }));
     fireEvent.click(screen.getByRole("button", { name: "Attach to 1 agent" }));
     await screen.findByText("Server error");
   });

@@ -330,8 +330,15 @@ describe('attaching a shared skill to several agents', () => {
     expect(container.textContent).toContain('includes scripts');
     expect(container.textContent).toContain('Updates reach these agents automatically.');
 
-    for (const box of container.querySelectorAll<HTMLElement>('[role="checkbox"]')) {
-      await act(async () => box.click());
+    const input = container.querySelector<HTMLInputElement>('[role="combobox"]');
+    expect(input).not.toBeNull();
+    await act(async () => input?.focus());
+    for (const name of ['Scout', 'Triage']) {
+      const opt = Array.from(container.querySelectorAll<HTMLElement>('[role="option"]')).find(
+        (el) => el.textContent?.includes(name)
+      );
+      expect(opt).toBeDefined();
+      await act(async () => opt?.click());
     }
     await act(async () => button('Attach to 2 agents')?.click());
 
@@ -645,13 +652,21 @@ describe('attaching your own skill from the skill page', () => {
     expect(container.textContent).toContain(
       'Yours. Changes you save reach these agents automatically.'
     );
-    expect(container.textContent).toContain(
-      "Switch Console on Studio Mac is too old to deliver skills. It'll be attached now and starts working once Switch Console there is updated."
-    );
+    // No old-controller notice until the old-controller agent is picked.
+    expect(container.querySelector('[role="status"]')).toBeNull();
 
-    const box = container.querySelector<HTMLElement>('[role="checkbox"]');
-    expect(box).not.toBeNull();
-    await act(async () => box?.click());
+    const input = container.querySelector<HTMLInputElement>('[role="combobox"]');
+    expect(input).not.toBeNull();
+    await act(async () => input?.focus());
+    expect(container.textContent).toContain(
+      'Needs an update before it can use skills · you can still attach'
+    );
+    const option = container.querySelector<HTMLElement>('[role="option"]');
+    expect(option).not.toBeNull();
+    await act(async () => option?.click());
+    expect(container.querySelector('[role="status"]')?.textContent).toContain(
+      "Ops helper won't use it until Switch Console on Studio Mac is updated. It'll still be attached now."
+    );
     await act(async () => button('Attach to 1 agent')?.click());
 
     expect(rpcMock.attachAgentSkill).toHaveBeenCalledWith({
