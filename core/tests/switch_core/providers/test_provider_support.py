@@ -227,7 +227,9 @@ def test_claude_codes_bedrock_login_and_box_model_logins_are_offered_only_with_t
     assert not ids & {"goose", "pi", "qwen", "cline", "junie"}
 
 
-def test_antigravitys_box_vertex_login_is_offered_only_with_the_flag() -> None:
+def test_antigravitys_box_vertex_login_and_gemini_key_are_offered_only_with_the_flag() -> (
+    None
+):
     def antigravity(on: bool) -> dict[str, Any]:
         served = providers_schema({ADDITIONAL_AGENT_PROVIDERS: on})["providers"]
         return next(p for p in served if p["id"] == "antigravity")
@@ -237,8 +239,11 @@ def test_antigravitys_box_vertex_login_is_offered_only_with_the_flag() -> None:
     assert off["login_kinds"] == ["auth-json", "vertex"]
     assert off["cloud"]["login_kinds"] == ["vertex"]
     assert off["cloud"]["model_providers"] == []
+    # Its box model login and its Gemini API key only with the flag on.
     on = antigravity(True)
-    assert on["cloud"]["login_kinds"] == ["vertex"]
+    assert on["login_kinds"] == ["auth-json", "vertex", "api-key"]
+    assert on["cloud"]["login_kinds"] == ["vertex", "api-key"]
+    assert on["cloud"]["login_modes"] == {"vertex": "gateway", "api-key": "gateway"}
     assert on["cloud"]["model_providers"] == ["vertex"]
 
 

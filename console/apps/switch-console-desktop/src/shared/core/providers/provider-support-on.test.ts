@@ -37,10 +37,10 @@ describe('providerSupportOn', () => {
     expect(before.cloud?.modelProviders).toEqual([]);
   });
 
-  it('gives Antigravity its own Vertex AI login on a box whatever the flag, and the box’s only with it on', () => {
+  it('gives Antigravity its own Vertex AI login on a box whatever the flag, and the box’s and a Gemini API key only with it on', () => {
     expect(providerSupportOn('antigravity', on)).toEqual(providerSupport('antigravity'));
     const before = providerSupportOn('antigravity', off);
-    expect(before.loginKinds).toEqual(providerSupport('antigravity').loginKinds);
+    expect(before.loginKinds).toEqual(['auth-json', 'vertex']);
     expect(before.cloud?.loginKinds).toEqual(['vertex']);
     expect(before.cloud?.modelProviders).toEqual([]);
   });

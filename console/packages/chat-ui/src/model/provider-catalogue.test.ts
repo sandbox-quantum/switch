@@ -15,6 +15,7 @@ import {
   providerReportSettled,
   providerSupportFromServer,
   supportOf,
+  supportWithFlag,
 } from './provider-catalogue';
 import { registeredSupport as s } from './registered-provider-support.testing';
 
@@ -22,12 +23,13 @@ describe('providerLoginKinds', () => {
   it('offers a browser what can be pasted or picked, a sign-in file among them', () => {
     const browser = (provider: string) =>
       providerLoginKinds(s(provider), false).map((kind) => kind.value);
-    // Amazon Bedrock only where `additional_agent_providers` is on (`supportWithFlag`).
+    // Amazon Bedrock, and Antigravity's Gemini API key, only where
+    // `additional_agent_providers` is on (`supportWithFlag`).
     expect(browser('claude')).toEqual(['setup-token', 'api-key', 'vertex', 'bedrock']);
     expect(browser('codex')).toEqual(['api-key', 'auth-json']);
     expect(browser('cursor')).toEqual(['api-key']);
     expect(browser('opencode')).toEqual(['api-key', 'auth-json']);
-    expect(browser('antigravity')).toEqual(['auth-json', 'vertex']);
+    expect(browser('antigravity')).toEqual(['auth-json', 'vertex', 'api-key']);
     expect(browser('pi')).toEqual(['model-key']);
     expect(browser('droid')).toEqual(['api-key']);
     expect(browser('kiro')).toEqual(['api-key']);
@@ -46,6 +48,27 @@ describe('providerLoginKinds', () => {
       { value: 'api-key', label: 'OpenCode Go API key' },
       { value: 'this-computer', label: "This computer's sign-in" },
     ]);
+  });
+});
+
+describe("Antigravity's Gemini API key", () => {
+  const kinds = (on: boolean, cloud: boolean) =>
+    providerLoginKinds(supportWithFlag(s('antigravity'), on), false, cloud);
+
+  it('is offered, here and on Switch Cloud, only where additional_agent_providers is on', () => {
+    expect(kinds(true, false)).toContainEqual({ value: 'api-key', label: 'Gemini API key' });
+    expect(kinds(true, true)).toEqual([
+      { value: 'vertex', label: 'Vertex AI' },
+      { value: 'api-key', label: 'Gemini API key' },
+    ]);
+    expect(kinds(false, false).map((kind) => kind.value)).toEqual(['auth-json', 'vertex']);
+    expect(kinds(false, true).map((kind) => kind.value)).toEqual(['vertex']);
+  });
+
+  it('says where the key comes from, and that a Google sign-in on the machine wins', () => {
+    const hint = loginHint('antigravity', 'Antigravity', 'api-key', 'key');
+    expect(hint).toContain('Google AI Studio');
+    expect(hint).toContain('Google sign-in');
   });
 });
 
@@ -111,10 +134,11 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
       expect(providerLoginKinds(s('cursor'), thisComputer, true)).toEqual([]);
   });
 
-  it('offers Antigravity, beside the sign-in the box keeps, a Vertex AI login its gateway fronts', () => {
+  it('offers Antigravity, beside the sign-in the box keeps, a Vertex AI login and a Gemini API key its gateway fronts', () => {
     for (const thisComputer of [true, false])
       expect(providerLoginKinds(s('antigravity'), thisComputer, true)).toEqual([
         { value: 'vertex', label: 'Vertex AI' },
+        { value: 'api-key', label: 'Gemini API key' },
       ]);
   });
 
@@ -142,7 +166,7 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
 describe('cloudSupportOn', () => {
   const box = (antigravityVertex: boolean | null | undefined) => ({ antigravityVertex });
 
-  it('offers Antigravity no Vertex AI login on a box whose controller does not run it', () => {
+  it('offers Antigravity no Vertex AI login or Gemini API key on a box whose controller does not run them', () => {
     for (const unsaid of [false, null, undefined]) {
       const here = cloudSupportOn(s('antigravity'), box(unsaid));
       expect(providerLoginKinds(here, false, true)).toEqual([]);

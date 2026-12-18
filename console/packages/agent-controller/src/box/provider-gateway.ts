@@ -320,7 +320,9 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
     { method: 'GET', path: /^\/openai\/v1\/models$/, name: 'models', keyIn: 'authorization' },
   ],
   // The Gemini API: its native routes take the key in `x-goog-api-key`, its
-  // OpenAI-shaped ones as a bearer token.
+  // OpenAI-shaped ones as a bearer token. Antigravity calls the native routes
+  // in agy's enterprise gateway mode, and gives up on a streamed answer whose
+  // headers take 60 s, so a slow one is kept alive, as on Vertex AI.
   gemini: [
     {
       method: 'POST',
@@ -329,6 +331,8 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
       ),
       name: 'generate_content',
       keyIn: 'x-goog-api-key',
+      keepsAlive: (match, query) =>
+        match[1] === 'streamGenerateContent' && query.get('alt') === 'sse',
     },
     { method: 'GET', path: /^\/v1beta\/models$/, name: 'models', keyIn: 'x-goog-api-key' },
     {

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import {
+  flaggedLogin,
   type OpenAgentStream,
   type SealingKeyPair,
   type SecretOpener,
@@ -657,7 +658,7 @@ export class BoxController {
       ...(gateway
         ? {
             usable: (login: GivenLogin) =>
-              (login.kind !== 'bedrock' || offered()) && frontable(login, gateway),
+              (!flaggedLogin(login) || offered()) && frontable(login, gateway),
           }
         : {}),
       ...(this.deps.checkGivenLogin ? { checkLogin: this.deps.checkGivenLogin } : {}),

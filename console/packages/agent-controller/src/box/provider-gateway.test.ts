@@ -1625,6 +1625,30 @@ describe('Gemini on Vertex AI as Antigravity calls it', () => {
       expect(upstreamClosed).toBe(true);
     });
 
+    it('keeps agy’s stream alive on a Gemini API key too, with the key in x-goog-api-key', async () => {
+      const gemini = kept.mint('agent-k', bareKey('gemini', 'AIza-REAL-KEY'));
+      const answersAt = WAIT_MS + 5 * EVERY_MS;
+      upstream.respond = answerAfter(answersAt, 200, EVENT);
+      const answer = await call(kept.endpoint, `${STREAM}?alt=sse`, {
+        headers: { authorization: `Bearer ${gemini}`, 'x-goog-api-client': 'genai-go/1.36.0' },
+      });
+      expect(answer.status).toBe(200);
+      expect(answer.firstChunkAt).toBeLessThan(answersAt - 2 * EVERY_MS);
+      expect(answer.body.startsWith(': keepalive\n\n')).toBe(true);
+      expect(answer.body.endsWith(EVENT)).toBe(true);
+      const seen = upstream.seen.at(-1)!;
+      expect(seen.path).toBe(`${STREAM}?alt=sse`);
+      expect(seen.headers['x-goog-api-key']).toBe('AIza-REAL-KEY');
+      expect(seen.headers.authorization).toBeUndefined();
+      expect(seen.headers['accept-encoding']).toBe('identity');
+      // Not a call that isn't streamed.
+      upstream.respond = answerAfter(WAIT_MS + 60, 200, EVENT);
+      const plain = await call(kept.endpoint, '/v1beta/models/gemini-4-carbon:generateContent', {
+        headers: { authorization: `Bearer ${gemini}` },
+      });
+      expect(plain.firstChunkAt).toBeGreaterThanOrEqual(WAIT_MS + 40);
+    });
+
     it('never holds open Claude’s calls, a call that isn’t streamed, or a stream not in SSE', async () => {
       for (const path of [
         '/v1/projects/p1/locations/global/publishers/anthropic/models/claude-x:streamRawPredict',

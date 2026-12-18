@@ -47,6 +47,8 @@ export function loginChecker(
 ): string | null {
   if (login.provider === 'codex' && login.kind === 'api-key') return 'OpenAI';
   if (login.provider === 'opencode' && login.kind === 'api-key') return 'OpenCode Go';
+  if (login.provider === 'antigravity' && login.kind === 'api-key')
+    return modelProviderLabel('google');
   if (login.kind === 'vertex') return 'Google';
   if (login.provider === 'claude' && login.kind === 'bedrock') return 'Amazon Bedrock';
   if (login.kind !== 'model-key') return null;

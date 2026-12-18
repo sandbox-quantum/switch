@@ -215,7 +215,7 @@ export async function materializeHostedProvider(
     } else {
       await writeAuthentication(env.XDG_DATA_HOME, OPENCODE_LOGIN, credential.credential);
     }
-  } else if (credential.provider === 'antigravity') {
+  } else if (credential.provider === 'antigravity' && credential.kind === 'auth-json') {
     // The login Switch holds is the token file of the runtime Switch Console
     // used to install. Google's agy keeps its sign-in in the system keychain
     // and never reads that file, so handing it the token would leave the

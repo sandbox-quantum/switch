@@ -109,6 +109,10 @@ describe('the CLI never gets the login', () => {
       login({ provider: 'opencode', kind: 'auth-json', credential: OPENCODE_SIGN_IN }),
     ],
     ['a Muse API key', login({ provider: 'muse', kind: 'api-key', credential: 'LLM-REAL-MUSE' })],
+    [
+      'an Antigravity Gemini API key',
+      login({ provider: 'antigravity', kind: 'api-key', credential: 'AIza-REAL' }),
+    ],
   ] as const) {
     it(`${name}: the environment holds the gateway and its token only`, () => {
       const plan = gatewayPlanFor(given, quietCache())!;
@@ -285,6 +289,30 @@ describe('each login', () => {
       // Claude Code's is, on the region's own host.
       expect(gatewayPlanFor({ ...given, provider: 'claude' }, quietCache()), region).not.toBeNull();
     }
+  });
+
+  it('an Antigravity Gemini API key: agy in the same gateway mode, the key with the gateway for the Gemini API', async () => {
+    const plan = gatewayPlanFor(
+      login({ provider: 'antigravity', kind: 'api-key', credential: 'AIza-given' }),
+      quietCache()
+    )!;
+    expect(plan.route).toMatchObject({
+      provider: 'gemini',
+      upstream: 'https://generativelanguage.googleapis.com',
+    });
+    expect(plan.route.vertex).toBeUndefined();
+    // The bare key: each Gemini route says which header it goes in.
+    expect(await plan.route.credential()).toEqual({ header: 'authorization', value: 'AIza-given' });
+    const env = plan.env(ENDPOINT, TOKEN);
+    const vertex = gatewayPlanFor(
+      login({ provider: 'antigravity', kind: 'vertex', credential: VERTEX }),
+      quietCache()
+    )!;
+    // The environment of its Vertex AI login: the same models, tiers and wire protocol.
+    expect(env).toEqual(vertex.env(ENDPOINT, TOKEN));
+    expect(env.AGY_LLM_GATEWAY_API_KEY).toBe(TOKEN);
+    expect(env.GEMINI_API_KEY).toBe('');
+    expect(credentialsCrossing(env)).toEqual([]);
   });
 
   it('a Codex API key: a provider on the gateway in its configuration, the token in OPENAI_API_KEY', async () => {

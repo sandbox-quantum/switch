@@ -138,9 +138,13 @@ export function noProviderSupport(id: string): ProviderSupport {
 /**
  * The logins a server offers only with its `additional_agent_providers`
  * flag on, of a provider that is offered without it: Claude Code's Amazon
- * Bedrock API key.
+ * Bedrock API key and Antigravity's Gemini API key (switch-core's
+ * `flagged_login_kinds`).
  */
-export const FLAGGED_LOGIN_KINDS: readonly GivenLoginKind[] = ['bedrock'];
+export const FLAGGED_LOGIN_KINDS: Readonly<Record<string, readonly GivenLoginKind[]>> = {
+  claude: ['bedrock'],
+  antigravity: ['api-key'],
+};
 
 /**
  * `provider`'s support on a server whose `additional_agent_providers` flag is
@@ -150,18 +154,20 @@ export const FLAGGED_LOGIN_KINDS: readonly GivenLoginKind[] = ['bedrock'];
  */
 export function supportWithFlag(provider: ProviderSupport, on: boolean): ProviderSupport {
   if (on) return provider;
+  const flagged = FLAGGED_LOGIN_KINDS[provider.id] ?? [];
   const kept = (kinds: readonly GivenLoginKind[]) =>
-    kinds.filter((kind) => !FLAGGED_LOGIN_KINDS.includes(kind));
+    kinds.filter((kind) => !flagged.includes(kind));
+  const loginKinds = kept(provider.loginKinds);
+  const cloudKinds = provider.cloud ? kept(provider.cloud.loginKinds) : [];
   return {
     ...provider,
-    loginKinds: kept(provider.loginKinds),
+    loginKinds,
+    modelKey: loginKinds.includes('model-key') ? provider.modelKey : null,
     // Nor the box model logins it would sign in with (Claude Code's).
     cloud: provider.cloud && {
       ...provider.cloud,
-      loginKinds: kept(provider.cloud.loginKinds),
-      modelProviders: provider.cloud.loginKinds.includes('model-key')
-        ? provider.cloud.modelProviders
-        : [],
+      loginKinds: cloudKinds,
+      modelProviders: cloudKinds.includes('model-key') ? provider.cloud.modelProviders : [],
     },
   };
 }
@@ -184,6 +190,7 @@ const SIGN_IN_FILES: Record<string, string> = {
 /** What a provider's own API key is called, where "API key" alone would not say whose. */
 const API_KEY_LABELS: Record<string, string> = {
   opencode: 'OpenCode Go API key',
+  antigravity: 'Gemini API key',
   droid: 'Factory API key',
   'mistral-vibe': 'Mistral API key',
   junie: 'Junie API key',
@@ -196,6 +203,8 @@ const API_KEY_LABELS: Record<string, string> = {
 /** Where a provider's own API key comes from, where a person would not guess. */
 const API_KEY_HINTS: Record<string, string> = {
   codex: 'Paste an OpenAI API key.',
+  antigravity:
+    'Paste a Gemini API key, made in Google AI Studio at aistudio.google.com/apikey. Antigravity then runs on the Gemini API, billed to that key. A Google sign-in Antigravity already has on the machine is used instead of the key.',
   droid:
     'Paste a Factory API key (fk-…), made in your Factory account under Settings → API keys. Droid needs one even to use a model key of your own.',
   'mistral-vibe': 'Paste a Mistral API key, made in Mistral’s console under API keys.',
@@ -266,9 +275,10 @@ export function keptOffCloud(provider: ProviderSupport): boolean {
 
 /**
  * `provider` as a Switch Cloud box runs it, by what its controller reported
- * it can do: Antigravity's Vertex AI login, its own and the box's, only on a
- * box that says it runs one (the server's `antigravity_vertex`), as an older
- * box can't use it.
+ * it can do: Antigravity's Vertex AI login, its own and the box's, and its
+ * Gemini API key, which runs agy in the same gateway mode, only on a box that
+ * says it runs one (the server's `antigravity_vertex`), as an older box can't
+ * use it.
  */
 export function cloudSupportOn(
   provider: ProviderSupport,
@@ -280,7 +290,9 @@ export function cloudSupportOn(
     ...provider,
     cloud: {
       ...provider.cloud,
-      loginKinds: provider.cloud.loginKinds.filter((kind) => kind !== 'vertex'),
+      loginKinds: provider.cloud.loginKinds.filter(
+        (kind) => kind !== 'vertex' && kind !== 'api-key'
+      ),
       modelProviders: provider.cloud.modelProviders.filter((model) => model !== 'vertex'),
     },
   };

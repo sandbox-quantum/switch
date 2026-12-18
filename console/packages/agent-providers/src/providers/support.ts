@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { grokBuildEnabled } from '@switch-console/shared';
+import { ANTIGRAVITY_GATEWAY_URL } from '../antigravity/gateway';
 import { parseBedrockLogin } from '../bedrock-login';
 import {
   CLINE_GATEWAY_SETTINGS,
@@ -26,7 +27,12 @@ import {
 import { MUSE_BASE_URL_ENV } from '../muse/muse-adapter';
 import { PI_BASE_URL_ENV } from '../pi/extension';
 import { PI_LOGIN_MODEL, PI_LOGIN_PROVIDER } from '../pi/sign-in';
-import { parseVertexLogin, VERTEX_CREDENTIALS_FILE, vertexEnvironment } from '../vertex-login';
+import {
+  parseVertexLogin,
+  VERTEX_CREDENTIALS_FILE,
+  VERTEX_VARIABLES,
+  vertexEnvironment,
+} from '../vertex-login';
 import { defaultModel } from './default-models';
 
 /**
@@ -109,6 +115,22 @@ export type ProviderBox = {
 /** Where `box` holds a login of `kind`: its own mode for that kind (`loginModes`), else `login`. */
 export function boxLoginMode(box: ProviderBox, kind: GivenLoginKind): 'gateway' | 'kept' {
   return box.loginModes?.[kind] ?? box.login;
+}
+
+/**
+ * The logins of a provider every server offers that a server offers only
+ * with its `additional_agent_providers` flag on: switch-core's
+ * `flagged_login_kinds`. A box uses one only while its server says the flag
+ * is on.
+ */
+export const FLAGGED_LOGIN_KINDS: Readonly<Record<string, readonly GivenLoginKind[]>> = {
+  claude: ['bedrock'],
+  antigravity: ['api-key'],
+};
+
+/** Whether `login` is one a server offers only with `additional_agent_providers` on (`FLAGGED_LOGIN_KINDS`). */
+export function flaggedLogin(login: { provider: string; kind: GivenLoginKind }): boolean {
+  return FLAGGED_LOGIN_KINDS[login.provider]?.includes(login.kind) ?? false;
 }
 
 /**
@@ -362,8 +384,27 @@ export const OPENCODE_SUPPORT: ProviderSupport = {
   },
 };
 
+/**
+ * Antigravity on a Gemini API key (`api-key`) on a machine of the person's
+ * own: agy's own Gemini API key sign-in (`GEMINI_API_KEY`), which its ACP
+ * session is sent only when agy could not sign itself in, so a Google
+ * sign-in on the machine still wins. The Vertex AI and gateway variables are
+ * blank, so neither is signed in with instead. On a Switch Cloud box the
+ * provider gateway holds the key instead (`gatewayPlanFor`).
+ */
+function antigravityGeminiKeyEnvironment(key: string): Record<string, string> {
+  return {
+    ...Object.fromEntries(VERTEX_VARIABLES.antigravity.map((name) => [name, ''])),
+    [ANTIGRAVITY_GATEWAY_URL]: '',
+    AGY_LLM_GATEWAY_API_KEY: '',
+    GEMINI_API_KEY: key,
+  };
+}
+
 export const ANTIGRAVITY_SUPPORT: ProviderSupport = {
-  loginKinds: ['auth-json', 'vertex'],
+  // `api-key` (a Gemini API key) is offered only where
+  // `additional_agent_providers` is on (`FLAGGED_LOGIN_KINDS`).
+  loginKinds: ['auth-json', 'vertex', 'api-key'],
   loginEnvironment: (root, login): Record<string, string> =>
     // Blank, so a Gemini API key the sessions inherit is not signed in with instead.
     login.kind === 'vertex'
@@ -375,18 +416,21 @@ export const ANTIGRAVITY_SUPPORT: ProviderSupport = {
             join(root, VERTEX_CREDENTIALS_FILE)
           ),
         }
-      : { GEMINI_HOME: join(root, 'provider-home') },
+      : login.kind === 'api-key'
+        ? antigravityGeminiKeyEnvironment(login.credential)
+        : { GEMINI_HOME: join(root, 'provider-home') },
   modelKey: null,
   localSignIn: true,
   browserSignIn: { account: 'Google' },
   // On a box its Google sign-in is kept in the agents' home, while a Vertex
-  // AI login (its own, or the box's model login) is fronted by the gateway:
-  // agy runs in its enterprise gateway mode (`antigravity/gateway.ts`).
+  // AI login (its own, or the box's model login) and a Gemini API key are
+  // fronted by the gateway: agy runs in its enterprise gateway mode
+  // (`antigravity/gateway.ts`).
   box: {
     login: 'kept',
-    loginModes: { vertex: 'gateway' },
+    loginModes: { vertex: 'gateway', 'api-key': 'gateway' },
     browserSignIn: true,
-    loginKinds: ['vertex'],
+    loginKinds: ['vertex', 'api-key'],
     signInProxyHost: 'oauth2.googleapis.com',
     modelProviders: ['vertex'],
   },

@@ -403,26 +403,29 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="Antigravity",
         sign_in_command="agy acp --login",
         flag=None,
-        login_kinds=("auth-json", "vertex"),
+        login_kinds=("auth-json", "vertex", "api-key"),
         browser_sign_in=BrowserSignIn(account="Google"),
         cloud=CloudSupport(
             login="kept",
             browser_sign_in=True,
             # Its Google sign-in is kept in the agents' home; a Vertex AI
-            # login is fronted by the gateway, which calls Vertex at global.
-            login_kinds=("vertex",),
+            # login is fronted by the gateway, which calls Vertex at global,
+            # and a Gemini API key too, which it calls the Gemini API with.
+            login_kinds=("vertex", "api-key"),
             egress_hosts=(
                 "oauth2.googleapis.com",
                 "www.googleapis.com",
                 "cloudcode-pa.googleapis.com",
                 "aiplatform.googleapis.com",
+                "generativelanguage.googleapis.com",
             ),
             model_providers=("vertex",),
-            login_modes=(("vertex", "gateway"),),
+            login_modes=(("vertex", "gateway"), ("api-key", "gateway")),
         ),
-        # Its box model login is new on a GA provider: only where
-        # `additional_agent_providers` is on.
+        # Its box model login and its Gemini API key are new on a GA
+        # provider: only where `additional_agent_providers` is on.
         flagged_logins=ADDITIONAL_AGENT_PROVIDERS,
+        flagged_login_kinds=("api-key",),
         local_sign_in=True,
         connector_type="Antigravity CLI",
         tools=(

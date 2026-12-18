@@ -63,17 +63,18 @@
     "steers_mid_turn": true
   },
   "antigravity": {
-    "login_kinds": ["auth-json", "vertex"],
+    "login_kinds": ["auth-json", "vertex", "api-key"],
     "browser_sign_in": {
       "account": "Google"
     },
     "cloud": {
       "login": "kept",
       "login_modes": {
-        "vertex": "gateway"
+        "vertex": "gateway",
+        "api-key": "gateway"
       },
       "browser_sign_in": true,
-      "login_kinds": ["vertex"],
+      "login_kinds": ["vertex", "api-key"],
       "model_providers": ["vertex"],
       "sign_in_proxy_host": "oauth2.googleapis.com"
     },

@@ -28,7 +28,8 @@ import { TokenRefused, TokenUnreachable, VertexTokens } from './vertex-tokens';
  * nothing), through its own proxy as the provider gateway's calls go. An
  * OpenCode Go key is asked for its usage the same way (`GET
  * /inference/go/v1/usage` on opencode.ai), which also says whether its
- * account has the OpenCode Go subscription.
+ * account has the OpenCode Go subscription. Antigravity's Gemini API key
+ * lists the Gemini API's models, as a Gemini API model key does.
  *
  * - `ok`: Google gave a token, or the login isn't a Vertex one.
  * - `rejected`: Google refused the key, or it can't be used to ask at all.
@@ -104,6 +105,11 @@ export function givenLoginCheck(
       return keyVerdict(login.credential, openCodeGoUsage, 'unsubscribed');
     if (login.provider === 'muse' && login.kind === 'api-key')
       return museKeyVerdict(login.credential, ask);
+    // Antigravity's Gemini API key, listed with as a Gemini API model key is.
+    if (login.provider === 'antigravity' && login.kind === 'api-key') {
+      const key: ModelKeyLogin = { v: 1, provider: 'google', key: login.credential };
+      return modelKeyVerdict('google', modelKeyAsk(login.provider, key), ask);
+    }
     if (login.kind === 'model-key' || (login.provider === 'claude' && login.kind === 'bedrock')) {
       let key: ModelKeyLogin;
       try {

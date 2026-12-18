@@ -345,6 +345,8 @@ export type { ProviderRuntime, ProviderRuntimeOptions } from './providers/regist
 export {
   boxLoginMode,
   claudeBedrockEnvironment,
+  FLAGGED_LOGIN_KINDS,
+  flaggedLogin,
   keepsSignInFiles,
   loginVariables,
   mantleModelId,

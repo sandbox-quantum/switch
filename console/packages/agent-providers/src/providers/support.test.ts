@@ -3,6 +3,8 @@ import { modelKeyLoginCredential } from '../model-key-login';
 import { signsInThroughVertex } from '../vertex-login';
 import { PROVIDER_RUNTIMES, type ProviderRuntime } from './registry';
 import {
+  FLAGGED_LOGIN_KINDS,
+  flaggedLogin,
   GIVEN_LOGIN_VARIABLES,
   type GivenLoginCredential,
   keepsSignInFiles,
@@ -99,6 +101,19 @@ describe("each provider's capabilities", () => {
     expect(variables('kiro')).toEqual(['KIRO_API_KEY']);
     // A sign-in file goes in a folder, not a variable.
     expect(variables('codex')).toEqual([]);
+  });
+
+  it('mark as flagged only logins their provider takes, of a provider every server offers', () => {
+    for (const [id, kinds] of Object.entries(FLAGGED_LOGIN_KINDS)) {
+      const runtime = PROVIDER_RUNTIMES.find((each) => each.id === id)!;
+      for (const kind of kinds) {
+        expect(runtime.loginKinds, `${id} ${kind}`).toContain(kind);
+        expect(flaggedLogin({ provider: id, kind }), `${id} ${kind}`).toBe(true);
+      }
+    }
+    expect(flaggedLogin({ provider: 'antigravity', kind: 'api-key' })).toBe(true);
+    expect(flaggedLogin({ provider: 'antigravity', kind: 'vertex' })).toBe(false);
+    expect(flaggedLogin({ provider: 'cline', kind: 'api-key' })).toBe(false);
   });
 
   it('keep sign-in files on a box only for a kept browser sign-in', () => {

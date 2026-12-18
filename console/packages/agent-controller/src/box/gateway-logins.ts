@@ -495,6 +495,17 @@ export function gatewayPlanFor(login: GivenLogin, caches: LoginCaches): GatewayP
       env: (endpoint, token) => antigravityGatewayEnvironment(endpoint, token),
     };
   }
+  // Antigravity on a Gemini API key: agy in the same enterprise gateway mode,
+  // whose Gemini API calls the gateway sends on to the Gemini API with the key.
+  if (login.provider === 'antigravity' && login.kind === 'api-key')
+    return {
+      route: {
+        provider: 'gemini',
+        upstream: upstreamFor('gemini'),
+        credential: () => bareKey(login.credential),
+      },
+      env: (endpoint, token) => antigravityGatewayEnvironment(endpoint, token),
+    };
   if (login.provider === 'codex' && login.kind === 'api-key')
     return {
       route: {

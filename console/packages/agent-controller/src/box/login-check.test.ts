@@ -351,6 +351,24 @@ describe('the given-login check of a model provider key', () => {
     expect(asked[0]!.url).not.toContain(KEY);
   });
 
+  it('tries Antigravity’s Gemini API key by listing the Gemini API’s models', async () => {
+    const login = {
+      status: 'connected',
+      provider: 'antigravity',
+      revision: '1',
+      kind: 'api-key',
+      credential: KEY,
+    } as GivenLogin;
+    const ok = asking({ status: 200, reason: null });
+    expect(await ok.check(login)).toBe('ok');
+    expect(ok.asked.map((each) => `${each.method} ${each.url}`)).toEqual([
+      'GET https://generativelanguage.googleapis.com/v1beta/models',
+    ]);
+    expect(ok.asked[0]!.headers['x-goog-api-key']).toBe(KEY);
+    expect(await asking({ status: 400, reason: 'API_KEY_INVALID' }).check(login)).toBe('rejected');
+    expect(await asking({ status: 503, reason: null }).check(login)).toBe('unreachable');
+  });
+
   it('tries a Bedrock key with a one-token Converse on its model, in its region', async () => {
     const { asked, check } = asking({ status: 200, reason: null });
     expect(
