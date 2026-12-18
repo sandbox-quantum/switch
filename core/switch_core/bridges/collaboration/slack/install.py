@@ -352,7 +352,17 @@ class SlackAppInstaller(MessagingAppInstaller):
         interaction nests it under `team`. Both are read here rather than
         normalised at parse time, because the payload handed to the adapter has
         to stay byte-identical to the one Socket Mode delivers.
+
+        A modal submitted from a Slack Connect channel names the submitter's
+        own workspace as `team`, so the install's, `view.app_installed_team_id`,
+        is read first, as Slack's own SDK does.
         """
+        view = payload.get("view")
+        installed = (
+            view.get("app_installed_team_id") if isinstance(view, dict) else None
+        )
+        if isinstance(installed, str) and installed:
+            return installed
         workspace_id = payload.get("team_id")
         if not isinstance(workspace_id, str) or not workspace_id:
             team = payload.get("team")

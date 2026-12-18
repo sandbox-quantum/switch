@@ -105,6 +105,7 @@ from switch_core.delivery.addressing import AddressingResolver
 from switch_core.logging_context import bind_log_context, log_context
 from switch_core.session_activity.bridge_turns import (
     TurnView,
+    shown_turn,
     status_state,
     turn_view,
 )
@@ -221,6 +222,10 @@ class _TurnDrawn:
     nudged: bool = False
     # Whether the asking message carries how the turn ended, which is added once.
     ended_marked: bool = False
+    # When the status on an agent's post was last redrawn, and what was at
+    # work then (the adapter's `at_work`).
+    redrawn_at: datetime | None = None
+    at_work: tuple[int, bool] = (0, False)
 
 
 @dataclass
@@ -1392,7 +1397,7 @@ class AgentSessionActivityPublisher:
             running = await self._running_turn(db, agent_id, session_id)
             open_kinds = (
                 set()
-                if view.ended
+                if view.settled
                 else await self._approvals.open_kinds_for_turn(
                     db, agent_id, session_id, turn_id
                 )
@@ -1421,10 +1426,12 @@ class AgentSessionActivityPublisher:
         )
         content = TurnActivity(
             view.items,
-            view.turn,
+            shown_turn(view),
             elapsed,
             interrupt_turn_id=interrupt_turn_id,
             awaiting=awaiting,
+            finished_order=view.finished_order,
+            step_seconds=view.step_seconds(now),
         )
         state = status_state(
             view,
@@ -1451,19 +1458,19 @@ class AgentSessionActivityPublisher:
             # where finished ones come down: its mark says how it ended.
             post = (
                 None
-                if view.ended and self._finished_well(view)
+                if view.settled and self._finished_well(view)
                 else await self._begin_turn(
                     key, view, target, unposted, content, state, drawn
                 )
             )
-            if post is not None or (view.ended and unposted.mark is None):
+            if post is not None or (view.settled and unposted.mark is None):
                 self._unposted.pop(key, None)
         elif not self._adapter.edits_messages or post.external_post_id is None:
             # No message to redraw: the marks are all the turn shows here. A
             # turn begun while the platform could not edit has none even once
             # it can.
             drawn.status_state = state
-            drawn.final = view.ended
+            drawn.final = view.settled
             await self._marks(key, post, view, target, waiting_behind=bool(unended))
         elif post.removed_at is None:
             if self._finished_well(view):
@@ -1478,7 +1485,7 @@ class AgentSessionActivityPublisher:
             await self._attention(
                 key, post, view, target, error_summary, recipient, drawn
             )
-        if post is not None and not view.ended:
+        if post is not None and not view.settled:
             self._live_turns[key] = agent_id
             drawn.clock_due = self._redraw_due(drawn, elapsed)
         else:
@@ -1551,7 +1558,7 @@ class AgentSessionActivityPublisher:
                 running = await self._running_turn(db, agent_id, session_id)
                 open_kinds = (
                     set()
-                    if view.ended
+                    if view.settled
                     else await self._approvals.open_kinds_for_turn(
                         db, agent_id, session_id, turn_id
                     )
@@ -1564,7 +1571,7 @@ class AgentSessionActivityPublisher:
                         channel_id=target.channel_id,
                         agent_client_id=target.agent.client_id,
                         turn_row=view.row,
-                        ended=view.ended,
+                        ended=view.settled,
                     )
                     if target.agent.client_id
                     else None
@@ -1609,6 +1616,8 @@ class AgentSessionActivityPublisher:
             elapsed,
             interrupt_turn_id=interrupt_turn_id,
             awaiting=awaiting,
+            finished_order=view.finished_order,
+            step_seconds=view.step_seconds(now),
         )
         shown = status_state(
             view,
@@ -1640,7 +1649,7 @@ class AgentSessionActivityPublisher:
             reply is not None
             and anchor == reply.ref
             and drawing.drawn_on not in (None, anchor)
-            and not view.ended
+            and not view.settled
             and now - reply.sent_at < MOVE_AFTER
         ):
             # The agent may follow it with another at once: the status stays
@@ -1650,7 +1659,7 @@ class AgentSessionActivityPublisher:
                 key, (MOVE_AFTER - (now - reply.sent_at)).total_seconds() + 0.2, _NOW
             )
         if anchor is None:
-            if view.ended:
+            if view.settled:
                 if marked.mark is None:
                     self._unposted.pop(key, None)
                 self._live_turns.pop(key, None)
@@ -1696,23 +1705,44 @@ class AgentSessionActivityPublisher:
                 drawing.alone = None
 
         state = f"{anchor}|{shown}"
-        if self._finished_well(view):
+        # A turn still at work in the background keeps its status, and its
+        # clock, until the last of that work ends.
+        settled = view.settled
+        if settled and self._finished_well(view):
             if drawing.drawn_on == anchor and post.removed_at is None:
                 await self._adapter.show_status_on_post(channel, anchor, None)
                 drawing.drawn_on = None
                 await self._record_removed(post)
         elif drawn.status_state != state or drawing.drawn_on != anchor:
-            await self._adapter.show_status_on_post(channel, anchor, activity)
-            drawn.status_state = state
-            drawing.drawn_on = anchor
-            if view.ended:
-                await self._stamp_drawn(post)
-        if view.ended:
+            at_work = self._adapter.at_work(activity)
+            wait = self._spacing_left(drawn, at_work)
+            if wait and drawing.drawn_on == anchor and not settled:
+                self._enqueue_later(key, wait, _SOON)
+            else:
+                await self._adapter.show_status_on_post(channel, anchor, activity)
+                drawn.status_state = state
+                drawn.redrawn_at = datetime.now(UTC)
+                drawn.at_work = at_work
+                drawing.drawn_on = anchor
+                if settled:
+                    await self._stamp_drawn(post)
+        if settled:
             self._live_turns.pop(key, None)
             self._on_posts.pop(key, None)
         else:
             self._live_turns[key] = agent_id
             drawn.clock_due = self._redraw_due(drawn, elapsed)
+
+    def _spacing_left(self, drawn: _TurnDrawn, at_work: tuple[int, bool]) -> float:
+        """Seconds a redraw of a status on an agent's post must still wait
+        (`status_spacing_seconds`), or 0 when it may go out now: none was
+        drawn yet, enough time has passed, or more is at work than then —
+        more tasks, or as many with one now in the foreground."""
+        spacing = self._adapter.status_spacing_seconds
+        if spacing is None or drawn.redrawn_at is None or at_work > drawn.at_work:
+            return 0.0
+        since = (datetime.now(UTC) - drawn.redrawn_at).total_seconds()
+        return max(spacing - since, 0.0)
 
     def _redraw_due(self, drawn: _TurnDrawn, elapsed: float | None) -> datetime:
         """When a running turn is next due a redraw with no change of its own."""
@@ -1852,7 +1882,7 @@ class AgentSessionActivityPublisher:
                 db.expunge(post)
             self._retries.clear(key)
             drawn.status_state = state
-            drawn.final = view.ended
+            drawn.final = view.settled
             return post
         drew = True
         try:
@@ -1912,14 +1942,14 @@ class AgentSessionActivityPublisher:
         if drew:
             self._retries.clear(key)
             drawn.status_state = state
-            drawn.final = view.ended
+            drawn.final = view.settled
         return post
 
     async def _nudge(
         self, view: TurnView, target: _Target, post: TurnStatusPost, drawn: _TurnDrawn
     ) -> None:
         """Tell the platform the agent has started, once per turn, where it was asked."""
-        if view.ended or drawn.nudged:
+        if view.settled or drawn.nudged:
             return
         drawn.nudged = True
         await self._adapter.notify_working(
@@ -1946,7 +1976,7 @@ class AgentSessionActivityPublisher:
         assert post.external_post_id is not None
         if drawn.wedged:
             return
-        if drawn.status_state == state and (not view.ended or drawn.final):
+        if drawn.status_state == state and (not view.settled or drawn.final):
             return
         try:
             await self._adapter.update_rich(
@@ -1977,7 +2007,7 @@ class AgentSessionActivityPublisher:
             )
             return
         drawn.status_state = state
-        drawn.final = view.ended
+        drawn.final = view.settled
         self._retries.clear(key)
 
     async def _say_wedged(
@@ -2039,7 +2069,7 @@ class AgentSessionActivityPublisher:
             or post.reaction_message_ref is None
         ):
             return
-        if view.ended:
+        if view.settled:
             if post.mark is not None and not await self._release_mark(
                 post, target.agent_name
             ):
@@ -2148,6 +2178,8 @@ class AgentSessionActivityPublisher:
         """Whether the turn's status comes down now (`removes_finished_status`)."""
         if not self._adapter.removes_finished_status:
             return False
+        if view.in_background:
+            return False
         if view.turn.status == "interrupted":
             return not self._adapter.keeps_stopped_status
         return view.turn.status == "completed"
@@ -2221,7 +2253,7 @@ class AgentSessionActivityPublisher:
         if not self._adapter.supports_activity_reactions:
             return
         held = {mark.message_id: mark for mark in stored}
-        if view.ended:
+        if view.settled:
             for mark in held.values():
                 if mark.marked and not await self._release_steered_mark(
                     mark, target.agent_name
@@ -2610,7 +2642,7 @@ class AgentSessionActivityPublisher:
             now: datetime = (await db.execute(select(func.now()))).scalar_one()
         return ActivitySnapshot(
             items=view.items,
-            turn=view.turn,
+            turn=view.turn if self._on_replies else shown_turn(view),
             elapsed_seconds=view.elapsed_seconds(now),
             read_at=now,
         )
@@ -2709,7 +2741,7 @@ def _until_the_clock_moves(elapsed: float | None, step: float) -> float:
 def _ended(view: TurnView) -> str | None:
     """Why no change to the turn is coming, for `_retry_stalled_turn`: it has
     ended. None while it runs."""
-    return "The turn has ended" if view.ended else None
+    return "The turn has ended" if view.settled else None
 
 
 def _known_root_turn(turn_row: AgentSessionActivityItem | None) -> bool:

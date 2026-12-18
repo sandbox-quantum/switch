@@ -97,7 +97,7 @@ async def test_the_owner_sets_the_column(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_steered_item_triggers_activity_card_redraw() -> None:
     from switch_core.session_activity.bridge_turns import status_state
 
-    turn = SimpleNamespace(status="running")
+    turn = SimpleNamespace(status="running", background=None)
     item = SimpleNamespace(
         kind="user-message",
         delivery="steered",

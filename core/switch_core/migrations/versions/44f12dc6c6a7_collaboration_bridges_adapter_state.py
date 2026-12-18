@@ -9,7 +9,7 @@ that writes it holds the bridge, and never by an edit, so it is not part of
 Expand only: a release from before this revision never reads the column.
 
 Revision ID: 44f12dc6c6a7
-Revises: e7a41c9d2b63
+Revises: b5d2e8f1c7a4
 Create Date: 2026-12-14 18:00:00.000000
 
 """
@@ -21,7 +21,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "44f12dc6c6a7"
-down_revision: str | None = "e7a41c9d2b63"
+down_revision: str | None = "b5d2e8f1c7a4"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True

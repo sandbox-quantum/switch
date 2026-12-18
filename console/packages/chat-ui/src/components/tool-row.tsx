@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import type { ChatActivityItem } from '../contracts/activity';
 import type { ToolDetail } from '../contracts/reasoning';
+import { useChatHost } from '../host';
 import { toolDuration, toolStartedAt, type ToolState } from '../model/activity-join';
 import { cn } from '../model/cn';
 import {
+  customConnectorSlug,
   presentTool,
   shortPath,
   type ToolDetailView,
@@ -135,13 +137,16 @@ export function ToolRow({
   item,
   state,
   detail,
+  serverId,
 }: {
   item: ChatActivityItem;
   state: ToolState;
   detail: ToolDetail | null;
+  serverId: string;
 }) {
   const [open, setOpen] = useState(false);
-  const presentation = presentTool(item, detail);
+  const connectorName = useChatHost().useConnectorName(serverId, customConnectorSlug(item, detail));
+  const presentation = presentTool(item, detail, connectorName);
   const { details, truncated } = presentation;
   const failed = state === 'failed';
   return (

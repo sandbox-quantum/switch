@@ -26,7 +26,15 @@ import {
 import { useAuth } from "../../data/AuthContext";
 import { CUSTOM_CONNECTORS } from "../../data/featureFlags";
 import ConnectorIcon from "./ConnectorIcon";
-import { cardViewer, catalogueMeta, connectWay, connectorCardView, isConnected, setUpPath } from "./connectorProfile";
+import {
+  cardViewer,
+  catalogueMeta,
+  connectWay,
+  connectedPath,
+  connectorCardView,
+  isConnected,
+  setUpPath,
+} from "./connectorProfile";
 import ConnectLevelDialog from "./ConnectLevelDialog";
 import { connectLevels, listed } from "./levels";
 import KeyDialog from "./KeyDialog";
@@ -126,6 +134,9 @@ export default function ConnectorsPage() {
   }, [admin]);
 
   const find = (slug: string) => connections?.find((connection) => connection.slug === slug);
+  // Connected: on to its page, where Add agent opens, saying what connecting said.
+  const connected = (slug: string, toast: string, notice: string | null) =>
+    navigate(connectedPath(slug), { state: { toast, notice } });
 
   // Where there is a level to pick, connecting asks it first.
   const connect = (connection: ServiceConnection): void => {
@@ -148,10 +159,7 @@ export default function ConnectorsPage() {
     const way = connectWay(connection);
     if (way === "none") {
       return connectCustomConnector(connection.slug).then(
-        () => {
-          setToast(`Connected ${connection.name}.`);
-          void load();
-        },
+        () => connected(connection.slug, `Connected ${connection.name}.`, null),
         (err: unknown) => setConnectError(errorText(err)),
       );
     }
@@ -321,12 +329,7 @@ export default function ConnectorsPage() {
           connection={keyFor}
           replacing={false}
           onClose={() => setKeyFor(null)}
-          onSaved={(warning) => {
-            setToast(`Connected ${keyFor.name}.`);
-            setNotice(warning);
-            setKeyFor(null);
-            void load();
-          }}
+          onSaved={(warning) => connected(keyFor.slug, `Connected ${keyFor.name}.`, warning)}
         />
       )}
       {levelFor && (
@@ -380,11 +383,7 @@ export default function ConnectorsPage() {
                 }
               : null
           }
-          onConnected={() => {
-            setToast(`${wayFor.name} is connected.`);
-            setWayFor(null);
-            void load();
-          }}
+          onConnected={() => connected(wayFor.slug, `${wayFor.name} is connected.`, null)}
         />
       )}
       {pasteFor && (
@@ -392,12 +391,7 @@ export default function ConnectorsPage() {
           connection={pasteFor}
           replacing={false}
           onClose={() => setPasteFor(null)}
-          onSaved={(warning) => {
-            setToast(`Connected ${pasteFor.name}.`);
-            setNotice(warning);
-            setPasteFor(null);
-            void load();
-          }}
+          onSaved={(warning) => connected(pasteFor.slug, `Connected ${pasteFor.name}.`, warning)}
         />
       )}
       {addingCustom && (
@@ -407,10 +401,11 @@ export default function ConnectorsPage() {
           onClose={() => setAddingCustom(false)}
           onAdded={(added) => {
             setAddingCustom(false);
-            void load();
             // A key or no credentials connected it as it was added; a sign-in is next.
-            if (added.auth_type === "oauth" && added.status === "not_connected") connect(added);
-            else setToast(`Added ${added.name}.`);
+            if (added.auth_type === "oauth" && added.status === "not_connected") {
+              void load();
+              connect(added);
+            } else connected(added.slug, `Added ${added.name}.`, null);
           }}
         />
       )}

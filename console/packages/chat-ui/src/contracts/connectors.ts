@@ -47,6 +47,8 @@ export type ConnectorCardView = {
   comingSoon: boolean;
   /** Active behind `beta_connectors`: shows a subtle Beta badge. */
   beta?: boolean;
+  /** Added by someone in the workspace rather than built into Switch. */
+  custom?: boolean;
   /** Can't be used here as things stand: listed after the usable ones in its section. */
   blocked: boolean;
   /** Its state, where the control does not already say it. */
@@ -125,6 +127,7 @@ export function customCardView(
     iconUrl: custom.icon_data_url,
     badge: card.badge?.tone === 'problem' ? card.badge : null,
     tags: customTags(custom),
+    custom: true,
     detail: card.detail ?? `Added by ${custom.added_by.name}`,
   };
 }
