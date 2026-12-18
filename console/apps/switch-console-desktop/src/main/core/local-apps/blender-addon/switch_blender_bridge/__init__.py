@@ -40,17 +40,34 @@ _SNAPSHOT_LOCK = threading.Lock()
 _REGISTRATION_SNAPSHOT: dict[str, Any] = {}
 
 
+def _blend_filepath() -> str | None:
+    # During addon registration Blender restricts bpy.data to a _RestrictData
+    # wrapper without `filepath`, so read it defensively and refresh later
+    # from the timer, which runs with full data access.
+    try:
+        return getattr(bpy.data, "filepath", None) or None
+    except Exception:
+        return None
+
+
+def _blend_is_dirty() -> bool:
+    try:
+        return bool(getattr(bpy.data, "is_dirty", False))
+    except Exception:
+        return False
+
+
 def _refresh_registration_snapshot() -> dict[str, Any]:
     """Capture registration metadata safely on Blender's main thread."""
-    filepath = bpy.data.filepath or None
+    filepath = _blend_filepath()
     snapshot = {
         "instanceId": _INSTANCE_ID,
         "app": "blender",
-        "appVersion": ".".join(str(x) for x in bpy.app.version),
+        "appVersion": ".".join(str(x) for x in getattr(bpy.app, "version", ())),
         "pluginVersion": PLUGIN_VERSION,
         "protocolVersion": PROTOCOL_VERSION,
         "pid": os.getpid(),
-        "mode": "headless" if bpy.app.background else "gui",
+        "mode": "headless" if getattr(bpy.app, "background", False) else "gui",
         "projectPath": filepath,
         "projectName": Path(filepath).name if filepath else None,
         "capabilities": [
@@ -79,6 +96,17 @@ def _enqueue_tool_call(request_id: str, params: dict[str, Any]) -> None:
 def _drain_work_queue() -> float | None:
     if _WORKER is None:
         return None
+    previous_path = _REGISTRATION_SNAPSHOT.get("projectPath")
+    snapshot = _refresh_registration_snapshot()
+    if snapshot["projectPath"] != previous_path and _WORKER.connected:
+        _WORKER.send_state_changed(
+            {
+                "instanceId": _INSTANCE_ID,
+                "projectPath": snapshot["projectPath"],
+                "projectName": snapshot["projectName"],
+                "dirty": _blend_is_dirty(),
+            }
+        )
     while True:
         try:
             request_id, params = _WORK_QUEUE.get_nowait()

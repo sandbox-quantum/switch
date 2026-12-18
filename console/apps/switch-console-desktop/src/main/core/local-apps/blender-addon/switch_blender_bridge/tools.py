@@ -15,6 +15,13 @@ import bpy  # type: ignore[import-not-found]
 import bmesh  # type: ignore[import-not-found]
 
 
+def _blend_filepath() -> str | None:
+    try:
+        return getattr(bpy.data, "filepath", None) or None
+    except Exception:
+        return None
+
+
 def _vec3(v: Any) -> list[float]:
     return [round(float(v[0]), 6), round(float(v[1]), 6), round(float(v[2]), 6)]
 
@@ -40,7 +47,7 @@ def handle_get_state(_args: dict[str, Any], _ctx: dict[str, Any]) -> dict[str, A
     return {
         "ok": True,
         "data": {
-            "blendPath": bpy.data.filepath or None,
+            "blendPath": _blend_filepath(),
             "dirty": bool(bpy.data.is_dirty),
             "blenderVersion": bpy.app.version_string,
             "sceneName": scene.name if scene else None,
@@ -597,7 +604,7 @@ def handle_export_asset(args: dict[str, Any], _ctx: dict[str, Any]) -> dict[str,
         manifest_file = out_path.with_name(f"{out_path.stem}.asset.json")
         manifest = {
             "asset_id": out_path.stem,
-            "source_file": bpy.data.filepath or None,
+            "source_file": _blend_filepath(),
             "export_file": out_path.name,
             "format": fmt,
             "export_preset": preset,
@@ -616,17 +623,17 @@ def handle_export_asset(args: dict[str, Any], _ctx: dict[str, Any]) -> dict[str,
 def handle_save_or_checkpoint(args: dict[str, Any], _ctx: dict[str, Any]) -> dict[str, Any]:
     mode = args.get("mode")
     if mode == "save":
-        if not bpy.data.filepath:
+        if not _blend_filepath():
             return {"ok": False, "errorCode": "INVALID_PARAMS", "errorMessage": "Active .blend file has never been saved; use checkpointPath first."}
         bpy.ops.wm.save_mainfile()
-        return {"ok": True, "data": {"savedPath": bpy.data.filepath}}
+        return {"ok": True, "data": {"savedPath": _blend_filepath()}}
 
     if mode == "checkpoint":
         custom = args.get("checkpointPath")
         if custom:
             cp_path = Path(str(custom)).expanduser().resolve()
-        elif bpy.data.filepath:
-            src = Path(bpy.data.filepath)
+        elif _blend_filepath():
+            src = Path(str(_blend_filepath()))
             stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
             cp_path = src.with_name(f"{src.stem}.checkpoint-{stamp}.blend")
         else:

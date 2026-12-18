@@ -5,7 +5,6 @@
 #include "Async/Async.h"
 #include "Dom/JsonObject.h"
 #include "Editor.h"
-#include "EditorDelegates.h"
 #include "HAL/PlatformMisc.h"
 #include "HAL/PlatformProcess.h"
 #include "Misc/EngineVersion.h"
