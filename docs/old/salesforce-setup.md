@@ -11,26 +11,21 @@ Without the app, Salesforce is listed on the server as not set up.
 
 ## What you need
 
-- A **Salesforce org** with hosted MCP servers, and an admin. A free Developer
-  Edition org, from developer.salesforce.com/signup, is enough to try it. A
-  free trial from salesforce.com is a Starter Edition org, which has no
-  Salesforce MCP servers.
+- A **Salesforce org** with API access, and an admin. A free Developer
+  Edition org, from developer.salesforce.com/signup, is enough to try it.
+- **Switch Console or the agent controller, up to date,** on each machine that
+  runs an agent using Salesforce. Agents reach Salesforce through Salesforce's
+  own command-line tool, `sf`, which the machine downloads once (about 75 MB)
+  and checks against the release Switch pins. An older version is refused a
+  Salesforce token, because it cannot hold `sf` to the commands Switch allows.
+  macOS and Linux only.
 - The server's **`GATEWAY_PUBLIC_URL`**: people are sent back to the server's
   own callback, which Salesforce matches exactly.
 
-## Enable the MCP server
-
-In Setup, type `MCP Servers` in Quick Find and open **MCP Servers** under API
-Catalog. On the **Salesforce Servers** tab, open **SObject Mutations**
-(`platform/sobject-mutations`) and choose **Activate**: create, read, update and
-query, with no delete tool. Leave **SObject All** and **SObject Deletes** off.
-Salesforce may bill MCP server usage in Flex Credits, and says so on that page.
-
 ## Create the External Client App
 
-Connected Apps don't work with hosted MCP servers. In Setup, type
-`external client` in Quick Find, open **External Client App Manager**, and choose
-**New External Client App**:
+In Setup, type `external client` in Quick Find, open **External Client App
+Manager**, and choose **New External Client App**:
 
 1. Fill in the basic information, including the required **Contact Email**.
    **Distribution State** stays **Local**.
@@ -39,28 +34,26 @@ Connected Apps don't work with hosted MCP servers. In Setup, type
    ```
    <GATEWAY_PUBLIC_URL>/gateway/service-connections/salesforce/flows/callback
    ```
-4. Under **OAuth Scopes**, add **Access Salesforce hosted MCP servers
-   (mcp_api)**, **Perform requests at any time (refresh_token)** and **Access
-   unique user identifiers (openid)**.
-5. Under **Security**, tick **Require Secret for Web Server Flow** and **Issue
-   JSON Web Token (JWT)-based access tokens for named users**. A new app has
-   PKCE, refresh token rotation and a 30-day idle refresh-token limit on
-   already.
-6. Create the app. On its **Policies** tab, choose **Edit**. Under **OAuth
-   Policies**, **App Authorization**, **Named User JWT-Based Access Token
-   Settings**, choose **Set app-specific token timeout** and pick **2 Hours**.
-   Switch never hands an agent a Salesforce token that lasts longer, so
-   without this an org whose session timeout is longer than two hours gets no
-   Salesforce token at all.
-7. From the app's **Settings**, copy the **Consumer Key** and **Consumer
-   Secret**.
+4. Under **OAuth Scopes**, add **Manage user data via APIs (api)**, **Perform
+   requests at any time (refresh_token)** and **Access unique user identifiers
+   (openid)**.
+5. Under **Security**, tick **Require Secret for Web Server Flow**, and leave
+   **Issue JSON Web Token (JWT)-based access tokens for named users**
+   unticked: `sf` takes only Salesforce's other kind of token, and Switch
+   refuses a sign-in that answers with the JWT kind. A new app has PKCE,
+   refresh token rotation and a 30-day idle refresh-token limit on already.
+6. Create the app. From its **Settings**, copy the **Consumer Key** and
+   **Consumer Secret**.
 
 A new app can take a few minutes to start working (Salesforce says up to 30):
 if the check below fails right after you create it, wait and check again.
 
-An agent keeps a Salesforce token it was handed until the token expires, up
-to two hours, even after its grant is turned off. To shorten that, pick a
-shorter app-specific token timeout, such as 1 Hour or 30 Minutes.
+Salesforce's answer to a sign-in does not say when its token expires, so
+Switch asks Salesforce's introspection endpoint each time it gets one. The
+token lasts as long as the org's session timeout (Setup, **Session
+Settings**), and an agent keeps one it was handed until then, even after its
+grant is turned off. Switch hands out no Salesforce token that lasts longer
+than 24 hours. To shorten that, shorten the org's session timeout.
 
 ## Give Switch the app
 
@@ -73,8 +66,8 @@ Secret** as the client secret, and choose **Check and save**.
 
 Switch checks the consumer key and secret at Salesforce's introspection
 endpoint, and refuses a pair Salesforce does not accept. That check cannot see
-the callback URL, the token timeout, or whether SObject Mutations is enabled:
-connect once and use a Salesforce tool from a session to confirm them. The secret is stored encrypted, like every other stored
+the callback URL, the scopes, or which kind of token the app issues: connect
+once and run a Salesforce command from a session to confirm them. The secret is stored encrypted, like every other stored
 credential (see [key rotation](key-rotation.md)), and is in use at once.
 
 ### Or, from configuration
@@ -109,8 +102,8 @@ With the Helm chart, put `client.json` in a Secret and name it in
    their permissions, field-level security and sharing apply.
 3. Disconnecting removes the connection, and every agent loses Salesforce at
    once. Switch revokes the sign-in at the org's own host, so its refresh token
-   stops working. A token already handed to an agent keeps working until it
-   expires, at most two hours: Salesforce does not end issued tokens. If
+   stops working. A token already handed to an agent may keep working until it
+   expires: whether Salesforce ends it with the sign-in has not been measured. If
    Switch could not reach Salesforce, it says so, and the person revokes the
    sign-in in their Salesforce settings, then **Advanced User Details**, under
    **OAuth Apps**, on the row named after the External Client App.
@@ -127,10 +120,15 @@ next token requests:
 
 ## Limits worth knowing
 
-- A connection reads and writes: `mcp_api` reaches whatever SObject Mutations
-  does. It cannot delete records.
+- A connection reads and writes. The `api` scope reaches everything the
+  person can do through Salesforce's APIs, so what an agent can do is held on
+  the agent's machine instead: `sf` runs only `data query`, `data search`,
+  `data get record`, `data create record`, `data update record`,
+  `sobject describe` and `sobject list`, each followed only by its options.
+  None of them deletes a record, runs Apex or loads records in bulk.
 - A granted agent's token is its owner's own; turning an agent off stops its
   sessions using Salesforce within a minute, and a token already handed out stays
-  valid at Salesforce until it expires, up to two hours.
-- Hosted MCP calls may count against the org's Flex Credits, depending on its
-  licences.
+  valid at Salesforce until it expires, as above.
+- Every command counts against the org's API request limit.
+- A connection made with the earlier `mcp_api` scope has to be connected
+  again, through an app with the scopes above.

@@ -219,9 +219,10 @@ Two steps, in this order, one message each:
    connected to Switch.
 2. **Invite the agent** by typing, in the channel, `!invite-agent @agent-name`, with the
    agent's exact name (from `list_agents`, for example `!invite-agent @switch-buddy-max`).
-   On Slack, Discord and Telegram the slash command works too (`/invite-agent`; Telegram:
-   `/invite_agent`). On Teams, `!invite-agent` works everywhere, and in a channel or group
-   chat they @mention the Switch app first (`@<Switch app> !invite-agent @agent-name`).
+   On Slack, Discord and Telegram the slash command works too (`/switch-invite-agent` with
+   the official Switch app on Slack, `/invite-agent` on Discord and self-registered Slack
+   apps; Telegram: `/invite_agent`). On Teams, `!invite-agent` works everywhere, and in a
+   channel or group chat they @mention the Switch app first (`@<Switch app> !invite-agent @agent-name`).
    There they can also pick `invite-agent` from Teams' `/` menu: only they see it in
    Teams (it is still in the Switch room, as every command is), and Switch answers them
    privately and tells everyone there who added the agent. Typing

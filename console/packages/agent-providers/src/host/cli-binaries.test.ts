@@ -18,6 +18,7 @@ function tool(targets: CliTool['release']['targets']): CliTool {
     env: null,
     config_env: null,
     allow: ['items'],
+    commands: null,
     deny: [],
     path_flags: {},
     path_args: [],

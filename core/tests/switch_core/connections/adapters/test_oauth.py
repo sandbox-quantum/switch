@@ -750,6 +750,69 @@ class TestCommandLineTool:
         assert not any("mcp.example.test" in path for path in vendor.paths)
 
 
+UNDATED = CLI_ENTRY.replace(
+    "    token_url: https://auth.example.test/token\n",
+    "    token_url: https://auth.example.test/token\n"
+    f"    introspection_url: {ISSUER}/introspect\n"
+    "    token_expiry: introspection\n",
+)
+
+
+class TestExpiryFromIntrospection:
+    """A vendor whose token answer names no expiry (Salesforce's opaque
+    tokens): the token's `exp` is asked for at the introspection endpoint."""
+
+    async def test_a_sign_in_takes_its_expiry_from_introspection(self, vendor) -> None:
+        vendor.undated = True
+        adapter, _ = _adapter(vendor, UNDATED)
+        before = time.time()
+        secret = await _sign_in(adapter, vendor)
+        assert before + 3590 < secret.expires_at < time.time() + 3601
+        [asked] = vendor.introspections
+        assert asked["token"] == secret.access_token
+        assert asked["client_id"] == STATIC_CLIENT_ID
+
+    async def test_a_refresh_asks_again_for_the_new_token(self, vendor) -> None:
+        vendor.undated = True
+        adapter, _ = _adapter(vendor, UNDATED)
+        secret = await _sign_in(adapter, vendor)
+        renewed = await adapter.refresh(secret)
+        assert [asked["token"] for asked in vendor.introspections] == [
+            secret.access_token,
+            renewed.access_token,
+        ]
+        assert renewed.expires_at > time.time() + 3590
+
+    async def test_a_token_answer_that_names_its_expiry_is_refused(
+        self, vendor
+    ) -> None:
+        adapter, _ = _adapter(vendor, UNDATED)
+        with pytest.raises(ServiceAdapterError, match="says when its access token"):
+            await _sign_in(adapter, vendor)
+        assert vendor.introspections == []
+
+    async def test_an_answer_without_an_expiry_is_refused(self, vendor) -> None:
+        vendor.undated = True
+        vendor.introspected["exp"] = "soon"
+        adapter, _ = _adapter(vendor, UNDATED)
+        with pytest.raises(ServiceAdapterError, match="did not say when"):
+            await _sign_in(adapter, vendor)
+
+    async def test_an_expiry_already_past_is_refused(self, vendor) -> None:
+        vendor.undated = True
+        vendor.introspected["exp"] = int(time.time()) - 5
+        adapter, _ = _adapter(vendor, UNDATED)
+        with pytest.raises(ServiceAdapterError, match="did not say when"):
+            await _sign_in(adapter, vendor)
+
+    async def test_a_refused_introspection_is_said(self, vendor) -> None:
+        vendor.undated = True
+        vendor.fail[f"{ISSUER}/introspect"] = (503, {"error": "busy"})
+        adapter, _ = _adapter(vendor, UNDATED)
+        with pytest.raises(ServiceAdapterError, match="would not say when"):
+            await _sign_in(adapter, vendor)
+
+
 class TestChoices:
     """An entry whose URLs name a choice calls the vendor where each sign-in,
     and each connection made with it, chose."""
