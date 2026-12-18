@@ -396,9 +396,12 @@ describe('loginHint', () => {
     expect(hint).not.toContain('when Switch Console signs it in');
   });
 
-  it("tells Qwen Code's key form Qwen OAuth has ended, and where Qwen models are when it takes an endpoint", () => {
+  it("tells Qwen Code's key form where a Qwen subscription signs in, and where Qwen models are when it takes an endpoint", () => {
     const onBox = loginHint('qwen', 'Qwen Code', 'model-key', 'key', false);
-    expect(onBox).toContain('Qwen OAuth cannot be used: its free tier has ended.');
+    expect(onBox).toContain(
+      'A Qwen Plus or Pro subscription signs in through Qwen OAuth in qwen itself instead, not here; Qwen OAuth’s free tier has ended.'
+    );
+    expect(onBox).not.toContain('cannot be used');
     expect(onBox).not.toContain('dashscope');
     const withEndpoint = loginHint('qwen', 'Qwen Code', 'model-key', 'key', true);
     expect(withEndpoint).toContain('Alibaba Cloud Model Studio or QwenCloud');

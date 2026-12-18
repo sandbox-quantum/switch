@@ -1,4 +1,5 @@
 import {
+  defaultModel,
   type GoogleCredentials,
   mantleModelId,
   type ModelKeyLogin,
@@ -41,8 +42,9 @@ import { TokenRefused, TokenUnreachable, VertexTokens } from './vertex-tokens';
  * are tried once with their model provider the same way: xAI, Groq, OpenAI,
  * Anthropic and the Gemini API list their models; OpenRouter, whose model
  * list is public, describes the key (`GET /api/v1/key`); Amazon Bedrock runs a
- * one-token Converse on the login's model (its model list is on a control
- * host the box can't reach), Bedrock's Mantle API one-token Messages; a
+ * one-token Converse on the model the agent will run on, the login's or with
+ * none the region's default (its model list is on a control host the box
+ * can't reach), Bedrock's Mantle API one-token Messages; a
  * Vertex AI key gets a token from Google, as Claude's Vertex AI login does.
  * A key the model provider refuses is `rejected`; anything it says that isn't
  * about the key is `unreachable`, and the login is kept unconfirmed.
@@ -117,7 +119,7 @@ export function givenLoginCheck(
         const { serviceAccount } = key;
         return vertexToken(() => serviceAccount as GoogleCredentials);
       }
-      let request: KeyAsk | null;
+      let request: KeyAsk;
       try {
         request = modelKeyAsk(login.provider, key);
       } catch {
@@ -189,12 +191,12 @@ export type AskProvider = (ask: KeyAsk) => Promise<KeyAnswer>;
 const ONE_TOKEN_PROMPT = 'Reply with OK.';
 
 /**
- * The request that tries `key` for a CLI provider's login, or null when there
- * is nothing to try it with (a Bedrock key with no model: the first agent
- * call tries it). Each goes to the host the gateway would send the agents'
- * calls to: the region's for Bedrock and Mantle, which Qwen Code uses.
+ * The request that tries `key` for a CLI provider's login. Each goes to the
+ * host the gateway would send the agents' calls to: the region's for Bedrock
+ * and Mantle, which Qwen Code uses. A Bedrock key that names no model is
+ * tried on the one its agents run on instead (`defaultModel`).
  */
-export function modelKeyAsk(provider: string, key: ModelKeyLogin): KeyAsk | null {
+export function modelKeyAsk(provider: string, key: ModelKeyLogin): KeyAsk {
   const json = { 'content-type': 'application/json', accept: 'application/json' };
   switch (key.provider) {
     case 'anthropic':
@@ -233,8 +235,8 @@ export function modelKeyAsk(provider: string, key: ModelKeyLogin): KeyAsk | null
         headers: { 'x-goog-api-key': key.key, accept: 'application/json' },
       };
     case 'amazon-bedrock': {
-      if (!key.model) return null;
       const region = key.region ?? '';
+      const model = key.model ?? defaultModel('amazon-bedrock', region);
       if (provider === 'qwen')
         return {
           url: `${upstreamFor('bedrock-mantle', { region })}/anthropic/v1/messages`,
@@ -245,13 +247,13 @@ export function modelKeyAsk(provider: string, key: ModelKeyLogin): KeyAsk | null
             'anthropic-version': '2023-06-01',
           },
           body: JSON.stringify({
-            model: mantleModelId(key.model),
+            model: mantleModelId(model),
             max_tokens: 1,
             messages: [{ role: 'user', content: ONE_TOKEN_PROMPT }],
           }),
         };
       return {
-        url: `${upstreamFor('bedrock', { region })}/model/${encodeURIComponent(key.model)}/converse`,
+        url: `${upstreamFor('bedrock', { region })}/model/${encodeURIComponent(model)}/converse`,
         method: 'POST',
         headers: { ...json, authorization: `Bearer ${key.key}` },
         body: JSON.stringify({
@@ -270,14 +272,13 @@ export function modelKeyAsk(provider: string, key: ModelKeyLogin): KeyAsk | null
  * (401, 403; Gemini's 400 naming the key invalid; xAI's 400 `invalid-argument`; Bedrock's or Mantle's 400
  * or 404, which say the login's model can't be called with it), or nothing
  * known about the key (a passing fault, a slow-down, no answer, anything
- * else). A null `ask` has nothing to try: ok, as the CLI's own check stands.
+ * else).
  */
 export async function modelKeyVerdict(
   modelProvider: ModelKeyLogin['provider'],
-  request: KeyAsk | null,
+  request: KeyAsk,
   ask: AskProvider
 ): Promise<LoginVerdict> {
-  if (request === null) return 'ok';
   let answer: KeyAnswer;
   try {
     answer = await ask(request);

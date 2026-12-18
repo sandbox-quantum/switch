@@ -26,8 +26,9 @@ import {
 import { MUSE_BASE_URL_ENV } from '../muse/muse-adapter';
 import { PI_BASE_URL_ENV } from '../pi/extension';
 import { PI_LOGIN_MODEL, PI_LOGIN_PROVIDER } from '../pi/sign-in';
+import { QWEN_AUTH_TYPE_ENV } from '../qwen/qwen-acp';
 import { parseVertexLogin, VERTEX_CREDENTIALS_FILE, vertexEnvironment } from '../vertex-login';
-import { defaultModel } from './default-models';
+import { bedrockGeography, defaultModel } from './default-models';
 
 /**
  * What Switch can do for a provider beyond running it: give a machine its
@@ -276,6 +277,11 @@ export const NO_SUPPORT: ProviderSupport = {
  * sends `AWS_BEARER_TOKEN_BEDROCK` as a bearer token to the region's runtime
  * host. On a Switch Cloud box the provider gateway holds the key instead
  * (`gatewayPlanFor`).
+ *
+ * Claude Code picks its own models' geography by region, `apac.` for all of
+ * Asia-Pacific (checked with 2.1.308) where it can't list the account's
+ * inference profiles, as on a box. `ANTHROPIC_BEDROCK_REGION_PREFIX` gives
+ * it the one the login's default model has, for its faster model too.
  */
 export function claudeBedrockEnvironment(credential: string): Record<string, string> {
   const login = parseBedrockLogin(credential);
@@ -285,6 +291,7 @@ export function claudeBedrockEnvironment(credential: string): Record<string, str
     AWS_BEARER_TOKEN_BEDROCK: login.key,
     AWS_REGION: login.region,
     ANTHROPIC_MODEL: login.model ?? defaultModel('amazon-bedrock', login.region),
+    ANTHROPIC_BEDROCK_REGION_PREFIX: bedrockGeography(login.region),
   };
 }
 
@@ -490,10 +497,11 @@ function only(
 
 /**
  * The model a login names, or for a Bedrock login that names none the
- * region's usual Claude inference profile (`eu.`, `us.`, `apac.`, `global.`):
- * a CLI left to its own Bedrock default picks a US-only model, which a key
- * made in another region is refused. Undefined for any other login naming
- * none, which keeps the CLI's own default.
+ * region's Claude inference profile (`defaultModel`: `us.`, `eu.`, `jp.`,
+ * `au.` or `global.`): a CLI left to its own Bedrock default can pick one a
+ * key made in another region is refused (Pi's is a `us.` profile), or one
+ * the CLI doesn't list. Undefined for any other login naming none, which
+ * keeps the CLI's own default.
  */
 export function loginModel(login: {
   provider: ModelProvider;
@@ -832,8 +840,18 @@ export const GOOSE_SUPPORT: ProviderSupport = {
 };
 
 const QWEN_KEYS = {
-  anthropic: { key: 'ANTHROPIC_API_KEY', url: 'ANTHROPIC_BASE_URL', model: 'ANTHROPIC_MODEL' },
-  openai: { key: 'OPENAI_API_KEY', url: 'OPENAI_BASE_URL', model: 'OPENAI_MODEL' },
+  anthropic: {
+    key: 'ANTHROPIC_API_KEY',
+    url: 'ANTHROPIC_BASE_URL',
+    model: 'ANTHROPIC_MODEL',
+    baseUrl: 'https://api.anthropic.com',
+  },
+  openai: {
+    key: 'OPENAI_API_KEY',
+    url: 'OPENAI_BASE_URL',
+    model: 'OPENAI_MODEL',
+    baseUrl: 'https://api.openai.com/v1',
+  },
 } as const;
 
 /** Where Qwen Code reaches each OpenAI-compatible model provider on the gateway: Qwen's OpenAI client, at its path. */
@@ -850,10 +868,15 @@ export function mantleModelId(model: string): string {
 }
 
 /**
- * Qwen Code picks its provider from the key it finds when its settings name
- * none: Anthropic's or OpenAI's, each with its own endpoint and model
- * variables (checked with Qwen Code 0.29.7 without `~/.qwen/settings.json`).
- * An OpenAI-compatible service is OpenAI with its endpoint. On a Switch
+ * Qwen Code takes Anthropic's or OpenAI's key, each with its own endpoint
+ * and model variables. Left to itself it picks its provider from the key it
+ * finds only when the key, the model and the endpoint are all set, and only
+ * when `~/.qwen/settings.json` names no provider (checked with Qwen Code
+ * 0.29.7). So the login's auth type always goes with it
+ * (`QWEN_AUTH_TYPE_ENV`, given to Qwen as `--auth-type`), with the endpoint
+ * and model the login names or the model provider's own. An OpenAI-compatible
+ * service is OpenAI with its endpoint; one that names no model keeps Qwen's
+ * own default, a Qwen model, as the services the form names serve. On a Switch
  * Cloud box it reaches xAI, OpenRouter and Groq as OpenAI at their paths on
  * the gateway, the Gemini API through its Gemini client, and Amazon Bedrock
  * only through Bedrock's Anthropic-shaped Mantle API (it has no Bedrock
@@ -879,24 +902,24 @@ export const QWEN_SUPPORT: ProviderSupport = {
       throw new Error(`Qwen Code takes no ${login.provider} key.`);
     const names = QWEN_KEYS[login.provider];
     const other = QWEN_KEYS[login.provider === 'anthropic' ? 'openai' : 'anthropic'];
+    const ownService = login.provider === 'openai' && login.baseUrl !== undefined;
+    const model = login.model ?? (ownService ? undefined : defaultModel(login.provider));
     return {
       [other.key]: '',
       [names.key]: login.key,
-      ...(login.baseUrl ? { [names.url]: login.baseUrl } : {}),
-      ...(login.model ? { [names.model]: login.model } : {}),
+      [names.url]: login.baseUrl ?? names.baseUrl,
+      [names.model]: model ?? '',
+      [QWEN_AUTH_TYPE_ENV]: login.provider,
     };
   },
   gatewayModelKeyEnvironment: (login) => {
     const { endpoint, token } = login;
-    // Only the one model provider's key: Qwen picks its provider by the key it finds.
+    // Only the one model provider's key.
     const cleared = { ANTHROPIC_API_KEY: '', OPENAI_API_KEY: '', GEMINI_API_KEY: '' };
-    if (login.provider === 'openai')
-      return { ...cleared, ...throughLoginEnvironment(QWEN_SUPPORT, login) };
-    // Qwen takes Anthropic or Gemini from its environment only with the model
-    // too, and another OpenAI-compatible service's models aren't OpenAI's, so
-    // a login that names none gets the model provider's usual one.
+    // Each through the gateway is the model provider's own service, so a login
+    // that names no model gets the model provider's usual one.
     const model = login.model ?? defaultModel(login.provider, login.region);
-    if (login.provider === 'anthropic')
+    if (login.provider === 'anthropic' || login.provider === 'openai')
       return { ...cleared, ...throughLoginEnvironment(QWEN_SUPPORT, { ...login, model }) };
     if (login.provider === 'google')
       return {
@@ -904,6 +927,7 @@ export const QWEN_SUPPORT: ProviderSupport = {
         GEMINI_API_KEY: token,
         GEMINI_MODEL: model,
         GOOGLE_GEMINI_BASE_URL: endpoint,
+        [QWEN_AUTH_TYPE_ENV]: 'gemini',
       };
     if (login.provider === 'amazon-bedrock')
       return {
@@ -911,6 +935,7 @@ export const QWEN_SUPPORT: ProviderSupport = {
         ANTHROPIC_API_KEY: token,
         ANTHROPIC_BASE_URL: `${endpoint}/anthropic`,
         ANTHROPIC_MODEL: mantleModelId(model),
+        [QWEN_AUTH_TYPE_ENV]: 'anthropic',
       };
     const path = QWEN_OPENAI_PATHS[login.provider];
     if (path === undefined) throw new Error(noLogin('Qwen Code', login.provider));
@@ -919,6 +944,7 @@ export const QWEN_SUPPORT: ProviderSupport = {
       OPENAI_API_KEY: token,
       OPENAI_BASE_URL: `${endpoint}${path}`,
       OPENAI_MODEL: model,
+      [QWEN_AUTH_TYPE_ENV]: 'openai',
     };
   },
 };
@@ -1158,6 +1184,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'CLAUDE_CODE_USE_BEDROCK',
   'CLAUDE_CODE_SKIP_BEDROCK_AUTH',
   'ANTHROPIC_BEDROCK_BASE_URL',
+  'ANTHROPIC_BEDROCK_REGION_PREFIX',
   'AWS_ENDPOINT_URL_BEDROCK_RUNTIME',
   'AWS_IGNORE_CONFIGURED_ENDPOINT_URLS',
   'AWS_EC2_METADATA_DISABLED',
@@ -1215,6 +1242,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   PI_LOGIN_MODEL,
   PI_LOGIN_PROVIDER,
   ...Object.values(PI_BASE_URL_ENV),
+  QWEN_AUTH_TYPE_ENV,
   DSH_LOGIN_ROUTE,
 ];
 

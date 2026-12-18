@@ -439,7 +439,7 @@ describe('each login', () => {
     expect(JSON.stringify(openai.env(ENDPOINT, TOKEN))).not.toContain('REAL');
   });
 
-  it('a Qwen Code model key: its own endpoint variable on the gateway, the token as its key', () => {
+  it('a Qwen Code model key: its own endpoint variable on the gateway, the token as its key, its auth type and a model', () => {
     const plan = gatewayPlanFor(
       login({
         provider: 'qwen',
@@ -453,6 +453,9 @@ describe('each login', () => {
       GEMINI_API_KEY: '',
       OPENAI_API_KEY: TOKEN,
       OPENAI_BASE_URL: `${ENDPOINT}/v1`,
+      // Without a model Qwen won't take the key from its environment.
+      OPENAI_MODEL: 'gpt-5',
+      SWITCH_QWEN_AUTH_TYPE: 'openai',
     });
   });
 
@@ -900,6 +903,7 @@ describe('Claude Code on Amazon Bedrock on a box', () => {
       AWS_REGION: 'eu-central-1',
       ANTHROPIC_BEDROCK_BASE_URL: `${ENDPOINT}/t/${TOKEN}`,
       ANTHROPIC_MODEL: 'eu.anthropic.claude-sonnet-5',
+      ANTHROPIC_BEDROCK_REGION_PREFIX: 'eu',
       ANTHROPIC_API_KEY: '',
       CLAUDE_CODE_OAUTH_TOKEN: '',
       AWS_BEARER_TOKEN_BEDROCK: '',
@@ -913,7 +917,13 @@ describe('Claude Code on Amazon Bedrock on a box', () => {
       gatewayPlanFor(bedrock({ region }), quietCache())!.env(ENDPOINT, TOKEN).ANTHROPIC_MODEL;
     expect(env('eu-west-1')).toBe('eu.anthropic.claude-opus-5-5');
     expect(env('us-east-2')).toBe('us.anthropic.claude-opus-5-5');
-    expect(env('ap-northeast-1')).toBe('apac.anthropic.claude-opus-5-5');
+    expect(env('ap-northeast-1')).toBe('jp.anthropic.claude-opus-5-5');
+    expect(env('ap-southeast-2')).toBe('au.anthropic.claude-opus-5-5');
+    expect(env('ap-south-1')).toBe('global.anthropic.claude-opus-5-5');
+    expect(
+      gatewayPlanFor(bedrock({ region: 'ap-southeast-4' }), quietCache())!.env(ENDPOINT, TOKEN)
+        .ANTHROPIC_BEDROCK_REGION_PREFIX
+    ).toBe('au');
   });
 
   it('is not fronted in a region Bedrock doesn’t run in', () => {

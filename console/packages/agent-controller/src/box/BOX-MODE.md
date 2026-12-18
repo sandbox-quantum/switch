@@ -83,6 +83,9 @@ Each item below is gated on box mode, with a test for box on and one showing box
     Vertex AI at all (`CLINE_SUPPORT` in `support.ts`). Pi's Vertex AI client speaks only Gemini.
   - Qwen Code has no Bedrock client: it reaches Bedrock as Anthropic, through Bedrock's Mantle API, which runs in
     fewer regions than Bedrock (`MANTLE_REGIONS` in `cloud-regions.ts`).
+  - Qwen Code is always started with the login's auth type and model (`--auth-type` and `--model`, from
+    `SWITCH_QWEN_AUTH_TYPE`), a model provider's usual model where the login names none: without them it takes a
+    provider from its environment only when key, model and endpoint are all set.
   - Mistral, DeepSeek and DashScope are not offered as model providers on a box, nor is a person's own endpoint.
   - A combination not offered on a box may still be offered on a person's own computer.
 - Claude Code also signs in with Amazon Bedrock with `additional_agent_providers` on (the `bedrock` login kind: a

@@ -5,6 +5,7 @@ import { applyHostedProvider } from './host/hosted-provider';
 import { hostedCredentialSchema, providerLoginEnvironment } from './host/provider-login';
 import {
   MODEL_PROVIDERS,
+  type ModelProvider,
   modelKeyLoginCredential,
   modelKeyRefusal,
   parseModelKeyLogin,
@@ -22,6 +23,7 @@ import {
   PI_SUPPORT,
   QWEN_SUPPORT,
 } from './providers/support';
+import { QWEN_AUTH_TYPE_ENV } from './qwen/qwen-acp';
 import { providerLoginSchema } from './sealed-login';
 
 /** A placeholder key: no real one is ever in a fixture. */
@@ -274,6 +276,53 @@ describe("each CLI's variables for a model provider key", () => {
     ).toMatchObject({ [PI_LOGIN_MODEL]: '' });
   });
 
+  it('a Bedrock login with no model takes the profile Pi and Cline list for its region', () => {
+    // Pi 1.8.0's and Cline 3.0.76's catalogues list Claude Opus and Haiku 5.5
+    // as us., eu., jp., au. and global. profiles, and no apac. one.
+    const geography = (region: string) => defaultModel('amazon-bedrock', region).split('.')[0];
+    expect(
+      Object.fromEntries(
+        [
+          'us-east-1',
+          'us-west-2',
+          'us-gov-west-1',
+          'eu-west-1',
+          'eu-central-2',
+          'ap-northeast-1',
+          'ap-southeast-2',
+          'ap-southeast-4',
+          'ap-northeast-2',
+          'ap-northeast-3',
+          'ap-south-1',
+          'ap-southeast-1',
+          'ca-central-1',
+          'sa-east-1',
+          'me-central-1',
+        ].map((region) => [region, geography(region)])
+      )
+    ).toEqual({
+      'us-east-1': 'us',
+      'us-west-2': 'us',
+      'us-gov-west-1': 'us',
+      'eu-west-1': 'eu',
+      'eu-central-2': 'eu',
+      'ap-northeast-1': 'jp',
+      'ap-southeast-2': 'au',
+      'ap-southeast-4': 'au',
+      'ap-northeast-2': 'global',
+      'ap-northeast-3': 'global',
+      'ap-south-1': 'global',
+      'ap-southeast-1': 'global',
+      'ca-central-1': 'global',
+      'sa-east-1': 'global',
+      'me-central-1': 'global',
+    });
+    expect(defaultModel('amazon-bedrock', 'ap-northeast-1')).toBe('jp.anthropic.claude-opus-5-5');
+    expect(defaultModel('amazon-bedrock', 'ap-south-1', true)).toBe(
+      'global.anthropic.claude-haiku-5-5'
+    );
+  });
+
   it('a Bedrock login with no model runs on its region’s Claude inference profile', () => {
     const box = (support: typeof GOOSE_SUPPORT, region: string, model?: string) =>
       support.gatewayModelKeyEnvironment!({
@@ -293,9 +342,9 @@ describe("each CLI's variables for a model provider key", () => {
       'amazon-bedrock/eu.anthropic.claude-opus-5'
     );
     const cline = box(CLINE_SUPPORT, 'ap-northeast-1');
-    expect(cline.CLINE_MODEL).toBe('apac.anthropic.claude-opus-5-5');
+    expect(cline.CLINE_MODEL).toBe('jp.anthropic.claude-opus-5-5');
     expect(JSON.parse(cline.SWITCH_CLINE_PROVIDER_SETTINGS!)).toMatchObject({
-      model: 'apac.anthropic.claude-opus-5-5',
+      model: 'jp.anthropic.claude-opus-5-5',
     });
     expect(
       providerLoginEnvironment(
@@ -317,6 +366,13 @@ describe("each CLI's variables for a model provider key", () => {
         })
       )
     ).toMatchObject({ ANTHROPIC_MODEL: 'eu.anthropic.claude-opus-5' });
+    // Claude Code's own models take the same geography, not its `apac.` in Asia-Pacific.
+    expect(
+      claudeBedrockEnvironment(bedrockLoginCredential({ key: KEY, region: 'ap-northeast-1' }))
+    ).toMatchObject({
+      ANTHROPIC_MODEL: 'jp.anthropic.claude-opus-5-5',
+      ANTHROPIC_BEDROCK_REGION_PREFIX: 'jp',
+    });
   });
 
   it('Goose: its provider, the model, the key, an endpoint, and no keyring', () => {
@@ -497,10 +553,95 @@ describe("each CLI's variables for a model provider key", () => {
       OPENAI_API_KEY: KEY,
       OPENAI_BASE_URL: 'https://llm.example.test/v1',
       OPENAI_MODEL: 'qwen.qwen3-coder-next',
+      [QWEN_AUTH_TYPE_ENV]: 'openai',
+    });
+  });
+
+  it('Qwen Code: a plain key gets its auth type, the model provider’s endpoint and a model', () => {
+    // Qwen picks a provider from its environment only with key, model and
+    // endpoint all set, and a provider in its settings.json before that.
+    expect(
+      providerLoginEnvironment('/root', given('qwen', { provider: 'openai', key: KEY }))
+    ).toEqual({
+      ANTHROPIC_API_KEY: '',
+      OPENAI_API_KEY: KEY,
+      OPENAI_BASE_URL: 'https://api.openai.com/v1',
+      OPENAI_MODEL: defaultModel('openai'),
+      [QWEN_AUTH_TYPE_ENV]: 'openai',
     });
     expect(
       providerLoginEnvironment('/root', given('qwen', { provider: 'anthropic', key: KEY }))
-    ).toEqual({ OPENAI_API_KEY: '', ANTHROPIC_API_KEY: KEY });
+    ).toEqual({
+      OPENAI_API_KEY: '',
+      ANTHROPIC_API_KEY: KEY,
+      ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
+      ANTHROPIC_MODEL: defaultModel('anthropic'),
+      [QWEN_AUTH_TYPE_ENV]: 'anthropic',
+    });
+    // Another OpenAI-compatible service with no model: Qwen's own default
+    // (a Qwen model, as Model Studio and QwenCloud serve), never OpenAI's.
+    expect(
+      providerLoginEnvironment(
+        '/root',
+        given('qwen', {
+          provider: 'openai',
+          key: KEY,
+          baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+        })
+      )
+    ).toEqual({
+      ANTHROPIC_API_KEY: '',
+      OPENAI_API_KEY: KEY,
+      OPENAI_BASE_URL: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+      OPENAI_MODEL: '',
+      [QWEN_AUTH_TYPE_ENV]: 'openai',
+    });
+    // An Anthropic-compatible one still needs a model: Qwen has none for Anthropic.
+    expect(
+      providerLoginEnvironment(
+        '/root',
+        given('qwen', { provider: 'anthropic', key: KEY, baseUrl: 'https://llm.example.test' })
+      )
+    ).toMatchObject({
+      ANTHROPIC_BASE_URL: 'https://llm.example.test',
+      ANTHROPIC_MODEL: defaultModel('anthropic'),
+    });
+  });
+
+  it('Qwen Code on a box: every model provider with its auth type and a model, none named', () => {
+    const box = (provider: ModelProvider, region?: string) =>
+      QWEN_SUPPORT.gatewayModelKeyEnvironment!({
+        provider,
+        endpoint: 'http://127.0.0.1:41000',
+        token: 'gateway-token-placeholder',
+        ...(region ? { region } : {}),
+      });
+    expect(box('openai')).toEqual({
+      ANTHROPIC_API_KEY: '',
+      GEMINI_API_KEY: '',
+      OPENAI_API_KEY: 'gateway-token-placeholder',
+      OPENAI_BASE_URL: 'http://127.0.0.1:41000/v1',
+      OPENAI_MODEL: defaultModel('openai'),
+      [QWEN_AUTH_TYPE_ENV]: 'openai',
+    });
+    expect(box('anthropic')).toMatchObject({
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:41000',
+      ANTHROPIC_MODEL: defaultModel('anthropic'),
+      [QWEN_AUTH_TYPE_ENV]: 'anthropic',
+    });
+    expect(box('google')).toMatchObject({
+      GEMINI_MODEL: defaultModel('google'),
+      [QWEN_AUTH_TYPE_ENV]: 'gemini',
+    });
+    expect(box('amazon-bedrock', 'eu-west-1')).toMatchObject({
+      ANTHROPIC_MODEL: 'anthropic.claude-opus-5-5',
+      [QWEN_AUTH_TYPE_ENV]: 'anthropic',
+    });
+    for (const provider of ['xai', 'openrouter', 'groq'] as const)
+      expect(box(provider)).toMatchObject({
+        OPENAI_MODEL: defaultModel(provider),
+        [QWEN_AUTH_TYPE_ENV]: 'openai',
+      });
   });
 
   it('Junie: its own key, or a provider’s key named as its provider', () => {

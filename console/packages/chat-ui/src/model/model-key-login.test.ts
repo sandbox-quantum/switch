@@ -168,11 +168,23 @@ describe('the model a Bedrock login with no model runs on', () => {
     for (const region of [
       'eu-west-1',
       'us-east-2',
+      'ap-northeast-1',
+      'ap-northeast-3',
       'ap-southeast-2',
+      'ap-southeast-4',
+      'ap-south-1',
+      'ap-southeast-1',
       'ca-central-1',
       'us-gov-west-1',
     ])
       expect(bedrockDefaultModel(region)).toBe(defaultModel('amazon-bedrock', region));
+  });
+
+  it('names the geography Pi and Cline list in Asia-Pacific: jp., au., else global.', () => {
+    expect(bedrockDefaultModel('ap-northeast-1')).toBe('jp.anthropic.claude-opus-5-5');
+    expect(bedrockDefaultModel('ap-southeast-2')).toBe('au.anthropic.claude-opus-5-5');
+    expect(bedrockDefaultModel('ap-southeast-4')).toBe('au.anthropic.claude-opus-5-5');
+    expect(bedrockDefaultModel('ap-south-1')).toBe('global.anthropic.claude-opus-5-5');
   });
 
   it('is not said before the region is an AWS region', () => {

@@ -41,7 +41,7 @@ describe('parseQwenSessionNew', () => {
       parseQwenSessionNew(new JsonRpcError(SIGNED_OUT.code, SIGNED_OUT.message, SIGNED_OUT.data))
     ).toEqual({ status: 'unauthenticated', message: QWEN_SIGN_IN, models: [] });
     expect(QWEN_SIGN_IN).toBe(
-      'Give Qwen Code a model provider key (OpenAI-compatible or Anthropic), or run qwen on this device and connect a provider with an API key.'
+      'Give Qwen Code a model provider key (OpenAI-compatible or Anthropic), or run qwen on this device and connect a provider with an API key or a Qwen Plus or Pro subscription.'
     );
   });
   it("passes on Qwen's reason when the configured sign-in failed", () => {
@@ -58,10 +58,12 @@ describe('parseQwenSessionNew', () => {
       models: [],
     });
   });
-  it('says Qwen OAuth has ended instead of passing on its advice to sign in there again', () => {
+  it('says Qwen OAuth’s free tier has ended instead of passing on its advice to sign in there again', () => {
     const result = parseQwenSessionNew(new JsonRpcError(EXPIRED.code, EXPIRED.message));
     expect(result).toEqual({ status: 'unauthenticated', message: QWEN_OAUTH_ENDED, models: [] });
-    expect(result.message).toContain('free tier ended on 2026-04-15');
+    expect(result.message).toContain('free tier, which ended on 2026-04-15');
+    // A Qwen Plus or Pro subscription, which signs in through Qwen OAuth too, still works.
+    expect(result.message).toContain('a Qwen Plus or Pro subscription');
     expect(result.message).not.toMatch(/\/auth|re-authenticate/);
   });
   it.each([

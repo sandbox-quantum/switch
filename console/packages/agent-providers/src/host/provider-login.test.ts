@@ -208,6 +208,7 @@ describe("Claude Code's Amazon Bedrock login on a machine of the person's own", 
       AWS_BEARER_TOKEN_BEDROCK: 'ABSK-given',
       AWS_REGION: 'eu-central-1',
       ANTHROPIC_MODEL: 'eu.anthropic.claude-sonnet-5',
+      ANTHROPIC_BEDROCK_REGION_PREFIX: 'eu',
     });
     const env: Record<string, string> = { ANTHROPIC_API_KEY: 'inherited' };
     applyHostedProvider(env, bedrock(credential) as never, '/root');

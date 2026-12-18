@@ -215,7 +215,7 @@ const API_KEY_HINTS: Record<string, string> = {
 const MODEL_KEY_HINTS: Record<string, string> = {
   pi: 'Pi signs in to the model provider you pick with that provider’s own API key, billed by them. Claude Free, Pro and Max subscriptions cannot be used.',
   goose: 'Goose runs on the model provider and model you pick, with that provider’s own API key.',
-  qwen: 'Qwen Code runs on the model provider you pick, with that provider’s own API key. Qwen OAuth cannot be used: its free tier has ended.',
+  qwen: 'Qwen Code runs on the model provider you pick, with that provider’s own API key. A Qwen Plus or Pro subscription signs in through Qwen OAuth in qwen itself instead, not here; Qwen OAuth’s free tier has ended.',
   'deepseek-harness':
     'DeepSeek Harness runs on the model provider and model you pick instead of DeepSeek’s own, with that provider’s own API key.',
   cline:

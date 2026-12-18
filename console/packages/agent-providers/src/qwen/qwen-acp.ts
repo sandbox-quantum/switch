@@ -15,14 +15,46 @@ const QWEN_LOGIN = 'qwen';
 
 /** The folder under an agent's state root its Qwen sessions keep their saved memory in. */
 export const QWEN_MEMORY_DIR = 'provider-memory';
+
+/**
+ * Names the Qwen auth type of the login Switch gave (`openai`, `anthropic`
+ * or `gemini`), which `launch` passes as `--auth-type`, with the model that
+ * auth type's variable names as `--model`. Qwen Code reads those flags before
+ * `security.auth.selectedType` and `model.name` in `~/.qwen/settings.json`,
+ * and that file before the environment (checked with 0.29.7), so a provider
+ * left set up there would otherwise be used instead of the given login.
+ */
+export const QWEN_AUTH_TYPE_ENV = 'SWITCH_QWEN_AUTH_TYPE';
+
+/** The variable each auth type Switch gives Qwen reads its model from. */
+const QWEN_MODEL_ENV: Readonly<Record<string, string>> = {
+  openai: 'OPENAI_MODEL',
+  anthropic: 'ANTHROPIC_MODEL',
+  gemini: 'GEMINI_MODEL',
+};
+
+/** `--auth-type` and `--model` for the login `env` gives, if Switch gave one. */
+export function qwenLoginArgs(env: Record<string, string>): string[] {
+  const authType = env[QWEN_AUTH_TYPE_ENV]?.trim();
+  if (!authType) return [];
+  const variable = QWEN_MODEL_ENV[authType];
+  if (!variable) throw new Error(`Switch gives Qwen Code no ${authType} login.`);
+  const model = env[variable]?.trim();
+  return ['--auth-type', authType, ...(model ? ['--model', model] : [])];
+}
 /**
  * What to do about a Qwen Code with no provider it can use: a model provider
- * key of one's own. Never Qwen OAuth, whose free tier ended on 2026-04-15.
+ * key of one's own, or a sign-in made in qwen itself, such as a Qwen Plus or
+ * Pro subscription ("Qwen Account with Subscription", through Qwen OAuth).
+ * Not Qwen OAuth's free tier, which ended on 2026-04-15.
  */
 export const QWEN_SIGN_IN =
-  'Give Qwen Code a model provider key (OpenAI-compatible or Anthropic), or run qwen on this device and connect a provider with an API key.';
-/** Said in place of Qwen's own advice when it is set up for Qwen OAuth, which says to sign in again there. */
-export const QWEN_OAUTH_ENDED = `Qwen Code is set up for Qwen OAuth, whose free tier ended on 2026-04-15. ${QWEN_SIGN_IN}`;
+  'Give Qwen Code a model provider key (OpenAI-compatible or Anthropic), or run qwen on this device and connect a provider with an API key or a Qwen Plus or Pro subscription.';
+/**
+ * Said in place of Qwen's own advice when it is set up for Qwen OAuth's free
+ * tier (`qwen-oauth`), which says to sign in there again.
+ */
+export const QWEN_OAUTH_ENDED = `Qwen Code is set up for Qwen OAuth's free tier, which ended on 2026-04-15. ${QWEN_SIGN_IN}`;
 const QWEN_OAUTH = /qwen[- ]?oauth/i;
 const UNVERIFIED = 'Could not verify authentication. Check provider setup and try again.';
 /** Qwen's answer to `session/new` when no provider is set up or its credentials fail. */
@@ -187,7 +219,11 @@ export const qwenAcp: AcpProviderHooks = {
   },
   launch: async ({ binaryPath, env, skillsDir }) => {
     const defaults = skillsDir ? await qwenSkillsDefaults(env, skillsDir) : null;
-    return { command: binaryPath, args: ['--acp'], env: { ...env, ...defaults } };
+    return {
+      command: binaryPath,
+      args: ['--acp', ...qwenLoginArgs(env)],
+      env: { ...env, ...defaults },
+    };
   },
   nativeSkillsDir: true,
   // `skills.directories` from 0.26.1 (documented there), and only where the

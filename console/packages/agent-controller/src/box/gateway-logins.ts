@@ -1,5 +1,6 @@
 import {
   antigravityGatewayEnvironment,
+  bedrockGeography,
   bedrockModelBoxRefusal,
   boxLoginMode,
   boxLoginRefusal,
@@ -450,8 +451,10 @@ function claudeBedrockPlan(login: GivenLogin): GatewayPlan | null {
       CLAUDE_CODE_SKIP_BEDROCK_AUTH: '1',
       AWS_REGION: parsed.region,
       ANTHROPIC_BEDROCK_BASE_URL: baseUrlWithToken(endpoint, token),
-      // Left to itself, Claude Code's Bedrock default is a US-only model.
+      // Left to itself on a box, where it can't list the account's inference
+      // profiles, Claude Code takes `apac.` ones in all of Asia-Pacific.
       ANTHROPIC_MODEL: parsed.model ?? defaultModel('amazon-bedrock', parsed.region),
+      ANTHROPIC_BEDROCK_REGION_PREFIX: bedrockGeography(parsed.region),
     }),
     shape: JSON.stringify(['bedrock', parsed.region, parsed.model ?? '']),
   };
