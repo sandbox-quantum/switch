@@ -1352,18 +1352,20 @@ async function statusCommand(args: string[], box: boolean): Promise<number> {
 }
 
 /** Logs that a newer release exists; a check that fails says so at debug and changes nothing. */
-async function announceUpdate(
-  log: ReturnType<typeof createLogger>,
-  dataDir: string
+export async function announceUpdate(
+  log: Logger,
+  dataDir: string,
+  version: string = VERSION,
+  fetchImpl: typeof fetch = fetch
 ): Promise<void> {
   // The check knows only stable releases, which a development build always
   // ranks below although they are older code: it would always offer one.
-  if (releaseLine(VERSION) === 'prerelease') return;
+  if (releaseLine(version) === 'prerelease') return;
   try {
-    const latest = await latestRelease(fetch, releasesRepository(process.env));
-    if (latest && isNewer(latest.version, VERSION))
+    const latest = await latestRelease(fetchImpl, releasesRepository(process.env));
+    if (latest && isNewer(latest.version, version))
       log.warn(
-        `switch-agent-controller ${latest.version} is available (this is ${VERSION}). Install it with: switch-agent-controller update${controllerFlags(dataDir)}`
+        `switch-agent-controller ${latest.version} is available (this is ${version}). Install it with: switch-agent-controller update${controllerFlags(dataDir)}`
       );
   } catch (error) {
     log.debug('Could not check for a newer release', {
