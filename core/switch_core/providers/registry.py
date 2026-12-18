@@ -766,13 +766,16 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
             login="kept",
             browser_sign_in=False,
             login_kinds=("api-key",),
-            # Factory's app and API, in the US and the EU, as droid 1.30.0
-            # names them.
+            # Factory's app and API, and the run host droid 1.30.0 marks as
+            # required (session sync, organization policy, and model calls
+            # for organizations placed there), in the US and the EU.
             egress_hosts=(
                 "app.factory.ai",
                 "api.factory.ai",
+                "prem.factory.ai",
                 "app.eu.factory.ai",
                 "api.eu.factory.ai",
+                "prem.eu.factory.ai",
             ),
         ),
         # Auto mode is Droid's medium autonomy level: edits, installs, builds,
