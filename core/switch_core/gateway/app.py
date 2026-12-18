@@ -39,7 +39,11 @@ from switch_core.db.stores.skill_blob_store import SkillBlobStorageUnavailableEr
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.db.stores.user_store import UserStore
-from switch_core.feature_flags import CUSTOM_CONNECTORS, skills_enabled
+from switch_core.feature_flags import (
+    CUSTOM_CONNECTORS,
+    agent_secrets_enabled,
+    skills_enabled,
+)
 from switch_core.gateway.admission import GatewayAdmission, controller_bearers
 from switch_core.gateway.agent_key_rotation import router as agent_key_rotation_router
 from switch_core.gateway.agent_secrets import router as agent_secrets_router
@@ -296,7 +300,8 @@ def create_gateway_app(
         apps_in_review(CATALOG, config.service_apps_in_review),
     )
     app.include_router(service_connections_router, tags=["service-connections"])
-    app.include_router(agent_secrets_router, tags=["agent-secrets"])
+    if agent_secrets_enabled(config.feature_flags):
+        app.include_router(agent_secrets_router, tags=["agent-secrets"])
     app.include_router(service_flows_router, tags=["service-connections"])
     if config.feature_flags[CUSTOM_CONNECTORS]:
         app.include_router(custom_connectors_router, tags=["service-connections"])
