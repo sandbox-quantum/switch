@@ -240,6 +240,20 @@ class MessagingDaemonStore:
             )
         )
 
+    async def awaiting_deletion(
+        self, session: AsyncSession, *, daemon: str, aci: str
+    ) -> bool:
+        """Whether Switch ended the account and the daemon has not deleted
+        it yet (`mark_delete_on_sight`): its files may still be on the
+        daemon's volume."""
+        marked = await session.scalar(
+            select(MessagingDaemonAccount.delete_on_sight_since).where(
+                MessagingDaemonAccount.daemon == daemon,
+                MessagingDaemonAccount.aci == aci,
+            )
+        )
+        return marked is not None
+
     async def marked_to_delete(
         self, session: AsyncSession, *, daemon: str, unasked_for: timedelta
     ) -> list[str]:

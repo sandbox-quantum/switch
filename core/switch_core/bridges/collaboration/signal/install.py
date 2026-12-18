@@ -302,14 +302,15 @@ class SignalInstaller(MessagingAppInstaller):
         sees it: that connection, while its tenant's live install of the
         account points at it, or points at no bridge yet and is to point at
         this one (`bridge_for_unpointed_install`), as while the install flow
-        registers it; nobody; or another connection. Read across workspaces,
+        registers it; nobody, or nobody while the account waits to be deleted
+        (`_nobody_holds`); or another connection. Read across workspaces,
         since the account can be linked into another."""
         aci = normalize_aci(account)
         if aci is None:
             raise ValueError(f"Not a Signal account ACI: {account!r}")
         holder = await tenant_of_messaging_install(self._session_factory, PLATFORM, aci)
         if holder is None:
-            return "nobody"
+            return await self._nobody_holds(aci)
         if holder != tenant_id:
             return "another_connection"
         async with tenant_session(self._session_factory, tenant_id) as session:
@@ -317,7 +318,7 @@ class SignalInstaller(MessagingAppInstaller):
                 session, platform=PLATFORM, external_workspace_id=aci
             )
             if install is None:
-                return "nobody"
+                return await self._nobody_holds(aci)
             if install.bridge_id is None:
                 bridges = await self._bridges.get_all(session)
                 if bridge_for_unpointed_install(bridges, install) == bridge_id:
@@ -326,6 +327,15 @@ class SignalInstaller(MessagingAppInstaller):
         if install.bridge_id == bridge_id:
             return "this_connection"
         return "another_connection"
+
+    async def _nobody_holds(self, aci: str) -> AccountHolder:
+        """No install holds the account: gone from the daemon, or still on
+        it because the daemon could not delete it as its install ended."""
+        async with self._session_factory() as session:
+            waiting = await self._daemon_accounts.awaiting_deletion(
+                session, daemon=SERVER_DAEMON, aci=aci
+            )
+        return "deleting" if waiting else "nobody"
 
     async def relink_needed(self, tenant_id: str, account: str) -> bool:
         """Whether the health check found `tenant_id`'s account gone from the

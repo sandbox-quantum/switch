@@ -248,9 +248,11 @@ _ReceiptKind = Literal["read", "viewed"]
 
 #: Who holds a shared connection's account now, as that connection sees it
 #: (`set_install_check`): its own install, which may not point at the bridge
-#: yet while the install flow sets it up; no install at all; or another
-#: connection's install, in this workspace or another.
-AccountHolder = Literal["this_connection", "nobody", "another_connection"]
+#: yet while the install flow sets it up; no install at all; no install, with
+#: the account still on the daemon because the daemon could not delete it as
+#: its install ended (`deleting`); or another connection's install, in this
+#: workspace or another.
+AccountHolder = Literal["this_connection", "nobody", "deleting", "another_connection"]
 
 #: What a `getAttachment` answer carries besides the file's base64.
 _ATTACHMENT_ANSWER_OVERHEAD = 4096
@@ -941,7 +943,10 @@ class SignalAdapter(PlatformAdapter):
         someone's own phone, which Switch keeps no one on. A shared
         connection leaves the account alone once no install holds it (the
         disconnect deleted it, and nothing is left there) or another
-        connection's does (what is on it is that connection's now)."""
+        connection's does (what is on it is that connection's now). One the
+        daemon could not delete as its install ended is still there, with
+        the person on it, and can't be reached: that raises, so the erasure
+        says so."""
         if self._config.pre_v5:
             logger.warning(
                 "Signal bridge %s was set up by an earlier release and is "
@@ -981,6 +986,14 @@ class SignalAdapter(PlatformAdapter):
                         self._bridge_id,
                     )
                     return
+                if holder == "deleting":
+                    raise BridgeOperationError(
+                        "This connection's Signal account was disconnected, "
+                        "but the server's Signal daemon couldn't delete it, so "
+                        "what it keeps of this person stays there until the "
+                        "account is deleted. The server's operator has been "
+                        "told how to remove it."
+                    )
             await self._find_lost_account(every=0.0)
             if self._aci is None and not self._config.shared:
                 raise BridgeOperationError(
@@ -1624,7 +1637,7 @@ class SignalAdapter(PlatformAdapter):
                         self._logged_account(),
                         self._bridge_id,
                         "no install holds it"
-                        if holder == "nobody"
+                        if holder in ("nobody", "deleting")
                         else "another connection's install holds it",
                     )
                 self._attentions["not_installed"] = _NOT_INSTALLED
@@ -2559,7 +2572,7 @@ class SignalAdapter(PlatformAdapter):
             f"Bridge {self._bridge_id} no longer holds Signal account {self._aci}: "
             + (
                 "no install holds it"
-                if holder == "nobody"
+                if holder in ("nobody", "deleting")
                 else "another connection's install holds it"
             ),
             reason=(

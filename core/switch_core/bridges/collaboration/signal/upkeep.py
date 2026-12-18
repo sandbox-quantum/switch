@@ -943,6 +943,17 @@ class SignalUpkeep:
                     session, daemon=SERVER_DAEMON, aci=aci
                 )
                 await session.commit()
+            installed = await tenant_of_messaging_install(
+                self._session_factory, PLATFORM, aci
+            )
+            if installed is not None:
+                logger.info(
+                    "Not asking the server's Signal daemon again to delete "
+                    "Signal account %s while workspace %s's install holds it",
+                    aci,
+                    installed,
+                )
+                continue
             candidate = _Deletion(
                 aci=aci, reason="delete_on_sight", due_at=datetime.now(UTC), holder=None
             )

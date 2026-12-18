@@ -226,9 +226,11 @@ What is deleted, for the official app:
   known, but a group member who never wrote stays in signal-cli's record
   until the account is deleted. A connection left behind after its install
   ended touches nothing on the account. Either no install holds the account,
-  and the disconnect already deleted it, or the same phone was linked again
-  and another connection's install holds it, so what is on it is that
-  connection's. A connection made by an earlier release forgets nothing
+  and the disconnect deleted it, or the same phone was linked again and
+  another connection's install holds it, so what is on it is that
+  connection's. When the disconnect could not delete the account (the daemon
+  couldn't open its files), the person is still on it until it is deleted,
+  and the erasure request says so. A connection made by an earlier release forgets nothing
   either: it ran on someone's own phone, which Switch no longer reaches.
 - **The sweep** deletes accounts that a link started and nothing finished: the
   phone scanned the code, but no connection was made, or the phone never

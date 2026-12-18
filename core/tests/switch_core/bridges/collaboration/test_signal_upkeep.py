@@ -633,16 +633,26 @@ class TestAccountsTheDaemonCouldNotDelete:
         assert row is not None and row.delete_on_sight_since is None
 
     async def test_never_asked_again_while_a_workspace_installed_it(
-        self, world: World
+        self, world: World, caplog: pytest.LogCaptureFixture
     ) -> None:
+        """Nothing changed hands during the pass: the install was there
+        before it, so the operator is not told it moved, hour after hour."""
         await self._disconnected_unloaded(world)
         await world.install(world.tenant_b, ACI_A, user_id=world.admin_b)
         await date_marked(world, ACI_A, ASK_AGAIN_AFTER)
+        caplog.set_level(logging.INFO, logger=upkeep_module.__name__)
+        caplog.clear()
 
         done = await world.upkeep.run_once()
 
         assert done.deleted_unlisted == []
         assert deleted(world.fake) == [ACI_A], "only the disconnect's"
+        assert not [
+            record
+            for record in caplog.records
+            if record.levelno >= logging.WARNING and ACI_A in record.getMessage()
+        ], caplog.text
+        assert f"while workspace {world.tenant_b}'s install holds it" in caplog.text
 
     async def test_never_asked_again_while_a_link_holds_the_daemon(
         self, world: World

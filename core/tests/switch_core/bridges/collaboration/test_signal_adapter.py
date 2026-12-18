@@ -2885,6 +2885,37 @@ class TestPeopleAndChannels:
             assert f"for bridge {BRIDGE}: another connection's install" in (caplog.text)
 
     @pytest.mark.parametrize("started", [True, False])
+    async def test_an_account_the_daemon_could_not_delete_is_not_taken_for_gone(
+        self,
+        running: Open,
+        fake: FakeSignalCli,
+        caplog: pytest.LogCaptureFixture,
+        started: bool,
+    ) -> None:
+        """The disconnect ended the install, but the daemon couldn't delete
+        the account, so the person is still on it and can't be reached: the
+        erasure says so rather than finishing as if nothing were left."""
+        if started:
+            adapter: SignalAdapter = (
+                await running(config=shared_config(), holder="deleting")
+            ).adapter
+        else:
+            adapter = SignalAdapter(
+                config=SignalConnectionConfig.model_validate(shared_config())
+            )
+            _attach_as_installer(adapter, fake, holder="deleting")
+        adapter._remember(ALICE, "Alice")
+        with (
+            caplog.at_level(logging.DEBUG),
+            pytest.raises(BridgeOperationError) as raised,
+        ):
+            await adapter.forget_person(ALICE)
+        assert "couldn't delete it" in str(raised.value)
+        assert ALICE not in str(raised.value) and ALICE not in caplog.text
+        assert fake.sent("removeContact") == []
+        assert ALICE not in adapter._handles
+
+    @pytest.mark.parametrize("started", [True, False])
     async def test_a_connection_from_an_earlier_release_forgets_no_one(
         self,
         running: Open,

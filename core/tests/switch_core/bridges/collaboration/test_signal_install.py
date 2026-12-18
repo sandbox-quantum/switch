@@ -266,6 +266,33 @@ class TestWhoHoldsTheAccount:
             "nobody"
         )
 
+    async def test_deleting_while_the_daemon_could_not_delete_it(
+        self, rls_harness: RLSHarness, fake: FakeSignalCli
+    ) -> None:
+        """The disconnect ended the install, but the daemon couldn't open the
+        account's files to delete them: the account, and everyone on it, is
+        still there, which a leftover connection's erasure must not take
+        for gone."""
+        world = await make_world(rls_harness, fake)
+        bridge = await _bridge(world, world.tenant_a, ACI_A)
+        install_id = await world.install(
+            world.tenant_a, ACI_A, user_id=world.admin_a, bridge_id=bridge
+        )
+        fake.answer("deleteLocalAccountData", error=_COULD_NOT_LOAD)
+        await world.installer.release(external_workspace_id=ACI_A)
+        async with tenant_session(world.factory, world.tenant_a) as session:
+            await world.installs.end(
+                session, install_id=install_id, status="disconnected"
+            )
+            await session.commit()
+
+        assert await world.installer.holder_of(world.tenant_a, ACI_A, bridge) == (
+            "deleting"
+        )
+        assert await world.installer.holder_of(world.tenant_b, ACI_A, bridge) == (
+            "deleting"
+        )
+
 
 async def _bridge(world: World, tenant_id: str, aci: str) -> str:
     return await world.shared_bridge(
