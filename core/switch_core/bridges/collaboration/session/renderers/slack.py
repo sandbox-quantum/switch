@@ -1376,27 +1376,21 @@ def render_left_status(
     finished_order: tuple[str, ...],
     step_seconds: dict[str, float] | None,
 ) -> SlackMessage:
-    """A turn's status as it stood when the agent posted again, left on the
-    earlier post so nothing above the new one moves.
-
-    It is drawn once and never again: the header says the status went on
-    below (or, for a turn already over, how it ended), nothing in it spins,
-    and it has no stop control: only the live status below has one.
+    """What stays on an earlier post once the agent posted again, the status
+    having gone on below: one quiet line saying so, or for a turn already
+    over, how it ended. It has no stop control: only the live status has one.
     """
-    plan = _status_plan(
-        items, turn, finished_order, elapsed_seconds, None, step_seconds
-    )
-    # An ended turn's own header already says where it got to, and nothing
-    # goes on below it.
     if _live(items, turn):
-        plan["title"] = _LEFT_HEADER
-    plan["tasks"] = [
-        {**task, "status": "complete"} if task.get("status") == "in_progress" else task
-        for task in plan["tasks"]
-    ]
-    blocks = [plan]
-    _fit_details(blocks, _MAX_POST_BYTES)
-    return SlackMessage(text=escape_mrkdwn(plan["title"]), blocks=blocks)
+        line = _LEFT_HEADER
+    else:
+        line = _status_plan(
+            items, turn, finished_order, elapsed_seconds, None, step_seconds
+        )["title"]
+    said = escape_mrkdwn(line)
+    return SlackMessage(
+        text=said,
+        blocks=[{"type": "context", "elements": [{"type": "mrkdwn", "text": said}]}],
+    )
 
 
 @dataclass

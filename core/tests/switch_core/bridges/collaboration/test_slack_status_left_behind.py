@@ -23,7 +23,7 @@ def _running_tool() -> list:
     return [_item(itemId="tool-1", status="in-progress", title="Run the tests")]
 
 
-def test_a_running_turns_left_status_says_it_continued_below_and_reads_as_done():
+def test_a_running_turns_left_status_is_one_quiet_line_with_no_stop():
     left = render_left_status(
         _running_tool(),
         _turn("running"),
@@ -32,11 +32,12 @@ def test_a_running_turns_left_status_says_it_continued_below_and_reads_as_done()
         step_seconds={},
     )
 
-    [plan] = left.blocks
-    assert plan["type"] == "plan"
-    assert plan["title"] == "Continuing below"
-    assert plan["tasks"]
-    assert all(task["status"] != "in_progress" for task in plan["tasks"])
+    assert left.blocks == [
+        {
+            "type": "context",
+            "elements": [{"type": "mrkdwn", "text": "Continuing below"}],
+        }
+    ]
     assert left.text == "Continuing below"
 
 
@@ -52,26 +53,10 @@ def test_an_ended_turns_left_status_keeps_how_it_ended():
         step_seconds={},
     )
 
-    assert left.blocks[0]["title"] == live.blocks[0]["title"]
-    assert left.blocks[0]["title"] != "Continuing below"
-
-
-def test_the_left_status_has_no_stop_and_keeps_the_plans_slot():
-    live = render_activity_plan(
-        _running_tool(), _turn("running"), elapsed_seconds=12, interrupt_turn_id="turn"
-    )
-    left = render_left_status(
-        _running_tool(),
-        _turn("running"),
-        elapsed_seconds=12,
-        finished_order=(),
-        step_seconds={},
-    )
-
-    assert [block["type"] for block in live.blocks] == ["plan", "actions"]
-    assert [block.get("block_id") for block in left.blocks] == [
-        live.blocks[0].get("block_id")
-    ]
+    [line] = left.blocks
+    assert line["type"] == "context"
+    assert line["elements"][0]["text"] == live.blocks[0]["title"]
+    assert left.text != "Continuing below"
 
 
 @pytest.mark.parametrize(

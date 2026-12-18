@@ -275,6 +275,11 @@ class _OnPosts:
     # The post the status was left behind on ahead of a new post that is to
     # carry it (`hand_over`), until that post is sent or fails.
     handing_over: str | None = None
+    # Posts that were the status alone and that the status moved off: they
+    # are taken down rather than left behind, the agent's post replacing them.
+    status_only: set[str] = field(default_factory=set)
+    # Of those, the ones `hand_over` already took down.
+    replaced: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -1692,6 +1697,7 @@ class AgentSessionActivityPublisher:
             leave.append(previous)
             drawing.drawn_on = None
             if previous == drawing.alone:
+                drawing.status_only.add(previous)
                 drawing.alone = None
 
         state = f"{anchor}|{shown}"
@@ -1723,6 +1729,10 @@ class AgentSessionActivityPublisher:
                     await self._stamp_drawn(post)
         for ref in dict.fromkeys(leave):
             if ref in drawing.left:
+                continue
+            if ref in drawing.status_only:
+                drawing.status_only.discard(ref)
+                await self._take_down_status_only(drawing.channel_id, ref)
                 continue
             try:
                 await self._adapter.leave_status_on_post(channel, ref, activity)
@@ -1842,6 +1852,22 @@ class AgentSessionActivityPublisher:
             return
         old = drawing.drawn_on
         drawing.handing_over = old
+        if old == drawing.alone:
+            try:
+                await self._adapter.show_status_on_post(drawing.channel_id, old, None)
+            except Exception:
+                logger.warning(
+                    "Could not take down the status alone on %s in %s before "
+                    "the next post; it comes down after it instead.",
+                    old,
+                    drawing.channel_id,
+                    exc_info=True,
+                )
+                drawing.handing_over = None
+                return
+            drawing.replaced.add(old)
+            drawing.alone = None
+            return
         try:
             await self._adapter.leave_status_on_post(
                 drawing.channel_id, old, status.activity
@@ -1869,6 +1895,11 @@ class AgentSessionActivityPublisher:
         if drawing is None or drawing.handing_over is None:
             return
         old, drawing.handing_over = drawing.handing_over, None
+        if old in drawing.replaced:
+            drawing.replaced.discard(old)
+            if drawing.drawn_on == old:
+                drawing.drawn_on = None
+            self._remembered(status.key).status_state = None
         if not sent and old in drawing.left:
             drawing.left.remove(old)
             self._remembered(status.key).status_state = None
@@ -1883,9 +1914,12 @@ class AgentSessionActivityPublisher:
         drawing.handing_over = None
         old = drawing.drawn_on
         if old is not None and old != ref:
-            if old not in drawing.left:
+            if old in drawing.replaced:
+                drawing.replaced.discard(old)
+            elif old not in drawing.left:
                 drawing.to_leave.append(old)
             if old == drawing.alone:
+                drawing.status_only.add(old)
                 drawing.alone = None
         drawing.drawn_on = ref
         drawn = self._remembered(status.key)
@@ -1893,6 +1927,17 @@ class AgentSessionActivityPublisher:
         drawn.redrawn_at = datetime.now(UTC)
         drawn.at_work = status.at_work
         self._enqueue(status.key, _NOW)
+
+    async def _take_down_status_only(self, channel_id: str, ref: str) -> None:
+        try:
+            await self._adapter.show_status_on_post(channel_id, ref, None)
+        except Exception:
+            logger.warning(
+                "Could not take down the status alone on %s in %s; it stays there.",
+                ref,
+                channel_id,
+                exc_info=True,
+            )
 
     async def _clear_left(
         self, key: _Key, drawing: _OnPosts, reply: Reply | None, now: datetime

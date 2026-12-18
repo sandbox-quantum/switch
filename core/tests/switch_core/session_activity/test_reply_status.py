@@ -197,13 +197,14 @@ async def test_the_agents_first_post_takes_the_status_at_once(
     [(ref, _)] = platform.alone
 
     await _agent_posts(session_factory, bridged, publisher, "C:5.1")
-    await platform.wait_until(lambda: platform.left_on(ref))
-    assert platform.status_on("C:5.1") is not None
-    # Drawn below before it is left behind above.
-    assert platform.draws.index(("C:5.1", platform.status_on("C:5.1"))) < (
-        platform.draws.index((ref, LEFT))
-    )
     await platform.wait_until(lambda: (ref, None) in platform.statuses)
+    assert platform.status_on("C:5.1") is not None
+    # The post that was the status alone is replaced, never left behind:
+    # drawn below, then taken down above.
+    assert (ref, LEFT) not in platform.draws
+    assert platform.draws.index(("C:5.1", platform.status_on("C:5.1"))) < (
+        platform.draws.index((ref, None))
+    )
     assert len(platform.alone) == 1
     assert platform.sent() == []
 
