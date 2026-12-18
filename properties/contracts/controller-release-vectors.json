@@ -1,5 +1,26 @@
 {
-  "description": "Which release line a controller version is on, and whether a release is named to a controller running a given version: only on the same line, and only when both versions are x.y.z or x.y.z-<prerelease>. Read by the server (release_line, release_for) and by the controller (releaseLine, the updater's line check).",
+  "description": "Controller release versions: semver order over x.y.z and x.y.z-<prerelease> (order: -1 older, 0 the same, 1 newer, null when either can't be read), which line each is on (stable x.y.z, prerelease x.y.z-<prerelease>), and whether a release is named to a controller running a given version: only on the same line. Read by the server (compare_release_versions, release_line, release_for) and by the controller (compareVersions, releaseLine, the updater's line check).",
+  "order": [
+    { "a": "0.33.4", "b": "0.33.4", "order": 0 },
+    { "a": "0.33.3", "b": "0.33.4", "order": -1 },
+    { "a": "0.33.10", "b": "0.33.9", "order": 1 },
+    { "a": "1.0.0", "b": "0.99.99", "order": 1 },
+    { "a": "0.33.4-dev.997.g84b768d", "b": "0.33.4", "order": -1 },
+    { "a": "0.33.4", "b": "0.33.4-dev.997.g84b768d", "order": 1 },
+    { "a": "0.33.4-dev.998.gd043cf2", "b": "0.33.4-dev.997.g84b768d", "order": 1 },
+    { "a": "0.33.4-dev.1002.ga99bd0c", "b": "0.33.4-dev.998.gd043cf2", "order": 1 },
+    { "a": "0.33.4-dev.100.gbranch", "b": "0.33.4-dev.100.gbranch", "order": 0 },
+    { "a": "1.0.0-alpha", "b": "1.0.0-alpha.1", "order": -1 },
+    { "a": "1.0.0-alpha.1", "b": "1.0.0-alpha.beta", "order": -1 },
+    { "a": "1.0.0-alpha.beta", "b": "1.0.0-beta", "order": -1 },
+    { "a": "1.0.0-beta.2", "b": "1.0.0-beta.11", "order": -1 },
+    { "a": "1.0.0-beta.11", "b": "1.0.0-rc.1", "order": -1 },
+    { "a": "1.0.0-rc.1", "b": "1.0.0", "order": -1 },
+    { "a": "1.0.0-1", "b": "1.0.0-a", "order": -1 },
+    { "a": "0.33.4+build.5", "b": "0.33.4", "order": null },
+    { "a": "0.33.4", "b": "v0.33.4", "order": null },
+    { "a": "0.33", "b": "0.33.4", "order": null }
+  ],
   "lines": [
     { "version": "0.33.4", "line": "stable" },
     { "version": "0.1.1", "line": "stable" },

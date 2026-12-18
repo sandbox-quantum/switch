@@ -31,7 +31,11 @@ from pydantic import (
 )
 
 from switch_core.box_cluster import box_cluster_on
-from switch_core.config import ControllerRelease, release_line
+from switch_core.config import (
+    ControllerRelease,
+    compare_release_versions,
+    release_line,
+)
 from switch_core.db.models import (
     Agent,
     AgentController,
@@ -1034,15 +1038,22 @@ def release_view(
     controller: AgentController, release: ControllerRelease | None
 ) -> dict[str, Any] | None:
     """Whether the controller runs the release it is told to run: the version
-    wanted, the one it last reported, and whether they are the same. Null when
-    it is told none."""
+    wanted, the one it last reported, whether they are the same, and whether
+    it runs an older one (`behind`; false for the same release or a newer one,
+    null when the two can't be ranked). Null when it is told none."""
     release = release_for(controller, release)
     if release is None:
         return None
+    order = (
+        None
+        if controller.version is None
+        else compare_release_versions(controller.version, release.version)
+    )
     return {
         "wanted": release.version,
         "running": controller.version,
         "current": controller.version == release.version,
+        "behind": None if order is None else order < 0,
     }
 
 

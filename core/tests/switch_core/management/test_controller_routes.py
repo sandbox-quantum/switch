@@ -1013,6 +1013,7 @@ class TestControllerRelease:
             "wanted": "0.31.0",
             "running": "0.1.0",
             "current": False,
+            "behind": True,
         }
         assert view["status"]["update"] == {"target": "0.31.0", "state": "waiting_idle"}
 
@@ -1039,8 +1040,29 @@ class TestControllerRelease:
             "wanted": "0.31.0",
             "running": "0.31.0",
             "current": True,
+            "behind": False,
         }
         assert "update" not in view["status"]
+
+    async def test_a_controller_ahead_of_the_release_is_not_behind(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        report = status_report(1)
+        report["controller"]["version"] = "0.32.0"
+        async with harness.client() as client:
+            controller = await enroll_daemon(harness, client, owner)
+            await ensure_connected(client, controller)
+            await client.put(
+                f"/v1/management/controllers/{controller.controller_id}/status",
+                json=report,
+                headers=controller.headers,
+            )
+            listed = await client.get(
+                "/gateway/management/controllers", cookies=cookies_for(owner)
+            )
+        release = listed.json()[0]["release"]
+        assert (release["current"], release["behind"]) == (False, False)
 
     async def test_a_console_controller_is_told_no_release(
         self, harness: Harness
@@ -2241,3 +2263,56 @@ def test_definition_helper_is_the_v1_shape() -> None:
         "directory",
         "isolation",
     }
+
+
+class TestTheReleaseConsoleInstalls:
+    """`GET /gateway/management/controller-release`: what Switch Console
+    installs on an SSH host it sets up the standard way."""
+
+    async def test_the_release_with_the_flag_on(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        harness = build_harness(
+            session_factory,
+            controller_release=_RELEASE,
+            console_standard_host_install=True,
+        )
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            answered = await client.get(
+                "/gateway/management/controller-release", cookies=cookies_for(owner)
+            )
+            stranger = await client.get("/gateway/management/controller-release")
+        assert answered.status_code == 200, answered.text
+        assert answered.json() == {
+            "controller_release": {
+                "version": "0.31.0",
+                "url": "https://example.com/switch-agent-controller-0.31.0.tgz",
+                "sha256": "b" * 64,
+            }
+        }
+        assert stranger.status_code == 401
+
+    @pytest.mark.parametrize(
+        ("flag", "release"),
+        [(False, _RELEASE), (True, None)],
+        ids=["flag off", "no release"],
+    )
+    async def test_none_with_the_flag_off_or_no_release(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        flag: bool,
+        release: ControllerRelease | None,
+    ) -> None:
+        harness = build_harness(
+            session_factory,
+            controller_release=release,
+            console_standard_host_install=flag,
+        )
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            answered = await client.get(
+                "/gateway/management/controller-release", cookies=cookies_for(owner)
+            )
+        assert answered.status_code == 200, answered.text
+        assert answered.json() == {"controller_release": None}

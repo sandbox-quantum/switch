@@ -1,4 +1,4 @@
-"""The release line rule against the shared vectors
+"""Version order and the release line rule against the shared vectors
 (`properties/contracts/controller-release-vectors.json`), which the
 controller's own check reads too."""
 
@@ -11,7 +11,7 @@ from typing import Any, cast
 
 import pytest
 
-from switch_core.config import ControllerRelease, release_line
+from switch_core.config import ControllerRelease, compare_release_versions, release_line
 from switch_core.db.models import AgentController
 from switch_core.management.schemas import release_for, release_withheld_view
 
@@ -40,6 +40,14 @@ def _release(version: str) -> ControllerRelease:
     return ControllerRelease(
         version=version, url=f"https://example.com/c-{version}.tgz", sha256="a" * 64
     )
+
+
+@pytest.mark.parametrize(
+    "vector", _VECTORS["order"], ids=lambda v: f"{v['a']} vs {v['b']}"
+)
+def test_version_order(vector: dict[str, Any]) -> None:
+    order = compare_release_versions(vector["a"], vector["b"])
+    assert (None if order is None else (order > 0) - (order < 0)) == vector["order"]
 
 
 @pytest.mark.parametrize("vector", _VECTORS["lines"], ids=lambda v: repr(v["version"]))

@@ -136,6 +136,45 @@ class ControllerRelease:
 ReleaseLine = Literal["stable", "prerelease"]
 
 
+def _identifier_order(a: str, b: str) -> int:
+    """Semver precedence of two prerelease identifiers: numeric ones by value
+    and below alphanumeric ones, alphanumeric ones in ASCII order."""
+    numeric_a, numeric_b = a.isdigit(), b.isdigit()
+    if numeric_a and numeric_b:
+        return (int(a) > int(b)) - (int(a) < int(b))
+    if numeric_a != numeric_b:
+        return -1 if numeric_a else 1
+    return (a > b) - (a < b)
+
+
+def compare_release_versions(a: str, b: str) -> int | None:
+    """How controller version `a` ranks against `b` by semver precedence:
+    negative when older, zero when the same release, positive when newer.
+    None when either is not `x.y.z` or `x.y.z-<prerelease>`. Mirrors the
+    controller's `compareVersions` (`update.ts`); both read the shared vectors
+    in `properties/contracts/controller-release-vectors.json`."""
+    if not (
+        _CONTROLLER_RELEASE_VERSION_RE.fullmatch(a)
+        and _CONTROLLER_RELEASE_VERSION_RE.fullmatch(b)
+    ):
+        return None
+    core_a, _, pre_a = a.partition("-")
+    core_b, _, pre_b = b.partition("-")
+    numbers_a = [int(part) for part in core_a.split(".")]
+    numbers_b = [int(part) for part in core_b.split(".")]
+    if numbers_a != numbers_b:
+        return -1 if numbers_a < numbers_b else 1
+    if not pre_a or not pre_b:
+        # A release ranks above its own prereleases.
+        return (not pre_a) - (not pre_b)
+    ids_a, ids_b = pre_a.split("."), pre_b.split(".")
+    for x, y in zip(ids_a, ids_b, strict=False):
+        order = _identifier_order(x, y)
+        if order:
+            return order
+    return (len(ids_a) > len(ids_b)) - (len(ids_a) < len(ids_b))
+
+
 def release_line(version: str | None) -> ReleaseLine | None:
     """Which line a controller version is on: a release's `x.y.z` is stable,
     a dev build's `x.y.z-<prerelease>` is not. None for no version, or one in

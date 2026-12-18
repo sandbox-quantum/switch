@@ -30,16 +30,22 @@ function release(tag: string, extra: Partial<{ draft: boolean; prerelease: boole
 const answering = (body: unknown, status = 200) =>
   (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
 
-describe('release lines, against the vectors the server reads too', () => {
+describe('version order and release lines, against the vectors the server reads too', () => {
   const vectors = JSON.parse(
     readFileSync(
       new URL('../../../../properties/contracts/controller-release-vectors.json', import.meta.url),
       'utf8'
     )
   ) as {
+    order: { a: string; b: string; order: -1 | 0 | 1 | null }[];
     lines: { version: string | null; line: 'stable' | 'prerelease' | null }[];
     named: { running: string | null; named: string; named_to_it: boolean }[];
   };
+
+  it.each(vectors.order)('$a against $b: $order', ({ a, b, order }) => {
+    if (order === null) expect(() => compareVersions(a, b)).toThrow(UnreadableVersionError);
+    else expect(Math.sign(compareVersions(a, b))).toBe(order);
+  });
 
   it.each(vectors.lines)('$version is on the $line line', ({ version, line }) => {
     expect(releaseLine(version)).toBe(line);

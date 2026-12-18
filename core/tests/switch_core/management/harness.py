@@ -70,7 +70,12 @@ from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.user_store import UserStore
-from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS, GROK_BUILD, SKILLS
+from switch_core.feature_flags import (
+    ADDITIONAL_AGENT_PROVIDERS,
+    CONSOLE_STANDARD_HOST_INSTALL,
+    GROK_BUILD,
+    SKILLS,
+)
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import create_jwt
 from switch_core.gateway.providers import router as providers_router
@@ -240,6 +245,7 @@ def build_harness(
     additional_agent_providers: bool = True,
     grok_build: bool = False,
     skills: bool = False,
+    console_standard_host_install: bool = False,
     controller_release: ControllerRelease | None = None,
     signal_engine: Callable[[], Any] = _no_listening_engine,
     workspace_allowed: Callable[[str], bool] = lambda _tenant_id: True,
@@ -268,6 +274,7 @@ def build_harness(
             ADDITIONAL_AGENT_PROVIDERS: additional_agent_providers,
             GROK_BUILD: grok_build,
             SKILLS: skills,
+            CONSOLE_STANDARD_HOST_INSTALL: console_standard_host_install,
         },
         controller_release=controller_release,
         session_factory=session_factory,
