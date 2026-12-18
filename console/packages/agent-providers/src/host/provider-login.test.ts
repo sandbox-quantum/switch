@@ -70,7 +70,7 @@ describe('provider logins handed to an agent host', () => {
     ).toEqual({ CODEX_HOME: join('/root', 'provider-home') });
     expect(
       providerLoginEnvironment('/root', { ...login, provider: 'opencode', kind: 'auth-json' })
-    ).toEqual({ XDG_DATA_HOME: join('/root', 'provider-data') });
+    ).toEqual({ XDG_DATA_HOME: join('/root', 'provider-data'), OPENCODE_API_KEY: '' });
   });
 
   it("gives every key to Cursor's variable while grok_build is off, as before", () => {

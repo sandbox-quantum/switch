@@ -103,7 +103,10 @@ describe('the GA five, as before provider capabilities became data', () => {
       expect(env('cursor', kind)).toEqual({ CURSOR_API_KEY: 'given-credential' });
     for (const kind of ['api-key', 'setup-token', 'auth-json']) {
       expect(env('codex', kind)).toEqual({ CODEX_HOME: join('/root', 'provider-home') });
-      expect(env('opencode', kind)).toEqual({ XDG_DATA_HOME: join('/root', 'provider-data') });
+      expect(env('opencode', kind)).toEqual({
+        XDG_DATA_HOME: join('/root', 'provider-data'),
+        OPENCODE_API_KEY: '',
+      });
       expect(env('antigravity', kind)).toEqual({ GEMINI_HOME: join('/root', 'provider-home') });
     }
     expect(env('antigravity', 'vertex', vertex)).toEqual({

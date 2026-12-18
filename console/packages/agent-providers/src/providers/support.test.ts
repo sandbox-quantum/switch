@@ -109,6 +109,17 @@ describe("each provider's capabilities", () => {
     }
   });
 
+  it('win over an OPENCODE_API_KEY the sessions inherit, for every login Switch gives OpenCode', () => {
+    const opencode = PROVIDER_RUNTIMES.find((runtime) => runtime.id === 'opencode')!;
+    for (const kind of opencode.loginKinds)
+      expect(
+        opencode.loginEnvironment!('/root', { provider: 'opencode', kind, credential: '{}' }),
+        kind
+      ).toMatchObject({ OPENCODE_API_KEY: '' });
+    // Withdrawing the login takes the blank away with it.
+    expect(GIVEN_LOGIN_VARIABLES).toContain('OPENCODE_API_KEY');
+  });
+
   it('name the variables a given key goes in, for a key the agents hold on a box', () => {
     const variables = (id: string) =>
       loginVariables(PROVIDER_RUNTIMES.find((runtime) => runtime.id === id)!);

@@ -352,7 +352,12 @@ export const CODEX_SUPPORT: ProviderSupport = {
 
 export const OPENCODE_SUPPORT: ProviderSupport = {
   loginKinds: ['api-key', 'auth-json'],
-  loginEnvironment: (root) => ({ XDG_DATA_HOME: join(root, 'provider-data') }),
+  // Blank is unset to OpenCode: an `OPENCODE_API_KEY` the sessions inherit
+  // signs its own providers (OpenCode Zen and Go) in beside the given login.
+  loginEnvironment: (root) => ({
+    XDG_DATA_HOME: join(root, 'provider-data'),
+    OPENCODE_API_KEY: '',
+  }),
   modelKey: null,
   localSignIn: true,
   browserSignIn: { account: 'ChatGPT' },
@@ -1093,6 +1098,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'XAI_API_KEY',
   'XAI_HOST',
   'CURSOR_API_KEY',
+  'OPENCODE_API_KEY',
   'CLINE_API_KEY',
   'DEEPSEEK_API_KEY',
   'CLINE_MODEL',
