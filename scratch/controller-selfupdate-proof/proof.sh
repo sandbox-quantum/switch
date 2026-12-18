@@ -72,6 +72,7 @@ install() {
   local what=${1:-$OLD} code tgz version
   code=$(enrollment_code)
   tgz=/tmp/controller.tgz
+  docker exec "$HOST" rm -f "$tgz"
   if [ -f "$what" ]; then
     version=$(basename "$what" .tgz); version=${version#switch-agent-controller-}
     docker cp "$what" "$HOST:$tgz"
