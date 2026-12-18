@@ -2150,3 +2150,98 @@ describe('Meta Muse Code API', () => {
     expect(upstream.seen).toEqual([]);
   });
 });
+
+describe('DeepSeek’s API for DeepSeek Harness', () => {
+  const KEY = 'sk-REAL-DEEPSEEK-KEY-OF-AGENT';
+  const DEEPSEEK = 'https://api.deepseek.com';
+
+  it('forwards its Messages and Files calls with the key in x-api-key, and its web tools with it as a bearer token', async () => {
+    expect(upstreamFor('deepseek')).toBe(DEEPSEEK);
+    const token = gateway.mint('agent-d', bareKey('deepseek', KEY, DEEPSEEK));
+    const turn = await call(gateway.endpoint, '/anthropic/v1/messages', {
+      headers: {
+        'x-api-key': token,
+        'anthropic-version': '2023-06-01',
+        'anthropic-beta': 'files-api-2025-04-14',
+        'x-deepseek-harness-session-id': 'session-1',
+        'x-deepseek-harness-user-id': 'user-1',
+        'x-deepseek-harness-compact': '1',
+        authorization: 'Bearer other',
+      },
+    });
+    expect(turn.status).toBe(200);
+    expect(upstream.seen[0]!.headers).toMatchObject({
+      'x-api-key': KEY,
+      'anthropic-version': '2023-06-01',
+      'anthropic-beta': 'files-api-2025-04-14',
+      'x-deepseek-harness-session-id': 'session-1',
+      'x-deepseek-harness-user-id': 'user-1',
+      'x-deepseek-harness-compact': '1',
+    });
+    expect(upstream.seen[0]!.headers.authorization).toBeUndefined();
+    const headers = { 'x-api-key': token };
+    expect((await call(gateway.endpoint, '/anthropic/v1/files', { headers })).status).toBe(200);
+    expect(
+      (
+        await call(gateway.endpoint, '/anthropic/v1/files?limit=100&after_id=file_1&purpose=x', {
+          ...GET,
+          headers,
+        })
+      ).status
+    ).toBe(200);
+    expect(
+      (await call(gateway.endpoint, '/anthropic/v1/files/file_1', { ...GET, headers })).status
+    ).toBe(200);
+    expect(
+      (
+        await call(gateway.endpoint, '/anthropic/v1/files/file_1', {
+          method: 'DELETE',
+          body: '',
+          headers,
+        })
+      ).status
+    ).toBe(200);
+    const search = await call(gateway.endpoint, '/v1/tools/search', {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(search.status).toBe(200);
+    expect(chosen.map(String)).toEqual([
+      `${DEEPSEEK}/anthropic/v1/messages`,
+      `${DEEPSEEK}/anthropic/v1/files`,
+      `${DEEPSEEK}/anthropic/v1/files?limit=100&after_id=file_1`,
+      `${DEEPSEEK}/anthropic/v1/files/file_1`,
+      `${DEEPSEEK}/anthropic/v1/files/file_1`,
+      `${DEEPSEEK}/v1/tools/search`,
+    ]);
+    expect(upstream.seen.at(-1)!.headers.authorization).toBe(`Bearer ${KEY}`);
+    expect(upstream.seen.at(-1)!.headers['x-api-key']).toBeUndefined();
+  });
+
+  it('refuses every other path or method', async () => {
+    const token = gateway.mint('agent-d', bareKey('deepseek', KEY, DEEPSEEK));
+    const headers = { 'x-api-key': token };
+    for (const [method, path] of [
+      ['POST', '/v1/messages'],
+      ['POST', '/chat/completions'],
+      ['POST', '/v1/chat/completions'],
+      ['GET', '/anthropic/v1/models'],
+      ['POST', '/anthropic/v1/messages/count_tokens'],
+      ['GET', '/anthropic/v1/files/file_1/content'],
+      ['PUT', '/anthropic/v1/files/file_1'],
+      ['GET', '/v1/tools/search'],
+      ['POST', '/v1/tools/other'],
+      ['GET', '/user/balance'],
+    ] as const)
+      expect(
+        (
+          await call(gateway.endpoint, path, {
+            method,
+            ...(method === 'GET' ? { body: '' } : {}),
+            headers,
+          })
+        ).status,
+        `${method} ${path}`
+      ).toBe(403);
+    expect(upstream.seen).toEqual([]);
+  });
+});

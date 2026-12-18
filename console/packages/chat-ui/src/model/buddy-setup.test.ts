@@ -80,7 +80,6 @@ describe('the providers to pick for switch-buddy on a cloud box', () => {
     const offCloud = [
       { id: 'hermes', name: 'Hermes Agent' },
       { id: 'kiro', name: 'Kiro' },
-      { id: 'deepseek-harness', name: 'DeepSeek Harness' },
     ];
     for (const [settled, started] of [
       [false, false],

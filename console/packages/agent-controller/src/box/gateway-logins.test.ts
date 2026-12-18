@@ -109,6 +109,10 @@ describe('the CLI never gets the login', () => {
       login({ provider: 'opencode', kind: 'auth-json', credential: OPENCODE_SIGN_IN }),
     ],
     ['a Muse API key', login({ provider: 'muse', kind: 'api-key', credential: 'LLM-REAL-MUSE' })],
+    [
+      'a DeepSeek API key',
+      login({ provider: 'deepseek-harness', kind: 'api-key', credential: 'sk-REAL-DEEPSEEK' }),
+    ],
   ] as const) {
     it(`${name}: the environment holds the gateway and its token only`, () => {
       const plan = gatewayPlanFor(given, quietCache())!;
@@ -285,6 +289,22 @@ describe('each login', () => {
       // Claude Code's is, on the region's own host.
       expect(gatewayPlanFor({ ...given, provider: 'claude' }, quietCache()), region).not.toBeNull();
     }
+  });
+
+  it('a DeepSeek API key: DeepSeek’s API with the key, dsh pointed at the gateway as DeepSeek', async () => {
+    const plan = gatewayPlanFor(
+      login({ provider: 'deepseek-harness', kind: 'api-key', credential: 'sk-REAL' }),
+      quietCache()
+    )!;
+    expect(plan.route.provider).toBe('deepseek');
+    expect(plan.route.upstream).toBe('https://api.deepseek.com');
+    expect((await plan.route.credential()).value).toBe('sk-REAL');
+    expect(plan.env(ENDPOINT, TOKEN)).toMatchObject({
+      DEEPSEEK_API_KEY: TOKEN,
+      DEEPSEEK_BASE_URL: `${ENDPOINT}/anthropic`,
+      DEEPSEEK_SEARCH_BASE_URL: `${ENDPOINT}/anthropic/v1`,
+      SWITCH_DSH_LOGIN_ROUTE: '',
+    });
   });
 
   it('a Codex API key: a provider on the gateway in its configuration, the token in OPENAI_API_KEY', async () => {
@@ -686,7 +706,9 @@ describe('a model provider key on a box, for every CLI and model provider it fro
           'openrouter',
           'groq',
         ].flatMap((provider) => ['pi', 'junie'].map((cli) => `${cli}:${provider}`)),
-        ...['anthropic', 'openai', 'amazon-bedrock'].map((provider) => `mistral-vibe:${provider}`),
+        ...['anthropic', 'openai', 'amazon-bedrock'].flatMap((provider) =>
+          ['mistral-vibe', 'deepseek-harness'].map((cli) => `${cli}:${provider}`)
+        ),
       ].sort()
     );
   });
@@ -840,6 +862,25 @@ describe('a model provider key on a box, for every CLI and model provider it fro
     expect(JSON.parse(env('junie', 'vertex').SWITCH_JUNIE_MODEL_PROFILE!)).toMatchObject({
       apiType: 'Google',
       baseUrl: `${ENDPOINT}/t/${TOKEN}/v1/projects/example-project/locations/europe-west1/publishers/google/models/gemini-2.5-pro:generateContent`,
+    });
+    // DeepSeek Harness: its route to the model provider at the gateway, the token as that provider's key.
+    const dsh = env('deepseek-harness', 'amazon-bedrock');
+    expect(dsh).toMatchObject({
+      AWS_BEARER_TOKEN_BEDROCK: TOKEN,
+      AWS_REGION: 'eu-west-1',
+      AWS_BEDROCK_FORCE_HTTP1: '1',
+      DEEPSEEK_API_KEY: '',
+      DEEPSEEK_BASE_URL: '',
+    });
+    expect(JSON.parse(dsh.SWITCH_DSH_LOGIN_ROUTE!)).toEqual({
+      provider: 'amazon-bedrock',
+      model: 'eu.anthropic.claude-sonnet-5',
+      baseUrl: ENDPOINT,
+    });
+    expect(JSON.parse(env('deepseek-harness', 'openai').SWITCH_DSH_LOGIN_ROUTE!)).toEqual({
+      provider: 'openai',
+      model: 'some-model',
+      baseUrl: `${ENDPOINT}/v1`,
     });
     // Mistral Vibe: a provider of its config at the gateway, its one model active, the token as its key.
     const vibe = env('mistral-vibe', 'amazon-bedrock');

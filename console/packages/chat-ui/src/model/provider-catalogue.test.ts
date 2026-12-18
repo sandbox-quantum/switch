@@ -328,7 +328,11 @@ describe('loginHint', () => {
       { value: 'api-key', label: 'DeepSeek API key' },
       { value: 'model-key', label: 'Model provider key' },
     ]);
-    expect(providerLoginKinds(s('deepseek-harness'), false, true)).toEqual([]);
+    // On Switch Cloud the box's gateway holds either.
+    expect(providerLoginKinds(s('deepseek-harness'), false, true)).toEqual([
+      { value: 'api-key', label: 'DeepSeek API key' },
+      { value: 'model-key', label: 'Model provider key' },
+    ]);
     const hint = loginHint('deepseek-harness', 'DeepSeek Harness', 'api-key', 'key');
     expect(hint).toContain('platform.deepseek.com');
     expect(hint).toContain('used instead of this one');
@@ -361,9 +365,8 @@ describe('loginHint', () => {
 
 describe('keptOffCloud', () => {
   it('names the providers no cloud box runs, and none a box does', () => {
-    for (const id of ['kiro', 'deepseek-harness', 'hermes'])
-      expect(keptOffCloud(s(id)), id).toBe(true);
-    for (const id of ['pi', 'claude', 'codex', 'mistral-vibe'])
+    for (const id of ['kiro', 'hermes']) expect(keptOffCloud(s(id)), id).toBe(true);
+    for (const id of ['pi', 'claude', 'codex', 'mistral-vibe', 'deepseek-harness'])
       expect(keptOffCloud(s(id)), id).toBe(false);
   });
 });

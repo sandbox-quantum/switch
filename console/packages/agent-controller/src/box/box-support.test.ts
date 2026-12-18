@@ -64,6 +64,11 @@ const IMAGE: Record<string, { binary: string; arg?: string; pin?: [string, strin
     arg: 'MISTRAL_VIBE_VERSION',
     pin: ['mistral-vibe', 'MISTRAL_VIBE_VERSION'],
   },
+  'deepseek-harness': {
+    binary: 'dsh',
+    arg: 'DSH_VERSION',
+    pin: ['deepseek-harness', 'DSH_INSTALL_VERSION'],
+  },
 };
 
 describe('the box image', () => {
@@ -103,11 +108,22 @@ describe('the box image', () => {
     expect(env).toMatch(/\bVIBE_ENABLE_TELEMETRY=false\b/);
   });
 
-  it('leaves off Kiro and DeepSeek Harness', () => {
-    for (const id of ['kiro', 'deepseek-harness']) {
-      expect(BOX_PROVIDERS, id).not.toContain(id);
-      expect(IMAGE[id], id).toBeUndefined();
-    }
-    expect(dockerfile).not.toMatch(/kiro-cli|@deepseek-ai\/dsh/);
+  it('installs DeepSeek Harness with the install scripts its plugin allows, on a Node it runs on, its telemetry off', () => {
+    const plugin = read('console/packages/plugins/src/agents/impl/deepseek-harness/index.ts');
+    const allowed = plugin.match(/DSH_ALLOW_SCRIPTS =\s*'([^']+)'/)?.[1];
+    expect(allowed).toBeDefined();
+    expect(dockerfile).toContain(allowed!);
+    const minNode = read(
+      'console/packages/agent-providers/src/deepseek-harness/deepseek-harness-acp.ts'
+    ).match(/export const DSH_MIN_NODE = '([^']+)'/)?.[1];
+    expect(minNode).toBeDefined();
+    expect(dockerfile).toContain(`ARG DSH_MIN_NODE=${minNode}\n`);
+    expect(env).toMatch(/\bDSH_TELEMETRY_DISABLED=1\b/);
+  });
+
+  it('leaves off Kiro', () => {
+    expect(BOX_PROVIDERS).not.toContain('kiro');
+    expect(IMAGE.kiro).toBeUndefined();
+    expect(dockerfile).not.toMatch(/kiro-cli/);
   });
 });

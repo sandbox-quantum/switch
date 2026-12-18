@@ -30,7 +30,12 @@ export function isDshModelProvider(provider: ModelProvider): provider is DshMode
   return (DSH_MODEL_PROVIDERS as readonly string[]).includes(provider);
 }
 
-/** Where a session's model requests go: a model provider, its model, and maybe another endpoint. */
+/**
+ * Where a session's model requests go: a model provider, its model, and maybe
+ * another endpoint. For Amazon Bedrock that is only ever the provider gateway
+ * of a Switch Cloud box, which pi-ai's Bedrock client is pointed at as its
+ * runtime endpoint; a login form takes none.
+ */
 export type DshLoginRoute = { provider: DshModelProvider; model: string; baseUrl?: string };
 
 const PRINTABLE = /^[\x21-\x7e]+$/;
@@ -56,7 +61,7 @@ export function parseDshLoginRoute(text: string | undefined): DshLoginRoute | nu
     return 'invalid';
   if (typeof model !== 'string' || !PRINTABLE.test(model)) return 'invalid';
   if (baseUrl !== undefined) {
-    if (typeof baseUrl !== 'string' || provider === 'amazon-bedrock') return 'invalid';
+    if (typeof baseUrl !== 'string') return 'invalid';
     try {
       if (!/^https?:$/.test(new URL(baseUrl).protocol)) return 'invalid';
     } catch {
@@ -102,4 +107,25 @@ export function dshRoutePatch(route: DshLoginRoute): string {
       `    model: ${text(route.model)}`
     );
   return `${lines.join('\n')}\n`;
+}
+
+/** The variables dsh reads DeepSeek's endpoints from: its Messages API, and its web search's. */
+export const DSH_DEEPSEEK_ENDPOINTS = ['DEEPSEEK_BASE_URL', 'DEEPSEEK_SEARCH_BASE_URL'] as const;
+
+/**
+ * DeepSeek Harness on a Switch Cloud box, on a DeepSeek API key the provider
+ * gateway holds: the agent's token as the key, and the gateway as DeepSeek's
+ * Anthropic-shaped endpoint (`$DEEPSEEK_BASE_URL`, which dsh's DeepSeek route
+ * and its web fetch and search tools all take their origin from) and as its
+ * search provider's (`$DEEPSEEK_SEARCH_BASE_URL`). No model provider route:
+ * one given before is cleared. Checked with dsh 0.2.2-rc.5.
+ */
+export function dshGatewayEnvironment(endpoint: string, token: string): Record<string, string> {
+  return {
+    ...Object.fromEntries(Object.values(DSH_ROUTE_KEYS).map((name) => [name, ''])),
+    DEEPSEEK_API_KEY: token,
+    DEEPSEEK_BASE_URL: `${endpoint}/anthropic`,
+    DEEPSEEK_SEARCH_BASE_URL: `${endpoint}/anthropic/v1`,
+    [DSH_LOGIN_ROUTE]: '',
+  };
 }

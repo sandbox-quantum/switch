@@ -128,6 +128,7 @@ PROVIDERS = (
     "opencode",
     "cursor",
     "antigravity",
+    "deepseek-harness",
     "copilot",
     "droid",
     "cline",

@@ -82,6 +82,7 @@ export {
   deepseekHarnessAcp,
   DSH_GATE_VERSIONS,
 } from './deepseek-harness/deepseek-harness-acp';
+export { dshGatewayEnvironment } from './deepseek-harness/login-route';
 export { droidAcp, createDroidAdapter } from './droid/droid-adapter';
 export { gooseAcp, createGooseAdapter } from './goose/goose-adapter';
 export { kiroAcp, createKiroAdapter } from './kiro/kiro-acp';

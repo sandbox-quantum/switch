@@ -109,7 +109,14 @@
   "deepseek-harness": {
     "login_kinds": ["api-key", "model-key"],
     "browser_sign_in": null,
-    "cloud": null,
+    "cloud": {
+      "login": "gateway",
+      "login_modes": {},
+      "browser_sign_in": false,
+      "login_kinds": ["api-key", "model-key"],
+      "model_providers": ["anthropic", "openai", "amazon-bedrock"],
+      "sign_in_proxy_host": null
+    },
     "local_sign_in": false,
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,

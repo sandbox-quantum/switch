@@ -34,7 +34,11 @@ keeps Junie's state in the agents' home (`JUNIE_HOME`): Junie otherwise follows 
 (`mistral-vibe` from PyPI) is installed with `uv tool install` on the image's own Python 3, with the uv release Switch
 Console's Install uses, taken from uv's GitHub release and checked against its published checksum; uv itself is not
 kept. Its telemetry, and with it the crash reports it sends to Mistral, is off (`VIBE_ENABLE_TELEMETRY=false`), as
-its sessions have it. Kiro stays out. These add about 780 MB to the image (arm64: 806 MB before, 1.59 GB after, as
+its sessions have it. DeepSeek Harness (`@deepseek-ai/dsh`) is installed from npm with the install scripts its plugin
+allows run (`DSH_ALLOW_SCRIPTS`: its process helper, node-pty, koffi and two more, without which it installs but cannot
+run commands), after the build checks the image's Node is at least the one its release asks for (`DSH_MIN_NODE`, which
+the same test holds to the runtime's); its telemetry is off (`DSH_TELEMETRY_DISABLED=1`). Kiro stays out. These add
+about 780 MB to the image (arm64: 806 MB before, 1.59 GB after, as
 `docker image inspect` sizes it). They are switch-core's flagged providers (`additional_agent_providers`): a box
 offers, checks and runs one only once its server's status answer names it among the providers its flags offer
 (`offered_providers`, read by the controller's `offeredOnBox`), and the egress lists let its agents reach their hosts

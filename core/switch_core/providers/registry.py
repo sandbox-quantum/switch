@@ -495,14 +495,24 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         # gate asks before every tool that does more than read.
         supports_auto_mode=False,
         # A DeepSeek API key, or a model provider's key of one's own, routed
-        # through the pi-ai adapter dsh ships. Kept off Switch Cloud (no
-        # `cloud`) while it is a 0.x preview: its SAFETY.md says it is not
-        # production-ready.
+        # through the pi-ai adapter dsh ships.
         login_kinds=("api-key", "model-key"),
         model_key=ModelKeySupport(
             providers=("anthropic", "openai", "amazon-bedrock"),
             model="required",
             base_url=True,
+        ),
+        # On a box the gateway holds either: a DeepSeek key, dsh pointed at
+        # the gateway as DeepSeek's Anthropic-shaped API, or a model
+        # provider's key, the gateway as that provider's endpoint.
+        cloud=CloudSupport(
+            login="gateway",
+            browser_sign_in=False,
+            login_kinds=("api-key", "model-key"),
+            # DeepSeek's API and the model providers the gateway calls for
+            # it. Bedrock's regional hosts are on the same `ai-providers` part.
+            egress_hosts=("api.deepseek.com", "api.anthropic.com", "api.openai.com"),
+            model_providers=("anthropic", "openai", "amazon-bedrock"),
         ),
         tools=(
             ToolSpec(name="bash", description="Executes shell commands"),

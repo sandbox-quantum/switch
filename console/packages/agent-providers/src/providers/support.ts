@@ -7,7 +7,9 @@ import {
   clineGatewaySettings,
 } from '../cline/gateway-settings';
 import {
+  DSH_DEEPSEEK_ENDPOINTS,
   DSH_LOGIN_ROUTE,
+  DSH_MODEL_PROVIDERS,
   DSH_ROUTE_KEYS,
   isDshModelProvider,
 } from '../deepseek-harness/login-route';
@@ -1073,16 +1075,26 @@ export const KIRO_SUPPORT: ProviderSupport = {
  * maybe at another endpoint, or an Amazon Bedrock API key. That route goes in
  * `DSH_LOGIN_ROUTE`, which each session turns into a `--patch` overlay, and
  * needs the model. A machine's own `DEEPSEEK_BASE_URL` still applies to a
- * DeepSeek key. Kept off Switch Cloud while it is a 0.x preview, which its own
- * SAFETY.md says is not production-ready.
+ * DeepSeek key. On a Switch Cloud box the provider gateway holds either: a
+ * DeepSeek key is fronted as DeepSeek's Anthropic-shaped API
+ * (`dshGatewayEnvironment`, and `gatewayPlanFor` in the box controller), and
+ * a model provider's key as that provider, the route's endpoint being the
+ * gateway.
  */
 export const DEEPSEEK_HARNESS_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,
   loginKinds: ['api-key', 'model-key'],
   modelKey: {
-    providers: ['anthropic', 'openai', 'amazon-bedrock'],
+    providers: DSH_MODEL_PROVIDERS,
     model: 'required',
     baseUrl: true,
+  },
+  box: {
+    login: 'gateway',
+    browserSignIn: false,
+    loginKinds: ['api-key', 'model-key'],
+    signInProxyHost: null,
+    modelProviders: DSH_MODEL_PROVIDERS,
   },
   loginEnvironment: (_root, given) => {
     // Blank, so a route given before does not stay in the agent's configuration.
@@ -1099,6 +1111,30 @@ export const DEEPSEEK_HARNESS_SUPPORT: ProviderSupport = {
         provider: login.provider,
         model: login.model,
         ...(login.baseUrl ? { baseUrl: login.baseUrl } : {}),
+      }),
+    });
+  },
+  gatewayModelKeyEnvironment: (login) => {
+    if (!isDshModelProvider(login.provider))
+      throw new Error(noLogin('DeepSeek Harness', login.provider));
+    // pi-ai's Bedrock client speaks HTTP/2 unless told not to; the gateway speaks HTTP/1.1.
+    const where: Record<string, string> =
+      login.provider === 'amazon-bedrock'
+        ? {
+            AWS_REGION: login.region ?? '',
+            AWS_BEDROCK_FORCE_HTTP1: '1',
+            AWS_EC2_METADATA_DISABLED: 'true',
+          }
+        : {};
+    return only(DSH_ROUTE_KEYS, {
+      DEEPSEEK_API_KEY: '',
+      ...Object.fromEntries(DSH_DEEPSEEK_ENDPOINTS.map((name) => [name, ''])),
+      [DSH_ROUTE_KEYS[login.provider]]: login.token,
+      ...where,
+      [DSH_LOGIN_ROUTE]: JSON.stringify({
+        provider: login.provider,
+        model: loginModel(login) ?? defaultModel(login.provider, login.region),
+        baseUrl: login.provider === 'openai' ? `${login.endpoint}/v1` : login.endpoint,
       }),
     });
   },
@@ -1174,6 +1210,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   PI_LOGIN_PROVIDER,
   ...Object.values(PI_BASE_URL_ENV),
   DSH_LOGIN_ROUTE,
+  ...DSH_DEEPSEEK_ENDPOINTS,
 ];
 
 /**

@@ -83,6 +83,11 @@ version of their own to them without also giving them a release of their own.
   gateway as the provider's endpoint. Vibe's telemetry and crash reports are
   off there. Offered with `additional_agent_providers` on; the hosted egress
   lists open Mistral's hosts to a box's agents only where that flag is on.
+- **DeepSeek Harness runs on Switch Cloud.** The box's provider gateway holds
+  its DeepSeek API key, and dsh reaches DeepSeek's Anthropic-shaped API and its
+  web search and fetch through the gateway, or the model provider key it was
+  given instead (Anthropic, OpenAI or an Amazon Bedrock API key). Its
+  telemetry is off on a box. Offered with `additional_agent_providers` on.
 - **One Slack app can serve a whole Enterprise org.** A Switch app made
   org-ready in Slack and installed across the org works in every workspace it
   is added to: Switch names the workspace on the Slack calls that need one,

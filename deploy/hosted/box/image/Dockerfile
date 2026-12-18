@@ -17,8 +17,8 @@ ARG AGY_SHA512_AMD64=bc704c0539f15dcf6f9b0661a68a2a5c18d63ef5e87061b677200e0c2f4
 ARG AGY_SHA512_ARM64=1a8bba2c2a1397b614be1df2101c5dad3f238a56332831ff464079ddafa1e893f6b5a68fb05a0f316e50ae4b5297acba93c1ddef230bcfe1192d23c14c49623d
 # The flagged providers Switch Cloud runs, each at the version Switch Console's Install puts on a device (the plugin's
 # pin, which a test holds these to): Copilot, Droid, Cline, Qwen Code and Pi from npm, Goose and Junie as release
-# archives pinned by version and checksum, and Mistral Vibe from PyPI with uv, itself pinned by version and checksum.
-# Kiro stays off Switch Cloud. A box offers each only where its server turns `additional_agent_providers` on (the
+# archives pinned by version and checksum, Mistral Vibe from PyPI with uv, itself pinned by version and checksum, and
+# DeepSeek Harness from npm. Kiro stays off Switch Cloud. A box offers each only where its server turns `additional_agent_providers` on (the
 # controller's `offeredOnBox`); otherwise the CLI is carried but never checked or run.
 ARG COPILOT_VERSION=1.0.124
 ARG DROID_VERSION=1.30.0
@@ -42,6 +42,10 @@ ARG MISTRAL_VIBE_VERSION=3.2.2
 ARG UV_VERSION=0.11.26
 ARG UV_SHA256_AMD64=6426a73c3837e6e2483ee344cbc00f36394d179afcba6183cb77437e67db4af0
 ARG UV_SHA256_ARM64=befa1a59c91e96eb601b0fd9a97c03dd666f17baba644b2b4db9c59a767e387e
+# DeepSeek Harness, and the oldest Node its release declares it runs on (the runtime's DSH_MIN_NODE): the image's own
+# Node must be that or later, as below it dsh may print nothing and exit 0 for every command.
+ARG DSH_VERSION=0.2.2-rc.5
+ARG DSH_MIN_NODE=24.9.0
 ARG CONTROLLER_TGZ
 
 # Tools agents expect on a dev box, plus tini as PID 1 to reap the detached
@@ -112,6 +116,19 @@ RUN npm install --global --prefix /opt/switch/providers --include=optional \
  && /opt/switch/providers/bin/cline --version \
  && /opt/switch/providers/bin/qwen --version \
  && /opt/switch/providers/bin/pi --version \
+ && rm -rf /tmp/check /tmp/node-compile-cache
+
+# DeepSeek Harness (`dsh`), with the install scripts of the packages it needs them run for (its process helper,
+# node-pty, koffi and two more), as Switch Console's Install allows them (the plugin's DSH_ALLOW_SCRIPTS), and checked
+# first against the Node it runs on.
+RUN node -e 'const v = (s) => s.split(".").map(Number).reduce((t, n) => t * 1000 + n, 0); \
+      if (v(process.versions.node) < v(process.argv[1])) { console.error(`dsh needs Node ${process.argv[1]} or later, not ${process.versions.node}`); process.exit(1); }' \
+      "${DSH_MIN_NODE}" \
+ && npm install --global --prefix /opt/switch/providers \
+      --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,@google/genai,protobufjs \
+      "@deepseek-ai/dsh@${DSH_VERSION}" \
+ && npm cache clean --force \
+ && HOME=/tmp/check DSH_TELEMETRY_DISABLED=1 /opt/switch/providers/bin/dsh --version \
  && rm -rf /tmp/check /tmp/node-compile-cache
 
 # Goose (one Rust binary) and Junie (a launcher with its own Java runtime), each checked against its pinned checksum
@@ -213,7 +230,7 @@ RUN mkdir -p /etc/switch && printf 'hosted agents box\n' > /etc/switch/box \
 
 # Each flagged provider's own update check is off, as its runtime's `selfUpdateOffEnv` turns it off for sessions too,
 # and Goose keeps its keys out of an OS keyring, which a box has none of. Mistral Vibe's telemetry, and with it the
-# crash reports it sends Mistral's Sentry, is off, as its sessions have it.
+# crash reports it sends Mistral's Sentry, is off, as its sessions have it, and so is DeepSeek Harness's.
 # OpenCode's own free backend (OpenCode Zen) is off: a box's egress doesn't reach it, and OpenCode's sign-in check would
 # read signed in with no login at all, so the box would never take up the ChatGPT sign-in Switch gives it.
 ENV PATH=/opt/switch/controller/bin:/opt/switch/providers/bin:/usr/local/bin:/usr/bin:/bin \
@@ -236,7 +253,8 @@ ENV PATH=/opt/switch/controller/bin:/opt/switch/providers/bin:/usr/local/bin:/us
     MUSE_NO_AUTO_UPDATE=1 \
     VIBE_ENABLE_UPDATE_CHECKS=false \
     VIBE_ENABLE_AUTO_UPDATE=false \
-    VIBE_ENABLE_TELEMETRY=false
+    VIBE_ENABLE_TELEMETRY=false \
+    DSH_TELEMETRY_DISABLED=1
 
 USER 2000:2000
 # Not /data/home: the runtime would create it as root inside the user's

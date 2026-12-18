@@ -258,9 +258,9 @@ export function providerLoginKinds(
 }
 
 /**
- * Whether no Switch Cloud box runs the provider (Kiro, Hermes, DeepSeek
- * Harness…), so Switch Cloud's setup cards and New agent leave it out rather
- * than show a card that can't be picked.
+ * Whether no Switch Cloud box runs the provider (Kiro, Hermes…), so Switch
+ * Cloud's setup cards and New agent leave it out rather than show a card that
+ * can't be picked.
  */
 export function keptOffCloud(provider: ProviderSupport): boolean {
   return provider.cloud === null;

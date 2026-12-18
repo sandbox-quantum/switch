@@ -74,7 +74,7 @@ PARTS: dict[str, tuple[str, ...]] = {
     # The hosts the controller's provider gateway forwards to (`provider-gateway.ts`: Anthropic, OpenAI and Vertex,
     # with Google's token host for Vertex, and Codex's ChatGPT backend with OpenAI's sign-in, where a ChatGPT
     # sign-in's refresh token is renewed and Codex's browser sign-in runs), and OpenCode Go (opencode.ai), which
-    # OpenCode signs in with; xAI, OpenRouter, Groq and the Gemini API; and the regional hosts of Bedrock (its runtime
+    # OpenCode signs in with; DeepSeek's API, for DeepSeek Harness; xAI, OpenRouter, Groq and the Gemini API; and the regional hosts of Bedrock (its runtime
     # and its Mantle API) and Vertex, one for each region in the gateway's lists (`cloud-regions.ts`, which a test
     # holds equal to these). Claude
     # Code's browser sign-in (`claude setup-token`) gets its token from platform.claude.com. On a split box only the
@@ -90,6 +90,7 @@ PARTS: dict[str, tuple[str, ...]] = {
         "auth.openai.com",
         "platform.claude.com",
         "opencode.ai",
+        "api.deepseek.com",
         "api.x.ai",
         "openrouter.ai",
         "api.groq.com",

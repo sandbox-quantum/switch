@@ -47,6 +47,8 @@ export function baseUrlWithToken(endpoint: string, token: string): string {
 /**
  * The provider APIs the gateway fronts. `chatgpt` is Codex's ChatGPT backend;
  * `opencode-go` is OpenCode's subscription (OpenCode Go) on opencode.ai;
+ * `deepseek` is DeepSeek's Anthropic-shaped API and its web tools, for
+ * DeepSeek Harness;
  * `gemini` is the Gemini API; `bedrock` is Amazon Bedrock's runtime, on a
  * Bedrock API key, and `bedrock-mantle` its Anthropic-shaped Mantle API on the
  * same key.
@@ -68,7 +70,8 @@ export type GatewayProvider =
   | 'gemini'
   | 'bedrock'
   | 'bedrock-mantle'
-  | 'muse';
+  | 'muse'
+  | 'deepseek';
 
 /** The headers a route adds upstream: the credential, and any headers bound to it. Never logged. */
 export type GatewayCredential = { header: string; value: string; extra?: Record<string, string> };
@@ -393,6 +396,33 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
     { method: 'GET', path: /^\/v1\/models$/, name: 'v1_models', keyIn: 'authorization' },
     { method: 'POST', path: /^\/muse-code\/search$/, name: 'search', keyIn: 'authorization' },
   ],
+  // DeepSeek's API for DeepSeek Harness: Anthropic's Messages API under
+  // `/anthropic`, with the Files API it puts a turn's images in, the key in
+  // `x-api-key`; and its web search and fetch tools, the key as a bearer token.
+  deepseek: [
+    {
+      method: 'POST',
+      path: /^\/anthropic\/v1\/messages$/,
+      name: 'messages',
+      keyIn: 'x-api-key',
+    },
+    { method: 'POST', path: /^\/anthropic\/v1\/files$/, name: 'files', keyIn: 'x-api-key' },
+    { method: 'GET', path: /^\/anthropic\/v1\/files$/, name: 'files', keyIn: 'x-api-key' },
+    {
+      method: 'GET',
+      path: /^\/anthropic\/v1\/files\/[A-Za-z0-9_-]{1,128}$/,
+      name: 'file',
+      keyIn: 'x-api-key',
+    },
+    {
+      method: 'DELETE',
+      path: /^\/anthropic\/v1\/files\/[A-Za-z0-9_-]{1,128}$/,
+      name: 'file',
+      keyIn: 'x-api-key',
+    },
+    { method: 'POST', path: /^\/v1\/tools\/search$/, name: 'search', keyIn: 'authorization' },
+    { method: 'POST', path: /^\/v1\/tools\/fetch$/, name: 'fetch', keyIn: 'authorization' },
+  ],
 };
 
 /** A Bedrock model or inference profile id, decoded: letters, digits, `.`, `_`, `-` and `:`. */
@@ -423,6 +453,7 @@ const PROVIDER_HOSTS: Record<
   groq: 'api.groq.com',
   gemini: 'generativelanguage.googleapis.com',
   muse: 'api.meta.ai',
+  deepseek: 'api.deepseek.com',
 };
 
 /**
@@ -536,6 +567,16 @@ const REQUEST_HEADERS: Record<GatewayProvider, ReadonlySet<string>> = {
   'bedrock-mantle': new Set([...COMMON_REQUEST, 'anthropic-version', 'anthropic-beta', 'x-app']),
   // Muse Code's client and session-correlation headers; its `x-tbh-*` headers go through MUSE_HEADER.
   muse: new Set([...COMMON_REQUEST, 'x-client-id', 'x-meta-ai-gateway-session-id', 'traceparent']),
+  // The Anthropic SDK's version and features, and DeepSeek Harness's own
+  // session and compaction marks (its user id is a random one of its own).
+  deepseek: new Set([
+    ...COMMON_REQUEST,
+    'anthropic-version',
+    'anthropic-beta',
+    'x-deepseek-harness-user-id',
+    'x-deepseek-harness-session-id',
+    'x-deepseek-harness-compact',
+  ]),
 };
 /** The SDKs' own descriptive headers (language, version, retry count): allowed for every provider. */
 const SDK_HEADER = /^x-stainless-[a-z0-9-]{1,40}$/;
@@ -565,6 +606,8 @@ const QUERY: Record<GatewayProvider, Record<string, readonly string[] | RegExp>>
   bedrock: {},
   'bedrock-mantle': {},
   muse: {},
+  // Paging through the Files API's list.
+  deepseek: { after_id: /^[A-Za-z0-9_-]{1,128}$/, limit: /^[0-9]{1,4}$/ },
 };
 
 /** Response headers never passed back. */
