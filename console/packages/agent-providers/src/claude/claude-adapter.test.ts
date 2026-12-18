@@ -1685,6 +1685,21 @@ describe('ClaudeAdapter background subagents', () => {
     await adapter.stopAll();
   });
 
+  it('does not end a turn on the result of a run that took up a background task', async () => {
+    const { sdk, adapter, recorder } = await startSession();
+    await adapter.sendTurn({ sessionId: SESSION, turnId: 'turn-1', text: 'go' });
+    const query = sdk.latest();
+    const [sent] = await query.waitForSent(1);
+    query.emit(resultMessage([], { origin: { kind: 'task-notification' } }));
+    query.emit(task('background_tasks_changed', { tasks: [] }));
+    await recorder.waitFor('session.background', () => true, 1_000);
+    expect(recorder.ofType('turn.completed')).toEqual([]);
+    query.emit(resultMessage([String(sent?.uuid)]));
+    const completed = await recorder.waitFor('turn.completed', () => true, 1_000);
+    expect(completed.turnId).toBe('turn-1');
+    await adapter.stopAll();
+  });
+
   it('lets a task the turn took up go once no run follows the turn', async () => {
     const { sdk, adapter, recorder } = await startSession();
     await adapter.sendTurn({ sessionId: SESSION, turnId: 'turn-1', text: 'go' });

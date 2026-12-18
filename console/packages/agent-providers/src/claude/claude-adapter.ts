@@ -1475,6 +1475,10 @@ export class ClaudeAdapter implements ProviderAdapter {
     const consumed = [...(result.user_message_uuids ?? [])];
     const single = result.user_message_uuid;
     if (consumed.length === 0 && single !== undefined) consumed.push(single);
+    // A run Claude Code started on its own to take up a background task's
+    // end can finish while a turn waits behind it; it answers none of the
+    // turn's messages, so it does not end the turn.
+    if (consumed.length === 0 && result.origin?.kind === 'task-notification') return;
 
     const resultOutcome = outcomeForResult(result);
     const rejected = turn.rejectedLimit !== null;
