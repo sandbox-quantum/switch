@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, open, rename, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readdir, rename, rm, stat } from 'node:fs/promises';
 import { delimiter, dirname, join } from 'node:path';
 import { z } from 'zod';
 import type { Fetch } from './api';
@@ -9,7 +9,14 @@ import { ConfigurationError } from './errors';
 import { errorMessage, type Logger } from './log';
 import type { TrustedReleaseKey } from './release-keys';
 import { assertTrustedKeys, verifyDownloadedRelease } from './release-signing';
-import { pointCurrent, prefixBin, pruneReleases, readCurrent } from './releases';
+import {
+  installedVersion,
+  packageDir,
+  pointCurrent,
+  prefixBin,
+  pruneReleases,
+  readCurrent,
+} from './releases';
 import { compareVersions, RELEASE_VERSION, releaseLine, UnreadableVersionError } from './update';
 
 /**
@@ -354,6 +361,53 @@ async function exists(path: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * `install-release`: installs `release` into a new npm prefix, as Switch
+ * Console does on an SSH host before it enrolls from that prefix and installs
+ * the service (`install.sh` does the same with the newest stable release).
+ * The package is downloaded and checked as the updater does (`download`: the
+ * SHA-256 Switch named, then the signature), installed with no install
+ * scripts into `<prefix>.partial`, checked to say its version, and renamed
+ * into place. Nothing is left behind when any of that fails: the download
+ * and npm's cache are in a temporary folder beside the prefix, removed either
+ * way. A prefix that already holds this release is left as it is. Resolves
+ * to the CLI to run from it.
+ */
+export async function installRelease(input: {
+  release: ControllerReleaseTarget;
+  prefix: string;
+  npm: Omit<NpmSetup, 'cacheDir'>;
+  download: (release: ControllerReleaseTarget, dir: string) => Promise<string>;
+}): Promise<string> {
+  const { release, prefix } = input;
+  const cli = join(packageDir(prefix), 'cli.mjs');
+  if ((await installedVersion(prefix)) === release.version) return cli;
+  if (await exists(prefix)) {
+    const entries = await readdir(prefix);
+    if (entries.length > 0)
+      throw new ConfigurationError(
+        `${prefix} is not empty; install-release installs into a new prefix of its own.`
+      );
+  }
+  await mkdir(dirname(prefix), { recursive: true });
+  const work = await mkdtemp(join(dirname(prefix), '.install-release-'));
+  const partial = `${prefix}.partial`;
+  const npm: NpmSetup = { ...input.npm, cacheDir: join(work, 'npm-cache') };
+  try {
+    const file = await input.download(release, work);
+    await rm(partial, { recursive: true, force: true });
+    await npmInstall(npm, partial, file, null);
+    await assertCliVersion(npm, prefixBin(partial), release.version);
+    await rename(partial, prefix);
+  } catch (error) {
+    await rm(partial, { recursive: true, force: true });
+    throw error;
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+  return cli;
 }
 
 /** What the controller reports about an update it has not made (`update` in its status). */

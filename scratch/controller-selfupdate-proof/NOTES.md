@@ -177,3 +177,24 @@ host in checks 1 and 2. Check 3 restarts the host on purpose.
 - Three restarts beyond the hand-over, a person stopping the service, and a
   kill of the guard partway through a revert: unit tests only. The revert is
   killed after each of its eight steps and run again.
+
+# Step 5: install-release, live check
+
+Run on 18 Dec 2026, 17:28. The bootstrap was a branch build (packed at
+its own 0.1.1), standing in for the bundle Console uploads. Commands are in
+`proof.sh install_release`.
+
+- `install-release` of published 0.33.4-dev.1002 into
+  `<base>/package-0.33.4-dev.1002.ga99bd0c` took 3.2 s (download, hash,
+  signature, npm). It printed the package's `cli.mjs`. `enroll --data-dir
+  <base>` and `install-service` from that CLI followed.
+- The result matches step 1's hand install: unit
+  `switch-agent-controller-bc6343f4` running through
+  `<placed>/releases/current`, with `current` pointing at the package. The
+  device was online on 1002, `updated_by: self`, about 5.5 s after
+  `install-release` started.
+- `<base>` holds only `package-<V>`, `workspace-controllers` and
+  `enroll.out`. No temporary folder or download is left.
+- With a wrong hash it refused: "has SHA-256 0791…, not the 4225… Switch
+  named; it was deleted". Nothing under `<base>` but the empty `<base>`
+  folder itself, which `install-release` makes for its work folder.

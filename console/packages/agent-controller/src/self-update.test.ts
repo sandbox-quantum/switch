@@ -24,6 +24,7 @@ import {
   downloadPackage,
   downloadVerified,
   type InstallRunner,
+  installRelease,
   type NpmSetup,
   PrefixInstaller,
   readControllerRelease,
@@ -353,6 +354,71 @@ function installed(releases: string, version: string, ageS: number): string {
   utimesSync(prefix, at, at);
   return prefix;
 }
+
+describe.skipIf(process.platform === 'win32')('installRelease', () => {
+  const release = { version: '0.31.0', url: 'https://example.invalid/c-0.31.0.tgz', sha256: SHA };
+
+  it('installs the release into a new prefix and says which CLI to run, leaving nothing else beside it', async () => {
+    const parent = join(dir, 'base');
+    const prefix = join(parent, 'package-0.31.0');
+    const npm = fakeNpm();
+    const cli = await installRelease({
+      release,
+      prefix,
+      npm: { run: npm.setup.run, node: npm.setup.node, env: npm.setup.env },
+      download: async (named, into) => {
+        const file = join(into, 'download.tgz');
+        writeFileSync(file, named.version);
+        return file;
+      },
+    });
+    expect(cli).toBe(join(packageDir(prefix), 'cli.mjs'));
+    expect(JSON.parse(readFileSync(join(packageDir(prefix), 'package.json'), 'utf8')).version).toBe(
+      '0.31.0'
+    );
+    expect(readdirSync(parent)).toEqual(['package-0.31.0']);
+    // Run again, as a retried setup does: the release is there, nothing is fetched.
+    await installRelease({
+      release,
+      prefix,
+      npm: { run: npm.setup.run, node: npm.setup.node, env: npm.setup.env },
+      download: async () => {
+        throw new Error('not fetched again');
+      },
+    });
+  });
+
+  it('leaves nothing behind when the download is refused, and refuses a prefix that holds something else', async () => {
+    const parent = join(dir, 'base');
+    const prefix = join(parent, 'package-0.31.0');
+    const npm = fakeNpm();
+    await expect(
+      installRelease({
+        release,
+        prefix,
+        npm: { run: npm.setup.run, node: npm.setup.node, env: npm.setup.env },
+        download: async () => {
+          throw new Error(
+            'The package has SHA-256 0000, not the one Switch named; it was deleted.'
+          );
+        },
+      })
+    ).rejects.toThrow(/not the one Switch named/);
+    expect(readdirSync(parent)).toEqual([]);
+    expect(npm.calls).toEqual([]);
+
+    mkdirSync(prefix);
+    writeFileSync(join(prefix, 'something'), '');
+    await expect(
+      installRelease({
+        release,
+        prefix,
+        npm: { run: npm.setup.run, node: npm.setup.node, env: npm.setup.env },
+        download: async () => packageFile('0.31.0'),
+      })
+    ).rejects.toThrow(/is not empty/);
+  });
+});
 
 describe.skipIf(process.platform === 'win32')('ReleasesDirInstaller', () => {
   it('installs beside the others, switches current, and keeps the previous release and one older', async () => {

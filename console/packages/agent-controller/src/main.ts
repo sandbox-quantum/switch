@@ -125,10 +125,12 @@ import {
 import {
   downloadPackage,
   downloadVerified,
+  installRelease,
   MAX_PACKAGE_BYTES,
   type NpmSetup,
   npmInstall,
   PrefixInstaller,
+  readControllerRelease,
   type ReleaseInstaller,
   ReleasesDirInstaller,
   runInstallCommand,
@@ -287,6 +289,11 @@ Commands:
   update [--check] [--data-dir <dir>]
       Install the newest release with npm, and restart the service if it runs.
       --check only says whether there is one.
+  install-release --prefix <dir> --version <v> --url <https url> --sha256 <hex>
+      Install that release into a new npm prefix, checked against the
+      SHA-256 and the release signature, with no install scripts run, and
+      print the CLI to enroll and install the service from. Switch Console
+      runs it on an SSH host with the release its server names.
 
 When Switch names a release for this controller, run installs it once no
 session runs and exits 7 for its service to start it again on it. run and
@@ -1382,6 +1389,44 @@ export async function announceUpdate(
   }
 }
 
+/** `install-release`: see `installRelease`. Prints the CLI it installed. */
+async function installReleaseCommand(args: string[]): Promise<number> {
+  const { values } = parseArgs({
+    args,
+    options: {
+      prefix: { type: 'string' },
+      version: { type: 'string' },
+      url: { type: 'string' },
+      sha256: { type: 'string' },
+    },
+    strict: true,
+  });
+  if (!values.prefix)
+    throw new UsageError('install-release needs --prefix <dir>, --version, --url and --sha256.');
+  const { release, problem } = readControllerRelease({
+    version: values.version,
+    url: values.url,
+    sha256: values.sha256,
+  });
+  if (!release) throw new UsageError(`install-release: ${problem ?? 'no release given'}.`);
+  const cli = await installRelease({
+    release,
+    prefix: resolve(values.prefix),
+    npm: { run: runInstallCommand, node: process.execPath, env: process.env },
+    download: (named, dir) =>
+      downloadVerified({
+        fetch,
+        release: named,
+        keys: TRUSTED_RELEASE_KEYS,
+        dir,
+        maxBytes: MAX_PACKAGE_BYTES,
+        signal: null,
+      }),
+  });
+  process.stdout.write(`${cli}\n`);
+  return EXIT_OK;
+}
+
 /** `systemctl --user`, for the service of this user's that runs the controller. */
 const userSystemctl: UserSystemctl = (args) => systemctl(['--user', ...args]);
 
@@ -1923,6 +1968,8 @@ export async function main(argv: string[], inBox: boolean = insideBox()): Promis
         return await updateCommand(rest);
       case 'start-guard':
         return await startGuardCommand(rest);
+      case 'install-release':
+        return await installReleaseCommand(rest);
       case undefined:
       case '-h':
       case '--help':

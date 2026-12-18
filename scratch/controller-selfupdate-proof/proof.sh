@@ -102,6 +102,33 @@ EOF
   state
 }
 
+# install_release BOOTSTRAP.tgz VERSION [SHA]: Console's steps 4 to 7 of plan
+# 2.1 by hand. A bootstrap controller (any build with install-release) runs
+# install-release of the published VERSION into <base>/package-VERSION, then
+# enroll and install-service run from that package. SHA overrides the hash.
+install_release() {
+  local bootstrap=$1 version=$2 sha=${3:-} code
+  [ -n "$sha" ] || sha=$(sha_of "$version")
+  code=$(enrollment_code)
+  docker cp "$bootstrap" "$HOST:/tmp/bootstrap.tgz"
+  docker exec "$HOST" chmod 644 /tmp/bootstrap.tgz
+  on_host bash -s <<EOF
+set -euo pipefail
+base=$BASE; boot=\$(mktemp -d)
+npm install --global --ignore-scripts --prefix "\$boot" /tmp/bootstrap.tgz >/dev/null 2>&1
+echo "\$(date -u +%T.%3N) install-release $version"
+cli=\$(node "\$boot/lib/node_modules/switch-agent-controller/cli.mjs" install-release \
+  --prefix "\$base/package-$version" --version $version --url "$(url_of "$version")" --sha256 $sha)
+echo "\$(date -u +%T.%3N) printed: \$cli"
+rm -rf "\$boot"
+node "\$cli" enroll --server $SERVER --code $code --name spike1-ssh-host --data-dir "\$base" | tee "\$base/enroll.out" | grep -E '^(Enrolled|Data):'
+placed=\$(sed -n 's/^Data: //p' "\$base/enroll.out")
+node "\$cli" install-service --data-dir "\$placed"
+echo "\$(date -u +%T.%3N) service installed"
+EOF
+  state
+}
+
 # Removes the controller from the host (service, releases, data folder), to install afresh.
 reset() {
   on_host bash -s <<EOF
