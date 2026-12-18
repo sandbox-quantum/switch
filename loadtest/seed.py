@@ -66,6 +66,11 @@ class SeededAgent:
     key: str  # the agent's own API key; memory only
 
 
+# Seconds a teardown waits before asking a busy server again (HTTP 429 or
+# 503), a minute in all: a run tears down right after the step that broke.
+BUSY_WAITS = (2, 4, 8, 16, 30)
+
+
 class NoWorkspace(RuntimeError):
     """The workspace a run was told to use is not there, and it may not make it."""
 
@@ -93,6 +98,15 @@ class Admin:
             headers["Cookie"] = f"switch_auth={self._cookie}"
         r = await self.http.request(method, f"/gateway{path}", headers=headers, **kw)
         self.http.cookies.clear()
+        return r
+
+    async def call_until_free(self, method: str, path: str, **kw) -> httpx.Response:
+        """`call`, asked again while the server answers that it is busy."""
+        for wait in (*BUSY_WAITS, None):
+            r = await self.call(method, path, **kw)
+            if r.status_code not in (429, 503) or wait is None:
+                break
+            await asyncio.sleep(wait)
         return r
 
     async def login(self, email: str, password: str) -> None:
@@ -485,7 +499,7 @@ async def teardown(
     async def one(method: str, path: str, counter: str) -> None:
         async with sem:
             try:
-                r = await admin.call(method, path)
+                r = await admin.call_until_free(method, path)
             except httpx.HTTPError as exc:
                 log(f"  {method} {path}: {type(exc).__name__}")
                 done["errors"] += 1
@@ -545,7 +559,7 @@ async def revoke_controllers(
         path = f"/management/controllers/{controller_id}"
         async with sem:
             try:
-                r = await admin.call("DELETE", path)
+                r = await admin.call_until_free("DELETE", path)
             except httpx.HTTPError as exc:
                 log(f"  DELETE {path}: {type(exc).__name__}")
                 done["errors"] += 1
@@ -562,7 +576,7 @@ async def revoke_controllers(
 
 
 async def _managed_agents(admin: Admin, pre: str) -> list[dict]:
-    r = await admin.call("GET", "/management/agents")
+    r = await admin.call_until_free("GET", "/management/agents")
     if r.status_code == 404:
         return []  # agent management is off here, so there are none
     if r.status_code != 200:
@@ -572,7 +586,7 @@ async def _managed_agents(admin: Admin, pre: str) -> list[dict]:
 
 async def _controllers(admin: Admin, pre: str) -> list[dict]:
     # Unrevoked only: revoked is the end state, so it is not a leftover.
-    r = await admin.call("GET", "/management/controllers")
+    r = await admin.call_until_free("GET", "/management/controllers")
     if r.status_code == 404:
         return []
     if r.status_code != 200:
@@ -585,7 +599,7 @@ async def _controllers(admin: Admin, pre: str) -> list[dict]:
 
 
 async def _agents(admin: Admin, pre: str) -> list[dict]:
-    r = await admin.call("GET", "/agents")
+    r = await admin.call_until_free("GET", "/agents")
     if r.status_code != 200:
         raise _fail("listing agents", r)
     return [a for a in r.json() if str(a.get("name", "")).startswith(pre)]
@@ -593,7 +607,7 @@ async def _agents(admin: Admin, pre: str) -> list[dict]:
 
 async def _rooms(admin: Admin, pre: str) -> list[dict]:
     # Active rooms only: archived is the end state, so it is not a leftover.
-    r = await admin.call("GET", "/rooms", params={"search": pre})
+    r = await admin.call_until_free("GET", "/rooms", params={"search": pre})
     if r.status_code != 200:
         raise _fail("listing rooms", r)
     return [
@@ -604,7 +618,7 @@ async def _rooms(admin: Admin, pre: str) -> list[dict]:
 
 
 async def _keys(admin: Admin, pre: str, label: str | None) -> list[dict]:
-    r = await admin.call("GET", "/api-keys")
+    r = await admin.call_until_free("GET", "/api-keys")
     if r.status_code != 200:
         raise _fail("listing API keys", r)
     # The registration key is labelled `load-<run_id>`. Each agent's own key is
