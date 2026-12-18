@@ -21,8 +21,11 @@ import { Badge } from '../primitives/badge';
 import { Button } from '../primitives/button';
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
-  DropdownMenuItem,
+  DropdownMenuGroup,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '../primitives/dropdown-menu';
 import { SegmentedControl } from '../primitives/segmented-control';
@@ -35,7 +38,28 @@ const TABS = [
   { value: 'discover', label: 'Discover' },
 ] as const satisfies readonly { value: ConnectorsTab; label: string }[];
 
-type ReleaseFilter = 'all' | 'stable' | 'beta';
+type Facet = 'stable' | 'beta' | 'builtin' | 'custom';
+
+/** The filter menu's groups, in the order `facetsOf` reads a card. */
+const FACET_GROUPS = [
+  {
+    label: 'Stability',
+    options: [
+      { value: 'stable', label: 'Stable' },
+      { value: 'beta', label: 'Beta' },
+    ],
+  },
+  {
+    label: 'Source',
+    options: [
+      { value: 'builtin', label: 'Built-in' },
+      { value: 'custom', label: 'Custom' },
+    ],
+  },
+] as const satisfies readonly {
+  label: string;
+  options: readonly { value: Facet; label: string }[];
+}[];
 
 type CatalogGroupId =
   | 'docs'
@@ -87,10 +111,17 @@ function groupOf(card: ConnectorCardView): CatalogGroupId {
   return CATEGORY_TO_GROUP[raw] ?? 'other';
 }
 
-function matchesRelease(card: ConnectorCardView, filter: ReleaseFilter): boolean {
-  if (filter === 'beta') return Boolean(card.beta);
-  if (filter === 'stable') return !card.beta;
-  return true;
+function facetsOf(card: ConnectorCardView): [Facet, Facet] {
+  return [card.beta ? 'beta' : 'stable', card.custom ? 'custom' : 'builtin'];
+}
+
+/** Whether no unchecked option hides the card, leaving out the group at `skip` (for its own counts). */
+function matchesFacets(
+  card: ConnectorCardView,
+  hidden: ReadonlySet<Facet>,
+  skip?: number
+): boolean {
+  return facetsOf(card).every((facet, group) => group === skip || !hidden.has(facet));
 }
 
 /** The way from Yours to Discover, keeping the search. */
@@ -100,7 +131,7 @@ export function toDiscoverText(query: string): string {
 
 /**
  * The connector catalog under its page's header: Yours or Discover and the
- * search, then unified multi-select toggle filters (categories + Stable/Beta),
+ * search, then the category toggles and the Stability/Source filter menu,
  * then the cards, or the reason there are none. `cards` are the tab's, already
  * narrowed by the search; undefined while the catalog is read, when the tabs
  * and search wait too, having nothing to narrow.
@@ -119,7 +150,7 @@ export function ConnectorsCatalog({
   host,
 }: {
   cards: ConnectorCardView[] | undefined;
-  /** Whether the unsearched tab contains any Beta connectors (keeps the stability filter visible while searching). */
+  /** Whether the unsearched tab contains any Beta connectors (keeps the Stability filter visible while searching). */
   hasBetaInTab?: boolean;
   notices: ReactNode;
   failure: ReactNode;
@@ -138,20 +169,23 @@ export function ConnectorsCatalog({
   const [selectedGroups, setSelectedGroups] = useState<ReadonlySet<CatalogGroupId>>(
     () => new Set()
   );
-  const [release, setRelease] = useState<ReleaseFilter>('all');
+  // The filter menu's unchecked options; none unchecked shows everything.
+  const [hidden, setHidden] = useState<ReadonlySet<Facet>>(() => new Set());
 
   const builtPool = (cards ?? []).filter((view) => !view.comingSoon);
   const hasBeta = builtPool.some((view) => view.beta);
-  const showStabilityFilter = hasBetaInTab ?? hasBeta;
+  const narrowed = (group: number) =>
+    FACET_GROUPS[group]!.options.some((option) => hidden.has(option.value));
+  // A group shows while it has something to tell apart, or while it narrows the list.
+  const shownGroups = [
+    (hasBetaInTab ?? hasBeta) || narrowed(0),
+    builtPool.some((view) => view.custom) || narrowed(1),
+  ];
 
   useEffect(() => {
     setSelectedGroups(new Set());
-    setRelease('all');
+    setHidden(new Set());
   }, [tab]);
-
-  useEffect(() => {
-    if (!showStabilityFilter && query.trim() === '' && release !== 'all') setRelease('all');
-  }, [showStabilityFilter, query, release]);
 
   const toggleGroup = (id: CatalogGroupId) => {
     setSelectedGroups((current) => {
@@ -162,18 +196,27 @@ export function ConnectorsCatalog({
     });
   };
 
+  const toggleFacet = (facet: Facet, checked: boolean) => {
+    setHidden((current) => {
+      const next = new Set(current);
+      if (checked) next.delete(facet);
+      else next.add(facet);
+      return next;
+    });
+  };
+
   const resetFilters = () => {
     setSelectedGroups(new Set());
-    setRelease('all');
+    setHidden(new Set());
   };
 
   const matchesGroups = (view: ConnectorCardView) =>
     selectedGroups.size === 0 || selectedGroups.has(groupOf(view));
 
-  const releaseFilteredBuilt = builtPool.filter((view) => matchesRelease(view, release));
+  const facetFilteredBuilt = builtPool.filter((view) => matchesFacets(view, hidden));
   const populatedGroups = CATALOG_GROUPS.map((g) => ({
     ...g,
-    count: releaseFilteredBuilt.filter((view) => groupOf(view) === g.id).length,
+    count: facetFilteredBuilt.filter((view) => groupOf(view) === g.id).length,
     active: selectedGroups.has(g.id),
   })).filter((g) => g.count > 0 || g.active);
 
@@ -182,25 +225,33 @@ export function ConnectorsCatalog({
     cards && ((cards.length > 0 && distinctGroups.size >= 2) || selectedGroups.size > 0)
   );
 
-  const stableCount = builtPool.filter((view) => !view.beta && matchesGroups(view)).length;
-  const betaCount = builtPool.filter((view) => view.beta && matchesGroups(view)).length;
+  const facetCount = (group: number, facet: Facet) =>
+    builtPool.filter(
+      (view) =>
+        facetsOf(view)[group] === facet && matchesGroups(view) && matchesFacets(view, hidden, group)
+    ).length;
 
-  const filteredBuilt = builtPool.filter(
-    (view) => matchesRelease(view, release) && matchesGroups(view)
+  const filteredBuilt = facetFilteredBuilt.filter(matchesGroups);
+  const hiddenByFacets = builtPool.filter(
+    (view) => !matchesFacets(view, hidden) && matchesGroups(view)
   );
-  const hiddenByRelease =
-    release === 'all'
-      ? []
-      : builtPool.filter((view) => !matchesRelease(view, release) && matchesGroups(view));
-  const filteredSoon = (cards ?? []).filter((view) => {
-    if (!view.comingSoon) return false;
-    if (release === 'beta') return false;
-    return matchesGroups(view);
-  });
+  const filteredSoon = (cards ?? []).filter(
+    (view) => view.comingSoon && matchesFacets(view, hidden) && matchesGroups(view)
+  );
 
-  const filtersActive = selectedGroups.size > 0 || release !== 'all';
-  const releaseLabel =
-    release === 'stable' ? 'Stable only' : release === 'beta' ? 'Beta only' : 'Stable & Beta';
+  const filtersActive = selectedGroups.size > 0 || hidden.size > 0;
+  const filterLabel =
+    hidden.size === 0
+      ? 'All connectors'
+      : FACET_GROUPS.filter((_, group) => narrowed(group))
+          .map(
+            (group) =>
+              group.options
+                .filter((option) => !hidden.has(option.value))
+                .map((option) => option.label)
+                .join(' & ') || `No ${group.label.toLowerCase()}`
+          )
+          .join(' · ');
 
   return (
     <>
@@ -224,75 +275,49 @@ export function ConnectorsCatalog({
             />
           }
           filters={
-            showStabilityFilter ? (
+            shownGroups.some(Boolean) ? (
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={
                     <button
                       type="button"
-                      aria-label="Stability filter"
+                      aria-label="Connector filters"
                       className={cn(
                         'focus-visible:ring-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none',
-                        release === 'stable'
+                        hidden.size > 0
                           ? 'border-border-info bg-background-info text-foreground-info'
-                          : release === 'beta'
-                            ? 'border-border-warning bg-background-warning text-foreground-warning'
-                            : 'border-border bg-background text-foreground hover:border-border-1'
+                          : 'border-border bg-background text-foreground hover:border-border-1'
                       )}
                     >
-                      <span>{releaseLabel}</span>
+                      <span>{filterLabel}</span>
                       <ChevronDown className="size-3.5 opacity-70" aria-hidden />
                     </button>
                   }
                 />
                 <DropdownMenuContent align="end" className="min-w-44">
-                  <DropdownMenuItem onClick={() => setRelease('all')}>
-                    <span className="flex w-full items-center justify-between gap-3">
-                      <span className="inline-flex items-center gap-2">
-                        <Check
-                          className={cn(
-                            'size-3.5',
-                            release === 'all' ? 'opacity-100' : 'opacity-0'
-                          )}
-                          aria-hidden
-                        />
-                        Stable &amp; Beta
-                      </span>
-                      <span className="text-xs text-foreground-muted">
-                        {stableCount + betaCount}
-                      </span>
-                    </span>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => setRelease('stable')}>
-                    <span className="flex w-full items-center justify-between gap-3">
-                      <span className="inline-flex items-center gap-2">
-                        <Check
-                          className={cn(
-                            'size-3.5',
-                            release === 'stable' ? 'opacity-100' : 'opacity-0'
-                          )}
-                          aria-hidden
-                        />
-                        Stable only
-                      </span>
-                      <span className="text-xs text-foreground-muted">{stableCount}</span>
-                    </span>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => setRelease('beta')}>
-                    <span className="flex w-full items-center justify-between gap-3">
-                      <span className="inline-flex items-center gap-2">
-                        <Check
-                          className={cn(
-                            'size-3.5',
-                            release === 'beta' ? 'opacity-100' : 'opacity-0'
-                          )}
-                          aria-hidden
-                        />
-                        Beta only
-                      </span>
-                      <span className="text-xs text-foreground-muted">{betaCount}</span>
-                    </span>
-                  </DropdownMenuItem>
+                  {FACET_GROUPS.map(
+                    (group, index) =>
+                      shownGroups[index] && (
+                        <DropdownMenuGroup key={group.label}>
+                          {index > 0 && shownGroups[0] && <DropdownMenuSeparator />}
+                          <DropdownMenuLabel>{group.label}</DropdownMenuLabel>
+                          {group.options.map((option) => (
+                            <DropdownMenuCheckboxItem
+                              key={option.value}
+                              checked={!hidden.has(option.value)}
+                              onCheckedChange={(checked) => toggleFacet(option.value, checked)}
+                            >
+                              <span className="flex w-full items-center justify-between gap-3">
+                                {option.label}
+                                <span className="text-xs text-foreground-muted">
+                                  {facetCount(index, option.value)}
+                                </span>
+                              </span>
+                            </DropdownMenuCheckboxItem>
+                          ))}
+                        </DropdownMenuGroup>
+                      )
+                  )}
                 </DropdownMenuContent>
               </DropdownMenu>
             ) : undefined
@@ -307,7 +332,7 @@ export function ConnectorsCatalog({
         >
           <FilterTogglePill
             label="All"
-            count={releaseFilteredBuilt.length}
+            count={facetFilteredBuilt.length}
             active={selectedGroups.size === 0}
             removable={false}
             onClick={() => setSelectedGroups(new Set())}
@@ -350,9 +375,8 @@ export function ConnectorsCatalog({
         <ConnectorGrid
           built={filteredBuilt}
           comingSoon={filteredSoon}
-          hiddenByRelease={hiddenByRelease}
-          release={release}
-          onShowAllRelease={() => setRelease('all')}
+          hiddenByFilters={hiddenByFacets}
+          onShowHidden={() => setHidden(new Set())}
           unfilteredCount={cards.length}
           filtersActive={filtersActive}
           selectedGroups={selectedGroups}
@@ -422,9 +446,8 @@ function RequestConnector({ onRequest }: { onRequest: () => void }) {
 function ConnectorGrid({
   built,
   comingSoon,
-  hiddenByRelease,
-  release,
-  onShowAllRelease,
+  hiddenByFilters,
+  onShowHidden,
   unfilteredCount,
   filtersActive,
   selectedGroups,
@@ -438,9 +461,9 @@ function ConnectorGrid({
 }: {
   built: ConnectorCardView[];
   comingSoon: ConnectorCardView[];
-  hiddenByRelease: ConnectorCardView[];
-  release: ReleaseFilter;
-  onShowAllRelease: () => void;
+  /** What the filter menu hides that the search and categories would show. */
+  hiddenByFilters: ConnectorCardView[];
+  onShowHidden: () => void;
   unfilteredCount: number;
   filtersActive: boolean;
   selectedGroups: ReadonlySet<CatalogGroupId>;
@@ -456,28 +479,26 @@ function ConnectorGrid({
   const [setupCollapsed, setSetupCollapsed] = useState(false);
   const totalShown = built.length + comingSoon.length;
 
-  if (totalShown === 0 && hiddenByRelease.length > 0 && release !== 'all') {
-    const currentLabel = release === 'stable' ? 'stable' : 'beta';
-    const otherLabel = release === 'stable' ? 'beta' : 'stable';
-    const sample = hiddenByRelease
+  if (totalShown === 0 && hiddenByFilters.length > 0) {
+    const sample = hiddenByFilters
       .slice(0, 4)
       .map((view) => view.name)
       .join(', ');
-    const suffix = hiddenByRelease.length > 4 ? '…' : '';
+    const suffix = hiddenByFilters.length > 4 ? '…' : '';
+    const one = hiddenByFilters.length === 1;
     return (
       <div className="flex flex-col items-start gap-2.5 rounded-xl border border-dashed border-border-1 bg-background-1 p-5 text-sm">
         <p className="font-medium text-foreground">
-          No {currentLabel} matches
+          No matches
           {query.trim() ? ` for “${query.trim()}”` : ''}.
         </p>
         <p className="text-foreground-muted">
-          {hiddenByRelease.length} {otherLabel} {hiddenByRelease.length === 1 ? 'matches' : 'match'}{' '}
-          ({sample}
-          {suffix}), hidden by your {release === 'stable' ? 'Stable' : 'Beta'} filter.
+          {hiddenByFilters.length} {one ? 'connector matches' : 'connectors match'} ({sample}
+          {suffix}), hidden by your filters.
         </p>
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" onClick={onShowAllRelease}>
-            Show {otherLabel} {hiddenByRelease.length === 1 ? 'result' : 'results'}
+          <Button size="sm" onClick={onShowHidden}>
+            Show {one ? 'it' : 'them'}
           </Button>
           <Button size="sm" variant="outline" onClick={onResetFilters}>
             Clear all
