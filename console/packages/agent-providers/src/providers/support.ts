@@ -9,6 +9,7 @@ import {
   clineEndpointSettings,
   clineGatewaySettings,
 } from '../cline/gateway-settings';
+import { parseCopilotLogin } from '../copilot/ghe-host';
 import {
   DSH_GIVEN_LOGIN,
   DSH_LOGIN_ROUTE,
@@ -1265,7 +1266,12 @@ export const DROID_SUPPORT: ProviderSupport = {
 export const COPILOT_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,
   loginKinds: ['api-key'],
-  loginEnvironment: (_root, login) => ({ COPILOT_GITHUB_TOKEN: login.credential }),
+  // A token for a GHE.com tenant names the tenant too (`parseCopilotLogin`),
+  // which Copilot signs in to through COPILOT_GH_HOST.
+  loginEnvironment: (_root, login) => {
+    const { token, host } = parseCopilotLogin(login.credential);
+    return { COPILOT_GITHUB_TOKEN: token, ...(host ? { COPILOT_GH_HOST: host } : {}) };
+  },
   browserSignIn: { account: 'GitHub' },
   box: {
     ...KEPT_KEY_BOX,
@@ -1395,7 +1401,8 @@ export const MUSE_SUPPORT: ProviderSupport = {
 
 /**
  * Kiro CLI signs in with a Kiro API key (paid Kiro plans only), or through
- * its device flow on a machine nobody sits at, with an AWS Builder ID; the
+ * its device flow on a machine nobody sits at, with an AWS Builder ID (its
+ * default), Google, GitHub or IAM Identity Center, as the person chooses; the
  * CLI keeps that login on the machine itself. A login stored there wins over
  * the key, which its check says (`KIRO_KEY_UNUSED`).
  */

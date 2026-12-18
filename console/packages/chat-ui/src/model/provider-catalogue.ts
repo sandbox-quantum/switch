@@ -236,7 +236,7 @@ const API_KEY_HINTS: Record<string, string> = {
   junie:
     'Paste a Junie API key, made at junie.jetbrains.com/cli, or give your organisation’s JetBrains service account (AI Seats, from JetBrains Console): its client ID and secret, and a workspace ID if it is not the account’s default. Its use is billed to that key or account.',
   copilot:
-    'Paste a fine-grained GitHub personal access token with the Copilot Requests permission, made at github.com/settings/personal-access-tokens, or a GitHub OAuth token (gho_…), such as `gh auth token` prints. A classic token (ghp_…) is refused. Copilot then uses your own Copilot plan.',
+    'Paste a fine-grained GitHub personal access token with the Copilot Requests permission, made at github.com/settings/personal-access-tokens, or a GitHub OAuth token (gho_…), such as `gh auth token` prints. A classic token (ghp_…) is refused. Copilot then uses your own Copilot plan. A token made in a GHE.com tenant also needs the tenant’s host below.',
   cline: 'Paste a Cline API key, made in your Cline account at app.cline.bot.',
   kiro: 'Paste a Kiro API key (ksk_…), made at app.kiro.dev. Only paid Kiro plans (Pro, Pro+, Pro Max and Power) have API keys. A Kiro login already stored on the machine is used instead of the key: run kiro-cli logout there first.',
   'deepseek-harness':
@@ -385,7 +385,7 @@ const BROWSER_HINTS: Record<string, string> = {
     'Sign in with your Cursor account on a page that opens in a new tab; the machine notices by itself. The sign-in stays on the machine, where its agents use it.',
   antigravity:
     'Sign in with your Google account on a page that opens in a new tab, then paste back the code the page shows. The sign-in stays on the machine, where its agents use it.',
-  kiro: 'Sign in with your AWS Builder ID on a page that opens in a new tab, and type in the code shown here. The sign-in stays on the machine, where its agents use it. A Kiro account made with Google, GitHub or IAM Identity Center signs in on the machine itself, or with a Kiro API key.',
+  kiro: 'Choose the account your Kiro account was made with (an AWS Builder ID, Google, GitHub or your organization’s IAM Identity Center), sign in on a page that opens in a new tab, and type in the code shown here. The sign-in stays on the machine, where its agents use it.',
   copilot:
     'Sign in with your GitHub account on a page that opens in a new tab, and type in the code shown here. Copilot then uses your own Copilot plan.',
   muse: 'Sign in with your Meta account on a page that opens in a new tab, and approve the code shown here. The sign-in stays on the machine, where its agents use it.',

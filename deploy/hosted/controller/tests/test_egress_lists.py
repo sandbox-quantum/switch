@@ -1401,6 +1401,54 @@ def test_a_held_box_gets_no_login_and_no_squid_include_and_others_are_untouched(
     )
 
 
+# ---- a login given to a box that names hosts of its own (`egress-login-hosts`) ----
+
+LOGIN_HOSTS_PATH = ("GET", "/api/v1/namespaces/switch-hosted/configmaps/egress-login-hosts")
+TENANT = ("api.octocorp.ghe.com", "copilot-api.octocorp.ghe.com")
+
+
+def test_a_box_s_login_hosts_reach_its_agents_alone_and_only_with_the_flagged_providers_on():
+    """A Copilot token made in a GHE.com tenant: that box's agents (and so its controller) reach the tenant's API and
+    Copilot API, and no other box does. With the flagged providers off, Copilot doesn't run on a box: nothing."""
+    from switch_hosted_controller.egress_lists import with_login_hosts
+
+    ada, bo = (BoxEgress(ns, (), split=True, flagged_providers=True) for ns in ("agents-user-ada", "agents-user-bo"))
+    listed = with_login_hosts([ada, bo], {"agents-user-ada": TENANT})
+    files = {name: text for box in listed for name, text in box_files(box).items()}
+    for host in TENANT:
+        assert host in files["ada.list"].split() and host in files["ada.ctl.list"].split()
+        assert host not in files["bo.list"].split() and host not in files["bo.ctl.list"].split()
+    off = with_login_hosts([BoxEgress("agents-user-ada", (), split=True)], {"agents-user-ada": TENANT})
+    assert not set(TENANT) & set(off[0].agent_hosts())
+    # A shape it may not name is never listed, however it got there.
+    sneaked = BoxEgress("agents-user-ada", (), flagged_providers=True, login_hosts=("evil.example.com",))
+    assert "evil.example.com" not in sneaked.agent_hosts()
+
+
+def test_egress_login_hosts_is_read_by_name_keeping_only_box_namespaces_and_login_host_shapes(caplog):
+    from switch_hosted_controller.egress_lists import EgressKubeApi
+
+    data = {
+        BK: " ".join(TENANT),
+        "agents-user-ada": "api.octocorp.ghe.com evil.example.com",
+        "agents-user-bo": "evil.example.com",
+        "kube-system": " ".join(TENANT),
+    }
+    api = EgressKubeApi(FakeCall({LOGIN_HOSTS_PATH: {"data": data}}))
+    with caplog.at_level(logging.WARNING):
+        assert api.egress_login_hosts() == {BK: TENANT, "agents-user-ada": ("api.octocorp.ghe.com",)}
+    assert "egress-login-hosts" in caplog.text
+
+
+@pytest.mark.parametrize("error", [HTTPError("u", 404, "x", None, None), OSError()])
+def test_egress_login_hosts_unreadable_gives_no_box_a_login_host(error, caplog):
+    from switch_hosted_controller.egress_lists import EgressKubeApi
+
+    with caplog.at_level(logging.WARNING):
+        assert EgressKubeApi(FakeCall({LOGIN_HOSTS_PATH: error})).egress_login_hosts() == {}
+    assert "egress-login-hosts not readable" in caplog.text
+
+
 # ---- retired boxes (`box-removals`) get no login ----
 
 

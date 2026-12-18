@@ -217,6 +217,13 @@ export {
 } from './host/provider-login';
 export { clearHostedProvider, materializeHostedProvider } from './host/hosted-provider';
 export {
+  copilotLoginCredential,
+  type CopilotLogin,
+  gheEgressHosts,
+  gheHost,
+  parseCopilotLogin,
+} from './copilot/ghe-host';
+export {
   generateSealingKeyPair,
   openProviderLogin,
   type ProviderLogin,

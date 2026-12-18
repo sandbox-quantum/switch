@@ -117,6 +117,9 @@ export type LoginProblem = { code: 'provider_login_missing' | 'internal'; messag
  * written to disk here; the agent that uses one gets it with its credentials.
  */
 export class SealedLogins {
+  /** The login last opened for each provider, until Switch has none for it. */
+  private readonly opened = new Map<string, GivenLogin>();
+
   constructor(
     private readonly deps: {
       client: Pick<ControllerClient, 'sealedLogin'>;
@@ -131,14 +134,32 @@ export class SealedLogins {
    */
   async fetch(provider: Provider): Promise<{ login: GivenLogin } | { problem: LoginProblem }> {
     const answer = await this.deps.client.sealedLogin(provider);
-    if (answer === null)
+    if (answer === null) {
+      this.opened.delete(provider);
       return {
         problem: {
           code: 'provider_login_missing',
           message: `No ${provider} login has been given to this machine.`,
         },
       };
-    return this.open(provider, answer.sealed, String(answer.revision), answer.sealed_by ?? null);
+    }
+    const opened = this.open(
+      provider,
+      answer.sealed,
+      String(answer.revision),
+      answer.sealed_by ?? null
+    );
+    if ('login' in opened) this.opened.set(provider, opened.login);
+    else this.opened.delete(provider);
+    return opened;
+  }
+
+  /**
+   * The provider's login as this machine last fetched it, or null when the
+   * last fetch found none (or there was none yet). Nothing is asked of Switch.
+   */
+  latest(provider: Provider): GivenLogin | null {
+    return this.opened.get(provider) ?? null;
   }
 
   /**

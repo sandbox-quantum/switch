@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  labelledCodeIn,
   asksForCode,
   callsBackHere,
   deviceCodeIn,
@@ -162,6 +163,18 @@ describe('a device sign-in run without a terminal', () => {
     expect(linksIn(lines)).toEqual(['https://view.awsapps.com/start/#/device?user_code=WXYZ-ABCD']);
     expect(deviceCodeIn(lines)).toBe('WXYZ-ABCD');
     expect(asksForCode(lines)).toBe(false);
+  });
+
+  it("reads the code Kiro's social device sign-in (3.10.0) labels, whatever its shape", () => {
+    const lines = linesOf(
+      'Starting social device flow login for GitHub\nTo sign in with GitHub, visit:\n' +
+        'https://app.kiro.dev/signin/device\nAnd confirm the code: K7Q2M9\n'
+    );
+    expect(linksIn(lines)).toEqual(['https://app.kiro.dev/signin/device']);
+    expect(deviceCodeIn(lines)).toBeNull();
+    expect(labelledCodeIn(lines)).toBe('K7Q2M9');
+    expect(labelledCodeIn(linesOf('Code: WXYZ-ABCD\n'))).toBe('WXYZ-ABCD');
+    expect(labelledCodeIn(linesOf('No code here\nhttps://example.com/x\n'))).toBeNull();
   });
 
   it("reads Grok Build's `grok login --device-code` (1.0.106)", () => {

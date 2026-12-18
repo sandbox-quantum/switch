@@ -3,7 +3,7 @@
 // /gateway/management, except the provider list and advanced-configuration fields, which are always
 // served; every failure comes back as {"error": {"code", "message", "retryable"}}.
 
-import type { BrowserSignInState } from "@switch-console/chat-ui/contracts/machine-logins";
+import type { BrowserSignInOptions, BrowserSignInState } from "@switch-console/chat-ui/contracts/machine-logins";
 import type { CloudMachine as CloudMachineContract } from "@switch-console/chat-ui/contracts/switch-servers";
 import { browserSignInState } from "@switch-console/chat-ui/model/browser-sign-in";
 import type { ListedLogin } from "@switch-console/chat-ui/model/box-model-logins";
@@ -498,11 +498,18 @@ export async function removeGivenLogin(controllerId: string, provider: string): 
   );
 }
 
-/** Starts signing `provider` in on the device through a browser; answers the operation it runs as. */
-export async function startBrowserSignIn(controllerId: string, provider: string): Promise<string> {
+/**
+ * Starts signing `provider` in on the device through a browser; answers the operation it runs as.
+ * Kiro takes the account to sign in with (`options.kiro`); a body only where there is one.
+ */
+export async function startBrowserSignIn(
+  controllerId: string,
+  provider: string,
+  options: BrowserSignInOptions = {},
+): Promise<string> {
   const answer = await request<{ operation: Operation }>(
     `/controllers/${encodeURIComponent(controllerId)}/provider-logins/${encodeURIComponent(provider)}/browser`,
-    { method: "POST" },
+    { method: "POST", ...(options.kiro ? { body: JSON.stringify({ kiro: options.kiro }) } : {}) },
   );
   return answer.operation.id;
 }

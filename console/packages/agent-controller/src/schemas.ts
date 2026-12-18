@@ -25,8 +25,14 @@ export const PROTOCOL_VERSION = 2;
  * version. A controller older than the field lists nothing.
  * `provider.login.browser`: it runs a `provider.login` with `method: "browser"`.
  * `skills.isolated`: it delivers multi-file skills per session without writing into `<cwd>`.
+ * `provider.login.kiro_choice`: a Kiro browser sign-in takes `params.kiro`,
+ * the account to sign in with (Builder ID, Google, GitHub or Identity Center).
  */
-export const CONTROLLER_FEATURES = ['provider.login.browser', 'skills.isolated'] as const;
+export const CONTROLLER_FEATURES = [
+  'provider.login.browser',
+  'skills.isolated',
+  'provider.login.kiro_choice',
+] as const;
 /**
  * Listed beside those only by a controller that delivers agent secrets: it
  * keeps a sealing key and runs agents' sessions in its own process, as its
@@ -426,6 +432,13 @@ export const statusReportSchema = z.object({
      * ones. Absent when readings are fine or the valve is off.
      */
     valve_memory: z.enum(['unprotected', 'failing']).optional(),
+    /**
+     * Box only: the hosts its agents must reach for a login given to it that
+     * names a host of its own: a GHE.com tenant's API and Copilot API, for a
+     * Copilot token made there (`keptLoginHosts`). Switch Cloud's egress lets
+     * this box's agents reach them while the login is there. Absent with none.
+     */
+    login_hosts: z.array(z.string().min(1).max(253)).max(8).optional(),
     /**
      * Box only: the provider gateway's agents whose login it fronts, and calls
      * it refused since the controller started. Absent where it is off.

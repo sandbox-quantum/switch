@@ -2461,12 +2461,14 @@ describe('StatusCollector', () => {
     expect(await features(true)).toEqual([
       'provider.login.browser',
       'skills.isolated',
+      'provider.login.kiro_choice',
       'controller.restart',
     ]);
     // Run by hand: it refuses a restart, so says it can't.
     expect(await features(false)).toEqual([
       'provider.login.browser',
       'skills.isolated',
+      'provider.login.kiro_choice',
       'controller.unsupervised',
     ]);
   });
@@ -2518,7 +2520,12 @@ describe('StatusCollector', () => {
       assignment_revision: 7,
       updated_by: 'self',
       started_at: '2026-01-01T12:00:00.000Z',
-      features: ['provider.login.browser', 'skills.isolated', 'controller.unsupervised'],
+      features: [
+        'provider.login.browser',
+        'skills.isolated',
+        'provider.login.kiro_choice',
+        'controller.unsupervised',
+      ],
     });
     expect(first.providers.map((p) => p.provider)).toEqual(['claude']);
     expect(first.tools).toEqual([
@@ -2613,6 +2620,12 @@ describe('StatusCollector', () => {
       gatewayCounts: () => ({ agents: 4, refused: 1 }),
       // The valve's count is left out while the valve is off.
       boxCounts: () => ({ valveParks: null }),
+      // A Copilot token made in a GHE.com tenant: its hosts, once each.
+      loginHosts: () => [
+        'api.octocorp.ghe.com',
+        'copilot-api.octocorp.ghe.com',
+        'api.octocorp.ghe.com',
+      ],
       dataDir: dir,
       workspacesDir: join(dir, 'workspaces'),
       deviceId: 'd'.repeat(64),
@@ -2637,6 +2650,7 @@ describe('StatusCollector', () => {
       features: [
         'provider.login.browser',
         'skills.isolated',
+        'provider.login.kiro_choice',
         'provider.model_logins',
         'provider.antigravity_vertex',
         'controller.unsupervised',
@@ -2659,6 +2673,10 @@ describe('StatusCollector', () => {
     expect(first.machine.sessions_running).toBe(2);
     expect(first.machine.sessions_max).toBe(12);
     expect(first.machine).toMatchObject({ valve_hosts: 3, valve_hosts_joined: 2 });
+    expect(first.machine.login_hosts).toEqual([
+      'api.octocorp.ghe.com',
+      'copilot-api.octocorp.ghe.com',
+    ]);
     // A box whose memory the valve has never read is reported, so an operator sees it.
     expect(first.machine.valve_memory).toBe('unprotected');
     expect(first.machine).toMatchObject({

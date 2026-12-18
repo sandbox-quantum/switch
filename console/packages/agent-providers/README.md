@@ -305,10 +305,14 @@ offline, on 3.10.0). A login stored on the machine wins over the key, and
 `kiro-cli login` refuses to start while one is set: with both, the check says
 signed in and warns that the key is unused (`KIRO_KEY_UNUSED`), which the
 device row shows beside "Signed in". A machine nobody sits at signs in through
-`kiro-cli login --use-device-flow`, which prints an AWS Builder ID page and
-code without a terminal and leaves the login on the machine; Console's own
-sign-in runs it too. Accounts made with Google, GitHub or IAM Identity Center
-sign in on the machine itself or with a key.
+`kiro-cli login --use-device-flow`, which prints a page and code without a
+terminal and leaves the login on the machine; Console's own sign-in runs it
+too. The person chooses the account their Kiro account was made with: an AWS
+Builder ID (`--license free`, and Kiro's default), Google or GitHub
+(`--social google|github`), or IAM Identity Center (`--license pro
+--identity-provider <start URL> --region <region>`), the flags 3.10.0 takes by
+device flow (`kiroLoginArgs`). A controller that takes the choice says so
+(`provider.login.kiro_choice`).
 
 Updates: the session host sets `KIRO_NO_AUTO_UPDATE=1`, which Kiro reads on
 Windows only. On macOS and Linux only Kiro's own `app.disableAutoupdates`

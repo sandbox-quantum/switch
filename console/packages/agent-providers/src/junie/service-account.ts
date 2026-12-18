@@ -80,11 +80,3 @@ export function junieApiKeyEnvironment(credential: string): Record<string, strin
     [JUNIE_SERVICE_ACCOUNT_VARIABLES.workspace]: account.workspace ?? '',
   };
 }
-
-/** Whether `env` gives Junie a JetBrains service account: its id and secret both set. */
-export function junieServiceAccountIn(env: Record<string, string | undefined>): boolean {
-  return Boolean(
-    env[JUNIE_SERVICE_ACCOUNT_VARIABLES.id]?.trim() &&
-    env[JUNIE_SERVICE_ACCOUNT_VARIABLES.secret]?.trim()
-  );
-}

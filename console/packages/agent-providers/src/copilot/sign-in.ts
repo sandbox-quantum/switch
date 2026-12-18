@@ -2,6 +2,7 @@ import { rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parse, type ParseError } from 'jsonc-parser/lib/esm/main.js';
+import { parse as parseYaml } from 'yaml';
 import { optionalText } from '../host/provider-home';
 import { execProvider } from '../provider-process';
 import {
@@ -16,7 +17,7 @@ import {
 
 export const COPILOT_LOGIN = 'copilot login';
 
-const SIGN_IN_ELSEWHERE = `${signInWith(COPILOT_LOGIN)} Or give it a token in COPILOT_GITHUB_TOKEN, or a model provider of your own in COPILOT_PROVIDER_BASE_URL and COPILOT_MODEL.`;
+const SIGN_IN_ELSEWHERE = `${signInWith(COPILOT_LOGIN)} Or sign in with the GitHub CLI (gh auth login), give it a token in COPILOT_GITHUB_TOKEN, or a model provider of your own in COPILOT_PROVIDER_BASE_URL and COPILOT_MODEL, or in its providers.json.`;
 
 /** The token Switch's key form asks for, said to whoever gave one Copilot refused. */
 const VALID_TOKEN =
@@ -91,15 +92,192 @@ export function parseCopilotConfig(text: string | null, path: string): ProviderR
   );
 }
 
+/** The GitHub host Copilot signs in to: COPILOT_GH_HOST, else GH_HOST, else github.com, as a bare host. */
+export function copilotGitHubHost(env: Record<string, string>): string {
+  const named = env.COPILOT_GH_HOST?.trim() || env.GH_HOST?.trim() || 'github.com';
+  return named
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/.*$/, '')
+    .toLowerCase();
+}
+
+/**
+ * The GitHub CLI's configuration folder, where its `hosts.yml` lists the
+ * accounts signed in: GH_CONFIG_DIR, else `$XDG_CONFIG_HOME/gh`, else
+ * `%AppData%\GitHub CLI` on Windows and `~/.config/gh` elsewhere. Copilot CLI
+ * 1.0.124 looks for the same file before it asks `gh auth token` for a token.
+ */
+function ghConfigDir(env: Record<string, string>, platform: NodeJS.Platform): string {
+  if (env.GH_CONFIG_DIR?.trim()) return env.GH_CONFIG_DIR;
+  if (env.XDG_CONFIG_HOME?.trim()) return join(env.XDG_CONFIG_HOME, 'gh');
+  if (platform === 'win32' && env.APPDATA?.trim()) return join(env.APPDATA, 'GitHub CLI');
+  return join(env.HOME || homedir(), '.config', 'gh');
+}
+
+/**
+ * What the GitHub CLI's `hosts.yml` says of `host`: the account signed in
+ * there, and whether its token is in the file (`gh auth login
+ * --insecure-storage`) rather than the system keychain. Null when it names no
+ * account there. Only the file is read: nothing asks `gh`, which would read
+ * the keychain.
+ */
+export function ghSignIn(
+  text: string | null,
+  host: string
+): { user: string; tokenInFile: boolean } | null {
+  if (text === null) return null;
+  let hosts: unknown;
+  try {
+    hosts = parseYaml(text);
+  } catch {
+    return null;
+  }
+  if (!hosts || typeof hosts !== 'object' || Array.isArray(hosts)) return null;
+  const entry = Object.entries(hosts as Record<string, unknown>).find(
+    ([name]) => name.toLowerCase() === host
+  )?.[1] as { user?: unknown; users?: unknown; oauth_token?: unknown } | undefined;
+  if (!entry || typeof entry !== 'object') return null;
+  const users =
+    entry.users && typeof entry.users === 'object' && !Array.isArray(entry.users)
+      ? (entry.users as Record<string, { oauth_token?: unknown } | null>)
+      : {};
+  const user =
+    typeof entry.user === 'string' && entry.user.trim() ? entry.user.trim() : Object.keys(users)[0];
+  if (!user) return null;
+  const token = (value: unknown) => typeof value === 'string' && value.trim() !== '';
+  return { user, tokenInFile: token(entry.oauth_token) || token(users[user]?.oauth_token) };
+}
+
+/**
+ * The models Copilot's providers file (`COPILOT_PROVIDERS_CONFIG`, else
+ * `providers.json` in its home) sets up, as Copilot names them:
+ * `<provider>/<model id>`. It runs on one with no GitHub sign-in, once one
+ * is chosen (`chosenCopilotModel`). A JSON object with a `providers` list and
+ * a `models` list whose entries name a listed provider. Null when the file is
+ * not there, and why not where it can't be used.
+ */
+export function parseCopilotProviders(
+  text: string | null
+): { models: string[] } | { problem: string } | null {
+  if (text === null) return null;
+  let file: unknown;
+  try {
+    file = JSON.parse(text);
+  } catch {
+    return { problem: 'it is not valid JSON' };
+  }
+  if (!file || typeof file !== 'object' || Array.isArray(file))
+    return { problem: 'it is not a JSON object' };
+  const list = (name: string) => {
+    const value = (file as Record<string, unknown>)[name];
+    return Array.isArray(value)
+      ? value.filter((each): each is Record<string, unknown> => each && typeof each === 'object')
+      : [];
+  };
+  const providers = new Set(
+    list('providers').flatMap((each) => (typeof each.name === 'string' ? [each.name] : []))
+  );
+  const models = list('models').flatMap((each) =>
+    typeof each.id === 'string' && typeof each.provider === 'string' && providers.has(each.provider)
+      ? [`${each.provider}/${each.id}`]
+      : []
+  );
+  if (models.length === 0) return { problem: 'it names no provider with a model' };
+  return { models };
+}
+
+/**
+ * The model Copilot starts on with nothing else naming one: COPILOT_MODEL,
+ * else the `model` its settings.json saved (`/model`). Null for neither. A
+ * session Switch starts on a model of the agent's own is put on that one.
+ */
+async function chosenCopilotModel(env: Record<string, string>): Promise<string | null> {
+  if (env.COPILOT_MODEL?.trim()) return env.COPILOT_MODEL.trim();
+  const text = await optionalText(join(copilotHome(env), 'settings.json'));
+  if (text === null) return null;
+  const settings: unknown = parse(text, [], { allowTrailingComma: true });
+  const model = (settings as { model?: unknown } | null)?.model;
+  return typeof model === 'string' && model.trim() ? model.trim() : null;
+}
+
+/**
+ * What Copilot does with its providers file at `path`: runs on it when a
+ * model it sets up is chosen. Otherwise, with no GitHub sign-in to fall back
+ * on, it exits ("No supported model available", 1.0.124), unless the agent
+ * has one of them as its own model, which a machine's check can't know: so
+ * that reads unconfirmed, saying what to choose.
+ */
+async function onProvidersFile(
+  env: Record<string, string>,
+  path: string,
+  models: string[]
+): Promise<ProviderReadiness> {
+  const chosen = await chosenCopilotModel(env);
+  if (chosen && models.includes(chosen))
+    return readiness(
+      'authenticated',
+      `Runs on ${chosen} from the model providers in ${path}, with no GitHub sign-in.`
+    );
+  return readiness(
+    'unconfirmed',
+    `${path} sets up ${models.join(', ')}, which Copilot runs on with no GitHub sign-in only once one is chosen: give the agent one of them as its model, set COPILOT_MODEL, or choose it with /model in Copilot.`
+  );
+}
+
+/** Copilot's offline switch, read as Copilot reads a yes. */
+function offline(env: Record<string, string>): boolean {
+  return /^(1|true|yes|on|y)$/i.test(env.COPILOT_OFFLINE?.trim() ?? '');
+}
+
 /**
  * Whether Copilot CLI can make model calls with what a session is given, in
- * the order it decides: a custom model provider, then COPILOT_GITHUB_TOKEN,
- * then the saved login. Copilot also takes GH_TOKEN and GITHUB_TOKEN, but a
- * session is not given them (see `inheritEnv`), so they count for nothing
- * here. Nothing is started, so nothing signs in and no session is added to
- * Copilot's own list.
+ * the order it decides (1.0.124):
+ *
+ * - a providers file COPILOT_PROVIDERS_CONFIG names, which wins over the
+ *   variables below;
+ * - offline, the GHES model provider in COPILOT_PROVIDER_GHES_HOST and
+ *   COPILOT_PROVIDER_GHES_TOKEN;
+ * - a custom model provider in COPILOT_PROVIDER_BASE_URL;
+ * - COPILOT_GITHUB_TOKEN;
+ * - the login `copilot login` saved;
+ * - the models saved in its own `providers.json`, which it runs on with no
+ *   GitHub sign-in once one of them is chosen (COPILOT_MODEL, or `model` in
+ *   its settings.json; checked live with 1.0.124, which otherwise exits
+ *   "No supported model available");
+ * - a GitHub CLI sign-in (`gh auth login`) to the same host, whose token it
+ *   asks `gh` for.
+ *
+ * Copilot also takes GH_TOKEN and GITHUB_TOKEN, but a session is not given
+ * them (see `inheritEnv`), so they count for nothing here. Nothing is
+ * started, so nothing signs in and no session is added to Copilot's own list,
+ * and only files are read: a token in the system keychain is never read.
  */
 export async function checkCopilotSignIn({ env }: SignInCheckInput): Promise<ProviderReadiness> {
+  const named = env.COPILOT_PROVIDERS_CONFIG?.trim();
+  if (named) {
+    const providers = parseCopilotProviders(await optionalText(named));
+    if (providers && 'models' in providers) {
+      const onFile = await onProvidersFile(env, named, providers.models);
+      // With no model chosen it still signs in to GitHub where it can.
+      if (onFile.status === 'authenticated') return onFile;
+    } else
+      // Copilot refuses to start on a providers file it was pointed at and can't read.
+      return loginWontHelp(
+        readiness(
+          'unconfigured',
+          `COPILOT_PROVIDERS_CONFIG names ${named}, which Copilot can't use: ${providers ? providers.problem : 'there is no such file'}.`
+        )
+      );
+  }
+  if (
+    offline(env) &&
+    env.COPILOT_PROVIDER_GHES_HOST?.trim() &&
+    env.COPILOT_PROVIDER_GHES_TOKEN?.trim()
+  )
+    return readiness(
+      'authenticated',
+      `Runs offline on the model provider GitHub Enterprise Server ${env.COPILOT_PROVIDER_GHES_HOST.trim()} sets up for it.`
+    );
   if (env.COPILOT_PROVIDER_BASE_URL?.trim())
     // Without a model Copilot exits as it starts: "BYOK providers require an explicit model."
     return env.COPILOT_MODEL?.trim() || env.COPILOT_PROVIDER_MODEL_ID?.trim()
@@ -116,7 +294,30 @@ export async function checkCopilotSignIn({ env }: SignInCheckInput): Promise<Pro
   if (env.COPILOT_GITHUB_TOKEN?.trim())
     return readiness('authenticated', 'Signs in with the COPILOT_GITHUB_TOKEN it was given.');
   const path = join(copilotHome(env), 'config.json');
-  return parseCopilotConfig(await optionalText(path), path);
+  const saved = parseCopilotConfig(await optionalText(path), path);
+  if (saved.status === 'authenticated' || saved.status === 'unknown') return saved;
+  const providersPath = named || join(copilotHome(env), 'providers.json');
+  const providers = parseCopilotProviders(await optionalText(providersPath));
+  const onFile =
+    providers && 'models' in providers
+      ? await onProvidersFile(env, providersPath, providers.models)
+      : null;
+  if (onFile?.status === 'authenticated') return onFile;
+  if (saved.status === 'unconfirmed') return saved;
+  const host = copilotGitHubHost(env);
+  const gh = ghSignIn(
+    await optionalText(join(ghConfigDir(env, process.platform), 'hosts.yml')),
+    host
+  );
+  if (gh?.tokenInFile)
+    return readiness('authenticated', `Signed in to ${host} as ${gh.user} through the GitHub CLI.`);
+  if (gh)
+    return readiness(
+      'unconfirmed',
+      `The GitHub CLI is signed in to ${host} as ${gh.user}, with its token in the system keychain, which this check can't read; Copilot CLI asks gh for it. Recheck tries it with one request. If its sessions fail, run ${COPILOT_LOGIN} on this device.`
+    );
+  // A providers file with no model chosen, and nothing else to sign in with.
+  return onFile ?? saved;
 }
 
 /** What the test prompt asks for: one word, so it costs as little as a request can. */

@@ -76,11 +76,14 @@ export const copilotAcp: AcpProviderHooks = {
     (await cliVersionAtLeast(binaryPath, ['--version'], '1.0.107', env)),
   loginCommand: COPILOT_LOGIN,
   deviceLoginCommand: `${COPILOT_LOGIN} --device-code`,
-  // The variables `copilot help environment` lists for signing in and for a
-  // custom model provider, and GH_HOST, the GitHub host Copilot signs in to
-  // when COPILOT_GH_HOST names none. GH_TOKEN and GITHUB_TOKEN, which Copilot
-  // also reads, stay on the machine: they are usually a git or gh token, and
-  // would outrank the saved login.
+  // The variables `copilot help environment` lists for signing in, for a
+  // custom model provider and for its providers file, the GHES model
+  // provider's (COPILOT_PROVIDER_GHES_HOST and _TOKEN, used offline), and
+  // GH_HOST, the GitHub host Copilot signs in to when COPILOT_GH_HOST names
+  // none. GH_CONFIG_DIR is where the GitHub CLI
+  // keeps the sign-in Copilot falls back to (`gh auth token`). GH_TOKEN and
+  // GITHUB_TOKEN, which Copilot also reads, stay on the machine: they are
+  // usually a git or gh token, and would outrank the saved login.
   selfUpdateOffEnv: { COPILOT_AUTO_UPDATE: 'false' },
   inheritEnv: [
     'COPILOT_GITHUB_TOKEN',
@@ -93,18 +96,25 @@ export const copilotAcp: AcpProviderHooks = {
     'COPILOT_PROVIDER_AZURE_API_VERSION',
     'COPILOT_PROVIDER_BASE_URL',
     'COPILOT_PROVIDER_BEARER_TOKEN',
+    'COPILOT_PROVIDER_GHES_HOST',
+    'COPILOT_PROVIDER_GHES_TOKEN',
     'COPILOT_PROVIDER_HEADERS',
     'COPILOT_PROVIDER_MAX_OUTPUT_TOKENS',
     'COPILOT_PROVIDER_MAX_PROMPT_TOKENS',
     'COPILOT_PROVIDER_MODEL_ID',
     'COPILOT_PROVIDER_TRANSPORT',
     'COPILOT_PROVIDER_TYPE',
+    'COPILOT_PROVIDER_VISION',
     'COPILOT_PROVIDER_WIRE_API',
     'COPILOT_PROVIDER_WIRE_MODEL',
+    'COPILOT_PROVIDERS_CONFIG',
+    'GH_CONFIG_DIR',
     'GH_HOST',
   ],
   // `initialize` lists `copilot-login` whether or not Copilot is signed in,
-  // and with a custom provider too, so the handshake cannot tell.
+  // and with a custom provider too, so the handshake cannot tell. The check
+  // reads the files Copilot signs in from instead: its own, its providers
+  // file, and the GitHub CLI's.
   checkSignIn: checkCopilotSignIn,
   // A token in the environment is taken as given and one in the keychain
   // can't be read, so a given or rechecked login is tried with a prompt; a

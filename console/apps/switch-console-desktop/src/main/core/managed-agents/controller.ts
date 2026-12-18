@@ -27,6 +27,7 @@ import type {
   BrowserSignInState,
   MachineLoginInput,
 } from '@switch-console/chat-ui/contracts/machine-logins';
+import type { KiroSignInChoice } from '@switch-console/chat-ui/contracts/machine-logins';
 import {
   boxModelLoginSupport,
   boxModelProviders,
@@ -620,9 +621,18 @@ export const managedAgentsController = createRPCController({
     serverId: string;
     machineId: string;
     provider: AgentProviderId;
+    /** Kiro: the account to sign in with; its default, a Builder ID, without. */
+    kiro?: KiroSignInChoice;
   }): Promise<{ operationId: string }> =>
     withReachableServerWorkspaceSession(params.serverId, (server) =>
-      inSwitchsWords(() => startMachineBrowserSignIn(server, params.machineId, params.provider))
+      inSwitchsWords(() =>
+        startMachineBrowserSignIn(
+          server,
+          params.machineId,
+          params.provider,
+          params.kiro ? { kiro: params.kiro } : {}
+        )
+      )
     ),
 
   /** Where a browser sign-in `startMachineBrowserSignIn` started stands: the page to open, or how it ended. */

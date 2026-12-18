@@ -175,7 +175,8 @@ Each item below is gated on box mode, with a test for box on and one showing box
     `cloud_only`); a person's own computer refuses it, as only the gateway can use what it ends with.
   - Cursor, Antigravity and Muse Code: their browser sign-ins read a login from their own files, so the gateway can't front
     those. The sign-in runs with a home of its own and their file store, and the files it writes (Cursor's
-    `~/.config/cursor/auth.json`, agy's `~/.gemini/antigravity-cli/antigravity-oauth-token` and
+    `~/.config/cursor/auth.json`, with the account and team it chose (`authInfo`, put into the agents'
+    `~/.cursor/cli-config.json` beside their other settings), agy's `~/.gemini/antigravity-cli/antigravity-oauth-token` and
     `~/.config/antigravity/credential-user-scope`, Muse Code's `~/.config/muse/auth.json`) are put in the agents' home (`kept-logins.ts`): `/data/home` on an
     unsplit box, and on a split box `/data/agents/home`, written by the launcher (`keep-login` order). Both are on
     the box's data volume, so the login outlives a restart and an automatic image update (which changes only the
@@ -303,6 +304,13 @@ Each item below is gated on box mode, with a test for box on and one showing box
 - Qwen Code on its kept subscription sign-in calls Qwen itself too, from the agents (`provider-qwen`, on with the
   flagged providers): its hosts were watched with 0.29.7 behind a logging proxy, for a sign-in and one refused turn
   only, not with a real subscription.
+- A Copilot token made in a GHE.com tenant is given with the tenant's host (the form's GHE.com host field), and Copilot
+  signs in there through `COPILOT_GH_HOST`. Its CLI then calls the tenant's API and Copilot API
+  (`api.<tenant>.ghe.com`, `copilot-api.<tenant>.ghe.com`), which no part names: the box's controller reports them
+  (`machine.login_hosts`, `keptLoginHosts`) while it holds that login, Core lists them on the box's machine, the box
+  scaler writes them into `egress-login-hosts`, and the egress lists let that box's agents through to those two hosts
+  alone. Each step takes only those two shapes. They reach squid a minute or so after the login is given, so a check
+  right after it may find the tenant refused; Recheck then signs in.
 - Cursor and Antigravity call their providers themselves, from the agents, with the real login on the box (see
   above). The `provider-clis` part names their hosts for every box's agents (and so for the controller, which runs
   their sign-in); a host Cursor's server names for its agent stream beyond those listed would be refused.

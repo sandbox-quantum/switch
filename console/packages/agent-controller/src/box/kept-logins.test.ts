@@ -14,6 +14,7 @@ import {
   isKeptLoginProvider,
   keptGivenLogin,
   keptLoginEnvironment,
+  keptLoginHosts,
   keptLoginVariables,
   writeKeptLogin,
 } from './kept-logins';
@@ -61,6 +62,51 @@ describe('a login kept on the box', () => {
     expect(await readFile(file, 'utf8')).toBe('{"accessToken":"a"}');
     expect((await stat(file)).mode & 0o777).toBe(0o600);
     expect((await stat(join(home, '.config/cursor'))).mode & 0o777).toBe(0o700);
+  });
+
+  it('keeps the Cursor team chosen at sign-in in the agents’ cli-config.json, and their other settings', async () => {
+    const config = join(home, '.cursor/cli-config.json');
+    await mkdir(join(home, '.cursor'), { recursive: true });
+    await writeFile(
+      config,
+      JSON.stringify({ permissions: { allow: ['Shell(ls)'] }, authInfo: { activeTeamId: 1 } })
+    );
+    await writeKeptLogin(home, 'cursor', {
+      '.config/cursor/auth.json': '{"accessToken":"a"}',
+      '.cursor/cli-config.json': JSON.stringify({
+        authInfo: { email: 'person@example.com', teamId: 42, activeTeamId: 42 },
+      }),
+    });
+    expect(JSON.parse(await readFile(config, 'utf8'))).toEqual({
+      permissions: { allow: ['Shell(ls)'] },
+      authInfo: { email: 'person@example.com', teamId: 42, activeTeamId: 42 },
+    });
+    expect((await stat(config)).mode & 0o777).toBe(0o600);
+    // A sign-in that chose no team leaves no team of an older one behind.
+    await writeKeptLogin(home, 'cursor', { '.config/cursor/auth.json': '{"accessToken":"b"}' });
+    expect(JSON.parse(await readFile(config, 'utf8'))).toEqual({
+      permissions: { allow: ['Shell(ls)'] },
+    });
+    // Signing out takes the login's account and team, never the file.
+    await writeKeptLogin(home, 'cursor', {
+      '.config/cursor/auth.json': '{}',
+      '.cursor/cli-config.json': '{"authInfo":{"activeTeamId":7}}',
+    });
+    await forgetKeptLogin(home, 'cursor');
+    expect(JSON.parse(await readFile(config, 'utf8'))).toEqual({
+      permissions: { allow: ['Shell(ls)'] },
+    });
+    await expect(stat(join(home, '.config/cursor/auth.json'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
+  it('makes no cli-config.json for a Cursor login that has no team to keep', async () => {
+    await writeKeptLogin(home, 'cursor', { '.config/cursor/auth.json': '{}' });
+    await forgetKeptLogin(home, 'cursor');
+    await expect(stat(join(home, '.cursor/cli-config.json'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
   });
 
   /**
@@ -144,6 +190,27 @@ describe('a key kept in the agents’ environment on a box', () => {
     expect(flaggedLogin(login('cursor'))).toBe(true);
     for (const provider of ['copilot', 'droid', 'cline', 'junie'])
       expect(flaggedLogin(login(provider)), provider).toBe(false);
+  });
+
+  it('signs Copilot in to a GHE.com tenant, and names its hosts for the box’s egress', () => {
+    const tenant = {
+      ...login('copilot'),
+      credential: JSON.stringify({ token: 'the-key', host: 'octocorp.ghe.com' }),
+    };
+    expect(keptLoginEnvironment('/root', tenant)).toEqual({
+      COPILOT_GITHUB_TOKEN: 'the-key',
+      COPILOT_GH_HOST: 'octocorp.ghe.com',
+    });
+    expect(keptLoginHosts(tenant)).toEqual([
+      'api.octocorp.ghe.com',
+      'copilot-api.octocorp.ghe.com',
+    ]);
+    // github.com's token, another provider's key, and no login need no host of their own.
+    expect(keptLoginHosts(login('copilot'))).toEqual([]);
+    expect(keptLoginHosts({ ...login('droid'), credential: tenant.credential })).toEqual([]);
+    expect(keptLoginHosts(null)).toEqual([]);
+    // Only the token is held to the split box's rule: the host may cross.
+    expect(keptLoginVariables('copilot')).toEqual(['COPILOT_GITHUB_TOKEN']);
   });
 
   it('is no gateway provider’s login, and no kind a box doesn’t take', () => {

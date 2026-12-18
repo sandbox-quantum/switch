@@ -6,6 +6,7 @@ import {
 import {
   browserSignInCli,
   type BrowserSignInProvider,
+  type KiroSignIn,
   type SignInPage,
   startBrowserSignIn,
 } from '@switch-console/plugins/browser-sign-in';
@@ -52,6 +53,8 @@ export type BrowserLoginDeps = {
   timeoutMs: number;
   progressEveryMs: number;
   log: Logger;
+  /** Kiro: which account the person chose to sign in with (`params.kiro`); its default without. */
+  kiro?: KiroSignIn;
   /**
    * A box (`BoxController.browserSignIn`): the CLI's own variables, and where
    * Cursor's and Antigravity's login files go, as the box's agents read them
@@ -218,6 +221,7 @@ export async function signInWithBrowser(
     signal: deps.signal,
     onPage: () => {},
     ...(deps.box ? { keepLoginFiles: true, env: deps.box.env } : {}),
+    ...(deps.kiro ? { kiro: deps.kiro } : {}),
   });
   let ended = false;
   const settled = signIn.done.then(

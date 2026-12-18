@@ -1,13 +1,20 @@
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
   boxLoginMode,
+  gheEgressHosts,
   keepsSignInFiles,
   loginVariables,
+  parseCopilotLogin,
   PROVIDER_RUNTIMES,
   providerLoginEnvironment,
 } from '@switch-console/agent-providers';
-import { KEPT_LOGIN_FILES, type KeptLoginProvider } from '@switch-console/plugins/browser-sign-in';
+import {
+  KEPT_LOGIN_FILES,
+  KEPT_LOGIN_SETTINGS,
+  type KeptLoginProvider,
+  settingsKey,
+} from '@switch-console/plugins/browser-sign-in';
 import type { GivenLogin } from '../sealed-logins';
 
 /**
@@ -48,11 +55,61 @@ export function isKeptLoginProvider(provider: string): provider is KeptLoginProv
 }
 
 /**
+ * Writes `content` to `target` whole: a fresh 0600 file beside it, in folders
+ * made 0700, renamed over it.
+ */
+async function replaceWhole(target: string, content: string): Promise<void> {
+  await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+  const next = `${target}.switch-new`;
+  await rm(next, { force: true });
+  // `wx`: never through a file or link already at the new copy's path.
+  await writeFile(next, content, { mode: 0o600, flag: 'wx' });
+  await rename(next, target);
+}
+
+/** The JSON object in the file at `target`, or an empty one where there is none to read. */
+async function settingsAt(target: string): Promise<Record<string, unknown>> {
+  let text: string;
+  try {
+    text = await readFile(target, 'utf8');
+  } catch {
+    return {};
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Sets (or, with `value` undefined, removes) the login's key in a settings
+ * file (`KEPT_LOGIN_SETTINGS`), keeping every other setting in it. A file
+ * that would be left with nothing of the login and was not there is not made.
+ */
+async function setSettingsKey(target: string, key: string, value: unknown): Promise<void> {
+  const settings = await settingsAt(target);
+  if (value === undefined) {
+    if (!Object.hasOwn(settings, key)) return;
+    delete settings[key];
+  } else settings[key] = value;
+  await replaceWhole(target, `${JSON.stringify(settings, null, 2)}\n`);
+}
+
+/**
  * Removes the provider's login files from `home` (its sign-out on the box):
- * the CLI then has no login there. Files already gone are not an error.
+ * the CLI then has no login there. Files already gone are not an error. Of a
+ * settings file only the login's key goes.
  */
 export async function forgetKeptLogin(home: string, provider: KeptLoginProvider): Promise<void> {
-  for (const path of KEPT_LOGIN_FILES[provider]) await rm(join(home, path), { force: true });
+  for (const path of KEPT_LOGIN_FILES[provider]) {
+    const key = KEPT_LOGIN_SETTINGS[path];
+    if (key !== undefined) await setSettingsKey(join(home, path), key, undefined);
+    else await rm(join(home, path), { force: true });
+  }
 }
 
 /**
@@ -60,6 +117,8 @@ export async function forgetKeptLogin(home: string, provider: KeptLoginProvider)
  * in folders made 0700, replacing any login there. A known file the sign-in
  * didn't write is removed, so nothing of an older login is left beside it.
  * Any other path is refused, so nothing outside those files is ever written.
+ * A settings file (`KEPT_LOGIN_SETTINGS`: Cursor's `cli-config.json`, for the
+ * team chosen at sign-in) has only the login's key replaced.
  */
 export async function writeKeptLogin(
   home: string,
@@ -74,16 +133,21 @@ export async function writeKeptLogin(
   for (const path of known) {
     const target = join(home, path);
     const content = Object.hasOwn(files, path) ? files[path] : undefined;
+    const key = KEPT_LOGIN_SETTINGS[path];
+    if (key !== undefined) {
+      // Only the login's key, put into the settings the agents already have.
+      await setSettingsKey(
+        target,
+        key,
+        content === undefined ? undefined : settingsKey(content, key)
+      );
+      continue;
+    }
     if (content === undefined) {
       await rm(target, { force: true });
       continue;
     }
-    await mkdir(dirname(target), { recursive: true, mode: 0o700 });
-    const next = `${target}.switch-new`;
-    await rm(next, { force: true });
-    // `wx`: never through a file or link already at the new copy's path.
-    await writeFile(next, content, { mode: 0o600, flag: 'wx' });
-    await rename(next, target);
+    await replaceWhole(target, content);
   }
 }
 
@@ -105,6 +169,23 @@ export function keptGivenLogin(login: GivenLogin): boolean {
   return (
     runtime.box.loginKinds.includes(login.kind) && boxLoginMode(runtime.box, login.kind) === 'kept'
   );
+}
+
+/**
+ * The hosts the box's agents must reach for a kept given key that names a
+ * host of its own, beyond its provider's egress part: a Copilot token made in
+ * a GHE.com tenant, whose CLI calls the tenant's API and Copilot API. None
+ * for any other login. Reported to Switch (`login_hosts`), which lets this
+ * box's agents through to them while the login is there.
+ */
+export function keptLoginHosts(login: GivenLogin | null): string[] {
+  if (!login || login.provider !== 'copilot' || !keptGivenLogin(login)) return [];
+  try {
+    const { host } = parseCopilotLogin(login.credential);
+    return host ? gheEgressHosts(host) : [];
+  } catch {
+    return [];
+  }
 }
 
 /** The agents' environment for a kept given key (`keptGivenLogin`), or null for any other login. */
