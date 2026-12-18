@@ -276,6 +276,81 @@ export function SkillAgentsPanel({
 }
 
 /**
+ * Sticky Save bar at the bottom of the skill details column. Appears only when
+ * there are unsaved changes (or a save is in flight / failed), stays in normal
+ * flow after the last field so scrolling to the end never leaves the last field
+ * covered, and shows a quiet "All changes saved" line right after saving.
+ */
+export function SkillSaveBar({
+  dirty,
+  saving,
+  saved,
+  canSave,
+  error,
+  onDiscard,
+  submitLabel = 'Save changes',
+}: {
+  dirty: boolean;
+  saving: boolean;
+  saved: boolean;
+  canSave: boolean;
+  error?: string | null;
+  onDiscard: () => void;
+  submitLabel?: string;
+}) {
+  const showBar = dirty || saving || Boolean(error);
+  if (!showBar) {
+    if (!saved) return null;
+    return (
+      <div
+        role="status"
+        className={cn(SHARED_UI_CLASS, 'flex justify-end py-2 text-xs text-foreground-muted')}
+      >
+        All changes saved
+      </div>
+    );
+  }
+
+  return (
+    <div
+      role={error ? 'alert' : 'status'}
+      className={cn(
+        SHARED_UI_CLASS,
+        'sticky bottom-3 z-10 mt-4 mb-6 flex flex-wrap items-center gap-2.5 rounded-xl border bg-background py-2.5 pr-3 pl-4 shadow-lg',
+        error ? 'border-destructive/40' : 'border-border'
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn('size-2 shrink-0 rounded-full', error ? 'bg-destructive' : 'bg-amber-500')}
+      />
+      <div className="min-w-0 flex-1 text-sm leading-snug">
+        {error ? (
+          <span className="font-medium text-destructive">{error}</span>
+        ) : (
+          <>
+            <span className="font-medium text-foreground">
+              {saving ? 'Saving changes…' : 'Unsaved changes'}
+            </span>
+            <span className="block text-xs text-foreground-muted">
+              Agents keep the saved version until you save.
+            </span>
+          </>
+        )}
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={onDiscard}>
+          Discard
+        </Button>
+        <Button type="submit" size="sm" disabled={saving || !canSave}>
+          {saving ? 'Saving…' : submitLabel}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/**
  * Container-query two-column shell shared by both apps' skill detail pages:
  * header spans full width, details sit left, and the 320px agents panel sits
  * right (stacking under details below 860px container width).

@@ -3,6 +3,7 @@ import {
   type SkillMenuAction,
   SkillPageHeader,
   SkillPageShell,
+  SkillSaveBar,
 } from "@switch-console/chat-ui/components/skill-page-layout";
 import type { SkillPanelAgent } from "@switch-console/chat-ui/model/skill-page";
 import { SegmentedControl } from "@switch-console/chat-ui/primitives/segmented-control";
@@ -323,6 +324,18 @@ export default function SkillDetailPage() {
     navigate(SKILLS_PATH);
   };
 
+  const handleDiscard = () => {
+    if (!skill) return;
+    setTitle(skill.title);
+    setSlug(skill.slug);
+    setDescription(skill.description);
+    setContent(skill.content);
+    setFileRows(webRowsFromFilesMap(skill.files ?? {}));
+    setDirty(false);
+    setSaveError(null);
+    setSaved(false);
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!id || !formValid) return;
@@ -604,7 +617,6 @@ export default function SkillDetailPage() {
                 {skill.delivery_warning && (
                   <Alert severity="warning">{skill.delivery_warning}</Alert>
                 )}
-                {saveError && <Alert severity="error">{saveError}</Alert>}
                 <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
                   <TextField
                     label="Title (optional)"
@@ -676,20 +688,14 @@ export default function SkillDetailPage() {
                     setSaved(false);
                   }}
                 />
-                <Stack direction="row" spacing={2} sx={{ alignItems: "center", justifyContent: "flex-end" }}>
-                  {saved && (
-                    <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                      Saved
-                    </Typography>
-                  )}
-                  <Button
-                    type="submit"
-                    variant="contained"
-                    disabled={saving || !dirty || !formValid}
-                  >
-                    {saving ? "Saving…" : "Save changes"}
-                  </Button>
-                </Stack>
+                <SkillSaveBar
+                  dirty={dirty}
+                  saving={saving}
+                  saved={saved}
+                  canSave={formValid}
+                  error={saveError}
+                  onDiscard={handleDiscard}
+                />
               </Stack>
             </form>
           </Stack>

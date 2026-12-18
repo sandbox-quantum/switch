@@ -158,7 +158,8 @@ describe("a skill's page, for everyone else", () => {
       "Duplicated to your Library. \"Release notes\" is now yours and private. It won't get Ada Lovelace's updates. Tool permissions and hooks from its header aren't copied: edit it to add them.",
     );
     expect(shortName().value).toBe("release-notes-copy");
-    save();
+    expect(shortName().readOnly).toBe(false);
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
   });
 
   it("opens a kept copy from the Library with Detach on each agent, and no Attach", async () => {
@@ -203,7 +204,7 @@ describe("a skill's page, for everyone else", () => {
     await first;
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(shortName().value).toBe("triage");
-    save();
+    expect(shortName().readOnly).toBe(false);
   });
 
   it("says a skill isn't available once its owner stopped sharing it", async () => {
@@ -587,7 +588,7 @@ describe("attaching from the skill page", () => {
     releaseStaleRefresh();
     await screen.findByText("Helper");
     expect(screen.getByRole("heading", { name: "Release notes v2" })).toBeTruthy();
-    expect(save().disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
   });
 
   it("drops out-of-order refreshAgents responses and picks up updated content when clean", async () => {
@@ -742,5 +743,37 @@ describe("when something the page does in place fails", () => {
     fireEvent.click(await screen.findByRole("option", { name: /Scout/ }));
     fireEvent.click(screen.getByRole("button", { name: "Attach to 1 agent" }));
     await screen.findByText("Server error");
+  });
+});
+
+describe("sticky save bar on own skill", () => {
+  it("stays hidden when clean, discards edits, surfaces save failure, and shows saved state", async () => {
+    answer({
+      "GET /skills/s1": [200, skill()],
+      "PATCH /skills/s1": [
+        [500, { detail: "Save failed" }],
+        [200, skill({ title: "Updated notes" })],
+      ],
+    });
+    openSkill();
+    const titleInput = await screen.findByRole<HTMLInputElement>("textbox", { name: /^Title/ });
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+
+    // Editing reveals the bar; Discard restores the original value and hides it.
+    fireEvent.change(titleInput, { target: { value: "Temporary title" } });
+    expect(save()).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(titleInput.value).toBe("Release notes");
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+
+    // A failed save shows the error inside the bar; retrying succeeds and shows All changes saved.
+    fireEvent.change(titleInput, { target: { value: "Updated notes" } });
+    fireEvent.click(save());
+    expect(await screen.findByText("Save failed")).toBeTruthy();
+    fireEvent.click(save());
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toContain("All changes saved"),
+    );
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
   });
 });

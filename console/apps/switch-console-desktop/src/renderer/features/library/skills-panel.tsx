@@ -4,6 +4,7 @@ import {
   type SkillMenuAction,
   SkillPageHeader,
   SkillPageShell,
+  SkillSaveBar,
 } from '@switch-console/chat-ui/components/skill-page-layout';
 import type { SkillAttachPlaceKind } from '@switch-console/chat-ui/model/skill-attach-picker';
 import {
@@ -1518,6 +1519,7 @@ function SkillEditor({
   onSubmit?: (values: SkillValues) => Promise<void>;
   footerLeft?: ReactNode;
 }) {
+  const [baseline, setBaseline] = useState<SkillValues | undefined>(initial);
   const [title, setTitle] = useState(initial?.title ?? '');
   const [typedSlug, setSlug] = useState(initial?.slug ?? '');
   const [slugTouched, setSlugTouched] = useState(Boolean(initial?.slug));
@@ -1536,6 +1538,19 @@ function SkillEditor({
   // What is typed is kept while the name is locked, so it is there again once
   // the skill is private; until then the locked name is the one that counts.
   const slug = lockedSlug ?? typedSlug;
+
+  const handleDiscard = () => {
+    if (!baseline) return;
+    setTitle(baseline.title);
+    setSlug(baseline.slug);
+    setSlugTouched(Boolean(baseline.slug));
+    setDescription(baseline.description);
+    setContent(baseline.content);
+    setFileRows(rowsFromFilesMap(baseline.files ?? {}));
+    setDirty(false);
+    setError(null);
+    setSaved(false);
+  };
 
   useEffect(() => {
     onDirtyChange?.(dirty);
@@ -1674,16 +1689,18 @@ function SkillEditor({
     setSaved(false);
     setSaving(true);
     try {
-      await onSubmit({
+      const nextValues: SkillValues = {
         slug: slug.trim(),
         title: title.trim() || slug.trim(),
         description: description.trim(),
         content,
         ...(supportsFiles ? { files: filesMapFromRows(fileRows) } : {}),
-      });
+      };
+      await onSubmit(nextValues);
       if (supportsFiles) {
         setFileRows((prev) => prev.filter((r) => !r.removed));
       }
+      setBaseline(nextValues);
       setDirty(false);
       setSaved(true);
     } catch (err) {
@@ -1727,7 +1744,7 @@ function SkillEditor({
 
       {notice}
 
-      {error && <div className={ERROR_BOX}>{error}</div>}
+      {isNew && error && <div className={ERROR_BOX}>{error}</div>}
 
       <div className="bg-card grid grid-cols-1 gap-4 rounded-lg border border-border p-4 sm:grid-cols-2">
         <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
@@ -1855,17 +1872,28 @@ function SkillEditor({
         )}
       </div>
 
-      {!readOnly && (
-        <div className="flex items-center justify-between gap-3">
-          <div>{footerLeft}</div>
-          <div className="flex items-center gap-2">
-            {saved && <span className="text-muted-foreground text-xs">Saved</span>}
-            <Button type="submit" size="sm" disabled={saving || !formValid}>
-              {saving ? 'Saving…' : submitLabel}
-            </Button>
+      {!readOnly &&
+        (isNew ? (
+          <div className="flex items-center justify-between gap-3">
+            <div>{footerLeft}</div>
+            <div className="flex items-center gap-2">
+              {saved && <span className="text-muted-foreground text-xs">Saved</span>}
+              <Button type="submit" size="sm" disabled={saving || !formValid}>
+                {saving ? 'Saving…' : submitLabel}
+              </Button>
+            </div>
           </div>
-        </div>
-      )}
+        ) : (
+          <SkillSaveBar
+            dirty={dirty}
+            saving={saving}
+            saved={saved}
+            canSave={formValid}
+            error={error}
+            onDiscard={handleDiscard}
+            submitLabel={submitLabel}
+          />
+        ))}
     </form>
   );
 }

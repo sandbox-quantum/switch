@@ -2,7 +2,12 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SkillPanelAgent } from '../model/skill-page';
 import type { ParticipantMarks } from './participant-picker';
-import { SkillAgentsPanel, SkillPageHeader, SkillPageShell } from './skill-page-layout';
+import {
+  SkillAgentsPanel,
+  SkillPageHeader,
+  SkillPageShell,
+  SkillSaveBar,
+} from './skill-page-layout';
 
 const TEST_MARKS: ParticipantMarks = {
   AgentAvatar: ({ name }) => <span data-testid="avatar">{name.slice(0, 1)}</span>,
@@ -117,5 +122,45 @@ describe('SkillPageHeader and SkillAgentsPanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove from Scout' }));
     expect(onRemove).toHaveBeenCalledWith(AGENTS[1]);
+  });
+
+  it('shows SkillSaveBar only when dirty, handles saving/error/saved states, and calls Discard', () => {
+    const onDiscard = vi.fn();
+    const { rerender } = render(
+      <SkillSaveBar dirty={false} saving={false} saved={false} canSave onDiscard={onDiscard} />
+    );
+    expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
+    expect(screen.queryByText('All changes saved')).toBeNull();
+
+    rerender(<SkillSaveBar dirty saving={false} saved={false} canSave onDiscard={onDiscard} />);
+    expect(screen.getByText('Unsaved changes')).toBeTruthy();
+    expect(screen.getByText('Agents keep the saved version until you save.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    expect(onDiscard).toHaveBeenCalledTimes(1);
+
+    rerender(<SkillSaveBar dirty saving saved={false} canSave onDiscard={onDiscard} />);
+    expect(screen.getByText('Saving changes…')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Saving…' }) as HTMLButtonElement).disabled).toBe(
+      true
+    );
+    expect((screen.getByRole('button', { name: 'Discard' }) as HTMLButtonElement).disabled).toBe(
+      true
+    );
+
+    rerender(
+      <SkillSaveBar
+        dirty
+        saving={false}
+        saved={false}
+        canSave
+        error="Could not save skill."
+        onDiscard={onDiscard}
+      />
+    );
+    expect(screen.getByRole('alert').textContent).toContain('Could not save skill.');
+
+    rerender(<SkillSaveBar dirty={false} saving={false} saved canSave onDiscard={onDiscard} />);
+    expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain('All changes saved');
   });
 });
