@@ -272,6 +272,53 @@ describe("each CLI's variables for a model provider key", () => {
     ).toMatchObject({ [PI_LOGIN_MODEL]: '' });
   });
 
+  it('a Bedrock login with no model takes the profile Pi and Cline list for its region', () => {
+    // Pi 1.8.0's and Cline 3.0.76's catalogues list Claude Opus and Haiku 5.5
+    // as us., eu., jp., au. and global. profiles, and no apac. one.
+    const geography = (region: string) => defaultModel('amazon-bedrock', region).split('.')[0];
+    expect(
+      Object.fromEntries(
+        [
+          'us-east-1',
+          'us-west-2',
+          'us-gov-west-1',
+          'eu-west-1',
+          'eu-central-2',
+          'ap-northeast-1',
+          'ap-southeast-2',
+          'ap-southeast-4',
+          'ap-northeast-2',
+          'ap-northeast-3',
+          'ap-south-1',
+          'ap-southeast-1',
+          'ca-central-1',
+          'sa-east-1',
+          'me-central-1',
+        ].map((region) => [region, geography(region)])
+      )
+    ).toEqual({
+      'us-east-1': 'us',
+      'us-west-2': 'us',
+      'us-gov-west-1': 'us',
+      'eu-west-1': 'eu',
+      'eu-central-2': 'eu',
+      'ap-northeast-1': 'jp',
+      'ap-southeast-2': 'au',
+      'ap-southeast-4': 'au',
+      'ap-northeast-2': 'global',
+      'ap-northeast-3': 'global',
+      'ap-south-1': 'global',
+      'ap-southeast-1': 'global',
+      'ca-central-1': 'global',
+      'sa-east-1': 'global',
+      'me-central-1': 'global',
+    });
+    expect(defaultModel('amazon-bedrock', 'ap-northeast-1')).toBe('jp.anthropic.claude-opus-5-5');
+    expect(defaultModel('amazon-bedrock', 'ap-south-1', true)).toBe(
+      'global.anthropic.claude-haiku-5-5'
+    );
+  });
+
   it('a Bedrock login with no model runs on its region’s Claude inference profile', () => {
     const box = (support: typeof GOOSE_SUPPORT, region: string, model?: string) =>
       support.gatewayModelKeyEnvironment!({
@@ -291,9 +338,9 @@ describe("each CLI's variables for a model provider key", () => {
       'amazon-bedrock/eu.anthropic.claude-opus-5'
     );
     const cline = box(CLINE_SUPPORT, 'ap-northeast-1');
-    expect(cline.CLINE_MODEL).toBe('apac.anthropic.claude-opus-5-5');
+    expect(cline.CLINE_MODEL).toBe('jp.anthropic.claude-opus-5-5');
     expect(JSON.parse(cline.SWITCH_CLINE_PROVIDER_SETTINGS!)).toMatchObject({
-      model: 'apac.anthropic.claude-opus-5-5',
+      model: 'jp.anthropic.claude-opus-5-5',
     });
     expect(
       providerLoginEnvironment(
@@ -315,6 +362,13 @@ describe("each CLI's variables for a model provider key", () => {
         })
       )
     ).toMatchObject({ ANTHROPIC_MODEL: 'eu.anthropic.claude-opus-5' });
+    // Claude Code's own models take the same geography, not its `apac.` in Asia-Pacific.
+    expect(
+      claudeBedrockEnvironment(bedrockLoginCredential({ key: KEY, region: 'ap-northeast-1' }))
+    ).toMatchObject({
+      ANTHROPIC_MODEL: 'jp.anthropic.claude-opus-5-5',
+      ANTHROPIC_BEDROCK_REGION_PREFIX: 'jp',
+    });
   });
 
   it('Goose: its provider, the model, the key, an endpoint, and no keyring', () => {

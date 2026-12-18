@@ -406,17 +406,25 @@ describe('the given-login check of a model provider key', () => {
     );
   });
 
-  it('asks nothing of a Bedrock key that names no model: its first call tries it', async () => {
-    const { asked, check } = asking('network');
-    const login = {
-      status: 'connected',
-      provider: 'claude',
-      revision: '1',
-      kind: 'bedrock',
-      credential: bedrockLoginCredential({ key: KEY, region: 'us-east-1' }),
-    } as GivenLogin;
-    expect(await check(login)).toBe('ok');
-    expect(asked).toEqual([]);
+  it('tries a Bedrock key that names no model on the model its agents run on', async () => {
+    const { asked, check } = asking({ status: 404, reason: 'ResourceNotFoundException' });
+    const login = (region: string) =>
+      ({
+        status: 'connected',
+        provider: 'claude',
+        revision: '1',
+        kind: 'bedrock',
+        credential: bedrockLoginCredential({ key: KEY, region }),
+      }) as GivenLogin;
+    expect(await check(login('ap-northeast-1'))).toBe('rejected');
+    expect(await check(login('eu-west-1'))).toBe('rejected');
+    await check(modelKey('amazon-bedrock', 'qwen', { region: 'ap-southeast-2', model: '' }));
+    expect(asked.map((each) => each.url)).toEqual([
+      'https://bedrock-runtime.ap-northeast-1.amazonaws.com/model/jp.anthropic.claude-opus-5-5/converse',
+      'https://bedrock-runtime.eu-west-1.amazonaws.com/model/eu.anthropic.claude-opus-5-5/converse',
+      'https://bedrock-mantle.ap-southeast-2.api.aws/anthropic/v1/messages',
+    ]);
+    expect(JSON.parse(asked[2]!.body!)).toMatchObject({ model: 'anthropic.claude-opus-5-5' });
   });
 
   it('refuses a Bedrock or Vertex AI key in a region the gateway has no host for, asking nothing', async () => {

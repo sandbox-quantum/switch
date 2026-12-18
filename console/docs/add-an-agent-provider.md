@@ -437,10 +437,14 @@ and DeepSeek Harness). The login is JSON, sealed like any other:
   login has no `key`: it carries `project` and `serviceAccount` (a service
   account key's JSON) instead.
 - A Bedrock login that names no model runs on its region's Claude inference
-  profile (`eu.`, `us.`, `apac.` or `global.`, from `defaultModel` in
-  `agent-providers/src/providers/default-models.ts`), for every CLI that takes
-  one: left to its own Bedrock default, a CLI picks a US-only model, which a
-  key made in another region is refused. The forms say which model that is.
+  profile, from `defaultModel` in
+  `agent-providers/src/providers/default-models.ts`, for every CLI that takes
+  one: `us.` and `eu.` in those regions, `jp.` in Tokyo, `au.` in Sydney and
+  Melbourne, and `global.` everywhere else, the profiles Pi's and Cline's
+  catalogues list (neither has `apac.` ones for current Claude models). Left
+  to its own Bedrock default, a CLI can pick one a key made in another region
+  is refused (Pi's is a `us.` profile). The forms say which model that is, and
+  the box's login check tries the key on it.
 - On Switch Cloud the box's provider gateway holds the key, and a CLI is
   offered only the model providers it can be pointed at the gateway for, with
   no `baseUrl`. Which those are, per CLI, and box model logins (one model

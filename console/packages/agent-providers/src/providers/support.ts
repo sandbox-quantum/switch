@@ -27,7 +27,7 @@ import { MUSE_BASE_URL_ENV } from '../muse/muse-adapter';
 import { PI_BASE_URL_ENV } from '../pi/extension';
 import { PI_LOGIN_MODEL, PI_LOGIN_PROVIDER } from '../pi/sign-in';
 import { parseVertexLogin, VERTEX_CREDENTIALS_FILE, vertexEnvironment } from '../vertex-login';
-import { defaultModel } from './default-models';
+import { bedrockGeography, defaultModel } from './default-models';
 
 /**
  * What Switch can do for a provider beyond running it: give a machine its
@@ -270,6 +270,11 @@ export const NO_SUPPORT: ProviderSupport = {
  * sends `AWS_BEARER_TOKEN_BEDROCK` as a bearer token to the region's runtime
  * host. On a Switch Cloud box the provider gateway holds the key instead
  * (`gatewayPlanFor`).
+ *
+ * Claude Code picks its own models' geography by region, `apac.` for all of
+ * Asia-Pacific (checked with 2.1.308) where it can't list the account's
+ * inference profiles, as on a box. `ANTHROPIC_BEDROCK_REGION_PREFIX` gives
+ * it the one the login's default model has, for its faster model too.
  */
 export function claudeBedrockEnvironment(credential: string): Record<string, string> {
   const login = parseBedrockLogin(credential);
@@ -279,6 +284,7 @@ export function claudeBedrockEnvironment(credential: string): Record<string, str
     AWS_BEARER_TOKEN_BEDROCK: login.key,
     AWS_REGION: login.region,
     ANTHROPIC_MODEL: login.model ?? defaultModel('amazon-bedrock', login.region),
+    ANTHROPIC_BEDROCK_REGION_PREFIX: bedrockGeography(login.region),
   };
 }
 
@@ -448,10 +454,11 @@ function only(
 
 /**
  * The model a login names, or for a Bedrock login that names none the
- * region's usual Claude inference profile (`eu.`, `us.`, `apac.`, `global.`):
- * a CLI left to its own Bedrock default picks a US-only model, which a key
- * made in another region is refused. Undefined for any other login naming
- * none, which keeps the CLI's own default.
+ * region's Claude inference profile (`defaultModel`: `us.`, `eu.`, `jp.`,
+ * `au.` or `global.`): a CLI left to its own Bedrock default can pick one a
+ * key made in another region is refused (Pi's is a `us.` profile), or one
+ * the CLI doesn't list. Undefined for any other login naming none, which
+ * keeps the CLI's own default.
  */
 export function loginModel(login: {
   provider: ModelProvider;
@@ -1069,6 +1076,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'CLAUDE_CODE_USE_BEDROCK',
   'CLAUDE_CODE_SKIP_BEDROCK_AUTH',
   'ANTHROPIC_BEDROCK_BASE_URL',
+  'ANTHROPIC_BEDROCK_REGION_PREFIX',
   'AWS_ENDPOINT_URL_BEDROCK_RUNTIME',
   'AWS_EC2_METADATA_DISABLED',
   'AWS_BEDROCK_FORCE_HTTP1',
