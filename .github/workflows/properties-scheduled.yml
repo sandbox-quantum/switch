@@ -101,6 +101,7 @@ jobs:
           - hosted_rollout_machine
           - hosted_update_machine
           - lease_presence_machine
+          - org_lifecycle_machine
           - ownership_machine
           - refresh
           - revocation
