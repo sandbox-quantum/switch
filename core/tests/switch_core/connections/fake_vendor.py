@@ -443,7 +443,7 @@ class FakeOAuthServer:
             client_id=query["client_id"],
             redirect_uri=query["redirect_uri"],
             challenge=query["code_challenge"],
-            scopes=query["scope"].split(),
+            scopes=query.get("scope", "").split(),
             resource=query.get("resource"),
         )
         separator = "&" if "?" in query["redirect_uri"] else "?"
