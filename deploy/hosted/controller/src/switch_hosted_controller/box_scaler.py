@@ -870,6 +870,8 @@ class KubeApi:
             return json.load(r)
 
     def scale(self, namespace: str) -> tuple[int, int]:
+        if not NAMESPACE_RE.fullmatch(namespace):
+            raise ValueError("not a user box namespace")
         s = self._call("GET", f"/apis/apps/v1/namespaces/{namespace}/statefulsets/{BOX}/scale")
         spec = int(s.get("spec", {}).get("replicas") or 0)
         sts = self._call("GET", f"/apis/apps/v1/namespaces/{namespace}/statefulsets/{BOX}")
@@ -880,9 +882,13 @@ class KubeApi:
     def last_template_image(self, namespace: str) -> str | None:
         """The box image in the pod template `scale` last read for this box,
         without another call."""
+        if not NAMESPACE_RE.fullmatch(namespace):
+            raise ValueError("not a user box namespace")
         return self._template_images.get(namespace)
 
     def set_replicas(self, namespace: str, replicas: int) -> None:
+        if not NAMESPACE_RE.fullmatch(namespace):
+            raise ValueError("not a user box namespace")
         self._call(
             "PATCH",
             f"/apis/apps/v1/namespaces/{namespace}/statefulsets/{BOX}/scale",
@@ -1093,7 +1099,11 @@ def _report_missing(
     core: Any, raw: dict[str, Any], reported: dict[str, int] | None, why: str
 ) -> None:
     """One `box_missing` report for this machine at this revision; never raises."""
-    machine_id, revision = str(raw.get("machine_id", "")), raw.get("revision")
+    try:
+        machine_id = str(UUID(str(raw.get("machine_id", ""))))
+    except ValueError:
+        return
+    revision = raw.get("revision")
     if not isinstance(revision, int) or isinstance(revision, bool):
         return
     if reported is not None and reported.get(machine_id) == revision:
@@ -1204,7 +1214,7 @@ class CoreApi:
         start_steps: dict[str, float] | None = None,
     ) -> None:
         self._call(
-            f"/machines/{machine_id}/observation",
+            f"/machines/{UUID(machine_id)}/observation",
             {
                 # Only when reported: a Core without the fields refuses unknown ones.
                 **({"evictions": evictions} if evictions is not None else {}),

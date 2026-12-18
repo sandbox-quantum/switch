@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -102,6 +102,46 @@ describe.skipIf(process.platform === 'win32')('pinnedBinary', () => {
     await expect(resolver(serving(archive))(wrongPath)).rejects.toThrow('has no excli');
   });
 
+  it('refuses a symbolic link at the binary path or along its folders without touching the target', async () => {
+    const outsideDir = join(root, 'outside');
+    await mkdir(outsideDir, { recursive: true });
+    const victim = join(outsideDir, 'excli');
+    await writeFile(victim, 'secret', { mode: 0o600 });
+    await chmod(victim, 0o600);
+
+    const linkedBinaryRelease = join(root, 'release-linked-bin');
+    await mkdir(join(linkedBinaryRelease, 'bin'), { recursive: true });
+    await symlink(victim, join(linkedBinaryRelease, 'bin', 'excli'));
+    const linkedBinaryTar = join(root, 'linked-bin.tar.gz');
+    await promisify(execFile)('tar', ['-czf', linkedBinaryTar, '-C', linkedBinaryRelease, '.']);
+    const linkedBinaryArchive = await readFile(linkedBinaryTar);
+    const linkedBinarySha = createHash('sha256').update(linkedBinaryArchive).digest('hex');
+    const linkedBinaryTool = tool({
+      'linux-x64': { url: URL_, sha256: linkedBinarySha, path: 'bin/excli' },
+    });
+    await expect(resolver(serving(linkedBinaryArchive))(linkedBinaryTool)).rejects.toThrow(
+      'has no bin/excli'
+    );
+    expect((await stat(victim)).mode & 0o777).toBe(0o600);
+    expect(await stat(join(base, 'excli', linkedBinarySha)).catch(() => null)).toBeNull();
+
+    const linkedDirRelease = join(root, 'release-linked-dir');
+    await mkdir(linkedDirRelease, { recursive: true });
+    await symlink(outsideDir, join(linkedDirRelease, 'bin'));
+    const linkedDirTar = join(root, 'linked-dir.tar.gz');
+    await promisify(execFile)('tar', ['-czf', linkedDirTar, '-C', linkedDirRelease, '.']);
+    const linkedDirArchive = await readFile(linkedDirTar);
+    const linkedDirSha = createHash('sha256').update(linkedDirArchive).digest('hex');
+    const linkedDirTool = tool({
+      'linux-x64': { url: URL_, sha256: linkedDirSha, path: 'bin/excli' },
+    });
+    await expect(resolver(serving(linkedDirArchive))(linkedDirTool)).rejects.toThrow(
+      'has no bin/excli'
+    );
+    expect((await stat(victim)).mode & 0o777).toBe(0o600);
+    expect(await stat(join(base, 'excli', linkedDirSha)).catch(() => null)).toBeNull();
+  });
+
   it('names the host and the network cause when the download cannot connect', async () => {
     const pinned = tool({ 'linux-x64': { url: URL_, sha256, path: 'bin/excli' } });
     const cause = Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' });
@@ -120,6 +160,13 @@ describe('fetchFailure', () => {
     proxy.username = 'user';
     proxy.password = 'placeholder';
     const cause = new Error(`connect to ${proxy.href.replace(/\/$/, '')} refused`);
+    expect(fetchFailure(new TypeError('fetch failed', { cause }))).toBe(
+      'fetch failed (connect to http://proxy.test:3128 refused)'
+    );
+  });
+
+  it('cuts a login whose password contains @ out of any URL the error names', () => {
+    const cause = new Error('connect to http://user:my@secret@proxy.test:3128 refused');
     expect(fetchFailure(new TypeError('fetch failed', { cause }))).toBe(
       'fetch failed (connect to http://proxy.test:3128 refused)'
     );

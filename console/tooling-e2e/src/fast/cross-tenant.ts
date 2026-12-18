@@ -87,7 +87,7 @@ export async function otherTenantAndProber(
     owner.deleteAgentByName(agent.name)
   );
   const room = await owner.createRoom({
-    name: names.name('their-room'),
+    name: names.name('room'),
     description: `Switch end-to-end harness, another workspace's room (run ${names.runId}).`,
     bridgeId: null,
     agentNames: [agent.name],

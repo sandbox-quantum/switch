@@ -49,7 +49,7 @@ run "rendered_permissions" {
   command = apply
   assert {
     condition = alltrue([for statement in jsondecode(aws_iam_role_policy.controller.policy).Statement :
-      statement.Condition.Null[startswith(statement.Sid, "CreateManaged") || statement.Sid == "TagOnCreate" ? "aws:RequestTag/switch:machine-id" : "ec2:ResourceTag/switch:machine-id"] == "false"
+      statement.Condition.Null[startswith(statement.Sid, "CreateManaged") || statement.Sid == "TagOnCreate" ? "aws:RequestTag/switch:machine-id" : "aws:ResourceTag/switch:machine-id"] == "false"
       if contains(["CreateManagedLaunchResources", "CreateManagedNetworkInterface", "CreateManagedRoot", "CreateManagedData", "TagOnCreate", "ManageOwned", "PreserveAttachedData"], statement.Sid)
     ]) && length([for statement in jsondecode(aws_iam_role_policy.controller.policy).Statement : statement if contains(["CreateManagedLaunchResources", "CreateManagedNetworkInterface", "CreateManagedRoot", "CreateManagedData", "TagOnCreate", "ManageOwned", "PreserveAttachedData"], statement.Sid)]) == 7
     error_message = "Managed resources must carry a machine id tag."
@@ -72,7 +72,7 @@ run "rendered_permissions" {
   }
   assert {
     condition = alltrue([for statement in jsondecode(aws_iam_role_policy.controller.policy).Statement :
-      statement.Condition.StringEquals["ec2:ResourceTag/switch:managed-by"] == "switch-hosted-controller"
+      statement.Condition.StringEquals["aws:ResourceTag/switch:managed-by"] == "switch-hosted-controller"
       if contains(["ManageOwned", "PreserveAttachedData"], statement.Sid)
     ])
     error_message = "Lifecycle permissions require the full controller ownership marker."
