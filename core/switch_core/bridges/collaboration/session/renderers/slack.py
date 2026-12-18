@@ -280,7 +280,7 @@ _STOP_LABEL = "Stop"
 # The header of a status left behind on an earlier post: the live one is under
 # the agent's latest.
 _LEFT_HEADER = "Continuing below"
-_LEFT_TITLE = "Replying"
+_LEFT_TITLE = "Replying…"
 
 _DANGEROUS = {"decline", "cancel"}
 
@@ -1383,18 +1383,11 @@ def render_left_status(
     """
     if _live(items, turn):
         return SlackMessage(
-            text=_LEFT_HEADER,
+            text=_LEFT_TITLE,
             blocks=[
                 {
-                    "type": "plan",
-                    "title": _LEFT_TITLE,
-                    "tasks": [
-                        {
-                            "task_id": "continuing-below",
-                            "title": _LEFT_HEADER,
-                            "status": "in_progress",
-                        }
-                    ],
+                    "type": "context",
+                    "elements": [{"type": "mrkdwn", "text": _LEFT_TITLE}],
                 }
             ],
         )
