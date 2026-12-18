@@ -12,7 +12,13 @@ import { Transform, type TransformCallback } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Logger } from '../log';
 import { ChatgptRefreshRefused } from './chatgpt-tokens';
-import { isBedrockRegion, isMantleRegion, isVertexRegion, VERTEX_GLOBAL } from './cloud-regions';
+import {
+  isBedrockRegion,
+  isMantleRegion,
+  isVertexRegion,
+  VERTEX_GLOBAL,
+  VERTEX_MULTI_REGIONS,
+} from './cloud-regions';
 import { proxiedUpstreamSend } from './proxy-transport';
 import { TokenRefused } from './vertex-tokens';
 
@@ -428,7 +434,8 @@ const PROVIDER_HOSTS: Record<
 /**
  * The only upstream a provider's route may name: https, on that provider's
  * host, with no port, path or user. For Vertex, the host of the login's own
- * region (`VERTEX_REGIONS`), and the global host for `global`; for Bedrock,
+ * region (`VERTEX_REGIONS`), the multi-region's for `us` and `eu`
+ * (`VERTEX_MULTI_REGIONS`), and the global host for `global`; for Bedrock,
  * the runtime host of the login's own region (`BEDROCK_REGIONS`), and for
  * Bedrock Mantle its Mantle host (`MANTLE_REGIONS`).
  */
@@ -451,6 +458,8 @@ export function upstreamFor(
   if (!where?.project) throw new Error('A Vertex route needs its project and region.');
   if (!isVertexRegion(where.region)) throw new Error('This is not a Vertex AI region.');
   if (where.region === VERTEX_GLOBAL) return 'https://aiplatform.googleapis.com';
+  if (VERTEX_MULTI_REGIONS.includes(where.region))
+    return `https://aiplatform.${where.region}.rep.googleapis.com`;
   return `https://${where.region}-aiplatform.googleapis.com`;
 }
 

@@ -1640,12 +1640,17 @@ def test_the_ai_providers_part_holds_every_region_the_gateway_may_call_and_no_ot
     bedrock = {f"bedrock-runtime.{r}.amazonaws.com" for r in _ts_regions("BEDROCK_REGIONS")}
     mantle = {f"bedrock-mantle.{r}.api.aws" for r in _ts_regions("MANTLE_REGIONS")}
     vertex = {f"{r}-aiplatform.googleapis.com" for r in _ts_regions("VERTEX_REGIONS")}
+    vertex_multi = {
+        f"aiplatform.{r}.rep.googleapis.com" for r in _ts_regions("VERTEX_MULTI_REGIONS")
+    }
     part = set(PARTS["ai-providers"])
     assert len(PARTS["ai-providers"]) == len(part)
     assert {h for h in part if h.startswith("bedrock-runtime.")} == bedrock
     assert {h for h in part if h.startswith("bedrock-mantle.")} == mantle
     assert set(_ts_regions("MANTLE_REGIONS")) <= set(_ts_regions("BEDROCK_REGIONS"))
     assert {h for h in part if h.endswith("-aiplatform.googleapis.com")} == vertex
+    assert {h for h in part if h.endswith(".rep.googleapis.com")} == vertex_multi
+    assert vertex_multi == {"aiplatform.us.rep.googleapis.com", "aiplatform.eu.rep.googleapis.com"}
     assert set(_GATEWAY_HOSTS) <= part
     assert all(not h.startswith("*") and not h.startswith(".") for h in part)  # never a wildcard
 
@@ -1666,6 +1671,7 @@ def test_only_the_controllers_login_reaches_the_new_model_hosts():
             if box.open_web:
                 assert host in reached(files, "ai_ada")
     assert "europe-west1-aiplatform.googleapis.com" in new
+    assert "aiplatform.eu.rep.googleapis.com" in new
     assert "bedrock-runtime.eu-central-1.amazonaws.com" in new
     assert "bedrock-mantle.eu-west-1.api.aws" in new
 

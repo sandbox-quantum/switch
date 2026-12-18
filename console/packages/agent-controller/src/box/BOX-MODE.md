@@ -88,7 +88,8 @@ Each item below is gated on box mode, with a test for box on and one showing box
   `CLAUDE_CODE_SKIP_BEDROCK_AUTH=1`, its token in the path as for Vertex AI. On a person's own computer or a device
   the same login sets `AWS_BEARER_TOKEN_BEDROCK` and `AWS_REGION`.
 - The gateway's Bedrock and Vertex AI calls go to the host of the login's own region (and, for Vertex AI, its own
-  project), from the region lists in `cloud-regions.ts`; a region not in them is refused.
+  project), from the region lists in `cloud-regions.ts`; a region not in them is refused. Vertex AI's `us` and `eu`
+  multi-regions have hosts of their own (`aiplatform.us.rep.googleapis.com`, `aiplatform.eu.rep.googleapis.com`).
 - Box model logins, with `additional_agent_providers` on. A person gives a model login once, on the box's AI providers
   page (Model logins), and every provider on the box that can use that model provider and has no login of its own
   signs in with it; its row says it uses the box's login. A provider's own login wins. Where more than one box model

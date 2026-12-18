@@ -967,6 +967,71 @@ describe('Gemini on Vertex AI', () => {
   });
 });
 
+describe('Claude on a Vertex AI multi-region', () => {
+  function multiRegion(region: 'us' | 'eu'): GatewayRoute {
+    return {
+      ...vertexRoute(),
+      upstream: `https://aiplatform.${region}.rep.googleapis.com`,
+      vertex: { project: 'p1', region },
+    };
+  }
+
+  it.each(['us', 'eu'] as const)(
+    'forwards Claude Code’s calls at %s to that multi-region’s own host',
+    async (region) => {
+      const host = `https://aiplatform.${region}.rep.googleapis.com`;
+      expect(upstreamFor('vertex', { project: 'p1', region })).toBe(host);
+      const token = gateway.mint('agent-v', multiRegion(region));
+      const base = `/v1/projects/p1/locations/${region}/publishers/anthropic/models/claude-sonnet-5`;
+      for (const method of ['streamRawPredict', 'rawPredict', 'countTokens'])
+        expect(
+          (await call(baseUrlWithToken(gateway.endpoint, token), `${base}:${method}`)).status,
+          method
+        ).toBe(200);
+      expect(chosen.map(String)).toEqual(
+        ['streamRawPredict', 'rawPredict', 'countTokens'].map((m) => `${host}${base}:${m}`)
+      );
+      expect(upstream.seen[0]!.headers.authorization).toBe('Bearer fake-google-access-token');
+    }
+  );
+
+  it('refuses another location in the path, and another host for the login', async () => {
+    const token = gateway.mint('agent-v', multiRegion('eu'));
+    const base = baseUrlWithToken(gateway.endpoint, token);
+    for (const location of ['us', 'global', 'europe-west1', 'EU', 'eu.rep'])
+      expect(
+        (
+          await call(
+            base,
+            `/v1/projects/p1/locations/${location}/publishers/anthropic/models/claude-sonnet-5:rawPredict`
+          )
+        ).status,
+        location
+      ).toBe(403);
+    expect(upstream.seen).toEqual([]);
+    for (const upstreamHost of [
+      'https://aiplatform.us.rep.googleapis.com',
+      'https://eu-aiplatform.googleapis.com',
+      'https://aiplatform.eu.rep.googleapis.com.attacker.example',
+      VERTEX_GLOBAL,
+    ])
+      expect(
+        () => gateway.mint('agent-w', { ...multiRegion('eu'), upstream: upstreamHost }),
+        upstreamHost
+      ).toThrow('only to its own API host');
+    for (const region of ['asia', 'US', 'eu.rep'])
+      expect(
+        () =>
+          gateway.mint('agent-w', {
+            ...vertexRoute(),
+            upstream: `https://aiplatform.${region}.rep.googleapis.com`,
+            vertex: { project: 'p1', region },
+          }),
+        region
+      ).toThrow('not a Vertex AI region');
+  });
+});
+
 describe('Amazon Bedrock on a Bedrock API key', () => {
   const KEY = 'ABSK-REAL-BEDROCK-KEY-OF-AGENT';
   const EU = 'https://bedrock-runtime.eu-central-1.amazonaws.com';
