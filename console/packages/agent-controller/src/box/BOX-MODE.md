@@ -62,7 +62,7 @@ Each item below is gated on box mode, with a test for box on and one showing box
   | CLI | Anthropic | OpenAI | Gemini API | Vertex AI Claude | Vertex AI Gemini | Bedrock | xAI | OpenRouter | Groq |
   |---|---|---|---|---|---|---|---|---|---|
   | Claude Code | yes | | | yes | | yes | | | |
-  | Goose | yes | yes | yes | | | yes | yes | yes | yes |
+  | Goose | yes | yes | yes | | | yes, not Mantle models | yes | yes | yes |
   | Pi | yes | yes | yes | | yes | yes | yes | yes | yes |
   | Qwen Code | yes | yes | yes | | | Mantle regions only | yes | yes | yes |
   | Cline | yes | yes | yes | | | yes | yes | yes | yes |
@@ -73,7 +73,10 @@ Each item below is gated on box mode, with a test for box on and one showing box
     flag on.
   - Antigravity's own Vertex AI login is offered on every server, its box model login only with the flag on, and
     either only to a box whose controller reports `provider.antigravity_vertex` (below).
-  - Goose has no Vertex AI host setting and mints its own Google token, so it gets no Vertex AI.
+  - Goose has no Vertex AI host setting and mints its own Google token, so it gets no Vertex AI. On Bedrock it calls
+    OpenAI's GPT models and Gemma 4 through Bedrock's Mantle API at `bedrock-mantle.<region>.api.aws`, with no setting
+    to point it elsewhere, so a Goose login on one of those models is refused with the reason
+    (`gooseCallsMantle` in `support.ts`).
   - Qwen Code takes a Vertex AI token only from a token exchange, which the gateway doesn't serve, so it gets no
     Vertex AI. Neither does Cline: its Claude on Vertex AI needs that exchange too, and though its Gemini there could
     reach the gateway with a key, a Vertex AI login doesn't say which of the two it is for, so Cline is offered no

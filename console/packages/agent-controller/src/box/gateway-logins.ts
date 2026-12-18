@@ -2,6 +2,7 @@ import {
   antigravityGatewayEnvironment,
   bedrockModelBoxRefusal,
   boxLoginMode,
+  boxLoginRefusal,
   defaultModel,
   type GoogleCredentials,
   isApplicationProfileArn,
@@ -388,6 +389,7 @@ function modelKeyPlan(login: GivenLogin, caches: LoginCaches): GatewayPlan | nul
     return null;
   const key = parseModelKeyLogin(login.credential);
   if (key.baseUrl !== undefined || !box.modelProviders.includes(key.provider)) return null;
+  if (boxLoginRefusal(runtime, login) !== null) return null;
   const route = modelKeyRoute(login, key, caches);
   if (!route) return null;
   const project = key.provider === 'vertex' ? key.project : undefined;

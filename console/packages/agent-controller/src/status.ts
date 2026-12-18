@@ -7,6 +7,7 @@ import {
   findOnPath,
   keepsSignInFiles,
   modelProviderLabel,
+  PROVIDER_RUNTIMES,
   type ProviderReadiness,
   providerRuntime,
   providerUnsupportedReason,
@@ -371,7 +372,10 @@ function due(entry: ProviderEntry | undefined, now: number): boolean {
 export function unusableLoginMessage(
   login: Pick<GivenLogin, 'provider' | 'kind' | 'credential'>
 ): string {
-  const refusal = boxLoginRefusal(login);
+  const refusal = boxLoginRefusal(
+    PROVIDER_RUNTIMES.find((runtime) => runtime.id === login.provider) ?? null,
+    login
+  );
   if (refusal) return refusal;
   if (login.provider === 'codex' && login.kind === 'auth-json')
     return 'Switch Cloud uses a Codex sign-in file only when it holds a ChatGPT sign-in (from `codex login`). Sign Codex in with the browser, or add an OpenAI API key.';

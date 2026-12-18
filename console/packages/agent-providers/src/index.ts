@@ -348,6 +348,7 @@ export {
   boxLoginMode,
   boxLoginRefusal,
   claudeBedrockEnvironment,
+  gooseCallsMantle,
   keepsSignInFiles,
   loginVariables,
   mantleModelId,

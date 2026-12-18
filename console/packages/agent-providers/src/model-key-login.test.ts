@@ -14,9 +14,11 @@ import { PI_LOGIN_MODEL, PI_LOGIN_PROVIDER } from './pi/sign-in';
 import { defaultModel } from './providers/default-models';
 import { providerRuntime } from './providers/registry';
 import {
+  boxLoginRefusal,
   CLINE_SUPPORT,
   claudeBedrockEnvironment,
   GOOSE_SUPPORT,
+  gooseCallsMantle,
   PI_SUPPORT,
   QWEN_SUPPORT,
 } from './providers/support';
@@ -375,6 +377,41 @@ describe("each CLI's variables for a model provider key", () => {
       defaultModel('amazon-bedrock', 'eu-central-1')
     );
     expect(onBox('amazon-bedrock', 'eu-central-1').GOOSE_MODEL).not.toBe('');
+  });
+
+  it('Goose on a box: refuses a Bedrock model it would call past the gateway, on Mantle', () => {
+    for (const model of [
+      'openai.gpt-5.5',
+      'openai.gpt-5.6-terra',
+      'openai.gpt-5.5-high',
+      'gpt-5.4',
+      'gpt-4o',
+      'google.gemma-4-31b',
+    ])
+      expect(gooseCallsMantle(model), model).toBe(true);
+    for (const model of [
+      'eu.anthropic.claude-opus-5-5',
+      'openai.gpt-oss-120b-1:0',
+      'google.gemma-3-27b-it',
+      'arn:aws:bedrock:eu-west-1:111122223333:application-inference-profile/abc123',
+    ])
+      expect(gooseCallsMantle(model), model).toBe(false);
+    const bedrock = (provider: string, model: string) =>
+      given(provider, { provider: 'amazon-bedrock', key: KEY, model, region: 'eu-west-1' });
+    expect(boxLoginRefusal(GOOSE_SUPPORT, bedrock('goose', 'openai.gpt-5.5'))).toMatch(
+      /Goose calls openai\.gpt-5\.5 through Bedrock's Mantle API/
+    );
+    expect(
+      boxLoginRefusal(GOOSE_SUPPORT, bedrock('goose', 'eu.anthropic.claude-opus-5-5'))
+    ).toBeNull();
+    // Only Goose sends them past the gateway, and only for Bedrock.
+    expect(boxLoginRefusal(PI_SUPPORT, bedrock('pi', 'openai.gpt-5.5'))).toBeNull();
+    expect(
+      boxLoginRefusal(
+        GOOSE_SUPPORT,
+        given('goose', { provider: 'openai', key: KEY, model: 'gpt-5.5' })
+      )
+    ).toBeNull();
   });
 
   it('says a model provider a CLI takes nowhere is taken nowhere, not only on a box', () => {

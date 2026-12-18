@@ -1313,6 +1313,19 @@ describe('ProviderStatuses with logins given to the machine', () => {
           }),
         })
       ).toMatch(/must be an application inference profile's/);
+      expect(
+        unusableLoginMessage({
+          provider: 'goose',
+          kind: 'model-key',
+          credential: JSON.stringify({
+            v: 1,
+            provider: 'amazon-bedrock',
+            key: 'ABSK-not-a-key',
+            region: 'eu-west-1',
+            model: 'openai.gpt-5.5',
+          }),
+        })
+      ).toMatch(/Goose calls openai\.gpt-5\.5 through Bedrock's Mantle API/);
       // A routable ARN, or a login that can't be read, gets the kind's own words.
       for (const credential of [bedrock(arn('eu-west-1')), '{not json'])
         expect(unusableLoginMessage({ provider: 'claude', kind: 'bedrock', credential })).toMatch(

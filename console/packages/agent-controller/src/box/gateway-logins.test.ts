@@ -971,3 +971,29 @@ describe('Claude Code on Amazon Bedrock on a box', () => {
     ).toBeNull();
   });
 });
+
+describe('Goose on a Bedrock model it calls on Mantle', () => {
+  const bedrock = (provider: string, model: string) =>
+    login({
+      provider,
+      kind: 'model-key',
+      credential: modelKeyLoginCredential({
+        provider: 'amazon-bedrock',
+        key: 'k',
+        region: 'eu-west-1',
+        model,
+      }),
+    });
+
+  it('is not fronted: Goose would call Mantle past the gateway', () => {
+    for (const model of ['openai.gpt-5.5', 'gpt-5.4-high', 'google.gemma-4-31b'])
+      expect(gatewayPlanFor(bedrock('goose', model), quietCache()), model).toBeNull();
+    expect(
+      gatewayPlanFor(bedrock('goose', 'eu.anthropic.claude-sonnet-5'), quietCache())
+    ).not.toBeNull();
+  });
+
+  it('is still fronted for a CLI that calls it through the runtime', () => {
+    expect(gatewayPlanFor(bedrock('pi', 'openai.gpt-5.5'), quietCache())).not.toBeNull();
+  });
+});
