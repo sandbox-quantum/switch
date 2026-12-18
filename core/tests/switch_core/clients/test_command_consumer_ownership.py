@@ -106,7 +106,7 @@ async def _process(
         media_store=MediaStore(),
         listener=listener,
         invites=InviteBus(),
-        ephemeral=EphemeralBus(),
+        ephemeral=EphemeralBus.local_only(),
         room_cache=RoomDeliveryCache(
             session_factory=session_factory,
             message_store=MessageStore(),

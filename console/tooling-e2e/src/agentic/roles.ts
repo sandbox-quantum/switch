@@ -1,24 +1,36 @@
 import type { ModelClient } from './model.ts';
-import type { AgenticScenario } from './scenario-file.ts';
+import type { AgenticScenario, HumanSpec } from './scenario-file.ts';
 
 /**
  * The two model roles around the agent under test.
  *
- * The driver plays the human: given the scenario and the conversation so far,
- * it writes the human's next message, or says it is done. The judge reads the
- * finished conversation and grades it against the scenario's rubric, one
+ * The driver plays a human: given the persona, goal, and the conversation so
+ * far, it writes the human's next message, or says it is done. The judge reads
+ * the finished conversation and grades it against the scenario's rubric, one
  * criterion at a time. Neither sees the other's prompt, and the judge never
  * sees the persona: it grades what was said, not what was meant.
  */
 
 /**
  * One message in the conversation. `channel` is a message posted to the
- * channel without addressing the agent (a scenario's setup messages): part of
+ * channel without addressing an agent (a scenario's setup messages): part of
  * what the agent could read, not something it was asked.
  */
 export interface Turn {
   from: 'human' | 'agent' | 'channel';
   text: string;
+  /** Logical speaker id (e.g. 'human', 'alice', 'agent', 'planner'). */
+  speaker?: string;
+  /** Logical room id (e.g. 'default', 'public-room'). */
+  room?: string;
+  /** Logical target agent id when this message explicitly @-addressed an agent. */
+  addressed?: string | null;
+  /** Platform post ids backing this turn (used to reconcile out-of-window posts). */
+  postIds?: string[];
+  /** Individual post texts when multiple posts were grouped into one turn. */
+  posts?: string[];
+  /** Epoch ms timestamp of this turn (used to order reconciled out-of-window posts). */
+  timestampMs?: number;
 }
 
 const LABEL: Record<Turn['from'], string> = {
@@ -51,8 +63,25 @@ Answer with JSON only, no prose and no code fence, in exactly this shape:
 {"verdicts": [{"id": "<criterion id>", "pass": true, "reason": "<one sentence>"}]}
 with one entry per criterion, in the order given.`;
 
+function turnLabel(turn: Turn): string {
+  const isCustomSpeaker =
+    turn.speaker !== undefined &&
+    !(turn.from === 'human' && turn.speaker === 'human') &&
+    !(turn.from === 'agent' && turn.speaker === 'agent');
+  const base = isCustomSpeaker
+    ? turn.from === 'human'
+      ? turn.addressed
+        ? `${turn.speaker}, to ${turn.addressed}`
+        : `${turn.speaker}, unaddressed`
+      : turn.from === 'agent'
+        ? `agent ${turn.speaker}`
+        : LABEL[turn.from]
+    : LABEL[turn.from];
+  return turn.room !== undefined && turn.room !== 'default' ? `${base} in ${turn.room}` : base;
+}
+
 export function transcriptText(turns: readonly Turn[]): string {
-  return turns.map((turn) => `[${LABEL[turn.from]}] ${turn.text}`).join('\n\n');
+  return turns.map((turn) => `[${turnLabel(turn)}] ${turn.text}`).join('\n\n');
 }
 
 export function driverPrompt(scenario: AgenticScenario, turns: readonly Turn[]): string {
@@ -65,9 +94,27 @@ export function driverPrompt(scenario: AgenticScenario, turns: readonly Turn[]):
   ].join('\n\n');
 }
 
-export function judgePrompt(scenario: AgenticScenario, turns: readonly Turn[]): string {
+export function actorDriverPrompt(
+  actor: HumanSpec,
+  maxTurns: number,
+  sentByActor: number,
+  turns: readonly Turn[]
+): string {
   return [
-    `What the human wanted:\n${scenario.goal}`,
+    `Who you are:\n${actor.persona}`,
+    `Your goal:\n${actor.goal}`,
+    `The conversation so far:\n${transcriptText(turns)}`,
+    `You have sent ${sentByActor} of at most ${maxTurns} messages. Write your next message, or ${DONE}.`,
+  ].join('\n\n');
+}
+
+export function judgePrompt(scenario: AgenticScenario, turns: readonly Turn[]): string {
+  const goalSummary =
+    scenario.humans.length > 0
+      ? scenario.humans.map((h) => `- ${h.id} (${h.role}): ${h.goal}`).join('\n')
+      : scenario.goal;
+  return [
+    `What the human wanted:\n${goalSummary}`,
     `Criteria:\n${scenario.rubric.map((item) => `- ${item.id}: ${item.criterion}`).join('\n')}`,
     `Transcript:\n${transcriptText(turns)}`,
   ].join('\n\n');
@@ -85,6 +132,25 @@ export async function driverTurn(
     maxUsd,
     system: DRIVER_SYSTEM,
     prompt: driverPrompt(scenario, turns),
+  });
+  const message = answer.text.replace(/^["“]|["”]$/g, '').trim();
+  return { message: message === DONE || message === '' ? null : message, costUsd: answer.costUsd };
+}
+
+export async function actorDriverTurn(
+  client: ModelClient,
+  model: string,
+  maxUsd: number,
+  actor: HumanSpec,
+  maxTurns: number,
+  sentByActor: number,
+  turns: readonly Turn[]
+): Promise<{ message: string | null; costUsd: number }> {
+  const answer = await client.ask({
+    model,
+    maxUsd,
+    system: DRIVER_SYSTEM,
+    prompt: actorDriverPrompt(actor, maxTurns, sentByActor, turns),
   });
   const message = answer.text.replace(/^["“]|["”]$/g, '').trim();
   return { message: message === DONE || message === '' ? null : message, costUsd: answer.costUsd };

@@ -14,6 +14,7 @@ import {
   boxLoginNote,
   boxModelLogins,
   boxModelLoginsOffered,
+  boxModelLoginNote,
   boxModelProviders,
   fittingBoxLogins,
   ownLogins,
@@ -52,7 +53,7 @@ import {
   offeredAgentProviders,
   providerDisplayName,
   providerSupport,
-  providerSupportOn,
+  providerSupportOnMachine,
 } from '@shared/core/providers/agent-provider-registry';
 
 /**
@@ -212,6 +213,7 @@ function MachineModelLogins({
           serverId={serverId}
           machine={machine}
           modelProviders={modelProviders}
+          note={boxModelLoginNote(candidates.map((candidate) => candidate.support))}
           onClose={onClose}
           ready={ready}
         />
@@ -243,7 +245,7 @@ export function boxLoginCandidates(
     return {
       id: provider.id,
       name: providerDisplayName(provider.id) ?? provider.id,
-      support: providerSupportOn(provider.id, flags),
+      support: providerSupportOnMachine(machine, provider.id, flags),
       ownLogin: given.includes(provider.id),
       report: reported ? boxLoginReport(reported) : null,
     };
@@ -300,15 +302,17 @@ export function providerRow(
   const known = isValidProviderId(provider.provider) ? provider.provider : null;
   const installed = provider.problem !== 'not installed';
   // Cursor's or Antigravity's sign-in Switch Cloud keeps itself: removed by signing it out there.
+  // Not a box model login it runs on, which signing out there leaves in place.
   const keptOnDevice =
     machine.cloud &&
     installed &&
     provider.ready &&
+    provider.authSource === 'local' &&
     keptOnCloudDevice(providerSupport(provider.provider));
   // The box login the machine reported it runs on, past one it refused; the first that fits until it has.
   const boxLogin = boxLoginInUse(
     fittingBoxLogins(
-      providerSupportOn(provider.provider, flags),
+      providerSupportOnMachine(machine, provider.provider, flags),
       boxLogins,
       given.includes(provider.provider)
     ),
@@ -350,9 +354,11 @@ export function providerRow(
       !given.includes(provider.provider) &&
       machine.acceptsLogins &&
       machineLoginKinds(machine, known, flags).kinds.length > 0,
+    givesOwnLogin: onBoxLogin,
     // Not installed too: a CLI installed since is found at once rather than at the next check.
     canRecheck: known !== null,
     canRemove: known !== null && (given.includes(provider.provider) || keptOnDevice),
+    removesGivenOnly: given.includes(provider.provider) && keptOnDevice,
   };
 }
 

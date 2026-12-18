@@ -724,7 +724,8 @@ switchCore:
   # Droid, Cline, Junie, Hermes Agent), grok_build (the cursor provider as
   # Grok Build, which Cursor became), skills (the skills Library and attaching
   # skills to agents), custom_connectors (people add their own remote MCP
-  # servers as connectors) and hosted_awake_budgets (hosted agents v2).
+  # servers as connectors), agent_secrets (people give their agents secrets
+  # sealed in Switch Console) and hosted_awake_budgets (hosted agents v2).
   # agent_chats, group_chats, agent_management, service_connections,
   # follow_the_conversation, decision_routing, switch_buddy,
   # buddy_slack_handoff, organization_connector_apps and gateway_chats are
@@ -750,6 +751,46 @@ switchCore:
     maxTotalBytes: ""
     maxExtraFiles: ""
     maxSkillsPerAgent: ""
+    # Optional S3 object storage for skill files (`skill_blobs`).
+    # Off (`mode: database`) by default: skill files stay inline in Postgres and
+    # no S3 client or credentials are wired.
+    #
+    # Use one bucket and prefix per environment — never share a bucket and prefix
+    # across environments (e.g. staging and production), or `switch-skill-storage
+    # sweep` in one environment can delete another environment's objects.
+    #
+    # Authentication uses the standard AWS SDK credential chain (for example IRSA
+    # on `switchCore.serviceAccount.annotations`). Setting `credentialsSecret`
+    # injects static AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY via secretKeyRef;
+    # static keys override IRSA and are refused when combined with the IRSA
+    # annotation on switchCore.serviceAccount.
+    storage:
+      # "database" (default) or "s3".
+      mode: database
+      s3:
+        # Required when mode is "s3". Use a dedicated bucket per environment.
+        bucket: ""
+        # Optional key prefix (no leading "/", no "//", no ".."). Recommended
+        # so `switch-skill-storage sweep` stays scoped to one environment.
+        prefix: ""
+        # Optional AWS region (falls back to AWS_REGION / AWS_DEFAULT_REGION).
+        region: ""
+        # Optional custom S3-compatible endpoint URL (e.g. MinIO, R2, Ceph).
+        endpointUrl: ""
+        # Optional addressing style: "auto", "path", or "virtual".
+        addressingStyle: ""
+        # Allow a plain http:// endpointUrl on non-loopback hosts (dev only).
+        allowInsecureEndpoint: false
+        # Optional AWS KMS key ID/ARN for SSE-KMS on uploaded skill objects.
+        kmsKeyId: ""
+        # Optional in-process verified blob LRU cache size in bytes (empty uses
+        # switch-core's default; 0 disables the cache).
+        cacheMaxBytes: ""
+        # Optional existing Secret with keys AWS_ACCESS_KEY_ID,
+        # AWS_SECRET_ACCESS_KEY (and optional AWS_SESSION_TOKEN) read via
+        # secretKeyRef. Static keys override IRSA and cannot be combined with
+        # the eks.amazonaws.com/role-arn annotation on switchCore.serviceAccount.
+        credentialsSecret: ""
   # Catalog services turned off on this server, each with the reason people
   # see (DISABLED_SERVICES), e.g. {"google-workspace": "Paused while we review
   # access."}. An empty reason shows "Switched off on this server." People

@@ -23,6 +23,7 @@ function controller(patch: Partial<ManagementController> & { id: string }): Mana
     platform: null,
     version: null,
     browserSignIn: false,
+    deliversSecrets: false,
     connection: null,
     release: null,
     report: null,
@@ -272,6 +273,21 @@ describe('ownedMachines', () => {
     expect(box!.modelLogins).toBe(true);
     expect(other!.modelLogins).toBe(false);
     expect(older!.modelLogins).toBeUndefined();
+  });
+
+  it('says a box runs Antigravity on Vertex AI only where the server says so', () => {
+    const local = { thisComputer: null, sshHosts: [] };
+    const [box, other, older] = ownedMachines(
+      [
+        controller({ id: 'box', kind: 'ec2', antigravityVertex: true }),
+        controller({ id: 'other', kind: 'ec2', antigravityVertex: false }),
+        controller({ id: 'older', kind: 'ec2', antigravityVertex: null }),
+      ],
+      local
+    );
+    expect(box!.antigravityVertex).toBe(true);
+    expect(other!.antigravityVertex).toBe(false);
+    expect(older!.antigravityVertex).toBeUndefined();
   });
 
   it('shows the cloud machine as Switch Cloud, whatever an older server named it', () => {

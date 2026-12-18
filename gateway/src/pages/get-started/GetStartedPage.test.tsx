@@ -490,13 +490,55 @@ describe("GetStartedPage", () => {
     );
   });
 
-  it("gives Claude a Vertex AI login from a picked Google credential", async () => {
+  it("offers Claude's Vertex AI login both ways, and gives a pasted service account key", async () => {
     onboarding.giveMachineLogin.mockResolvedValue("op1");
     onboarding.loginOutcome.mockResolvedValue({ state: "pending" });
     renderPage();
     await screen.findByText(PROVIDER_ASK);
     fireEvent.click(screen.getByRole("button", { name: /Claude/, pressed: false }));
     fireEvent.click(screen.getByRole("button", { name: "Vertex AI" }));
+    const sources = screen.getByRole("group", { name: "Google credential" });
+    expect(within(sources).getAllByRole("button").map((each) => each.textContent)).toEqual([
+      "Service account key (recommended)",
+      "Your Google Cloud sign-in",
+    ]);
+    expect(screen.getByText(/roles\/aiplatform\.user/)).toBeTruthy();
+    expect(screen.queryByText(/all of your Google Cloud access/)).toBeNull();
+    fireEvent.change(screen.getByLabelText("Google Cloud project"), {
+      target: { value: "my-project" },
+    });
+    const key = {
+      type: "service_account",
+      client_email: "vertex@my-project.iam.gserviceaccount.com",
+      private_key: "not-a-real-key",
+    };
+    fireEvent.change(screen.getByLabelText("Service account key"), {
+      target: { value: JSON.stringify(key) },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start with Claude Code" }));
+    await waitFor(() => expect(onboarding.giveMachineLogin).toHaveBeenCalled());
+    const login = onboarding.giveMachineLogin.mock.calls[0]![2] as { kind: string; credential: string };
+    expect(login.kind).toBe("vertex");
+    expect(JSON.parse(login.credential)).toEqual({
+      v: 1,
+      project: "my-project",
+      region: "global",
+      credentials: key,
+    });
+  });
+
+  it("gives Claude a Vertex AI login from the person's own Google sign-in, picked, and says what it gives", async () => {
+    onboarding.giveMachineLogin.mockResolvedValue("op1");
+    onboarding.loginOutcome.mockResolvedValue({ state: "pending" });
+    renderPage();
+    await screen.findByText(PROVIDER_ASK);
+    fireEvent.click(screen.getByRole("button", { name: /Claude/, pressed: false }));
+    fireEvent.click(screen.getByRole("button", { name: "Vertex AI" }));
+    fireEvent.click(screen.getByRole("button", { name: "Your Google Cloud sign-in" }));
+    expect(screen.getByRole("note").textContent).toContain(
+      "This gives the device all of your Google Cloud access",
+    );
+    expect(screen.getByText(/application_default_credentials\.json/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Google Cloud project"), {
       target: { value: "my-project" },
     });
@@ -506,7 +548,7 @@ describe("GetStartedPage", () => {
       client_secret: "b",
       refresh_token: "c",
     };
-    fireEvent.change(screen.getByLabelText("Google credential file"), {
+    fireEvent.change(screen.getByLabelText("Google sign-in file"), {
       target: {
         files: [new File([JSON.stringify(google)], "adc.json", { type: "application/json" })],
       },
@@ -525,6 +567,34 @@ describe("GetStartedPage", () => {
       region: "global",
       credentials: google,
     });
+  });
+
+  it("refuses a Google sign-in given as a service account key, saying to choose the person's own sign-in", async () => {
+    renderPage();
+    await screen.findByText(PROVIDER_ASK);
+    fireEvent.click(screen.getByRole("button", { name: /Claude/, pressed: false }));
+    fireEvent.click(screen.getByRole("button", { name: "Vertex AI" }));
+    fireEvent.change(screen.getByLabelText("Google Cloud project"), {
+      target: { value: "my-project" },
+    });
+    fireEvent.change(screen.getByLabelText("Service account key"), {
+      target: {
+        value: JSON.stringify({ type: "authorized_user", client_id: "a", client_secret: "b", refresh_token: "c" }),
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start with Claude Code" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Choose Your Google Cloud sign-in to give it.");
+    expect(onboarding.giveMachineLogin).not.toHaveBeenCalled();
+  });
+
+  it("does not carry a key typed for one login into another", async () => {
+    renderPage();
+    await screen.findByText(PROVIDER_ASK);
+    fireEvent.click(screen.getByRole("button", { name: /Claude/, pressed: false }));
+    fireEvent.click(screen.getByRole("button", { name: "API key" }));
+    fireEvent.change(screen.getByLabelText("API key", { selector: "input" }), { target: { value: "sk-ant-test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Vertex AI" }));
+    expect((screen.getByLabelText("Service account key") as HTMLTextAreaElement).value).toBe("");
   });
 
   it("offers Codex on Switch Cloud a ChatGPT sign-in in a browser or an OpenAI API key, as tabs, and no sign-in file", async () => {
@@ -934,6 +1004,43 @@ describe("GetStartedPage", () => {
         { kind: "api-key", credential: "oc_sk_placeholder" },
       ),
     );
+  });
+
+  it("gives Antigravity a Vertex AI login at global on a box that runs it on one, saying why the region is fixed", async () => {
+    onboarding.giveMachineLogin.mockResolvedValue("op1");
+    onboarding.loginOutcome.mockResolvedValue({ state: "pending" });
+    device.snapshot = snapshot({
+      controller: { ...reporting(["antigravity"]), antigravity_vertex: true } as Controller,
+    });
+    renderPage();
+    await screen.findByText(PROVIDER_ASK);
+    fireEvent.click(await screen.findByRole("button", { name: /Antigravity/, pressed: false }));
+    fireEvent.click(screen.getByRole("button", { name: "Vertex AI" }));
+    const region = screen.getByLabelText("Region") as HTMLInputElement;
+    expect(region.disabled).toBe(true);
+    expect(region.value).toBe("global");
+    expect(
+      screen.getByText(
+        "Antigravity on Switch Cloud runs on Vertex AI at location global only, where Google serves its Gemini models.",
+      ),
+    ).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Google Cloud project"), { target: { value: "my-project" } });
+    const key = {
+      type: "service_account",
+      client_email: "vertex@my-project.iam.gserviceaccount.com",
+      private_key: "not-a-real-key",
+    };
+    fireEvent.change(screen.getByLabelText("Service account key"), { target: { value: JSON.stringify(key) } });
+    fireEvent.click(screen.getByRole("button", { name: "Start with Antigravity" }));
+    await waitFor(() => expect(onboarding.giveMachineLogin).toHaveBeenCalled());
+    const [, provider, login] = onboarding.giveMachineLogin.mock.calls[0]! as [
+      unknown,
+      string,
+      { kind: string; credential: string },
+    ];
+    expect(provider).toBe("antigravity");
+    expect(login.kind).toBe("vertex");
+    expect(JSON.parse(login.credential)).toEqual({ v: 1, project: "my-project", region: "global", credentials: key });
   });
 
   it("gives Goose on Switch Cloud an Anthropic or OpenAI key with its model, for the box's gateway", async () => {

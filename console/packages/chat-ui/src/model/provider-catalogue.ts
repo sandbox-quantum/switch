@@ -1,4 +1,5 @@
 import type { ModelKeySupport, ModelProvider } from './model-key-login';
+import type { VertexFrom } from './vertex-login';
 
 /**
  * The AI providers an app offers, as one list both apps draw from: which
@@ -270,6 +271,46 @@ export function offCloudTag(provider: ProviderSupport): string | null {
 }
 
 /**
+ * `provider` as a Switch Cloud box runs it, by what its controller reported
+ * it can do: Antigravity's Vertex AI login, its own and the box's, only on a
+ * box that says it runs one (the server's `antigravity_vertex`), as an older
+ * box can't use it.
+ */
+export function cloudSupportOn(
+  provider: ProviderSupport,
+  box: { antigravityVertex: boolean | null | undefined }
+): ProviderSupport {
+  if (provider.id !== 'antigravity' || provider.cloud === null || box.antigravityVertex === true)
+    return provider;
+  return {
+    ...provider,
+    cloud: {
+      ...provider.cloud,
+      loginKinds: provider.cloud.loginKinds.filter((kind) => kind !== 'vertex'),
+      modelProviders: provider.cloud.modelProviders.filter((model) => model !== 'vertex'),
+    },
+  };
+}
+
+/**
+ * The one Vertex AI region a Vertex AI login for `provider` may name on a
+ * machine, and why; null where it may name any. Antigravity on a Switch Cloud
+ * box reaches Vertex AI through the box's gateway at `global` alone, the only
+ * location Google serves its Gemini models at.
+ */
+export function fixedVertexRegion(
+  provider: string,
+  cloud: boolean
+): { region: string; why: string } | null {
+  return cloud && provider === 'antigravity'
+    ? {
+        region: 'global',
+        why: 'Antigravity on Switch Cloud runs on Vertex AI at location global only, where Google serves its Gemini models.',
+      }
+    : null;
+}
+
+/**
  * Whether a Switch Cloud device keeps the provider's browser sign-in itself
  * (Cursor's and Antigravity's, in its agents' home) rather than being given it
  * through Switch: removing it signs the provider out on the device. A key a
@@ -379,13 +420,15 @@ export function loginHint(
   provider: string,
   name: string,
   kind: LoginKind,
-  vertexFrom: 'key' | 'this-computer',
+  vertexFrom: VertexFrom,
   endpoint = false
 ): string {
   if (kind === 'vertex')
     return vertexFrom === 'key'
       ? `${name} signs in to Google Vertex AI with a service account key. Make one for a service account that can use only Vertex AI (roles/aiplatform.user), and paste its JSON or pick its file.`
-      : `${name} signs in to Google Vertex AI as you, with the sign-in \`gcloud auth application-default login\` made on this computer.`;
+      : vertexFrom === 'this-computer'
+        ? `${name} signs in to Google Vertex AI as you, with the sign-in \`gcloud auth application-default login\` made on this computer.`
+        : `${name} signs in to Google Vertex AI as you, with the sign-in \`gcloud auth application-default login\` makes. Paste or pick the file it writes: application_default_credentials.json, in ~/.config/gcloud (%APPDATA%\\gcloud on Windows).`;
   if (kind === 'bedrock')
     return `${name} signs in to Amazon Bedrock with a Bedrock API key, made in the Bedrock console, and the AWS region it was made in. The model is optional: a Claude model or inference profile id available there.`;
   if (kind === 'browser')

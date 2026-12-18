@@ -330,6 +330,8 @@ const DASHBOARD_AGENT_SECTIONS: Record<AgentSection, string> = {
   settings: 'settings',
   skills: 'skills',
   connections: 'connectors',
+  // The dashboard has no secrets page: a person's secrets are sealed in Console only.
+  secrets: 'settings',
 };
 
 /**

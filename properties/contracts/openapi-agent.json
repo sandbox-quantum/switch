@@ -1,0 +1,784 @@
+{
+  "contract_version": 1,
+  "openapi": "3.1.0",
+  "paths": {
+    "/agent-sessions/approvals/outcomes": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/agent-sessions/{session_id}/activity": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agent-sessions/{session_id}/approvals": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agent-sessions/{session_id}/approvals/{request_id}/close": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agent-sessions/{session_id}/approvals/{request_id}/delivered": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agent-sessions/{session_id}/started": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/feature-flags": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/agents/register-known": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/register-known-bulk": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/rooms/{room_id}/participants": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/connection/placements": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/connection/renew": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/connection/subscribe": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/connection/unsubscribe": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/events": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "header",
+            "name": "accept",
+            "required": false
+          },
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "client",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "client_version",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "connection_id",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "expected_generation",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "filter",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "protocol",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "protocol_accepts",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "rooms",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "spawn_capable",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "start_at",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "start_from",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "timeout",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/events/report": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/leases/renew": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-switch-connection-id",
+            "required": false
+          },
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/message": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/notifications": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "timeout",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/ops": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/ops/{operation}": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-switch-client-txn-id",
+            "required": false
+          },
+          {
+            "in": "header",
+            "name": "x-switch-connection-id",
+            "required": false
+          },
+          {
+            "in": "header",
+            "name": "x-switch-room-id",
+            "required": false
+          },
+          {
+            "in": "header",
+            "name": "x-switch-session-epoch",
+            "required": false
+          },
+          {
+            "in": "header",
+            "name": "x-switch-session-host-id",
+            "required": false
+          },
+          {
+            "in": "header",
+            "name": "x-switch-session-id",
+            "required": false
+          },
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "operation",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/rooms/{room_id}/events": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "timeout",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/rooms/{room_id}/history": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/rooms/{room_id}/media": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "mxc",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/runtime-state": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/secret-deliveries": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/secret-grants": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/service-grants": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/service-tokens/{service}": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "destructive_tiers",
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "tool_levels",
+            "required": false
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/status": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/typing": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/agents/{agent_id}/watch/heartbeat": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/deeplink/open/{path}": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "path",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/deeplink/session": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/version": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    }
+  },
+  "route_count": 39
+}

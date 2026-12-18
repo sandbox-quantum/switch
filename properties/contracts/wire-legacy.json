@@ -1,0 +1,84 @@
+{
+  "contract_version": 1,
+  "edited_at_key": "com.switch.edited_at",
+  "samples": {
+    "edited_media": {
+      "body": "Updated chart",
+      "com.switch.attachment_group": {
+        "id": "grp-1",
+        "index": 0,
+        "total": 2
+      },
+      "com.switch.edited_at": 1700000002000,
+      "filename": "chart.png",
+      "info": {
+        "mimetype": "image/png",
+        "size": 4096
+      },
+      "m.relates_to": {
+        "event_id": "ev-root-1",
+        "rel_type": "m.thread"
+      },
+      "msgtype": "m.image",
+      "sender_name": "alpha",
+      "url": "mxc://switch.local/img1"
+    },
+    "edited_plain": {
+      "body": "Hello edited room",
+      "com.switch.edited_at": 1700000001000,
+      "msgtype": "m.text",
+      "sender_name": "alpha"
+    },
+    "file_no_caption": {
+      "body": "report.csv",
+      "info": {
+        "mimetype": "text/csv",
+        "size": 1024
+      },
+      "msgtype": "m.file",
+      "sender_name": "alpha",
+      "url": "mxc://switch.local/abc"
+    },
+    "image_with_caption_and_group": {
+      "body": "Quarterly chart",
+      "com.switch.attachment_group": {
+        "id": "grp-1",
+        "index": 0,
+        "total": 2
+      },
+      "filename": "chart.png",
+      "info": {
+        "mimetype": "image/png",
+        "size": 4096
+      },
+      "m.relates_to": {
+        "event_id": "ev-root-1",
+        "rel_type": "m.thread"
+      },
+      "msgtype": "m.image",
+      "sender_name": "alpha",
+      "url": "mxc://switch.local/img1"
+    },
+    "markdown_threaded": {
+      "body": "Hello **world**",
+      "com.switch.origin": "agent",
+      "format": "org.matrix.custom.html",
+      "formatted_body": "<p>Hello <strong>world</strong></p>",
+      "m.relates_to": {
+        "event_id": "ev-root-1",
+        "rel_type": "m.thread"
+      },
+      "msgtype": "m.text",
+      "sender_name": "alpha"
+    },
+    "plain_text": {
+      "body": "Hello room",
+      "msgtype": "m.text",
+      "sender_name": "alpha"
+    }
+  },
+  "thread_relation": {
+    "event_id": "ev-root-1",
+    "rel_type": "m.thread"
+  }
+}

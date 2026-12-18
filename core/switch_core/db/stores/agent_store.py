@@ -10,11 +10,11 @@ from switch_core.db.models import (
     Model,
     Tool,
     agent_skills,
-    agent_user_skills,
     require_tenant_id,
     room_agents,
     room_skills,
 )
+from switch_core.db.stores.skill_store import SkillStore
 
 
 class AgentStore:
@@ -260,9 +260,7 @@ class AgentStore:
             .where(LegacySkill.owner_agent_id == agent_id)
             .values(owner_agent_id=None)
         )
-        await session.execute(
-            delete(agent_user_skills).where(agent_user_skills.c.agent_id == agent_id)
-        )
+        await SkillStore().detach_all_from_agent(session, agent_id)
         await session.execute(delete(Tool).where(Tool.agent_id == agent_id))
         await session.execute(delete(Model).where(Model.agent_id == agent_id))
         await session.execute(

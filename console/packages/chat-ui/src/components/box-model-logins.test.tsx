@@ -176,6 +176,7 @@ describe('the box model login form', () => {
       <GiveBoxModelLogin
         machineName="Switch Cloud"
         modelProviders={[]}
+        note={null}
         queryKey={['test']}
         give={vi.fn()}
         outcome={async (): Promise<OperationOutcome> => ({ state: 'succeeded' })}
@@ -194,6 +195,7 @@ describe('the box model login form', () => {
       <GiveBoxModelLogin
         machineName="Switch Cloud"
         modelProviders={['anthropic', 'amazon-bedrock']}
+        note={null}
         queryKey={['test']}
         give={give}
         outcome={async (): Promise<OperationOutcome> => ({ state: 'succeeded' })}
@@ -241,6 +243,7 @@ describe('the box model login form', () => {
       <GiveBoxModelLogin
         machineName="Switch Cloud"
         modelProviders={['anthropic', 'amazon-bedrock']}
+        note={null}
         queryKey={['test']}
         give={vi.fn(async () => 'op-1')}
         outcome={async (): Promise<OperationOutcome> => ({

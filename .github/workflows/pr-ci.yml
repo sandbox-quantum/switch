@@ -121,6 +121,10 @@ jobs:
               # A core test holds switch-core's OTLP log encoding equal to the
               # decision service's copy through this fixture.
               - 'decision/tests/fixtures/**'
+              # Backend property tests verify contracts, diff oracle, and trace replay.
+              - 'properties/contracts/**'
+              - 'properties/diff/**'
+              - 'properties/specs/replay/**'
             # The decision service: its own package, tested on its own.
             decision:
               - *shared
@@ -234,6 +238,8 @@ jobs:
               - 'scripts/release_charts.sh'
               - 'scripts/check_chart_decision.py'
               - 'scripts/check_chart_sign_in.py'
+              - 'scripts/check_chart_skill_storage.py'
+              - 'core/switch_core/config.py'
               - '.github/workflows/switch-release.yml'
             # What the deployment files promise about hardening (the gateway's
             # security headers, images pinned by digest, and the rest
@@ -623,7 +629,7 @@ jobs:
     # their code does: the Quint models and the history checker, and the
     # Hypothesis tests in the backend tests.
     needs: changes
-    if: ${{ needs.changes.outputs.properties_specs == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    if: ${{ needs.changes.outputs.properties == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -647,14 +653,18 @@ jobs:
           } >>"$GITHUB_STEP_SUMMARY"
 
   properties-model:
-    name: Property models
+    name: Property models (${{ matrix.shard }}/6)
     # Quint models of the concurrent parts of Switch (properties/specs): TLC
     # searches every state each model can reach in the bounds configs.qnt
     # gives, and a second pass checks that each invariant fails on the bug it
-    # is there for. Needs only the models, so a change elsewhere does not run it.
+    # is there for. Sharded across 6 workers so each finishes under 10 minutes.
     needs: changes
     if: ${{ needs.changes.outputs.properties_specs == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -663,7 +673,7 @@ jobs:
         uses: ./.github/actions/setup-quint
 
       - name: Every invariant holds, and fails on its bug
-        run: python3 properties/specs/run.py
+        run: python3 properties/specs/run.py --shard ${{ matrix.shard }}/6 --jobs 2
 
   chart:
     name: Helm chart
@@ -713,6 +723,12 @@ jobs:
         # WorkOS mode signs in through AuthKit with the password form off by
         # default; each combination switch-core refuses fails the render.
         run: python3 scripts/check_chart_sign_in.py
+
+      - name: Skill S3 storage settings render as configured
+        # Off renders nothing; on wires SKILL_* / secretKeyRef AWS_*; bad
+        # combinations fail the render, and every emitted SKILL_* var matches
+        # a SwitchConfig field.
+        run: python3 scripts/check_chart_skill_storage.py
 
       - name: Hosted agents render only with what they need
         # Off sets no hosted setting; the example values give switch-core the

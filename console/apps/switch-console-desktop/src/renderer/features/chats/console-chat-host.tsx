@@ -3,6 +3,7 @@ import { type ChatHost, ChatHostProvider } from '@switch-console/chat-ui/host';
 import { CONSOLE_LINK_PREFIX } from '@switch-console/chat-ui/model/console-links';
 import type { ReactNode } from 'react';
 import { followConsoleLink } from '@renderer/features/deeplinks/console-link-handler';
+import { ChatSecretRequest } from '@renderer/features/managed-agents/chat-secret-request';
 import { isOwnBuddy } from '@renderer/features/switch-buddy/own-buddies';
 import { useAskBuddy } from '@renderer/features/switch-buddy/use-ask-buddy';
 import { navigateHome } from '@renderer/features/switch-servers/home-target';
@@ -68,6 +69,7 @@ export const consoleChatHost: ChatHost = {
   useAgentAccent,
   AgentAvatar,
   BridgeIcon,
+  AnswerSecretRequest: ChatSecretRequest,
   confirm: (opts) =>
     new Promise<boolean>((resolve) => {
       showModal('confirmActionModal', {

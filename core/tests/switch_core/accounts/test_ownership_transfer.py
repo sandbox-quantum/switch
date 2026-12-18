@@ -45,11 +45,13 @@ from switch_core.db.models import (
     Room,
     ServiceConnection,
     ServiceGrant,
+    Skill,
     Template,
     TenantMember,
     User,
 )
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.skill_store import SkillStore
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import get_current_user, get_tenant_is_admin
 from switch_core.gateway.ownership import router as ownership_router
@@ -256,6 +258,62 @@ async def test_an_agent_moves_with_a_new_key_its_new_owner_holds(
         assert agent.owner_id == member.id
         assert key.user_id == member.id
         assert key.key_hash != old_hash
+
+
+async def test_a_transferred_agent_keeps_shared_skills_and_drops_the_rest(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Its new owner may use a skill shared with the workspace. The previous
+    owner's private skill and the copy they kept of someone else's are theirs,
+    and do not go with the agent."""
+    store = SkillStore()
+
+    async def _skill(holder: User, slug: str, *, shared: bool) -> Skill:
+        made = await store.create_with_files(
+            session, Skill(owner_id=holder.id, slug=slug, title=slug), content="# x\n"
+        )
+        if shared:
+            await store.set_read_visibility(session, made.skill, "public")
+        await store.attach_to_agent(session, agent.id, made.skill.id)
+        return made.skill
+
+    async with session_factory() as session:
+        owner, member, admin = await _people(session)
+        agent = await _agent(session, TENANT_ZERO_ID, owner, "helper")
+        private = await _skill(owner, "notes", shared=False)
+        own_shared = await _skill(owner, "runbook", shared=True)
+        others_shared = await _skill(admin, "postmortem", shared=True)
+        withdrawn = await _skill(admin, "checklist", shared=True)
+        # The admin stops sharing one: the owner keeps a copy on the agent.
+        await store.keep_copies_for_others(session, withdrawn, "unshared")
+        await store.set_read_visibility(session, withdrawn, "private")
+        await session.commit()
+        attached = {
+            s.id
+            for s in await store.list_agent_skills(session, agent.id, sharing_on=True)
+        }
+        [kept_id] = attached - {private.id, own_shared.id, others_shared.id}
+
+        await _transfer(
+            session,
+            "agent",
+            agent.id,
+            member,
+            Principal(owner.id, is_admin=False, is_operator=False),
+        )
+        await session.commit()
+
+        assert {
+            s.id
+            for s in await store.list_agent_skills(session, agent.id, sharing_on=True)
+        } == {
+            own_shared.id,
+            others_shared.id,
+        }
+        # The private skill is still its owner's; the kept copy had no other
+        # agent, so it is gone.
+        assert await store.get(session, private.id) is not None
+        assert await store.get(session, kept_id) is None
 
 
 async def _grant_github(session: AsyncSession, owner: User, agent: Agent) -> None:

@@ -15,7 +15,7 @@ taking writes while the index builds.
 Expand only: a process from before this revision does not need it.
 
 Revision ID: e7a41c9d2b63
-Revises: 8c41e7a2d5f3
+Revises: a4d8e2f19c3b
 Create Date: 2026-12-15 00:00:00.000000
 
 """
@@ -28,7 +28,7 @@ from switch_core.db.concurrent_index import (
 )
 
 revision: str = "e7a41c9d2b63"
-down_revision: str | Sequence[str] | None = "8c41e7a2d5f3"
+down_revision: str | Sequence[str] | None = "a4d8e2f19c3b"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True

@@ -352,7 +352,7 @@ def process_on(
         # deliver to is listening.
         listener=MessageListener(lambda: None),  # type: ignore[arg-type, return-value]
         invites=invites,
-        ephemeral=EphemeralBus(),
+        ephemeral=EphemeralBus.local_only(),
         room_cache=RoomDeliveryCache(
             session_factory=session_factory,
             message_store=message_store,

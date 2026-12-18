@@ -69,6 +69,13 @@ export type {
   AcpSignInInput,
 } from './acp/hooks';
 export { antigravityAcp, createAntigravityAdapter } from './antigravity/antigravity-adapter';
+export {
+  ANTIGRAVITY_GATEWAY_CHECKED_WITH,
+  ANTIGRAVITY_GATEWAY_MODELS,
+  ANTIGRAVITY_GATEWAY_TIERS,
+  antigravityGatewayEnvironment,
+  onAntigravityGateway,
+} from './antigravity/gateway';
 export { cursorAcp, createCursorAdapter } from './cursor/cursor-adapter';
 export {
   createDeepseekHarnessAdapter,
@@ -221,6 +228,31 @@ export {
   sealProviderLogin,
   type SealingKeyPair,
 } from './sealed-login';
+export {
+  MAX_SECRET_CIPHERTEXT_BYTES,
+  MAX_SECRET_VALUE_BYTES,
+  openAgentSecret,
+  recordSecretCheck,
+  SECRET_OFFLINE_GRACE_MS,
+  type SecretDelivery,
+  type SecretInstant,
+  secretInstantNow,
+  type SecretLease,
+  secretLeaseEnded,
+  type SecretScope,
+  sealAgentSecret,
+  secretNameProblem,
+  validateSecretScope,
+} from './sealed-secret';
+export {
+  createSessionSecretsDir,
+  removeSessionSecretFile,
+  removeSessionSecrets,
+  sessionSecretsBase,
+  sessionSecretsDir,
+  sweepSessionSecrets,
+  writeSessionSecretFile,
+} from './host/session-secret-files';
 export {
   type GoogleCredentials,
   googleCredentialsSchema,

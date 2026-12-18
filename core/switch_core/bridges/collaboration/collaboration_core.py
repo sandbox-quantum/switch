@@ -21,15 +21,32 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, TypeVar, cast
 
+from fastapi import HTTPException
 from sqlalchemy import Select, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.account_links import is_prompt_token
+from switch_core.accounts.suspension import (
+    ACCOUNT_SUSPENDED_MESSAGE,
+    owner_is_suspended,
+)
 from switch_core.agent_display_name import (
     agent_label_with_identifier,
     defuse_label_markup,
 )
+from switch_core.agent_secrets.forms import (
+    ANSWER_ACTION,
+    DELIVERIES,
+    GONE,
+    answer_card,
+    answer_from_value,
+    deliverable_machine,
+    infer_delivery,
+    waiting_request,
+)
+from switch_core.agent_secrets.requests import with_answer_button
+from switch_core.agent_secrets.schemas import SECRETS_OFF
 from switch_core.attachments import parse_attachment_group
 from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.agent_change_requests import (
@@ -55,6 +72,7 @@ from switch_core.bridges.collaboration.adapter import (
     SupportsReadBack,
     SupportsSharedConnection,
     agent_identity,
+    failure_without_message,
     gone_for_certain,
     refused_as_gone,
 )
@@ -81,10 +99,12 @@ from switch_core.bridges.collaboration.models import (
     InboundMessageEdited,
     InboundPostRefused,
     InboundReaction,
+    InboundSecretAnswer,
     InboundUserJoin,
     InboundUserLeave,
     OutboundAttachment,
     PendingFile,
+    SecretForm,
     readable_size,
 )
 from switch_core.bridges.collaboration.session.refusal import InboundActor, Refused
@@ -109,6 +129,8 @@ from switch_core.clients.admin_messages import (
     PLATFORM_MARKER,
     RELAY_FAILED_ABOUT_KEY,
     SAID_FOR_AGENT_FLAG,
+    SECRET_REQUEST_KEY,
+    SECRET_REQUEST_STATE_KEY,
     SENDER_IS_APP_MARKER,
     AdminMessageType,
     OnBehalfOf,
@@ -125,6 +147,7 @@ from switch_core.db.models import (
     ExternalUser,
     ExternalUserClaim,
     Message,
+    User,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
@@ -153,6 +176,7 @@ from switch_core.db.tenant_lookup import tenant_of_room
 from switch_core.delivery.addressing import AddressingResolver
 from switch_core.delivery.send_limits import MessageRefused, SendRateLimited
 from switch_core.events import typed_command
+from switch_core.feature_flags import agent_secrets_enabled
 from switch_core.invite_offers import (
     INVITE_OFFERS_KEY,
     InviteOffer,
@@ -348,6 +372,7 @@ _InboundEventT = TypeVar(
     InboundMessageEdited,
     InboundChannelRemoved,
     InboundReaction,
+    InboundSecretAnswer,
     InboundPostRefused,
 )
 
@@ -1204,6 +1229,9 @@ class CollaborationCore:
         # buttons (CHOO-4121) come back this way on every platform with any.
         self._adapter.set_interaction_handler(
             self._traced("interaction", self._hearing(self._handle_inbound_interaction))
+        )
+        self._adapter.set_secret_answer_handler(
+            self._traced("secret_answer", self._handle_secret_answer)
         )
         if self._activity_publisher is not None:
             self._adapter.set_activity_resolver(
@@ -5330,6 +5358,9 @@ class CollaborationCore:
         if interaction.action_id == INTERRUPT_ACTION:
             await self._handle_stop_press(interaction)
             return
+        if interaction.action_id == ANSWER_ACTION:
+            await self._press_secret_answer(interaction)
+            return
         if is_prompt_token(interaction.value):
             await answer_prompt(
                 interaction,
@@ -5705,6 +5736,142 @@ class CollaborationCore:
             author=card.sender_name,
             spec=spec,
             body=card.content["body"],
+        )
+
+    async def _claimants(self, session: AsyncSession, sender_id: str) -> list[str]:
+        """The Switch users who linked the platform account `sender_id`."""
+        account = await self._external_user_store.get_by_external_id(
+            session, self._bridge_id, sender_id
+        )
+        if account is None:
+            return []
+        return await self._external_user_store.claimant_ids(session, account.id)
+
+    async def _press_secret_answer(self, interaction: InboundInteraction) -> None:
+        """Answer pressed on the notice that an agent asked its owner for a
+        secret (`agent_secrets/forms.py`): the owner gets the form, anyone else
+        is told privately who can answer. The request is the press's value,
+        looked up afresh, so a press on a notice whose request was answered
+        or lapsed opens nothing. Done inside the platform's few seconds for
+        opening a form, so it reads only the database."""
+
+        async def tell(text: str) -> None:
+            await self._adapter.tell_actor(
+                interaction.channel_id,
+                interaction.sender_id,
+                interaction.sender_name,
+                interaction.thread_ref,
+                text,
+            )
+
+        if not agent_secrets_enabled(self._adapter.feature_flags):
+            await tell(SECRETS_OFF)
+            return
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
+            found = await waiting_request(session, interaction.value)
+            if found is None:
+                await tell(GONE)
+                return
+            request, agent = found
+            claimants = await self._claimants(session, interaction.sender_id)
+            owner = await session.get(User, request.owner_id)
+            if owner is None:
+                await tell(GONE)
+                return
+            if owner.id not in claimants:
+                await tell(
+                    f"Only {owner.name} can answer this."
+                    + ("" if claimants else f" {LINK_YOUR_ACCOUNT}")
+                )
+                return
+            if await owner_is_suspended(session, owner.id):
+                await tell(ACCOUNT_SUSPENDED_MESSAGE)
+                return
+            try:
+                await deliverable_machine(session, agent, owner)
+            except HTTPException as error:
+                await tell(f"You can't give it here: {error.detail}")
+                return
+        await self._adapter.open_secret_form(
+            interaction,
+            SecretForm(
+                request_id=request.request_id,
+                agent_name=agent.display_name or agent.name,
+                name=request.name,
+                purpose=request.purpose,
+            ),
+        )
+
+    async def _handle_secret_answer(self, answer: InboundSecretAnswer) -> None:
+        """A submitted secret form: given as the request asked, and the
+        submitter told how it went, privately. The value is in hand only
+        here; a failure is logged by its type and place alone, never its
+        message, which could quote it."""
+        try:
+            text = await self._give_secret_answer(answer)
+        except Exception as error:
+            logger.error(
+                "Could not answer secret request %s from %s on bridge %s: %s",
+                answer.request_id,
+                answer.sender_id,
+                self._bridge_id,
+                failure_without_message(error),
+            )
+            text = (
+                "Switch couldn't give the secret, so nothing was kept. Try again, "
+                "or give it in Switch Console."
+            )
+        await self._adapter.tell_actor(
+            answer.channel_id,
+            answer.sender_id,
+            answer.sender_name,
+            answer.thread_ref,
+            text,
+        )
+
+    async def _give_secret_answer(self, answer: InboundSecretAnswer) -> str:
+        """What to tell the submitter, having given the secret or not. The
+        press's checks are made again: the form's fields are the platform's
+        word for what was submitted, not that the submitter may."""
+        if not agent_secrets_enabled(self._adapter.feature_flags):
+            return f"{SECRETS_OFF} Nothing was kept."
+        async with tenant_session(
+            self._session_factory, self._bridge_tenant_id
+        ) as session:
+            found = await waiting_request(session, answer.request_id)
+            if found is None:
+                return f"{GONE} Nothing was kept."
+            request, agent = found
+            owner = await session.get(User, request.owner_id)
+            claimants = await self._claimants(session, answer.sender_id)
+            if owner is None or owner.id not in claimants:
+                return "Only the agent's owner can answer this. Nothing was kept."
+            if await owner_is_suspended(session, owner.id):
+                return ACCOUNT_SUSPENDED_MESSAGE
+            value = answer.value.get_secret_value()
+            try:
+                told = await answer_from_value(
+                    session,
+                    self._client_lifecycle,
+                    request=request,
+                    owner=owner,
+                    agent=agent,
+                    value=value,
+                )
+            except HTTPException as error:
+                return f"The secret was not given: {error.detail}"
+        label = agent.display_name or agent.name
+        as_delivery = DELIVERIES[infer_delivery(value)]
+        if not told:
+            return (
+                f"Saved {request.name} for {label} as {as_delivery}, but the agent "
+                "could not be told; it will see it in list_my_secrets."
+            )
+        return (
+            f"Gave {request.name} to {label} as {as_delivery}. Its next session "
+            "gets it."
         )
 
     async def _press_invite(
@@ -6926,6 +7093,23 @@ class CollaborationCore:
                     body = f"{body[: said.start()]}{named}{body[said.end() :]}"
                 elif named not in body:
                     body = f"On behalf of {named}:\n\n{body}"
+            answered = event_content.get(SECRET_REQUEST_STATE_KEY)
+            if isinstance(answered, dict) and isinstance(answered.get("brief"), str):
+                body = answered["brief"]
+            asking = event_content.get(SECRET_REQUEST_KEY)
+            if (
+                isinstance(asking, str)
+                and asking
+                and self._adapter.opens_secret_forms()
+            ):
+                return await self._adapter.admin_card(
+                    channel_id,
+                    with_answer_button(body),
+                    parse_ui_spec(answer_card(asking)),
+                    thread_root_ref,
+                    fallback=body,
+                    expires_at=None,
+                )
             change = event_content.get(AGENT_CHANGE_KEY)
             settled = event_content.get(AGENT_CHANGE_SETTLED_KEY)
             if (

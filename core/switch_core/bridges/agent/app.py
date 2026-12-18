@@ -15,6 +15,9 @@ from switch_core.bridges.agent.api.activity_routes import router as activity_rou
 from switch_core.bridges.agent.api.handlers import router as api_router
 from switch_core.bridges.agent.api.operations import router as operations_router
 from switch_core.bridges.agent.api.service_routes import router as service_router
+from switch_core.bridges.agent.api.service_routes import (
+    secrets_router as agent_secrets_router,
+)
 from switch_core.bridges.agent.api.version_routes import router as version_router
 from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.auth import (
@@ -45,7 +48,9 @@ from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_store import RoomStore
-from switch_core.feature_flags import skills_enabled
+from switch_core.db.stores.skill_blob_store import SkillBlobStorageUnavailableError
+from switch_core.db.stores.skill_store import SkillFilesMissingError
+from switch_core.feature_flags import agent_secrets_enabled, skills_enabled
 from switch_core.gateway.admission import WAIT_S
 from switch_core.gateway.ui import GatewayUi, GatewayUiMiddleware
 from switch_core.logging_context import log_context
@@ -60,6 +65,7 @@ from switch_core.session_activity.outcomes import ApprovalOutcomes
 from switch_core.sessions.errors import SessionError
 from switch_core.sessions.http import session_error_response
 from switch_core.skill_limits import set_skill_limits
+from switch_core.skill_storage import configure_skill_storage
 from switch_core.telemetry import TelemetryService
 from switch_core.telemetry.attribution import TelemetryAttributionMiddleware
 from switch_core.trust.client import TrustClient
@@ -185,9 +191,42 @@ def create_agent_bridge_app(
     app.add_exception_handler(HTTPException, log_http_exceptions)  # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, log_validation_errors)  # type: ignore[arg-type]
     app.add_exception_handler(SessionError, session_error_response)
+
+    async def _skill_storage_unavailable_response(
+        _request: Request, _exc: Exception
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Skill storage is temporarily unavailable. Try again."},
+        )
+
+    async def _skill_files_missing_response(
+        _request: Request, _exc: Exception
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": {
+                    "code": "skill_files_missing",
+                    "message": (
+                        "Some of this skill's files are missing from storage. "
+                        "Ask your operator to run switch-skill-storage verify."
+                    ),
+                }
+            },
+        )
+
+    app.add_exception_handler(
+        SkillBlobStorageUnavailableError, _skill_storage_unavailable_response
+    )
+    app.add_exception_handler(SkillFilesMissingError, _skill_files_missing_response)
     app.include_router(activity_router, tags=["session activity"])
     app.include_router(api_router, prefix="/agents", tags=["api"])
     app.include_router(service_router, prefix="/agents", tags=["service connections"])
+    if agent_secrets_enabled(config.feature_flags):
+        app.include_router(
+            agent_secrets_router, prefix="/agents", tags=["service connections"]
+        )
     app.include_router(operations_router)
     app.include_router(deeplink_router, tags=["deeplink"])
     app.include_router(version_router, tags=["version"])
@@ -270,6 +309,7 @@ def create_agent_bridge_app(
         disable_operation_group(SKILL_LIBRARY_OPERATIONS)
     # Outermost, so an oversize body is refused before any layer reads it:
     # the refusal breaker reads a token exchange's body to name its caller.
+    configure_skill_storage(config, session_factory)
     app.add_middleware(
         BodyLimit,
         request_max_bytes=config.request_max_bytes,

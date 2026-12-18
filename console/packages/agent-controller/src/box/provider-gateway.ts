@@ -11,8 +11,10 @@ import type { AddressInfo, Socket } from 'node:net';
 import { Transform, type TransformCallback } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Logger } from '../log';
+import { ChatgptRefreshRefused } from './chatgpt-tokens';
 import { isBedrockRegion, isMantleRegion, isVertexRegion, VERTEX_GLOBAL } from './cloud-regions';
 import { proxiedUpstreamSend } from './proxy-transport';
+import { TokenRefused } from './vertex-tokens';
 
 /**
  * The provider gateway: what each managed agent's AI CLI uses as its provider
@@ -107,6 +109,13 @@ export type GatewayLimits = {
   maxPerMinutePerAgent: number;
   /** An upstream call idle this long, either way, is ended. */
   idleTimeoutMs: number;
+  /**
+   * A kept-alive call (`AllowedRoute.keepsAlive`) the provider hasn't
+   * answered within this long is answered `200` as an event stream at once,
+   * with a comment every `sseKeepaliveEveryMs` until the provider answers.
+   */
+  sseKeepaliveAfterMs: number;
+  sseKeepaliveEveryMs: number;
 };
 
 export const DEFAULT_GATEWAY_LIMITS: GatewayLimits = {
@@ -114,6 +123,9 @@ export const DEFAULT_GATEWAY_LIMITS: GatewayLimits = {
   maxConcurrentPerAgent: 8,
   maxPerMinutePerAgent: 240,
   idleTimeoutMs: 5 * 60 * 1000,
+  // agy gives up on a streamed call whose answer's headers haven't come in 60 s.
+  sseKeepaliveAfterMs: 45 * 1000,
+  sseKeepaliveEveryMs: 15 * 1000,
 };
 
 /** Sends one request upstream; replaced in tests. */
@@ -139,7 +151,11 @@ export type GatewayDeps = {
  * provider takes it in a header of the route's own (the route's credential is
  * then the bare key): `authorization` as a bearer token. `projectInPath`: the
  * path's first two groups are a Vertex project and region, held to the
- * login's.
+ * login's. `keepsAlive`: whether a call's streamed answer is kept alive while
+ * the provider is slow to start it (`GatewayLimits.sseKeepaliveAfterMs`), for
+ * a CLI that gives up on an answer whose headers are slow to come; the call
+ * then asks the provider for an answer that isn't compressed, as the headers
+ * sent first say none is.
  */
 type AllowedRoute = {
   method: string;
@@ -148,6 +164,7 @@ type AllowedRoute = {
   to?: (match: RegExpExecArray, route: GatewayRoute) => string | null;
   keyIn?: 'authorization' | 'x-api-key' | 'x-goog-api-key';
   projectInPath?: true;
+  keepsAlive?: (match: RegExpExecArray, query: URLSearchParams) => boolean;
 };
 
 /** OpenCode Go's API on opencode.ai, under which each model's SDK has its own path. */
@@ -155,6 +172,13 @@ const OPENCODE_GO = '/inference/go';
 
 /** A Gemini model's name in a path, as in `models/gemini-2.5-pro:generateContent`. */
 const MODEL_ID = '[A-Za-z0-9][A-Za-z0-9._-]{0,127}';
+
+/** A Gemini model's method (`match[1]`, `match[2]`) at the Vertex login's own project and region. */
+function geminiAtLoginsVertex(match: RegExpExecArray, route: GatewayRoute): string | null {
+  return route.vertex
+    ? `/v1/projects/${encodeURIComponent(route.vertex.project)}/locations/${route.vertex.region}/publishers/google/models/${match[1]}:${match[2]}`
+    : null;
+}
 
 /** The routes each provider's CLI needs, and nothing else. */
 const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
@@ -192,10 +216,19 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
         `^/v1/publishers/google/models/(${MODEL_ID}):(generateContent|streamGenerateContent)$`
       ),
       name: 'vertex_express_generate_content',
-      to: (match, route) =>
-        route.vertex
-          ? `/v1/projects/${encodeURIComponent(route.vertex.project)}/locations/${route.vertex.region}/publishers/google/models/${match[1]}:${match[2]}`
-          : null,
+      to: geminiAtLoginsVertex,
+    },
+    // Gemini on Vertex as Antigravity calls it in agy's enterprise gateway
+    // mode: the Gemini API's paths, sent to the login's own project and
+    // region. agy gives up on a streamed answer whose headers take 60 s,
+    // which a long context can, so a slow one is kept alive.
+    {
+      method: 'POST',
+      path: new RegExp(`^/v1beta/models/(${MODEL_ID}):(generateContent|streamGenerateContent)$`),
+      name: 'vertex_gemini_api',
+      to: geminiAtLoginsVertex,
+      keepsAlive: (match, query) =>
+        match[2] === 'streamGenerateContent' && query.get('alt') === 'sse',
     },
   ],
   chatgpt: [
@@ -439,7 +472,14 @@ const COMMON_REQUEST = [
 const REQUEST_HEADERS: Record<GatewayProvider, ReadonlySet<string>> = {
   anthropic: new Set([...COMMON_REQUEST, 'anthropic-version', 'anthropic-beta', 'x-app']),
   openai: new Set([...COMMON_REQUEST, 'openai-beta', 'originator', 'session_id']),
-  vertex: new Set([...COMMON_REQUEST, 'anthropic-version', 'anthropic-beta', 'x-app']),
+  // Google's SDKs (and agy) describe themselves in `x-goog-api-client`; `x-goog-user-project` stays out.
+  vertex: new Set([
+    ...COMMON_REQUEST,
+    'anthropic-version',
+    'anthropic-beta',
+    'x-app',
+    'x-goog-api-client',
+  ]),
   // What Codex sends its backend about the session and the request's shape;
   // the account (`chatgpt-account-id`) is the login's, added upstream.
   chatgpt: new Set([
@@ -754,12 +794,12 @@ export class ProviderGateway {
     throw new Refusal(401, 'unknown_token');
   }
 
-  /** The route called, and the upstream path it goes to. */
+  /** The route called, the upstream path it goes to, and the path's match. */
   private route(
     state: AgentState,
     method: string,
     path: string
-  ): { allowed: AllowedRoute; upstreamPath: string } {
+  ): { allowed: AllowedRoute; upstreamPath: string; match: RegExpExecArray } {
     for (const allowed of ROUTES[state.route.provider]) {
       if (allowed.method !== method) continue;
       const match = allowed.path.exec(path);
@@ -771,7 +811,7 @@ export class ProviderGateway {
       }
       const upstreamPath = allowed.to ? allowed.to(match, state.route) : path;
       if (upstreamPath === null) throw new Refusal(403, 'route');
-      return { allowed, upstreamPath };
+      return { allowed, upstreamPath, match };
     }
     throw new Refusal(403, 'route');
   }
@@ -810,8 +850,9 @@ export class ProviderGateway {
       agentId = this.authenticate(req, inPath ? inPath[1]! : null);
       const state = this.agents.get(agentId)!;
       provider = state.route.provider;
-      const { allowed, upstreamPath } = this.route(state, method, path);
+      const { allowed, upstreamPath, match } = this.route(state, method, path);
       routeName = allowed.name;
+      const keepAlive = allowed.keepsAlive?.(match, url.searchParams) === true;
       const length = header(req.headers, 'content-length');
       if (length !== null && Number(length) > this.limits.maxBodyBytes)
         throw new Refusal(413, 'body_too_large');
@@ -822,14 +863,17 @@ export class ProviderGateway {
         try {
           await ask();
           return await route.credential();
-        } catch {
+        } catch (error) {
+          const refused = loginRefused(error);
           // A fixed reason, never the error: a failed exchange could quote a credential.
           this.deps.log.warn('The provider gateway could not get an agent’s credential', {
             agentId,
             provider,
-            reason: 'credential_unavailable',
+            reason: refused ? 'credential_refused' : 'credential_unavailable',
           });
-          throw new Refusal(502, 'credential');
+          // A login its provider refused is said as a sign-in refused, so the
+          // agent's failed turn has its login checked again.
+          throw refused ? new Refusal(401, 'credential_refused') : new Refusal(502, 'credential');
         }
       };
       const target = (credential: GatewayCredential) => ({
@@ -837,13 +881,17 @@ export class ProviderGateway {
           `${route.upstream}${upstreamPath}${keptQuery(route.provider, url.searchParams)}`
         ),
         method,
-        headers: requestHeaders(route.provider, req.headers, keyAsRouteSends(allowed, credential)),
+        headers: {
+          ...requestHeaders(route.provider, req.headers, keyAsRouteSends(allowed, credential)),
+          ...(keepAlive ? { 'accept-encoding': 'identity' } : {}),
+        },
       });
       const credential = await credentialFor(async () => {});
       let status: number;
       if (!route.rejected) {
-        status = await this.forward(req, res, target(credential));
+        status = await this.forward(req, res, target(credential), keepAlive ? started : null);
       } else {
+        if (keepAlive) throw new Error('A kept-alive route is never one whose credential renews.');
         // A renewable credential: the body is held, so a refused call can be sent again.
         const body = await readBody(req, this.limits.maxBodyBytes);
         let response = await this.send1(res, target(credential), body);
@@ -865,17 +913,24 @@ export class ProviderGateway {
       if (!(error instanceof Refusal)) throw error;
       this.refused(agentId, provider, routeName, error);
       if (!res.headersSent) answer(res, error.status, describe(error), error.retryAfterS);
-      else res.destroy();
+      // A kept-alive answer already said why, as its stream's last event.
+      else if (!res.writableEnded) res.destroy();
     } finally {
       if (admitted) admitted.inFlight -= 1;
     }
   }
 
-  /** Streams the call upstream and the answer back; resolves with the status sent. */
+  /**
+   * Streams the call upstream and the answer back, kept alive while the
+   * provider is slow to start it where the route says, counting from when
+   * the call came (`keptAliveFrom`, `relayKeptAlive`); resolves with the
+   * provider's status.
+   */
   private async forward(
     req: IncomingMessage,
     res: ServerResponse,
-    target: { url: URL; method: string; headers: OutgoingHttpHeaders }
+    target: { url: URL; method: string; headers: OutgoingHttpHeaders },
+    keptAliveFrom: number | null
   ): Promise<number> {
     let upstream: Awaited<ReturnType<UpstreamSend>>;
     try {
@@ -897,15 +952,91 @@ export class ProviderGateway {
         return error;
       }
     );
+    const failed = async () =>
+      (await body) instanceof BodyTooLarge
+        ? new Refusal(413, 'body_too_large')
+        : new Refusal(502, 'upstream_failed');
+    if (keptAliveFrom !== null)
+      return this.relayKeptAlive(res, upstream.response, failed, keptAliveFrom);
     let response: IncomingMessage;
     try {
       response = await upstream.response;
     } catch {
-      const sent = await body;
-      if (sent instanceof BodyTooLarge) throw new Refusal(413, 'body_too_large');
-      throw new Refusal(502, 'upstream_failed');
+      throw await failed();
     }
     return this.relay(res, response);
+  }
+
+  /**
+   * The provider's streamed answer, kept alive while it is slow to start: one
+   * that hasn't come within `sseKeepaliveAfterMs` is answered `200` as an
+   * event stream there and then, with a comment every `sseKeepaliveEveryMs`,
+   * and the provider's answer follows once it comes: its events as they are,
+   * or, for an error or no answer at all, one last event carrying the error
+   * as the Gemini API words one (`{"error": {...}}`), as does a success that
+   * isn't a plain event stream, which agy could not read after the comments.
+   * An answer that comes in time is passed back as it is, its status included.
+   * The wait counts from when the call came (`since`), so the time spent
+   * getting the credential and reaching the provider is not added to it.
+   */
+  private async relayKeptAlive(
+    res: ServerResponse,
+    pending: Promise<IncomingMessage>,
+    failed: () => Promise<Refusal>,
+    since: number
+  ): Promise<number> {
+    let beat: NodeJS.Timeout | undefined;
+    const early = setTimeout(
+      () => {
+        if (res.headersSent || res.destroyed) return;
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        res.write(SSE_KEEPALIVE);
+        beat = setInterval(() => res.write(SSE_KEEPALIVE), this.limits.sseKeepaliveEveryMs);
+      },
+      Math.max(0, this.limits.sseKeepaliveAfterMs - (this.now() - since))
+    );
+    const stop = () => {
+      clearTimeout(early);
+      clearInterval(beat);
+    };
+    res.once('close', stop);
+    let response: IncomingMessage;
+    try {
+      response = await pending;
+    } catch {
+      const refusal = await failed();
+      if (res.headersSent && !res.destroyed)
+        res.end(sseError({ code: refusal.status, message: describe(refusal) }));
+      throw refusal;
+    } finally {
+      stop();
+      res.off('close', stop);
+    }
+    if (!res.headersSent) return this.relay(res, response);
+    const status = response.statusCode ?? 502;
+    const encoding = header(response.headers, 'content-encoding');
+    const plain = encoding === null || encoding === 'identity';
+    const events = /^text\/event-stream\b/i.test(header(response.headers, 'content-type') ?? '');
+    const ok = status >= 200 && status < 300;
+    if (ok && plain && events) {
+      try {
+        await pipeline(response, res);
+      } catch (error) {
+        this.deps.log.debug('A provider answer ended early', { error: errorKind(error) });
+      }
+      return status;
+    }
+    const said = await readCapped(response, MAX_ERROR_BYTES);
+    if (ok) {
+      // A success the gateway won't pass on is its own refusal, counted and said as one.
+      const refusal = new Refusal(502, plain ? 'upstream_not_event_stream' : 'upstream_encoding');
+      res.end(sseError({ code: refusal.status, message: describe(refusal) }));
+      throw refusal;
+    }
+    res.end(
+      sseError(providerError(said) ?? { code: status, message: `The provider answered ${status}.` })
+    );
+    return status;
   }
 
   /** Sends a held body upstream once; resolves with the provider's answer, not yet passed back. */
@@ -974,6 +1105,53 @@ export class ProviderGateway {
 }
 
 class BodyTooLarge extends Error {}
+
+/** What keeps an event stream alive: a comment, which a client reads past. */
+const SSE_KEEPALIVE = ': keepalive\n\n';
+/** The most of a provider's error answer read to pass on in a kept-alive stream. */
+const MAX_ERROR_BYTES = 64 * 1024;
+
+/** One event carrying `error` as the Gemini API words an error, ending a kept-alive stream. */
+function sseError(error: object): string {
+  return `data: ${JSON.stringify({ error })}\n\n`;
+}
+
+/**
+ * The error a Gemini API or Vertex AI error answer carries (`{"error": {...}}`,
+ * or the same as a stream's one item), or null for anything else, a body cut
+ * short included.
+ */
+function providerError(body: Buffer | null): object | null {
+  if (body === null) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body.toString('utf8'));
+  } catch {
+    return null;
+  }
+  const item: unknown = Array.isArray(parsed) ? parsed[0] : parsed;
+  const error = (item as { error?: unknown } | null)?.error;
+  return error !== null && typeof error === 'object' && !Array.isArray(error) ? error : null;
+}
+
+/** The whole of `stream`, or null once it is past `max` bytes (the rest is left unread). */
+async function readCapped(stream: IncomingMessage, max: number): Promise<Buffer | null> {
+  const chunks: Buffer[] = [];
+  let seen = 0;
+  try {
+    for await (const chunk of stream) {
+      seen += (chunk as Buffer).length;
+      if (seen > max) {
+        stream.destroy();
+        return null;
+      }
+      chunks.push(chunk as Buffer);
+    }
+  } catch {
+    return null;
+  }
+  return Buffer.concat(chunks);
+}
 
 /** The whole request body, refused (413) past `max` bytes. */
 async function readBody(req: IncomingMessage, max: number): Promise<Buffer> {
@@ -1070,6 +1248,17 @@ function header(headers: IncomingHttpHeaders, name: string): string | null {
   return text ? text : null;
 }
 
+/** Whether the provider itself refused the login (the sign-in must be given again), not just failed to answer. */
+function loginRefused(error: unknown): boolean {
+  if (error instanceof ChatgptRefreshRefused) return true;
+  return (
+    error instanceof TokenRefused &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 429
+  );
+}
+
 function describe(refusal: Refusal): string {
   switch (refusal.reason) {
     case 'starting':
@@ -1089,9 +1278,15 @@ function describe(refusal: Refusal): string {
       return 'Too many calls from this agent at once; retry shortly.';
     case 'credential':
       return 'The agents controller could not get this agent’s provider login.';
+    case 'credential_refused':
+      return 'The provider no longer accepts this agent’s login (credential refused, 401); give it again.';
     case 'upstream_unreachable':
     case 'upstream_failed':
       return 'The agents controller could not reach the provider.';
+    case 'upstream_not_event_stream':
+      return 'The provider answered with something other than an event stream, which the gateway does not pass on here.';
+    case 'upstream_encoding':
+      return 'The provider answered in an encoding the gateway does not pass on.';
     default:
       return 'The provider gateway refused this call.';
   }
