@@ -125,6 +125,19 @@ def test_a_turn_waiting_on_a_person_says_so() -> None:
     assert plan.blocks[0]["title"] == "Waiting for approval"
 
 
+@pytest.mark.parametrize(
+    ("awaiting", "said"),
+    [("approval", "Waiting for approval"), ("answer", "Waiting for an answer")],
+)
+def test_waiting_on_a_person_says_so_over_the_call_that_waits(
+    awaiting: str, said: str
+) -> None:
+    items = [_open("c1", tool="Bash", title="rm -rf build", description="Clean up")]
+    plan = render_activity_plan(items, _turn(), elapsed_seconds=10, awaiting=awaiting)
+    assert plan.blocks[0]["title"] == said
+    assert status_line(items, _turn(), elapsed_seconds=10, awaiting=awaiting) == said
+
+
 def test_the_header_is_the_running_task_in_the_agents_words() -> None:
     items = [_open("c1", tool="Bash", title="npm test", description="Run the tests")]
     assert _header(items, _turn()) == "Run the tests"

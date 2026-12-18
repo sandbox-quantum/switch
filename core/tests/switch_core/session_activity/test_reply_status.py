@@ -251,6 +251,7 @@ async def test_a_turn_with_a_subagent_still_at_work_keeps_its_status_until_it_en
     assert line.startswith("Review the diff · ")
     assert (ref, None) not in platform.statuses
     assert publisher._live_turns != {}
+    assert EYES_OFF not in platform.marks
 
     await _step(
         service,
@@ -264,6 +265,7 @@ async def test_a_turn_with_a_subagent_still_at_work_keeps_its_status_until_it_en
     )
     await platform.wait_until(lambda: platform.statuses[-1] == (ref, None))
     await platform.wait_until(lambda: publisher._live_turns == {})
+    await platform.wait_until(lambda: EYES_OFF in platform.marks)
     assert platform.sent() == []
 
 

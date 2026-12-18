@@ -1882,12 +1882,17 @@ def _status(
 
     While any task is at work, the header is the most recent one's line, a
     foreground task before one in the background, then how many others are
-    at work, which the first card lists. With nothing at work the header is
-    what the agent is doing (`_activity_title`).
+    at work, which the first card lists. With nothing at work, or while the
+    turn waits on a person, the header is what the agent is doing
+    (`_activity_title`).
     """
     active, done = _status_tasks(items, turn, finished_order, step_seconds)
-    lead = next((task for task in active if not task.background), None) or next(
-        iter(active), None
+    # Waiting on a person says so, over the call that is waiting.
+    lead = (
+        None
+        if awaiting is not None
+        else next((task for task in active if not task.background), None)
+        or next(iter(active), None)
     )
     if lead is None:
         header = _activity_title(
@@ -2012,7 +2017,9 @@ def status_line(
         return f"{doing} · Waiting"
     if turn.status != "running":
         return None
-    doing = _described(items, turn) or _now_title(items, turn, awaiting)
+    doing = (None if awaiting else _described(items, turn)) or _now_title(
+        items, turn, awaiting
+    )
     minutes = _minutes(elapsed_seconds)
     return f"{doing} · {minutes}" if minutes else doing
 

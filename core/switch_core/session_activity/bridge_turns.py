@@ -13,7 +13,7 @@ steps to be recorded to the moment its end was recorded.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime
 
 from switch_core.bridges.collaboration.session.renderers.subagents import (
@@ -54,6 +54,12 @@ class TurnView:
     @property
     def ended(self) -> bool:
         return self.turn.status in TURN_ENDED
+
+    @property
+    def settled(self) -> bool:
+        """Ended, with nothing it started still at work in the background:
+        until then the turn is still at work as far as a reader can tell."""
+        return self.ended and not self.in_background
 
     @property
     def in_background(self) -> bool:
@@ -105,15 +111,17 @@ class TurnView:
         return max(0.0, elapsed)
 
 
-def as_working(view: TurnView) -> TurnView:
-    """The turn as a reader sees it: one that finished but is still waiting on
-    background work it started is at work, so it reads as running until the
-    last of that work ends. Whether work runs in the foreground or the
-    background is the agent's business, not the reader's.
+def shown_turn(view: TurnView) -> TurnUpsert:
+    """The turn as a platform that draws only how the turn stands shows it.
+
+    One that finished but is still waiting on background work it started is
+    still at work as far as a reader can tell, so it shows as running until
+    the last of that work ends. Slack's renderer reads the background work
+    itself, and is given the turn as it is.
     """
     if not view.in_background:
-        return view
-    return replace(view, turn=view.turn.model_copy(update={"status": "running"}))
+        return view.turn
+    return view.turn.model_copy(update={"status": "running"})
 
 
 def turn_view(rows: list[AgentSessionActivityItem]) -> TurnView | None:
