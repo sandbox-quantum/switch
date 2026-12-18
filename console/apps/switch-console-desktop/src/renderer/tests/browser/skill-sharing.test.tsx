@@ -791,4 +791,35 @@ describe('sticky save bar on own skill', () => {
     await act(async () => button('Skills')?.click());
     expect(showModal).not.toHaveBeenCalled();
   });
+
+  it('disables Title, Short name, and description while a save is in flight', async () => {
+    const initial = skill({ readVisibility: 'private' });
+    rpcMock.getSkill.mockResolvedValue(initial);
+    let resolveSave!: () => void;
+    rpcMock.updateSkill.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSave = () => resolve({ ...initial, title: 'Updated' });
+        })
+    );
+    await mount(page('sk-1'));
+
+    await setInputValue(field('Title'), 'Updated');
+    await act(async () => {
+      button('Save changes')?.click();
+    });
+
+    expect(field('Title').disabled).toBe(true);
+    expect(field('Short name').disabled).toBe(true);
+    expect(field('When should an agent use this skill?').disabled).toBe(true);
+
+    await act(async () => {
+      resolveSave();
+    });
+    await act(async () => {});
+
+    expect(field('Title').disabled).toBe(false);
+    expect(field('Short name').disabled).toBe(false);
+    expect(field('When should an agent use this skill?').disabled).toBe(false);
+  });
 });

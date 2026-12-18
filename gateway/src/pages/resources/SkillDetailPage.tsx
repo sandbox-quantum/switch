@@ -623,6 +623,7 @@ export default function SkillDetailPage() {
                   <TextField
                     label="Title (optional)"
                     value={title}
+                    disabled={saving}
                     onChange={(e) => {
                       setTitle(e.target.value);
                       setDirty(true);
@@ -633,6 +634,7 @@ export default function SkillDetailPage() {
                   <TextField
                     label="Short name"
                     value={slug}
+                    disabled={saving}
                     onChange={(e) => handleSlugChange(e.target.value)}
                     error={Boolean(nameError)}
                     helperText={
@@ -648,6 +650,7 @@ export default function SkillDetailPage() {
                 <TextField
                   label="When should an agent use this skill?"
                   value={description}
+                  disabled={saving}
                   onChange={(e) => handleDescriptionChange(e.target.value)}
                   error={Boolean(descriptionError)}
                   helperText={descriptionError ?? "Synced with frontmatter description (max 1024 chars)."}

@@ -1774,6 +1774,7 @@ function SkillEditor({
           <input
             type="text"
             value={title}
+            disabled={saving}
             readOnly={readOnly}
             onChange={(e) => handleTitleChange(e.target.value)}
             placeholder={readOnly ? undefined : 'Release checklist'}
@@ -1787,6 +1788,7 @@ function SkillEditor({
             <input
               type="text"
               value={slug}
+              disabled={saving}
               readOnly={readOnly || locked}
               onChange={(e) => handleSlugChange(e.target.value)}
               placeholder={readOnly ? undefined : 'release-checklist'}
@@ -1821,6 +1823,7 @@ function SkillEditor({
           <input
             type="text"
             value={description}
+            disabled={saving}
             readOnly={readOnly}
             onChange={(e) => handleDescriptionChange(e.target.value)}
             placeholder={readOnly ? undefined : 'Steps to verify, tag, and announce a release.'}

@@ -795,4 +795,39 @@ describe("sticky save bar on own skill", () => {
     await screen.findByText("Scout");
     expect(await screen.findByText("Could not load device details.")).toBeTruthy();
   });
+
+  it("disables Title, Short name, and description while a save is in flight", async () => {
+    let releaseSave!: () => void;
+    const saveResponse = new Promise<Response>((resolve) => {
+      releaseSave = () =>
+        resolve(new Response(JSON.stringify(skill({ title: "Updated" })), { status: 200 }));
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "PATCH") return saveResponse;
+        if (String(input).includes("/skills/s1")) {
+          return new Response(JSON.stringify(skill()), { status: 200 });
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      }),
+    );
+    openSkill();
+    const titleInput = await screen.findByRole<HTMLInputElement>("textbox", { name: /^Title/ });
+    const descInput = screen.getByRole<HTMLInputElement>("textbox", {
+      name: /^When should an agent use this skill/,
+    });
+
+    fireEvent.change(titleInput, { target: { value: "Updated" } });
+    fireEvent.click(save());
+
+    await waitFor(() => expect(titleInput.disabled).toBe(true));
+    expect(shortName().disabled).toBe(true);
+    expect(descInput.disabled).toBe(true);
+
+    releaseSave();
+    await waitFor(() => expect(titleInput.disabled).toBe(false));
+    expect(shortName().disabled).toBe(false);
+    expect(descInput.disabled).toBe(false);
+  });
 });
