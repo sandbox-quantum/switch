@@ -188,6 +188,7 @@ let root: Root;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  navBox.current = null;
   rpcMock.getSkillLimits.mockResolvedValue(DEFAULT_SKILL_LIMITS);
   rpcMock.listSkills.mockResolvedValue([]);
   rpcMock.getSkillSharingSetting.mockResolvedValue({ membersCanShareSkills: true });
@@ -912,7 +913,6 @@ describe('sticky save bar on own skill', () => {
     expect(container.textContent).toContain(
       "This skill isn't available. Its owner may have stopped sharing it."
     );
-    navBox.current = null;
   });
 
   it('preserves skills list search text across opening a skill and clicking ‹ Skills', async () => {
@@ -954,6 +954,46 @@ describe('sticky save bar on own skill', () => {
     ).toBe('repo');
     expect(container.textContent).toContain('Repo Health');
     expect(container.textContent).not.toContain('Release notes');
-    navBox.current = null;
+  });
+
+  it('clears the remove-agent error after a successful sharing change or attach', async () => {
+    const owned = skill({
+      readVisibility: 'public',
+      attachedAgentsCount: 1,
+      attachedAgents: [{ id: 'a1', name: 'scout', displayName: 'Scout' }],
+    });
+    rpcMock.getSkill.mockResolvedValue(owned);
+    rpcMock.detachAgentSkill.mockRejectedValue(new Error('boom'));
+    rpcMock.unshareSkill.mockResolvedValue({ ...owned, readVisibility: 'private' });
+    await mount(page('sk-1'));
+
+    // Trigger a detach failure so the panel shows the remove-agent error.
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Remove from Scout"]')?.click();
+    });
+    await act(async () => {});
+    expect(container.textContent).toContain('boom');
+
+    // A successful sharing change clears the stale remove-agent error.
+    await act(async () => button('Private')?.click());
+    await act(async () => {});
+    expect(container.textContent).not.toContain('boom');
+
+    // Trigger the detach failure again, then verify a successful attach clears it too.
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Remove from Scout"]')?.click();
+    });
+    await act(async () => {});
+    expect(container.textContent).toContain('boom');
+
+    await act(async () => button('Attach')?.click());
+    const attachCall = showModal.mock.calls.find(([id]) => id === 'attachSkillModal');
+    expect(attachCall).toBeDefined();
+    const { onSuccess } = attachCall![1] as { onSuccess: (result: 'ok' | 'gone') => void };
+    await act(async () => {
+      onSuccess('ok');
+    });
+    await act(async () => {});
+    expect(container.textContent).not.toContain('boom');
   });
 });

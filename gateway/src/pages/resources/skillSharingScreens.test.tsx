@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, RouterProvider, createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SkillDetail, SkillSummary } from "../../data/api";
@@ -886,8 +886,10 @@ describe("sticky save bar on own skill", () => {
     await waitFor(() => expect(shortName().value).toBe("beta-skill"));
 
     // Now skill A's detach resolves; it must NOT re-fetch s1 or overwrite skill B.
-    releaseDetach();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await act(async () => {
+      releaseDetach();
+      await detachDone;
+    });
     expect(getS1Calls).toBe(1);
     expect(shortName().value).toBe("beta-skill");
     expect(screen.getByRole("heading", { name: "Beta skill" })).toBeTruthy();

@@ -920,6 +920,7 @@ function SkillDetailView({
           ? await rpc.workspaces.shareSkill({ workspaceId, skillId })
           : await rpc.workspaces.unshareSkill({ workspaceId, skillId });
       queryClient.setQueryData(skillDetailKey(workspaceId, skillId), updated);
+      setRemoveAgentError(null);
       await onChanged();
     } catch (err) {
       setActionError(
@@ -966,6 +967,7 @@ function SkillDetailView({
       workspaceId,
       skill,
       onSuccess: (result) => {
+        setRemoveAgentError(null);
         if (result === 'gone') {
           appState.navigation.setLeaveGuard(null);
           onBack();
