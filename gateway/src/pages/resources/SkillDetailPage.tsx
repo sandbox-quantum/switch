@@ -707,7 +707,7 @@ export default function SkillDetailPage() {
                       : `Up to ${formatSkillBytes(limits.maxSkillBytes)}.`
                   }
                   multiline
-                  minRows={14}
+                  rows={14}
                   required
                   fullWidth
                   sx={{ "& textarea": MONO_SX }}

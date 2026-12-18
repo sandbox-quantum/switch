@@ -113,7 +113,10 @@ describe('SkillAttachPicker', () => {
     // Backspace on empty query removes Ops; clicking ✕ on Scout restores focus to the input.
     fireEvent.keyDown(input, { key: 'Backspace' });
     expect(screen.getByRole('status').textContent).toContain("Scout won't use it");
-    fireEvent.click(screen.getByRole('button', { name: 'Remove Scout' }));
+    const removeScout = screen.getByRole('button', { name: 'Remove Scout' });
+    removeScout.focus();
+    expect(document.activeElement).toBe(removeScout);
+    fireEvent.click(removeScout);
     expect(document.activeElement).toBe(input);
     fireEvent.keyDown(input, { key: 'Escape' });
     expect(screen.queryByRole('listbox')).toBeNull();

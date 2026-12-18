@@ -227,7 +227,7 @@ export default function SkillReadOnlyView({
               label="SKILL.md"
               value={skill.content}
               multiline
-              minRows={14}
+              rows={14}
               fullWidth
               slotProps={READ_ONLY}
               sx={{ "& textarea": MONO_SX }}

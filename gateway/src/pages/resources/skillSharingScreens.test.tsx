@@ -944,4 +944,38 @@ describe("sticky save bar on own skill", () => {
     expect(within(dialog).getByText(/includes scripts/)).toBeTruthy();
     expect(within(dialog).getByText(/Updates reach these agents automatically\./)).toBeTruthy();
   });
+
+  it("caps the SKILL.md editor to a fixed 14-row scrollable box in both own-skill and read-only views", async () => {
+    const longContent = `${CONTENT}\n${Array.from({ length: 560 }, (_, i) => `Line ${i + 1}`).join("\n")}`;
+    answer({
+      "GET /skills/s1": [200, skill({ content: longContent, files: { "notes.md": "hello" }, file_count: 2 })],
+      "GET /management/agents": [200, []],
+    });
+    openSkill("s1");
+    const ownBox = (await screen.findByRole("textbox", { name: /^SKILL\.md/ })) as HTMLTextAreaElement;
+    expect(ownBox.getAttribute("rows")).toBe("14");
+
+    cleanup();
+    answer({
+      "GET /skills/s1": [200, theirs({ content: longContent, files: { "notes.md": "hello" }, file_count: 2 })],
+      "GET /management/agents": [200, []],
+    });
+    openSkill("s1");
+    const readOnlyBox = (await screen.findByRole("textbox", { name: /^SKILL\.md/ })) as HTMLTextAreaElement;
+    expect(readOnlyBox.getAttribute("rows")).toBe("14");
+  });
+
+  it("shows the validation reason in the save bar when Save is disabled", async () => {
+    answer({
+      "GET /skills/s1": [200, skill()],
+      "GET /management/agents": [200, []],
+    });
+    openSkill("s1");
+    await waitFor(shortName);
+
+    fireEvent.change(shortName(), { target: { value: "BAD NAME" } });
+    const bar = screen.getByRole("status");
+    expect(within(bar).getByText(/Use lowercase letters, digits, hyphens/i)).toBeTruthy();
+    expect(save().disabled).toBe(true);
+  });
 });
