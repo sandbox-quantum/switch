@@ -72,6 +72,10 @@ _ALLOWED_MODULES = {
     # claim its requests under its own policy, the same shape as room
     # schedules above.
     "switch_core.bridges.agent.agent_change_requests",
+    # Messages held while a cloud device woke are settled from every tenant:
+    # enumerate the tenants with one open, then bind each and lock its rows
+    # under its own policy, the same shape as agent changes above.
+    "switch_core.delivery.wake_deliveries",
     # The hosted sweep's login-check upkeep expires stale checks and cuts the
     # sealed login from finished ones on every controller: enumerate the
     # tenants with one to sweep, then bind each and work under its own
@@ -507,6 +511,11 @@ _RAW_SESSION_FACTORY_MODULES = {
     # tenant and no policy (`GLOBAL_TABLES`). The box's turns are read and
     # interrupted on a session with its workspace bound (`tenant_session`).
     "switch_core.visibility.box_update_now",
+    # Messages held while a cloud device woke: its one unbound session reads
+    # the box's `cloud_machines` row (no tenant, no policy: `GLOBAL_TABLES`)
+    # to name it by keyed id in the team's alert. Every held message is read
+    # and changed on a session with its workspace bound (`tenant_session`).
+    "switch_core.delivery.wake_deliveries",
     #
     # ── Factories handed in as `factory`. The check below only
     # saw calls named `session_factory` until it was widened to bare

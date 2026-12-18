@@ -275,6 +275,7 @@ class TestWords:
             Condition.BOX_UPDATE_MOVED_BACK: KEY.keyed_id(KeyedIdKind.BOX, MACHINE),
             Condition.BOX_UPDATE_STUCK: KEY.keyed_id(KeyedIdKind.BOX, MACHINE),
             Condition.BOX_UPDATE_NOT_MOVED: KEY.keyed_id(KeyedIdKind.BOX, MACHINE),
+            Condition.WAKE_DELIVERY_TIMEOUT: KEY.keyed_id(KeyedIdKind.BOX, MACHINE),
             Condition.OPERATOR_BULK_ACTIONS: KEY.keyed_id(
                 KeyedIdKind.USER, "operator-1"
             ),

@@ -1,4 +1,4 @@
-"""The whole exemption from row-level security, written out as twenty-seven functions.
+"""The whole exemption from row-level security, written out as twenty-eight functions.
 
 Row-level security is enforced by `require_tenant_id()` (`db/rls_ddl.py`),
 which raises when no tenant is bound. That is the property everything else
@@ -263,6 +263,13 @@ process keeps each workspace's custom connectors, so a service lookup by slug
 answers without a read, and loads them by binding each workspace that has one.
 It discloses which workspaces have added a connector of their own.
 
+**`tenants_with_wake_deliveries_open` is the twenty-eighth**, for the sweep
+that settles messages held for an agent whose cloud device was waking
+(`delivery/wake_deliveries.py`): a held message (`wake_deliveries`) its agent
+has not yet taken and the room has not been told about. It discloses which
+workspaces have an agent on a cloud device that was woken by a message in the
+last few minutes; the sweep is its only caller.
+
 Why not the obvious alternatives is argued in
 `docs/old/multi-tenancy-phase1-db.md`, "The bootstrap problem"; the short
 version is that returning rows instead of tenant ids would put a second copy
@@ -359,7 +366,7 @@ class TenantLookup:
         return f"{self.name}({', '.join('text' for _ in self.arguments)})"
 
 
-# The twenty-seven of them. Ordered as the three shapes above: enumeration, then
+# The twenty-eight of them. Ordered as the three shapes above: enumeration, then
 # credential resolution, then deriving a tenant from an identifier in hand.
 TENANT_LOOKUPS: tuple[TenantLookup, ...] = (
     TenantLookup(
@@ -701,6 +708,18 @@ TENANT_LOOKUPS: tuple[TenantLookup, ...] = (
         ),
     ),
     TenantLookup(
+        name="tenants_with_wake_deliveries_open",
+        arguments=(),
+        query=(
+            "SELECT DISTINCT tenant_id FROM wake_deliveries "
+            "WHERE state IN ('pending', 'delivered', 'notifying') ORDER BY tenant_id"
+        ),
+        purpose=(
+            "The workspaces with a message held for a waking cloud device "
+            "that is not yet settled, so the sweep binds only those."
+        ),
+    ),
+    TenantLookup(
         name="tenant_of_messaging_install",
         arguments=("platform", "external_workspace_id"),
         query=(
@@ -773,12 +792,12 @@ def attach_tenant_lookups(metadata: MetaData) -> None:
 # ── Calling them ──────────────────────────────────────────────────────────────
 
 # One `text()` per lookup, written out rather than assembled from `lookup.name`
-# at call time: the twenty-seven names are fixed and known here, so there is nothing
+# at call time: the twenty-eight names are fixed and known here, so there is nothing
 # for a call site to build. Each bind is named after the lookup's own argument,
 # which is what lets `_call` zip them positionally against the dataclass and
 # fail loudly on a mismatch rather than binding the workspace to the platform.
 # The assertion below is what keeps this dict from quietly falling behind
-# `TENANT_LOOKUPS`: a twenty-eighth lookup with no entry here fails at import, not
+# `TENANT_LOOKUPS`: a twenty-ninth lookup with no entry here fails at import, not
 # with a `KeyError` on whatever request reaches it first.
 _LOOKUP_STATEMENTS: dict[str, TextClause] = {
     "all_tenant_ids": text("SELECT tenant_id FROM all_tenant_ids() AS tenant_id"),
@@ -862,6 +881,9 @@ _LOOKUP_STATEMENTS: dict[str, TextClause] = {
     ),
     "tenants_with_custom_connectors": text(
         "SELECT tenant_id FROM tenants_with_custom_connectors() AS tenant_id"
+    ),
+    "tenants_with_wake_deliveries_open": text(
+        "SELECT tenant_id FROM tenants_with_wake_deliveries_open() AS tenant_id"
     ),
 }
 
@@ -1013,6 +1035,14 @@ async def tenants_with_custom_connectors(
 ) -> list[str]:
     return await _call(
         session_factory, TENANT_LOOKUPS_BY_NAME["tenants_with_custom_connectors"]
+    )
+
+
+async def tenants_with_wake_deliveries_open(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> list[str]:
+    return await _call(
+        session_factory, TENANT_LOOKUPS_BY_NAME["tenants_with_wake_deliveries_open"]
     )
 
 

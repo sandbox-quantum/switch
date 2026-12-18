@@ -355,6 +355,10 @@ handled in a way that leaves no trace.
   message owed (an offline notice, a refusal, a command's answer), or could not
   decide a multi-file post it had given up waiting for. Each is caught so that
   one agent cannot cost the room its message, so `stage` says which it was.
+- **`switch.delivery.wake_held`**: a message held while an agent's cloud
+  device woke, and how it ended. An `expired` one is a person told to send
+  their message again, which no other count shows; the team's alert A21
+  names the box.
 - **`switch.agent.events_dropped`** — an agent's buffer discards events when it
   overflows or when they age out. The agent is *told* it missed them, so
   nothing is hidden from the agent; nothing told anybody else.

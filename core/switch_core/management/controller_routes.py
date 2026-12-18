@@ -78,6 +78,7 @@ from switch_core.delivery.restart_notice import (
     RESTART_NOTICE_TEXT,
     restart_notice_key,
 )
+from switch_core.delivery.wake_deliveries import WakeDeliveries
 from switch_core.management import reason_codes, socket_calls
 from switch_core.management.auth import ManagementAuthenticator
 from switch_core.management.dependencies import (
@@ -808,7 +809,14 @@ async def open_connection(
     so its socket can attach through any process.
     """
     presence = protocol.connections.controllers
-    resume_cursors = body.resume_cursors()
+    # An agent bound here that the controller didn't name (its saved
+    # assignment unreadable after an update, or the agent placed while it
+    # slept) is taken as one it named with no cursor, so the wake replay
+    # below covers it rather than it being attached past what it missed.
+    resume_cursors = {
+        **dict.fromkeys(presence.agents_of(principal.controller_id)),
+        **body.resume_cursors(),
+    }
     if presence.is_revoked(principal.controller_id):
         raise _connection_refusal(ControllerRevokedError(principal.controller_id))
     # A cloud machine's controller with no cursor for an agent gets what
@@ -923,6 +931,7 @@ async def attach_stream(
         nudges=nudges,
         opening=opening,
         rooms_of=_rooms_reader(protocol),
+        held=WakeDeliveries(session_factory, protocol.event_buffer),
         idle_seconds=IDLE_INTERVAL_SECONDS,
     )
 

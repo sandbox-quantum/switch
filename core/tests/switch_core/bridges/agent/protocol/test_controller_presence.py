@@ -60,6 +60,7 @@ from switch_core.delivery.recipient import (
     _STARTING_SESSION_MESSAGE,
     AgentRecipient,
     CloudMachineState,
+    HeldForWake,
     _GateOutcome,
 )
 from switch_core.transport import InboundMessage, RoomRef
@@ -1284,3 +1285,161 @@ def test_only_a_failed_host_counts_as_given_up_not_a_crashed_one() -> None:
     for process in ("crashed", "running", "starting", "pending", "stopped", "stopping"):
         assert _host_failure_reason({**gave_up, "process": process}) is None
     assert _host_failure_reason(None) is None
+
+
+class TestWhatIsHeldForAWake:
+    """Which unavailable replies hold the message as owed to the agent
+    (`wake_deliveries`): only a box that is starting for it. A paused,
+    turned-off, stopped or broken box isn't woken, so nothing is held and the
+    room gets the line it always did; an agent on its owner's own computer or
+    on a v1 machine is as it was."""
+
+    @pytest.mark.parametrize(
+        ("machine", "held"),
+        [
+            (
+                CloudMachineState(
+                    state="stopped",
+                    revision=4,
+                    owner_stopped=False,
+                    admin_stopped=False,
+                    starting=True,
+                    box=True,
+                    machine_id="m1",
+                ),
+                True,
+            ),
+            # Reconnecting: up, but its controller's stream isn't.
+            (
+                CloudMachineState(
+                    state="ready",
+                    revision=4,
+                    owner_stopped=False,
+                    admin_stopped=False,
+                    starting=True,
+                    box=True,
+                    machine_id="m1",
+                ),
+                True,
+            ),
+            # A v1 machine: frozen, as before.
+            (
+                CloudMachineState(
+                    state="stopped",
+                    revision=4,
+                    owner_stopped=False,
+                    admin_stopped=False,
+                    starting=True,
+                    box=False,
+                ),
+                False,
+            ),
+            # Its owner stopped it: told so, never woken.
+            (
+                CloudMachineState(
+                    state="stopped",
+                    revision=4,
+                    owner_stopped=True,
+                    admin_stopped=False,
+                    box=True,
+                ),
+                False,
+            ),
+            # Turned off by an admin: told so, never woken.
+            (
+                CloudMachineState(
+                    state="stopped",
+                    revision=4,
+                    owner_stopped=False,
+                    admin_stopped=True,
+                    box=True,
+                ),
+                False,
+            ),
+            # Can't be reached: told so.
+            (
+                CloudMachineState(
+                    state="error",
+                    revision=4,
+                    owner_stopped=False,
+                    admin_stopped=False,
+                    starting=True,
+                    box=True,
+                ),
+                False,
+            ),
+            # The owner's own computer.
+            (None, False),
+        ],
+    )
+    async def test_only_a_box_starting_for_the_message_holds_it(
+        self, machine: CloudMachineState | None, held: bool
+    ) -> None:
+        registry = AgentConnectionRegistry()
+        _bind(registry, "auto")
+        meta = SimpleNamespace(
+            room_id=ROOM, name="Room", bridge_id=None, agent_greeting=None
+        )
+        client = _client(registry, "auto", machine)
+        client._held_for_wake = None
+
+        await client._reply_when_unavailable_here(
+            object(), _agent("auto", "auto_session"), meta, "u"
+        )
+
+        if held:
+            assert client._held_for_wake == HeldForWake(CONTROLLER, machine)
+        else:
+            assert client._held_for_wake is None
+
+    async def test_a_box_woken_once_a_pause_is_lifted_holds_it(self) -> None:
+        registry = AgentConnectionRegistry()
+        _bind(registry, "auto")
+        registry.controllers.revoke_controller(CONTROLLER)
+        meta = SimpleNamespace(
+            room_id=ROOM, name="Room", bridge_id=None, agent_greeting=None
+        )
+        lifted = CloudMachineState(
+            state="stopped",
+            revision=5,
+            owner_stopped=False,
+            admin_stopped=False,
+            starting=True,
+            box=True,
+            machine_id="m1",
+        )
+        client = _client(registry, "auto", lifted=lifted)
+        client._held_for_wake = None
+
+        await client._reply_when_unavailable_here(
+            object(), _agent("auto", "auto_session"), meta, "u"
+        )
+
+        assert client._held_for_wake == HeldForWake(CONTROLLER, lifted)
+
+    async def test_the_second_message_while_it_wakes_is_held_too_but_not_announced(
+        self,
+    ) -> None:
+        registry = AgentConnectionRegistry()
+        _bind(registry, "auto")
+        meta = SimpleNamespace(
+            room_id=ROOM, name="Room", bridge_id=None, agent_greeting=None
+        )
+        machine = CloudMachineState(
+            state="stopped",
+            revision=4,
+            owner_stopped=False,
+            admin_stopped=False,
+            starting=True,
+            box=True,
+        )
+        client = _client(registry, "auto", machine)
+        agent = _agent("auto", "auto_session")
+
+        client._held_for_wake = None
+        first = await client._reply_when_unavailable_here(object(), agent, meta, "u")
+        client._held_for_wake = None
+        second = await client._reply_when_unavailable_here(object(), agent, meta, "u")
+
+        assert first is not None and second is None
+        assert client._held_for_wake is not None

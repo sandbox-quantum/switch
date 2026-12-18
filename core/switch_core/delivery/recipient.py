@@ -102,6 +102,7 @@ from switch_core.delivery.conversation import (
     UntaggedReach,
     untagged_reach,
 )
+from switch_core.delivery.wake_deliveries import record_held
 from switch_core.events import (
     CommandEvent,
 )
@@ -512,6 +513,7 @@ class CloudMachineState:
     starting: bool = False
     #: A box (`backend` "box"), not a v1 machine.
     box: bool = False
+    machine_id: str | None = None
 
     @classmethod
     def of(cls, machine: CloudMachine) -> CloudMachineState:
@@ -522,7 +524,17 @@ class CloudMachineState:
             starting=machine.desired_state == "running",
             box=machine.backend == "box",
             admin_stopped=admin_stopped(machine),
+            machine_id=machine.id,
         )
+
+
+@dataclass(frozen=True)
+class HeldForWake:
+    """A message held while the agent's box wakes (`wake_deliveries`): the
+    controller it waits for and the box."""
+
+    controller_id: str
+    machine: CloudMachineState
 
 
 def _cloud_machine_waking_message(machine: str, *, box: bool) -> str:
@@ -722,6 +734,9 @@ class AgentRecipient:
         # agent, by room and machine start, so the messages that follow the
         # first one wait with it instead of each saying so again.
         self._cloud_waking_notices = cloud_waking_notices
+        # Set by `_controller_unavailable_reply` when the agent's box is
+        # waking for this row, so the message is recorded as owed.
+        self._held_for_wake: HeldForWake | None = None
 
     @property
     def agent(self) -> Agent:
@@ -1049,10 +1064,13 @@ class AgentRecipient:
             if not await self._still_here(event):
                 return None
             unavailable: str | None
+            self._held_for_wake = None
             async with self.session_factory() as session:
                 unavailable = await self._reply_when_unavailable_here(
                     session, agent, meta, self._sender_handle(event)
                 )
+            if self._held_for_wake is not None:
+                await self._record_held(event, self._held_for_wake)
             return False, unavailable, True
         if box_cluster_on() and self._connections.controllers.is_bound(self.agent.id):
             # Connected is not the same as able to answer: the controller may
@@ -1064,6 +1082,46 @@ class AgentRecipient:
                 )
             return unavailable is None, unavailable, False
         return True, None, False
+
+    async def _record_held(self, event: InboundMessage, held: HeldForWake) -> None:
+        """Record the message as owed to the agent until its box is back
+        (`wake_deliveries.record_held`), so it is delivered once the agent
+        attaches, whichever Core process holds it then, and the room is told
+        if it never is. Where the room is told is where the waking line went."""
+        group = (
+            parse_attachment_group(event.content)
+            if isinstance(event, InboundMedia)
+            else None
+        )
+        in_channel = platform_replies_in_channel(event.content)
+        try:
+            await record_held(
+                self.session_factory,
+                tenant_id=self.tenant_id,
+                agent_id=self.agent.id,
+                room_id=self._meta.room_id,
+                message_key=group[0] if group is not None else event.event_id,
+                room_seq=event.seq,
+                reply_thread_root=(
+                    None if in_channel else event.thread_root_id or event.event_id
+                ),
+                sender=event.sender,
+                controller_id=held.controller_id,
+                machine_id=held.machine.machine_id,
+                cause="reconnecting" if held.machine.state == "ready" else "waking",
+                now=datetime.now(UTC),
+            )
+        except Exception:
+            # The waking line still goes out, and the message still waits as
+            # the agent's own event; only the promise to say so if it's never
+            # taken is lost, which is what this says.
+            logger.error(
+                "Could not record message %s as held for agent %s while its "
+                "cloud device wakes",
+                event.event_id,
+                self.agent.id,
+                exc_info=True,
+            )
 
     async def _post_unavailable(
         self,
@@ -1833,6 +1891,8 @@ class AgentRecipient:
                 return _machine_removed_message(
                     binding.controller_name, owner, self._agent_settings_url()
                 )
+            if machine.box:
+                self._held_for_wake = HeldForWake(binding.controller_id, machine)
             return _waking_notice_once(
                 self._cloud_waking_notices, meta, machine, binding.controller_name
             )
@@ -1852,6 +1912,8 @@ class AgentRecipient:
                 return room_line(StopReason.CANT_REACH, owner)
             if machine.owner_stopped:
                 return _cloud_machine_stopped_message(binding.controller_name, owner)
+            if machine.box:
+                self._held_for_wake = HeldForWake(binding.controller_id, machine)
             return _waking_notice_once(
                 self._cloud_waking_notices, meta, machine, binding.controller_name
             )

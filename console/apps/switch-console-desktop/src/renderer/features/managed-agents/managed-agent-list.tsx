@@ -8,7 +8,7 @@ import {
 import { Cloud, CloudMoon, CloudOff, Moon, Server, ServerOff } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { chatsStore } from '@renderer/features/chats/stores/chats';
-import { CLOUD_REST_TEXT, cloudRest } from '@renderer/features/cloud-agents/cloud-rest';
+import { agentCloudRest, CLOUD_REST_TEXT } from '@renderer/features/cloud-agents/cloud-rest';
 import { useCloudMachines } from '@renderer/features/cloud-agents/use-cloud-agents';
 import { isFrozenServer } from '@renderer/features/switch-servers/managed-server-state';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
@@ -53,7 +53,7 @@ export const ManagedAgentList = observer(function ManagedAgentList() {
   // Said once above the list, and only for a machine one of these agents runs on.
   const cloudAtRest =
     agents.data
-      .map((agent) => cloudRest(machineOf(machines, agent), now))
+      .map((agent) => agentCloudRest(agent.machine?.state, machineOf(machines, agent), now))
       .find((r) => r !== null) ?? null;
   // The chats store follows one server, and only while agent_chats is on there.
   const chats =
