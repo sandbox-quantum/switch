@@ -81,13 +81,9 @@ from switch_core.visibility.box_update_now import (
 from switch_core.visibility.box_updates import (
     box_health,
     box_namespaces,
-    customer_canaries,
-    wake_canaries,
 )
 from switch_core.visibility.critical_wake import held_namespaces
 from switch_core.visibility.dependencies import process_keyed_id_key
-from switch_core.visibility.guards import get_operator_list
-from switch_core.visibility.operators import OperatorList
 
 logger = logging.getLogger(__name__)
 
@@ -242,14 +238,13 @@ class ClaimRequest(BaseModel):
     rollout_movable: list[Annotated[str, Field(max_length=63)]] | None = Field(
         default=None, max_length=20_000
     )
-    # Whether its rollout's canaries have run the target (or it has none):
-    # an owner's Update is offered only then (`box_update_now`). Optional:
-    # an operator from before doesn't say, and then Update is never offered.
+    # Whether it takes an owner's press now (a name from when canaries had to
+    # prove the target first): an owner's Update is offered only then
+    # (`box_update_now`). Optional: an operator from before doesn't say, and
+    # then Update is never offered.
     rollout_canaries_passed: bool | None = None
-    # Whether its rollout has canary boxes configured at all. Update is never
-    # offered without them, even when the rollout itself goes ahead without
-    # canaries. Optional: an operator from before doesn't say, and then
-    # Update is never offered.
+    # Whether its rollout has canary boxes configured: taken from an operator
+    # from before, kept, and no longer read (Update needs no canary boxes).
     rollout_canaries_configured: bool | None = None
     # How many boxes a press moved back the operator holds off its target
     # (they didn't start on it), for the dashboards. Optional, as the others.
@@ -296,8 +291,8 @@ class RolloutHealthRequest(BaseModel):
     check: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
         default_factory=list, max_length=20_000
     )
-    # Canaries it moved that sit asleep on its target while its gate holds:
-    # Core wakes those it put to sleep as idle (`box_updates.wake_canaries`).
+    # Canaries to wake, from an operator that still had them: taken and
+    # ignored (there are no canary boxes now).
     wake: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
         default_factory=list, max_length=50
     )
@@ -307,8 +302,8 @@ class RolloutHealthRequest(BaseModel):
     # Its target's urgency (`rollout.urgency`): Core keeps it with the target,
     # unless `HOSTED_BOX_UPDATE` names that target's urgency itself.
     urgency: Literal["critical", "high", "low"] | None = None
-    # Its configured canaries, asked once per target: Core names any that
-    # belong to a customer rather than the team (`customer_canaries`).
+    # Its configured canaries, from an operator that still had them: taken
+    # and ignored.
     canaries: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
         default_factory=list, max_length=50
     )
@@ -323,8 +318,6 @@ class RolloutHealthAnswer(BaseModel):
     healthy: list[str]
     # Boxes Core knows that aren't. One in neither list Core can't say for.
     not_healthy: list[str]
-    # The canaries asked for that Core woke.
-    woken: list[str] = []
     # Those whose last run before the move went well (Core stopped them for
     # this update while healthy). None when Core can't say (no keyed-id
     # key): then every failure counts, as with a Core from before.
@@ -335,8 +328,6 @@ class RolloutHealthAnswer(BaseModel):
     # Each known box asked about's owner, by keyed id: at most one failed
     # wake per owner counts towards a stop. None when Core can't say.
     owners: dict[str, str] | None = None
-    # The canaries asked about that are a customer's box, not the team's.
-    customer_canaries: list[str] = []
     # Boxes whose wake Core holds because they're behind on a critical
     # update: the operator moves these first, then Core wakes them.
     move_first: list[str] = []
@@ -418,11 +409,9 @@ async def claim(
 async def rollout_health(
     session: Annotated[AsyncSession, Depends(provisioner_session)],
     body: RolloutHealthRequest,
-    operators: Annotated[OperatorList, Depends(get_operator_list)],
 ) -> RolloutHealthAnswer:
     """How the boxes the operator's update pass is checking are doing on its
-    target (`box_updates.box_health`), and the canaries it asks for woken
-    (`box_updates.wake_canaries`). Without the keyed-id key Core can't
+    target (`box_updates.box_health`). Without the keyed-id key Core can't
     name a box's namespace, and says nothing of any (the operator then goes
     on the boxes' readiness alone, as with a Core from before)."""
     key = process_keyed_id_key()
@@ -444,34 +433,17 @@ async def rollout_health(
             now=now,
         )
     # One read of the fleet for every namespace asked about.
-    check, wake, canaries = (
-        frozenset(body.check),
-        frozenset(body.wake),
-        frozenset(body.canaries),
-    )
-    machines = await box_namespaces(session, key, check | wake | canaries)
-
-    def among(names: frozenset[str]) -> dict[str, CloudMachine]:
-        return {ns: m for ns, m in machines.items() if ns in names}
-
-    health = await box_health(session, key, body.image, among(check), now)
-    woken = await wake_canaries(session, body.image, among(wake), now) if wake else []
-    customers = (
-        await customer_canaries(session, among(canaries), operators.is_operator)
-        if canaries
-        else []
-    )
+    machines = await box_namespaces(session, key, frozenset(body.check))
+    health = await box_health(session, key, body.image, machines, now)
     first = await held_namespaces(session, key)
     await session.commit()
     return RolloutHealthAnswer(
         image=body.image,
         healthy=health.healthy,
         not_healthy=health.not_healthy,
-        woken=woken,
         ran_before=health.ran_before,
         never_ran=health.never_ran,
         owners=health.owners,
-        customer_canaries=customers,
         generation=kept if kept is not None else body.generation,
         move_first=first,
     )

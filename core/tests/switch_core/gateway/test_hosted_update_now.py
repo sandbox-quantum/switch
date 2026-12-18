@@ -489,14 +489,12 @@ async def test_someone_else_never_may_update_it(app) -> None:  # type: ignore[no
         {"blocked": ("paused",)},
         {"blocked": ("stopped_box_not_ready",)},
         {"blocked": ("waiting_on_canaries",)},
-        # No canaries configured: never offered, though the rollout itself
-        # goes ahead without them (and so says they passed).
-        {"canaries_configured": False},
-        {"canaries_configured": None},
-        {"canaries_configured": False, "stage": "critical"},
+        # An operator that doesn't say whether it takes a press (one from
+        # before): never offered.
+        {"canaries_passed": None},
     ],
 )
-async def test_update_waits_for_the_canaries_and_never_runs_while_paused_or_stopped(
+async def test_update_waits_for_the_operator_s_word_and_never_runs_while_paused_or_stopped(
     app,
     rollout,  # type: ignore[no-untyped-def]
 ) -> None:
@@ -510,6 +508,18 @@ async def test_update_waits_for_the_canaries_and_never_runs_while_paused_or_stop
     refused = await _press(app, "now", True)
     assert refused.status_code == 409
     assert refused.json()["code"] == "not_available"
+
+
+async def test_update_is_offered_and_taken_with_no_canaries(app) -> None:  # type: ignore[no-untyped-def]
+    """No canary boxes needed: an operator that says it takes a press (from
+    publication on) has Update offered and taken, whatever it says of
+    canaries."""
+    await _operator(app, canaries_passed=True, canaries_configured=False)
+    version = await _version(app)
+    assert (version["update_available"], version["can_update"]) == (True, True)
+    assert version["on_hold"] is False
+    pressed = await _press(app, "now", False)
+    assert pressed.status_code in (200, 202), pressed.text
 
 
 @pytest.mark.parametrize(
@@ -1115,7 +1125,7 @@ async def test_a_result_with_another_token_or_namespace_is_refused(app) -> None:
     assert (await _report(app, claimed)).status_code == 409  # answered once
 
 
-async def test_the_claim_report_keeps_the_canaries_and_names(app) -> None:  # type: ignore[no-untyped-def]
+async def test_the_claim_report_keeps_the_press_word_and_names(app) -> None:  # type: ignore[no-untyped-def]
     reported = await app.client.post(
         "/hosted-provisioner/claim",
         headers=_bearer(),
@@ -1139,8 +1149,7 @@ async def test_the_claim_report_keeps_the_canaries_and_names(app) -> None:  # ty
         None,
         True,
     )
-    # Canaries passed but none configured (a rollout that skips them):
-    # nothing is offered.
+    # No canaries configured: offered, as the operator says it takes a press.
     await app.client.post(
         "/hosted-provisioner/claim",
         headers=_bearer(),
@@ -1153,6 +1162,25 @@ async def test_the_claim_report_keeps_the_canaries_and_names(app) -> None:  # ty
                 "blocked": [],
             },
             "rollout_canaries_passed": True,
+            "rollout_canaries_configured": False,
+            "image_names": {NEW: "0.3.0"},
+        },
+    )
+    assert (await _version(app))["update_available"] is True
+    # An operator from before with no canaries configured says it takes no
+    # press: nothing is offered.
+    await app.client.post(
+        "/hosted-provisioner/claim",
+        headers=_bearer(),
+        json={
+            "capabilities": ["update"],
+            "rollout": {
+                "image": NEW_SHORT,
+                "stage": "rest",
+                "boxes": {},
+                "blocked": [],
+            },
+            "rollout_canaries_passed": False,
             "rollout_canaries_configured": False,
             "image_names": {NEW: "0.3.0"},
         },

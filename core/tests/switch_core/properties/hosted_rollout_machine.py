@@ -64,7 +64,6 @@ SHOULD_REACH = (
     "a wake refuses an image patch read before it",
     "a moved box wakes ready on its new image",
     "the operators' saved progress conflicts",
-    "a canary goes first",
 )
 
 
@@ -218,13 +217,13 @@ class HostedRollout(RuleBasedStateMachine):
         self.waiting: dict[str, float] = {}
         self.operators = [self._operator(TARGETS[0]) for _ in range(2)]
 
-    # Whether a canary needs Core's word to prove a target (the default), with a Core that answers; or goes on
-    # readiness and the soak, with a Core from before that doesn't.
-    NEEDS_CORE = False
+    # Whether Core answers the operator's health question (healthy once a box is ready); or doesn't, a Core from
+    # before, and readiness and the soak decide.
+    CORE_ANSWERS = False
 
     def _core(self) -> FakeCore:
         core = FakeCore()
-        if self.NEEDS_CORE:
+        if self.CORE_ANSWERS:
             cluster = self.cluster
 
             def health(report: dict) -> dict:
@@ -259,11 +258,7 @@ class HostedRollout(RuleBasedStateMachine):
         return cfg(
             image=target,
             allowed_images=[OLD, *(t for t in TARGETS if t != target)],
-            rollout={
-                "canary": [BOXES[0]],
-                "ready_within_s": READY_WITHIN_S,
-                "canary_needs_core": self.NEEDS_CORE,
-            },
+            rollout={"ready_within_s": READY_WITHIN_S},
         )
 
     # ── Core and the scaler ───────────────────────────────────────────────
@@ -303,8 +298,6 @@ class HostedRollout(RuleBasedStateMachine):
         moved = self.cluster.template_changes[before:]
         if moved:
             note("a box is moved to a target image")
-            if moved[0].namespace == BOXES[0]:
-                note("a canary goes first")
 
     @rule(which=st.integers(0, 1))
     def an_operator_passes(self, which: int) -> None:
@@ -370,7 +363,6 @@ def machine() -> type[HostedRollout]:
 
 
 class HostedRolloutWithCore(HostedRollout):
-    """The safe default: a canary proves a target only on Core's word, from a Core that answers (healthy once the
-    box is ready)."""
+    """With a Core that answers the operator's health question (healthy once the box is ready)."""
 
-    NEEDS_CORE = True
+    CORE_ANSWERS = True

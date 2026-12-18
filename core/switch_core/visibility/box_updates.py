@@ -25,7 +25,8 @@ Nothing is stopped while the operator holds its rollout, nor while an
 operator that has named its movable boxes before is quiet or reports
 without them (`MOVABLE_GRACE`), whatever the urgency: no box is known to be
 movable then. Nor is a box the operator wouldn't move yet: an operator that reports which boxes it would
-move now (`movable`, a canary-first rollout still on its canaries, say)
+move now (`movable`: one held up by an awake box, say, or an operator from
+before still on its canaries)
 has only those stopped, so a box waiting its turn isn't stopped and woken
 again on its old image at every quiet spell. An operator that doesn't say
 has every box behind stopped. A box put to sleep
@@ -53,7 +54,6 @@ from switch_core.db.models import (
     AgentSessionActivityItem,
     CloudMachine,
     HostedOperatorReport,
-    User,
 )
 from switch_core.db.models import BoxUpdateRecord as BoxUpdateRow
 from switch_core.db.stores.box_update_store import (
@@ -165,9 +165,10 @@ class UpdateTarget:
     def for_box(self, movable_at: datetime | None) -> UpdateTarget:
         """The target as one box's deadline counts it: for `low` and `high`,
         from when its turn came (`movable_at`, the operator first naming it
-        movable) if that is after publication, so a canary gate that held a
-        while doesn't put every awake box past its deadline at once, with no
-        notice. `critical` counts from publication: it has no gate."""
+        movable) if that is after publication, so a rollout that held a box
+        back a while (an operator from before waiting on its canaries, say)
+        doesn't put it past its deadline at once, with no notice. `critical`
+        counts from publication."""
         if (
             movable_at is None
             or self.severity == "critical"
@@ -475,61 +476,6 @@ async def box_health(
             for ns, machine in machines.items()
         },
     )
-
-
-async def customer_canaries(
-    session: AsyncSession,
-    machines: dict[str, CloudMachine],
-    is_team: Callable[[str], bool],
-) -> list[str]:
-    """Of the operator's canary namespaces, those whose box belongs to a
-    customer rather than to the team running Switch (`is_team`: a Switch
-    operator or the deployment's administrator). A canary takes every new
-    image first, so it must be the team's own box. `machines`: the canaries,
-    by namespace, as `box_namespaces` found them."""
-    owner_ids = {machine.owner_id for machine in machines.values()}
-    if not owner_ids:
-        return []
-    admins = set(
-        await session.scalars(
-            select(User.id).where(User.id.in_(owner_ids), User.role == "admin")
-        )
-    )
-    return sorted(
-        ns
-        for ns, machine in machines.items()
-        if machine.owner_id not in admins and not is_team(machine.owner_id)
-    )
-
-
-async def wake_canaries(
-    session: AsyncSession,
-    short: str,
-    machines: dict[str, CloudMachine],
-    now: datetime,
-) -> list[str]:
-    """Wake the canary boxes the operator moved that sit asleep on its
-    target (short digest `short`), so one can prove the image: a canary
-    nobody wakes would hold the rollout's gate for ever. Only a box asleep
-    as idle is woken, read again under its lock, never one held by another
-    stop (a pause, a suspension, an administrator's, a turn-off, a move).
-    The namespaces woken. The caller commits."""
-    store = CloudMachineStore()
-    woken = []
-    for namespace, found in sorted(machines.items()):
-        machine = await store.locked(session, found.id)
-        if machine is None or machine.state == "deleted" or not idle_sleeping(machine):
-            continue
-        running = ((machine.heartbeat or {}).get(BOX_KEY) or {}).get("image")
-        if not isinstance(running, str) or not running.startswith(f"sha256:{short}"):
-            continue
-        try:
-            store.start(machine, now)
-        except CloudMachineConflict:
-            continue
-        record_machine_event(session, "woken", "update", machine.backend)
-        woken.append(namespace)
-    return woken
 
 
 # ── The sweep ────────────────────────────────────────────────────────────────

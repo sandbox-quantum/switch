@@ -1175,7 +1175,7 @@ class BoxUpdateRequest(Base):
     # starts later was never warned of, and is waited for.
     forced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Since when the rollout has been reported closed to presses for no
-    # explicit reason (canaries not yet proven again, say): it ends the
+    # explicit reason (no pass yet on a new target, say): it ends the
     # request only once that has lasted, never on one report.
     closed_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # The team's alert its end owes (`raise` or `clear`), until raised:

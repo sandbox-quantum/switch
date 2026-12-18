@@ -113,11 +113,9 @@ async def test_the_operator_hears_which_boxes_are_healthy_on_its_target(
         "image": SHORT,
         "healthy": [mine],
         "not_healthy": [],
-        "woken": [],
         "ran_before": [],
         "never_ran": [],
         "owners": {mine: KEY.keyed_id(KeyedIdKind.USER, app.owner.id)},
-        "customer_canaries": [],
         "generation": None,
         "move_first": [],
     }
@@ -144,17 +142,12 @@ async def test_only_the_provisioner_may_ask(provisioner_app) -> None:  # noqa: F
     assert bad.status_code == 422
 
 
-async def _wake(app, wake: list[str]):  # type: ignore[no-untyped-def]
-    return await app.client.post(
-        "/hosted-provisioner/rollout/health",
-        json={"image": SHORT, "check": [], "wake": wake},
-        headers=_bearer(PROVISIONER),
-    )
-
-
-async def test_a_canary_asleep_on_the_target_is_woken_so_it_can_prove_it(
+async def test_canaries_and_wakes_from_an_operator_that_still_had_them_are_ignored(
     provisioner_app,  # noqa: F811
 ) -> None:
+    """There are no canary boxes now: an operator from before may still send its
+    canaries and the ones to wake. Core takes the question, answers as for any,
+    and wakes nothing."""
     app = provisioner_app
     mine = _namespace(app.machine_id)
     await _set(
@@ -164,35 +157,19 @@ async def test_a_canary_asleep_on_the_target_is_woken_so_it_can_prove_it(
         stop_reason="idle",
         heartbeat={"box": {"image": ON_TARGET}},
     )
-    answer = await _wake(app, [mine])
+    answer = await app.client.post(
+        "/hosted-provisioner/rollout/health",
+        json={"image": SHORT, "check": [], "wake": [mine], "canaries": [mine]},
+        headers=_bearer(PROVISIONER),
+    )
     assert answer.status_code == 200, answer.text
-    assert answer.json()["woken"] == [mine]
+    assert "woken" not in answer.json() and "customer_canaries" not in answer.json()
     async with app.factory() as session:
         machine = await session.get(CloudMachine, app.machine_id)
-        assert (machine.desired_state, machine.stop_reason) == ("running", None)
+        assert (machine.desired_state, machine.stop_reason) == ("stopped", "idle")
 
 
-async def test_a_canary_held_asleep_or_not_on_the_target_is_left_be(
-    provisioner_app,  # noqa: F811
-) -> None:
-    app = provisioner_app
-    mine = _namespace(app.machine_id)
-    for reason, image in (("paused", ON_TARGET), ("idle", "sha256:" + "a" * 64)):
-        await _set(
-            app,
-            state="stopped",
-            desired_state="stopped",
-            stop_reason=reason,
-            heartbeat={"box": {"image": image}},
-        )
-        answer = await _wake(app, [mine])
-        assert answer.json()["woken"] == [], reason
-        async with app.factory() as session:
-            machine = await session.get(CloudMachine, app.machine_id)
-            assert machine.desired_state == "stopped"
-
-
-async def test_an_operator_from_before_asks_nothing_to_be_woken(
+async def test_an_empty_question_gets_an_empty_answer(
     provisioner_app,  # noqa: F811
 ) -> None:
     answer = await _ask(provisioner_app, [])
@@ -200,11 +177,9 @@ async def test_an_operator_from_before_asks_nothing_to_be_woken(
         "image": SHORT,
         "healthy": [],
         "not_healthy": [],
-        "woken": [],
         "ran_before": [],
         "never_ran": [],
         "owners": {},
-        "customer_canaries": [],
         "generation": None,
         "move_first": [],
     }
@@ -253,31 +228,6 @@ async def test_core_says_which_boxes_ran_well_just_before_their_move_and_which_n
     assert (await _ask(app, [mine])).json()["ran_before"] == [mine]
     await _set(app, first_ready_at=None)
     assert (await _ask(app, [mine])).json()["never_ran"] == [mine]
-
-
-async def test_core_names_a_canary_that_is_a_customer_s_box(provisioner_app) -> None:  # noqa: F811
-    """The app's machine belongs to an ordinary member: a customer. The
-    deployment's administrator's box would be the team's."""
-    from switch_core.db.models import User
-
-    app = provisioner_app
-    mine = _namespace(app.machine_id)
-
-    async def ask() -> list[str]:
-        answer = await app.client.post(
-            "/hosted-provisioner/rollout/health",
-            json={"image": SHORT, "check": [], "canaries": [mine]},
-            headers=_bearer(PROVISIONER),
-        )
-        assert answer.status_code == 200, answer.text
-        return answer.json()["customer_canaries"]
-
-    assert await ask() == [mine]
-    async with app.factory() as session:
-        owner = await session.get(User, app.owner.id)
-        owner.role = "admin"
-        await session.commit()
-    assert await ask() == []
 
 
 async def test_core_names_each_box_s_owner_by_keyed_id_only(provisioner_app) -> None:  # noqa: F811

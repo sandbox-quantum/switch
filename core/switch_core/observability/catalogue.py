@@ -1307,8 +1307,9 @@ HOSTED_ROLLOUT_STAGE = _spec(
     "gauge",
     "{stage}",
     "1 for the stage the box operator's image update is at, 0 for the rest, "
-    "by `stage`: `dropped`, `canary`, `rest`, `critical` (a critical update, "
-    "which moves every asleep box at once), `done` (every "
+    "by `stage`: `dropped`, `rest`, `critical` (a critical update, "
+    "which moves every asleep box at once), `canary` (only from an operator "
+    "from before, which moved canary boxes first), `done` (every "
     "live box on the target) or `idle` (no target, or no boxes). Absent until "
     "it sends one.",
     "stage",
@@ -1332,8 +1333,9 @@ HOSTED_ROLLOUT_BLOCKED = _spec(
     "0, every reason every time: `paused` (by its settings), "
     "`stopped_box_not_ready` (a moved box didn't come ready in time; stopped "
     "until the target changes), `no_boxes_asleep` (the stage's boxes are all "
-    "awake, and only an asleep box is moved) or `waiting_on_canaries` (no "
-    "canary box has woken ready on the new image yet).",
+    "awake, and only an asleep box is moved) or `waiting_on_canaries` (only "
+    "from an operator from before: no canary box has woken ready on the new "
+    "image yet).",
     "reason",
 )
 HOSTED_BOX_REMOVALS = _spec(
