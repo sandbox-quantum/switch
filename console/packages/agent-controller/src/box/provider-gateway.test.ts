@@ -966,7 +966,7 @@ describe('Amazon Bedrock on a Bedrock API key', () => {
     return { ...bareKey('bedrock', KEY, upstream), bedrock: { region } };
   }
 
-  it.each(['converse', 'converse-stream', 'invoke', 'invoke-with-response-stream'])(
+  it.each(['converse', 'converse-stream', 'invoke', 'invoke-with-response-stream', 'count-tokens'])(
     'forwards %s to the login’s own region with the real key as a bearer token',
     async (operation) => {
       expect(upstreamFor('bedrock', { region: 'eu-central-1' })).toBe(EU);
@@ -1067,6 +1067,10 @@ describe('Amazon Bedrock on a Bedrock API key', () => {
       ['GET', `/model/${SENT}/converse`],
       ['POST', `/model/${SENT}/invoke-async`],
       ['POST', `/model/${SENT}/converse/x`],
+      ['GET', `/model/${SENT}/count-tokens`],
+      ['POST', `/model/${SENT}/count-tokens/x`],
+      ['POST', `/model/${SENT}/count_tokens`],
+      ['POST', `/model/${SENT}/count-tokens%2f..%2finvoke`],
       ['POST', '/model//converse'],
       ['POST', '/model/-x/converse'],
       ['POST', `/model/${'a'.repeat(300)}/converse`],

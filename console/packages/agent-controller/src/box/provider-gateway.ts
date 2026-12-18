@@ -349,10 +349,11 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
   // or percent-encoded (`…-v1%3A0`, as Goose, Pi and Cline send it), is
   // checked decoded, and goes on encoded. An ARN, with its `/`, isn't
   // forwarded: an encoded `/` or `\` is refused before any route is matched.
+  // `count-tokens` is free: Claude Code counts a conversation's tokens with it.
   bedrock: [
     {
       method: 'POST',
-      path: /^\/model\/([^/]{1,768})\/(converse|converse-stream|invoke|invoke-with-response-stream)$/,
+      path: /^\/model\/([^/]{1,768})\/(converse|converse-stream|invoke|invoke-with-response-stream|count-tokens)$/,
       name: 'bedrock_runtime',
       to: (match) => {
         const id = bedrockModelId(match[1]!);
