@@ -1035,6 +1035,7 @@ class ManagementService:
                     agent,
                     workspace_archived=archived,
                     room_settings=room_settings.get(agent.id, {}),
+                    feature_flags=getattr(self.settings, "feature_flags", None) or {},
                     attached_skills=_wire_skills(agent.id),
                 )
                 for row, agent in rows

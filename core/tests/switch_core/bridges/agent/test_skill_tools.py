@@ -907,7 +907,11 @@ async def test_skills_flag_off_refuses_tools_and_read_skill_says_turned_off(
                     "skills": [
                         {
                             "name": "builtin-one",
-                            "content": "---\nname: builtin-one\n---\n# Built-in\n",
+                            "content": (
+                                "---\nname: builtin-one\n---\n# Built-in\n"
+                                "<!-- if agent_secrets -->\nSecrets.\n"
+                                "<!-- end agent_secrets -->\n"
+                            ),
                         }
                     ],
                 },
@@ -932,7 +936,7 @@ async def test_skills_flag_off_refuses_tools_and_read_skill_says_turned_off(
     init_operations_protocol(_FakeProtocol(session_factory, skills_on=False))  # type: ignore[arg-type]
     with call_context(CallContext(agent_id=bot.id, session_key=None, session=None)):
         builtin = await read_skill("builtin-one")
-        assert "Built-in" in builtin["content"]
+        assert builtin["content"] == "---\nname: builtin-one\n---\n# Built-in\n"
         with pytest.raises(ValueError, match="Skills are turned off"):
             await read_skill("attached-lib")
         with pytest.raises(ValueError, match="not attached"):

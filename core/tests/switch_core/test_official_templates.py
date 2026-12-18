@@ -12,6 +12,7 @@ import yaml
 
 from switch_core.agent_icon import BUDDY_ICON_URL, BUDDY_ICON_VERSION, platform_icon_url
 from switch_core.agent_templates import repo_note
+from switch_core.feature_flags import AGENT_SECRETS
 from switch_core.management.schemas import MAX_INSTRUCTIONS_BYTES
 from switch_core.official_templates import (
     _SHIPPED,
@@ -23,6 +24,10 @@ from switch_core.official_templates import (
     revisions,
 )
 from switch_core.providers.registry import provider_ids
+from switch_core.system_skills import (
+    load_template_system_skills,
+    served_template_skills,
+)
 from switch_core.template_installs import fingerprints, render_agents
 from switch_core.template_lint import lint_template
 
@@ -635,3 +640,18 @@ def test_switch_buddy_keeps_question_forms_within_four_options():
         "In a question form, Something else is the form's own typed answer, so the "
         "form holds at most three suggestions and Skip for now, always as its last option."
     ) in instructions
+
+
+def test_switch_buddy_skills_speak_of_agent_secrets_only_with_the_flag_on():
+    skills = load_template_system_skills(_BUDDY_DIR)
+
+    on = served_template_skills(skills, {AGENT_SECRETS: True})
+    off = served_template_skills(skills, {})
+
+    assert on == skills
+    assert "request_secret" in "\n".join(s["content"] for s in on)
+    off_text = "\n".join(s["content"] for s in off)
+    for gone in ("request_secret", "list_my_secrets", "Secrets tab", "agent_secrets"):
+        assert gone not in off_text
+    assert "\n\n\n" not in off_text
+    assert [s["name"] for s in off] == [s["name"] for s in skills]
