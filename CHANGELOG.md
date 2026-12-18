@@ -159,6 +159,15 @@ version of their own to them without also giving them a release of their own.
   `switch-box-v` releases for pilot and production are unchanged.
 
 #### Changed
+- **Salesforce through Salesforce's command-line tool.** Agents reach
+  Salesforce by running `sf`, pinned and held to seven commands (query,
+  search, get, create and update a record, describe and list objects), in
+  place of Salesforce's hosted MCP server, whose scope not every org offers.
+  It still cannot delete. The External Client App now takes the scopes `api`,
+  `refresh_token` and `openid`, with JWT-based access tokens left off; see
+  `docs/old/salesforce-setup.md`. Existing Salesforce connections have to be
+  connected again, and agents need an up-to-date Switch Console or agent
+  controller, on macOS or Linux.
 - **Every Vertex AI login form offers both ways to sign in**: a service
   account key, which it recommends, or your own Google Cloud sign-in. In the
   dashboard (AI providers and Get started) your own sign-in is the file

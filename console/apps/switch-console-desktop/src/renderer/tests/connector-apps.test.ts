@@ -723,25 +723,23 @@ const SALESFORCE = app({
   redirect_uri: SALESFORCE_CALLBACK,
   redirect_uris: [SALESFORCE_CALLBACK],
   needs_public_url: true,
-  scopes: ['mcp_api', 'refresh_token', 'openid'],
+  scopes: ['api', 'refresh_token', 'openid'],
 });
 
 describe('Salesforce', () => {
-  it('walks Setup: the MCP server, the External Client App, its callback, scopes and security', () => {
+  it('walks Setup: the External Client App, its callback, scopes and security', () => {
     const steps = setupInstructions(SALESFORCE, 'internal', null);
-    expect(steps[0]!.text).toMatch(
-      /activate SObject Mutations\. Leave SObject All and SObject Deletes off/
-    );
+    expect(steps[0]!.text).toMatch(/choose New External Client App\.$/);
     expect(steps.flatMap((s) => s.copy)).toEqual([SALESFORCE_CALLBACK]);
     expect(steps.find((s) => s.text === 'Under OAuth Scopes, add exactly these:')?.items).toEqual([
-      'mcp_api',
+      'api',
       'refresh_token',
       'openid',
     ]);
-    expect(steps.some((s) => /JWT\)-based access tokens/.test(s.text))).toBe(true);
-    expect(steps.some((s) => /Set app-specific token timeout and pick 2 Hours/.test(s.text))).toBe(
-      true
-    );
+    expect(
+      steps.some((s) => /JWT\)-based access tokens for named users unticked/.test(s.text))
+    ).toBe(true);
+    expect(steps.some((s) => /MCP|token timeout/.test(s.text))).toBe(false);
     expect(new Set(steps.map((s) => s.text)).size).toBe(steps.length);
   });
 
@@ -756,7 +754,6 @@ describe('Salesforce', () => {
       .map((s) => s.link?.href)
       .filter(Boolean);
     expect(links).toEqual([
-      `${base}/McpServer/home`,
       `${base}/ManageExternalClientApplication/create`,
       `${base}/ManageExternalClientApplication/home`,
     ]);
