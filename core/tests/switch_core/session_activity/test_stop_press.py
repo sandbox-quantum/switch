@@ -40,6 +40,7 @@ class Publisher:
 class Platform:
     def __init__(self) -> None:
         self.told: list[str] = []
+        self.draws_status_on_posts = False
 
     async def tell_actor(self, channel_id, actor_ref, actor_name, thread_ref, text):
         self.told.append(text)
@@ -133,6 +134,20 @@ async def test_a_press_is_relayed_to_the_session_as_an_interrupt(service, people
         "messageId": None,
     }
     assert "asked the agent to stop" in platform.told[0]
+
+
+async def test_a_stop_says_nothing_more_where_the_status_shows_it(
+    service, people, room
+):
+    registry = AgentConnectionRegistry()
+    conn = _watching(registry)
+    bridge, platform = _bridge(service, registry, _target(room), people.owner)
+    platform.draws_status_on_posts = True
+
+    await bridge._handle_inbound_interaction(_press())
+
+    assert [c["body"]["type"] for c in conn.session_commands] == ["turn.interrupt"]
+    assert platform.told == []
 
 
 @pytest.mark.parametrize("linked", [True, False])

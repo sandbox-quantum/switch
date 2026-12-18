@@ -266,8 +266,6 @@ class _OnPosts:
     # Earlier posts still carrying the status as it was when the agent posted
     # again (`leave_status_on_post`), until `LEFT_FOR` after its latest post.
     left: list[str] = field(default_factory=list)
-    # Someone pressed Dismiss on one of those: they come down at once.
-    dismissed: bool = False
     # Posts the status moved off when a new post was sent carrying it
     # (`took_status`), still to be left behind.
     to_leave: list[str] = field(default_factory=list)
@@ -1728,6 +1726,7 @@ class AgentSessionActivityPublisher:
                     channel,
                     exc_info=True,
                 )
+        await self._drop_older_left(drawing)
         await self._clear_left(key, drawing, reply, now)
         if settled:
             self._live_turns.pop(key, None)
@@ -1879,11 +1878,11 @@ class AgentSessionActivityPublisher:
         self, key: _Key, drawing: _OnPosts, reply: Reply | None, now: datetime
     ) -> None:
         """Take down every status the turn left behind on earlier posts, all
-        at once, when someone dismissed them or `LEFT_FOR` after the agent's
-        latest post; until then, come back when that is due."""
+        at once, `LEFT_FOR` after the agent's latest post; until then, come
+        back when that is due."""
         if not drawing.left:
             return
-        if not drawing.dismissed and reply is not None:
+        if reply is not None:
             wait = (reply.sent_at + LEFT_FOR - now).total_seconds()
             if wait > 0:
                 self._enqueue_later(key, wait + 0.2, _SOON)
@@ -1899,15 +1898,24 @@ class AgentSessionActivityPublisher:
                     exc_info=True,
                 )
         drawing.left.clear()
-        drawing.dismissed = False
 
-    def dismiss_left(self, channel_id: str) -> None:
-        """Someone pressed Dismiss on a status left behind in `channel_id`:
-        every one there comes down now."""
-        for key, drawing in list(self._on_posts.items()):
-            if drawing.channel_id == channel_id and drawing.left:
-                drawing.dismissed = True
-                self._enqueue(key, _NOW)
+    async def _drop_older_left(self, drawing: _OnPosts) -> None:
+        """Keep only the newest status left behind: the older ones come down
+        once the post that took the status from the newest is out."""
+        if drawing.handing_over is not None:
+            return
+        while len(drawing.left) > 1:
+            ref = drawing.left.pop(0)
+            try:
+                await self._adapter.show_status_on_post(drawing.channel_id, ref, None)
+            except Exception:
+                logger.warning(
+                    "Could not take an older status left behind off %s in %s; it "
+                    "stays there.",
+                    ref,
+                    drawing.channel_id,
+                    exc_info=True,
+                )
 
     def _spacing_left(self, drawn: _TurnDrawn, at_work: tuple[int, bool]) -> float:
         """Seconds a redraw of a status on an agent's post must still wait
@@ -2843,14 +2851,26 @@ class AgentSessionActivityPublisher:
     ) -> tuple[TurnView, str | None] | None:
         """The turn behind a message, re-checked the way drawing it was checked."""
         post = await self._turn_posts.at(db, self._bridge_id, channel_id, ref)
-        if post is None:
-            return None
-        view = turn_view(
-            await self._activity.turn(db, post.agent_id, post.session_id, post.turn_id)
-        )
+        if post is not None:
+            agent_id, session_id, turn_id = post.agent_id, post.session_id, post.turn_id
+        else:
+            # A status left behind on an earlier post, whose stop control
+            # still works.
+            left = next(
+                (
+                    key
+                    for key, drawing in self._on_posts.items()
+                    if drawing.channel_id == channel_id and ref in drawing.left
+                ),
+                None,
+            )
+            if left is None:
+                return None
+            _, agent_id, session_id, turn_id = left
+        view = turn_view(await self._activity.turn(db, agent_id, session_id, turn_id))
         if view is None or not await self._published_here(db, view, channel_id):
             return None
-        return view, await self._running_turn(db, post.agent_id, post.session_id)
+        return view, await self._running_turn(db, agent_id, session_id)
 
     async def _turn_asked_at(
         self, db: AsyncSession, channel_id: str, ref: str

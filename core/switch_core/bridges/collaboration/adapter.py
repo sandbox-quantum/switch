@@ -2110,8 +2110,7 @@ class PlatformAdapter(ABC):
         self, channel_id: str, message_ref: str, activity: TurnActivity
     ) -> None:
         """Redraw the status on a post the turn's status has moved on from, as
-        one left behind: as it stood, no longer updated, with a control that
-        dismisses it. `show_status_on_post` with None takes it down. Only where
+        one left behind: as it stood, no longer updated. `show_status_on_post` with None takes it down. Only where
         `draws_status_on_posts`."""
         raise NotImplementedError(
             f"{self.platform_name} does not draw a turn's status on an agent's post"

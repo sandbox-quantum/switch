@@ -2060,6 +2060,7 @@ class SlackAdapter(PlatformAdapter):
             activity.items,
             activity.turn,
             elapsed_seconds=activity.elapsed_seconds,
+            interrupt_turn_id=activity.interrupt_turn_id,
             finished_order=activity.finished_order,
             step_seconds=activity.step_seconds,
         )

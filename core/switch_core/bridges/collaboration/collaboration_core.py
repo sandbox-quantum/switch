@@ -107,10 +107,7 @@ from switch_core.bridges.collaboration.models import (
     readable_size,
 )
 from switch_core.bridges.collaboration.session.refusal import InboundActor, Refused
-from switch_core.bridges.collaboration.session.renderers import (
-    DISMISS_ACTION,
-    INTERRUPT_ACTION,
-)
+from switch_core.bridges.collaboration.session.renderers import INTERRUPT_ACTION
 from switch_core.chat_account_links import (
     ACCOUNT_COMMANDS,
     CODE_REFUSED,
@@ -5360,10 +5357,6 @@ class CollaborationCore:
         if interaction.action_id == INTERRUPT_ACTION:
             await self._handle_stop_press(interaction)
             return
-        if interaction.action_id == DISMISS_ACTION:
-            if self._activity_publisher is not None:
-                self._activity_publisher.dismiss_left(interaction.channel_id)
-            return
         if interaction.action_id == ANSWER_ACTION:
             await self._press_secret_answer(interaction)
             return
@@ -5504,10 +5497,13 @@ class CollaborationCore:
             ),
             {"action": "interrupt", "via": "room", "all_agents": False},
         )
-        await tell(
-            "Switch has asked the agent to stop its current work. The activity "
-            "message will say when it has."
-        )
+        # Where the status sits on the agent's own posts, it says "Turn
+        # interrupted" once the agent has stopped, and that is all a stop adds.
+        if not self._adapter.draws_status_on_posts:
+            await tell(
+                "Switch has asked the agent to stop its current work. The "
+                "activity message will say when it has."
+            )
 
     async def _handle_card_press(self, interaction: InboundInteraction) -> None:
         """Someone pressed a button on an agent's card (`ui_spec`).

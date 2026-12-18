@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from switch_core.bridges.collaboration.session.renderers import DISMISS_ACTION
+from switch_core.bridges.collaboration.session.renderers import INTERRUPT_ACTION
 from switch_core.bridges.collaboration.session.renderers.slack import (
     render_activity_plan,
     render_left_status,
@@ -27,19 +27,20 @@ def test_a_running_turns_left_status_says_it_continued_below_and_reads_as_done()
         _running_tool(),
         _turn("running"),
         elapsed_seconds=12,
+        interrupt_turn_id="turn",
         finished_order=(),
         step_seconds={},
     )
 
     plan, control = left.blocks
     assert plan["type"] == "plan"
-    assert plan["title"] == "Continued below"
+    assert plan["title"] == "Continuing below"
     assert plan["tasks"]
     assert all(task["status"] != "in_progress" for task in plan["tasks"])
-    assert left.text == "Continued below"
+    assert left.text == "Continuing below"
     [button] = control["elements"]
-    assert button["action_id"] == DISMISS_ACTION
-    assert button["text"]["text"] == "OK"
+    assert button["action_id"] == INTERRUPT_ACTION
+    assert button["text"]["text"] == "Stop"
     assert button["value"] == "turn"
     assert "style" not in button
 
@@ -52,12 +53,13 @@ def test_an_ended_turns_left_status_keeps_how_it_ended():
         _running_tool(),
         _turn("error"),
         elapsed_seconds=12,
+        interrupt_turn_id="turn",
         finished_order=(),
         step_seconds={},
     )
 
     assert left.blocks[0]["title"] == live.blocks[0]["title"]
-    assert left.blocks[0]["title"] != "Continued below"
+    assert left.blocks[0]["title"] != "Continuing below"
 
 
 def test_the_left_status_sits_where_the_stop_control_did():
@@ -68,6 +70,7 @@ def test_the_left_status_sits_where_the_stop_control_did():
         _running_tool(),
         _turn("running"),
         elapsed_seconds=12,
+        interrupt_turn_id="turn",
         finished_order=(),
         step_seconds={},
     )

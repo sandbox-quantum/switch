@@ -52,7 +52,6 @@ from switch_core.sessions.contract import (
 from . import (
     ANSWER_ACTION,
     CLOSED,
-    DISMISS_ACTION,
     INTERRUPT_ACTION,
     INTERRUPT_QUEUED_NOTE,
     NO_OPTIONS,
@@ -278,10 +277,9 @@ _SUBAGENT_ICON = "bot"
 # agent's own words, and a red one there outshouts them. A queued turn's control
 # has its sentence (`INTERRUPT_QUEUED_NOTE`) to say what it stops.
 _STOP_LABEL = "Stop"
-_DISMISS_LABEL = "OK"
 # The header of a status left behind on an earlier post: the live one is under
 # the agent's latest.
-_LEFT_HEADER = "Continued below"
+_LEFT_HEADER = "Continuing below"
 
 _DANGEROUS = {"decline", "cancel"}
 
@@ -1355,6 +1353,7 @@ def render_left_status(
     turn: TurnUpsert,
     *,
     elapsed_seconds: float | None,
+    interrupt_turn_id: str | None,
     finished_order: tuple[str, ...],
     step_seconds: dict[str, float] | None,
 ) -> SlackMessage:
@@ -1362,9 +1361,8 @@ def render_left_status(
     earlier post so nothing above the new one moves.
 
     It is drawn once and never again: the header says the status went on
-    below (or, for a turn already over, how it ended), every card reads as
-    done, and its control is OK, which takes every
-    status left behind in the channel down.
+    below (or, for a turn already over, how it ended), nothing in it spins,
+    and its stop control stays, in the slot it had, working as ever.
     """
     plan = _status_plan(
         items, turn, finished_order, elapsed_seconds, None, step_seconds
@@ -1379,20 +1377,9 @@ def render_left_status(
     ]
     blocks = [plan]
     _fit_details(blocks, _MAX_POST_BYTES)
-    blocks.append(
-        {
-            "type": "actions",
-            "block_id": STREAM_SLOTS[len(blocks)],
-            "elements": [
-                {
-                    "type": "button",
-                    "action_id": DISMISS_ACTION,
-                    "text": {"type": "plain_text", "text": _DISMISS_LABEL},
-                    "value": _truncate(turn.turn_id, _MAX_VALUE),
-                }
-            ],
-        }
-    )
+    control = _interrupt_block(interrupt_turn_id, turn, STREAM_SLOTS[len(blocks)])
+    if control is not None:
+        blocks.append(control)
     return SlackMessage(text=escape_mrkdwn(plan["title"]), blocks=blocks)
 
 

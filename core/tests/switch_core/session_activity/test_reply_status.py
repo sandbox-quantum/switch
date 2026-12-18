@@ -320,7 +320,7 @@ async def test_the_status_moves_down_at_once_and_is_left_behind_a_while(
     assert EYES_OFF not in platform.marks
 
 
-async def test_dismiss_takes_the_statuses_left_behind_down_at_once(
+async def test_only_the_newest_is_left_behind(
     service, publisher, platform, bridged, session_factory, monkeypatch
 ):
     monkeypatch.setattr(publisher_module, "LEFT_FOR", timedelta(hours=1))
@@ -331,16 +331,24 @@ async def test_dismiss_takes_the_statuses_left_behind_down_at_once(
     await platform.wait_until(lambda: platform.status_on("C:3.2") is not None)
     await _agent_posts(session_factory, bridged, publisher, "C:3.3")
     await platform.wait_until(lambda: platform.left_on("C:3.2"))
-    await asyncio.sleep(0.2)
-    assert platform.left_on("C:3.1")
-
-    publisher.dismiss_left(bridged.channel_id)
-    await platform.wait_until(
-        lambda: not platform.left_on("C:3.1") and not platform.left_on("C:3.2")
-    )
-    assert platform.status_on("C:3.1") is None
-    assert platform.status_on("C:3.2") is None
+    await platform.wait_until(lambda: platform.draws[-1] == ("C:3.1", None))
+    assert platform.left_on("C:3.2")
     assert platform.status_on("C:3.3") is not None
+
+
+async def test_a_stop_pressed_on_the_status_left_behind_finds_the_turn(
+    service, publisher, platform, bridged, session_factory, monkeypatch
+):
+    monkeypatch.setattr(publisher_module, "LEFT_FOR", timedelta(hours=1))
+    await _turn(service, bridged.room_id, "running", 1)
+    await _agent_posts(session_factory, bridged, publisher, "C:12.1")
+    await platform.wait_until(lambda: platform.status_on("C:12.1") is not None)
+    await _agent_posts(session_factory, bridged, publisher, "C:12.2")
+    await platform.wait_until(lambda: platform.left_on("C:12.1"))
+
+    target = await publisher.stop_target(bridged.channel_id, "C:12.1")
+    assert target is not None
+    assert target.running_turn_id == "turn-1"
 
 
 async def test_a_turn_that_ends_well_leaves_no_status_and_no_mark(

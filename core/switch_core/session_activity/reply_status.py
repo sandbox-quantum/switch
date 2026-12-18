@@ -11,12 +11,12 @@ The conversation is where the person asked: anywhere in the channel, a new
 thread included, for a message at the channel root, and that thread for a
 message in a thread.
 
-The status moves down to each newer post as soon as it is posted. The post it
-leaves keeps it as it stood, under a header saying it went on below, never
-redrawn, and with OK in place of the stop control, so nothing above the
-new post changes height as it arrives. Those left behind come down together
-`LEFT_FOR` after the agent's latest post, or at once when someone presses
-OK (`DISMISS_ACTION`) on any of them.
+The status goes out with each newer post (or is drawn on it at once where it
+cannot). The post it leaves is settled first: it keeps the status as it stood,
+under a header saying it continues below, never redrawn, with its tasks
+done and its stop control still working, so nothing changes height as the
+new post arrives. Only the newest stays left behind; it comes down `LEFT_FOR`
+after the agent's latest post.
 
 A turn has a status from its start: until the agent posts, the status is a
 post of its own in the agent's name, with no words. The agent's first post
@@ -43,7 +43,7 @@ HOST_SESSION_STARTING_LINE = "Starting a session to handle this — one moment."
 
 #: How long after the agent's latest post the statuses left behind on its
 #: earlier posts come down.
-LEFT_FOR = timedelta(seconds=10)
+LEFT_FOR = timedelta(seconds=3)
 
 #: How long after a turn's end was recorded a post still counts as its own:
 #: the post can reach the platform a moment after the host reports the end.
