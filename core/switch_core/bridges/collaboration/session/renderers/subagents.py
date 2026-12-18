@@ -14,7 +14,7 @@ confirmed finished, because nothing said how it ended.
 
 from collections.abc import Callable
 
-from switch_core.sessions.contract import ORPHANED_SUBAGENT_TEXT, Item
+from switch_core.sessions.contract import ORPHANED_SUBAGENT_TEXT, Item, TurnUpsert
 
 MAX_SHOWN = 5
 
@@ -25,6 +25,48 @@ def is_subagent(item: Item) -> bool:
 
 def is_tool_call(item: Item) -> bool:
     return item.kind == "tool-activity" and not item.subagent
+
+
+def background_subagents(items: list[Item], turn: TurnUpsert) -> list[Item]:
+    """The subagents still at work after their turn finished well.
+
+    Only a completed turn: one that was stopped or failed keeps its own status
+    on every platform, and that is what a reader needs to see there. While the
+    turn runs, a subagent started in the background cannot be told from one
+    the turn is waiting on, so none counts as background until it ends.
+    """
+    if turn.status != "completed":
+        return []
+    return [
+        item for item in items if is_subagent(item) and item.status == "in-progress"
+    ]
+
+
+def background_jobs(items: list[Item], turn: TurnUpsert) -> list[tuple[str, str]]:
+    """What is still running after a turn finished well: each job's kind
+    ("subagent", "shell" or "other") and a few words naming it ("" where
+    nothing does), oldest first.
+
+    The host's own list where it reports one (`TurnUpsert.background`), which
+    covers shells as well as subagents and is the whole truth: a list that is
+    empty says nothing is left, whatever the subagent rows last said. A host
+    that predates it is read from its subagents.
+    """
+    if turn.status != "completed":
+        return []
+    if turn.background is not None:
+        return [
+            (task.kind, " ".join(task.description.split())) for task in turn.background
+        ]
+    return [
+        ("subagent", " ".join((item.description or item.title).split()))
+        for item in background_subagents(items, turn)
+    ]
+
+
+def background_work(items: list[Item], turn: TurnUpsert) -> list[str]:
+    """The words naming each job `background_jobs` finds."""
+    return [what for _, what in background_jobs(items, turn)]
 
 
 def subagent_state(item: Item) -> str:
