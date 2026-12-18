@@ -35,6 +35,7 @@ kept.
   controller making the copy pod), whose grants are the cluster's built-in roles.
 - `log-lines.json`: every alert line the services log, each paging: `service` (the pod's Datadog service tag) and
   the fixed `words` its monitor matches (`only_with_any_of`: the monitor matches only lines that also carry one of
-  these words).
+  these words). Core's own lines about the boxes are listed too (`service` `switch-core`), their `source` from the
+  repository's root; each environment needs its monitors made from this list.
 - `tiers.json`: the box sizes the operator's configuration must offer.
 - `fills.json`: a placeholder for each `__TOKEN__` the deployed manifests use, matching the samples.

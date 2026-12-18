@@ -122,5 +122,17 @@
     "service": "switch-egress-proxy",
     "source": "network_report.py",
     "words": "Egress threat ALERT"
+  },
+  {
+    "pages": true,
+    "service": "switch-core",
+    "source": "core/switch_core/delivery/wake_deliveries.py",
+    "words": "Core ALERT: a message held while a box woke wasn't taken"
+  },
+  {
+    "pages": true,
+    "service": "switch-core",
+    "source": "core/switch_core/delivery/wake_deliveries.py",
+    "words": "Core ALERT: an agent placed on a connected box isn't bound"
   }
 ]

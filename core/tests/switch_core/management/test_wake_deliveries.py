@@ -68,7 +68,10 @@ from tests.switch_core.management.harness import (
     place_agent,
     take,
 )
-from tests.switch_core.management.test_wake_replay import _on_cloud_machine
+from tests.switch_core.management.test_wake_replay import (
+    _on_cloud_machine,
+    _set_last_seen,
+)
 
 KEY = KeyedIdKey(b"k" * 32, "k1")
 SENDER = "@ada:test"
@@ -367,8 +370,7 @@ async def test_nothing_is_delivered_for_a_person_who_left_the_chat(
     )
 
     assert events == []
-    [row] = await _rows(harness, agent_id)
-    assert row.state == "cancelled"
+    assert await _rows(harness, agent_id) == []
 
 
 async def test_nothing_is_delivered_once_the_agent_left_the_room(
@@ -388,8 +390,7 @@ async def test_nothing_is_delivered_once_the_agent_left_the_room(
     )
 
     assert events == []
-    [row] = await _rows(harness, agent_id)
-    assert row.state == "cancelled"
+    assert await _rows(harness, agent_id) == []
 
 
 async def test_a_deleted_agent_or_chat_takes_its_held_messages_with_it(
@@ -550,17 +551,19 @@ async def test_a_box_that_never_starts_gets_the_room_told_and_the_team_alerted(
     result = await _sweeper(harness, posts).sweep_once(_overdue())
 
     assert result.expired == 1
-    [row] = await _rows(harness, agent_id)
+    [key] = [call["key"] for call in posts.calls]
     assert posts.calls == [
         {
             "agent_id": agent_id,
             "room_id": room_id,
             "body": NOTICE_DEVICE_DIDNT_START,
             "thread_root_id": held.key,
-            "key": notice_key(row.id),
+            "key": key,
         }
     ]
-    assert row.state == "expired"
+    assert key.startswith("wake-timeout:")
+    # Deleted at once, once the room was told.
+    assert await _rows(harness, agent_id) == []
     # Never delivered late: its own event is gone, so a box that comes up
     # now isn't sent it after the room was told to send it again.
     assert await _own_events(harness, agent_id, held.key) == []
@@ -611,6 +614,10 @@ async def test_a_reply_just_before_the_timeout_means_no_notice_and_clears_the_al
     assert await _a21_open(harness) != []
 
     await _hold(harness, controller, agent_id, room_id, "second", machine_id=machine_id)
+    # Sent to the agent as its controller attached it.
+    await WakeDeliveries(
+        harness.session_factory, harness.protocol.event_buffer
+    ).deliver_on_attach(TENANT_ZERO_ID, agent_id, 0)
     agent_client = await _agent_client(harness, agent_id)
     # Switch's own lines in the agent's name don't count as a reply.
     await _say_as(
@@ -621,15 +628,12 @@ async def test_a_reply_just_before_the_timeout_means_no_notice_and_clears_the_al
         content={"body": "My device was asleep", "com.switch.auto_reply": True},
     )
     await _sweeper(harness, posts).sweep_once(datetime.now(UTC))
-    assert [row.state for row in await _rows(harness, agent_id)] == [
-        "expired",
-        "pending",
-    ]
+    assert [row.state for row in await _rows(harness, agent_id)] == ["delivered"]
     await _say_as(harness, room_id, agent_client, "Here's the answer")
 
     await _sweeper(harness, posts).sweep_once(_overdue())
 
-    assert [row.state for row in await _rows(harness, agent_id)] == ["expired", "done"]
+    assert await _rows(harness, agent_id) == []
     assert len(posts.calls) == 1
     assert await _a21_open(harness) == []
 
@@ -661,8 +665,7 @@ async def test_a_turn_started_on_it_means_no_notice(harness: Harness) -> None:
     await _sweeper(harness, posts).sweep_once(_overdue())
 
     assert posts.calls == []
-    [row] = await _rows(harness, agent_id)
-    assert row.state == "done"
+    assert await _rows(harness, agent_id) == []
 
 
 async def test_a_line_that_fails_to_post_is_posted_on_the_next_pass_once(
@@ -679,8 +682,7 @@ async def test_a_line_that_fails_to_post_is_posted_on_the_next_pass_once(
     await _sweeper(harness, posts).sweep_once(_overdue())
     await _sweeper(harness, posts).sweep_once(_overdue())
 
-    [row] = await _rows(harness, agent_id)
-    assert row.state == "expired"
+    assert await _rows(harness, agent_id) == []
     assert [call["key"] for call in posts.calls] == [notice_key(row.id)]
 
 
@@ -707,27 +709,7 @@ async def test_nobody_is_told_who_has_left_the_chat(harness: Harness) -> None:
     await _sweeper(harness, posts).sweep_once(_overdue())
 
     assert posts.calls == []
-    [row] = await _rows(harness, agent_id)
-    assert row.state == "cancelled"
-
-
-async def test_settled_rows_are_pruned_after_a_day(harness: Harness) -> None:
-    controller, agent_id, room_id = await _setup(harness)
-    await _hold(harness, controller, agent_id, room_id, "old")
-    await _hold(harness, controller, agent_id, room_id, "new")
-    async with tenant_session(harness.session_factory, TENANT_ZERO_ID) as session:
-        first = (
-            await session.scalars(
-                select(WakeDelivery).order_by(WakeDelivery.created_at).limit(1)
-            )
-        ).one()
-        first.state = "done"
-        first.settled_at = datetime.now(UTC) - wake_deliveries.KEEP_SETTLED * 2
-        await session.commit()
-
-    await _sweeper(harness, Posts()).sweep_once(datetime.now(UTC))
-
-    assert len(await _rows(harness, agent_id)) == 1
+    assert await _rows(harness, agent_id) == []
 
 
 # ── Helpers that make people and agents say things ────────────────────────────
@@ -839,3 +821,194 @@ async def test_a_failure_delivering_held_messages_never_ends_the_stream(
 
     assert attached["from_seq"] == before
     assert [e["seq"] for e in events] == [held.seq]
+
+
+# ── Review fixes ──────────────────────────────────────────────────────────────
+
+
+async def test_an_attach_waits_for_a_sweep_holding_the_row_then_delivers(
+    harness: Harness,
+) -> None:
+    controller, agent_id, room_id = await _setup(harness)
+    held = await _hold(harness, controller, agent_id, room_id, "wait for me")
+    past_it = await _head(harness, agent_id)
+    attach = WakeDeliveries(harness.session_factory, harness.protocol.event_buffer)
+
+    async with tenant_session(harness.session_factory, TENANT_ZERO_ID) as sweep:
+        # A sweep's short transaction, holding the row.
+        await sweep.execute(select(WakeDelivery).with_for_update())
+        attaching = asyncio.create_task(
+            attach.deliver_on_attach(TENANT_ZERO_ID, agent_id, past_it)
+        )
+        await asyncio.sleep(0.5)
+        assert not attaching.done()
+        await sweep.commit()
+    await asyncio.wait_for(attaching, 10)
+
+    [row] = await _rows(harness, agent_id)
+    assert row.state == "delivered" and row.delivered_seq is not None
+    assert await _own_events(harness, agent_id, held.key) == [row.delivered_seq]
+
+
+async def test_an_agent_the_controller_stops_naming_is_not_sent_what_it_took(
+    harness: Harness,
+) -> None:
+    """The replay for an agent the controller didn't name reaches back only
+    to when the controller went down, never to the cursor its last
+    connection recorded: what it took since isn't sent again."""
+    controller, agent_id, room_id = await _setup(harness)
+    await _on_cloud_machine(harness, controller, last_seen_at=_ago(minutes=40))
+    before = await _head(harness, agent_id)
+    row = await say(harness.session_factory, room_id, "already answered")
+    taken = await harness.protocol.event_buffer.enqueue(
+        TENANT_ZERO_ID,
+        agent_id,
+        room_id,
+        _message(room_id, "already answered", message_id=row.transport_event_id),
+        room_seq=row.seq,
+        message_key=row.transport_event_id,
+    )
+    _attached, events = await _connect_and_take(
+        harness, controller, {agent_id: before}, 3
+    )
+    assert [e["seq"] for e in events] == [taken]
+    await _set_last_seen(harness, controller.controller_id, datetime.now(UTC))
+
+    attached, events = await _connect_and_take(harness, controller, {}, 2)
+
+    assert attached["from_seq"] == taken
+    assert events == []
+
+
+async def _stop_box(harness: Harness, machine_id: str, reason: str) -> None:
+    async with harness.session_factory() as session:
+        await session.execute(
+            update(CloudMachine)
+            .where(CloudMachine.id == machine_id)
+            .values(desired_state="stopped", stop_reason=reason)
+        )
+        await session.commit()
+
+
+@pytest.mark.parametrize(
+    ("reason", "line"),
+    [
+        (
+            "owner",
+            "My device, **laptop**, is stopped, so I can't answer. My owner can "
+            "start it again in Switch Console.",
+        ),
+        (
+            "admin",
+            "My device, **laptop**, was stopped by a server administrator, so "
+            "I can't answer until they release it.",
+        ),
+    ],
+)
+async def test_a_box_stopped_while_the_message_waited_gets_its_stop_line(
+    harness: Harness, reason: str, line: str
+) -> None:
+    controller, agent_id, room_id = await _setup(harness)
+    await _on_cloud_machine(harness, controller, last_seen_at=_ago(minutes=40))
+    machine_id = await _machine_of(harness, controller)
+    await _hold(harness, controller, agent_id, room_id, "hello?", machine_id=machine_id)
+    await _stop_box(harness, machine_id, reason)
+    posts = Posts()
+
+    await _sweeper(harness, posts).sweep_once(_overdue())
+
+    assert [call["body"] for call in posts.calls] == [line]
+
+
+async def test_a_box_waiting_for_room_is_given_longer(harness: Harness) -> None:
+    controller, agent_id, room_id = await _setup(harness)
+    await _on_cloud_machine(harness, controller, last_seen_at=_ago(minutes=40))
+    machine_id = await _machine_of(harness, controller)
+    await _hold(harness, controller, agent_id, room_id, "hello?", machine_id=machine_id)
+    async with harness.session_factory() as session:
+        machine = await session.get(CloudMachine, machine_id)
+        assert machine is not None
+        machine.heartbeat = {"waiting_for_room": {"revision": machine.revision}}
+        await session.commit()
+    _box_asleep(harness, controller)
+    posts = Posts()
+
+    await _sweeper(harness, posts).sweep_once(_overdue())
+    assert posts.calls == []
+
+    later = datetime.now(UTC) + wake_deliveries.WAKE_ROOM_TIMEOUT + timedelta(seconds=1)
+    await _sweeper(harness, posts).sweep_once(later)
+    assert [call["body"] for call in posts.calls] == [NOTICE_DEVICE_DIDNT_START]
+
+
+async def test_a_later_unrelated_reply_never_counts_for_a_message_not_yet_sent(
+    harness: Harness,
+) -> None:
+    controller, agent_id, room_id = await _setup(harness)
+    held = await _hold(harness, controller, agent_id, room_id, "never sent")
+    agent_client = await _agent_client(harness, agent_id)
+    await _say_as(harness, room_id, agent_client, "an answer to something else")
+    past_it = await _head(harness, agent_id)
+
+    await WakeDeliveries(
+        harness.session_factory, harness.protocol.event_buffer
+    ).deliver_on_attach(TENANT_ZERO_ID, agent_id, past_it)
+
+    [row] = await _rows(harness, agent_id)
+    assert row.state == "delivered" and row.delivered_seq is not None
+    assert await _own_events(harness, agent_id, held.key) == [row.delivered_seq]
+
+
+async def test_a_later_unrelated_reply_never_settles_a_pending_message(
+    harness: Harness,
+) -> None:
+    controller, agent_id, room_id = await _setup(harness)
+    await _hold(harness, controller, agent_id, room_id, "never sent")
+    agent_client = await _agent_client(harness, agent_id)
+    await _say_as(harness, room_id, agent_client, "an answer to something else")
+    posts = Posts()
+
+    await _sweeper(harness, posts).sweep_once(_overdue())
+
+    assert len(posts.calls) == 1
+
+
+async def test_held_messages_for_one_agent_are_capped(harness: Harness) -> None:
+    controller, agent_id, room_id = await _setup(harness)
+    for n in range(23):
+        await _hold(harness, controller, agent_id, room_id, f"m{n}")
+
+    assert len(await _rows(harness, agent_id)) == 20
+
+
+async def _a22_open(harness: Harness) -> list[str]:
+    async with harness.session_factory() as session:
+        return [
+            alert.target_id
+            for alert in await open_alerts(session, [Condition.AGENT_NOT_BOUND])
+        ]
+
+
+async def test_an_agent_placed_on_a_connected_box_but_not_bound_raises_a22(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, agent_id, _room_id = await _setup(harness)
+    await _on_cloud_machine(harness, controller, last_seen_at=_ago(minutes=40))
+    machine_id = await _machine_of(harness, controller)
+    presence = harness.protocol.connections.controllers
+    binding = presence.binding(agent_id)
+    assert binding is not None
+    sweeper = _sweeper(harness, Posts())
+    assert await sweeper.check_unbound(datetime.now(UTC)) == []
+
+    presence.unbind(agent_id, "unassigned")
+    assert await sweeper.check_unbound(datetime.now(UTC)) == []
+    monkeypatch.setattr(wake_deliveries, "UNBOUND_ALERT_AFTER", timedelta(0))
+    overdue = await sweeper.check_unbound(datetime.now(UTC))
+
+    assert overdue == [(agent_id, controller.controller_id)]
+    assert await _a22_open(harness) == [await _box_of(harness, machine_id)]
+
+    presence.bind(binding)
+    assert await sweeper.check_unbound(datetime.now(UTC)) == []
+    assert await _a22_open(harness) == []

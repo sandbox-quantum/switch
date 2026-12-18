@@ -61,14 +61,21 @@ async def resume_cursors_after_wake(
     tenant_id: str,
     controller_id: str,
     resume_cursors: dict[str, int | None],
+    unnamed: set[str],
     now: datetime,
 ) -> dict[str, int | None]:
     """`resume_cursors` with each `"head"` (None) of a cloud machine's
     controller replaced by where the agent's missed events start, when it
     missed any. Read before the opening connection is recorded, so the
-    controller's own row still says how its last connection went."""
+    controller's own row still says how its last connection went.
+
+    `unnamed` are agents bound to the controller that it didn't name at all.
+    Each is given what arrived since the controller went down, and only
+    that: never from the cursor its last connection recorded, which can be
+    far behind what the controller took since."""
     heads = [agent_id for agent_id, cursor in resume_cursors.items() if cursor is None]
-    if not heads or not box_cluster_on():
+    unnamed = unnamed - set(resume_cursors)
+    if not (heads or unnamed) or not box_cluster_on():
         # No box cluster configured: every controller starts at its head, as
         # before boxes.
         return resume_cursors
@@ -89,8 +96,8 @@ async def resume_cursors_after_wake(
     down_since = _down_since(controller, machine, workspace)
     previous = controller.open_cursors or {}
     replaced = dict(resume_cursors)
-    for agent_id in heads:
-        before = previous.get(agent_id)
+    for agent_id in [*heads, *sorted(unnamed)]:
+        before = None if agent_id in unnamed else previous.get(agent_id)
         after_seq = before if isinstance(before, int) and before >= 0 else None
         if after_seq is not None:
             since = floor

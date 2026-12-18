@@ -810,14 +810,7 @@ async def open_connection(
     so its socket can attach through any process.
     """
     presence = protocol.connections.controllers
-    # An agent bound here that the controller didn't name (its saved
-    # assignment unreadable after an update, or the agent placed while it
-    # slept) is taken as one it named with no cursor, so the wake replay
-    # below covers it rather than it being attached past what it missed.
-    resume_cursors = {
-        **dict.fromkeys(presence.agents_of(principal.controller_id)),
-        **body.resume_cursors(),
-    }
+    resume_cursors = body.resume_cursors()
     if presence.is_revoked(principal.controller_id):
         raise _connection_refusal(ControllerRevokedError(principal.controller_id))
     # A cloud machine's controller with no cursor for an agent gets what
@@ -828,6 +821,11 @@ async def open_connection(
         tenant_id=principal.tenant_id,
         controller_id=principal.controller_id,
         resume_cursors=resume_cursors,
+        # An agent bound here that the controller didn't name (its saved
+        # assignment unreadable after an update, or the agent placed while it
+        # slept): given what arrived since the controller went down, never
+        # from an older cursor, rather than attached past what it missed.
+        unnamed=presence.agents_of(principal.controller_id) - set(resume_cursors),
         now=datetime.now(UTC),
     )
     # Recorded before it is held: a read of the row in between would find the
