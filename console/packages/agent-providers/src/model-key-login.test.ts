@@ -10,7 +10,11 @@ import {
   modelKeyRefusal,
   parseModelKeyLogin,
 } from './model-key-login';
-import { PI_BASE_URL_ENV, PI_OPENAI_COMPATIBLE_MODEL_ENV } from './pi/extension';
+import {
+  PI_BASE_URL_ENV,
+  PI_CHATGPT_BASE_URL_ENV,
+  PI_OPENAI_COMPATIBLE_MODEL_ENV,
+} from './pi/extension';
 import { PI_LOGIN_MODEL, PI_LOGIN_PROVIDER } from './pi/sign-in';
 import { defaultModel } from './providers/default-models';
 import { providerRuntime } from './providers/registry';
@@ -251,6 +255,9 @@ describe("each CLI's variables for a model provider key", () => {
       [PI_OPENAI_COMPATIBLE_MODEL_ENV]: '',
       [PI_LOGIN_MODEL]: 'openai/gpt-5.6',
       [PI_LOGIN_PROVIDER]: 'openai',
+      // Its other logins' variables (OpenCode Go, ChatGPT on a box), blank.
+      OPENCODE_API_KEY: '',
+      [PI_CHATGPT_BASE_URL_ENV]: '',
     });
     expect(
       providerLoginEnvironment(

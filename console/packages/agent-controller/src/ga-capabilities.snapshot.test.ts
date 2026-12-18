@@ -39,11 +39,14 @@ describe('the GA five, as before provider capabilities became data', () => {
     expect([...BOX_BROWSER_SIGN_IN].sort()).toEqual([
       'antigravity',
       'claude',
+      // Flagged since: their ChatGPT sign-in, through Codex's.
+      'cline',
       'codex',
       // Flagged providers since: Copilot by GitHub's device flow, Qwen Code by its subscription's.
       'copilot',
       'cursor',
       'muse',
+      'pi',
       'qwen',
     ]);
   });
@@ -58,6 +61,9 @@ describe('the GA five, as before provider capabilities became data', () => {
       copilot: 'github.com',
       muse: 'auth.meta.com',
       qwen: 'auth.qwen.ai',
+      // Flagged since: their ChatGPT sign-in, through Codex's.
+      pi: 'auth.openai.com',
+      cline: 'auth.openai.com',
     });
   });
 
@@ -92,11 +98,13 @@ describe('the GA five, as before provider capabilities became data', () => {
       'cursor',
       'opencode',
     ]);
-    // Flagged providers signed in through a browser since.
+    // Flagged providers signed in through a browser since (Pi and Cline on a box alone).
     expect(BROWSER_SIGN_IN_PROVIDERS.filter((id) => !ga.includes(id)).sort()).toEqual([
+      'cline',
       'copilot',
       'kiro',
       'muse',
+      'pi',
       // On a Switch Cloud box only (`keepLoginFiles`).
       'qwen',
     ]);

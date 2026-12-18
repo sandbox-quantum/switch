@@ -28,6 +28,7 @@ import {
 import { type GivenLogin, SealedLogins } from './sealed-logins';
 import {
   awakeSessions,
+  loginRejected,
   mapAgentProcess,
   noSessionMidTurn,
   MISSING_PROVIDER_TTL_MS,
@@ -3161,5 +3162,28 @@ describe('a resting agent', () => {
       expect(report.agents[0]).toMatchObject({ process: 'running', session: 'waking' });
       expect(report.machine.sessions_running).toBe(1);
     });
+  });
+});
+
+describe('the words for a given key its provider refused', () => {
+  it('names OpenCode Go only for an OpenCode Go key, OpenCode’s or Pi’s', () => {
+    expect(loginRejected('pi', 'rejected', 'OpenCode Go')).toContain("OpenCode Go didn't accept");
+    expect(loginRejected('pi', 'unsubscribed')).toContain('no OpenCode Go subscription');
+    expect(loginRejected('opencode', 'rejected')).toContain("OpenCode Go didn't accept");
+    // A model provider's key, for Pi or OpenCode, is that model provider's.
+    expect(loginRejected('pi', 'rejected', 'Anthropic')).toContain("Anthropic didn't accept");
+    expect(loginRejected('opencode', 'rejected', 'OpenRouter')).toContain(
+      "OpenRouter didn't accept"
+    );
+  });
+
+  it('says why a sign-in Pi or Cline was given is not used when it holds no ChatGPT sign-in', () => {
+    for (const provider of ['pi', 'cline'])
+      expect(unusableLoginMessage({ provider, kind: 'auth-json', credential: '{}' })).toContain(
+        'ChatGPT sign-in'
+      );
+    expect(
+      unusableLoginMessage({ provider: 'antigravity', kind: 'api-key', credential: 'key' })
+    ).toContain('Gemini API key');
   });
 });

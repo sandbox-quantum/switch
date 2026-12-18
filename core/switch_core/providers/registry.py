@@ -100,6 +100,11 @@ class BrowserSignIn:
     """Whose account the person signs in with, as the forms name it:
     "ChatGPT" for Codex, "Google" for Antigravity."""
 
+    cloud_only: bool = False
+    """Whether only a Switch Cloud box signs it in this way (with
+    `CloudSupport.browser_sign_in`), as only its provider gateway can use the
+    login the sign-in ends with: Pi's and Cline's ChatGPT sign-in."""
+
 
 @dataclass(frozen=True)
 class CloudSupport:
@@ -159,7 +164,7 @@ class CloudSupport:
     `flagged_logins` flag is on: a login new on Switch Cloud for a provider
     every deployment offers (Cursor's API key), which a machine of the
     person's own takes either way. Switch Console's
-    `box.flaggedLoginKinds` is the same."""
+    `FLAGGED_LOGIN_KINDS` (its `boxOnly`) is the same."""
 
 
 @dataclass(frozen=True)
@@ -384,16 +389,37 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="OpenCode",
         sign_in_command="opencode auth login",
         flag=None,
-        login_kinds=("api-key", "auth-json"),
+        login_kinds=("api-key", "auth-json", "model-key"),
         browser_sign_in=BrowserSignIn(account="ChatGPT"),
-        # On a box it signs in with an OpenCode Go API key only; a ChatGPT
-        # sign-in given before is still fronted, hence its OpenAI hosts.
+        # On a box it signs in with an OpenCode Go API key, or a model
+        # provider's key the gateway fronts; a ChatGPT sign-in given before is
+        # still fronted, hence its OpenAI hosts. Bedrock's and Vertex AI's
+        # regional hosts are on the same `ai-providers` part.
         cloud=CloudSupport(
             login="gateway",
             browser_sign_in=False,
-            login_kinds=("api-key",),
-            egress_hosts=("opencode.ai", "chatgpt.com", "auth.openai.com"),
+            login_kinds=("api-key", "model-key"),
+            egress_hosts=(
+                "opencode.ai",
+                "chatgpt.com",
+                "auth.openai.com",
+                "api.anthropic.com",
+                "openrouter.ai",
+                "aiplatform.googleapis.com",
+                "oauth2.googleapis.com",
+            ),
+            # Vertex AI: OpenCode's Gemini models, through its express mode.
+            model_providers=("anthropic", "openrouter", "amazon-bedrock", "vertex"),
         ),
+        model_key=ModelKeySupport(
+            providers=("anthropic", "openrouter", "amazon-bedrock"),
+            model="optional",
+            base_url=False,
+        ),
+        # Its model provider keys and box model logins are new on a GA
+        # provider: only where `additional_agent_providers` is on.
+        flagged_logins=ADDITIONAL_AGENT_PROVIDERS,
+        flagged_login_kinds=("model-key",),
         local_sign_in=True,
         connector_type="OpenCode CLI",
         advanced_fields=OPENCODE_FIELDS,
@@ -418,26 +444,29 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="Antigravity",
         sign_in_command="agy acp --login",
         flag=None,
-        login_kinds=("auth-json", "vertex"),
+        login_kinds=("auth-json", "vertex", "api-key"),
         browser_sign_in=BrowserSignIn(account="Google"),
         cloud=CloudSupport(
             login="kept",
             browser_sign_in=True,
             # Its Google sign-in is kept in the agents' home; a Vertex AI
-            # login is fronted by the gateway, which calls Vertex at global.
-            login_kinds=("vertex",),
+            # login is fronted by the gateway, which calls Vertex at global,
+            # and a Gemini API key too, which it calls the Gemini API with.
+            login_kinds=("vertex", "api-key"),
             egress_hosts=(
                 "oauth2.googleapis.com",
                 "www.googleapis.com",
                 "cloudcode-pa.googleapis.com",
                 "aiplatform.googleapis.com",
+                "generativelanguage.googleapis.com",
             ),
             model_providers=("vertex",),
-            login_modes=(("vertex", "gateway"),),
+            login_modes=(("vertex", "gateway"), ("api-key", "gateway")),
         ),
-        # Its box model login is new on a GA provider: only where
-        # `additional_agent_providers` is on.
+        # Its box model login and its Gemini API key are new on a GA
+        # provider: only where `additional_agent_providers` is on.
         flagged_logins=ADDITIONAL_AGENT_PROVIDERS,
+        flagged_login_kinds=("api-key",),
         local_sign_in=True,
         connector_type="Antigravity CLI",
         tools=(
@@ -551,8 +580,9 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         # too much on a Switch Cloud box, where it works in the box's own
         # workspace; on a person's own computer it keeps asking.
         new_agent_auto_approve_on_cloud=True,
-        # A model provider's key only: never a Claude Free, Pro or Max login.
-        login_kinds=("model-key",),
+        # A model provider's key, or an OpenCode Go key (`api-key`): never a
+        # Claude Free, Pro or Max login.
+        login_kinds=("model-key", "api-key"),
         model_key=ModelKeySupport(
             providers=(
                 "anthropic",
@@ -566,10 +596,13 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
             model="optional",
             base_url=True,
         ),
+        # On a box also a ChatGPT subscription, signed in with Codex's sign-in
+        # and renewed by the gateway as Codex's is.
+        browser_sign_in=BrowserSignIn(account="ChatGPT", cloud_only=True),
         cloud=CloudSupport(
             login="gateway",
-            browser_sign_in=False,
-            login_kinds=("model-key",),
+            browser_sign_in=True,
+            login_kinds=("model-key", "api-key"),
             # The gateway holds the person's model provider key, and Pi gets
             # the gateway as that provider's base URL (through the Switch
             # extension its sessions load) and an opaque token. Bedrock's and
@@ -583,6 +616,9 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
                 "api.x.ai",
                 "openrouter.ai",
                 "api.groq.com",
+                "opencode.ai",
+                "chatgpt.com",
+                "auth.openai.com",
             ),
             model_providers=(
                 "anthropic",
@@ -859,15 +895,19 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
             model="optional",
             base_url=True,
         ),
+        # On a box also a ChatGPT subscription, signed in with Codex's sign-in
+        # and renewed by the gateway as Codex's is.
+        browser_sign_in=BrowserSignIn(account="ChatGPT", cloud_only=True),
         # On a box its Cline API key is kept in its agents' environment, and
-        # a model provider's key is fronted by the gateway, Cline pointed at
-        # it by a provider settings file. Not Vertex AI: Claude on Vertex
-        # would need the gateway to answer a token exchange.
+        # a model provider's key and a ChatGPT sign-in are fronted by the
+        # gateway, Cline pointed at it by a provider settings file. Not
+        # Vertex AI: Claude on Vertex would need the gateway to answer a
+        # token exchange.
         cloud=CloudSupport(
-            login="kept",
-            browser_sign_in=False,
+            login="gateway",
+            browser_sign_in=True,
             login_kinds=("api-key", "model-key"),
-            login_modes=(("model-key", "gateway"),),
+            login_modes=(("api-key", "kept"),),
             # Cline's API and app, as cline 3.0.76 names them, and the model
             # providers the gateway calls for it.
             egress_hosts=(
@@ -879,6 +919,8 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
                 "api.x.ai",
                 "openrouter.ai",
                 "api.groq.com",
+                "chatgpt.com",
+                "auth.openai.com",
             ),
             model_providers=(
                 "anthropic",
@@ -1042,7 +1084,7 @@ def provider_with_flags(
         label=variant.label,
         sign_in_command=variant.sign_in_command,
         browser_sign_in=(
-            BrowserSignIn(account=variant.browser_sign_in_account)
+            replace(provider.browser_sign_in, account=variant.browser_sign_in_account)
             if provider.browser_sign_in is not None
             else None
         ),
@@ -1063,6 +1105,7 @@ def _with_flagged_logins(
     return replace(
         provider,
         login_kinds=tuple(k for k in provider.login_kinds if k not in kinds),
+        model_key=None if "model-key" in kinds else provider.model_key,
         cloud=(
             None
             if cloud is None
@@ -1149,7 +1192,9 @@ def browser_sign_in_offered(provider_id: str, cloud: bool) -> bool:
     provider = agent_provider(provider_id)
     if cloud:
         return provider.cloud is not None and provider.cloud.browser_sign_in
-    return provider.browser_sign_in is not None
+    return (
+        provider.browser_sign_in is not None and not provider.browser_sign_in.cloud_only
+    )
 
 
 def kept_on_box(provider_id: str) -> bool:

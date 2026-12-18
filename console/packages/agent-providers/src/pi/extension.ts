@@ -29,6 +29,7 @@ export const PI_BASE_URL_ENV = {
   xai: 'SWITCH_PI_XAI_BASE_URL',
   openrouter: 'SWITCH_PI_OPENROUTER_BASE_URL',
   groq: 'SWITCH_PI_GROQ_BASE_URL',
+  'opencode-go': 'SWITCH_PI_OPENCODE_GO_BASE_URL',
 } as const;
 
 /**
@@ -39,6 +40,22 @@ export const PI_BASE_URL_ENV = {
  * Chat Completions (`openai-completions`), which such endpoints serve.
  */
 export const PI_OPENAI_COMPATIBLE_MODEL_ENV = 'SWITCH_PI_OPENAI_COMPATIBLE_MODEL';
+
+/**
+ * The base URL of Pi's ChatGPT provider (`openai-codex`) on a Switch Cloud
+ * box: the provider gateway's ChatGPT backend, with the agent's gateway token
+ * in its path (`<gateway>/t/<token>/backend-api`). Pi reads the ChatGPT
+ * account from the token it sends, which must be a JWT, so the Switch
+ * extension registers the provider at this base URL with a placeholder token
+ * as its key: unsigned, and naming no real account
+ * (`PI_CHATGPT_PLACEHOLDER_ACCOUNT`). The gateway finds the agent by the
+ * token in the path and sends the real sign-in in its place. Checked with
+ * Pi 1.8.0.
+ */
+export const PI_CHATGPT_BASE_URL_ENV = 'SWITCH_PI_OPENAI_CODEX_BASE_URL';
+
+/** The placeholder ChatGPT account Pi is given on a box: no account of anyone's. */
+export const PI_CHATGPT_PLACEHOLDER_ACCOUNT = 'switch-gateway';
 
 /**
  * The Pi extension every Switch session loads with `-e`, as ESM source. It
@@ -66,6 +83,12 @@ function readSession() {
   rmSync(path);
   delete process.env.${PI_SESSION_ENV};
   return session;
+}
+
+function chatgptPlaceholder() {
+  const part = (value) => btoa(JSON.stringify(value)).replace(/=+$/, '');
+  const claims = { 'https://api.openai.com/auth': { chatgpt_account_id: '${PI_CHATGPT_PLACEHOLDER_ACCOUNT}' } };
+  return [part({ alg: 'none', typ: 'JWT' }), part(claims), 'switch'].join('.');
 }
 
 export default function switchSession(pi) {
@@ -99,6 +122,8 @@ export default function switchSession(pi) {
         : { baseUrl }
     );
   }
+  const chatgpt = process.env.${PI_CHATGPT_BASE_URL_ENV};
+  if (chatgpt) pi.registerProvider('openai-codex', { baseUrl: chatgpt, apiKey: chatgptPlaceholder() });
   pi.on('tool_call', async (event, ctx) => {
     const call = { toolCallId: event.toolCallId, toolName: event.toolName, input: event.input };
     const allowed = await ctx.ui.confirm('${PI_TOOL_CALL_DIALOG}', JSON.stringify(call), {

@@ -487,6 +487,41 @@ describe('Codex on a ChatGPT sign-in', () => {
     expect(JSON.stringify(seen.headers)).not.toContain(token);
   });
 
+  it('serves Pi’s call: its token in the base URL, its placeholder token and account dropped, its zstd body as sent', async () => {
+    const { route } = chatgptRoute();
+    const token = gateway.mint('agent-p', route);
+    const body = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x58, 0x01, 0x02, 0x03]).toString(
+      'latin1'
+    );
+    const answer = await call(
+      `${baseUrlWithToken(gateway.endpoint, token)}/backend-api`,
+      '/codex/responses',
+      {
+        headers: {
+          authorization: 'Bearer placeholder.not-a-token.switch',
+          'chatgpt-account-id': 'switch-gateway',
+          'content-encoding': 'zstd',
+          originator: 'pi',
+          'openai-beta': 'responses=experimental',
+          'session-id': 's-1',
+        },
+        body,
+      }
+    );
+    expect(answer.status).toBe(200);
+    expect(chosen.map(String)).toEqual([`${CHATGPT}${RESPONSES}`]);
+    const seen = upstream.seen[0]!;
+    expect(seen.headers).toMatchObject({
+      authorization: 'Bearer ACCESS-1',
+      'chatgpt-account-id': 'acct-REAL',
+      'content-encoding': 'zstd',
+      originator: 'pi',
+    });
+    expect(seen.body).toBe(body);
+    expect(JSON.stringify(seen)).not.toContain('placeholder');
+    expect(JSON.stringify(seen)).not.toContain(GATEWAY_TOKEN_PREFIX);
+  });
+
   it('renews a refused token once and sends the same call again, never the old token twice', async () => {
     const { route, state } = chatgptRoute();
     upstream.respond = (res) => {
@@ -584,6 +619,8 @@ describe('OpenCode on an OpenCode Go key', () => {
     ['/chat/completions', 'authorization', 'POST', '/inference/go/openai/v1/chat/completions'],
     ['/responses', 'authorization', 'POST', '/inference/go/openai/v1/responses'],
     ['/messages', 'x-api-key', 'POST', '/inference/go/anthropic/v1/messages'],
+    // Pi's Anthropic SDK, which adds `/v1` to its base URL; its `beta=true` goes nowhere.
+    ['/v1/messages?beta=true', 'x-api-key', 'POST', '/inference/go/anthropic/v1/messages'],
     [
       '/models/gemini-x:streamGenerateContent?alt=sse&key=other',
       'x-goog-api-key',
@@ -637,7 +674,8 @@ describe('OpenCode on an OpenCode Go key', () => {
       '/v1/usage',
       '/inference/go/openai/v1/chat/completions',
       '/zen/v1/chat/completions',
-      '/v1/messages',
+      '/v1/chat/completions',
+      '/v1/messages/count_tokens',
       '/models/gemini-x:countTokens',
       '/models/a/b:streamGenerateContent',
       '/chat/completions/x',
@@ -1851,6 +1889,30 @@ describe('Gemini on Vertex AI as Antigravity calls it', () => {
       });
       for (let i = 0; i < 40 && !upstreamClosed; i += 1) await delay(25);
       expect(upstreamClosed).toBe(true);
+    });
+
+    it('keeps agy’s stream alive on a Gemini API key too, with the key in x-goog-api-key', async () => {
+      const gemini = kept.mint('agent-k', bareKey('gemini', 'AIza-REAL-KEY'));
+      const answersAt = WAIT_MS + 5 * EVERY_MS;
+      upstream.respond = answerAfter(answersAt, 200, EVENT);
+      const answer = await call(kept.endpoint, `${STREAM}?alt=sse`, {
+        headers: { authorization: `Bearer ${gemini}`, 'x-goog-api-client': 'genai-go/1.36.0' },
+      });
+      expect(answer.status).toBe(200);
+      expect(answer.firstChunkAt).toBeLessThan(answersAt - 2 * EVERY_MS);
+      expect(answer.body.startsWith(': keepalive\n\n')).toBe(true);
+      expect(answer.body.endsWith(EVENT)).toBe(true);
+      const seen = upstream.seen.at(-1)!;
+      expect(seen.path).toBe(`${STREAM}?alt=sse`);
+      expect(seen.headers['x-goog-api-key']).toBe('AIza-REAL-KEY');
+      expect(seen.headers.authorization).toBeUndefined();
+      expect(seen.headers['accept-encoding']).toBe('identity');
+      // Not a call that isn't streamed.
+      upstream.respond = answerAfter(WAIT_MS + 60, 200, EVENT);
+      const plain = await call(kept.endpoint, '/v1beta/models/gemini-4-carbon:generateContent', {
+        headers: { authorization: `Bearer ${gemini}` },
+      });
+      expect(plain.firstChunkAt).toBeGreaterThanOrEqual(WAIT_MS + 40);
     });
 
     it('never holds open Claude’s calls, a call that isn’t streamed, or a stream not in SSE', async () => {

@@ -107,8 +107,20 @@ describe('the GA five, as before provider capabilities became data', () => {
         XDG_DATA_HOME: join('/root', 'provider-data'),
         OPENCODE_API_KEY: '',
       });
-      expect(env('antigravity', kind)).toEqual({ GEMINI_HOME: join('/root', 'provider-home') });
     }
+    for (const kind of ['setup-token', 'auth-json'])
+      expect(env('antigravity', kind)).toEqual({ GEMINI_HOME: join('/root', 'provider-home') });
+    // New since, offered only with `additional_agent_providers` on: a Gemini API key.
+    expect(env('antigravity', 'api-key')).toEqual({
+      AGY_ADC_AUTH: '',
+      GOOGLE_CLOUD_PROJECT: '',
+      GOOGLE_CLOUD_QUOTA_PROJECT: '',
+      GOOGLE_CLOUD_LOCATION: '',
+      GOOGLE_APPLICATION_CREDENTIALS: '',
+      AGY_LLM_GATEWAY_URL: '',
+      AGY_LLM_GATEWAY_API_KEY: '',
+      GEMINI_API_KEY: 'given-credential',
+    });
     expect(env('antigravity', 'vertex', vertex)).toEqual({
       GEMINI_API_KEY: '',
       AGY_ADC_AUTH: 'true',

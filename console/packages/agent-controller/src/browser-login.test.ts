@@ -562,6 +562,54 @@ describe('signInWithBrowser', { timeout: SLOW }, () => {
     });
   });
 
+  it.runIf(unix)(
+    "signs Pi in to ChatGPT on a box with Codex's sign-in, keeping it sealed as Pi's",
+    async () => {
+      const codex = join(dir, 'codex');
+      await writeFile(
+        codex,
+        `#!/bin/sh
+printf 'Open this link\\n   https://auth.openai.com/codex/device\\n'
+printf '2. Enter this one-time code\\n   ABCD-EFGHI\\n'
+sleep 0.2
+printf '{"tokens":{"id_token":"x"}}' > "$CODEX_HOME/auth.json"
+`
+      );
+      await chmod(codex, 0o755);
+      const asked: string[] = [];
+      const { proxy } = proxyAnswering(200);
+      const { deps, kept, takenUp, keys } = harness({
+        binaryPath: async (provider) => {
+          asked.push(provider);
+          return provider === 'codex' ? codex : null;
+        },
+        box: { env: {}, keepLogin: async () => {}, proxy },
+      });
+      expect(await signInWithBrowser('op-1', 'pi', deps)).toMatchObject({ outcome: 'succeeded' });
+      expect(asked).toEqual(['codex']);
+      expect(
+        openProviderLogin({ keys, controllerId: 'controller-1', provider: 'pi', sealed: kept[0]! })
+      ).toEqual({ kind: 'auth-json', credential: '{"tokens":{"id_token":"x"}}' });
+      expect(takenUp).toEqual(['pi']);
+    }
+  );
+
+  it("refuses Pi's and Cline's ChatGPT sign-in off a box, running nothing", async () => {
+    const asked: string[] = [];
+    for (const provider of ['pi', 'cline'] as const) {
+      const { deps } = harness({
+        binaryPath: async (name) => {
+          asked.push(name);
+          return '/bin/false';
+        },
+      });
+      expect(await signInWithBrowser('op-1', provider, deps)).toMatchObject({
+        error: { code: 'operation_unsupported', message: expect.stringContaining('Switch Cloud') },
+      });
+    }
+    expect(asked).toEqual([]);
+  });
+
   it('refuses without a key to keep the login with, or without the CLI', async () => {
     expect(await signInWithBrowser('op-1', 'codex', harness({ keys: null }).deps)).toMatchObject({
       error: { code: 'operation_unsupported' },

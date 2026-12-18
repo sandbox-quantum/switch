@@ -350,6 +350,11 @@ export {
   boxLoginRefusal,
   claudeBedrockEnvironment,
   gooseCallsMantle,
+  FLAGGED_LOGIN_KINDS,
+  type FlaggedLoginKinds,
+  piChatgptGatewayEnvironment,
+  piOpenCodeGoEnvironment,
+  flaggedLogin,
   keepsSignInFiles,
   loginVariables,
   mantleModelId,
@@ -362,7 +367,12 @@ export {
   type ProviderSupport,
 } from './providers/support';
 export { bedrockGeography, defaultModel } from './providers/default-models';
-export { CLINE_GATEWAY_SETTINGS, writeClineGatewaySettings } from './cline/gateway-settings';
+export { openCodeModelKeyAuth, openCodeModelKeyProviderOf } from './opencode/model-key';
+export {
+  CLINE_GATEWAY_SETTINGS,
+  clineChatgptGatewayEnvironment,
+  writeClineGatewaySettings,
+} from './cline/gateway-settings';
 export { prepareJunieGatewayHome } from './junie/gateway-profile';
 export {
   JUNIE_SERVICE_ACCOUNT_VARIABLES,

@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  flaggedLogin,
   junieServiceAccountCredential,
   type ModelProvider,
   modelKeyLoginCredential,
@@ -9,7 +10,6 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { GivenLogin } from '../sealed-logins';
 import {
-  flaggedOnBox,
   forgetKeptLogin,
   isKeptLoginProvider,
   keptGivenLogin,
@@ -141,9 +141,9 @@ describe('a key kept in the agents’ environment on a box', () => {
   });
 
   it('is taken for Cursor only where the server offers its key on a box', () => {
-    expect(flaggedOnBox(login('cursor'))).toBe(true);
+    expect(flaggedLogin(login('cursor'))).toBe(true);
     for (const provider of ['copilot', 'droid', 'cline', 'junie'])
-      expect(flaggedOnBox(login(provider)), provider).toBe(false);
+      expect(flaggedLogin(login(provider)), provider).toBe(false);
   });
 
   it('is no gateway provider’s login, and no kind a box doesn’t take', () => {

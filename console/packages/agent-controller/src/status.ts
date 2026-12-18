@@ -383,8 +383,12 @@ export function unusableLoginMessage(
     return 'Switch Cloud uses a Codex sign-in file only when it holds a ChatGPT sign-in (from `codex login`). Sign Codex in with the browser, or add an OpenAI API key.';
   if (login.provider === 'opencode' && login.kind === 'auth-json')
     return 'Switch Cloud uses an OpenCode sign-in file only when it holds a ChatGPT sign-in. Give OpenCode an OpenCode Go API key instead.';
+  if ((login.provider === 'pi' || login.provider === 'cline') && login.kind === 'auth-json')
+    return `Switch Cloud uses a sign-in for ${login.provider === 'pi' ? 'Pi' : 'Cline'} only when it holds a ChatGPT sign-in. Sign it in with the browser again, or give it a model provider key.`;
   if (login.provider === 'antigravity' && login.kind === 'vertex')
     return 'Antigravity on Switch Cloud runs on Vertex AI only at location global. Give it a Vertex AI login at global, or sign it in with Google.';
+  if (login.provider === 'antigravity' && login.kind === 'api-key')
+    return "Switch Cloud can't use a Gemini API key for Antigravity here: this server doesn't offer it. Give it a Vertex AI login at global, or sign it in with Google.";
   if (login.provider === 'claude' && login.kind === 'vertex')
     return "Switch Cloud can't use Vertex AI in this login's region. Give it a Claude setup token or API key, or a Vertex AI login in a region with its own endpoint.";
   if (login.kind === 'model-key')
@@ -406,7 +410,11 @@ export function loginRejected(
   verdict: 'rejected' | 'unsubscribed',
   checker: string | null = null
 ): string {
-  if (provider === 'opencode')
+  // An OpenCode Go key, OpenCode's or Pi's: only OpenCode Go says `unsubscribed`.
+  if (
+    checker === 'OpenCode Go' ||
+    (checker === null && (provider === 'opencode' || verdict === 'unsubscribed'))
+  )
     return verdict === 'unsubscribed'
       ? 'This key works, but its OpenCode account has no OpenCode Go subscription. Subscribe at opencode.ai, or use a key from an account that has one.'
       : "OpenCode Go didn't accept this key. Check it's copied in full and still active.";
@@ -473,7 +481,7 @@ function givenLoginWords(
 }
 
 function loginNotChecked(provider: Provider, checker: string | null): string {
-  if (provider === 'opencode')
+  if (checker === 'OpenCode Go' || (checker === null && provider === 'opencode'))
     return "Couldn't reach OpenCode Go to check this key. It will be checked again.";
   if (provider === 'codex')
     return "Couldn't reach OpenAI to check this key. It will be checked again.";

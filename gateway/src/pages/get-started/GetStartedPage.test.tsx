@@ -330,11 +330,13 @@ describe("GetStartedPage", () => {
     expect(screen.getByRole("button", { name: "Sign in with ChatGPT" })).toBeTruthy();
     expect(screen.getByLabelText("API key")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "All providers" }));
-    // OpenCode takes only an OpenCode Go key; Cursor and Antigravity only their browser sign-in.
+    // OpenCode takes an OpenCode Go key, first, or a model provider's key; Cursor and
+    // Antigravity only their browser sign-in.
     fireEvent.click(await screen.findByRole("button", { name: /OpenCode/, pressed: false }));
     expect(screen.queryByLabelText("Sign in with browser")).toBeNull();
     expect(screen.queryByLabelText("Sign-in file")).toBeNull();
-    expect(screen.getByLabelText("OpenCode Go API key")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "OpenCode Go API key", pressed: true })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Model provider key", pressed: false })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "All providers" }));
     for (const [name, hint] of [
       [/Cursor CLI/, /Sign in with your Cursor account/],
@@ -986,9 +988,10 @@ describe("GetStartedPage", () => {
     fireEvent.click(screen.getByRole("button", { name: /OpenCode/, pressed: false }));
     expect(screen.queryByRole("button", { name: "Sign-in file" })).toBeNull();
     expect(screen.getByText(/OpenCode Go subscription/)).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("OpenCode Go API key"), {
-      target: { value: " oc_sk_placeholder " },
-    });
+    const goKey = screen
+      .getAllByLabelText("OpenCode Go API key")
+      .find((element) => element.tagName === "INPUT")!;
+    fireEvent.change(goKey, { target: { value: " oc_sk_placeholder " } });
     fireEvent.click(screen.getByRole("button", { name: "Start with OpenCode" }));
     await waitFor(() =>
       expect(onboarding.giveMachineLogin).toHaveBeenCalledWith(

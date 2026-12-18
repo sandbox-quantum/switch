@@ -23,7 +23,7 @@ describe('providerSupportOn', () => {
   });
 
   it('gives the GA providers their support whatever the flag', () => {
-    for (const id of ['codex', 'opencode']) {
+    for (const id of ['codex']) {
       expect(providerSupportOn(id, off), id).toEqual(providerSupport(id));
       expect(providerSupportOn(id, on), id).toEqual(providerSupport(id));
     }
@@ -37,6 +37,15 @@ describe('providerSupportOn', () => {
     expect(before.cloud?.browserSignIn).toBe(true);
   });
 
+  it('gives OpenCode its model provider keys and box model logins only with the flag on', () => {
+    expect(providerSupportOn('opencode', on)).toEqual(providerSupport('opencode'));
+    const before = providerSupportOn('opencode', off);
+    expect(before.loginKinds).toEqual(['api-key', 'auth-json']);
+    expect(before.modelKey).toBeNull();
+    expect(before.cloud?.loginKinds).toEqual(['api-key']);
+    expect(before.cloud?.modelProviders).toEqual([]);
+  });
+
   it('gives Claude Code its Bedrock login and box model logins only with the flag on', () => {
     expect(providerSupportOn('claude', on)).toEqual(providerSupport('claude'));
     const before = providerSupportOn('claude', off);
@@ -45,10 +54,10 @@ describe('providerSupportOn', () => {
     expect(before.cloud?.modelProviders).toEqual([]);
   });
 
-  it('gives Antigravity its own Vertex AI login on a box whatever the flag, and the box’s only with it on', () => {
+  it('gives Antigravity its own Vertex AI login on a box whatever the flag, and the box’s and a Gemini API key only with it on', () => {
     expect(providerSupportOn('antigravity', on)).toEqual(providerSupport('antigravity'));
     const before = providerSupportOn('antigravity', off);
-    expect(before.loginKinds).toEqual(providerSupport('antigravity').loginKinds);
+    expect(before.loginKinds).toEqual(['auth-json', 'vertex']);
     expect(before.cloud?.loginKinds).toEqual(['vertex']);
     expect(before.cloud?.modelProviders).toEqual([]);
   });

@@ -559,10 +559,11 @@ of these are needed:
        A credential that can take another shape, whose secret goes in other
        variables (Junie's JetBrains service account), names that shape in
        the runtime's `loginVariableProbes`. A kind new on Switch Cloud for a
-       provider every server offers (Cursor's API key) goes in
-       `box.flaggedLoginKinds` (core: `cloud.flagged_login_kinds`, chat-ui:
-       `FLAGGED_CLOUD_LOGIN_KINDS`), offered only with
-       `additional_agent_providers` on.
+       provider every server offers (Cursor's API key) goes in the
+       provider's `boxOnly` in agent-providers' `FLAGGED_LOGIN_KINDS` and
+       chat-ui's (core: `cloud.flagged_login_kinds`), offered only with
+       `additional_agent_providers` on; one new everywhere (Antigravity's
+       Gemini API key) in its `everywhere` (core: `flagged_login_kinds`).
      - **A browser sign-in that ends in a given key** (Copilot's device
        sign-in): set `box.browserSignIn` and `box.browserSignInLogin` to the
        kind the sign-in ends in (core: `cloud.browser_sign_in_login`, chat-ui:

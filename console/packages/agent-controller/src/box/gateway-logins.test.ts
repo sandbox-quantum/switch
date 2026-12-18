@@ -109,6 +109,19 @@ describe('the CLI never gets the login', () => {
       login({ provider: 'opencode', kind: 'auth-json', credential: OPENCODE_SIGN_IN }),
     ],
     ['a Muse API key', login({ provider: 'muse', kind: 'api-key', credential: 'LLM-REAL-MUSE' })],
+    [
+      'a Pi ChatGPT sign-in',
+      login({ provider: 'pi', kind: 'auth-json', credential: CODEX_SIGN_IN }),
+    ],
+    [
+      'a Cline ChatGPT sign-in',
+      login({ provider: 'cline', kind: 'auth-json', credential: CODEX_SIGN_IN }),
+    ],
+    ['a Pi OpenCode Go key', login({ provider: 'pi', kind: 'api-key', credential: 'oc-REAL' })],
+    [
+      'an Antigravity Gemini API key',
+      login({ provider: 'antigravity', kind: 'api-key', credential: 'AIza-REAL' }),
+    ],
   ] as const) {
     it(`${name}: the environment holds the gateway and its token only`, () => {
       const plan = gatewayPlanFor(given, quietCache())!;
@@ -127,18 +140,28 @@ describe('the CLI never gets the login', () => {
 });
 
 describe('a browser sign-in on a box', () => {
-  it('is offered for the providers whose sign-in a box can run; the gateway fronts the logins two of them end with', () => {
+  it('is offered for the providers whose box says so; the gateway fronts the logins four of them end with', () => {
     // OpenCode is given an OpenCode Go key on a box instead; Copilot's device
     // sign-in ends in a token its agents hold (`kept-logins.ts`).
     expect([...BOX_BROWSER_SIGN_IN].sort()).toEqual([
       'antigravity',
       'claude',
+      'cline',
       'codex',
       'copilot',
       'cursor',
       'muse',
+      'pi',
       'qwen',
     ]);
+    // What Pi's and Cline's sign-in ends with: Codex's ChatGPT sign-in.
+    for (const provider of ['pi', 'cline'])
+      expect(
+        gatewayPlanFor(
+          login({ provider, kind: 'auth-json', credential: CODEX_SIGN_IN }),
+          quietCache()
+        )
+      ).not.toBeNull();
     // What `claude setup-token` and `codex login --device-auth` end with.
     expect(
       gatewayPlanFor(login({ kind: 'setup-token', credential: 'sk-ant-oat01-x' }), quietCache())
@@ -292,6 +315,101 @@ describe('each login', () => {
       // Claude Code's is, on the region's own host.
       expect(gatewayPlanFor({ ...given, provider: 'claude' }, quietCache()), region).not.toBeNull();
     }
+  });
+
+  it('an Antigravity Gemini API key: agy in the same gateway mode, the key with the gateway for the Gemini API', async () => {
+    const plan = gatewayPlanFor(
+      login({ provider: 'antigravity', kind: 'api-key', credential: 'AIza-given' }),
+      quietCache()
+    )!;
+    expect(plan.route).toMatchObject({
+      provider: 'gemini',
+      upstream: 'https://generativelanguage.googleapis.com',
+    });
+    expect(plan.route.vertex).toBeUndefined();
+    // The bare key: each Gemini route says which header it goes in.
+    expect(await plan.route.credential()).toEqual({ header: 'authorization', value: 'AIza-given' });
+    const env = plan.env(ENDPOINT, TOKEN);
+    const vertex = gatewayPlanFor(
+      login({ provider: 'antigravity', kind: 'vertex', credential: VERTEX }),
+      quietCache()
+    )!;
+    // The environment of its Vertex AI login: the same models, tiers and wire protocol.
+    expect(env).toEqual(vertex.env(ENDPOINT, TOKEN));
+    expect(env.AGY_LLM_GATEWAY_API_KEY).toBe(TOKEN);
+    expect(env.GEMINI_API_KEY).toBe('');
+    expect(credentialsCrossing(env)).toEqual([]);
+  });
+
+  it('a Pi ChatGPT sign-in: the ChatGPT backend as Codex’s, Pi’s ChatGPT provider at the gateway with the token in its base URL', async () => {
+    const plan = gatewayPlanFor(
+      login({ provider: 'pi', kind: 'auth-json', credential: CODEX_SIGN_IN }),
+      quietCache()
+    )!;
+    expect(plan.route).toMatchObject({ provider: 'chatgpt', upstream: 'https://chatgpt.com' });
+    expect(plan.route.rejected).toBeTypeOf('function');
+    const env = plan.env(ENDPOINT, TOKEN);
+    expect(env).toMatchObject({
+      SWITCH_PI_OPENAI_CODEX_BASE_URL: `${ENDPOINT}/t/${TOKEN}/backend-api`,
+      SWITCH_PI_LOGIN_PROVIDER: 'openai-codex',
+      SWITCH_PI_LOGIN_MODEL: '',
+      OPENCODE_API_KEY: '',
+      ANTHROPIC_API_KEY: '',
+      OPENAI_API_KEY: '',
+    });
+    // Every other provider's base URL blank, so none of them takes the call.
+    expect(env.SWITCH_PI_OPENAI_BASE_URL).toBe('');
+    expect(credentialsCrossing(env)).toEqual([]);
+  });
+
+  it('a Cline ChatGPT sign-in: the ChatGPT backend as Codex’s, Cline’s openai-codex provider at the gateway, the token as its key', async () => {
+    const plan = gatewayPlanFor(
+      login({ provider: 'cline', kind: 'auth-json', credential: CODEX_SIGN_IN }),
+      quietCache()
+    )!;
+    expect(plan.route).toMatchObject({ provider: 'chatgpt', upstream: 'https://chatgpt.com' });
+    const env = plan.env(ENDPOINT, TOKEN);
+    expect(env).toMatchObject({
+      CLINE_API_KEY: TOKEN,
+      CLINE_PROVIDER: 'openai-codex',
+      CLINE_MODEL: '',
+    });
+    // Its settings name no sign-in of Cline's own, so Cline never renews one.
+    expect(JSON.parse(env.SWITCH_CLINE_PROVIDER_SETTINGS!)).toEqual({
+      provider: 'openai-codex',
+      baseUrl: `${ENDPOINT}/backend-api/codex`,
+    });
+    expect(credentialsCrossing(env)).toEqual([]);
+  });
+
+  it('a ChatGPT sign-in file holding anything else is not fronted for Pi or Cline', () => {
+    const notChatgpt = JSON.stringify({ OPENAI_API_KEY: 'sk-REAL' });
+    for (const provider of ['pi', 'cline'])
+      expect(
+        gatewayPlanFor(
+          login({ provider, kind: 'auth-json', credential: notChatgpt }),
+          quietCache()
+        ),
+        provider
+      ).toBeNull();
+  });
+
+  it('a Pi OpenCode Go key: opencode.ai, with Pi’s opencode-go provider at the gateway and the token as its key', async () => {
+    const plan = gatewayPlanFor(
+      login({ provider: 'pi', kind: 'api-key', credential: 'oc-given' }),
+      quietCache()
+    )!;
+    expect(plan.route).toMatchObject({ provider: 'opencode-go', upstream: 'https://opencode.ai' });
+    expect(await plan.route.credential()).toEqual({ header: 'authorization', value: 'oc-given' });
+    const env = plan.env(ENDPOINT, TOKEN);
+    expect(env).toMatchObject({
+      SWITCH_PI_OPENCODE_GO_BASE_URL: ENDPOINT,
+      OPENCODE_API_KEY: TOKEN,
+      SWITCH_PI_LOGIN_PROVIDER: 'opencode-go',
+      SWITCH_PI_LOGIN_MODEL: 'opencode-go/kimi-k3.1-pro',
+      SWITCH_PI_OPENAI_CODEX_BASE_URL: '',
+    });
+    expect(credentialsCrossing(env)).toEqual([]);
   });
 
   it('a Codex API key: a provider on the gateway in its configuration, the token in OPENAI_API_KEY', async () => {
@@ -696,6 +814,9 @@ describe('a model provider key on a box, for every CLI and model provider it fro
           'openrouter',
           'groq',
         ].flatMap((provider) => ['pi', 'junie'].map((cli) => `${cli}:${provider}`)),
+        ...['anthropic', 'openrouter', 'amazon-bedrock', 'vertex'].map(
+          (provider) => `opencode:${provider}`
+        ),
       ].sort()
     );
   });
@@ -746,6 +867,18 @@ describe('a model provider key on a box, for every CLI and model provider it fro
       provider: 'bedrock-mantle',
       upstream: 'https://bedrock-mantle.eu-west-1.api.aws',
       bedrock: { region: 'eu-west-1' },
+    });
+    expect(route('opencode', 'amazon-bedrock')).toMatchObject({
+      provider: 'bedrock',
+      upstream: 'https://bedrock-runtime.eu-west-1.amazonaws.com',
+    });
+    expect(route('opencode', 'anthropic')).toMatchObject({
+      provider: 'anthropic',
+      upstream: 'https://api.anthropic.com',
+    });
+    expect(route('opencode', 'vertex')).toMatchObject({
+      provider: 'vertex',
+      vertex: { project: 'example-project', region: 'europe-west1' },
     });
     expect(route('junie', 'vertex')).toMatchObject({
       provider: 'vertex',
@@ -855,6 +988,54 @@ describe('a model provider key on a box, for every CLI and model provider it fro
       'api-url': ENDPOINT,
       headers: [`Authorization: Bearer ${TOKEN}`],
     });
+  });
+
+  it('points OpenCode at the gateway through its own provider, signed in with the token inline', () => {
+    const env = (provider: string) =>
+      gatewayPlanFor(modelKeyFor('opencode', provider), quietCache())!.env(ENDPOINT, TOKEN, ROOT);
+    const config = (provider: string) =>
+      JSON.parse(env(provider).OPENCODE_CONFIG_CONTENT!) as Record<string, unknown>;
+    const auth = (provider: string) => JSON.parse(env(provider).OPENCODE_AUTH_CONTENT!) as unknown;
+    expect(auth('anthropic')).toEqual({ anthropic: { type: 'api', key: TOKEN } });
+    expect(config('anthropic')).toEqual({
+      model: 'anthropic/some-model',
+      small_model: 'anthropic/some-model',
+      provider: { anthropic: { options: { baseURL: `${ENDPOINT}/v1` } } },
+      disabled_providers: ['opencode'],
+    });
+    expect(config('openrouter')).toMatchObject({
+      provider: { openrouter: { options: { baseURL: `${ENDPOINT}/api/v1` } } },
+    });
+    expect(auth('amazon-bedrock')).toEqual({ 'amazon-bedrock': { type: 'api', key: TOKEN } });
+    expect(config('amazon-bedrock')).toMatchObject({
+      model: 'amazon-bedrock/eu.anthropic.claude-sonnet-5',
+      provider: { 'amazon-bedrock': { options: { region: 'eu-west-1', endpoint: ENDPOINT } } },
+    });
+    expect(env('amazon-bedrock').AWS_EC2_METADATA_DISABLED).toBe('true');
+    // Vertex AI: Gemini through its express mode, which the gateway sends to the login's project.
+    expect(auth('vertex')).toEqual({ 'google-vertex': { type: 'api', key: TOKEN } });
+    expect(config('vertex')).toMatchObject({
+      model: 'google-vertex/gemini-2.5-pro',
+      provider: { 'google-vertex': { options: { baseURL: `${ENDPOINT}/v1/publishers/google` } } },
+    });
+  });
+
+  it('lets OpenCode’s inline sign-in cross only as the gateway gives it', () => {
+    const env = gatewayPlanFor(modelKeyFor('opencode', 'anthropic'), quietCache())!.env(
+      ENDPOINT,
+      TOKEN,
+      ROOT
+    );
+    const crossing = (value: unknown) =>
+      credentialsCrossing({ ...env, OPENCODE_AUTH_CONTENT: JSON.stringify(value) });
+    expect(credentialsCrossing(env)).toEqual([]);
+    for (const refused of [
+      { anthropic: { type: 'api', key: 'sk-ant-api03-REAL' } },
+      { anthropic: { type: 'api', key: TOKEN }, openrouter: { type: 'api', key: TOKEN } },
+      { 'google-vertex-anthropic': { type: 'api', key: TOKEN } },
+      { anthropic: { type: 'api', key: TOKEN, extra: 'x' } },
+    ])
+      expect(crossing(refused), JSON.stringify(refused)).toEqual(['OPENCODE_AUTH_CONTENT']);
   });
 
   it('keeps each CLI’s vendor key kept on the box, and fronts its model key', () => {

@@ -43,6 +43,9 @@ def test_the_providers_a_cloud_device_signs_in_through_a_browser() -> None:
         "copilot",
         # Its subscription sign-in, on a box only.
         "qwen",
+        # Flagged since: their ChatGPT sign-in, through Codex's, on a box alone.
+        "pi",
+        "cline",
     }
 
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PROVIDER_RUNTIMES } from '../../../agent-providers/src/providers/registry';
+import { FLAGGED_LOGIN_KINDS as RUNTIME_FLAGGED_LOGIN_KINDS } from '../../../agent-providers/src/providers/support';
 import {
   browserCodePrompt,
   BROWSER_SIGN_IN_UPDATE_NOTE,
@@ -7,7 +8,7 @@ import {
   browserSignInOffer,
   CLOUD_SIGN_IN_GIVES_LOGIN,
   cloudSupportOn,
-  FLAGGED_CLOUD_LOGIN_KINDS,
+  FLAGGED_LOGIN_KINDS,
   fixedVertexRegion,
   keptOffCloud,
   keptOnCloudDevice,
@@ -20,22 +21,21 @@ import {
   supportOf,
   supportWithFlag,
 } from './provider-catalogue';
-import {
-  REGISTERED_SUPPORT,
-  registeredSupport as s,
-} from './registered-provider-support.testing';
+import { REGISTERED_SUPPORT, registeredSupport as s } from './registered-provider-support.testing';
 
 describe('providerLoginKinds', () => {
   it('offers a browser what can be pasted or picked, a sign-in file among them', () => {
     const browser = (provider: string) =>
       providerLoginKinds(s(provider), false).map((kind) => kind.value);
-    // Amazon Bedrock only where `additional_agent_providers` is on (`supportWithFlag`).
+    // Amazon Bedrock, and Antigravity's Gemini API key, only where
+    // `additional_agent_providers` is on (`supportWithFlag`).
     expect(browser('claude')).toEqual(['setup-token', 'api-key', 'vertex', 'bedrock']);
     expect(browser('codex')).toEqual(['api-key', 'auth-json']);
     expect(browser('cursor')).toEqual(['api-key']);
-    expect(browser('opencode')).toEqual(['api-key', 'auth-json']);
-    expect(browser('antigravity')).toEqual(['auth-json', 'vertex']);
-    expect(browser('pi')).toEqual(['model-key']);
+    expect(browser('opencode')).toEqual(['api-key', 'auth-json', 'model-key']);
+    expect(browser('antigravity')).toEqual(['auth-json', 'vertex', 'api-key']);
+    // A model provider's key, or an OpenCode Go key.
+    expect(browser('pi')).toEqual(['model-key', 'api-key']);
     expect(browser('droid')).toEqual(['api-key']);
     expect(browser('kiro')).toEqual(['api-key']);
     expect(browser('hermes')).toEqual([]);
@@ -52,7 +52,29 @@ describe('providerLoginKinds', () => {
     expect(providerLoginKinds(s('opencode'), true)).toEqual([
       { value: 'api-key', label: 'OpenCode Go API key' },
       { value: 'this-computer', label: "This computer's sign-in" },
+      { value: 'model-key', label: 'Model provider key' },
     ]);
+  });
+});
+
+describe("Antigravity's Gemini API key", () => {
+  const kinds = (on: boolean, cloud: boolean) =>
+    providerLoginKinds(supportWithFlag(s('antigravity'), on), false, cloud);
+
+  it('is offered, here and on Switch Cloud, only where additional_agent_providers is on', () => {
+    expect(kinds(true, false)).toContainEqual({ value: 'api-key', label: 'Gemini API key' });
+    expect(kinds(true, true)).toEqual([
+      { value: 'vertex', label: 'Vertex AI' },
+      { value: 'api-key', label: 'Gemini API key' },
+    ]);
+    expect(kinds(false, false).map((kind) => kind.value)).toEqual(['auth-json', 'vertex']);
+    expect(kinds(false, true).map((kind) => kind.value)).toEqual(['vertex']);
+  });
+
+  it('says where the key comes from, and that a Google sign-in on the machine wins', () => {
+    const hint = loginHint('antigravity', 'Antigravity', 'api-key', 'key');
+    expect(hint).toContain('Google AI Studio');
+    expect(hint).toContain('Google sign-in');
   });
 });
 
@@ -120,18 +142,38 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
       ]);
   });
 
-  it('offers Antigravity, beside the sign-in the box keeps, a Vertex AI login its gateway fronts', () => {
+  it('offers Antigravity, beside the sign-in the box keeps, a Vertex AI login and a Gemini API key its gateway fronts', () => {
     for (const thisComputer of [true, false])
       expect(providerLoginKinds(s('antigravity'), thisComputer, true)).toEqual([
         { value: 'vertex', label: 'Vertex AI' },
+        { value: 'api-key', label: 'Gemini API key' },
       ]);
   });
 
-  it('offers OpenCode only an OpenCode Go API key', () => {
+  it('offers OpenCode an OpenCode Go API key, and a model provider key its gateway fronts', () => {
     for (const thisComputer of [true, false])
       expect(providerLoginKinds(s('opencode'), thisComputer, true)).toEqual([
         { value: 'api-key', label: 'OpenCode Go API key' },
+        { value: 'model-key', label: 'Model provider key' },
       ]);
+    // Its Vertex AI login only on a box, and only flagged with the rest.
+    expect(modelKeyOn(s('opencode'), true)?.providers).toEqual([
+      'anthropic',
+      'openrouter',
+      'amazon-bedrock',
+      'vertex',
+    ]);
+    expect(modelKeyOn(s('opencode'), false)?.providers).toEqual([
+      'anthropic',
+      'openrouter',
+      'amazon-bedrock',
+    ]);
+    const off = supportWithFlag(s('opencode'), false);
+    expect(providerLoginKinds(off, false, true)).toEqual([
+      { value: 'api-key', label: 'OpenCode Go API key' },
+    ]);
+    expect(off.modelKey).toBeNull();
+    expect(off.cloud?.modelProviders).toEqual([]);
   });
 
   it('offers no provider a sign-in file there: a box signs in through a browser or is given a key', () => {
@@ -165,7 +207,7 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
 describe('cloudSupportOn', () => {
   const box = (antigravityVertex: boolean | null | undefined) => ({ antigravityVertex });
 
-  it('offers Antigravity no Vertex AI login on a box whose controller does not run it', () => {
+  it('offers Antigravity no Vertex AI login or Gemini API key on a box whose controller does not run them', () => {
     for (const unsaid of [false, null, undefined]) {
       const here = cloudSupportOn(s('antigravity'), box(unsaid));
       expect(providerLoginKinds(here, false, true)).toEqual([]);
@@ -223,8 +265,10 @@ describe('a flagged provider given only its own API key', () => {
         'api-key',
         'model-key',
       ]);
-      for (const provider of ['droid', 'cline', 'junie'])
+      for (const provider of ['droid', 'junie'])
         expect(browserSignInKind(s(provider), cloud), provider).toBeNull();
+      // Cline signs in to ChatGPT through a browser on a box alone.
+      expect(browserSignInKind(s('cline'), cloud)?.value ?? null).toBe(cloud ? 'browser' : null);
       // Copilot signs in through GitHub's device flow, on a machine of your own and on a box.
       expect(browserSignInKind(s('copilot'), cloud)?.value).toBe('browser');
     }
@@ -306,8 +350,9 @@ describe('modelKeyOn', () => {
     expect(providerLoginKinds(s('goose'), false, true).map((kind) => kind.value)).toEqual([
       'model-key',
     ]);
-    expect(providerLoginKinds(s('pi'), false, true).map((kind) => kind.value)).toEqual([
-      'model-key',
+    expect(providerLoginKinds(s('pi'), false, true)).toEqual([
+      { value: 'model-key', label: 'Model provider key' },
+      { value: 'api-key', label: 'OpenCode Go API key' },
     ]);
   });
 });
@@ -546,8 +591,12 @@ describe('browserSignInKind', () => {
       expect(browserSignInKind(s(provider), true)?.value).toBe('browser');
     // OpenCode signs in with an OpenCode Go key there.
     expect(browserSignInKind(s('opencode'), true)).toBeNull();
+    // Pi's ChatGPT sign-in only on a cloud device, whose gateway keeps it.
     expect(browserSignInKind(s('pi'), false)).toBeNull();
-    expect(browserSignInKind(s('pi'), true)).toBeNull();
+    expect(browserSignInKind(s('pi'), true)?.value).toBe('browser');
+    expect(s('pi').browserSignIn).toEqual({ account: 'ChatGPT', cloudOnly: true });
+    expect(loginHint('pi', 'Pi', 'browser', 'key')).toContain('ChatGPT subscription');
+    expect(loginHint('pi', 'Pi', 'api-key', 'key')).toContain('OpenCode Go');
   });
 
   it('signs Kiro in by device flow on a machine of your own, never on Switch Cloud', () => {
@@ -574,13 +623,8 @@ describe('a login new on Switch Cloud for a provider every server offers', () =>
     expect(supportWithFlag(s('cursor'), false).loginKinds).toEqual(['api-key']);
   });
 
-  it("is the box's own flagged kinds, as agent-providers names them", () => {
-    const flagged = Object.fromEntries(
-      PROVIDER_RUNTIMES.flatMap((runtime) =>
-        runtime.box?.flaggedLoginKinds ? [[runtime.id, [...runtime.box.flaggedLoginKinds]]] : []
-      )
-    );
-    expect(FLAGGED_CLOUD_LOGIN_KINDS).toEqual(flagged);
+  it('is each flagged login, as agent-providers names them', () => {
+    expect(FLAGGED_LOGIN_KINDS).toEqual(RUNTIME_FLAGGED_LOGIN_KINDS);
   });
 });
 

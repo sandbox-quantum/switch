@@ -284,6 +284,14 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
       to: () => `${OPENCODE_GO}/anthropic/v1/messages`,
       keyIn: 'x-api-key',
     },
+    // Pi's Anthropic SDK adds `/v1` to the base URL it is given.
+    {
+      method: 'POST',
+      path: /^\/v1\/messages$/,
+      name: 'messages',
+      to: () => `${OPENCODE_GO}/anthropic/v1/messages`,
+      keyIn: 'x-api-key',
+    },
     {
       method: 'POST',
       path: /^\/models\/([A-Za-z0-9._-]+):(streamGenerateContent|generateContent)$/,
@@ -351,7 +359,9 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
     { method: 'GET', path: /^\/openai\/v1\/models$/, name: 'models', keyIn: 'authorization' },
   ],
   // The Gemini API: its native routes take the key in `x-goog-api-key`, its
-  // OpenAI-shaped ones as a bearer token.
+  // OpenAI-shaped ones as a bearer token. Antigravity calls the native routes
+  // in agy's enterprise gateway mode, and gives up on a streamed answer whose
+  // headers take 60 s, so a slow one is kept alive, as on Vertex AI.
   gemini: [
     {
       method: 'POST',
@@ -360,6 +370,8 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
       ),
       name: 'generate_content',
       keyIn: 'x-goog-api-key',
+      keepsAlive: (match, query) =>
+        match[1] === 'streamGenerateContent' && query.get('alt') === 'sse',
     },
     { method: 'GET', path: /^\/v1beta\/models$/, name: 'models', keyIn: 'x-goog-api-key' },
     {
@@ -544,9 +556,11 @@ const REQUEST_HEADERS: Record<GatewayProvider, ReadonlySet<string>> = {
     'x-goog-api-client',
   ]),
   // What Codex sends its backend about the session and the request's shape;
-  // the account (`chatgpt-account-id`) is the login's, added upstream.
+  // the account (`chatgpt-account-id`) is the login's, added upstream. Pi
+  // compresses its request body with zstd, which the backend takes.
   chatgpt: new Set([
     ...COMMON_REQUEST,
+    'content-encoding',
     'openai-beta',
     'originator',
     'session_id',

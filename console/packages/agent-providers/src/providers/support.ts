@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { grokBuildEnabled } from '@switch-console/shared';
+import { ANTIGRAVITY_GATEWAY_URL } from '../antigravity/gateway';
 import { bedrockModelBoxRefusal, parseBedrockLogin } from '../bedrock-login';
 import {
   CLINE_ENDPOINT_PROVIDERS,
@@ -33,10 +34,25 @@ import {
 } from '../model-key-login';
 import { MUSE_BASE_URL_ENV } from '../muse/muse-adapter';
 import { MUSE_CONFIG_HOME_ENV } from '../muse/sign-in';
-import { PI_BASE_URL_ENV, PI_OPENAI_COMPATIBLE_MODEL_ENV } from '../pi/extension';
+import {
+  OPENCODE_BOX_MODEL_PROVIDERS,
+  OPENCODE_LOCAL_MODEL_PROVIDERS,
+  openCodeGatewayModelKeyEnvironment,
+  openCodeModelKeyEnvironment,
+} from '../opencode/model-key';
+import {
+  PI_BASE_URL_ENV,
+  PI_CHATGPT_BASE_URL_ENV,
+  PI_OPENAI_COMPATIBLE_MODEL_ENV,
+} from '../pi/extension';
 import { PI_LOGIN_MODEL, PI_LOGIN_PROVIDER } from '../pi/sign-in';
 import { QWEN_AUTH_TYPE_ENV } from '../qwen/qwen-acp';
-import { parseVertexLogin, VERTEX_CREDENTIALS_FILE, vertexEnvironment } from '../vertex-login';
+import {
+  parseVertexLogin,
+  VERTEX_CREDENTIALS_FILE,
+  VERTEX_VARIABLES,
+  vertexEnvironment,
+} from '../vertex-login';
 import { bedrockGeography, defaultModel } from './default-models';
 
 /**
@@ -132,17 +148,52 @@ export type ProviderBox = {
    * can't be put in front of. Absent: every model of `modelProviders` runs.
    */
   modelRefusal?: (provider: ModelProvider, model: string) => string | null;
-  /**
-   * Kinds of `loginKinds` a box takes only where the server's
-   * `additional_agent_providers` flag is on: a login new on Switch Cloud for
-   * a provider every server offers (Cursor's API key). Absent: none.
-   */
-  flaggedLoginKinds?: readonly GivenLoginKind[];
 };
 
 /** Where `box` holds a login of `kind`: its own mode for that kind (`loginModes`), else `login`. */
 export function boxLoginMode(box: ProviderBox, kind: GivenLoginKind): 'gateway' | 'kept' {
   return box.loginModes?.[kind] ?? box.login;
+}
+
+/**
+ * A provider's logins a server offers only with its
+ * `additional_agent_providers` flag on. `everywhere`: on a machine of the
+ * person's own and on a Switch Cloud box (switch-core's
+ * `flagged_login_kinds`). `boxOnly`: on a box alone, as a machine of the
+ * person's own takes it either way (core's `cloud.flagged_login_kinds`).
+ */
+export type FlaggedLoginKinds = {
+  readonly everywhere?: readonly GivenLoginKind[];
+  readonly boxOnly?: readonly GivenLoginKind[];
+};
+
+/**
+ * The logins of a provider every server offers that a server offers only
+ * with its `additional_agent_providers` flag on, by provider: new on it
+ * (Claude Code's Amazon Bedrock API key, Antigravity's Gemini API key,
+ * OpenCode's model provider keys), or new on a Switch Cloud box (Cursor's
+ * API key). A box uses one only while its server says the flag is on
+ * (`flaggedLogin`); chat-ui's `FLAGGED_LOGIN_KINDS` is this, which a test
+ * holds it to. A provider only that flag offers (Copilot, Qwen Code, Pi,
+ * Cline) needs no entry: every login of it is flagged with it.
+ */
+export const FLAGGED_LOGIN_KINDS: Readonly<Record<string, FlaggedLoginKinds>> = {
+  claude: { everywhere: ['bedrock'] },
+  antigravity: { everywhere: ['api-key'] },
+  opencode: { everywhere: ['model-key'] },
+  cursor: { boxOnly: ['api-key'] },
+};
+
+/**
+ * Whether a Switch Cloud box takes `login` only with `additional_agent_providers`
+ * on (`FLAGGED_LOGIN_KINDS`, either kind).
+ */
+export function flaggedLogin(login: { provider: string; kind: GivenLoginKind }): boolean {
+  const flagged = FLAGGED_LOGIN_KINDS[login.provider];
+  return (
+    (flagged?.everywhere?.includes(login.kind) ?? false) ||
+    (flagged?.boxOnly?.includes(login.kind) ?? false)
+  );
 }
 
 /**
@@ -277,9 +328,12 @@ export interface ProviderSupport {
    * whose account the person signs in (as the forms name it); null where it
    * has none. The sign-in itself, the command the controller runs and how it
    * reads the page, code and login, is in `@switch-console/plugins`'
-   * `browser-sign-in.ts`, which the controller holds to this.
+   * `browser-sign-in.ts`, which the controller holds to this. `cloudOnly`:
+   * only a Switch Cloud box runs it (`box.browserSignIn`), as only its
+   * provider gateway can use the login it ends with (Pi's and Cline's
+   * ChatGPT sign-in).
    */
-  browserSignIn: { account: string } | null;
+  browserSignIn: { account: string; cloudOnly?: true } | null;
   /** How it runs on a Switch Cloud box, or null where a box neither installs nor runs it. */
   box: ProviderBox | null;
   /**
@@ -428,28 +482,54 @@ export const CODEX_SUPPORT: ProviderSupport = {
 };
 
 export const OPENCODE_SUPPORT: ProviderSupport = {
-  loginKinds: ['api-key', 'auth-json'],
+  // `model-key` is offered only where `additional_agent_providers` is on
+  // (`FLAGGED_LOGIN_KINDS`).
+  loginKinds: ['api-key', 'auth-json', 'model-key'],
   // Blank is unset to OpenCode: an `OPENCODE_API_KEY` the sessions inherit
   // signs its own providers (OpenCode Zen and Go) in beside the given login.
-  loginEnvironment: (root) => ({
+  loginEnvironment: (root, login) => ({
     XDG_DATA_HOME: join(root, 'provider-data'),
     OPENCODE_API_KEY: '',
+    ...(login.kind === 'model-key'
+      ? openCodeModelKeyEnvironment(parseModelKeyLogin(login.credential))
+      : {}),
   }),
-  modelKey: null,
+  modelKey: { providers: OPENCODE_LOCAL_MODEL_PROVIDERS, model: 'optional', baseUrl: false },
   localSignIn: true,
   browserSignIn: { account: 'ChatGPT' },
-  // On a box it signs in with an OpenCode Go API key only.
+  // On a box it signs in with an OpenCode Go API key, or a model provider's
+  // key the gateway fronts (`opencode/model-key.ts`).
   box: {
     login: 'gateway',
     browserSignIn: false,
-    loginKinds: ['api-key'],
+    loginKinds: ['api-key', 'model-key'],
     signInProxyHost: 'auth.openai.com',
-    modelProviders: [],
+    modelProviders: OPENCODE_BOX_MODEL_PROVIDERS,
   },
+  gatewayModelKeyEnvironment: openCodeGatewayModelKeyEnvironment,
 };
 
+/**
+ * Antigravity on a Gemini API key (`api-key`) on a machine of the person's
+ * own: agy's own Gemini API key sign-in (`GEMINI_API_KEY`), which its ACP
+ * session is sent only when agy could not sign itself in, so a Google
+ * sign-in on the machine still wins. The Vertex AI and gateway variables are
+ * blank, so neither is signed in with instead. On a Switch Cloud box the
+ * provider gateway holds the key instead (`gatewayPlanFor`).
+ */
+function antigravityGeminiKeyEnvironment(key: string): Record<string, string> {
+  return {
+    ...Object.fromEntries(VERTEX_VARIABLES.antigravity.map((name) => [name, ''])),
+    [ANTIGRAVITY_GATEWAY_URL]: '',
+    AGY_LLM_GATEWAY_API_KEY: '',
+    GEMINI_API_KEY: key,
+  };
+}
+
 export const ANTIGRAVITY_SUPPORT: ProviderSupport = {
-  loginKinds: ['auth-json', 'vertex'],
+  // `api-key` (a Gemini API key) is offered only where
+  // `additional_agent_providers` is on (`FLAGGED_LOGIN_KINDS`).
+  loginKinds: ['auth-json', 'vertex', 'api-key'],
   loginEnvironment: (root, login): Record<string, string> =>
     // Blank, so a Gemini API key the sessions inherit is not signed in with instead.
     login.kind === 'vertex'
@@ -461,18 +541,21 @@ export const ANTIGRAVITY_SUPPORT: ProviderSupport = {
             join(root, VERTEX_CREDENTIALS_FILE)
           ),
         }
-      : { GEMINI_HOME: join(root, 'provider-home') },
+      : login.kind === 'api-key'
+        ? antigravityGeminiKeyEnvironment(login.credential)
+        : { GEMINI_HOME: join(root, 'provider-home') },
   modelKey: null,
   localSignIn: true,
   browserSignIn: { account: 'Google' },
   // On a box its Google sign-in is kept in the agents' home, while a Vertex
-  // AI login (its own, or the box's model login) is fronted by the gateway:
-  // agy runs in its enterprise gateway mode (`antigravity/gateway.ts`).
+  // AI login (its own, or the box's model login) and a Gemini API key are
+  // fronted by the gateway: agy runs in its enterprise gateway mode
+  // (`antigravity/gateway.ts`).
   box: {
     login: 'kept',
-    loginModes: { vertex: 'gateway' },
+    loginModes: { vertex: 'gateway', 'api-key': 'gateway' },
     browserSignIn: true,
-    loginKinds: ['vertex'],
+    loginKinds: ['vertex', 'api-key'],
     signInProxyHost: 'oauth2.googleapis.com',
     modelProviders: ['vertex'],
   },
@@ -503,14 +586,14 @@ export const CURSOR_SUPPORT: ProviderSupport = {
     return { account: grokBuildEnabled() ? 'Grok or Cursor' : 'Cursor' };
   },
   // On a box its browser sign-in is kept in the agents' home, and an API key
-  // (a person's own, or a team's service account's) in their environment.
+  // (a person's own, or a team's service account's) in their environment,
+  // only where `additional_agent_providers` is on (`FLAGGED_LOGIN_KINDS`).
   box: {
     login: 'kept',
     browserSignIn: true,
     loginKinds: ['api-key'],
     signInProxyHost: 'api2.cursor.sh',
     modelProviders: [],
-    flaggedLoginKinds: ['api-key'],
   },
 };
 
@@ -664,6 +747,16 @@ function piLoginModel(login: {
   return { [PI_LOGIN_MODEL]: model ? `${pi}/${model}` : '', [PI_LOGIN_PROVIDER]: pi };
 }
 
+/** The variables Pi's other logins (OpenCode Go, ChatGPT) are given in, blank. */
+const PI_OTHER_LOGINS = { OPENCODE_API_KEY: '', [PI_CHATGPT_BASE_URL_ENV]: '' };
+
+/**
+ * Pi on a Switch Cloud box, which lets it reach no catalogue host (pi.dev):
+ * offline, so it keeps the catalogue the image's Pi was built with rather
+ * than have each start's refresh refused.
+ */
+const PI_ON_A_BOX = { PI_OFFLINE: '1' };
+
 /**
  * Pi signs in to a model provider with that provider's own key, never with a
  * Claude subscription. An OpenAI key at an endpoint of the person's own runs
@@ -680,39 +773,53 @@ function piLoginModel(login: {
  */
 export const PI_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,
-  loginKinds: ['model-key'],
+  // A model provider's key, or an OpenCode Go key (`api-key`, Pi's
+  // `opencode-go` provider).
+  loginKinds: ['model-key', 'api-key'],
   modelKey: {
     providers: ['anthropic', 'openai', 'google', 'openrouter', 'amazon-bedrock', 'xai', 'groq'],
     model: 'optional',
     baseUrl: true,
   },
-  box: modelKeyGatewayBox([
-    'anthropic',
-    'openai',
-    'google',
-    'vertex',
-    'amazon-bedrock',
-    'xai',
-    'openrouter',
-    'groq',
-  ]),
+  // On a box also a ChatGPT subscription, signed in through a browser with
+  // Codex's sign-in and fronted by the gateway, which renews it as Codex's.
+  browserSignIn: { account: 'ChatGPT', cloudOnly: true },
+  box: {
+    ...modelKeyGatewayBox([
+      'anthropic',
+      'openai',
+      'google',
+      'vertex',
+      'amazon-bedrock',
+      'xai',
+      'openrouter',
+      'groq',
+    ]),
+    browserSignIn: true,
+    loginKinds: ['model-key', 'api-key'],
+    signInProxyHost: 'auth.openai.com',
+  },
   loginEnvironment: (_root, given) => {
+    if (given.kind === 'api-key') return piOpenCodeGoEnvironment(given.credential);
     const login = modelKeyOf(given);
     if (login.provider === 'vertex') throw new Error(offTheBox('Pi', PI_SUPPORT, login.provider));
     const endpoint =
       login.baseUrl && (login.provider === 'anthropic' || login.provider === 'openai')
         ? { [PI_BASE_URL_ENV[login.provider]]: login.baseUrl }
         : {};
-    return only(PI_KEYS, {
-      ...PI_ANTHROPIC_TOKENS,
-      ...only(PI_BASE_URL_ENV, endpoint),
-      [PI_OPENAI_COMPATIBLE_MODEL_ENV]:
-        login.provider === 'openai' && login.baseUrl ? (login.model ?? '') : '',
-      ...(login.provider === 'amazon-bedrock'
-        ? bedrock(login)
-        : { [PI_KEYS[login.provider]]: login.key }),
-      ...piLoginModel(login),
-    });
+    return {
+      ...PI_OTHER_LOGINS,
+      ...only(PI_KEYS, {
+        ...PI_ANTHROPIC_TOKENS,
+        ...only(PI_BASE_URL_ENV, endpoint),
+        [PI_OPENAI_COMPATIBLE_MODEL_ENV]:
+          login.provider === 'openai' && login.baseUrl ? (login.model ?? '') : '',
+        ...(login.provider === 'amazon-bedrock'
+          ? bedrock(login)
+          : { [PI_KEYS[login.provider]]: login.key }),
+        ...piLoginModel(login),
+      }),
+    };
   },
   gatewayModelKeyEnvironment: (login) => {
     const pi = PI_PROVIDERS[login.provider];
@@ -723,23 +830,72 @@ export const PI_SUPPORT: ProviderSupport = {
         : login.provider === 'vertex'
           ? { GOOGLE_CLOUD_PROJECT: login.project ?? '', GOOGLE_CLOUD_LOCATION: login.region ?? '' }
           : {};
-    return only(PI_KEYS, {
-      ...PI_ANTHROPIC_TOKENS,
-      ...only(PI_BASE_URL_ENV, {
-        [PI_BASE_URL_ENV[pi]]: `${login.endpoint}${PI_GATEWAY_PATHS[login.provider]}`,
+    return {
+      ...PI_OTHER_LOGINS,
+      ...only(PI_KEYS, {
+        ...PI_ANTHROPIC_TOKENS,
+        ...only(PI_BASE_URL_ENV, {
+          [PI_BASE_URL_ENV[pi]]: `${login.endpoint}${PI_GATEWAY_PATHS[login.provider]}`,
+        }),
+        [PI_OPENAI_COMPATIBLE_MODEL_ENV]: '',
+        [PI_KEYS[login.provider]]: login.token,
+        ...where,
+        ...piLoginModel(login),
+        // A box lets Pi reach no catalogue host (pi.dev), so each start's
+        // refresh of its model catalogue is refused: it keeps the catalogue the
+        // image's Pi was built with. Not for OpenRouter, whose catalogue is the
+        // key's own model list, which the gateway fronts.
+        ...(login.provider === 'openrouter' ? {} : PI_ON_A_BOX),
       }),
-      [PI_OPENAI_COMPATIBLE_MODEL_ENV]: '',
-      [PI_KEYS[login.provider]]: login.token,
-      ...where,
-      ...piLoginModel(login),
-      // A box lets Pi reach no catalogue host (pi.dev), so each start's
-      // refresh of its model catalogue is refused: it keeps the catalogue the
-      // image's Pi was built with. Not for OpenRouter, whose catalogue is the
-      // key's own model list, which the gateway fronts.
-      ...(login.provider === 'openrouter' ? {} : { PI_OFFLINE: '1' }),
-    });
+    };
   },
 };
+
+/**
+ * The model a Pi session on an OpenCode Go key starts on: Pi 1.8.0's own
+ * default for its `opencode-go` provider. Named, so the adapter selects it
+ * once the Switch extension has registered the provider's base URL: Pi picks
+ * its default model before it loads extensions, and that model would keep
+ * OpenCode Go's own address.
+ */
+export const PI_OPENCODE_GO_MODEL = 'opencode-go/kimi-k3.1-pro';
+
+/**
+ * Pi on an OpenCode Go key: its `opencode-go` provider, with the key in
+ * `OPENCODE_API_KEY` and every model provider's key blank, at `baseUrl` where
+ * one is given (a Switch Cloud box's provider gateway, under which Pi calls
+ * each model's path as OpenCode Go serves it).
+ */
+export function piOpenCodeGoEnvironment(key: string, baseUrl?: string): Record<string, string> {
+  return only(PI_KEYS, {
+    ...PI_ANTHROPIC_TOKENS,
+    ...only(PI_BASE_URL_ENV, baseUrl ? { [PI_BASE_URL_ENV['opencode-go']]: baseUrl } : {}),
+    [PI_OPENAI_COMPATIBLE_MODEL_ENV]: '',
+    [PI_CHATGPT_BASE_URL_ENV]: '',
+    OPENCODE_API_KEY: key,
+    [PI_LOGIN_MODEL]: PI_OPENCODE_GO_MODEL,
+    [PI_LOGIN_PROVIDER]: 'opencode-go',
+    ...(baseUrl ? PI_ON_A_BOX : {}),
+  });
+}
+
+/**
+ * Pi on a ChatGPT sign-in a Switch Cloud box's provider gateway holds: its
+ * `openai-codex` provider at `baseUrl` (`PI_CHATGPT_BASE_URL_ENV`, which
+ * carries the agent's gateway token), every key blank. Pi picks the model.
+ */
+export function piChatgptGatewayEnvironment(baseUrl: string): Record<string, string> {
+  return only(PI_KEYS, {
+    ...PI_ANTHROPIC_TOKENS,
+    ...only(PI_BASE_URL_ENV, {}),
+    [PI_OPENAI_COMPATIBLE_MODEL_ENV]: '',
+    OPENCODE_API_KEY: '',
+    [PI_CHATGPT_BASE_URL_ENV]: baseUrl,
+    [PI_LOGIN_MODEL]: '',
+    [PI_LOGIN_PROVIDER]: 'openai-codex',
+    ...PI_ON_A_BOX,
+  });
+}
 
 const GOOSE_KEYS: Readonly<Partial<Record<ModelProvider, string>>> = {
   anthropic: 'ANTHROPIC_API_KEY',
@@ -1140,20 +1296,31 @@ export const CLINE_SUPPORT: ProviderSupport = {
     model: 'optional',
     baseUrl: true,
   },
+  // On a box also a ChatGPT subscription, signed in through a browser with
+  // Codex's sign-in and fronted by the gateway (`clineChatgptGatewayEnvironment`).
+  browserSignIn: { account: 'ChatGPT', cloudOnly: true },
   // On a box, a Cline API key is kept in its agents' environment; a model
   // provider's key is fronted by the gateway, the endpoint in a provider
   // settings file each launch writes (`cline/gateway-settings.ts`). Not
   // Vertex AI: Cline's Claude on Vertex needs the gateway to answer a token
   // exchange.
-  box: keptKeyAndGatewayModelKeyBox([
-    'anthropic',
-    'openai',
-    'google',
-    'amazon-bedrock',
-    'xai',
-    'openrouter',
-    'groq',
-  ]),
+  box: {
+    ...keptKeyAndGatewayModelKeyBox([
+      'anthropic',
+      'openai',
+      'google',
+      'amazon-bedrock',
+      'xai',
+      'openrouter',
+      'groq',
+    ]),
+    // Its Cline API key alone is kept: its ChatGPT sign-in, like its model
+    // key, is fronted, so the box keeps no sign-in files of its.
+    login: 'gateway',
+    loginModes: { 'api-key': 'kept' },
+    browserSignIn: true,
+    signInProxyHost: 'auth.openai.com',
+  },
   loginEnvironment: (_root, given) => {
     if (given.kind === 'api-key')
       return { CLINE_API_KEY: given.credential, CLINE_PROVIDER: 'cline', CLINE_MODEL: '' };
@@ -1354,6 +1521,9 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   // Pi's, blanked so an inherited one does not beat the login.
   'ANTHROPIC_AUTH_TOKEN',
   'ANTHROPIC_OAUTH_TOKEN',
+  PI_CHATGPT_BASE_URL_ENV,
+  'OPENCODE_AUTH_CONTENT',
+  'OPENCODE_CONFIG_CONTENT',
   PI_LOGIN_MODEL,
   PI_LOGIN_PROVIDER,
   'PI_OFFLINE',
@@ -1373,7 +1543,10 @@ export function supportWire(capabilities: ProviderSupport) {
   const { box } = capabilities;
   return {
     login_kinds: [...capabilities.loginKinds],
-    browser_sign_in: capabilities.browserSignIn && { account: capabilities.browserSignIn.account },
+    browser_sign_in: capabilities.browserSignIn && {
+      account: capabilities.browserSignIn.account,
+      ...(capabilities.browserSignIn.cloudOnly ? { cloud_only: true } : {}),
+    },
     cloud: box && {
       login: box.login,
       login_modes: { ...box.loginModes },

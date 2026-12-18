@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import {
+  flaggedLogin,
   type OpenAgentStream,
   type SealingKeyPair,
   type SecretOpener,
@@ -63,7 +64,6 @@ import {
 import { heldGatewayProxy, signInProxyEnv } from './gateway-proxy';
 import { boxHubValve } from './hub-valve';
 import {
-  flaggedOnBox,
   forgetKeptLogin,
   isKeptLoginProvider,
   keptGivenLogin,
@@ -213,10 +213,11 @@ export function frontable(login: GivenLogin, gateway: LoginCaches): boolean {
 /**
  * Whether the box takes `login` up: one the gateway fronts or the agents
  * hold (`frontable`), and one only the server's `additional_agent_providers`
- * flag offers (Claude Code's Bedrock login, Cursor's API key) only with it on.
+ * flag offers (`flaggedLogin`: Claude Code's Bedrock login, Antigravity's
+ * Gemini API key, OpenCode's model keys, Cursor's API key) only with it on.
  */
 export function usableOnBox(login: GivenLogin, gateway: LoginCaches, flagOn: boolean): boolean {
-  if (!flagOn && (login.kind === 'bedrock' || flaggedOnBox(login))) return false;
+  if (!flagOn && flaggedLogin(login)) return false;
   return frontable(login, gateway);
 }
 

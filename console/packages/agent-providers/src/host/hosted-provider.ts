@@ -209,6 +209,8 @@ export async function materializeHostedProvider(
     if (env.CODEX_HOME !== sourceHome) await shareCodexLogin(env.CODEX_HOME, sourceHome);
   } else if (credential.provider === 'opencode') {
     env.XDG_DATA_HOME = join(root, OPENCODE_DATA_HOME);
+    // A model provider's key goes in OpenCode's inline sign-in (`loginEnvironment`), never a file.
+    if (credential.kind === 'model-key') return;
     if (credential.kind === 'api-key') {
       await writeAuthentication(
         env.XDG_DATA_HOME,
@@ -220,7 +222,7 @@ export async function materializeHostedProvider(
     } else {
       await writeAuthentication(env.XDG_DATA_HOME, OPENCODE_LOGIN, credential.credential);
     }
-  } else if (credential.provider === 'antigravity') {
+  } else if (credential.provider === 'antigravity' && credential.kind === 'auth-json') {
     // The login Switch holds is the token file of the runtime Switch Console
     // used to install. Google's agy keeps its sign-in in the system keychain
     // and never reads that file, so handing it the token would leave the

@@ -283,7 +283,7 @@ describe('executeOperation', () => {
     ).toMatchObject({ error: { code: 'validation_error' } });
   });
 
-  it('signs Claude Code, Codex, Cursor, Antigravity, OpenCode, Kiro and Copilot in through a browser, and no other provider', async () => {
+  it('signs Claude Code, Codex, Cursor, Antigravity, OpenCode, Kiro, Copilot, Pi and Cline in through a browser, and no other provider', async () => {
     const started: string[] = [];
     const { deps: d } = deps({
       signInWithBrowser: async (operationId, provider) => {
@@ -301,10 +301,11 @@ describe('executeOperation', () => {
       outcome: 'succeeded',
       output: { provider: claudeStatus },
     });
-    for (const provider of ['cursor', 'antigravity', 'opencode', 'kiro', 'copilot'])
+    // Pi's and Cline's ChatGPT sign-in, which `signInWithBrowser` runs on a box alone.
+    for (const provider of ['cursor', 'antigravity', 'opencode', 'kiro', 'copilot', 'pi', 'cline'])
       expect(await executeOperation(login(provider), d)).toMatchObject({ outcome: 'succeeded' });
-    expect(await executeOperation(login('pi'), d)).toMatchObject({
-      error: { code: 'operation_unsupported', message: expect.stringContaining('pi') },
+    expect(await executeOperation(login('goose'), d)).toMatchObject({
+      error: { code: 'operation_unsupported', message: expect.stringContaining('goose') },
     });
     expect(started).toEqual([
       'op-1:claude',
@@ -313,6 +314,8 @@ describe('executeOperation', () => {
       'op-1:opencode',
       'op-1:kiro',
       'op-1:copilot',
+      'op-1:pi',
+      'op-1:cline',
     ]);
   });
 

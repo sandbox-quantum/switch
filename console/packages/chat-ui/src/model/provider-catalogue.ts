@@ -47,8 +47,12 @@ export type ProviderSupport = {
   localSignIn: boolean;
   /** How it takes a model provider's key (`model-key` in `loginKinds`); null where it takes none. */
   modelKey: ModelKeySupport | null;
-  /** Its browser sign-in on a machine, with whose account it is; null where it has none. */
-  browserSignIn: { account: string } | null;
+  /**
+   * Its browser sign-in on a machine, with whose account it is; null where it
+   * has none. `cloudOnly`: offered on a Switch Cloud box alone (Pi's and
+   * Cline's ChatGPT sign-in, which only the box's gateway can use).
+   */
+  browserSignIn: { account: string; cloudOnly?: boolean } | null;
   /**
    * How it runs on a Switch Cloud box; null where a box does not run it.
    * `login`: `gateway` where the box's provider gateway holds its login,
@@ -77,7 +81,7 @@ export type ServedProviderSupport = {
     model: 'required' | 'optional' | 'none';
     base_url: boolean;
   } | null;
-  browser_sign_in: { account: string } | null;
+  browser_sign_in: { account: string; cloud_only?: boolean } | null;
   cloud: {
     login: 'gateway' | 'kept';
     browser_sign_in: boolean;
@@ -97,7 +101,10 @@ export function providerSupportFromServer(served: ServedProviderSupport): Provid
       model: served.model_key.model,
       baseUrl: served.model_key.base_url,
     },
-    browserSignIn: served.browser_sign_in,
+    browserSignIn: served.browser_sign_in && {
+      account: served.browser_sign_in.account,
+      ...(served.browser_sign_in.cloud_only ? { cloudOnly: true } : {}),
+    },
     cloud: served.cloud && {
       login: served.cloud.login,
       browserSignIn: served.cloud.browser_sign_in,
@@ -135,45 +142,50 @@ export function noProviderSupport(id: string): ProviderSupport {
   };
 }
 
-/**
- * The logins a server offers only with its `additional_agent_providers`
- * flag on, of a provider that is offered without it: Claude Code's Amazon
- * Bedrock API key.
- */
-export const FLAGGED_LOGIN_KINDS: readonly GivenLoginKind[] = ['bedrock'];
+/** A provider's logins offered only with `additional_agent_providers` on (`FLAGGED_LOGIN_KINDS`). */
+export type FlaggedLoginKinds = {
+  readonly everywhere?: readonly GivenLoginKind[];
+  readonly boxOnly?: readonly GivenLoginKind[];
+};
 
 /**
- * The logins a Switch Cloud box takes only with `additional_agent_providers`
- * on, by provider, of a provider every server offers, which a machine of the
- * person's own takes either way: Cursor's API key (agent-providers'
- * `box.flaggedLoginKinds`, which a test holds this to).
+ * The logins of a provider every server offers that a server offers only
+ * with its `additional_agent_providers` flag on, by provider. `everywhere`:
+ * here and on Switch Cloud (switch-core's `flagged_login_kinds`): Claude
+ * Code's Amazon Bedrock API key, Antigravity's Gemini API key and OpenCode's
+ * model provider keys. `boxOnly`: on a Switch Cloud box alone, as a machine of
+ * the person's own takes it either way (core's `cloud.flagged_login_kinds`):
+ * Cursor's API key. agent-providers' `FLAGGED_LOGIN_KINDS`, which a test
+ * holds this to.
  */
-export const FLAGGED_CLOUD_LOGIN_KINDS: Readonly<Record<string, readonly GivenLoginKind[]>> = {
-  cursor: ['api-key'],
+export const FLAGGED_LOGIN_KINDS: Readonly<Record<string, FlaggedLoginKinds>> = {
+  claude: { everywhere: ['bedrock'] },
+  antigravity: { everywhere: ['api-key'] },
+  opencode: { everywhere: ['model-key'] },
+  cursor: { boxOnly: ['api-key'] },
 };
 
 /**
  * `provider`'s support on a server whose `additional_agent_providers` flag is
  * `on`: with it off, without the logins only that flag offers
- * (`FLAGGED_LOGIN_KINDS`, here and on Switch Cloud, and
- * `FLAGGED_CLOUD_LOGIN_KINDS` there), so everything else reads as before them.
+ * (`FLAGGED_LOGIN_KINDS`), so everything else reads as before them.
  */
 export function supportWithFlag(provider: ProviderSupport, on: boolean): ProviderSupport {
   if (on) return provider;
-  const kept = (kinds: readonly GivenLoginKind[]) =>
-    kinds.filter((kind) => !FLAGGED_LOGIN_KINDS.includes(kind));
+  const { everywhere = [], boxOnly = [] } = FLAGGED_LOGIN_KINDS[provider.id] ?? {};
+  const loginKinds = provider.loginKinds.filter((kind) => !everywhere.includes(kind));
+  const cloudKinds = (provider.cloud?.loginKinds ?? []).filter(
+    (kind) => !everywhere.includes(kind) && !boxOnly.includes(kind)
+  );
   return {
     ...provider,
-    loginKinds: kept(provider.loginKinds),
+    loginKinds,
+    modelKey: loginKinds.includes('model-key') ? provider.modelKey : null,
     // Nor the box model logins it would sign in with (Claude Code's).
     cloud: provider.cloud && {
       ...provider.cloud,
-      loginKinds: kept(provider.cloud.loginKinds).filter(
-        (kind) => !FLAGGED_CLOUD_LOGIN_KINDS[provider.id]?.includes(kind)
-      ),
-      modelProviders: provider.cloud.loginKinds.includes('model-key')
-        ? provider.cloud.modelProviders
-        : [],
+      loginKinds: cloudKinds,
+      modelProviders: cloudKinds.includes('model-key') ? provider.cloud.modelProviders : [],
     },
   };
 }
@@ -200,6 +212,8 @@ const CHATGPT_SIGN_IN = new Set(['codex', 'opencode']);
 /** What a provider's own API key is called, where "API key" alone would not say whose. */
 const API_KEY_LABELS: Record<string, string> = {
   opencode: 'OpenCode Go API key',
+  pi: 'OpenCode Go API key',
+  antigravity: 'Gemini API key',
   droid: 'Factory API key',
   'mistral-vibe': 'Mistral API key',
   junie: 'Junie API key',
@@ -213,6 +227,9 @@ const API_KEY_LABELS: Record<string, string> = {
 /** Where a provider's own API key comes from, where a person would not guess. */
 const API_KEY_HINTS: Record<string, string> = {
   codex: 'Paste an OpenAI API key.',
+  pi: 'Paste an OpenCode Go API key, made in your OpenCode account at opencode.ai. Pi then uses your OpenCode Go subscription.',
+  antigravity:
+    'Paste a Gemini API key, made in Google AI Studio at aistudio.google.com/apikey. Antigravity then runs on the Gemini API, billed to that key. A Google sign-in Antigravity already has on the machine is used instead of the key.',
   droid:
     'Paste a Factory API key (fk-…), made in your Factory account under Settings → API keys. Droid needs one even to use a model key of your own.',
   'mistral-vibe': 'Paste a Mistral API key, made in Mistral’s console under API keys.',
@@ -231,6 +248,8 @@ const API_KEY_HINTS: Record<string, string> = {
 const MODEL_KEY_HINTS: Record<string, string> = {
   pi: 'Pi signs in to the model provider you pick with that provider’s own API key, billed by them. Claude Free, Pro and Max subscriptions cannot be used.',
   goose: 'Goose runs on the model provider and model you pick, with that provider’s own API key.',
+  opencode:
+    'OpenCode runs on the model provider you pick, with that provider’s own API key. On Switch Cloud, Vertex AI runs OpenCode’s Gemini models only.',
   qwen: 'Qwen Code runs on the model provider you pick, with that provider’s own API key. A Qwen Plus or Pro subscription signs in through Qwen OAuth in qwen itself instead, not here; Qwen OAuth’s free tier has ended.',
   'deepseek-harness':
     'DeepSeek Harness runs on the model provider and model you pick instead of DeepSeek’s own, with that provider’s own API key.',
@@ -287,9 +306,10 @@ export function keptOffCloud(provider: ProviderSupport): boolean {
 
 /**
  * `provider` as a Switch Cloud box runs it, by what its controller reported
- * it can do: Antigravity's Vertex AI login, its own and the box's, only on a
- * box that says it runs one (the server's `antigravity_vertex`), as an older
- * box can't use it.
+ * it can do: Antigravity's Vertex AI login, its own and the box's, and its
+ * Gemini API key, which runs agy in the same gateway mode, only on a box that
+ * says it runs one (the server's `antigravity_vertex`), as an older box can't
+ * use it.
  */
 export function cloudSupportOn(
   provider: ProviderSupport,
@@ -301,7 +321,9 @@ export function cloudSupportOn(
     ...provider,
     cloud: {
       ...provider.cloud,
-      loginKinds: provider.cloud.loginKinds.filter((kind) => kind !== 'vertex'),
+      loginKinds: provider.cloud.loginKinds.filter(
+        (kind) => kind !== 'vertex' && kind !== 'api-key'
+      ),
       modelProviders: provider.cloud.modelProviders.filter((model) => model !== 'vertex'),
     },
   };
@@ -356,6 +378,9 @@ const BROWSER_HINTS: Record<string, string> = {
     'Sign in with your ChatGPT account on a page that opens in a new tab, and type in the code shown here. Device code sign-in must be turned on first: in your ChatGPT security settings, or by your workspace admin.',
   opencode:
     'Sign in with your ChatGPT account on a page that opens in a new tab, and type in the code shown here. OpenCode then uses your ChatGPT subscription.',
+  pi: 'Sign in with your ChatGPT account on a page that opens in a new tab, and type in the code shown here. Pi then uses your ChatGPT subscription, through Switch Cloud, which keeps the sign-in.',
+  cline:
+    'Sign in with your ChatGPT account on a page that opens in a new tab, and type in the code shown here. Cline then uses your ChatGPT subscription, through Switch Cloud, which keeps the sign-in.',
   cursor:
     'Sign in with your Cursor account on a page that opens in a new tab; the machine notices by itself. The sign-in stays on the machine, where its agents use it.',
   antigravity:
@@ -417,7 +442,9 @@ export function browserSignInKind(
   provider: ProviderSupport,
   cloud: boolean
 ): LoginKindOption | null {
-  const offered = cloud ? provider.cloud?.browserSignIn === true : provider.browserSignIn !== null;
+  const offered = cloud
+    ? provider.cloud?.browserSignIn === true
+    : provider.browserSignIn !== null && provider.browserSignIn.cloudOnly !== true;
   return offered ? { value: 'browser', label: 'Sign in with browser' } : null;
 }
 
