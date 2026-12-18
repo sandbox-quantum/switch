@@ -3,7 +3,9 @@ import { arch, freemem, platform, release, totalmem } from 'node:os';
 import { join } from 'node:path';
 import {
   execProvider,
+  expiryWords,
   findOnPath,
+  givenLoginExpiry,
   keepsSignInFiles,
   modelProviderLabel,
   type ProviderReadiness,
@@ -401,6 +403,32 @@ export function loginRejected(
   if (checker && checker !== 'Google')
     return `${checker} didn't accept this key. Check it's copied in full, still active, and can use the model it names.`;
   return "Google didn't accept this key.";
+}
+
+/**
+ * When a given login stops working by itself, and what to say of it: where
+ * the login says (a short-term Bedrock API key), else where its check
+ * learned it (`learned`: a GitHub token's expiry, which GitHub names).
+ */
+export function givenLoginExpiryWords(
+  login: Pick<GivenLogin, 'kind' | 'credential'>,
+  learned: string | undefined
+): { at: number; expired: string; expiring: string } | null {
+  const fromKey = givenLoginExpiry(login);
+  const at = fromKey ?? (learned ? new Date(learned) : null);
+  if (!at || Number.isNaN(at.getTime())) return null;
+  const when = expiryWords(at);
+  return fromKey
+    ? {
+        at: at.getTime(),
+        expired: `its short-term Bedrock API key stopped working by ${when}. Give it a new key, or a long-term one.`,
+        expiring: `This short-term Bedrock API key stops working by ${when}, or sooner with the AWS session it was made from. Give a long-term key so agents keep working after that.`,
+      }
+    : {
+        at: at.getTime(),
+        expired: `it expired at ${when}. Give it a new one.`,
+        expiring: `This login expires at ${when}.`,
+      };
 }
 
 /**
@@ -853,8 +881,16 @@ export class ProviderStatuses {
         // The test this login failed when it was given or rechecked stands:
         // a periodic check sends none, and the CLI's own check takes a key as given.
         signedIn = heldTest.verdict;
+      const tested = this.givenTests.get(provider);
+      const expiry = givenLoginExpiryWords(
+        given.login,
+        signedIn?.expiresAt ??
+          (tested?.revision === given.login.revision ? tested.verdict.expiresAt : undefined)
+      );
+      // One past its expiry is not tried: it would only be refused.
+      const lapsed = expiry !== null && expiry.at <= this.deps.now();
       let verdict: LoginVerdict = 'ok';
-      if (this.deps.box && signedIn?.status === 'authenticated') {
+      if (this.deps.box && signedIn?.status === 'authenticated' && !lapsed) {
         verdict = await this.loginVerdict(provider, given.login, options.verify === true);
         if (verdict === 'unreachable')
           // Nothing is known about the key: handled as a check that didn't run.
@@ -875,18 +911,31 @@ export class ProviderStatuses {
               auth_problem: rejected,
             }
           : notAccepted(status, rejected);
+      } else if (signedIn?.status === 'authenticated' && lapsed) {
+        problem = {
+          code: 'provider_login_expired',
+          message: givenLoginWords(provider, given.login, 'has expired', expiry.expired),
+        };
+        status = {
+          ...status,
+          auth: 'expired',
+          auth_source: 'sealed',
+          reason: 'provider_login_expired',
+          auth_problem: problem.message.slice(0, 300),
+        };
       } else if (signedIn?.status === 'authenticated') {
         login = given.login;
         this.accepted.set(provider, given.login.revision);
         // What the machine's own check said is not about the login agents
         // use now; what the check with that login warns of is (a login kept
         // on the machine that wins over the given key, say).
+        const said = [signedIn.warning, expiry?.expiring].filter(Boolean).join(' ');
         status = {
           ...status,
           auth: 'ok',
           auth_source: 'sealed',
           reason: undefined,
-          auth_problem: signedIn.warning?.slice(0, 300),
+          auth_problem: said ? said.slice(0, 300) : undefined,
         };
       } else if (this.deps.box && (signedIn === null || signedIn.status === 'unknown')) {
         // The sign-in check did not run: on a split box, the agents

@@ -272,6 +272,7 @@ export {
   bedrockLoginSchema,
   parseBedrockLogin,
 } from './bedrock-login';
+export { expiryWords, givenLoginExpiry } from './login-expiry';
 export {
   MODEL_PROVIDERS,
   type ModelKeyLogin,
