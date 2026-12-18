@@ -628,6 +628,11 @@ export const PI_SUPPORT: ProviderSupport = {
       [PI_KEYS[login.provider]]: login.token,
       ...where,
       ...piLoginModel(login),
+      // A box lets Pi reach no catalogue host (pi.dev), so each start's
+      // refresh of its model catalogue is refused: it keeps the catalogue the
+      // image's Pi was built with. Not for OpenRouter, whose catalogue is the
+      // key's own model list, which the gateway fronts.
+      ...(login.provider === 'openrouter' ? {} : { PI_OFFLINE: '1' }),
     });
   },
 };
@@ -1147,6 +1152,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'OPENROUTER_API_KEY',
   PI_LOGIN_MODEL,
   PI_LOGIN_PROVIDER,
+  'PI_OFFLINE',
   ...Object.values(PI_BASE_URL_ENV),
   DSH_LOGIN_ROUTE,
 ];

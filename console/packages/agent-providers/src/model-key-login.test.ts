@@ -448,6 +448,23 @@ describe("each CLI's variables for a model provider key", () => {
     expect(providerRuntime('cline').modelKey?.baseUrl).toBe(true);
   });
 
+  it('Pi on a box: offline, as the box lets it reach no catalogue host, but on OpenRouter', () => {
+    const onBox = (provider: 'anthropic' | 'openrouter' | 'groq') =>
+      PI_SUPPORT.gatewayModelKeyEnvironment!({
+        provider,
+        endpoint: 'http://127.0.0.1:41000',
+        token: 'gateway-token-placeholder',
+      });
+    expect(onBox('anthropic').PI_OFFLINE).toBe('1');
+    expect(onBox('groq').PI_OFFLINE).toBe('1');
+    // OpenRouter's catalogue is the key's own model list, which the gateway fronts.
+    expect(onBox('openrouter')).not.toHaveProperty('PI_OFFLINE');
+    // Off the box Pi refreshes its catalogue as it does by itself.
+    expect(
+      providerLoginEnvironment('/root', given('pi', { provider: 'anthropic', key: KEY }))
+    ).not.toHaveProperty('PI_OFFLINE');
+  });
+
   it('Goose on a box: the model provider’s usual model where the login names none', () => {
     const onBox = (provider: 'anthropic' | 'xai' | 'amazon-bedrock', region?: string) =>
       GOOSE_SUPPORT.gatewayModelKeyEnvironment!({
