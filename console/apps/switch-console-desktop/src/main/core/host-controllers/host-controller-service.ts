@@ -1023,7 +1023,10 @@ export class HostControllerService {
       // would otherwise refuse SSH to it until its next background check.
       // Unreachable, the revoke is still retried; the host part waits.
       await this.deps.checkReachable(sshHost).catch(() => false);
-      await this.finishCleanup(sshHost, serverId, null, { force: false });
+      const done = await this.finishCleanup(sshHost, serverId, null, { force: false });
+      // A set-up refused while this was pending left its error on the card,
+      // saying Console keeps trying: that is over now.
+      if (done && this.phases.get(id)?.kind === 'error') this.phases.delete(id);
     })();
     this.retrying.set(id, run);
     try {

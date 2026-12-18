@@ -1391,6 +1391,26 @@ describe('a standard install that fails after enrolling, and whose clean-up fail
     });
   });
 
+  it('clears a refused set-up’s error once a retry finishes the clean-up', async () => {
+    revokeOutcome = new Error('Switch is unreachable');
+    let hostDown = true;
+    const service = failingInstall({
+      stop: () => {
+        if (hostDown) throw new Error('Connection refused');
+      },
+    });
+    await expect(service.enable(HOST, SERVER, WORKSPACE)).rejects.toThrow(/may still run there/);
+    expect((await service.overview(HOST, SERVER, WORKSPACE)).phase).toMatchObject({
+      kind: 'error',
+    });
+
+    revokeOutcome = 'revoked';
+    hostDown = false;
+    await service.retryCleanups();
+    expect(pending()).toBeUndefined();
+    expect((await service.overview(HOST, SERVER, WORKSPACE)).phase).toEqual({ kind: 'off' });
+  });
+
   /** The timed retry waiting to run: there is only ever one per failed install. */
   const nextRetry = () => {
     const waiting = timers.filter((timer) => !timer.cancelled);
