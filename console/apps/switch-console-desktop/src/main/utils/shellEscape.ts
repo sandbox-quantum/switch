@@ -11,6 +11,18 @@ export function quoteShellArg(arg: string): string {
 }
 
 /**
+ * Escapes an argument for a POSIX shell command string that will itself be
+ * wrapped in `quoteShellArg`.
+ *
+ * Embedded single quotes are represented by closing single quotes, quoting `'`
+ * inside double quotes (`"'"`), and reopening single quotes so no backslash
+ * escapes are introduced before the outer quoting layer.
+ */
+export function quoteNestedShellArg(arg: string): string {
+  return `'${arg.replace(/'/g, "'\"'\"'")}'`;
+}
+
+/**
  * Escapes an argument for C shell (`csh` / `tcsh`).
  *
  * In csh/tcsh, backslash does not escape single quotes, `!` triggers history

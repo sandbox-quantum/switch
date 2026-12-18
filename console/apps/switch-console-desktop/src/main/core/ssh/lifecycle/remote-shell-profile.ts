@@ -1,6 +1,11 @@
 import type { ClientCallback, ClientChannel } from 'ssh2';
 import type { IExecutionContext } from '@main/core/execution-context/types';
-import { isValidEnvVarName, quoteCshArg, quoteShellArg } from '@main/utils/shellEscape';
+import {
+  isValidEnvVarName,
+  quoteCshArg,
+  quoteNestedShellArg,
+  quoteShellArg,
+} from '@main/utils/shellEscape';
 import { parseRemoteEnvOutput, SHELL_ENV_CAPTURE_GUARD } from '@main/utils/userEnv';
 import {
   isCshShell,
@@ -27,6 +32,7 @@ const SHELL_TIMEOUT_MS = 3_000;
 const LOGIN_SHELLS = new Set(['bash', 'fish', 'ksh', 'zsh']);
 const BASIC_POSIX_SHELLS = new Set(['dash', 'sh']);
 const SUPPORTED_REMOTE_SHELLS = new Set([...BASIC_POSIX_SHELLS, ...LOGIN_SHELLS]);
+const SUPPORTED_REMOTE_LOOKUP_SHELLS = new Set([...SUPPORTED_REMOTE_SHELLS, 'csh', 'tcsh']);
 // Session-local keys that must not be re-exported, plus vars that hardened
 // login profiles declare `readonly` (e.g. `TMOUT` in /etc/profile). We run the
 // forwarded env prefix under a login shell that re-sources that profile first,
@@ -48,11 +54,24 @@ export function normalizeRemoteShell(raw: string | undefined | null): string {
   if (
     !shell ||
     !shell.startsWith('/') ||
+    shell.includes('..') ||
+    !/^\/[A-Za-z0-9._/-]+$/.test(shell) ||
     !SUPPORTED_REMOTE_SHELLS.has(terminalShellBasename(shell))
   ) {
     return DEFAULT_REMOTE_SHELL;
   }
   return shell;
+}
+
+function normalizeRemoteLookupShell(raw: string | undefined | null): string {
+  const shell = raw?.trim();
+  if (!shell) {
+    return DEFAULT_REMOTE_SHELL;
+  }
+  if (SUPPORTED_REMOTE_LOOKUP_SHELLS.has(shell)) {
+    return shell;
+  }
+  return normalizeRemoteShell(shell);
 }
 
 function buildRemoteShellEnvPrefix(shell: string, env: Record<string, string>): string {
@@ -61,7 +80,7 @@ function buildRemoteShellEnvPrefix(shell: string, env: Record<string, string>): 
     .map(([key, value]) =>
       isCshShell(shell)
         ? `setenv ${key} ${quoteCshArg(value)}`
-        : `export ${key}=${quoteShellArg(value)}`
+        : `export ${key}=${quoteNestedShellArg(value)}`
     );
 
   return exports.length > 0 ? `${exports.join('; ')}; ` : '';
@@ -97,8 +116,9 @@ export function buildRemoteShellCommandWithPathLookup(
   command: string,
   env: Record<string, string> = {}
 ): string {
-  const selectedShellEnv = { ...env, SHELL: shellName };
-  const commandShell = remoteCommandShell(shellName);
+  const normalizedShell = normalizeRemoteLookupShell(shellName);
+  const selectedShellEnv = { ...env, SHELL: normalizedShell };
+  const commandShell = remoteCommandShell(normalizedShell);
   const prefix = `${buildRemoteShellEnvPrefix(
     commandShell,
     withoutShellEnv(profile.env)

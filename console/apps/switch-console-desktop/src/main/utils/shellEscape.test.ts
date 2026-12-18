@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { isValidEnvVarName, quoteCshArg, quoteShellArg } from './shellEscape';
+import { isValidEnvVarName, quoteCshArg, quoteNestedShellArg, quoteShellArg } from './shellEscape';
 
 describe('shellEscape', () => {
   describe('quoteShellArg', () => {
     it('wraps values in single quotes and escapes embedded single quotes for POSIX shells', () => {
       expect(quoteShellArg("foo'; id; 'bar")).toBe("'foo'\\''; id; '\\''bar'");
+    });
+  });
+
+  describe('quoteNestedShellArg', () => {
+    it('escapes embedded single quotes using double-quoted single quotes for nested POSIX commands', () => {
+      expect(quoteNestedShellArg("foo'; id; 'bar")).toBe('\'foo\'"\'"\'; id; \'"\'"\'bar\'');
     });
   });
 
