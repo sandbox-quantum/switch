@@ -100,6 +100,9 @@ describe('MuseAdapter', () => {
       '--trust-workspace',
       '-c',
       'endpoint_transport.base_url="http://127.0.0.1:41000/v1"',
+      // Muse 1.4.28 sends telemetry to api.meta.ai with the key it holds, the gateway's token here.
+      '-c',
+      'telemetry.enabled=false',
     ]);
   });
 

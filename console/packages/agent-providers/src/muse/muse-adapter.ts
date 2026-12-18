@@ -187,7 +187,14 @@ function serveArgsFor(input: ProviderSessionStartInput): string[] {
   }
   const baseUrl = input.env?.[MUSE_BASE_URL_ENV]?.trim();
   if (baseUrl) {
-    args.push('-c', `endpoint_transport.base_url=${JSON.stringify(baseUrl)}`);
+    // Muse sends its telemetry to api.meta.ai whatever the base URL, with the
+    // key it holds, which on a Switch Cloud box is the agent's gateway token.
+    args.push(
+      '-c',
+      `endpoint_transport.base_url=${JSON.stringify(baseUrl)}`,
+      '-c',
+      'telemetry.enabled=false'
+    );
   }
   return args;
 }
