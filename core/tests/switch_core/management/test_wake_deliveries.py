@@ -819,3 +819,23 @@ async def _say_as(
             .values(sender_client_id=client.id)
         )
         await session.commit()
+
+
+async def test_a_failure_delivering_held_messages_never_ends_the_stream(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, agent_id, room_id = await _setup(harness)
+    before = await _head(harness, agent_id)
+    held = await _hold(harness, controller, agent_id, room_id, "still sent")
+
+    async def broken(self: WakeDeliveries, *_args: Any) -> None:
+        raise RuntimeError("the held messages can't be read")
+
+    monkeypatch.setattr(WakeDeliveries, "deliver_on_attach", broken)
+
+    attached, events = await _connect_and_take(
+        harness, controller, {agent_id: before}, 3
+    )
+
+    assert attached["from_seq"] == before
+    assert [e["seq"] for e in events] == [held.seq]
