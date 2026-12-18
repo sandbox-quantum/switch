@@ -742,11 +742,19 @@ describe('the standard install', () => {
   it('on a development build, takes not being asked as this Console’s controller, and installs the standard one only when unticked', async () => {
     devBuild = true;
     await new HostControllerService(deps()).enable(HOST, SERVER, WORKSPACE);
-    expect(calls).not.toContain('release');
     expect(records.get(`${HOST}|${SERVER}`)).toMatchObject({
       kind: 'console',
       reason: 'dev_build',
     });
+    // Not asked because the server names no release: that is the reason, not the build.
+    records.clear();
+    release = null;
+    await new HostControllerService(deps()).enable(HOST, SERVER, WORKSPACE);
+    expect(records.get(`${HOST}|${SERVER}`)).toMatchObject({
+      kind: 'console',
+      reason: 'no_release',
+    });
+    release = RELEASE;
     records.clear();
     calls = [];
     await new HostControllerService(deps()).enable(HOST, SERVER, WORKSPACE, {

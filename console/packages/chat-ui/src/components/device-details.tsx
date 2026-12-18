@@ -1,6 +1,6 @@
 import { format } from 'date-fns';
 import { ExternalLink, MoreHorizontal, Pencil, Plus, RotateCw, Trash2 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import type { DeviceAgent, DeviceDetail, DevicesHost, DeviceWords } from '../contracts/devices';
 import { type CloudVersion, versionName } from '../model/cloud-update';
 import { cn } from '../model/cn';
@@ -185,6 +185,25 @@ export function DeviceDetails({
   );
 }
 
+/**
+ * A version that wraps after its dots and dashes, never inside a part: in a
+ * narrow column `0.33.4-dev.1002.ga99bd0c` breaks as `0.33.4-dev.` /
+ * `1002.ga99bd0c`, not one character a line.
+ */
+function Version({ value }: { value: string }) {
+  const parts = value.split(/(?<=[.-])/);
+  return (
+    <span className="break-normal">
+      {parts.map((part, index) => (
+        <Fragment key={index}>
+          {part}
+          {index < parts.length - 1 && <wbr />}
+        </Fragment>
+      ))}
+    </span>
+  );
+}
+
 /** A label and its value side by side, as the Connection, System and Software cards list them. */
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -338,11 +357,8 @@ function SoftwareCard({
           {cloudVersion ? (
             versionName(cloudVersion)
           ) : (
-            <span
-              title={release.title}
-              className="flex flex-wrap items-center gap-1.5 [overflow-wrap:anywhere]"
-            >
-              {machine.version ?? 'Not reported'}
+            <span title={release.title} className="flex flex-wrap items-center gap-1.5">
+              {machine.version ? <Version value={machine.version} /> : 'Not reported'}
               {/* A device that updates itself says where it stands on its Controller updates card. */}
               {release.badge && !updatesItself(machine) && (
                 <TonePill tone={release.badge.tone} dot={false} label={release.badge.label} />
@@ -410,12 +426,14 @@ function ControllerUpdatesCard({
           <dl className="flex flex-wrap gap-x-8 gap-y-1">
             <div className="flex gap-2">
               <dt className="text-[var(--fg-dim)]">Running</dt>
-              <dd className="[overflow-wrap:anywhere]">{updates.running ?? 'Not reported'}</dd>
+              <dd>{updates.running ? <Version value={updates.running} /> : 'Not reported'}</dd>
             </div>
             {updates.serverRelease && (
               <div className="flex gap-2">
                 <dt className="text-[var(--fg-dim)]">Server release</dt>
-                <dd className="[overflow-wrap:anywhere]">{updates.serverRelease}</dd>
+                <dd>
+                  <Version value={updates.serverRelease} />
+                </dd>
               </div>
             )}
           </dl>

@@ -456,7 +456,11 @@ export class HostControllerService {
       const urlProblem = serverUrlProblem(server);
       if (urlProblem) throw new Error(urlProblem);
       const ownController = options.useConsoleController ?? (this.deps.devBuild ? true : undefined);
-      const release = ownController ? null : await this.releaseFor(workspaceId);
+      // Asked unless the person chose this Console's own controller: on a
+      // development build that wasn't asked (no release was offered), the
+      // missing release is the reason the host gets it.
+      const release =
+        options.useConsoleController === true ? null : await this.releaseFor(workspaceId);
       const shell = await this.deps.shell(sshHost);
       try {
         // A failed standard install's record holds the place a new one would
@@ -469,7 +473,10 @@ export class HostControllerService {
         let reason =
           options.reason ??
           consoleControllerReason(
-            { useConsoleController: ownController },
+            {
+              useConsoleController: ownController,
+              asked: options.useConsoleController !== undefined,
+            },
             this.deps.devBuild,
             release,
             prepared
@@ -806,7 +813,7 @@ export class HostControllerService {
         const cleaned = await this.finishCleanup(sshHost, serverId, null, options);
         if (!cleaned && !record)
           throw new Error(
-            `A failed install on ${sshHost} could not be cleaned up yet; Console tries again when the host is next turned on or off, and when it starts.`
+            `A failed install on ${sshHost} could not be cleaned up yet; Console keeps trying by itself.`
           );
       }
       if (!record) return;
@@ -1291,12 +1298,16 @@ export class HostControllerService {
  * the host lacks what the standard install needs.
  */
 export function consoleControllerReason(
-  options: { useConsoleController?: boolean },
+  /** `asked`: the person ticked or unticked it, rather than a development build's default. */
+  options: { useConsoleController?: boolean; asked?: boolean },
   devBuild: boolean,
   release: OfferedRelease | null,
   prepared: Pick<PrepareResult, 'platform' | 'systemd' | 'npm'>
 ): HostControllerReason | null {
-  if (options.useConsoleController) return devBuild ? 'dev_build' : 'chosen';
+  // A development build that wasn't offered the choice (the server names no
+  // release) says that, not that it is a development build.
+  if (options.useConsoleController && (options.asked || release))
+    return devBuild ? 'dev_build' : 'chosen';
   if (!release) return 'no_release';
   if (prepared.platform !== 'linux') return 'not_linux';
   if (!prepared.systemd) return 'no_systemd';

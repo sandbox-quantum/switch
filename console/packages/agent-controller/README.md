@@ -590,8 +590,8 @@ that is named one anyway (by a server from before this rule) refuses it and
 reports `update: {"target", "state": "failed", "problem"}` saying why. To move
 a machine to the other line, install a release from it there yourself: run
 `install.sh` again for the newest stable release, or, for a host Switch Console
-set up, turn the host off in Console and set it up again, which installs the
-release the server names.
+set up, remove the host under Settings → Remote hosts in Console, then add it
+and set it up again, which installs the release the server names.
 
 A failed attempt is reported (`update: {"target", "state": "failed", "problem"}`)
 and logged, and the same release is not tried again for an hour, or for a day
@@ -690,7 +690,8 @@ minutes), any of these moves the machine on:
 - have the server name another release, or the same version with another
   SHA-256: that is a new attempt, tried at once;
 - reinstall the machine: run `install.sh` again, or, for a host Switch Console
-  set up, turn it off in Console and set it up again.
+  set up, remove it under Settings → Remote hosts in Console, then add it and
+  set it up again.
 
 A person who stops the service by hand during the window gets the previous
 release back in `current`, and the service stays stopped. The guard does not
@@ -724,8 +725,9 @@ controller as it always has (`--updated-by-console`, in
 `~/.local/state/switch/agent-controller/console-<server id>`), replaces it when
 Console updates, and the server names it no release. In a development build of
 Console (`pnpm dev`, or an app built on a laptop or from a branch) it starts
-ticked. There is no switch on an installed host: to change it, turn the host
-off in Console and set it up again with the box ticked or not. That makes a new
+ticked. There is no switch on an installed host: to change it, remove the host
+under Settings → Remote hosts, then add it and set it up again with the box
+ticked or not. That makes a new
 device, so its agents are placed again.
 
 **Testing a branch controller.** A server only names signed releases, which a
@@ -742,7 +744,8 @@ on a test machine with `npm install --global --ignore-scripts <the .tgz>` and
 server names on its line, and never to a package the release workflows didn't
 sign.
 
-**Turning one off by hand.** Console turns a host off for you: it revokes the
+**Turning one off by hand.** Removing the host under Settings → Remote hosts
+turns its controller off for you: Console revokes the
 device, stops and removes the guard unit and then the service, and removes the
 folder. When Console can't (a Console older than the standard install shows the
 host as not set up, or the Console profile that set it up is gone), do it on

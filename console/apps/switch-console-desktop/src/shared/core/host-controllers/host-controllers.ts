@@ -103,7 +103,7 @@ export type HostControllerOverview = {
   /**
    * A standard install on this host that failed and couldn't be cleaned up
    * yet: it may still be enrolled in Switch or on the host. Console tries
-   * again when the host is turned on or off, and at start.
+   * again by itself, when the host is set up or removed, and at start.
    */
   cleanup: { reason: string } | null;
 };
