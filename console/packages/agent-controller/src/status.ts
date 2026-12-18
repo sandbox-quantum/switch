@@ -911,7 +911,8 @@ export class ProviderStatuses {
               auth_problem: rejected,
             }
           : notAccepted(status, rejected);
-      } else if (signedIn?.status === 'authenticated' && lapsed) {
+      } else if (lapsed && signedIn !== null && signedIn.status !== 'unknown') {
+        // Past its expiry it reads expired, saying when, whatever its check said.
         problem = {
           code: 'provider_login_expired',
           message: givenLoginWords(provider, given.login, 'has expired', expiry.expired),

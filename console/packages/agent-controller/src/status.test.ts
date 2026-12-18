@@ -1481,6 +1481,20 @@ describe('ProviderStatuses with logins given to the machine', () => {
       expect(await statuses.givenLogin('claude')).toBeNull();
     });
 
+    it('reads one past its expiry as expired, saying when, though its check refused it too', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      runtime.loginReadiness = {
+        status: 'unauthenticated',
+        message: 'Bearer Token has expired',
+        models: [],
+      };
+      answer = bedrock(shortTermKey('20251231T200000Z', 43_200));
+      const status = await build(runtime).check('claude');
+      expect(status).toMatchObject({ auth: 'expired', reason: 'provider_login_expired' });
+      expect(status.auth_problem).toContain('stopped working by 2026-01-01 08:00 UTC');
+    });
+
     it('does not ask the box’s check about one past its expiry', async () => {
       const runtime = new FakeRuntime();
       runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
