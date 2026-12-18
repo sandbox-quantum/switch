@@ -197,11 +197,12 @@ export class LauncherRunner implements AgentRunner {
       template: template as unknown as Record<string, unknown>,
       marker: this.deps.markers.markerForLaunch(agentId, launchId),
       ticket: this.deps.tickets.mint(agentId, launchId),
-      // The relay token and hub only: logins come through the credential gateway.
+      // The relay token, hub and controller only: logins come through the credential gateway.
       credentials: {
         endpoint: credentials.endpoint,
         token: credentials.token,
         hub: credentials.hub,
+        ...(credentials.controllerId ? { controllerId: credentials.controllerId } : {}),
       },
       // Made there when inside the workspaces folder, as a host here would have it made.
       directory: template.start.input.cwd,

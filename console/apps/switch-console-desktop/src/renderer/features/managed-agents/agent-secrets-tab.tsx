@@ -156,6 +156,7 @@ export const AgentSecretsTab = observer(function AgentSecretsTab({
           : { title, open: () => setParams({ roomId, section: undefined, room: undefined }) };
       }}
       sealing={sealing}
+      sealedWhere="Sealed on this computer; Switch keeps only ciphertext."
       checkName={(candidate) => rpc.managedAgents.secretNameProblem(candidate)}
       give={give}
       revoke={async (secretId) => {

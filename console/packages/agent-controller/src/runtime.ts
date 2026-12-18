@@ -154,6 +154,12 @@ export type RelayCredentials = {
    * is then not in the file (`providerLogin` is null). Never set on desktop or a self-installed machine.
    */
   gateway?: GatewayRecord | null;
+  /**
+   * Where the controller opens the agent's secrets over its hub
+   * (`hubSecrets`): its own id, which the sessions' secret files are kept
+   * under. Absent elsewhere.
+   */
+  controllerId?: string;
 };
 
 /** An agent's place on the provider gateway, as its credentials file keeps it (no secret). */
@@ -184,6 +190,12 @@ export interface AgentRuntime extends AgentRunner, WarmsRooms {
    * split box): their skills go with each launch, written on that side.
    */
   readonly skillsAtLaunch?: boolean;
+  /**
+   * The agent hosts run in processes of their own, each ending its sessions
+   * with it (the split box, agents as users of their own): the controller
+   * opens their secrets over the hub, and names itself in their credentials.
+   */
+  readonly hubSecrets?: true;
   /** Where the agent host of an agent of `provider` reads its credentials file. */
   credentialsPath(agentId: string, provider: Provider): string;
   /** The credentials file as written, or null when there is none or it cannot be read. */
@@ -437,6 +449,7 @@ export function relayCredentialsBody(agentId: string, credentials: RelayCredenti
       SWITCH_API_TOKEN: credentials.token,
       SWITCH_AGENT_ID: agentId,
       SWITCH_AGENT_HUB: credentials.hub,
+      ...(credentials.controllerId ? { SWITCH_CONTROLLER_ID: credentials.controllerId } : {}),
     },
     providerLogin: credentials.providerLogin,
     ...(credentials.gateway ? { gateway: credentials.gateway } : {}),
@@ -474,8 +487,17 @@ export function parseRelayCredentials(text: string, agentId: string): RelayCrede
     const providerLogin = login.success && login.data?.status === 'connected' ? login.data : null;
     // Only a box's controller writes one; a file without it reads exactly as before.
     const gateway = gatewayRecord(parsed.gateway);
+    const controllerId =
+      typeof env.SWITCH_CONTROLLER_ID === 'string' ? env.SWITCH_CONTROLLER_ID : undefined;
     return typeof endpoint === 'string' && typeof token === 'string'
-      ? { endpoint, token, hub, providerLogin, ...(gateway ? { gateway } : {}) }
+      ? {
+          endpoint,
+          token,
+          hub,
+          providerLogin,
+          ...(gateway ? { gateway } : {}),
+          ...(controllerId ? { controllerId } : {}),
+        }
       : null;
   } catch {
     return null;

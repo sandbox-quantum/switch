@@ -9,7 +9,17 @@ import {
   defaultRoutingFromJson,
 } from "@switch-console/chat-ui/client/decision-routing-wire";
 import type { RoomAutoRouteJson, RoomRoutingJson } from "@switch-console/chat-ui/client/room-settings-client";
+import type {
+  AgentSecret,
+  AgentSecretDelivery,
+  AgentSecretGrant,
+  AgentSecretRequest,
+  SecretDelivery,
+  SecretExpiryChange,
+} from "@switch-console/chat-ui/contracts/agent-secrets";
 import type { CustomConnectorFacts } from "@switch-console/chat-ui/contracts/connectors";
+import type { SealedLogin } from "@switch-console/chat-ui/model/seal-login";
+import type { SecretScope } from "@switch-console/chat-ui/model/seal-secret";
 import type {
   CustomConnectorAuth,
   CustomConnectorEdit,
@@ -5581,4 +5591,83 @@ export async function fetchCustomConnectorTools(slug: string): Promise<CustomToo
 /** Connect one that takes no credentials. */
 export async function connectCustomConnector(slug: string): Promise<void> {
   return noContentRequest(`/custom-connectors/${encodeURIComponent(slug)}/connect`, "POST");
+}
+
+// ── Agent secrets: a person's own, sealed in the browser to one machine ───
+
+/** The person's own secrets with their grants, never a value; null when the server keeps none (a 404). */
+export async function fetchAgentSecrets(): Promise<AgentSecret[] | null> {
+  try {
+    return (await jsonRequest<{ secrets: AgentSecret[] }>("/agent-secrets", "GET")).secrets;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+/** The newest deliveries of the person's secrets into agent sessions, newest first. */
+export async function fetchAgentSecretDeliveries(): Promise<AgentSecretDelivery[]> {
+  return (await jsonRequest<{ deliveries: AgentSecretDelivery[] }>("/agent-secrets/deliveries?limit=200", "GET"))
+    .deliveries;
+}
+
+/** What the person's agents asked for, waiting for an answer; null when the server takes no requests (a 404). */
+export async function fetchAgentSecretRequests(): Promise<AgentSecretRequest[] | null> {
+  try {
+    return (await jsonRequest<{ requests: AgentSecretRequest[] }>("/agent-secrets/requests", "GET")).requests;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+/** Declines what one of the person's agents asked for; Switch tells the agent. */
+export async function declineAgentSecretRequest(requestId: string): Promise<{ agent_told: boolean }> {
+  return jsonRequest(`/agent-secrets/requests/${encodeURIComponent(requestId)}/decline`, "POST");
+}
+
+/** Names a new secret; its value goes with each grant, sealed. */
+export async function createAgentSecret(secret: {
+  name: string;
+  note: string;
+  expires_at: string | null;
+}): Promise<AgentSecret> {
+  return (await jsonRequest<{ secret: AgentSecret }>("/agent-secrets", "POST", secret)).secret;
+}
+
+/** Gives a secret to an agent, sealed to its machine's key for `scope`; replaces any grant of it the agent has. */
+export async function putAgentSecretGrant(
+  secretId: string,
+  agentId: string,
+  grant: { delivery: SecretDelivery; scope: SecretScope; sealed: SealedLogin },
+): Promise<{ grant: AgentSecretGrant; answered_request?: { request_id: string; agent_told: boolean } | null }> {
+  return jsonRequest(
+    `/agent-secrets/${encodeURIComponent(secretId)}/grants/${encodeURIComponent(agentId)}`,
+    "PUT",
+    grant,
+  );
+}
+
+/** Takes a secret back from an agent. */
+export async function deleteAgentSecretGrant(secretId: string, agentId: string): Promise<void> {
+  await jsonRequest(`/agent-secrets/${encodeURIComponent(secretId)}/grants/${encodeURIComponent(agentId)}`, "DELETE");
+}
+
+export async function setAgentSecretNote(secretId: string, note: string): Promise<void> {
+  await jsonRequest(`/agent-secrets/${encodeURIComponent(secretId)}/note`, "PUT", { note });
+}
+
+/** Changes when a secret expires, which revokes every grant of it: each sealed the old expiry. */
+export async function setAgentSecretExpiry(secretId: string, expiresAt: string | null): Promise<SecretExpiryChange> {
+  const { revoked_grants, message } = await jsonRequest<SecretExpiryChange>(
+    `/agent-secrets/${encodeURIComponent(secretId)}/expiry`,
+    "PUT",
+    { expires_at: expiresAt },
+  );
+  return { revoked_grants, message };
+}
+
+/** Deletes a secret and every grant of it. */
+export async function deleteAgentSecret(secretId: string): Promise<void> {
+  await jsonRequest(`/agent-secrets/${encodeURIComponent(secretId)}`, "DELETE");
 }

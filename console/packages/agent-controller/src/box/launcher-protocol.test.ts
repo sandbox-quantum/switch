@@ -52,6 +52,8 @@ describe('the launcher protocol', () => {
       { kind: 'observe', id: 3, agentId: AGENT },
       { kind: 'sweep', id: 5, agentId: AGENT },
       { kind: 'ticket', id: 6, agentId: AGENT, launchId: 7, ticket: 'c'.repeat(32) },
+      // Naming the controller that opens the agent's secrets over the hub.
+      { ...launch, id: 8, credentials: { ...launch.credentials, controllerId: 'controller-1' } },
     ];
     r.feed(Buffer.from(orders.map(encodeLine).join('')));
     expect(messages).toEqual(orders);

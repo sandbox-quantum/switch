@@ -1259,6 +1259,116 @@ it('reports what an ended turn spent on its row, and the row alone to a server t
   }
 }, 20000);
 
+it('leaves the status line fields and background work out for good once Switch refuses them', async () => {
+  const host = await start({ rooms: true });
+  host.switchCore.state.refusesStatusLine = true;
+  const activity = () =>
+    host.switchCore.calls
+      .filter((c) => c.path.endsWith('/activity'))
+      .map((c) => c.body as Record<string, unknown>);
+  try {
+    await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'Run the tests') });
+    await until(() => expect(host.turns).toHaveLength(1));
+    const turnId = host.turns[0]!.turnId;
+    host.emit({ type: 'turn.progress', turnId, outputTokens: 50 });
+    host.emit({
+      type: 'session.background',
+      tasks: [{ taskId: 'b1', description: 'Watch the build', kind: 'shell' }],
+    });
+    host.emit({
+      type: 'session.background',
+      tasks: [{ taskId: 'b2', description: 'Watch the deploy', kind: 'shell' }],
+    });
+    host.emit({
+      type: 'item.started',
+      turnId,
+      item: {
+        id: 'call-1',
+        type: 'command_execution',
+        status: 'in_progress',
+        title: 'npm test',
+        description: 'Run the unit tests',
+      },
+    });
+    host.emit({
+      type: 'item.started',
+      turnId,
+      item: {
+        id: 'call-2',
+        type: 'command_execution',
+        status: 'in_progress',
+        title: 'npm run lint',
+        description: 'Check the style',
+      },
+    });
+    await until(() =>
+      expect(activity().filter((row) => row.title === 'npm run lint').length).toBeGreaterThan(0)
+    );
+    expect(activity().filter((row) => 'output_tokens' in row)).toHaveLength(1);
+    expect(activity().filter((row) => 'description' in row)).toHaveLength(1);
+    expect(activity().filter((row) => 'background' in row)).toHaveLength(1);
+    expect(
+      activity()
+        .filter((row) => row.title === 'npm test')
+        .at(-1)
+    ).not.toHaveProperty('description');
+  } finally {
+    await host.stop();
+  }
+}, 20000);
+
+it('retries a tool call without its tool name once Switch refuses it, and leaves it out for good', async () => {
+  const host = await start({ rooms: true });
+  host.switchCore.state.refusesTool = true;
+  const activity = () =>
+    host.switchCore.calls
+      .filter((c) => c.path.endsWith('/activity'))
+      .map((c) => c.body as Record<string, unknown>);
+  try {
+    await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'Run the tests') });
+    await until(() => expect(host.turns).toHaveLength(1));
+    const turnId = host.turns[0]!.turnId;
+    host.emit({
+      type: 'item.started',
+      turnId,
+      item: {
+        id: 'call-1',
+        type: 'command_execution',
+        status: 'in_progress',
+        title: 'npm test',
+        tool: 'Bash',
+      },
+    });
+    await until(() =>
+      expect(
+        activity().filter((row) => row.title === 'npm test' && !('tool' in row)).length
+      ).toBeGreaterThan(0)
+    );
+    host.emit({
+      type: 'item.started',
+      turnId,
+      item: {
+        id: 'call-2',
+        type: 'command_execution',
+        status: 'in_progress',
+        title: 'npm run lint',
+        tool: 'Bash',
+      },
+    });
+    await until(() =>
+      expect(activity().filter((row) => row.title === 'npm run lint').length).toBeGreaterThan(0)
+    );
+    expect(activity().filter((row) => 'tool' in row)).toHaveLength(1);
+    expect(
+      activity()
+        .filter((row) => row.title === 'npm run lint')
+        .every((row) => !('tool' in row))
+    ).toBe(true);
+  } finally {
+    await host.stop();
+  }
+}, 20000);
+
 it('tells the session to rejoin its room once a reset asked for there has applied', async () => {
   const host = await start({ resettable: true });
   try {

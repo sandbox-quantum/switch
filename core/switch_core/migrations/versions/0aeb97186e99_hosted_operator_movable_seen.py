@@ -9,7 +9,7 @@ than stopping every box behind.
 Expand only: a release from before this revision never reads the column.
 
 Revision ID: 0aeb97186e99
-Revises: e7a41c9d2b63
+Revises: b5d2e8f1c7a4
 Create Date: 2026-12-15 14:00:00.000000
 
 """
@@ -20,7 +20,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0aeb97186e99"
-down_revision: str | Sequence[str] | None = "e7a41c9d2b63"
+down_revision: str | Sequence[str] | None = "b5d2e8f1c7a4"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True

@@ -187,7 +187,7 @@ it('scrubs a delivered secret from messages, cards and captions it sends to Swit
       placementsNameCallRooms: () => false,
       redactions: new Redactions(),
       openSecret: Object.assign(
-        ({ scope: sealedFor, sealed }: Parameters<SecretOpener>[0]) =>
+        async ({ scope: sealedFor, sealed }: Parameters<SecretOpener>[0]) =>
           openAgentSecret({
             keys,
             expected: { controllerId: 'controller-1', agentId: 'agent' },
@@ -271,7 +271,7 @@ it('scrubs a delivered secret from every outgoing tool call, through the product
       placementsNameCallRooms: () => false,
       redactions: new Redactions(),
       openSecret: Object.assign(
-        ({ scope: sealedFor, sealed }: Parameters<SecretOpener>[0]) =>
+        async ({ scope: sealedFor, sealed }: Parameters<SecretOpener>[0]) =>
           openAgentSecret({
             keys,
             expected: { controllerId: 'controller-1', agentId: 'agent' },

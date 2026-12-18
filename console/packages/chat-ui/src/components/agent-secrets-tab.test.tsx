@@ -69,6 +69,7 @@ function renderTab(
         deliveries={read(extra.deliveries ?? [])}
         requests={read(extra.requests ?? [])}
         sealing={{ ready: extra.ready ?? true, note: <p>build-box keeps no key yet.</p> }}
+        sealedWhere="Sealed on this computer; Switch keeps only ciphertext."
         chatOf={extra.chatOf ?? (() => null)}
         checkName={async (name) =>
           name.toUpperCase().startsWith('SWITCH_') ? 'is reserved for Switch' : null

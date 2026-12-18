@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createSessionSecretsDir, SDK_SESSIONS_DIR_ENV } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRunner, LaunchOptions } from '../runtime';
 import { buildWatcherTemplate } from '../template';
@@ -234,6 +235,30 @@ describe('Launcher', () => {
         [X, 'd'.repeat(32)],
       ])
     );
+  });
+
+  it('writes the controller that opens secrets into the credentials, and sweeps earlier sessions’ secret files once, at its first launch', async () => {
+    vi.stubEnv(SDK_SESSIONS_DIR_ENV, join(dir, 'state', 'sdk-sessions'));
+    try {
+      const named = (agentId: string, marker: string, id: number) => {
+        const order = launchOrder(agentId, marker, id);
+        return { ...order, credentials: { ...order.credentials, controllerId: 'controller-1' } };
+      };
+      const left = await createSessionSecretsDir('controller-1', 'session-left');
+      const l = launcher();
+      l.feed(Buffer.from(encodeLine(named(X, MX, 1))));
+      await answered(1);
+      expect(existsSync(left)).toBe(false);
+      const written = JSON.parse(readFileSync(join(dir, 'agents', X, 'credentials.json'), 'utf8'));
+      expect(written.env.SWITCH_CONTROLLER_ID).toBe('controller-1');
+      // A later launch sweeps nothing: the first one's sessions may be live by now.
+      const live = await createSessionSecretsDir('controller-1', 'session-live');
+      l.feed(Buffer.from(encodeLine(named(Y, MY, 2))));
+      await answered(2);
+      expect(existsSync(live)).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('makes a launch’s directory only inside the workspaces folder; inside the data folder it must exist', async () => {
