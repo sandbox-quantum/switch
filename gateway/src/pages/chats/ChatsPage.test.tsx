@@ -11,6 +11,7 @@ import { chatsScope, rememberChatsLocation, rememberedChatsLocation } from "../.
 import { clickOutsideDialog } from "../../test/clickOutsideDialog";
 import { servedProvider } from "../../test/servedProviders";
 import { platformLabel } from "../../theme/format";
+import { providersQueryClient } from "../ai-providers/DeviceProviders";
 import ChatsPage from "./ChatsPage";
 import type { WebChats } from "./webChats";
 import { WEB_SERVER_ID } from "./webServer";
@@ -960,6 +961,63 @@ describe("ChatsPage", () => {
       await within(dialog).findByRole("radio", { name: /Laptop/ });
       expect(within(dialog).getAllByRole("radio")).toHaveLength(1);
     });
+  });
+});
+
+describe("an agent whose cloud device wakes", () => {
+  const machine = (awake: boolean) => ({
+    machine_id: "cm1",
+    controller_id: "m1",
+    backend: "box",
+    state: awake ? "ready" : "stopped",
+    desired_state: awake ? "running" : "stopped",
+    stop_reason: awake ? null : "idle",
+    stopped_by_admin: false,
+    sleeping: !awake,
+    revision: 3,
+    retain_until: null,
+    heartbeat_at: null,
+    agents: ["a1"],
+  });
+  const onCloud = (status: "online" | "offline") =>
+    ({
+      ...agent("a1", "notes-helper", "me"),
+      status,
+      device: { id: "m1", name: "Switch Cloud", owner_name: "Ada", removed: false },
+    }) as AgentListEntry;
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    features.value = {};
+    providersQueryClient.clear();
+  });
+
+  it("reads the agent list again as soon as the device is back, so it doesn't read offline", async () => {
+    let awake = false;
+    features.value = { hosted_agents: true };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url === "/gateway/hosted-machines"
+          ? new Response(JSON.stringify({ available: true, machines: [machine(awake)] }), { status: 200 })
+          : new Response("[]", { status: 200 }),
+      ),
+    );
+    api.loadAgents.mockResolvedValue([onCloud("offline")]);
+    renderAt("/chats/agents/a1", storeWith([chat("c1", "a1")]));
+    // The agent's line under its name: where it runs, and how it is.
+    const line = () => screen.getByText(/Switch Cloud/).closest("button")?.parentElement?.textContent ?? "";
+    await waitFor(() => expect(line()).toMatch(/Asleep/));
+    const reads = api.loadAgents.mock.calls.length;
+
+    awake = true;
+    api.loadAgents.mockResolvedValue([onCloud("online")]);
+    await act(async () => {
+      await providersQueryClient.invalidateQueries({ queryKey: ["cloud-rests"] });
+    });
+
+    await waitFor(() => expect(api.loadAgents.mock.calls.length).toBeGreaterThan(reads));
+    await waitFor(() => expect(line()).not.toMatch(/Asleep|Offline/));
   });
 });
 
