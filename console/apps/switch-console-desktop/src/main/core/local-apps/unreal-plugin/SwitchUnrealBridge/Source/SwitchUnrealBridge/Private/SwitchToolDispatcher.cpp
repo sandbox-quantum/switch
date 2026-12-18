@@ -2,8 +2,13 @@
 
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "ContentBrowserModule.h"
+#include "Components/SceneCaptureComponent2D.h"
 #include "Editor.h"
+#include "EditorViewportClient.h"
 #include "Engine/Blueprint.h"
+#include "Engine/SceneCapture2D.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/TextureRenderTarget2D.h"
 #include "Engine/Selection.h"
 #include "Engine/StaticMeshActor.h"
 #include "EngineUtils.h"
@@ -20,6 +25,7 @@
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 #include "ShaderCompiler.h"
+#include "TextureResource.h"
 #include "UnrealClient.h"
 
 #define LOCTEXT_NAMESPACE "SwitchUnrealBridge"
@@ -53,6 +59,143 @@ bool JsonToVec(const TSharedRef<FJsonObject>& Obj, const FString& Field, FVector
     }
     OutVec = FVector((*Arr)[0]->AsNumber(), (*Arr)[1]->AsNumber(), (*Arr)[2]->AsNumber());
     return true;
+}
+
+FString WithObjectName(const FString& PackagePath)
+{
+    int32 SlashIndex = INDEX_NONE;
+    PackagePath.FindLastChar(TEXT('/'), SlashIndex);
+    const FString ObjectName = SlashIndex >= 0 ? PackagePath.RightChop(SlashIndex + 1) : PackagePath;
+    return ObjectName.Contains(TEXT(".")) ? PackagePath : PackagePath + TEXT(".") + ObjectName;
+}
+
+UStaticMesh* LoadStaticMeshByPath(const FString& MeshPath)
+{
+    if (MeshPath.IsEmpty())
+    {
+        return nullptr;
+    }
+    if (UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, *MeshPath))
+    {
+        return Mesh;
+    }
+    return LoadObject<UStaticMesh>(nullptr, *WithObjectName(MeshPath));
+}
+
+UClass* LoadActorClassByName(const FString& ClassPath)
+{
+    if (UClass* Class = LoadClass<AActor>(nullptr, *ClassPath))
+    {
+        return Class;
+    }
+    if (!ClassPath.Contains(TEXT("/")) && !ClassPath.Contains(TEXT(".")))
+    {
+        return LoadClass<AActor>(nullptr, *(TEXT("/Script/Engine.") + ClassPath));
+    }
+    return nullptr;
+}
+
+bool JsonValueToPropertyText(const TSharedPtr<FJsonValue>& Value, FString& OutText)
+{
+    if (!Value)
+    {
+        return false;
+    }
+    if (Value->Type == EJson::String)
+    {
+        OutText = Value->AsString();
+        return true;
+    }
+    if (Value->Type == EJson::Number)
+    {
+        OutText = FString::SanitizeFloat(Value->AsNumber());
+        return true;
+    }
+    if (Value->Type == EJson::Boolean)
+    {
+        OutText = Value->AsBool() ? TEXT("True") : TEXT("False");
+        return true;
+    }
+    return false;
+}
+
+bool SetNamedProperty(
+    UObject* Owner,
+    const FString& PropertyName,
+    const TSharedPtr<FJsonValue>& Value,
+    FString& OutError)
+{
+    FProperty* Property = Owner->GetClass()->FindPropertyByName(FName(*PropertyName));
+    if (!Property)
+    {
+        OutError = FString::Printf(
+            TEXT("Property '%s' not found on %s."),
+            *PropertyName,
+            *Owner->GetClass()->GetName());
+        return false;
+    }
+
+    FString Text;
+    if (!JsonValueToPropertyText(Value, Text))
+    {
+        OutError = FString::Printf(
+            TEXT("Property '%s' needs a string, number, or boolean value on %s."),
+            *PropertyName,
+            *Owner->GetClass()->GetName());
+        return false;
+    }
+
+    if (FObjectProperty* ObjectProperty = CastField<FObjectProperty>(Property))
+    {
+        if (Value->Type == EJson::String)
+        {
+            const FString FullPath = WithObjectName(Text);
+            if (UObject* Loaded = LoadObject<UObject>(nullptr, *FullPath))
+            {
+                Owner->Modify();
+                ObjectProperty->SetObjectPropertyValue_InContainer(Owner, Loaded);
+                return true;
+            }
+        }
+        (void)ObjectProperty;
+    }
+
+    Owner->Modify();
+    const TCHAR* Remaining = Property->ImportText_InContainer(*Text, Owner, Owner, PPF_None);
+    if (!Remaining || *Remaining != TEXT('\0'))
+    {
+        OutError = FString::Printf(
+            TEXT("Value '%s' does not import into property '%s' on %s."),
+            *Text,
+            *PropertyName,
+            *Owner->GetClass()->GetName());
+        return false;
+    }
+    return true;
+}
+
+bool SetActorPropertyByName(
+    AActor* Actor,
+    const FString& PropertyName,
+    const TSharedPtr<FJsonValue>& Value,
+    FString& OutError)
+{
+    if (Actor->GetClass()->FindPropertyByName(FName(*PropertyName)))
+    {
+        return SetNamedProperty(Actor, PropertyName, Value, OutError);
+    }
+    for (UActorComponent* Component : Actor->GetComponents())
+    {
+        if (Component && Component->GetClass()->FindPropertyByName(FName(*PropertyName)))
+        {
+            return SetNamedProperty(Component, PropertyName, Value, OutError);
+        }
+    }
+    OutError = FString::Printf(
+        TEXT("Property '%s' not found on actor '%s' or its components."),
+        *PropertyName,
+        *Actor->GetActorLabel());
+    return false;
 }
 
 UWorld* GetEditorWorld()
@@ -427,21 +570,170 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleCaptureViewport(
     const TSharedRef<FJsonObject>& Args,
     const FString& ArtifactDir)
 {
+    UWorld* World = GetEditorWorld();
+    if (!World)
+    {
+        return MakeError(TEXT("NO_ACTIVE_INSTANCE"), TEXT("No active editor world."));
+    }
+
+    int32 Width = 1280;
+    int32 Height = 720;
+    Args->TryGetNumberField(TEXT("width"), Width);
+    Args->TryGetNumberField(TEXT("height"), Height);
+    Width = FMath::Clamp(Width, 128, 2048);
+    Height = FMath::Clamp(Height, 128, 2048);
+
+    FString ViewModeStr;
+    Args->TryGetStringField(TEXT("viewMode"), ViewModeStr);
+    EViewModeIndex ViewMode = VMI_Lit;
+    bool bHasViewMode = !ViewModeStr.IsEmpty() && !ViewModeStr.Equals(TEXT("lit"), ESearchCase::IgnoreCase);
+    if (ViewModeStr.Equals(TEXT("unlit"), ESearchCase::IgnoreCase))
+    {
+        ViewMode = VMI_Unlit;
+    }
+    else if (ViewModeStr.Equals(TEXT("wireframe"), ESearchCase::IgnoreCase))
+    {
+        ViewMode = VMI_Wireframe;
+    }
+    else if (ViewModeStr.Equals(TEXT("collision"), ESearchCase::IgnoreCase))
+    {
+        ViewMode = VMI_CollisionVisibility;
+    }
+    else
+    {
+        bHasViewMode = false;
+    }
+
     FViewport* Viewport = GEditor ? GEditor->GetActiveViewport() : nullptr;
-    if (!Viewport)
+    FEditorViewportClient* ViewportClient =
+        Viewport ? static_cast<FEditorViewportClient*>(Viewport->GetClient()) : nullptr;
+
+    TSet<FString> TargetSet;
+    const TArray<TSharedPtr<FJsonValue>>* TargetsArr = nullptr;
+    if (Args->TryGetArrayField(TEXT("targetActors"), TargetsArr) && TargetsArr)
+    {
+        for (const auto& Val : *TargetsArr)
+        {
+            TargetSet.Add(Val->AsString());
+        }
+    }
+
+    FVector CameraLocation = FVector::ZeroVector;
+    FRotator CameraRotation = FRotator::ZeroRotator;
+    TArray<FString> FramedLabels;
+    if (ViewportClient)
+    {
+        CameraLocation = ViewportClient->GetViewLocation();
+        CameraRotation = ViewportClient->GetViewRotation();
+    }
+
+    EViewModeIndex PreviousViewMode = VMI_Lit;
+    bool bChangedViewMode = false;
+
+    if (TargetSet.Num() > 0)
+    {
+        FBox Bounds(ForceInit);
+        for (TActorIterator<AActor> It(World); It; ++It)
+        {
+            AActor* Actor = *It;
+            if (!IsValid(Actor) ||
+                !(TargetSet.Contains(Actor->GetActorLabel()) || TargetSet.Contains(Actor->GetName())))
+            {
+                continue;
+            }
+            FVector Origin;
+            FVector Extent;
+            Actor->GetActorBounds(false, Origin, Extent, false);
+            Bounds += Origin - Extent;
+            Bounds += Origin + Extent;
+            FramedLabels.Add(Actor->GetActorLabel());
+        }
+        if (FramedLabels.Num() == 0)
+        {
+            return MakeError(
+                TEXT("INVALID_PARAMS"),
+                TEXT("None of the targetActors were found in the current level."));
+        }
+
+        const FVector Center = Bounds.GetCenter();
+        double Radius = Bounds.GetExtent().Size();
+        if (Radius < 50.0)
+        {
+            Radius = 50.0;
+        }
+        FVector Forward = CameraRotation.Vector();
+        if (Forward.IsNearlyZero())
+        {
+            Forward = FVector::ForwardVector;
+        }
+        Forward.Normalize();
+
+        // The editor viewport's FOV angle is horizontal, at its 90-degree
+        // default when it cannot be read back.
+        const double Aspect = static_cast<double>(Width) / static_cast<double>(Height);
+        const double HalfHorizontal = FMath::DegreesToRadians(45.0);
+        const double HalfVertical = FMath::Atan(FMath::Tan(HalfHorizontal) / Aspect);
+        const double FitHalfAngle = FMath::Min(HalfVertical, HalfHorizontal);
+        const double Distance = Radius / FMath::Tan(FitHalfAngle) * 1.15 + 50.0;
+        CameraLocation = Center - Forward * Distance;
+        CameraRotation = Forward.Rotation();
+
+        if (ViewportClient)
+        {
+            ViewportClient->SetViewLocation(CameraLocation);
+            ViewportClient->SetViewRotation(CameraRotation);
+        }
+    }
+    else if (!ViewportClient)
     {
         return MakeError(TEXT("NO_ACTIVE_INSTANCE"), TEXT("No active Unreal Editor viewport found."));
     }
 
-    TArray<FColor> Pixels;
-    if (!Viewport->ReadPixels(Pixels))
+    if (ViewportClient && bHasViewMode)
     {
-        return MakeError(TEXT("EXECUTION_ERROR"), TEXT("Failed to read pixels from Unreal Editor viewport."));
+        PreviousViewMode = ViewportClient->GetViewMode();
+        ViewportClient->SetViewMode(ViewMode);
+        bChangedViewMode = true;
     }
 
-    const FIntPoint Size = Viewport->GetSizeXY();
+    FActorSpawnParameters SpawnParams;
+    SpawnParams.ObjectFlags = RF_Transient;
+    SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    ASceneCapture2D* CaptureActor = World->SpawnActor<ASceneCapture2D>(
+        FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams);
+    if (!CaptureActor)
+    {
+        if (bChangedViewMode && ViewportClient)
+        {
+            ViewportClient->SetViewMode(PreviousViewMode);
+        }
+        return MakeError(TEXT("EXECUTION_ERROR"), TEXT("Failed to spawn the capture actor."));
+    }
+    CaptureActor->SetActorLocationAndRotation(CameraLocation, CameraRotation);
+
+    USceneCaptureComponent2D* CaptureComponent = CaptureActor->GetCaptureComponent2D();
+    UTextureRenderTarget2D* RenderTarget = NewObject<UTextureRenderTarget2D>(CaptureActor);
+    RenderTarget->InitCustomFormat(
+        static_cast<uint32>(Width), static_cast<uint32>(Height), PF_B8G8R8A8, true);
+    CaptureComponent->TextureTarget = RenderTarget;
+    CaptureComponent->CaptureScene();
+
+    FTextureRenderTargetResource* Resource = RenderTarget->GameThread_GetRenderTargetResource();
+    TArray<FColor> Pixels;
+    const bool bReadOk = Resource && Resource->ReadPixels(Pixels, FReadSurfaceDataFlags());
+    World->DestroyActor(CaptureActor, false, true);
+
+    if (bChangedViewMode && ViewportClient)
+    {
+        ViewportClient->SetViewMode(PreviousViewMode);
+    }
+    if (!bReadOk)
+    {
+        return MakeError(TEXT("EXECUTION_ERROR"), TEXT("Failed to read pixels from the scene capture."));
+    }
+
     TArray64<uint8> PngBytes;
-    FImageUtils::PNGCompressImageArray(Size.X, Size.Y, Pixels, PngBytes);
+    FImageUtils::PNGCompressImageArray(Width, Height, Pixels, PngBytes);
 
     const FString Dir = ArtifactDir.IsEmpty() ? FPaths::ScreenShotDir() : ArtifactDir;
     IFileManager::Get().MakeDirectory(*Dir, true);
@@ -453,8 +745,17 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleCaptureViewport(
 
     TSharedRef<FJsonObject> Data = MakeShared<FJsonObject>();
     Data->SetStringField(TEXT("path"), OutPath);
-    Data->SetNumberField(TEXT("width"), Size.X);
-    Data->SetNumberField(TEXT("height"), Size.Y);
+    Data->SetNumberField(TEXT("width"), Width);
+    Data->SetNumberField(TEXT("height"), Height);
+    if (FramedLabels.Num() > 0)
+    {
+        TArray<TSharedPtr<FJsonValue>> Labels;
+        for (const FString& Label : FramedLabels)
+        {
+            Labels.Add(MakeShared<FJsonValueString>(Label));
+        }
+        Data->SetArrayField(TEXT("framedActors"), Labels);
+    }
 
     TSharedRef<FJsonObject> Artifact = MakeShared<FJsonObject>();
     Artifact->SetStringField(TEXT("kind"), TEXT("image/png"));
@@ -495,8 +796,48 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleManageActors(
         JsonToVec(Args, TEXT("rotation"), RotVec);
         FRotator Rot(RotVec.X, RotVec.Y, RotVec.Z);
 
+        FString ActorClassStr;
+        Args->TryGetStringField(TEXT("actorClass"), ActorClassStr);
+        FString MeshPath;
+        for (const TCHAR* FieldName : {TEXT("meshPath"), TEXT("staticMesh"), TEXT("mesh")})
+        {
+            if (Args->TryGetStringField(FieldName, MeshPath) && !MeshPath.IsEmpty())
+            {
+                break;
+            }
+            MeshPath.Empty();
+        }
+
+        UClass* SpawnClass = AStaticMeshActor::StaticClass();
+        UStaticMesh* Mesh = MeshPath.IsEmpty() ? nullptr : LoadStaticMeshByPath(MeshPath);
+        if (!MeshPath.IsEmpty() && !Mesh)
+        {
+            return MakeError(
+                TEXT("INVALID_PARAMS"),
+                FString::Printf(TEXT("Static mesh asset not found: %s"), *MeshPath));
+        }
+        if (!Mesh && !ActorClassStr.IsEmpty())
+        {
+            if (UClass* LoadedClass = LoadActorClassByName(ActorClassStr))
+            {
+                SpawnClass = LoadedClass;
+            }
+            else if ((Mesh = LoadStaticMeshByPath(ActorClassStr)) != nullptr)
+            {
+                SpawnClass = AStaticMeshActor::StaticClass();
+            }
+            else
+            {
+                return MakeError(
+                    TEXT("INVALID_PARAMS"),
+                    FString::Printf(
+                        TEXT("actorClass '%s' is neither an actor class nor a static mesh asset."),
+                        *ActorClassStr));
+            }
+        }
+
         FActorSpawnParameters SpawnParams;
-        AActor* Spawned = World->SpawnActor<AStaticMeshActor>(Loc, Rot, SpawnParams);
+        AActor* Spawned = World->SpawnActor<AActor>(SpawnClass, Loc, Rot, SpawnParams);
         if (!Spawned)
         {
             return MakeError(TEXT("EXECUTION_ERROR"), TEXT("Failed to spawn actor."));
@@ -511,9 +852,36 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleManageActors(
         {
             Spawned->SetActorScale3D(Scale);
         }
+        if (Mesh)
+        {
+            if (UStaticMeshComponent* MeshComponent =
+                    Spawned->FindComponentByClass<UStaticMeshComponent>())
+            {
+                MeshComponent->Modify();
+                MeshComponent->SetStaticMesh(Mesh);
+            }
+        }
+        FString MaterialPath;
+        if (Args->TryGetStringField(TEXT("materialPath"), MaterialPath) && !MaterialPath.IsEmpty())
+        {
+            if (UMaterialInterface* Material =
+                    LoadObject<UMaterialInterface>(nullptr, *WithObjectName(MaterialPath)))
+            {
+                if (UStaticMeshComponent* MeshComponent =
+                        Spawned->FindComponentByClass<UStaticMeshComponent>())
+                {
+                    MeshComponent->Modify();
+                    MeshComponent->SetMaterial(0, Material);
+                }
+            }
+        }
 
         TSharedRef<FJsonObject> Data = MakeShared<FJsonObject>();
         Data->SetStringField(TEXT("spawned"), Spawned->GetActorLabel());
+        if (Mesh)
+        {
+            Data->SetStringField(TEXT("mesh"), Mesh->GetPathName());
+        }
         return MakeOk(Data, EffectiveUndo);
     }
 
@@ -586,6 +954,48 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleManageActors(
                 }
                 Updated.Add(MakeShared<FJsonValueString>(Actor->GetActorLabel()));
             }
+        }
+    }
+    else if (Action == TEXT("rename"))
+    {
+        FString NewLabel;
+        if (!Args->TryGetStringField(TEXT("label"), NewLabel) || NewLabel.IsEmpty())
+        {
+            return MakeError(
+                TEXT("INVALID_PARAMS"),
+                TEXT("unreal_manage_actors rename requires `label`."));
+        }
+        for (AActor* Actor : Matched)
+        {
+            Actor->Modify();
+            Actor->SetActorLabel(NewLabel);
+            Updated.Add(MakeShared<FJsonValueString>(Actor->GetActorLabel()));
+        }
+    }
+    else if (Action == TEXT("set_property"))
+    {
+        FString PropertyName;
+        if (!Args->TryGetStringField(TEXT("propertyName"), PropertyName) || PropertyName.IsEmpty())
+        {
+            return MakeError(
+                TEXT("INVALID_PARAMS"),
+                TEXT("unreal_manage_actors set_property requires `propertyName`."));
+        }
+        if (!Args->HasField(TEXT("propertyValue")))
+        {
+            return MakeError(
+                TEXT("INVALID_PARAMS"),
+                TEXT("unreal_manage_actors set_property requires `propertyValue`."));
+        }
+        const TSharedPtr<FJsonValue> PropertyValue = Args->TryGetField(TEXT("propertyValue"));
+        for (AActor* Actor : Matched)
+        {
+            FString Error;
+            if (!SetActorPropertyByName(Actor, PropertyName, PropertyValue, Error))
+            {
+                return MakeError(TEXT("INVALID_PARAMS"), Error);
+            }
+            Updated.Add(MakeShared<FJsonValueString>(Actor->GetActorLabel()));
         }
     }
     else

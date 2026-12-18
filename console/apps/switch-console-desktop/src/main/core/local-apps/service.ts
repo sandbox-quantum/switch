@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RuntimeMode } from '@switch-console/agent-providers';
@@ -30,6 +30,30 @@ import {
 
 const POLICY_FILENAME = 'local-apps-policy.json';
 const AGENT_APPS_FILENAME = 'local-apps-agents.json';
+const MANAGED_MCP_DISCOVERY_DIRNAME = 'agent-controller';
+const MANAGED_MCP_DISCOVERY_FILENAME = 'local-apps-mcp.json';
+const DEFAULT_MANAGED_AGENT_ID = '__default__';
+
+type ManagedMcpSpecs = {
+  mcpServers: AgentMcpBundle['mcpServers'];
+  connectorMcpServers: string[];
+};
+
+/**
+ * MCP servers the embedded (managed-agent) controller attaches to sessions
+ * it starts on this machine, published for it to read at session start.
+ * Managed sessions run in the agent-controller sidecar, not in Console, so
+ * the Console-run provisioning in `provisionSessionMcpServers` never reaches
+ * them; this file is how the broker's per-agent servers get there instead.
+ * The specs carry bearer tokens for loopback-only servers, like
+ * `local-broker.json`.
+ */
+interface ManagedMcpDiscoveryFile {
+  version: 1;
+  generatedAt: string;
+  default: ManagedMcpSpecs;
+  agents: Record<string, ManagedMcpSpecs>;
+}
 
 function resolveBundledResourceDir(subpath: string): string {
   if (app.isPackaged) {
@@ -82,6 +106,13 @@ class LocalAppsService {
   private agentAppsPath: string | null = null;
   private agentApps = new Map<string, LocalAppKind[]>();
   private readonly sessionBundles = new Map<string, AgentMcpBundle>();
+  private managedDiscoveryPath: string | null = null;
+  private readonly managedBundles = new Map<
+    string,
+    { bundle: AgentMcpBundle; signature: string }
+  >();
+  private readonly allManagedBundles = new Set<AgentMcpBundle>();
+  private managedRefreshTail: Promise<void> = Promise.resolve();
 
   async start(): Promise<void> {
     if (this.broker) return;
@@ -89,6 +120,11 @@ class LocalAppsService {
     const userData = app.getPath('userData');
     this.policyPath = join(userData, POLICY_FILENAME);
     this.agentAppsPath = join(userData, AGENT_APPS_FILENAME);
+    this.managedDiscoveryPath = join(
+      userData,
+      MANAGED_MCP_DISCOVERY_DIRNAME,
+      MANAGED_MCP_DISCOVERY_FILENAME
+    );
     await this.loadPolicy();
     await this.loadAgentApps();
 
@@ -103,6 +139,11 @@ class LocalAppsService {
       port: started.port,
       discoveryFilePath: started.discoveryFilePath,
     });
+    const onInstanceChange = () => this.scheduleManagedRefresh();
+    this.broker.on('instance_connected', onInstanceChange);
+    this.broker.on('instance_disconnected', onInstanceChange);
+    this.scheduleManagedRefresh();
+    await this.managedRefreshTail;
   }
 
   async stop(): Promise<void> {
@@ -110,6 +151,14 @@ class LocalAppsService {
       await bundle.close().catch(() => undefined);
     }
     this.sessionBundles.clear();
+    for (const bundle of this.allManagedBundles) {
+      await bundle.close().catch(() => undefined);
+    }
+    this.allManagedBundles.clear();
+    this.managedBundles.clear();
+    if (this.managedDiscoveryPath) {
+      await rm(this.managedDiscoveryPath, { force: true }).catch(() => undefined);
+    }
     if (!this.broker) return;
     const broker = this.broker;
     this.broker = null;
@@ -141,6 +190,7 @@ class LocalAppsService {
       }
     }
     await this.savePolicy();
+    await this.refreshManagedDiscovery();
   }
 
   /**
@@ -194,6 +244,87 @@ class LocalAppsService {
     await bundle.close().catch(() => undefined);
   }
 
+  private scheduleManagedRefresh(): void {
+    this.managedRefreshTail = this.managedRefreshTail
+      .then(() => this.refreshManagedDiscovery())
+      .catch((error: unknown) => {
+        log.warn('Local-apps MCP discovery refresh failed', { error: String(error) });
+      });
+  }
+
+  /**
+   * (Re)publish the broker's MCP servers for managed sessions to the
+   * discovery file the embedded controller reads at session start. One
+   * long-lived bundle per target: the default for every agent, plus one per
+   * configured agent with its own policy overrides. A bundle is reused
+   * while its apps and the policy config are unchanged; a replaced bundle
+   * stays open until stop, so a running session keeps the servers it was
+   * started with.
+   */
+  private async refreshManagedDiscovery(): Promise<void> {
+    if (!this.broker || !this.managedDiscoveryPath) return;
+    const connectedApps = Array.from(new Set(this.broker.listInstances().map((i) => i.app)));
+    const policySignature = JSON.stringify(this.policyStore.getConfig());
+    const targets: { key: string; agentId: string; apps: LocalAppKind[] }[] = [
+      { key: DEFAULT_MANAGED_AGENT_ID, agentId: '', apps: connectedApps },
+      ...Array.from(this.agentApps.entries(), ([agentId, configured]) => ({
+        key: agentId,
+        agentId,
+        apps: Array.from(new Set([...configured, ...connectedApps])),
+      })),
+    ];
+
+    const specsFor = async (
+      key: string,
+      agentId: string,
+      apps: readonly LocalAppKind[]
+    ): Promise<ManagedMcpSpecs> => {
+      if (apps.length === 0) return { mcpServers: {}, connectorMcpServers: [] };
+      const signature = `${[...apps].sort().join(',')}|${policySignature}`;
+      const existing = this.managedBundles.get(key);
+      if (existing && existing.signature === signature) {
+        return {
+          mcpServers: existing.bundle.mcpServers,
+          connectorMcpServers: existing.bundle.connectorMcpServers,
+        };
+      }
+      const bundle = await this.broker!.createAgentMcpServers({
+        agentId,
+        apps: [...apps],
+        onApprovalRequired: promptLocalAppApproval,
+      });
+      this.managedBundles.set(key, { bundle, signature });
+      this.allManagedBundles.add(bundle);
+      return {
+        mcpServers: bundle.mcpServers,
+        connectorMcpServers: bundle.connectorMcpServers,
+      };
+    };
+
+    const agents: Record<string, ManagedMcpSpecs> = {};
+    let defaultSpecs: ManagedMcpSpecs = { mcpServers: {}, connectorMcpServers: [] };
+    for (const target of targets) {
+      const specs = await specsFor(target.key, target.agentId, target.apps);
+      if (target.key === DEFAULT_MANAGED_AGENT_ID) {
+        defaultSpecs = specs;
+      } else {
+        agents[target.key] = specs;
+      }
+    }
+
+    const discovery: ManagedMcpDiscoveryFile = {
+      version: 1,
+      generatedAt: new Date().toISOString(),
+      default: defaultSpecs,
+      agents,
+    };
+    const path = this.managedDiscoveryPath;
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    const tmpPath = `${path}.${process.pid}.tmp`;
+    await writeFile(tmpPath, JSON.stringify(discovery, null, 2), { mode: 0o600 });
+    await rename(tmpPath, path);
+  }
+
   getBroker(): LocalAppBroker {
     if (!this.broker) {
       throw new Error('LocalAppsService has not been started.');
@@ -232,12 +363,14 @@ class LocalAppsService {
   ): Promise<LocalAppsPolicyConfig> {
     const updated = this.policyStore.setGlobalMode(safetyClass, mode);
     await this.savePolicy();
+    await this.refreshManagedDiscovery();
     return updated;
   }
 
   async setGlobalPolicy(patch: Partial<SafetyClassPolicy>): Promise<LocalAppsPolicyConfig> {
     const updated = this.policyStore.setGlobalPolicy(patch);
     await this.savePolicy();
+    await this.refreshManagedDiscovery();
     return updated;
   }
 
@@ -248,6 +381,7 @@ class LocalAppsService {
   ): Promise<LocalAppsPolicyConfig> {
     const updated = this.policyStore.setAppOverride(appKind, safetyClass, mode);
     await this.savePolicy();
+    await this.refreshManagedDiscovery();
     return updated;
   }
 
@@ -258,6 +392,7 @@ class LocalAppsService {
   ): Promise<LocalAppsPolicyConfig> {
     const updated = this.policyStore.setAgentOverride(agentId, safetyClass, mode);
     await this.savePolicy();
+    await this.refreshManagedDiscovery();
     return updated;
   }
 

@@ -12,6 +12,7 @@ import {
   sharedConfigSchema,
 } from '@switch-console/agent-providers';
 import { advancedConfigProblem, sessionLaunchConfig } from '@switch-console/plugins/agents';
+import type { LocalAppMcpServers } from './local-apps-mcp';
 import { MODEL_LOGIN_FIELD } from './model-logins';
 import type { AgentDefinition, Provider } from './schemas';
 
@@ -169,6 +170,8 @@ export function buildWatcherTemplate(input: {
   cwd: string;
   credentialsPath: string;
   binaryPath: string | null;
+  /** Local-app broker servers published by Console, when this controller runs beside it. */
+  localAppMcp?: LocalAppMcpServers;
 }): SharedHostConfig {
   const { provider } = input;
   const capabilities = adapterCapabilities(provider, input.binaryPath);
@@ -212,7 +215,10 @@ export function buildWatcherTemplate(input: {
         cwd: input.cwd,
         runtimeMode,
         env: {},
-        mcpServers: {},
+        mcpServers: { ...input.localAppMcp?.mcpServers },
+        ...(input.localAppMcp && input.localAppMcp.connectorMcpServers.length > 0
+          ? { connectorMcpServers: [...input.localAppMcp.connectorMcpServers] }
+          : {}),
         ...(launch.agent
           ? {
               agentName: launch.agent.name,
