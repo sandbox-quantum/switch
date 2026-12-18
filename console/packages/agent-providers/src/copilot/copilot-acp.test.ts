@@ -125,7 +125,7 @@ it('reads the saved login from COPILOT_HOME, else ~/.copilot, without starting C
   await expect(signIn({})).resolves.toEqual({
     status: 'unauthenticated',
     message:
-      'Run copilot login on this device to sign in. Or give it a token in COPILOT_GITHUB_TOKEN, or a model provider of your own in COPILOT_PROVIDER_BASE_URL and COPILOT_MODEL.',
+      'Run copilot login on this device to sign in. Or sign in with the GitHub CLI (gh auth login), give it a token in COPILOT_GITHUB_TOKEN, or a model provider of your own in COPILOT_PROVIDER_BASE_URL and COPILOT_MODEL, or in its providers.json.',
     models: [],
   });
   await writeConfig(join(home, '.copilot'), {
@@ -185,6 +185,112 @@ it('cannot confirm a saved login whose token is in the system keychain, and says
   });
   await expect(signIn({})).resolves.toMatchObject({ status: 'unconfirmed' });
   expect(spawned).toEqual([]);
+});
+
+/** The way `gh auth login` writes its hosts.yml: the token in it only with --insecure-storage. */
+async function writeGhHosts(dir: string, text: string): Promise<void> {
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'hosts.yml'), text);
+}
+
+it('counts a GitHub CLI sign-in to the same host, which Copilot asks gh for, reading only its file', async () => {
+  const keyring =
+    'github.com:\n    users:\n        octocat:\n    git_protocol: https\n    user: octocat\n';
+  await writeGhHosts(join(home, '.config', 'gh'), keyring);
+  const result = await signIn({});
+  expect(result.status).toBe('unconfirmed');
+  expect(result.message).toMatch(
+    /^The GitHub CLI is signed in to github\.com as octocat, with its token in the system keychain/
+  );
+  await writeGhHosts(
+    join(home, '.config', 'gh'),
+    'github.com:\n    users:\n        octocat:\n            oauth_token: token-placeholder\n    user: octocat\n    oauth_token: token-placeholder\n'
+  );
+  await expect(signIn({})).resolves.toEqual({
+    status: 'authenticated',
+    message: 'Signed in to github.com as octocat through the GitHub CLI.',
+    models: [],
+  });
+  // Another host's sign-in is not this one's: Copilot asks gh for the host it signs in to.
+  await expect(signIn({ GH_HOST: 'octo-corp.ghe.com' })).resolves.toMatchObject({
+    status: 'unauthenticated',
+  });
+  await expect(
+    signIn({ COPILOT_GH_HOST: 'https://GitHub.com/', GH_HOST: 'octo-corp.ghe.com' })
+  ).resolves.toMatchObject({ status: 'authenticated' });
+  // GH_CONFIG_DIR moves gh's files, and a session is given it.
+  const elsewhere = join(home, 'gh-elsewhere');
+  await writeGhHosts(elsewhere, keyring.replaceAll('github.com', 'octo-corp.ghe.com'));
+  await expect(
+    signIn({ GH_CONFIG_DIR: elsewhere, GH_HOST: 'octo-corp.ghe.com' })
+  ).resolves.toMatchObject({ status: 'unconfirmed' });
+  expect(EXECUTION_INHERIT_ENV).toContain('GH_CONFIG_DIR');
+  // A saved Copilot login comes first, as Copilot takes it first.
+  await writeConfig(join(home, '.copilot'), {
+    lastLoggedInUser: user,
+    loggedInUsers: [user],
+    copilotTokens: { 'https://github.com:octocat': 'token-placeholder' },
+  });
+  await expect(signIn({})).resolves.toMatchObject({
+    message: 'Signed in to https://github.com as octocat.',
+  });
+  await writeConfig(join(home, '.copilot'), {});
+  for (const unreadable of [
+    'github.com: [',
+    'just text',
+    'github.com:\n    git_protocol: https\n',
+  ]) {
+    await writeGhHosts(join(home, '.config', 'gh'), unreadable);
+    await expect(signIn({})).resolves.toMatchObject({ status: 'unauthenticated' });
+  }
+  expect(spawned).toEqual([]);
+});
+
+it('runs on the models saved in providers.json, or the providers file COPILOT_PROVIDERS_CONFIG names', async () => {
+  const providers = JSON.stringify({
+    providers: [{ name: 'local', type: 'openai', baseUrl: 'http://127.0.0.1:8080/v1' }],
+    models: [{ id: 'qwen3-coder', provider: 'local' }],
+  });
+  await mkdir(join(home, '.copilot'), { recursive: true });
+  await writeFile(join(home, '.copilot', 'providers.json'), providers);
+  await expect(signIn({})).resolves.toMatchObject({
+    status: 'authenticated',
+    message: `Runs on the model providers saved in ${join(home, '.copilot', 'providers.json')}, with no GitHub sign-in.`,
+  });
+  // A file with no model is not a provider to run on.
+  await writeFile(
+    join(home, '.copilot', 'providers.json'),
+    JSON.stringify({ providers: [{ name: 'local' }], models: [] })
+  );
+  await expect(signIn({})).resolves.toMatchObject({ status: 'unauthenticated' });
+  // A file named by COPILOT_PROVIDERS_CONFIG wins over the provider variables, and one Copilot
+  // can't read stops it starting, which signing in can't fix.
+  const named = join(home, 'my-providers.json');
+  await writeFile(named, providers);
+  await expect(
+    signIn({ COPILOT_PROVIDERS_CONFIG: named, COPILOT_PROVIDER_BASE_URL: 'http://127.0.0.1:1/v1' })
+  ).resolves.toMatchObject({ status: 'authenticated' });
+  await expect(
+    signIn({ COPILOT_PROVIDERS_CONFIG: join(home, 'missing.json') })
+  ).resolves.toMatchObject({ status: 'unconfigured', loginHelps: false });
+  await writeFile(named, '{ "providers": ');
+  await expect(signIn({ COPILOT_PROVIDERS_CONFIG: named })).resolves.toMatchObject({
+    status: 'unconfigured',
+    message: `COPILOT_PROVIDERS_CONFIG names ${named}, which Copilot can't use: it is not valid JSON.`,
+  });
+  expect(spawned).toEqual([]);
+});
+
+it('runs offline on a GHES model provider only with offline mode on', async () => {
+  const ghes = {
+    COPILOT_PROVIDER_GHES_HOST: 'ghes.example.com',
+    COPILOT_PROVIDER_GHES_TOKEN: 'token-placeholder',
+  };
+  await expect(signIn({ ...ghes, COPILOT_OFFLINE: 'true' })).resolves.toMatchObject({
+    status: 'authenticated',
+  });
+  // Copilot ignores the GHES provider while offline mode is off.
+  await expect(signIn(ghes)).resolves.toMatchObject({ status: 'unauthenticated' });
 });
 
 it('counts only what a session is given, and keeps GH_TOKEN and GITHUB_TOKEN on the machine', async () => {

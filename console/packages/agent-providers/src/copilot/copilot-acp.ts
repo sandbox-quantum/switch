@@ -77,9 +77,10 @@ export const copilotAcp: AcpProviderHooks = {
   deviceLoginCommand: `${COPILOT_LOGIN} --device-code`,
   // The variables `copilot help environment` lists for signing in and for a
   // custom model provider, and GH_HOST, the GitHub host Copilot signs in to
-  // when COPILOT_GH_HOST names none. GH_TOKEN and GITHUB_TOKEN, which Copilot
-  // also reads, stay on the machine: they are usually a git or gh token, and
-  // would outrank the saved login.
+  // when COPILOT_GH_HOST names none. GH_CONFIG_DIR is where the GitHub CLI
+  // keeps the sign-in Copilot falls back to (`gh auth token`). GH_TOKEN and
+  // GITHUB_TOKEN, which Copilot also reads, stay on the machine: they are
+  // usually a git or gh token, and would outrank the saved login.
   selfUpdateOffEnv: { COPILOT_AUTO_UPDATE: 'false' },
   inheritEnv: [
     'COPILOT_GITHUB_TOKEN',
@@ -100,10 +101,13 @@ export const copilotAcp: AcpProviderHooks = {
     'COPILOT_PROVIDER_TYPE',
     'COPILOT_PROVIDER_WIRE_API',
     'COPILOT_PROVIDER_WIRE_MODEL',
+    'GH_CONFIG_DIR',
     'GH_HOST',
   ],
   // `initialize` lists `copilot-login` whether or not Copilot is signed in,
-  // and with a custom provider too, so the handshake cannot tell.
+  // and with a custom provider too, so the handshake cannot tell. The check
+  // reads the files Copilot signs in from instead: its own, its providers
+  // file, and the GitHub CLI's.
   checkSignIn: checkCopilotSignIn,
   // A token in the environment is taken as given and one in the keychain
   // can't be read, so a given or rechecked login is tried with a prompt.
