@@ -16,6 +16,7 @@ from switch_core.bridges.collaboration.adapter import TurnActivity
 from switch_core.bridges.collaboration.session.renderers.slack import status_line
 from switch_core.db.models import Agent, BridgeMessageMap, Message
 from switch_core.db.stores.message_store import MessageStore
+from switch_core.session_activity import publisher as publisher_module
 from switch_core.session_activity import reply_status
 from switch_core.session_activity.publisher import AgentSessionActivityPublisher
 from switch_core.tenant_context import current_tenant_id
@@ -36,6 +37,7 @@ from .test_publisher import (
 )
 
 SHORT = timedelta(seconds=0.5)
+LEFT = object()
 EYES_ON = (ASKED_POST, "working", True)
 EYES_OFF = (ASKED_POST, "working", False)
 
@@ -47,7 +49,7 @@ class StatusPlatform(RecordingPlatform):
     keeps_stopped_status: bool = True
     statuses: list[tuple[str, TurnActivity | None]] = field(default_factory=list)
     alone: list[tuple[str, str | None]] = field(default_factory=list)
-    # Every draw in order: a status, or None for one taken down.
+    # Every draw in order: a status, None for one taken down, or LEFT.
     draws: list[tuple[str, object]] = field(default_factory=list)
 
     async def post_status(
@@ -69,12 +71,17 @@ class StatusPlatform(RecordingPlatform):
         self.statuses.append((message_ref, activity))
         self.draws.append((message_ref, activity))
 
-    def shown(self) -> list[str]:
-        """The posts showing a status now."""
-        latest: dict[str, object] = {}
-        for ref, drawn in self.draws:
-            latest[ref] = drawn
-        return [ref for ref, drawn in latest.items() if drawn is not None]
+    async def leave_status_on_post(
+        self, channel_id: str, message_ref: str, activity: TurnActivity
+    ) -> None:
+        self.draws.append((message_ref, LEFT))
+
+    def left_on(self, ref: str) -> bool:
+        """Whether `ref`'s latest draw left the status behind on it."""
+        return (
+            next((drawn for at, drawn in reversed(self.draws) if at == ref), None)
+            is LEFT
+        )
 
     def status_on(self, ref: str) -> TurnActivity | None:
         return next(
@@ -94,6 +101,11 @@ async def _never_gone(channel_id: str, error: BaseException) -> bool:
 @pytest.fixture
 def platform() -> StatusPlatform:
     return StatusPlatform()
+
+
+@pytest.fixture(autouse=True)
+def short_waits(monkeypatch) -> None:
+    monkeypatch.setattr(publisher_module, "LEFT_FOR", SHORT)
 
 
 @pytest.fixture
@@ -185,12 +197,13 @@ async def test_the_agents_first_post_takes_the_status_at_once(
     [(ref, _)] = platform.alone
 
     await _agent_posts(session_factory, bridged, publisher, "C:5.1")
-    await platform.wait_until(lambda: platform.status_on("C:5.1") is not None)
-    # Off the post of its own (deleting it) before it is drawn below.
-    assert platform.draws.index((ref, None)) < platform.draws.index(
-        ("C:5.1", platform.status_on("C:5.1"))
+    await platform.wait_until(lambda: platform.left_on(ref))
+    assert platform.status_on("C:5.1") is not None
+    # Drawn below before it is left behind above.
+    assert platform.draws.index(("C:5.1", platform.status_on("C:5.1"))) < (
+        platform.draws.index((ref, LEFT))
     )
-    assert platform.shown() == ["C:5.1"]
+    await platform.wait_until(lambda: (ref, None) in platform.statuses)
     assert len(platform.alone) == 1
     assert platform.sent() == []
 
@@ -291,7 +304,7 @@ async def test_a_stopped_turn_keeps_its_status(
     assert ("C:6.1", None) not in platform.statuses
 
 
-async def test_the_status_moves_down_at_once_off_the_old_post_first(
+async def test_the_status_moves_down_at_once_and_is_left_behind_a_while(
     service, publisher, platform, bridged, session_factory
 ):
     await _turn(service, bridged.room_id, "running", 1)
@@ -300,26 +313,29 @@ async def test_the_status_moves_down_at_once_off_the_old_post_first(
     drawn = len(platform.draws)
 
     await _agent_posts(session_factory, bridged, publisher, "C:1.2")
-    await platform.wait_until(lambda: platform.status_on("C:1.2") is not None)
-    assert platform.draws[drawn] == ("C:1.1", None)
-    assert platform.draws[drawn + 1][0] == "C:1.2"
-    assert platform.shown() == ["C:1.2"]
+    await platform.wait_until(lambda: platform.left_on("C:1.1"))
+    assert platform.draws[drawn][0] == "C:1.2"
+    assert platform.draws[drawn + 1] == ("C:1.1", LEFT)
+    await platform.wait_until(lambda: platform.draws[-1] == ("C:1.1", None))
+    assert platform.status_on("C:1.2") is not None
     assert platform.sent() == []
     assert EYES_OFF not in platform.marks
 
 
-async def test_a_burst_of_posts_never_shows_two_statuses(
-    service, publisher, platform, bridged, session_factory
+async def test_only_the_newest_is_left_behind(
+    service, publisher, platform, bridged, session_factory, monkeypatch
 ):
+    monkeypatch.setattr(publisher_module, "LEFT_FOR", timedelta(hours=1))
     await _turn(service, bridged.room_id, "running", 1)
-    for n in range(1, 5):
-        await _agent_posts(session_factory, bridged, publisher, f"C:3.{n}")
-    await platform.wait_until(lambda: platform.status_on("C:3.4") is not None)
-    shown: dict[str, object] = {}
-    for ref, drawn in platform.draws:
-        shown[ref] = drawn
-        assert sum(1 for d in shown.values() if d is not None) <= 1
-    assert platform.shown() == ["C:3.4"]
+    await _agent_posts(session_factory, bridged, publisher, "C:3.1")
+    await platform.wait_until(lambda: platform.status_on("C:3.1") is not None)
+    await _agent_posts(session_factory, bridged, publisher, "C:3.2")
+    await platform.wait_until(lambda: platform.status_on("C:3.2") is not None)
+    await _agent_posts(session_factory, bridged, publisher, "C:3.3")
+    await platform.wait_until(lambda: platform.left_on("C:3.2"))
+    await platform.wait_until(lambda: platform.draws[-1] == ("C:3.1", None))
+    assert platform.left_on("C:3.2")
+    assert platform.status_on("C:3.3") is not None
 
 
 async def test_a_turn_that_ends_well_leaves_no_status_and_no_mark(
@@ -415,7 +431,7 @@ async def test_a_post_sent_with_the_status_is_not_drawn_on_again(
     publisher.took_status(status, "C:8.2")
     await _agent_posts(session_factory, bridged, publisher, "C:8.2")
 
-    await platform.wait_until(lambda: platform.draws[-1] == ("C:8.1", None))
+    await platform.wait_until(lambda: platform.left_on("C:8.1"))
     await asyncio.sleep(0.2)
     assert all(drawn != "C:8.2" for drawn, _ in platform.draws)
 
@@ -430,7 +446,7 @@ async def test_no_status_is_offered_for_another_channel(
     assert await publisher.status_for_post("C-elsewhere", AGENT, ASKED) is None
 
 
-async def test_the_old_post_loses_the_status_before_the_new_one_is_sent(
+async def test_the_old_post_is_left_behind_before_the_new_one_is_sent(
     service, publisher, platform, bridged, session_factory
 ):
     await _turn(service, bridged.room_id, "running", 1)
@@ -440,12 +456,12 @@ async def test_the_old_post_loses_the_status_before_the_new_one_is_sent(
     status = await publisher.status_for_post(bridged.channel_id, AGENT, ASKED)
     assert status is not None
     await publisher.hand_over(status)
-    assert platform.draws[-1] == ("C:10.1", None)
+    assert platform.draws[-1] == ("C:10.1", LEFT)
 
     publisher.took_status(status, "C:10.2")
     await _agent_posts(session_factory, bridged, publisher, "C:10.2")
-    await asyncio.sleep(0.3)
-    assert platform.draws.count(("C:10.1", None)) == 1
+    await platform.wait_until(lambda: platform.draws[-1] == ("C:10.1", None))
+    assert platform.draws.count(("C:10.1", LEFT)) == 1
     assert all(drawn != "C:10.2" for drawn, _ in platform.draws)
 
 
@@ -459,12 +475,14 @@ async def test_a_post_that_failed_to_send_gives_the_status_back(
     status = await publisher.status_for_post(bridged.channel_id, AGENT, ASKED)
     assert status is not None
     await publisher.hand_over(status)
-    assert platform.draws[-1] == ("C:11.1", None)
+    assert platform.left_on("C:11.1")
 
     publisher.hand_over_ended(status, sent=False)
-    await platform.wait_until(lambda: platform.status_on("C:11.1") is not None)
-    await asyncio.sleep(0.3)
-    assert platform.shown() == ["C:11.1"]
+    await platform.wait_until(lambda: not platform.left_on("C:11.1"))
+    assert platform.status_on("C:11.1") is not None
+    await asyncio.sleep(SHORT.total_seconds() * 2)
+    assert platform.draws[-1][0] == "C:11.1"
+    assert platform.draws[-1][1] not in (None, LEFT)
 
 
 async def test_a_status_drawn_again_after_it_was_taken_down_comes_down_again(
@@ -489,7 +507,7 @@ async def test_a_status_drawn_again_after_it_was_taken_down_comes_down_again(
     )
     await _agent_posts(session_factory, bridged, publisher, "C:13.2")
     await platform.wait_until(lambda: platform.status_on("C:13.2") is not None)
-    assert platform.shown() == ["C:13.2"]
+    assert not platform.left_on("C:13.1")
 
     await _step(
         service,
