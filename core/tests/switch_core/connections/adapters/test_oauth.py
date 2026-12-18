@@ -807,7 +807,7 @@ class TestExpiryFromIntrospection:
 
     async def test_a_refused_introspection_is_said(self, vendor) -> None:
         vendor.undated = True
-        vendor.fail[f"{ISSUER}/introspect"] = (503, {"error": "busy"})
+        vendor.fail[f"{ISSUER}/introspect"] = (403, {"error": "forbidden"})
         adapter, _ = _adapter(vendor, UNDATED)
         with pytest.raises(ServiceAdapterError, match="would not say when"):
             await _sign_in(adapter, vendor)
