@@ -88,7 +88,7 @@ describe('a box model login as a provider signs in with it', () => {
 
   it('names a model for a CLI that will not start without one', () => {
     const login = givenLoginFromBoxModelLogin('goose', boxLogin('anthropic'))!;
-    expect(parseModelKeyLogin(login.credential).model).toBe('claude-sonnet-5');
+    expect(parseModelKeyLogin(login.credential).model).toBe('claude-opus-5-5');
     expect(
       parseModelKeyLogin(givenLoginFromBoxModelLogin('pi', boxLogin('anthropic'))!.credential).model
     ).toBeUndefined();
