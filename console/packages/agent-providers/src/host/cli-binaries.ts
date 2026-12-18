@@ -1,9 +1,19 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
@@ -35,8 +45,25 @@ const toolRecordSchema = z.object({
 type ToolRecord = z.infer<typeof toolRecordSchema>;
 const statusSchema = z.record(z.string(), toolRecordSchema);
 
-async function isFile(path: string): Promise<boolean> {
-  return (await stat(path).catch(() => null))?.isFile() ?? false;
+function strictlyInside(root: string, target: string): boolean {
+  const rest = relative(root, target);
+  return rest !== '' && rest !== '..' && !rest.startsWith(`..${sep}`) && !isAbsolute(rest);
+}
+
+async function isRegularFileInside(root: string, target: string): Promise<boolean> {
+  if (!strictlyInside(root, target)) return false;
+  try {
+    const entry = await lstat(target);
+    if (entry.isSymbolicLink() || !entry.isFile()) return false;
+    const realRoot = await realpath(root);
+    const realTarget = await realpath(target);
+    if (!strictlyInside(realRoot, realTarget)) return false;
+    if (realTarget !== join(realRoot, relative(root, target))) return false;
+    const resolved = await lstat(realTarget);
+    return !resolved.isSymbolicLink() && resolved.isFile();
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -179,8 +206,9 @@ export function pinnedBinary(deps: {
         `\`${tool.binary}\` ${tool.release.version} has no build for this machine (${target}).`
       );
     }
-    const binary = join(deps.base, tool.binary, build.sha256, ...build.path.split('/'));
-    if (await isFile(binary)) return binary;
+    const installed = join(deps.base, tool.binary, build.sha256);
+    const binary = join(installed, ...build.path.split('/'));
+    if (await isRegularFileInside(installed, binary)) return binary;
     const running = installing.get(build.sha256);
     if (running) return running;
     const install = (async () => {
@@ -197,14 +225,14 @@ export function pinnedBinary(deps: {
           timeout: EXTRACT_TIMEOUT_MS,
         });
         const inside = join(unpacked, ...build.path.split('/'));
-        if (!(await isFile(inside)))
+        if (!(await isRegularFileInside(unpacked, inside)))
           throw new Error(`The \`${tool.binary}\` archive has no ${build.path}.`);
         if (deps.platform !== 'win32') await chmod(inside, 0o755);
         try {
-          await rename(unpacked, join(parent, build.sha256));
+          await rename(unpacked, installed);
         } catch (error) {
           // Another session installed the same build first.
-          if (!(await isFile(binary))) throw error;
+          if (!(await isRegularFileInside(installed, binary))) throw error;
         }
         await record(deps.base, tool.binary, {
           version: tool.release.version,
