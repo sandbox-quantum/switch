@@ -113,6 +113,8 @@ function mcpParts(name: string): { server: string; tool: string } | null {
   return match ? { server: match[1]!, tool: match[2]! } : null;
 }
 
+const CUSTOM_SERVER = /^custom-[0-9a-f]{8}$/;
+
 const humanize = (name: string) => name.replace(/[_-]+/g, ' ').trim();
 
 function lines(text: string): string[] {
@@ -226,7 +228,17 @@ const VERBS: Record<Exclude<ToolKind, 'switch' | 'mcp' | 'other'>, Verbs> = {
 /** What a tool row is drawn from: an activity row's status, title and text. */
 export type ToolItem = { status: string; title: string; text: string };
 
-export function presentTool(item: ToolItem, detail: ToolDetail | null): ToolPresentation {
+/** The slug of the custom connector a tool row's call went to, else null. */
+export function customConnectorSlug(item: ToolItem, detail: ToolDetail | null): string | null {
+  const server = mcpParts(detail?.toolName ?? fromTitle(item.title).name)?.server;
+  return server && CUSTOM_SERVER.test(server) ? server : null;
+}
+
+export function presentTool(
+  item: ToolItem,
+  detail: ToolDetail | null,
+  connectorName?: string | null
+): ToolPresentation {
   const running = item.status === 'in-progress';
   const titled = fromTitle(item.title);
   const name = detail?.toolName ?? titled.name;
@@ -345,7 +357,7 @@ export function presentTool(item: ToolItem, detail: ToolDetail | null): ToolPres
       const label = tool
         ? (SWITCH_LABELS[tool] ?? `Switch: ${humanize(tool)}`)
         : mcp
-          ? `${humanize(mcp.server)}: ${humanize(mcp.tool)}`
+          ? `${CUSTOM_SERVER.test(mcp.server) ? (connectorName ?? 'Custom connector') : humanize(mcp.server)}: ${humanize(mcp.tool)}`
           : item.title || name;
       return {
         ...base,

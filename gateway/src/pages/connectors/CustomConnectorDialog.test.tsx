@@ -31,7 +31,7 @@ describe("adding a custom connector", () => {
     vi.unstubAllGlobals();
   });
 
-  it("adds a server that takes a key only once its test passed, sending the key with it", async () => {
+  it("tests a server that takes a key as it is added, sending the key with both", async () => {
     const added = { slug: "custom-0a1b2c3d", name: "Acme CRM", auth_type: "api_key", status: "active" };
     const calls = answer({
       "POST /custom-connectors/icon": { icon_data_url: null },
@@ -51,7 +51,7 @@ describe("adding a custom connector", () => {
     const onAdded = vi.fn();
     render(<CustomConnectorDialog admin={false} workspaceName="Acme" onClose={() => {}} onAdded={onAdded} />);
     expect(screen.queryByLabelText("Name")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Test connector" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add connector" })).toBeNull();
 
     fireEvent.change(screen.getByLabelText("Connector URL"), { target: { value: "https://mcp.acme.example/mcp" } });
     fireEvent.click(screen.getByRole("button", { name: "Check connector" }));
@@ -61,20 +61,9 @@ describe("adding a custom connector", () => {
 
     fireEvent.change(screen.getByLabelText("API key", { selector: "input" }), { target: { value: "sk-test" } });
 
-    expect(screen.queryByRole("button", { name: "Add connector" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Test connector" }));
-    expect(await screen.findByText(/Connector works\. 1 tools\. 1 tool changes data\./)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Test connector" })).toBeNull();
-
-    const key = screen.getByLabelText("API key", { selector: "input" });
-    fireEvent.change(key, { target: { value: "sk-test2" } });
-    expect(screen.getByRole("button", { name: "Test connector" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Add connector" })).toBeNull();
-    fireEvent.change(key, { target: { value: "sk-test" } });
-    fireEvent.click(screen.getByRole("button", { name: "Test connector" }));
-
-    fireEvent.click(await screen.findByRole("button", { name: "Add connector" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add connector" }));
     await waitFor(() => expect(onAdded).toHaveBeenCalledWith(added));
+    expect(calls.find((call) => call.path === "/custom-connectors/test")?.body).toMatchObject({ api_key: "sk-test" });
     expect(calls.find((call) => call.method === "POST" && call.path === "/custom-connectors")?.body).toEqual({
       url: "https://mcp.acme.example/mcp",
       auth_type: "api_key",
@@ -106,6 +95,6 @@ describe("adding a custom connector", () => {
     fireEvent.click(screen.getByRole("button", { name: "Check connector" }));
     expect(await screen.findByText(detail)).toBeTruthy();
     expect(screen.queryByLabelText("Name")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Test connector" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add connector" })).toBeNull();
   });
 });

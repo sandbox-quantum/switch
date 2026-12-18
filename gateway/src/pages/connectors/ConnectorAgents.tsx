@@ -314,6 +314,8 @@ export default function ConnectorAgents({
   onReconnect,
   onRefresh,
   onChanged,
+  askToAdd,
+  onAsked,
 }: {
   connection: ServiceConnection;
   own: ServiceAgent[];
@@ -332,6 +334,9 @@ export default function ConnectorAgents({
   /** Read the page again, keeping what it says. */
   onRefresh: () => void;
   onChanged: (notice: string | null) => void;
+  /** Open Add agent once, as the page arrives just connected; nothing opens with no agent to add. */
+  askToAdd: boolean;
+  onAsked: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -361,6 +366,12 @@ export default function ConnectorAgents({
     entries.filter((entry) => fixOf(entry) !== null).map((entry) => entry.name),
   );
   const addable = own.filter((agent) => !agent.granted && agent.grantable);
+  // Waits for the page to read the connection as usable: connecting here reads it again after.
+  useEffect(() => {
+    if (!askToAdd || !usable) return;
+    onAsked();
+    if (addable.length > 0) setAdding(true);
+  }, [askToAdd, onAsked, usable, addable.length]);
   // The viewer's own GitHub grants are checked with GitHub once as the page
   // opens, so a repository taken off the App since shows here before an
   // agent next asks for a token. Switch asks GitHub at most every 30 seconds.

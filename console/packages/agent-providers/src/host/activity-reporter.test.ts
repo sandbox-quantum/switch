@@ -251,6 +251,53 @@ it('says nothing of delivery for a message that started its own turn', async () 
   expect(row).not.toHaveProperty('delivery');
 });
 
+it("reports a tool call's description, and a running turn's token count", async () => {
+  const lines = await reporter();
+  const reported = rows(
+    [
+      item({ description: 'Run the unit tests' }),
+      item({ itemId: '["turn","tool-2"]' }),
+      item({ kind: 'user-message', description: 'not a call' }),
+      { ...turn('running'), outputTokens: 356 },
+      turn('running'),
+    ].flatMap((body, index) => lines.reports(event(index + 1, body), originOf, noUsage, noKind))
+  );
+  expect(reported.map((row) => row.description)).toEqual([
+    'Run the unit tests',
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ]);
+  expect(reported.map((row) => row.output_tokens)).toEqual([
+    undefined,
+    undefined,
+    undefined,
+    356,
+    undefined,
+  ]);
+  expect(reported[1]).not.toHaveProperty('description');
+  expect(reported[4]).not.toHaveProperty('output_tokens');
+});
+
+it('reports the raw name of the tool a call invoked, and on no other row', async () => {
+  const lines = await reporter();
+  const reported = rows(
+    [
+      item({ tool: 'mcp__switch__post_message' }),
+      item({ itemId: '["turn","tool-2"]' }),
+      item({ kind: 'user-message', tool: 'not a call' }),
+      item({ itemId: '["turn","tool-3"]', tool: 'x'.repeat(300) }),
+      turn('running'),
+    ].flatMap((body, index) => lines.reports(event(index + 1, body), originOf, noUsage, noKind))
+  );
+  expect(reported[0]!.tool).toBe('mcp__switch__post_message');
+  expect(reported[1]).not.toHaveProperty('tool');
+  expect(reported[2]).not.toHaveProperty('tool');
+  expect(Array.from(reported[3]!.tool!)).toHaveLength(200);
+  expect(reported[4]).not.toHaveProperty('tool');
+});
+
 it('truncates long titles and texts', async () => {
   const lines = await reporter();
   const [row] = rows(
@@ -499,4 +546,24 @@ it('reports child progress with stable placement and identity through journal re
       noKind
     )
   ).toMatchObject([{ row: { item_id: item.itemId, revision: 2, status: 'failed' } }]);
+});
+
+it("carries the turn's background work on its row", async () => {
+  const lines = await reporter();
+  const [row] = rows(
+    lines.reports(
+      event(1, {
+        ...turn('running'),
+        background: [{ taskId: 'bash-1', description: 'Watch the build', kind: 'shell' }],
+      } as ServerEvent['body']),
+      originOf,
+      noUsage,
+      noKind
+    )
+  );
+  expect(row!.background).toEqual([
+    { task_id: 'bash-1', description: 'Watch the build', kind: 'shell' },
+  ]);
+  const [plain] = rows(lines.reports(event(2, turn('running')), originOf, noUsage, noKind));
+  expect(plain).not.toHaveProperty('background');
 });

@@ -94,6 +94,11 @@ export type ChatHost = {
   ) => { members: ChatPerson[]; known: ChatPerson[] };
   /** Whether the server has group chats: mentioning people and several agents. */
   useGroupChats: (serverId: string) => boolean;
+  /**
+   * The display name of the custom connector `slug` (`custom-<8 hex>`, how its
+   * tools are named in a call), null while unknown or when `slug` is null.
+   */
+  useConnectorName: (serverId: string, slug: string | null) => string | null;
   useDarkMode: () => boolean;
   /** An agent's avatar colour, or null until it is known or when there is none. */
   useAgentAccent: (agent: ChatAgent | null, serverId: string) => string | null;

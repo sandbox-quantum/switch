@@ -156,6 +156,7 @@ _AFTER_SEVENTEENTH = (
     "f1c8a3d6b402",  # one pending secret request per agent and name
     "a4d8e2f19c3b",  # skill_blobs storage column for optional S3
     "e7a41c9d2b63",  # the index for clearing a deleted client from messages
+    "b5d2e8f1c7a4",  # session activity description, tool, tokens and background
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

@@ -17,25 +17,23 @@ def test_the_compact_status_is_one_card_and_links_nowhere():
     assert "Console" not in json.dumps(message.blocks)
 
 
-async def test_plan_keeps_tool_details_but_fallback_is_compact():
+async def test_plan_keeps_the_cards_but_fallback_is_compact():
     adapter, _ = _adapter()
     message = adapter._render_rich(TurnActivity(await _items(), _turn("running")))
     assert message.blocks[0]["type"] == "plan"
     assert len(message.blocks[0]["tasks"]) > 1
-    assert message.blocks[0]["tasks"][0] == {
-        "task_id": "switch-session",
-        "title": "Switch session",
-        "status": "in_progress",
-    }
+    turn = message.blocks[0]["tasks"][-1]
+    assert (turn["task_id"], turn["status"]) == ("switch-turn", "in_progress")
+    assert "details" not in turn
     assert len(message.text.splitlines()) == 1
 
 
-async def test_a_finished_plan_keeps_its_tools_and_stays_off_the_fallback():
+async def test_a_finished_plan_settles_and_stays_off_the_fallback():
     adapter, _ = _adapter()
     message = adapter._render_rich(TurnActivity(await _items(), _turn("completed")))
     assert message.blocks[0]["type"] == "plan"
-    assert len(message.blocks[0]["tasks"]) > 1
     assert message.blocks[0]["tasks"][0]["status"] == "complete"
+    assert all(task["status"] != "in_progress" for task in message.blocks[0]["tasks"])
     assert "Worked for" not in message.text
 
 

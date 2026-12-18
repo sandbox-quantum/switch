@@ -83,6 +83,7 @@ from switch_core.bridges.collaboration.session.renderers import (
 from switch_core.bridges.collaboration.session.renderers.slack import (
     STREAM_SLOTS,
     SlackMessage,
+    at_work,
     render_activity,
     render_activity_plan,
     render_activity_stream,
@@ -1036,6 +1037,10 @@ class SlackAdapter(PlatformAdapter):
     #: limited at 100+/min and redraws nothing, so the clock ticks in the one
     #: message without disturbing what is open in front of a reader.
     redraws_for_elapsed_time: ClassVar[bool] = True
+    #: A status is redrawn at most every ten seconds, except when more comes
+    #: to be at work (`at_work`), so a busy turn does not spend the
+    #: workspace's edits.
+    status_spacing_seconds: ClassVar[float | None] = 10.0
     supports_activity_reactions: ClassVar[bool] = True
     supports_queue_reaction: ClassVar[bool] = True
     recovers_uncertain_posts: ClassVar[bool] = True
@@ -1987,7 +1992,13 @@ class SlackAdapter(PlatformAdapter):
             activity.turn,
             elapsed_seconds=activity.elapsed_seconds,
             interrupt_turn_id=activity.interrupt_turn_id,
+            finished_order=activity.finished_order,
+            awaiting=activity.awaiting,
+            step_seconds=activity.step_seconds,
         )
+
+    def at_work(self, activity: TurnActivity) -> tuple[int, bool]:
+        return at_work(activity.items, activity.turn, activity.finished_order)
 
     async def show_status_on_post(
         self, channel_id: str, message_ref: str, activity: TurnActivity | None
@@ -2665,6 +2676,9 @@ class SlackAdapter(PlatformAdapter):
             content.turn,
             elapsed_seconds=content.elapsed_seconds,
             interrupt_turn_id=content.interrupt_turn_id,
+            finished_order=content.finished_order,
+            awaiting=content.awaiting,
+            step_seconds=content.step_seconds,
         )
         blocks = drawn.blocks
         spent = drawn.spent_control
@@ -2673,6 +2687,15 @@ class SlackAdapter(PlatformAdapter):
             # turn ending is not enough to take the stop control away. It has to
             # be written over, and only this end knows it was ever there.
             blocks = [*blocks, spent]
+        # The same for any other block the stream holds and this draw does not:
+        # the sections and control an earlier release drew further down a long
+        # turn, which a stream adopted after a restart still shows.
+        drawn_ids = {block["block_id"] for block in blocks}
+        blocks += [
+            {"type": "divider", "block_id": block_id}
+            for block_id in stream.blocks
+            if block_id not in drawn_ids
+        ]
         moved = [
             block for block in blocks if stream.blocks.get(block["block_id"]) != block
         ]
@@ -2795,6 +2818,9 @@ class SlackAdapter(PlatformAdapter):
                     content.turn,
                     elapsed_seconds=content.elapsed_seconds,
                     interrupt_turn_id=content.interrupt_turn_id,
+                    finished_order=content.finished_order,
+                    awaiting=content.awaiting,
+                    step_seconds=content.step_seconds,
                 )
                 if not content.status_only
                 else render_activity(
