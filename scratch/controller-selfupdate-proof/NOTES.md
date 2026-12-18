@@ -108,3 +108,72 @@ names releases to real devices.
 ./proof.sh selfupdate off; ./proof.sh name 0.33.4-dev.997.g84b768d; ./proof.sh selfupdate on
 ./proof.sh state; ./proof.sh clean
 ```
+
+# Step 2: the start guard, live checks
+
+Run on 18 Dec 2026 on the same sandbox and test host, against the code as
+pushed (plan revision 4.1's revert). The controller was a branch build packed
+locally with its version stamped `0.33.4-dev.100.gbranch` (in a scratch copy
+of package.json, never committed), so that published dev releases rank above
+it. It was installed afresh with `proof.sh install <tgz>`. Nobody touched the
+host in checks 1 and 2. Check 3 restarts the host on purpose.
+
+## Check 1: the exact case (`proof.sh name 0.33.4`)
+
+- 16:45:48.35 the guard is armed, `current` moves, and the branch build exits 7.
+- 16:45:53.59 0.33.4 starts. 16:45:54.09 it exits 2 on
+  "Unknown option '--workspace'".
+- 16:45:55.09 the guard reverts, with the store kept (same schema).
+  16:45:55.13 the service starts on the branch build. 16:45:55.90 it reports
+  "0.33.4 was installed but did not start (exit code 2). This device went
+  back to 0.33.4-dev.100.gbranch."
+- **About 1.0 s from the bad exit to the old release running again.**
+- The device page in the sandbox's Console says "Controller: update failed"
+  with that sentence. The screenshot is from the first run of this check, on
+  the pre-4.1 build: same flow, same message.
+
+## Check 2: the deadline, with a staged WAL write (`proof.sh name 0.33.4-dev.998.gd043cf2`)
+
+- 16:46:32.26 the guard is armed. 16:46:38.17 998 is connected to Switch.
+  It never confirms, because published releases don't know the marker.
+- 16:46:42.67 `wal-poke.sh write` stands in for a newer release moving the
+  store on. Through SQLite in WAL mode it inserts a row and raises
+  `user_version` 3 → 4.
+- 16:48:34.44 the guard reverts, 122.2 s after it was armed (120 s plus the
+  poll).
+  - It reads schema 4 > 3 and decides `restore`.
+  - It repoints `current`, puts the old set aside, renames the snapshot in,
+    and checks the result.
+  - 16:48:34.50 the service starts on the branch build. 16:48:35.25 it is
+    connected.
+- `wal-poke.sh read` afterwards: `user_version` 3, `integrity_check` ok, the
+  row gone, and the attempt saved with "did not reach Switch within 120
+  seconds", `hold: day`.
+- `store-before-revert-<attempt>/` holds `controller.db`, `-wal` and `-shm`.
+- Its `-wal` is empty. 998 was stopped cleanly and checkpointed on the way
+  out, so the old file itself holds the poke. The case of a killed release
+  with a full `-wal` beside the file is covered by unit tests, not live.
+
+## Check 3: a host restart inside the window (`proof.sh name 0.33.4-dev.997.g84b768d`)
+
+- 16:49:26.18 the guard is armed. 16:49:32.16 997 is connected.
+- 16:49:41.44 `docker restart spike1-host-opus` (systemd shuts down and
+  boots again).
+- 16:49:42.71 at boot, the guard unit and the service start together. The
+  guard is `Type=simple` and doesn't hold either up. 16:49:43.68 997 is
+  connected again.
+- 16:51:44.43 the guard reverts, 121.7 s after its own start at boot, which is
+  138 s after it was first armed. So the window started again from the guard's
+  start, not from the marker's `at`.
+- 16:51:45.81 the branch build is connected and reports why.
+- Afterwards the guard unit file is gone, along with the marker and the
+  snapshot.
+
+## Not run live
+
+- The good case, a new release that confirms, can't run yet: the target must
+  be a signed release that has the guard. Unit tests cover it (the confirm
+  path, and that no offer is taken before it).
+- Three restarts beyond the hand-over, a person stopping the service, and a
+  kill of the guard partway through a revert: unit tests only. The revert is
+  killed after each of its eight steps and run again.

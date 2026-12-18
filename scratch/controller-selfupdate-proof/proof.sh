@@ -10,7 +10,8 @@
 # "host" runs over SSH as an ordinary user, as Console's would.
 #
 #   ./proof.sh host            build and start the test host
-#   ./proof.sh install         install OLD by hand, enroll, install-service
+#   ./proof.sh install [V|F]   install OLD (or release V, or local tgz F) by hand, enroll, install-service
+#   ./proof.sh reset           remove the controller from the host
 #   ./proof.sh name VER [SHA]  make the server name release VER (SHA overrides its hash)
 #   ./proof.sh unname          make the server name no release
 #   ./proof.sh watch           follow the controller's version and journal
@@ -65,21 +66,30 @@ enrollment_code() {
     python3 -c 'import json,sys; print(json.load(sys.stdin)["code"])'
 }
 
+# install [VERSION | FILE.tgz]: a published release (default OLD), or a
+# locally packed build such as a branch build stamped with a scratch version.
 install() {
-  local url sha code
-  url=$(url_of "$OLD"); sha=$(sha_of "$OLD"); code=$(enrollment_code)
-  echo "$(ts) install $OLD into $BASE/package-$OLD"
+  local what=${1:-$OLD} code tgz version
+  code=$(enrollment_code)
+  tgz=/tmp/controller.tgz
+  if [ -f "$what" ]; then
+    version=$(basename "$what" .tgz); version=${version#switch-agent-controller-}
+    docker cp "$what" "$HOST:$tgz"
+  else
+    version=$what
+    docker exec "$HOST" curl -fsSL -o "$tgz" "$(url_of "$version")"
+    echo "$(sha_of "$version")  $tgz" | docker exec -i "$HOST" sha256sum -c --quiet
+  fi
+  docker exec "$HOST" chmod 644 "$tgz"
+  echo "$(ts) install $version into $BASE/package-$version"
   # Console's step 5 (install-release, not built yet) would download, check the
   # hash and the signature, then npm install with no scripts. By hand: the same
   # minus the signature check, which the controller's own updater does later.
   on_host bash -s <<EOF
 set -euo pipefail
-base=$BASE; pkg=\$base/package-$OLD; tmp=\$(mktemp -d)
+base=$BASE; pkg=\$base/package-$version
 mkdir -p "\$base"
-curl -fsSL -o "\$tmp/c.tgz" "$url"
-echo "$sha  \$tmp/c.tgz" | sha256sum -c --quiet
-npm install --global --ignore-scripts --prefix "\$pkg" "\$tmp/c.tgz" >/dev/null 2>&1
-rm -rf "\$tmp"
+npm install --global --ignore-scripts --prefix "\$pkg" "$tgz" >/dev/null 2>&1
 cli=\$pkg/lib/node_modules/switch-agent-controller/cli.mjs
 echo "installed: \$(node "\$cli" --version)"
 echo "\$(date -u +%T) enroll"
@@ -90,6 +100,21 @@ echo "\$(date -u +%T) install-service"
 node "\$cli" install-service --data-dir "\$placed"
 EOF
   state
+}
+
+# Removes the controller from the host (service, releases, data folder), to install afresh.
+reset() {
+  on_host bash -s <<EOF
+base=$BASE
+placed=\$(sed -n 's/^Data: //p' "\$base/enroll.out" 2>/dev/null)
+cli=\$placed/releases/current/lib/node_modules/switch-agent-controller/cli.mjs
+[ -n "\$placed" ] && [ -f "\$cli" ] && node "\$cli" uninstall-service --data-dir "\$placed"
+for unit in \$(systemctl --user list-unit-files --plain --no-legend 'switch-agent-controller-*' | awk '{print \$1}'); do
+  systemctl --user disable --now "\$unit"; rm -f ~/.config/systemd/user/"\$unit"
+done
+systemctl --user daemon-reload; systemctl --user reset-failed
+rm -rf "\$base"
+EOF
 }
 
 # Sets the release in the sandbox's env file and recreates the desktop so
