@@ -109,6 +109,7 @@ def _bridge(
         _client_lifecycle=SimpleNamespace(get=lambda _id: human_actor),
         _room_service=SimpleNamespace(ensure_client_in_room=_ensure_client_in_room),
         _create_human_actor=_create_human_actor,
+        _adapter=SimpleNamespace(adds_people_by_invitation=False),
     )
     bridge.created_human_actors = created
     return bridge
@@ -217,7 +218,9 @@ async def test_first_message_from_app_sender_is_relayed(
         _already_handed_in=_not_handed_in,
         _ensure_human_in_room=_ensure_human_in_room,
         _record_message_map=_record_message_map,
-        _adapter=SimpleNamespace(translate_inbound=lambda text: text),
+        _adapter=SimpleNamespace(
+            translate_inbound=lambda text: text, adds_people_by_invitation=False
+        ),
         _handle_text_answer=_no_text_answer,
         _channel_to_room={"chan-1": ("room-uuid", TRANSPORT_ROOM_ID)},
         _channel_locks={},

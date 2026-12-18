@@ -104,6 +104,11 @@ from switch_core.bridges.collaboration.webhooks import (
     BridgeWebhookService,
     create_bridge_webhook_router,
 )
+from switch_core.bridges.collaboration.whatsapp.install import WhatsAppAppInstaller
+from switch_core.bridges.collaboration.whatsapp.shared_app import WhatsAppSharedApp
+from switch_core.bridges.collaboration.whatsapp.signup import (
+    create_whatsapp_signup_router,
+)
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.budgets import enforce_awake_budgets
 from switch_core.chats.service import ChatService
@@ -1494,6 +1499,8 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             )
         )
 
+    whatsapp_installer = _official_whatsapp_app(config, installers, collab_lifecycle)
+
     install_service: MessagingInstallService | None = None
     if installers.platforms():
         assert config.messaging_public_url is not None
@@ -1648,6 +1655,11 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             create_messaging_install_router(install_service),
             tags=["messaging-installs"],
         )
+        if whatsapp_installer is not None:
+            agent_bridge_app.include_router(
+                create_whatsapp_signup_router(install_service, whatsapp_installer),
+                tags=["messaging-installs"],
+            )
     agent_bridge_app.include_router(
         create_bridge_webhook_router(
             BridgeWebhookService(
@@ -2817,6 +2829,37 @@ def build_service_broker(
         allow_non_expiring_keys=config.allow_non_expiring_keys,
         feature_flags=config.feature_flags,
     )
+
+
+def _official_whatsapp_app(
+    config: SwitchConfig,
+    installers: MessagingInstallerRegistry,
+    collab_lifecycle: CollaborationBridgeLifecycleService,
+) -> WhatsAppAppInstaller | None:
+    """Register the official WhatsApp app's installer, if this deployment has
+    the app, and hand its secret to each connection to it as it starts.
+
+    Config validation has already required all four values together, and the
+    public origin the signup page and the webhook are served from.
+    """
+    if not config.whatsapp_app_id:
+        return None
+    assert config.whatsapp_app_secret is not None
+    assert config.whatsapp_app_configuration_id is not None
+    assert config.whatsapp_app_verify_token is not None
+    assert config.messaging_public_url is not None
+    app = WhatsAppSharedApp(
+        app_id=config.whatsapp_app_id, app_secret=config.whatsapp_app_secret
+    )
+    installer = WhatsAppAppInstaller(
+        app=app,
+        configuration_id=config.whatsapp_app_configuration_id,
+        verify_token=config.whatsapp_app_verify_token,
+        public_origin=config.messaging_public_url,
+    )
+    installers.register(installer)
+    collab_lifecycle.add_bridge_starting_listener(app.attach_if_whatsapp)
+    return installer
 
 
 def _distributed_teams_app(

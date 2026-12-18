@@ -131,7 +131,11 @@ async def _announce_connection(
 
     Best effort: the binding has committed and stands either way, and a
     notice that did not post stays owed, so the bridge's start-up sweep tells
-    the channel later."""
+    the channel later. A channel joined by invitation only has nobody in it
+    yet, so it is told when the first person joins
+    (`CollaborationCore._handle_user_joined_channel`)."""
+    if collaboration_core.adapter.adds_people_by_invitation:
+        return
     try:
         await collaboration_core.announce_connection(external_channel_id)
     except Exception:
@@ -1265,7 +1269,18 @@ class RoomService:
             return []
         adapter = collaboration_core.adapter
         failures: list[dict[str, Any]] = []
-        if channel_type != "channel_private" or not adapter.private_channel_needs_owner:
+        if adapter.adds_people_by_invitation:
+            invited = await collaboration_core.invite_people(
+                room_id, [creator.external_username], [creator.external_user_id]
+            )
+            reason = invited.refused.get(creator.external_user_id)
+            if reason is not None:
+                return [
+                    {"kind": "user", "id": creator.external_username, "error": reason}
+                ]
+        elif (
+            channel_type != "channel_private" or not adapter.private_channel_needs_owner
+        ):
             failed_ids = await adapter.add_users_to_channel(
                 external_channel_id,
                 [creator.external_username],
@@ -1359,24 +1374,30 @@ class RoomService:
                 channel_type,
             )
             if user_names:
-                failures += await cls._add_users_to_channel(
+                added = await cls._add_users_to_channel(
                     collaboration_core,
+                    room_id,
                     external_channel_id,
                     user_names,
                     already_added=(
                         {creator.external_user_id} if creator is not None else ()
                     ),
                 )
+                failures += added
                 await collaboration_core.ensure_users_in_room(
-                    room_id, transport_room_id, user_names
+                    room_id,
+                    transport_room_id,
+                    cls._taken_in(collaboration_core, user_names, added),
                 )
             return failures
 
         failures = await cls._add_users_to_channel(
-            collaboration_core, external_channel_id, user_names
+            collaboration_core, room_id, external_channel_id, user_names
         )
         await collaboration_core.ensure_users_in_room(
-            room_id, transport_room_id, user_names
+            room_id,
+            transport_room_id,
+            cls._taken_in(collaboration_core, user_names, failures),
         )
         missed = {failure["id"] for failure in failures}
         if any(name not in missed for name in user_names):
@@ -1399,8 +1420,24 @@ class RoomService:
         return failures
 
     @staticmethod
+    def _taken_in(
+        collaboration_core: CollaborationCore,
+        user_names: list[str],
+        failures: list[dict[str, Any]],
+    ) -> list[str]:
+        """Of the people named for a room's channel, those to put in the room.
+        Everyone named, as the room follows who was asked for, except on a
+        platform joined by invitation (`adds_people_by_invitation`): someone
+        refused an invitation is neither in the channel nor on the way."""
+        if not collaboration_core.adapter.adds_people_by_invitation:
+            return user_names
+        missed = {failure["id"] for failure in failures}
+        return [name for name in user_names if name not in missed]
+
+    @staticmethod
     async def _add_users_to_channel(
         collaboration_core: CollaborationCore,
+        room_id: str,
         external_channel_id: str,
         user_names: list[str],
         *,
@@ -1409,7 +1446,10 @@ class RoomService:
         """Add the room's people to its channel; report who did not make it.
 
         ``already_added`` holds the platform ids of anyone put in the channel
-        already (the creator of a new one), who is not asked for twice.
+        already (the creator of a new one), who is not asked for twice. On a
+        platform joined by invitation each person is invited instead
+        (`CollaborationCore.invite_people`), and a refused invitation is a
+        miss.
 
         Returns ``failed_attachments``-shaped entries, because that is what this
         is: a post-creation step that can partly fail without the room being
@@ -1434,10 +1474,23 @@ class RoomService:
         names = [name for name in resolved if resolved[name] not in already_added]
         if not names:
             return failures
+        by_id = {resolved[name]: name for name in names}
+        if collaboration_core.adapter.adds_people_by_invitation:
+            invited = await collaboration_core.invite_people(
+                room_id, names, [resolved[name] for name in names]
+            )
+            failures.extend(
+                {
+                    "kind": "user",
+                    "id": by_id.get(external_id, external_id),
+                    "error": reason,
+                }
+                for external_id, reason in invited.refused.items()
+            )
+            return failures
         failed_ids = await collaboration_core.adapter.add_users_to_channel(
             external_channel_id, names, [resolved[name] for name in names]
         )
-        by_id = {resolved[name]: name for name in names}
         failures.extend(
             {
                 "kind": "user",
@@ -2708,14 +2761,23 @@ class RoomService:
         collaboration_core = self._collab_lifecycle.get(room.bridge_id)
         if collaboration_core is None:
             raise ValueError(f"Bridge not running: {room.bridge_id}")
-        resolved = await collaboration_core.resolve_external_user_id_map(user_names)
-        unresolved = [name for name in user_names if name not in resolved]
-        resolved_names = list(resolved.keys())
-        failed_ids = await collaboration_core.adapter.add_users_to_channel(
-            room.external_channel_id, resolved_names, list(resolved.values())
-        )
-        by_id = {resolved[name]: name for name in resolved_names}
-        unresolved.extend(by_id.get(fid, fid) for fid in failed_ids)
+        if collaboration_core.adapter.adds_people_by_invitation:
+            unresolved = [
+                failure["id"]
+                for failure in await self._add_users_to_channel(
+                    collaboration_core, room.id, room.external_channel_id, user_names
+                )
+            ]
+            resolved_names = [name for name in user_names if name not in unresolved]
+        else:
+            resolved = await collaboration_core.resolve_external_user_id_map(user_names)
+            unresolved = [name for name in user_names if name not in resolved]
+            resolved_names = list(resolved.keys())
+            failed_ids = await collaboration_core.adapter.add_users_to_channel(
+                room.external_channel_id, resolved_names, list(resolved.values())
+            )
+            by_id = {resolved[name]: name for name in resolved_names}
+            unresolved.extend(by_id.get(fid, fid) for fid in failed_ids)
         people_before = await self._people_in_room(room.id)
         await collaboration_core.ensure_users_in_room(
             room.id, room.transport_room_id, resolved_names
@@ -2891,6 +2953,10 @@ class RoomService:
                 room.external_channel_id, refused
             )
             external_user_ids = [i for i in external_user_ids if i not in refused]
+            if collaboration_core.adapter.adds_people_by_invitation:
+                await collaboration_core.people_taken_out(
+                    room.id, room.external_channel_id, external_user_ids
+                )
 
         removed: list[str] = []
         with tenant_scope(room.tenant_id):

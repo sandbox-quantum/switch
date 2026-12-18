@@ -630,6 +630,8 @@ class TestCarryingAccountLinks:
 
 
 class _Adapter:
+    adds_people_by_invitation = False
+
     platform_name = "Slack"
     private_channel_needs_owner = False
     checks_channel_membership = False

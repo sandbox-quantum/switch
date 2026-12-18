@@ -82,17 +82,24 @@ from switch_core.bridges.collaboration.inbound_limits import (
     BridgeLimitReached,
     InboundLimits,
 )
+from switch_core.bridges.collaboration.invitations import (
+    INVITATION_LIFETIME,
+    ChannelInvitations,
+    Invited,
+)
 from switch_core.bridges.collaboration.link_prompts import answer_prompt
 from switch_core.bridges.collaboration.models import (
     Attachment,
     AttachmentFailure,
     ChannelInUse,
+    ChannelMembers,
     ChannelType,
     InboundAgentJoin,
     InboundAppJoin,
     InboundChannelRemoved,
     InboundCommand,
     InboundInteraction,
+    InboundJoinRequest,
     InboundMessage,
     InboundMessageDeleted,
     InboundMessageEdited,
@@ -372,6 +379,7 @@ _InboundEventT = TypeVar(
     InboundReaction,
     InboundSecretAnswer,
     InboundPostRefused,
+    InboundJoinRequest,
 )
 
 # A person posting from Switch Console, as `clients.type` names them
@@ -850,6 +858,25 @@ class CollaborationCore:
         self._max_attachment_bytes = max_attachment_bytes
         self._trust_client = trust_client
         self._platform_deletions = PlatformDeletions()
+        # For a platform joined by invitation only (`adds_people_by_invitation`).
+        self._invitations = ChannelInvitations(
+            adapter=adapter,
+            bridge_id=bridge_id,
+            bridge_tenant_id=bridge_tenant_id,
+            session_factory=session_factory,
+            external_user_store=external_user_store,
+            is_linked_member=self._is_linked_member,
+        )
+        # Set by `set_rooms_changed_signal`: tells every other process to map
+        # this bridge's rooms again, after a room here followed its channel
+        # onto a new id.
+        self._rooms_changed_signal: Callable[[], None] | None = None
+        # (channel, person) pairs this process has told about a person in a
+        # channel joined by invitation who may not post there (unlinked, or no
+        # longer a member), and about one who asked to join uninvited; once
+        # each, so a chatty person or a repeated request is not told again.
+        self._unlinked_told: set[tuple[str, str]] = set()
+        self._uninvited_told: set[tuple[str, str]] = set()
 
         self._channel_to_room: dict[str, tuple[str, str]] = {}
         self._room_to_channel: dict[tuple[str, str], str] = {}
@@ -1238,6 +1265,10 @@ class CollaborationCore:
         self._adapter.set_user_left_handler(
             self._traced("user_left", self._handle_user_left_channel)
         )
+        self._adapter.set_join_request_handler(
+            self._traced("join_request", self._handle_join_request)
+        )
+        self._adapter.set_channel_notice_handler(self._handle_channel_notice)
         self._adapter.set_member_sync_hooks(
             bridged_channels=lambda: self._channel_to_room.keys(),
             request_sync=self._resync_members_requested,
@@ -1948,6 +1979,8 @@ class CollaborationCore:
                     if index:
                         await asyncio.sleep(CONNECTION_NOTICE_SPACING_SECONDS)
                     try:
+                        if not await self._anyone_to_announce_to(channel_id):
+                            continue
                         told += await self.announce_connection(channel_id)
                     except Exception:
                         logger.warning(
@@ -1972,6 +2005,18 @@ class CollaborationCore:
                     "%s could not read which channels are owed the connection notice",
                     self._bridge_type,
                 )
+
+    async def _anyone_to_announce_to(self, channel_id: str) -> bool:
+        """Whether a channel owed the connection notice has anyone in it to
+        read it. On a platform joined by invitation, a channel nobody has
+        joined yet (or one still being made) has not, and is told when the
+        first person joins (`_announce_to_first_joiner`)."""
+        if not self._adapter.adds_people_by_invitation:
+            return True
+        room_ids = await self._room_of_channel(channel_id)
+        return room_ids is not None and await self._invitations.anyone_joined(
+            room_ids[0]
+        )
 
     async def _refresh_channel_types(self) -> None:
         """Have the adapter re-read the type of every channel this bridge's
@@ -2124,19 +2169,23 @@ class CollaborationCore:
         # they would be taken for gone and removed while still in the channel.
         with tenant_scope(tenant_id):
             async with tenant_session(self._session_factory, tenant_id) as session:
-                present = {
-                    person.external_user_id
+                people = [
+                    person
                     for person in await self._external_user_store.get_by_room(
                         session, room_id
                     )
                     if person.bridge_id == self._bridge_id
-                }
+                ]
+        present = {person.external_user_id for person in people}
         listing = await self._adapter.list_channel_members(
             channel_id, known_people=self._human_actors.keys()
         )
         if listing is None:
             await self._sync_by_asking(channel_id, room_id, tenant_id)
             return
+        if self._adapter.adds_people_by_invitation:
+            await self._line_up_invitations(room_id, transport_room_id, people, listing)
+            present -= await self._still_invited(room_id, people, listing)
         with tenant_scope(tenant_id):
             joining = [
                 (external_user_id, name)
@@ -2186,6 +2235,54 @@ class CollaborationCore:
                 added,
                 len(gone),
             )
+
+    async def _still_invited(
+        self, room_id: str, people: list[ExternalUser], listing: ChannelMembers
+    ) -> set[str]:
+        """Of a room's people, those not in its channel because they were only
+        invited, with an invitation still open: missing from the listing, but
+        not gone."""
+        waiting, _ = await self._invitations.standing(room_id, people)
+        return waiting - set(listing.members)
+
+    async def _line_up_invitations(
+        self,
+        room_id: str,
+        transport_room_id: str,
+        people: list[ExternalUser],
+        listing: ChannelMembers,
+    ) -> None:
+        """Line a channel joined by invitation up with its invitations: anyone
+        listed whose join went unreported has joined, and anyone whose
+        invitation lapsed unused is taken out of the room, which is told.
+
+        The lapsed are taken out on any complete listing, an empty one
+        included: a group nobody has joined lists nobody, and they are
+        exactly the people missing from it."""
+        waiting, lapsed = await self._invitations.standing(room_id, people)
+        listed = set(listing.members)
+        for external_user_id in sorted((waiting | lapsed) & listed):
+            await self._invitations.joined(room_id, external_user_id)
+        if not listing.complete:
+            return
+        lapsed_people = [
+            person for person in people if person.external_user_id in lapsed - listed
+        ]
+        if not lapsed_people:
+            return
+        await self._room_service.remove_people_from_room(
+            room_id, sorted(person.external_user_id for person in lapsed_people)
+        )
+        await self._invitations.forget_lapsed(room_id, lapsed_people)
+        names = ", ".join(person.external_username for person in lapsed_people)
+        days = INVITATION_LIFETIME.days
+        await self._post_channel_notice(
+            room_id,
+            transport_room_id,
+            f"Took {names} out of the room: their invitation to the "
+            f"{self._adapter.platform_name} group went unused for {days} days. "
+            "Add them to the room again to send a new one.",
+        )
 
     async def _sync_by_asking(
         self, channel_id: str, room_id: str, tenant_id: str
@@ -2495,6 +2592,11 @@ class CollaborationCore:
                 is not None
             ]
 
+    async def _is_linked_member(self, external_user_id: str) -> bool:
+        """Whether a member of the bridge's workspace has confirmed this chat
+        account (`_member_claimants`)."""
+        return bool(await self._member_claimants(external_user_id))
+
     async def _linked_member(self, external_user_id: str) -> str | None:
         """The one member of the bridge's workspace who has confirmed a chat
         account on this connection (`_member_claimants`); None for an account
@@ -2781,6 +2883,14 @@ class CollaborationCore:
             # each post on several connections, or fetches missed posts after
             # a reconnect) is not a second message. Only with a box cluster:
             # without one the inbound path is as before, with no extra read.
+            return None
+        if (
+            msg.channel_type != "lobby"
+            and self._adapter.adds_people_by_invitation
+            and await self._turned_away_from_invited_channel(
+                msg.channel_id, msg.sender_id, msg.sender_name
+            )
+        ):
             return None
         # An answer typed in words, or a word that a card is waiting. It does
         # not consume the message: the room still sees what was said.
@@ -3633,6 +3743,14 @@ class CollaborationCore:
         if cmd.command in ACCOUNT_COMMANDS:
             await self._handle_account_command(cmd)
             return
+        if (
+            cmd.channel_type != "lobby"
+            and self._adapter.adds_people_by_invitation
+            and await self._turned_away_from_invited_channel(
+                cmd.channel_id, cmd.sender_id, cmd.sender_name
+            )
+        ):
+            return
         if cmd.channel_type == "lobby":
             room_ids = await self._buddy_room_for_command(cmd)
             if room_ids is None:
@@ -3983,15 +4101,25 @@ class CollaborationCore:
                 app_joined=True,
             )
 
-    async def _handle_channel_migrated(self, old_id: str, new_id: str) -> None:
+    async def _handle_channel_migrated(self, old_id: str, new_id: str) -> bool:
         """The platform reissued a channel's id: move the room onto the new one.
+        Whether a room was bound to the old id and now follows the new one.
 
         Only the id changes — it is the same conversation, with the same people
         and the same history — so the room follows it rather than a second room
         being created beside it. Without this the room stays bound to an id
         nothing arrives from again, while sends keep working because the
         platform forwards them: the bridge looks alive and is deaf.
+
+        Any process may be the one told (a webhook reaches whichever the
+        platform calls), so every other process is told to map the bridge's
+        rooms again. On a platform joined by invitation, the room's channel
+        only now exists, so the people invited while it was being made are
+        sent their way in: read as the room moves, with its row locked, so
+        each is sent it once, here or by their own invitation
+        (`ChannelInvitations.invite`).
         """
+        waiting: list[ExternalUser] = []
         lock = self._channel_locks.setdefault(old_id, asyncio.Lock())
         async with lock:
             # Reached from the adapter's own task rather than through
@@ -4009,7 +4137,7 @@ class CollaborationCore:
                         old_id,
                         new_id,
                     )
-                    return
+                    return False
                 occupant = await self._room_store.get_by_external_channel(
                     session, self._bridge_id, new_id
                 )
@@ -4027,9 +4155,11 @@ class CollaborationCore:
                         new_id,
                         room.id,
                     )
-                    return
+                    return False
             async with tenant_session(self._session_factory, room.tenant_id) as session:
                 await self._room_store.update_external_channel(session, room.id, new_id)
+                if self._adapter.adds_people_by_invitation:
+                    waiting = await self._invitations.waiting_people(session, room.id)
                 await session.commit()
 
             self._channel_to_room.pop(old_id, None)
@@ -4043,12 +4173,262 @@ class CollaborationCore:
                 old_id,
                 new_id,
             )
+        if self._rooms_changed_signal is not None:
+            self._rooms_changed_signal()
 
-        await self._adapter.admin_message(
-            new_id,
-            "This chat has been given a new id by the platform. Its Switch room "
-            "has been moved onto it, so messages here reach the agents again.",
+        notice = self._adapter.channel_moved_notice()
+        if notice is not None:
+            await self._adapter.admin_message(new_id, notice)
+        if self._adapter.adds_people_by_invitation:
+            await self._invitations.send_way_in(new_id, waiting)
+        return True
+
+    def set_rooms_changed_signal(self, signal: Callable[[], None]) -> None:
+        """Install how every other process is told to map this bridge's
+        rooms again (`CollaborationBridgeLifecycleService.rooms_changed`)."""
+        self._rooms_changed_signal = signal
+
+    # ── Channels joined by invitation ────────────────────────────────────────
+
+    async def invite_people(
+        self,
+        room_id: str,
+        names: list[str],
+        external_user_ids: list[str],
+    ) -> Invited:
+        """Invite people into a room's channel on a platform joined by
+        invitation only (`ChannelInvitations.invite`), whichever id the
+        channel has by then. The room is told who could not be invited and
+        why, whoever asked: an agent, the dashboard or a command in the
+        room."""
+        invited = await self._invitations.invite(room_id, names, external_user_ids)
+        for external_user_id, reason in invited.unreached.items():
+            logger.warning(
+                "Invited %s into room %s's %s group, but %s",
+                external_user_id,
+                room_id,
+                self._bridge_display_name,
+                reason,
+            )
+        if not invited.refused:
+            return invited
+        room_ids = await self._room_of_channel(invited.channel_id)
+        if room_ids is None:
+            logger.error(
+                "Room %s was not told who could not be invited into its %s "
+                "group: no room is bound to channel %s",
+                room_id,
+                self._bridge_display_name,
+                invited.channel_id,
+            )
+            return invited
+        name_of = dict(zip(external_user_ids, names, strict=True))
+        lines = "\n".join(
+            f"- {name_of.get(external_user_id, external_user_id)}: {reason}"
+            for external_user_id, reason in invited.refused.items()
         )
+        await self._post_channel_notice(
+            room_ids[0],
+            room_ids[1],
+            f"Couldn't add to the {self._adapter.platform_name} group:\n{lines}",
+        )
+        return invited
+
+    async def people_taken_out(
+        self, room_id: str, channel_id: str, external_user_ids: list[str]
+    ) -> None:
+        """Record that Switch asked for these people to be taken out of a
+        room's channel joined by invitation (`ChannelInvitations.taken_out`).
+
+        Someone only invited was never in the channel, so no departure will
+        be reported for them, and the removal expected for them is dropped:
+        left waiting, it would take their own leaving after they join later
+        for Switch removing them, which the platform never undoes."""
+        joined = await self._invitations.taken_out(room_id, external_user_ids)
+        self.forget_expected_removals(
+            channel_id, [i for i in external_user_ids if i not in joined]
+        )
+
+    async def _room_of_channel(self, channel_id: str) -> tuple[str, str] | None:
+        """The room bound to a channel, read from the database when this
+        process has not mapped it: a webhook can reach a process that never
+        saw the room made."""
+        room_ids = self._channel_to_room.get(channel_id)
+        if room_ids is not None:
+            return room_ids
+        return await self._adopt_existing_room(channel_id)
+
+    async def _handle_join_request(self, request: InboundJoinRequest) -> None:
+        """Someone asked to join a channel joined by invitation: let them in
+        only when Switch invited them and their chat account is linked to a
+        member of the workspace.
+
+        Rejecting a stranger tells the room nothing (anyone holding a
+        forwarded link can ask). Rejecting a linked member who was not invited
+        tells the room once, since inviting them is then all it takes."""
+        room_ids = await self._room_of_channel(request.channel_id)
+        if room_ids is None:
+            logger.warning(
+                "Rejecting %s's request to join %s channel %s: no room is bound to it",
+                request.external_user_id,
+                self._bridge_type,
+                request.channel_id,
+            )
+            await self._answer_join(request, approve=False)
+            return
+        room_id, transport_room_id = room_ids
+        members = await self._member_claimants(request.external_user_id)
+        if not members:
+            logger.info(
+                "Rejecting %s's request to join room %s's channel: their %s "
+                "account is not linked to a member of the workspace",
+                request.external_user_id,
+                room_id,
+                self._bridge_type,
+            )
+            await self._answer_join(request, approve=False)
+            return
+        if await self._invitations.is_invited(room_id, request.external_user_id):
+            await self._answer_join(request, approve=True)
+            return
+        await self._answer_join(request, approve=False)
+        told = (request.channel_id, request.external_user_id)
+        if told in self._uninvited_told:
+            return
+        self._uninvited_told.add(told)
+        who = request.external_username or "Someone"
+        await self._post_channel_notice(
+            room_id,
+            transport_room_id,
+            f"{who} asked to join the {self._adapter.platform_name} group but "
+            "wasn't invited, so the request was turned down. Add them to the "
+            "room to let them in.",
+        )
+
+    async def _answer_join(self, request: InboundJoinRequest, *, approve: bool) -> None:
+        """Approve or reject one request to join, and tell the room when the
+        platform would not let an approved person in."""
+        failed = await self._adapter.answer_join_requests(
+            request.channel_id,
+            approve=[request.request_ref] if approve else [],
+            reject=[] if approve else [request.request_ref],
+        )
+        reason = failed.get(request.request_ref)
+        if reason is None:
+            return
+        if not approve:
+            logger.warning(
+                "%s would not reject %s's request to join %s: %s",
+                self._bridge_type,
+                request.external_user_id,
+                request.channel_id,
+                reason,
+            )
+            return
+        room_ids = await self._room_of_channel(request.channel_id)
+        if room_ids is None:
+            return
+        who = request.external_username or "Someone invited"
+        await self._post_channel_notice(
+            room_ids[0],
+            room_ids[1],
+            f"{who} asked to join the {self._adapter.platform_name} group, but "
+            f"{self._adapter.platform_name} wouldn't let them in: {reason}",
+        )
+
+    async def _announce_to_first_joiner(self, channel_id: str) -> None:
+        """Tell a channel joined by invitation that it is connected to
+        Switch, once someone is in it to read it: when made, it held nobody.
+        Told once; a notice that did not post stays owed to the next join and
+        the start-up sweep."""
+        try:
+            await self.announce_connection(channel_id)
+        except Exception:
+            logger.warning(
+                "Could not tell %s channel %s that it is connected to Switch; "
+                "trying again when someone next joins",
+                self._bridge_type,
+                channel_id,
+                exc_info=True,
+            )
+
+    async def _handle_channel_notice(self, channel_id: str, text: str) -> bool:
+        """Tell the room bound to a channel something the platform said about
+        the channel itself. Whether a room is bound to it to tell."""
+        room_ids = await self._room_of_channel(channel_id)
+        if room_ids is None:
+            return False
+        await self._post_channel_notice(room_ids[0], room_ids[1], text)
+        return True
+
+    async def _post_channel_notice(
+        self, room_id: str, transport_room_id: str, text: str
+    ) -> None:
+        tenant_id = await self._room_tenant(room_id)
+        admin = self._admin_actor(tenant_id)
+        if admin is None:
+            logger.error(
+                "Room %s was not told, as no admin client is running for tenant %s: %s",
+                room_id,
+                tenant_id,
+                text,
+            )
+            return
+        with tenant_scope(tenant_id):
+            await admin.send_admin(
+                transport_room_id,
+                text,
+                message_type=AdminMessageType.CHANNEL_NOTICE,
+                thread_root_id=None,
+            )
+
+    async def _turned_away_from_invited_channel(
+        self, channel_id: str, sender_id: str, sender_name: str
+    ) -> bool:
+        """Whether a person posting in a channel joined by invitation may not
+        post there: their chat account is no longer linked to a member of the
+        workspace (they unlinked it, or left the workspace, after joining).
+
+        Their posts are not relayed. They are told once, privately, and the
+        room once, so someone can take them out; they are not taken out here,
+        since on WhatsApp a person removed can never come back. A channel no
+        room is bound to is left to the path every post takes, which drops
+        it: there is nobody to tell."""
+        room_ids = await self._room_of_channel(channel_id)
+        if room_ids is None or await self._member_claimants(sender_id):
+            return False
+        told = (channel_id, sender_id)
+        if told in self._unlinked_told:
+            return True
+        self._unlinked_told.add(told)
+        try:
+            await self._adapter.notify_privately(
+                channel_id=channel_id,
+                channel_name=None,
+                user_id=sender_id,
+                content=(
+                    "Your messages in this group aren't reaching Switch, because "
+                    "this account isn't linked to a member of its Switch "
+                    "workspace any more. Link it again in Switch to take part."
+                ),
+                thread_root_id=None,
+            )
+        except Exception:
+            logger.warning(
+                "Could not tell %s privately that their posts in %s are not relayed",
+                sender_id,
+                channel_id,
+                exc_info=True,
+            )
+        await self._post_channel_notice(
+            room_ids[0],
+            room_ids[1],
+            f"{sender_name} is in the {self._adapter.platform_name} group but "
+            "their account isn't linked to a member of this workspace, so "
+            "their messages don't reach the room. Remove them from the room "
+            "if they shouldn't be in the group.",
+        )
+        return True
 
     # ── Taken back on the platform ───────────────────────────────────────────
 
@@ -4708,6 +5088,18 @@ class CollaborationCore:
         existing = await self._adopt_existing_room(channel_id)
         if existing is not None:
             return existing
+
+        if not self._adapter.makes_rooms_for_unknown_channels and channel_type not in (
+            "direct",
+            "lobby",
+        ):
+            logger.warning(
+                "Making no room for %s channel %s: rooms there are made from "
+                "Switch, and none is bound to this one",
+                self._bridge_display_name,
+                channel_id,
+            )
+            return None
 
         # A room another app sees this channel through holds it already: the
         # one this app was just added to takes it over, so moving a channel
@@ -6303,6 +6695,9 @@ class CollaborationCore:
             if room_ids is None:
                 return
         room_id, transport_room_id = room_ids
+        if self._adapter.adds_people_by_invitation:
+            await self._invitations.joined(room_id, join.external_user_id)
+            await self._announce_to_first_joiner(join.channel_id)
         await self._ensure_human_in_room(
             external_user_id=join.external_user_id,
             external_username=join.external_username,
@@ -6354,17 +6749,31 @@ class CollaborationCore:
 
         Someone Switch never put in the room, or a channel with no room, is
         nothing to undo. Nor is the platform asked to remove them: it just
-        said they are gone.
+        said they are gone. On a platform joined by invitation the leave can
+        reach a process that has not mapped the room yet, so the room is
+        read from the database there.
         """
-        room_ids = self._channel_to_room.get(leave.channel_id)
+        if self._adapter.adds_people_by_invitation:
+            room_ids = await self._room_of_channel(leave.channel_id)
+        else:
+            room_ids = self._channel_to_room.get(leave.channel_id)
         if room_ids is None:
             return
         room_id, _ = room_ids
-        if leave.external_user_id not in self._human_actors:
-            return
         asked, remover = self._expected_remover(
             leave.channel_id, leave.external_user_id
         )
+        if self._adapter.adds_people_by_invitation:
+            if asked or leave.removed_by_name is not None:
+                await self._invitations.removed_from_channel(
+                    room_id, leave.external_user_id
+                )
+            else:
+                await self._invitations.left(room_id, leave.external_user_id)
+        elif leave.external_user_id not in self._human_actors:
+            # A webhook can reach a process that never saw the person, so on a
+            # platform joined by invitation the room itself is asked.
+            return
         await self._room_service.remove_people_from_room(
             room_id,
             [leave.external_user_id],

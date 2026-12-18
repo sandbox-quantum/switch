@@ -18,6 +18,8 @@ from switch_core.room_service import RoomService
 
 
 class _FakeAdapter:
+    adds_people_by_invitation = False
+
     def __init__(self, *, failing_ids: list[str]) -> None:
         self._failing_ids = failing_ids
         self.calls: list[tuple[list[str], list[str]]] = []
@@ -53,6 +55,7 @@ async def _add(
     bridge = _FakeCollaborationCore(known=known, failing_ids=failing_ids)
     failures = await RoomService._add_users_to_channel(
         bridge,  # type: ignore[arg-type]
+        "room-1",
         "chan-1",
         asked_for,
         already_added=already_added,
@@ -133,6 +136,7 @@ async def test_an_unmappable_failure_id_still_gets_reported() -> None:
 
     failures = await RoomService._add_users_to_channel(
         bridge,  # type: ignore[arg-type]
+        "room-1",
         "chan-1",
         ["alice"],
     )

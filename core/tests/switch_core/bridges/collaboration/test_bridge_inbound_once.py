@@ -111,6 +111,8 @@ class _HumanActor:
 
 
 class _Adapter:
+    adds_people_by_invitation = False
+
     def translate_inbound(self, content: str) -> str:
         return content
 

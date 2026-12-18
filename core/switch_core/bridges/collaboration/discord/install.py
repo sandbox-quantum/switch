@@ -190,7 +190,7 @@ class DiscordAppInstaller(MessagingAppInstaller):
     # reachable from code that would have had to wire a Discord webhook up by
     # mistake.
 
-    async def revoke(self, *, bot_token: str) -> None:
+    async def revoke(self, *, bot_token: str, external_workspace_id: str) -> None:
         raise NotImplementedError(
             "a Discord install has no per-install token to revoke; the bot token "
             "is deployment config shared by every install"

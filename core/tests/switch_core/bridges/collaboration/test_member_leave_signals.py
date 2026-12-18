@@ -347,6 +347,7 @@ def _core(known: dict[str, str]) -> Any:
         _room_service=_RoomService(),
         _expected_removals={},
         EXPECTED_REMOVAL_SECONDS=CollaborationCore.EXPECTED_REMOVAL_SECONDS,
+        _adapter=SimpleNamespace(adds_people_by_invitation=False),
     )
     core._expected_remover = lambda channel, person: (
         CollaborationCore._expected_remover(core, channel, person)  # type: ignore[arg-type]

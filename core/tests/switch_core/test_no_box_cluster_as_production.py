@@ -132,6 +132,7 @@ async def test_the_duplicate_post_check_runs_only_with_a_box_cluster(
         _handle_text_answer=_no,
         _channel_to_room={},
         _channel_locks={},
+        _adapter=SimpleNamespace(adds_people_by_invitation=False),
     )
     msg = InboundMessage(
         channel_id="C1",

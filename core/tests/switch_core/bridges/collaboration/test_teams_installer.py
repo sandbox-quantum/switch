@@ -1013,7 +1013,7 @@ async def test_releasing_an_organisation_leaves_it_through_the_shared_app() -> N
 async def test_revoke_is_not_supported_for_a_tokenless_install() -> None:
     installer = _installer(_Microsoft())
     with pytest.raises(NotImplementedError, match="no per-install token"):
-        await installer.revoke(bot_token="irrelevant")
+        await installer.revoke(bot_token="irrelevant", external_workspace_id="T1")
 
 
 def test_an_unrecognised_refusal_is_reported_in_microsofts_own_words() -> None:

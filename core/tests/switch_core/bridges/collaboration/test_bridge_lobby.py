@@ -53,6 +53,7 @@ def _adapter_fake(directory: bool = True) -> SimpleNamespace:
         admin_message=admin_message,
         notices=notices,
         supports_directory_search=directory,
+        adds_people_by_invitation=False,
     )
     adapter.lobby_notice = lambda command: PlatformAdapter.lobby_notice(
         adapter,  # type: ignore[arg-type]
@@ -101,6 +102,7 @@ async def test_a_lobby_message_with_no_buddy_room_goes_no_further() -> None:
         _handle_text_answer=_no_text_answer,
         _channel_to_room={},
         _channel_locks={},
+        _adapter=SimpleNamespace(adds_people_by_invitation=False),
     )
 
     await CollaborationCore._handle_inbound_message(bridge, _msg("lobby"))
@@ -132,6 +134,7 @@ async def test_inbound_non_lobby_message_is_not_short_circuited() -> None:
         _handle_text_answer=_no_text_answer,
         _channel_to_room={},
         _channel_locks={},
+        _adapter=SimpleNamespace(adds_people_by_invitation=False),
     )
 
     await CollaborationCore._handle_inbound_message(bridge, _msg("channel_public"))
@@ -147,7 +150,9 @@ async def _remembering(*, directory: bool) -> list[dict[str, str]]:
         recorded.append(kwargs)
 
     bridge = SimpleNamespace(
-        _adapter=SimpleNamespace(supports_directory_search=directory),
+        _adapter=SimpleNamespace(
+            supports_directory_search=directory, adds_people_by_invitation=False
+        ),
         ensure_external_user=ensure_external_user,
     )
     await CollaborationCore._remember_lobby_sender(bridge, "U1", "alice")

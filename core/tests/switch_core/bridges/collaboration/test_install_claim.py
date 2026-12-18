@@ -158,7 +158,7 @@ class _ClaimInstaller(MessagingAppInstaller):
     async def redeem(self, *, code: str, redirect_uri: str) -> InstallGrant:
         raise AssertionError("a claim-based platform has no code to redeem")
 
-    async def revoke(self, *, bot_token: str) -> None:
+    async def revoke(self, *, bot_token: str, external_workspace_id: str) -> None:
         raise AssertionError("a claim-based install holds no token to revoke")
 
     async def verify_webhook(

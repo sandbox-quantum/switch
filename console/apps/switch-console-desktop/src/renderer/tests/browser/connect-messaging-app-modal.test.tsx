@@ -200,6 +200,43 @@ describe('the connect-messaging-app dialog', () => {
     expect(messagingAppInstalled).toHaveBeenCalledWith({ workspaceId: 'ws-1', bridgeId: 'b-new' });
   });
 
+  it('opens the server’s WhatsApp signup page where it offers its official WhatsApp app', async () => {
+    listBridgeTypes.mockResolvedValue([
+      {
+        key: 'whatsapp',
+        displayName: 'WhatsApp',
+        fields: [],
+        channelCreationSupported: false,
+        directorySearchSupported: false,
+        receivesWebhooks: true,
+        publicAddress: true,
+      },
+    ]);
+    listMessagingApps.mockResolvedValue({ installable: ['whatsapp'], claimable: [] });
+    beginMessagingAppInstall.mockResolvedValue(
+      'https://switch.example/messaging/whatsapp/signup?state=s'
+    );
+    listBridges.mockResolvedValueOnce([]).mockResolvedValue([bridge('b-wa', 'whatsapp')]);
+    const el = await render();
+
+    await act(async () => button(el, 'Connect WhatsApp').click());
+    await settle();
+
+    expect(beginMessagingAppInstall).toHaveBeenCalledWith({
+      workspaceId: 'ws-1',
+      platform: 'whatsapp',
+    });
+    expect(openExternalUrl).toHaveBeenCalledWith(
+      'https://switch.example/messaging/whatsapp/signup?state=s',
+      'Could not open WhatsApp'
+    );
+    expect(onSuccess).toHaveBeenCalledWith({
+      bridgeId: 'b-wa',
+      displayName: 'whatsapp b-wa',
+      directorySearchSupported: false,
+    });
+  });
+
   it('keeps waiting while only connections that already existed are listed', async () => {
     const el = await render();
 

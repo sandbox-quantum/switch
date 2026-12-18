@@ -52,6 +52,8 @@ class _HumanActor:
 
 
 class _Adapter:
+    adds_people_by_invitation = False
+
     platform_name = "Telegram"
     private_notice_delivery = "in_channel"
 

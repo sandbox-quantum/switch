@@ -384,13 +384,18 @@ class MessagingAppInstaller(ABC):
         """
 
     @abstractmethod
-    async def revoke(self, *, bot_token: str) -> None:
+    async def revoke(self, *, bot_token: str, external_workspace_id: str) -> None:
         """Tell the platform the credential it granted us is finished with.
 
         Called when an operator disconnects an install. Deleting our copy is
         not the same act: the token stays valid at the platform, so a dump
         taken before the disconnect would still hold a working key into a
         customer's workspace. This is the half only the platform can do.
+
+        `external_workspace_id` names the workspace the token was granted
+        for, for a platform where letting go is an act on the workspace made
+        with the token: WhatsApp's is unsubscribing the app from the business
+        account, since Meta offers no call that revokes a business's token.
 
         **A token the platform already considers dead is a success, not a
         failure.** The common reason to be disconnecting at all is that the

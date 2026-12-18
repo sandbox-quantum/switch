@@ -61,6 +61,8 @@ class _Reached(Exception):
 
 
 class _Adapter:
+    adds_people_by_invitation = False
+
     platform_name = "Teams"
 
     def __init__(

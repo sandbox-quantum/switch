@@ -219,6 +219,9 @@ class _CollabLifecycle:
     def receives_webhooks(self, bridge_type: str) -> bool:
         return False
 
+    def receives_own_webhooks(self, bridge_type: str, connection_config: Any) -> bool:
+        return self.receives_webhooks(bridge_type)
+
     def webhook_url(self, bridge_id: str, bridge_type: str) -> str | None:
         return None
 

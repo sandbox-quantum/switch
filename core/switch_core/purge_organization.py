@@ -100,6 +100,8 @@ from switch_core.bridges.collaboration.telegram.app_client import (
     initialize_bot,
 )
 from switch_core.bridges.collaboration.telegram.install import TelegramAppInstaller
+from switch_core.bridges.collaboration.whatsapp.install import WhatsAppAppInstaller
+from switch_core.bridges.collaboration.whatsapp.shared_app import WhatsAppSharedApp
 from switch_core.config import SwitchConfig
 from switch_core.connections.organization_apps import OrganizationApps
 from switch_core.connections.registry import ClientRegistration
@@ -198,6 +200,22 @@ async def messaging_installers(config: SwitchConfig) -> MessagingInstallerRegist
                     feature_flags=config.feature_flags,
                 ),
                 webhook_secret=config.telegram_app_webhook_secret,
+            )
+        )
+    if config.whatsapp_app_id:
+        assert config.whatsapp_app_secret is not None
+        assert config.whatsapp_app_configuration_id is not None
+        assert config.whatsapp_app_verify_token is not None
+        assert config.messaging_public_url is not None
+        installers.register(
+            WhatsAppAppInstaller(
+                app=WhatsAppSharedApp(
+                    app_id=config.whatsapp_app_id,
+                    app_secret=config.whatsapp_app_secret,
+                ),
+                configuration_id=config.whatsapp_app_configuration_id,
+                verify_token=config.whatsapp_app_verify_token,
+                public_origin=config.messaging_public_url,
             )
         )
     return installers

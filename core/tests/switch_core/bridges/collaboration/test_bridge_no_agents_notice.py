@@ -47,6 +47,8 @@ def _fake_bridge(  # noqa: ANN202
     )
 
     class _Adapter:
+        makes_rooms_for_unknown_channels = True
+
         def invite_may_follow_the_add(self) -> bool:
             return invite_follows_add
 

@@ -96,6 +96,9 @@ async def _core(
 ) -> CollaborationCore:
     bridge_id, tenant_id = await _bridge_with_one_person_and_room(session_factory)
     core = CollaborationCore.__new__(CollaborationCore)
+    core._adapter = SimpleNamespace(  # type: ignore[assignment]
+        adds_people_by_invitation=False, makes_rooms_for_unknown_channels=True
+    )
     core._bridge_id = bridge_id
     core._bridge_tenant_id = tenant_id
     core._session_factory = session_factory
@@ -147,6 +150,7 @@ async def test_a_message_the_limit_stops_is_told_to_its_sender() -> None:
         _channel_locks={},
         _create_room_for_channel=AsyncMock(side_effect=reached),
         _tell_limit_reached=AsyncMock(),
+        _adapter=SimpleNamespace(adds_people_by_invitation=False),
     )
     msg = InboundMessage(
         channel_id="C2",
@@ -175,7 +179,9 @@ def _command(channel_type: str = "channel_public") -> InboundCommand:
 
 async def test_a_command_in_a_new_channel_past_the_room_limit_is_answered() -> None:
     reached = BridgeLimitReached("at the room limit")
-    adapter = SimpleNamespace(answer_command=AsyncMock())
+    adapter = SimpleNamespace(
+        answer_command=AsyncMock(), adds_people_by_invitation=False
+    )
     bridge = SimpleNamespace(
         _adapter=adapter,
         _channel_to_room={},
@@ -196,7 +202,9 @@ async def test_a_command_in_a_new_channel_past_the_room_limit_is_answered() -> N
 
 async def test_a_command_from_a_new_person_past_the_people_limit_is_answered() -> None:
     reached = BridgeLimitReached("at the people limit")
-    adapter = SimpleNamespace(answer_command=AsyncMock())
+    adapter = SimpleNamespace(
+        answer_command=AsyncMock(), adds_people_by_invitation=False
+    )
     bridge = SimpleNamespace(
         _adapter=adapter,
         _channel_to_room={"C2": ("room-2", "!room-2:s")},
@@ -222,6 +230,7 @@ def _lobby_bridge(reached: BridgeLimitReached) -> SimpleNamespace:
         supports_directory_search=False,
         admin_message=AsyncMock(),
         answer_command=AsyncMock(),
+        adds_people_by_invitation=False,
     )
     bridge = SimpleNamespace(
         _adapter=adapter,
@@ -271,7 +280,10 @@ async def test_a_new_persons_direct_command_past_the_people_limit_is_answered() 
 
 
 def _edit_bridge() -> SimpleNamespace:
-    return SimpleNamespace(_post_sender_notice=AsyncMock())
+    return SimpleNamespace(
+        _post_sender_notice=AsyncMock(),
+        _adapter=SimpleNamespace(adds_people_by_invitation=False),
+    )
 
 
 def _edit() -> InboundMessageEdited:
@@ -324,7 +336,9 @@ async def test_an_edit_refused_after_a_message_got_through_is_told_again() -> No
         _channel_to_room={"C1": ("room-1", "!room-1:s")},
         _repair_placeholder_username=AsyncMock(),
         _ensure_human_in_room=AsyncMock(return_value=actor),
-        _adapter=SimpleNamespace(translate_inbound=lambda content: content),
+        _adapter=SimpleNamespace(
+            translate_inbound=lambda content: content, adds_people_by_invitation=False
+        ),
         _room_tenant=AsyncMock(side_effect=_Stop),
     )
     message = InboundMessage(

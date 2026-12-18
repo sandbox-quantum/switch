@@ -223,6 +223,13 @@ secrets:
   telegramAppBotToken: ""
   telegramAppWebhookSecret: ""
 
+  # Official WhatsApp app (required when switchCore.whatsappApp.enabled). The
+  # app secret signs every webhook Meta sends and proves Switch's Graph calls;
+  # the verify token is any random string, entered in the Meta app's webhook
+  # settings beside the callback URL.
+  whatsappAppSecret: ""
+  whatsappAppVerifyToken: ""
+
 # ── Switch Core (FastAPI) ─────────────────────────────────────────────────────
 switchCore:
   # The GitHub App and Google's client below are optional: the server's
@@ -962,6 +969,25 @@ switchCore:
   # secrets.telegramAppWebhookSecret.
   telegramApp:
     enabled: false
+
+  # The official WhatsApp app: one Meta app, a Tech Provider, whose Embedded
+  # Signup a customer completes from Switch to connect their business number,
+  # never seeing a token; as opposed to a Meta app of their own whose
+  # credentials an operator pastes in.
+  #
+  # The signup page is served at <switchCore.messagingPublicUrl>/messaging/whatsapp/signup,
+  # so that origin's domain must be on the app's Facebook Login for Business
+  # allowed domains, and Meta delivers every webhook to
+  # <switchCore.messagingPublicUrl>/messaging/whatsapp/events; add /messaging
+  # to ingress.agentApiPaths as well. configurationId is the Embedded Signup
+  # configuration's id, whose token must never expire. The app secret and
+  # verify token are supplied through secrets.whatsappAppSecret /
+  # secrets.whatsappAppVerifyToken. Quote the ids (or use --set-string), so
+  # they stay strings.
+  whatsappApp:
+    enabled: false
+    appId: ""
+    configurationId: ""
   # Bearer-token resolution runs before every authenticated request and agents
   # beat continuously, so a successful resolution is memoised in process for
   # this many seconds. Only successes are cached — an unknown or revoked token

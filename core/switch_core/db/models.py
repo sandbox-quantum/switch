@@ -3337,6 +3337,57 @@ class ExternalUserLinkRequest(TenantScoped, Base):
     )
 
 
+class ChannelInvitation(TenantScoped, Base):
+    """A person invited into a room's channel on a platform that lets nobody be
+    put in one (`PlatformAdapter.adds_people_by_invitation`): a WhatsApp group,
+    joined by invite link only.
+
+    The bridge approves a request to join only from someone with an open
+    invitation here, so a forwarded link lets nobody else in, and counts an
+    invited person as in the channel until `expires_at`. `joined_at` is set
+    when they join. `removed_at` is set when Switch took them out of the
+    channel: WhatsApp never lets a person removed by the business back in by
+    link, so they cannot be invited again.
+
+    Keyed by room rather than channel, so a room that moves from a placeholder
+    channel id onto the group WhatsApp made keeps its invitations.
+    """
+
+    __tablename__ = "channel_invitations"
+    __table_args__ = (
+        Index("ix_channel_invitations_tenant_id", "tenant_id"),
+        Index("ix_channel_invitations_expires_at", "expires_at"),
+        ForeignKeyConstraint(
+            ["tenant_id", "room_id"],
+            ["rooms.tenant_id", "rooms.id"],
+            name="fk_channel_invitations_room",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "external_user_id"],
+            ["external_users.tenant_id", "external_users.id"],
+            name="fk_channel_invitations_external_user",
+            ondelete="CASCADE",
+        ),
+    )
+
+    room_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    # The person's `external_users.id`, not their platform id.
+    external_user_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()"), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    joined_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    removed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
 # ── Agent Sessions ────────────────────────────────────────────────────────────
 
 

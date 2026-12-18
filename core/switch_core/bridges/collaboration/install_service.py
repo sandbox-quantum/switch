@@ -55,7 +55,7 @@ import asyncio
 import logging
 import time
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Protocol
@@ -274,7 +274,9 @@ async def let_go_at_platform(
     starting, cannot, so the installer does it. So does a claimed chat, whose
     bridge is the tenant's and is not removed with it."""
     if bot_token is not None:
-        await installer.revoke(bot_token=bot_token)
+        await installer.revoke(
+            bot_token=bot_token, external_workspace_id=external_workspace_id
+        )
     elif installer.installs_by_claim or not bridge_connected:
         await installer.release(external_workspace_id=external_workspace_id)
 
@@ -395,6 +397,46 @@ class MessagingInstallService:
         signature on `state_token` or out of the platform's own response.
         """
         installer = self._installers.get(platform)
+        return await self.complete_with(
+            platform=platform,
+            state_token=state_token,
+            redeem=lambda: installer.redeem(
+                code=code, redirect_uri=self._redirect_uri(platform)
+            ),
+        )
+
+    def check_state(self, *, platform: str, state_token: str) -> None:
+        """Refuse a state this deployment did not sign for `platform`, without
+        spending it.
+
+        For a page that carries the state through a flow of the platform's own
+        before anything is redeemed (WhatsApp's Embedded Signup), so a link
+        that could never complete is refused before the customer goes through
+        the flow, not after.
+        """
+        state = verify(state_token, keyring=self._keyring)
+        if state.platform != platform:
+            raise InstallPlatformMismatch(
+                f"an install state for {state.platform} was presented to the "
+                f"{platform} install"
+            )
+
+    async def complete_with(
+        self,
+        *,
+        platform: str,
+        state_token: str,
+        redeem: Callable[[], Awaitable[InstallGrant]],
+    ) -> MessagingInstall:
+        """`complete`, with the exchange for a credential given by the caller.
+
+        For a platform whose code arrives with more than an OAuth callback
+        carries: WhatsApp's Embedded Signup hands the code to a page of ours
+        together with the business account and number the customer chose, and
+        the exchange needs all three. `redeem` runs after the state is spent,
+        so a replayed state never reaches the platform.
+        """
+        installer = self._installers.get(platform)
         state = verify(state_token, keyring=self._keyring)
         if state.platform != platform:
             raise InstallPlatformMismatch(
@@ -405,9 +447,7 @@ class MessagingInstallService:
         with tenant_scope(state.tenant_id):
             burnt = await self._burn(state)
 
-            grant = await installer.redeem(
-                code=code, redirect_uri=self._redirect_uri(platform)
-            )
+            grant = await redeem()
 
             if grant.bot_token is None:
                 refreshed = await self._refresh_own_install(

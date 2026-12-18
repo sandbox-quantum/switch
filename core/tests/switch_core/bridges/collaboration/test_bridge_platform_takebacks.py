@@ -766,6 +766,12 @@ def test_the_handlers_are_installed_before_the_adapter_starts() -> None:
         def set_post_refused_handler(self, handler: Any) -> None:
             installed["on_post_refused"] = handler
 
+        def set_join_request_handler(self, handler: Any) -> None:
+            installed["on_join_request"] = handler
+
+        def set_channel_notice_handler(self, handler: Any) -> None:
+            installed["on_channel_notice"] = handler
+
         async def start(self, **kwargs: Any) -> None:
             started.append("started")
             assert set(installed) == {
@@ -776,6 +782,8 @@ def test_the_handlers_are_installed_before_the_adapter_starts() -> None:
                 "on_channel_removed",
                 "on_reaction",
                 "on_post_refused",
+                "on_join_request",
+                "on_channel_notice",
             }
 
     core = CollaborationCore.__new__(CollaborationCore)
@@ -794,6 +802,7 @@ def test_the_handlers_are_installed_before_the_adapter_starts() -> None:
     assert started == ["started"]
     assert installed["on_channel_migrated"] == core._handle_channel_migrated
     assert installed["agent_presentation"] == core._agent_presentation
+    assert installed["on_channel_notice"] == core._handle_channel_notice
     assert set(installed) == {
         "on_channel_migrated",
         "agent_presentation",
@@ -802,4 +811,6 @@ def test_the_handlers_are_installed_before_the_adapter_starts() -> None:
         "on_channel_removed",
         "on_reaction",
         "on_post_refused",
+        "on_join_request",
+        "on_channel_notice",
     }

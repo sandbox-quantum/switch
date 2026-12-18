@@ -37,7 +37,6 @@ from switch_core.bridges.collaboration.install import (
 from switch_core.bridges.collaboration.models import (
     BridgeCredentialError,
     BridgeOperationError,
-    ChannelCreationUnsupported,
     InboundCommand,
     InboundMessage,
     InboundMessageDeleted,
@@ -79,6 +78,7 @@ PHONE_NUMBER_ID = "106540352242922"
 BUSINESS_NUMBER = "15550783881"
 PERSON = "16505551234"
 PERSON_ID = "US.13491208655302741918"
+GROUP_ID = "Y2FwaV9ncm91cDoxNzA1NTU1MDEzOToxMjAzNjM0MDQ2OTQyMzM4MjAZD"
 CONFIG = {
     "access_token": "EAAtest-token",
     "app_id": APP_ID,
@@ -345,10 +345,15 @@ class TestTheAdapterDeclaresItself:
 
     def test_what_whatsapp_cannot_do_is_declared(self) -> None:
         assert WhatsAppAdapter.receives_webhooks is True
-        assert WhatsAppAdapter.supports_channel_creation is False
         assert WhatsAppAdapter.supports_directory_search is False
         assert WhatsAppAdapter.renders_custom_url_schemes is False
-        assert WhatsAppAdapter.supports_private_channels is False
+
+    def test_a_room_made_from_switch_is_an_invite_only_group(self) -> None:
+        assert WhatsAppAdapter.supports_channel_creation is True
+        assert WhatsAppAdapter.supports_private_channels is True
+        assert WhatsAppAdapter.adds_people_by_invitation is True
+        assert WhatsAppAdapter.channel_member_limit == 8
+        assert WhatsAppAdapter.makes_rooms_for_unknown_channels is False
 
     def test_it_is_the_one_platform_that_cannot_edit(self) -> None:
         assert [p.key for p in PLATFORMS if not p.adapter.edits_messages] == [
@@ -1396,13 +1401,25 @@ class TestInboundMessages:
 
         assert order == ["message wamid.in9", "refused wamid.out2"]
 
-    async def test_a_group_message_is_ignored(
+    async def test_a_group_message_is_its_groups_not_the_senders_chat(
         self, adapter: WhatsAppAdapter, heard: Heard
     ) -> None:
-        await deliver(
-            adapter, text("wamid.g1", "hi all", group_id="120363000000000000")
+        await deliver(adapter, text("wamid.g1", "hi all", group_id=GROUP_ID))
+        (message,) = heard.messages
+        assert message.channel_id == GROUP_ID
+        assert message.channel_type == "channel_private"
+        assert message.sender_id == PERSON_ID
+        assert message.channel_name is None
+
+    async def test_a_command_in_a_group_is_the_groups(
+        self, adapter: WhatsAppAdapter, heard: Heard
+    ) -> None:
+        await deliver(adapter, text("wamid.g2", "!help", group_id=GROUP_ID))
+        (command,) = heard.commands
+        assert (command.channel_id, command.channel_type) == (
+            GROUP_ID,
+            "channel_private",
         )
-        assert heard.messages == []
 
     async def test_a_reaction_is_counted_not_relayed_as_a_message(
         self, adapter: WhatsAppAdapter, heard: Heard
@@ -2422,13 +2439,9 @@ class TestWorkingState:
 
 
 class TestChannels:
-    async def test_whatsapp_chats_are_one_to_one_and_cannot_be_created(
-        self, adapter: WhatsAppAdapter
-    ) -> None:
+    async def test_a_persons_chat_is_the_lobby(self, adapter: WhatsAppAdapter) -> None:
         assert await adapter.get_channel_type(PERSON_ID) == "lobby"
         assert await adapter.get_channel_agent_names(PERSON_ID) == []
-        with pytest.raises(ChannelCreationUnsupported):
-            await adapter.create_channel("room", "topic")
 
     async def test_nobody_else_can_be_added_and_they_are_named(
         self, adapter: WhatsAppAdapter

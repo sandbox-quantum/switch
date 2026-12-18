@@ -105,6 +105,7 @@ WORKSPACE_TABLES: dict[str, Handling] = {
     "bridge_message_map": "deleted",
     "card_answers": "deleted",
     "channel_connection_notices": "deleted",
+    "channel_invitations": "deleted",
     "chat_hidden": "deleted",
     "chat_reads": "deleted",
     "chat_operations": "deleted",

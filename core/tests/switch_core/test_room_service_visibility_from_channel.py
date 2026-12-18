@@ -36,6 +36,8 @@ pytestmark = pytest.mark.no_ambient_tenant
 class _Adapter(_RecordingAdapter):
     """Reports whatever type the test gives an existing channel."""
 
+    adds_people_by_invitation = False
+
     checks_channel_membership = False
 
     def __init__(self, calls: list[str], existing_type: str) -> None:

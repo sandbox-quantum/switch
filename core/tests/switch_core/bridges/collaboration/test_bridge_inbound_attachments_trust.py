@@ -88,6 +88,8 @@ class _FakeAdapter:
     """A platform with no private route, so every notice is posted in the
     channel, where these tests read it."""
 
+    adds_people_by_invitation = False
+
     platform_name = "Fake"
     private_notice_delivery = "in_channel"
 

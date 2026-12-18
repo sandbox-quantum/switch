@@ -34,6 +34,7 @@ from switch_core.bridges.collaboration.models import (
     Attachment,
     BridgeErrorKind,
     BridgeInstallLink,
+    BridgeOperationError,
     ChannelCreationUnsupported,
     ChannelMembers,
     ChannelRetirement,
@@ -48,6 +49,7 @@ from switch_core.bridges.collaboration.models import (
     InboundChannelRemoved,
     InboundCommand,
     InboundInteraction,
+    InboundJoinRequest,
     InboundMessage,
     InboundMessageDeleted,
     InboundMessageEdited,
@@ -906,6 +908,30 @@ class PlatformAdapter(ABC):
     #: private channel by id, since nobody else can be shown to be in it.
     checks_channel_membership: ClassVar[bool] = False
 
+    #: Whether adding a person to a channel only invites them: the platform
+    #: lets nobody be put in a channel, so the person is sent a way in and
+    #: asks to join, and the bridge approves the request
+    #: (`report_join_request`). True on WhatsApp, whose groups are joined by
+    #: invite link alone. Switch then records each invitation
+    #: (`channel_invitations`), approves only the people it invited, and
+    #: counts someone invited and not yet joined as in the channel until the
+    #: invitation lapses.
+    adds_people_by_invitation: ClassVar[bool] = False
+
+    #: The most people a channel here can hold, not counting the app itself,
+    #: or None where the platform sets no limit Switch has to keep to. Held
+    #: to when people are invited (`adds_people_by_invitation`): eight on
+    #: WhatsApp, whose groups refuse a ninth.
+    channel_member_limit: ClassVar[int | None] = None
+
+    #: Whether a message from a channel no room is bound to makes a room for
+    #: it. False where every channel Switch should carry is one it made: a
+    #: WhatsApp group with no room is one whose room was deleted, or one
+    #: another app made on the same number, and a room made for it would
+    #: carry a conversation nobody in Switch set up. Direct chats are not
+    #: affected; they are the lobby, and make their room their own way.
+    makes_rooms_for_unknown_channels: ClassVar[bool] = True
+
     #: Whether this platform renders a link whose scheme is not http(s).
     #:
     #: False for platforms that linkify only the web schemes. It matters
@@ -1087,8 +1113,22 @@ class PlatformAdapter(ABC):
             Callable[[InboundPostRefused], Awaitable[None]] | None
         ) = None
         # Set by set_channel_migration_handler. Called with (old_id, new_id)
-        # when the platform reissues a channel's id.
-        self._on_channel_migrated: Callable[[str, str], Awaitable[None]] | None = None
+        # when the platform reissues a channel's id; answers whether a room
+        # followed.
+        self._on_channel_migrated: Callable[[str, str], Awaitable[bool]] | None = None
+        # Set by set_join_request_handler. Called when someone asks to join a
+        # channel that admits people only once approved.
+        self._on_join_request: (
+            Callable[[InboundJoinRequest], Awaitable[None]] | None
+        ) = None
+        # Set by set_channel_notice_handler. Called with (channel_id, text)
+        # for something the room bound to a channel should be told.
+        self._on_channel_notice: Callable[[str, str], Awaitable[bool]] | None = None
+        # Set by set_learned_config_persister. Stores a value the adapter
+        # learned from the platform into the bridge's connection config.
+        self._persist_learned_config: (
+            Callable[[str, object], Awaitable[None]] | None
+        ) = None
         # Set by set_channel_rename_handler. Called with (channel_id, old_name,
         # new_name) when the platform reports a change to a channel (the two
         # names are the same when it was not a rename).
@@ -1385,6 +1425,13 @@ class PlatformAdapter(ABC):
         operator who caused it.
         """
         return None
+
+    @classmethod
+    def receives_own_webhooks(cls, connection_config: Mapping[str, object]) -> bool:
+        """Whether this connection's events arrive on the address of its own
+        that the operator gives the platform. A connection to an app the
+        deployment owns may be delivered to that app's one address instead."""
+        return cls.receives_webhooks
 
     @classmethod
     def editable_config_keys(
@@ -3039,16 +3086,119 @@ class PlatformAdapter(ABC):
         self.webhook_url = url
 
     def set_channel_migration_handler(
-        self, handler: Callable[[str, str], Awaitable[None]]
+        self, handler: Callable[[str, str], Awaitable[bool]]
     ) -> None:
         """Install the callback an adapter calls when the platform reissues a
-        channel's id, so the room bound to the old one follows it.
+        channel's id, so the room bound to the old one follows it. It answers
+        whether a room was bound to the old id and now follows the new one.
 
         Stored for every adapter and used by those whose platform does this:
-        Telegram reissues a chat's id when a basic group becomes a supergroup.
-        The symptom without it is one-way traffic — sends still arrive, because
-        the platform forwards them, while nothing inbound matches a room again."""
+        Telegram reissues a chat's id when a basic group becomes a supergroup,
+        and WhatsApp names a group only once it has made it, so a room made
+        for one is bound to a placeholder until then. The symptom without it
+        is one-way traffic — sends still arrive, because the platform forwards
+        them, while nothing inbound matches a room again."""
         self._on_channel_migrated = handler
+
+    def channel_moved_notice(self) -> str | None:
+        """What the channel is told after its room has followed it onto a new
+        id (`set_channel_migration_handler`), or None to tell it nothing.
+
+        The base says the chat was given a new id, which is what happened on
+        Telegram. An adapter whose placeholder only ever stood for a channel
+        not made yet says nothing: nobody in the channel saw the old id."""
+        return (
+            "This chat has been given a new id by the platform. Its Switch room "
+            "has been moved onto it, so messages here reach the agents again."
+        )
+
+    def set_join_request_handler(
+        self, handler: Callable[[InboundJoinRequest], Awaitable[None]]
+    ) -> None:
+        """Install the callback for someone asking to join a channel that
+        lets people in only once approved (`adds_people_by_invitation`).
+        The bridge decides, and answers through `answer_join_requests`."""
+        self._on_join_request = handler
+
+    async def report_join_request(self, request: InboundJoinRequest) -> None:
+        """Hand a request to join a channel to the bridge, which approves it
+        only for someone Switch invited. With nobody listening the request is
+        left waiting on the platform, and said so in the log."""
+        if self._on_join_request is None:
+            logger.error(
+                "%s: no handler for %s's request to join %s, so it is left waiting",
+                type(self).__name__,
+                request.external_user_id,
+                request.channel_id,
+            )
+            return
+        await self._on_join_request(request)
+
+    async def answer_join_requests(
+        self, channel_id: str, *, approve: list[str], reject: list[str]
+    ) -> dict[str, str]:
+        """Approve and reject requests to join a channel, by their
+        `request_ref`. Returns, for each ref the platform would not act on,
+        what it said, in words for the room.
+
+        Only asked of an adapter that sets `adds_people_by_invitation`; the
+        base has no requests to answer and says so."""
+        raise BridgeOperationError(
+            f"{self.platform_name} has no requests to join a channel to answer"
+        )
+
+    async def pending_join_requests(self, channel_id: str) -> list[InboundJoinRequest]:
+        """The requests to join a channel still waiting, for approving
+        someone who asked before they were invited. None on a platform that
+        has no such requests."""
+        return []
+
+    def set_channel_notice_handler(
+        self, handler: Callable[[str, str], Awaitable[bool]]
+    ) -> None:
+        """Install the callback for something the room bound to a channel
+        should be told about the channel itself: that its invite link is
+        ready, that the platform suspended it, that someone asked to join who
+        was not invited. It answers whether a room is bound to the channel
+        to tell."""
+        self._on_channel_notice = handler
+
+    async def report_channel_notice(self, channel_id: str, text: str) -> None:
+        """Tell the room bound to `channel_id` something about its channel,
+        in words for the people in it. With nobody listening, or no room
+        bound to the channel, it is logged, since nobody else will hear it."""
+        if not await self.tell_room_of_channel(channel_id, text):
+            logger.warning(
+                "%s: %s has no room to tell: %s",
+                type(self).__name__,
+                channel_id,
+                text,
+            )
+
+    async def tell_room_of_channel(self, channel_id: str, text: str) -> bool:
+        """`report_channel_notice`, for a caller that waits for the room:
+        whether a room was bound to the channel to tell. With no handler it
+        is logged as an error and is False."""
+        if self._on_channel_notice is None:
+            logger.error(
+                "%s: no handler to tell the room of %s: %s",
+                type(self).__name__,
+                channel_id,
+                text,
+            )
+            return False
+        return await self._on_channel_notice(channel_id, text)
+
+    def set_learned_config_persister(
+        self, persist: Callable[[str, object], Awaitable[None]]
+    ) -> None:
+        """Install the callback an adapter stores something it learned from
+        the platform with, under one of the keys the lifecycle keeps as
+        learned rather than edited (`_LEARNED_CONFIG_KEYS`): kept in the
+        bridge's connection config, so every process reads it, without
+        restarting the bridge. For what a class method decides from the
+        stored config, such as `channel_creation_blocker`."""
+        self._persist_learned_config = persist
 
     def set_takeback_handlers(
         self,

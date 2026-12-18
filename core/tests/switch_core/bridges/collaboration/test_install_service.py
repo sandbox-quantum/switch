@@ -106,7 +106,7 @@ class _FakeInstaller(MessagingAppInstaller):
             platform_data=self.platform_data,
         )
 
-    async def revoke(self, *, bot_token: str) -> None:
+    async def revoke(self, *, bot_token: str, external_workspace_id: str) -> None:
         if self.revoke_error is not None:
             raise self.revoke_error
         self.revoked_tokens.append(bot_token)

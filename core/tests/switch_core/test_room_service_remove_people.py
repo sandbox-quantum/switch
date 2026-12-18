@@ -30,6 +30,8 @@ from tests.routing import router_on
 
 
 class _Adapter:
+    adds_people_by_invitation = False
+
     def __init__(self, refuses: set[str]) -> None:
         self.refuses = refuses
         self.removed: list[tuple[str, list[str]]] = []

@@ -31,6 +31,8 @@ class _Provisioning:
 
 
 class _Adapter:
+    adds_people_by_invitation = False
+
     adds_creator_to_public_channel = False
 
     def __init__(self, note: str | None) -> None:

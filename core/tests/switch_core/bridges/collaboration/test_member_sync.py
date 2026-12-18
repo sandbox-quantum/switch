@@ -31,6 +31,8 @@ BRIDGE = "bridge-1"
 
 
 class _Adapter:
+    adds_people_by_invitation = False
+
     def __init__(self, listing: ChannelMembers | None) -> None:
         self.listing = listing
         self.gone: set[str] | None = None

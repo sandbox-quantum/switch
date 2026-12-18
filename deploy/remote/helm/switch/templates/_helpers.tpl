@@ -176,6 +176,10 @@ TEAMS_APP_NOTIFICATION_PREVIOUS_PRIVATE_KEY: {{ .Values.secrets.teamsAppNotifica
 TELEGRAM_APP_BOT_TOKEN: {{ required "secrets.telegramAppBotToken is required when switchCore.telegramApp.enabled" .Values.secrets.telegramAppBotToken | b64enc | quote }}
 TELEGRAM_APP_WEBHOOK_SECRET: {{ required "secrets.telegramAppWebhookSecret is required when switchCore.telegramApp.enabled" .Values.secrets.telegramAppWebhookSecret | b64enc | quote }}
 {{- end }}
+{{- if .Values.switchCore.whatsappApp.enabled }}
+WHATSAPP_APP_SECRET: {{ required "secrets.whatsappAppSecret is required when switchCore.whatsappApp.enabled" .Values.secrets.whatsappAppSecret | b64enc | quote }}
+WHATSAPP_APP_VERIFY_TOKEN: {{ required "secrets.whatsappAppVerifyToken is required when switchCore.whatsappApp.enabled" .Values.secrets.whatsappAppVerifyToken | b64enc | quote }}
+{{- end }}
 {{- end }}
 
 {{/*
@@ -1160,7 +1164,7 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 - name: GATEWAY_UI_DIR
   value: ""
 {{- end }}
-{{- if or .Values.switchCore.slackApp.enabled .Values.switchCore.discordApp.enabled .Values.switchCore.teamsApp.enabled .Values.switchCore.telegramApp.enabled }}
+{{- if or .Values.switchCore.slackApp.enabled .Values.switchCore.discordApp.enabled .Values.switchCore.teamsApp.enabled .Values.switchCore.telegramApp.enabled .Values.switchCore.whatsappApp.enabled }}
 - name: MESSAGING_PUBLIC_URL
   value: {{ required "switchCore.messagingPublicUrl is required when a distributed messaging app is enabled" (include "switch.messagingPublicUrl" .) | quote }}
 {{- end }}
@@ -1274,6 +1278,22 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
     secretKeyRef:
       name: {{ include "switch.secretName" . }}
       key: TELEGRAM_APP_WEBHOOK_SECRET
+{{- end }}
+{{- if .Values.switchCore.whatsappApp.enabled }}
+- name: WHATSAPP_APP_ID
+  value: {{ required "switchCore.whatsappApp.appId is required when switchCore.whatsappApp.enabled" .Values.switchCore.whatsappApp.appId | quote }}
+- name: WHATSAPP_APP_CONFIGURATION_ID
+  value: {{ required "switchCore.whatsappApp.configurationId is required when switchCore.whatsappApp.enabled" .Values.switchCore.whatsappApp.configurationId | quote }}
+- name: WHATSAPP_APP_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "switch.secretName" . }}
+      key: WHATSAPP_APP_SECRET
+- name: WHATSAPP_APP_VERIFY_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "switch.secretName" . }}
+      key: WHATSAPP_APP_VERIFY_TOKEN
 {{- end }}
 {{- include "switch.skillStorageEnv" . }}
 {{- end }}

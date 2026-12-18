@@ -256,7 +256,7 @@ class TelegramAppInstaller(MessagingAppInstaller):
             "Telegram has no OAuth leg; a Telegram install is claimed from a chat"
         )
 
-    async def revoke(self, *, bot_token: str) -> None:
+    async def revoke(self, *, bot_token: str, external_workspace_id: str) -> None:
         raise MessagingInstallError(
             "a Telegram install holds no token of its own to revoke"
         )

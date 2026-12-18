@@ -124,11 +124,11 @@ STOP_GRACE_SECONDS = 5.0
 BRIDGE_CONNECTIONS = "bridge"
 
 
-# What a running bridge writes into its own config as it learns it from
-# traffic (`_persist_service_url`, `_persist_channel_team`). Not an edit: the
-# copy that learned it already uses it, and any other reads it on its next
-# start or learns it from traffic itself.
-_LEARNED_CONFIG_KEYS = frozenset({"service_url", "channel_teams"})
+# What a running bridge writes into its own config as it learns it from the
+# platform (`_persist_service_url`, `_persist_channel_team`,
+# `_persist_learned_config`). Not an edit: the copy that learned it already
+# uses it, and any other reads it on its next start or learns it itself.
+_LEARNED_CONFIG_KEYS = frozenset({"service_url", "channel_teams", "groups_eligibility"})
 
 
 def _log_refusal(bridge_id: str, exc: BridgeStartRefused, *, holder: bool) -> None:
@@ -576,6 +576,16 @@ class CollaborationBridgeLifecycleService:
         their own. False for a type nobody registered."""
         adapter_cls = self._adapter_registry.get(bridge_type)
         return adapter_cls is not None and adapter_cls.receives_webhooks
+
+    def receives_own_webhooks(
+        self, bridge_type: str, connection_config: Mapping[str, object]
+    ) -> bool:
+        """Whether this connection's events arrive on its own address
+        (`webhook_url`), the one the operator gives the platform."""
+        adapter_cls = self._adapter_registry.get(bridge_type)
+        return adapter_cls is not None and adapter_cls.receives_own_webhooks(
+            connection_config
+        )
 
     def webhook_url(self, bridge_id: str, bridge_type: str) -> str | None:
         """The address to give the platform for this connection's events, or
@@ -1443,6 +1453,11 @@ class CollaborationBridgeLifecycleService:
                     bridge_id, tenant_id, channel_id, team_id
                 )
             )
+            adapter.set_learned_config_persister(
+                lambda key, value: self._persist_learned_config(
+                    bridge_id, tenant_id, key, value
+                )
+            )
             adapter.set_default_team_writer(
                 lambda expected, team_id: self._write_default_team(
                     bridge_id, tenant_id, expected, team_id
@@ -1508,6 +1523,9 @@ class CollaborationBridgeLifecycleService:
 
             collaboration_core.set_inbound_limits(
                 InboundLimits.from_config(self._config)
+            )
+            collaboration_core.set_rooms_changed_signal(
+                lambda: self.rooms_changed(bridge_id)
             )
             if active and read_back_from is not None:
                 collaboration_core.read_back_from(read_back_from)
@@ -1634,6 +1652,22 @@ class CollaborationBridgeLifecycleService:
             await self._bridge_store.set_channel_team(
                 session, bridge_id, channel_id, team_id
             )
+            await session.commit()
+
+    async def _persist_learned_config(
+        self, bridge_id: str, tenant_id: str, key: str, value: object
+    ) -> None:
+        """Store something an adapter learned from its platform under one of
+        the learned keys, so every process reads it without the bridge
+        restarting (used by the WhatsApp adapter for whether its number may
+        make groups)."""
+        if key not in _LEARNED_CONFIG_KEYS:
+            raise ValueError(
+                f"{key!r} is not a key a bridge learns; it would restart the "
+                "bridge on every process"
+            )
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            await self._bridge_store.set_learned_config(session, bridge_id, key, value)
             await session.commit()
 
     async def _write_default_team(

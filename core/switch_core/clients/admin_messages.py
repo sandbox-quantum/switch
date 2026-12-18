@@ -204,6 +204,10 @@ class AdminMessageType(StrEnum):
     # in the room's channel, such as adding the app to a Teams private channel
     # Switch has just made.
     CHANNEL_SETUP = "channel_setup"
+    # Something the platform said about the room's channel itself, told in
+    # the room: a WhatsApp group's invite link ready, the group suspended,
+    # someone asking to join who was not invited.
+    CHANNEL_NOTICE = "channel_notice"
     # An agent asked its owner for a secret, or the owner answered it
     # (`agent_secrets/requests.py`). Names no secret and no purpose.
     AGENT_SECRET_REQUEST = "agent_secret_request"

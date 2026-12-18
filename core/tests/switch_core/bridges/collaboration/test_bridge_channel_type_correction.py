@@ -204,6 +204,12 @@ class _StartableAdapter:
     def set_post_refused_handler(self, handler: Any) -> None:
         return None
 
+    def set_join_request_handler(self, handler: Any) -> None:
+        return None
+
+    def set_channel_notice_handler(self, handler: Any) -> None:
+        return None
+
     async def start(self, **kwargs: Any) -> None:
         self.handler_set_before_start = self.channel_type_handler is not None
 
