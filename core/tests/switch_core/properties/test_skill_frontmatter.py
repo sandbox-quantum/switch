@@ -634,11 +634,12 @@ _ONCE_REFUSED = [
 # not only on the runs that draw it. The test rests on these: without this
 # list a save path with no size limit passes on every seed tried, and one that
 # lets `?` keys through passes on most.
-def _header_short_of_the_limit_by(short: int) -> str:
-    """A file whose header, `name: notes` and a filler line, is `short` bytes
-    under the header limit, with no `description` line."""
-    room = get_skill_limits().max_frontmatter_bytes - len("name: notes\nfiller: ")
-    return f"---\nname: notes\nfiller: {'y' * (room - short)}\n---\n\n# Hi\n"
+def _header_short_of_the_limit_by(short: int, described: str = "") -> str:
+    """A file whose header, `name: notes`, the `described` line if any and a
+    filler line, is `short` bytes under the header limit."""
+    lines = f"name: notes\n{described}\n" if described else "name: notes\n"
+    room = get_skill_limits().max_frontmatter_bytes - len(f"{lines}filler: ")
+    return f"---\n{lines}filler: {'y' * (room - short)}\n---\n\n# Hi\n"
 
 
 _PAST_A_LIMIT = [
@@ -652,22 +653,32 @@ _PAST_A_LIMIT = [
         "base: &base {a: 1}\ncopy: *base",
     )
 ]
-# A save that clears the description of a header without one, with the
-# header a few bytes and some tens of bytes under its limit: delivery writes a
-# description in, so what is saved has to have room for it.
-_PAST_A_LIMIT += [
-    _Save(
+
+
+# A save that clears the description, of a header without one and of one
+# whose description is empty, with the header a byte or a few and some tens of
+# bytes under its limit: delivery writes the name in as the description, so
+# what is saved has to have room for it.
+def _cleared_near_the_limit(short: int, described: str) -> _Save:
+    content = _header_short_of_the_limit_by(short, described)
+    lines = content.split("\n")[1:-4]
+    header: tuple[Entry, ...] = (("name", (lines[0],)),)
+    if described:
+        header += (("description", (lines[1],)),)
+    return _Save(
         "notes",
         "",
         False,
-        _header_short_of_the_limit_by(short),
-        header=(
-            ("name", ("name: notes",)),
-            ("other", (_header_short_of_the_limit_by(short).split("\n")[2],)),
-        ),
+        content,
+        header=(*header, ("other", (lines[-1],))),
         after_header="# Hi\n",
     )
-    for short in (5, 40)
+
+
+_PAST_A_LIMIT += [
+    _cleared_near_the_limit(short, described)
+    for short in (1, 5, 40)
+    for described in ("", 'description: ""')
 ]
 # Ordinary saves that an edit has to store, one for each way a value runs
 # over several lines: the edit replaces all of the value's lines. The test
@@ -856,12 +867,25 @@ def test_clearing_the_description_of_a_header_without_one_changes_nothing() -> N
         assert get_skill_delivery_warning_cached("notes", "", content) is None
 
 
-def test_clearing_the_description_is_refused_where_delivery_could_not_add_one() -> None:
-    """Delivery writes `description: <name>` into a header that has none. A
-    header too near its limit to hold that line is refused at the save, as
-    it would otherwise be saved and then skipped at delivery."""
-    content = _header_short_of_the_limit_by(5)
-    with pytest.raises(ValueError, match="header must be at most"):
+@pytest.mark.parametrize(
+    ("described", "short"),
+    [
+        ("", 1),
+        ('description: ""', 1),
+        # The save itself writes `description: ""` over a bare key, three
+        # bytes more, so this header has room for that and not for the name.
+        ("description:", 4),
+    ],
+)
+def test_clearing_the_description_is_refused_where_delivery_could_not_add_one(
+    described: str, short: int
+) -> None:
+    """Delivery writes `description: <name>` into a header whose description
+    is missing or empty. A header too near its limit to hold that line is
+    refused at the save, saying why, as it would otherwise be saved and then
+    skipped at delivery."""
+    content = _header_short_of_the_limit_by(short, described)
+    with pytest.raises(ValueError, match="with room for the description line agents"):
         render_skill_markdown("notes", "", content, fallback_to_frontmatter=False)
 
 

@@ -782,6 +782,22 @@ def _set_frontmatter_key_in_place(lines: list[str], key: str, value: str) -> lis
     return [*lines[:after_name], formatted, *lines[after_name:]]
 
 
+def _require_room_for_delivery(header_lines: list[str], nl: str, slug: str) -> None:
+    """A header saved with an empty description has the skill's name written
+    in as its description when it is delivered. Refuse one that would then be
+    past the header limit, rather than save a skill that is never delivered."""
+    delivered = nl.join(
+        _set_frontmatter_key_in_place(header_lines, "description", slug)
+    )
+    limit = get_skill_limits().max_frontmatter_bytes
+    if len(delivered.encode("utf-8")) > limit:
+        raise ValueError(
+            f"SKILL.md frontmatter header must be at most {limit} bytes, with room "
+            "for the description line agents are sent: with no description, "
+            "it is filled in with the skill's name"
+        )
+
+
 def render_skill_markdown(
     slug: str,
     description: str,
@@ -815,17 +831,14 @@ def render_skill_markdown(
         # A description that is not text (a list, a number, nothing at all)
         # reads as empty here, and a save that clears the description still
         # has to write over it. A header with no `description` key at all
-        # already says nothing, so a save that clears it leaves it as it is;
-        # delivery then writes one in, so that header has to fit with it.
+        # already says nothing, so a save that clears it leaves it as it is.
         if scalars.get("name") == slug and existing_desc == effective_desc:
-            kept = "description" in scalars
-            if not kept and not effective_desc and "description" not in keys:
-                delivered = _set_frontmatter_key_in_place(
-                    header_lines, "description", slug
-                )
-                _compose_and_verify_frontmatter(nl.join(delivered), expected_slug=slug)
-                kept = True
+            kept = "description" in scalars or (
+                not effective_desc and "description" not in keys
+            )
             if kept:
+                if not effective_desc:
+                    _require_room_for_delivery(header_lines, nl, slug)
                 if body:
                     return f"---{nl}{raw_header}{nl}---{nl}{nl}{body}"
                 return f"---{nl}{raw_header}{nl}---{nl}"
@@ -835,6 +848,8 @@ def render_skill_markdown(
         )
         new_header = nl.join(header_lines)
         _compose_and_verify_frontmatter(new_header, expected_slug=slug)
+        if not effective_desc:
+            _require_room_for_delivery(header_lines, nl, slug)
         if body:
             return f"---{nl}{new_header}{nl}---{nl}{nl}{body}"
         return f"---{nl}{new_header}{nl}---{nl}"
