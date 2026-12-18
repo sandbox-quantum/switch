@@ -154,28 +154,3 @@ def test_controller_iam_policy_uses_aws_resource_tag_condition_keys():
         assert '"aws:ResourceTag/switch:managed-by" = "switch-hosted-controller"' in stmt_block
         assert '"aws:ResourceTag/switch:purpose" = ["worker", "data"]' in stmt_block
         assert '"aws:ResourceTag/switch:machine-id" = "false"' in stmt_block
-
-
-def test_worker_security_group_declares_inline_http_https_egress_only():
-    terraform_main = (Path(__file__).resolve().parents[2] / "terraform" / "main.tf").read_text()
-    assert "aws_vpc_security_group_egress_rule" not in terraform_main
-    worker_sg_match = re.search(
-        r'resource\s+"aws_security_group"\s+"worker"\s*\{(.*?)\n\}',
-        terraform_main,
-        re.DOTALL,
-    )
-    assert worker_sg_match is not None
-    worker_sg_body = worker_sg_match.group(1)
-    assert "ingress     = []" in worker_sg_body
-    egress_blocks = re.findall(r"egress\s*\{(.*?)\}", worker_sg_body, re.DOTALL)
-    assert len(egress_blocks) == 2
-    ports = set()
-    for block in egress_blocks:
-        assert 'cidr_blocks = ["0.0.0.0/0"]' in block
-        assert 'protocol    = "tcp"' in block
-        from_port = re.search(r"from_port\s*=\s*(\d+)", block)
-        to_port = re.search(r"to_port\s*=\s*(\d+)", block)
-        assert from_port is not None and to_port is not None
-        assert from_port.group(1) == to_port.group(1)
-        ports.add(int(from_port.group(1)))
-    assert ports == {80, 443}

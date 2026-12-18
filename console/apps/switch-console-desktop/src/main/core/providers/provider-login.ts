@@ -29,10 +29,11 @@ function parseLoginCommand(loginCommand: string): [string, ...string[]] {
  * Runs a provider's own sign-in command on this computer, one attempt at a
  * time, relaying what it writes.
  *
- * It runs through the login shell, as the agent controller and its sessions
- * find the CLI, so the CLI signed in is the one they will use. Stdin is kept
- * open rather than closed: a command that waits for its browser round trip
- * would read a closed stdin as being cancelled.
+ * It spawns the CLI directly (never through a shell) using this process's
+ * login-shell PATH, so the CLI signed in is the one the agent controller and
+ * its sessions will use. Stdin is kept open rather than closed: a command that
+ * waits for its browser round trip would read a closed stdin as being
+ * cancelled.
  *
  * What it writes can say more than its exit code (`signInSnag`): a request
  * for a device code GitHub refused is run once more, and a sign-in that kept

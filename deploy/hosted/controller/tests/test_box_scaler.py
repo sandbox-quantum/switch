@@ -654,5 +654,3 @@ def test_core_api_observe_validates_machine_id_as_uuid():
         with pytest.raises(ValueError):
             api.observe(bad_id, "running", 3)
     assert paths == [f"/machines/{M}/observation"]
-
-
