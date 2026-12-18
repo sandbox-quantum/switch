@@ -7,7 +7,7 @@ import {
   PanelNotice,
   RoomConfiguration,
 } from '@switch-console/chat-ui/components/room-configuration-panel';
-import { type ChatSummary } from '@switch-console/chat-ui/contracts/chats';
+import { type ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { AgentAvatar, useChatHost } from '@switch-console/chat-ui/host';
 import { isConsoleGroupChatSummary } from '@switch-console/chat-ui/model/agent-conversations';
 import { Button } from '@switch-console/chat-ui/primitives/button';

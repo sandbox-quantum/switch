@@ -7,7 +7,8 @@ import { openChannelLink } from "../../data/channelLinks";
 import { ALL_OFF, AGENT_MANAGEMENT } from "../../data/featureFlags";
 import * as hooks from "../../data/hooks";
 import { fetchManagedAgents, type ManagedAgent } from "../../data/management";
-import { ChatRequestError, webChatsClient } from "../chats/webChatClient";
+import { GatewayRequestError } from "@switch-console/switch-client/client/browser-gateway";
+import { webChatsClient } from "../chats/webChatClient";
 import { bridgeDetail, linkedIdentity, pendingIdentity } from "../collaborations/testFixtures";
 import LinkAccountDialog, { LinkAccountPanel, type LinkDialogOpen } from "./LinkAccountDialog";
 
@@ -262,7 +263,7 @@ describe("LinkAccountDialog", () => {
 
     it("starts again for the account just linked when the first hand-off was for another", async () => {
       vi.mocked(webChatsClient.createChat)
-        .mockRejectedValueOnce(new ChatRequestError("http", "Linked account changed.", 409, "LINKED_ACCOUNT_CHANGED"))
+        .mockRejectedValueOnce(new GatewayRequestError("http", "Linked account changed.", 409, "LINKED_ACCOUNT_CHANGED"))
         .mockResolvedValue({ roomId: "r-43" } as Awaited<ReturnType<typeof webChatsClient.createChat>>);
       open({ app, confirm: { identityId: "acct-1", username: "ada", kind: "pending" } });
 
@@ -277,7 +278,7 @@ describe("LinkAccountDialog", () => {
 
     it("says why when the channel can't be had, and keeps the button", async () => {
       vi.mocked(webChatsClient.createChat).mockRejectedValue(
-        new ChatRequestError("http", "You have more than one account linked here.", 409, "ACCOUNTS_AMBIGUOUS"),
+        new GatewayRequestError("http", "You have more than one account linked here.", 409, "ACCOUNTS_AMBIGUOUS"),
       );
       open({ app, confirm: { identityId: "acct-1", username: "ada", kind: "pending" } });
 

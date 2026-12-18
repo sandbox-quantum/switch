@@ -10,7 +10,7 @@ import {
 } from '@switch-console/chat-ui/components/chat-actions';
 import { ChatPanel } from '@switch-console/chat-ui/components/chat-panel';
 import { ChatRow, RoomRow, UnsavedChatRow } from '@switch-console/chat-ui/components/chat-row';
-import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { useChatHost } from '@switch-console/chat-ui/host';
 import { agentConversations } from '@switch-console/chat-ui/model/agent-conversations';
 import { isConsoleDirectChatSummary } from '@switch-console/chat-ui/model/agent-conversations';

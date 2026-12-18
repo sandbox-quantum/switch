@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { directChatsFor } from "@switch-console/chat-ui/components/direct-chats";
-import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
+import type { ChatSummary } from "@switch-console/switch-client/contracts/chats";
 import { ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
 import { withChatHost } from "@switch-console/chat-ui/testing";
 import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";

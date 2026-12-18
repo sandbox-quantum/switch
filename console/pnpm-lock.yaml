@@ -39,6 +39,9 @@ importers:
       '@switch-console/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      '@switch-console/switch-client':
+        specifier: workspace:*
+        version: link:../../packages/switch-client
       '@typescript/native-preview':
         specifier: 7.0.0-dev.20260609.1
         version: 7.0.0-dev.20260609.1
@@ -402,6 +405,9 @@ importers:
       '@streamdown/mermaid':
         specifier: ^1.0.4
         version: 1.0.4(react@19.3.1)
+      '@switch-console/switch-client':
+        specifier: workspace:*
+        version: link:../switch-client
       '@tanstack/react-query':
         specifier: ^5.108.4
         version: 5.108.4(@types/react@19.3.3)(react@19.3.1)
@@ -578,6 +584,22 @@ importers:
       tsdown:
         specifier: ^0.22.2
         version: 0.22.2(@typescript/native-preview@7.0.0-dev.20260609.1)(tsx@4.23.1)(typescript@6.0.3)
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@types/node@24.13.3)(@vitest/browser-playwright@5.1.2)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(jsdom@31.0.1(@noble/hashes@2.2.0))(vite@8.4.1(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.1)(yaml@2.9.0))
+
+  packages/switch-client:
+    dependencies:
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: ^24.13.3
+        version: 24.13.3
+      '@typescript/native-preview':
+        specifier: 7.0.0-dev.20260609.1
+        version: 7.0.0-dev.20260609.1
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@24.13.3)(@vitest/browser-playwright@5.1.2)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(jsdom@31.0.1(@noble/hashes@2.2.0))(vite@8.4.1(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.1)(yaml@2.9.0))

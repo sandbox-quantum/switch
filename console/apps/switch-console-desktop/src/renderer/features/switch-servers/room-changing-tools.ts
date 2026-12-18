@@ -1,4 +1,4 @@
-import type { ChatActivityItem } from '@switch-console/chat-ui/contracts/activity';
+import type { ChatActivityItem } from '@switch-console/switch-client/contracts/activity';
 
 /**
  * The Switch tools that create rooms, rename them, archive them or change who

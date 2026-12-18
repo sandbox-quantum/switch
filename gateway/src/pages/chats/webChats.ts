@@ -1,20 +1,22 @@
-import { ChatActivityStream } from "@switch-console/chat-ui/client/activity-stream";
-import { ChatStream, defaultBackoffMs } from "@switch-console/chat-ui/client/chat-stream";
+import { ChatActivityStream } from "@switch-console/switch-client/client/activity-stream";
+import { ChatStream, defaultBackoffMs } from "@switch-console/switch-client/client/chat-stream";
+import { activityEventsPath, chatEventsPath } from "@switch-console/switch-client/client/chats-client";
 import { dropMedia } from "@switch-console/chat-ui/components/chat-attachments";
 import { directChatsFor } from "@switch-console/chat-ui/components/direct-chats";
-import { ACTIVITY_UNAVAILABLE_TEXT } from "@switch-console/chat-ui/contracts/activity";
+import { ACTIVITY_UNAVAILABLE_TEXT } from "@switch-console/switch-client/contracts/activity";
 import type {
   ChatMessage,
   ChatRemovalReason,
   ChatStreamState,
   ChatSummary,
-} from "@switch-console/chat-ui/contracts/chats";
+} from "@switch-console/switch-client/contracts/chats";
 import { AgentActivities } from "@switch-console/chat-ui/stores/chat-activity-store";
 import { ChatTitler } from "@switch-console/chat-ui/stores/chat-titler";
 import { type ChatsEvents, ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
 import type { DirectChatStarter } from "@switch-console/chat-ui/stores/direct-chat-starter";
 import { CLIENT_HEADER, CLIENT_NAME } from "../../data/gatewayFetch";
-import { ChatRequestError, callGateway, warn, webChatsClient } from "./webChatClient";
+import { GatewayRequestError } from "@switch-console/switch-client/client/browser-gateway";
+import { callGateway, warn, webChatsClient } from "./webChatClient";
 import { WEB_SERVER_ID } from "./webServer";
 
 class Channel<T> {
@@ -36,7 +38,7 @@ const setTimer = (fn: () => void, ms: number) => {
 };
 
 const isUnauthorized = (error: unknown) =>
-  error instanceof ChatRequestError && error.kind === "unauthorized";
+  error instanceof GatewayRequestError && error.kind === "unauthorized";
 
 /** Opens a live feed; any answer but a sign-in refusal is the feed's to judge. */
 async function openFeed(path: string, signal: AbortSignal): Promise<Response> {
@@ -46,7 +48,7 @@ async function openFeed(path: string, signal: AbortSignal): Promise<Response> {
     signal,
   });
   if (response.status === 401)
-    throw new ChatRequestError("unauthorized", "You are signed out.", 401, null);
+    throw new GatewayRequestError("unauthorized", "You are signed out.", 401, null);
   return response;
 }
 
@@ -101,8 +103,7 @@ export function createWebChats(identity: { userId: string; tenantId: string }): 
 
   const stream = new ChatStream({
     listChats: () => webChatsClient.listChats(),
-    open: (after, signal) =>
-      openFeed(`/chats/events${after ? `?${new URLSearchParams({ after })}` : ""}`, signal),
+    open: (after, signal) => openFeed(chatEventsPath(after, null), signal),
     isUnauthorized,
     backoffMs: defaultBackoffMs,
     setTimer,
@@ -197,7 +198,7 @@ export function createWebChats(identity: { userId: string; tenantId: string }): 
   );
 
   const activityStream = new ChatActivityStream({
-    open: (signal) => openFeed("/chats/activity/events", signal),
+    open: (signal) => openFeed(activityEventsPath(null), signal),
     isUnauthorized,
     backoffMs: defaultBackoffMs,
     setTimer,

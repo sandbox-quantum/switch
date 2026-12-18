@@ -1,6 +1,6 @@
 import { Download, FileIcon, Loader2, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import type { ChatAttachment } from '../contracts/chats';
+import type { ChatAttachment } from '@switch-console/switch-client/contracts/chats';
 import { type ChatHost, useChatHost } from '../host';
 import { attachmentFilename } from '../model/attachment-filename';
 import { failureText } from '../model/failures';

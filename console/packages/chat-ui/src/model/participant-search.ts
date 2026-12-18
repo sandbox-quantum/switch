@@ -1,4 +1,4 @@
-import { chatAgentNaming } from '../contracts/chats';
+import { chatAgentNaming } from './agent-naming';
 
 /**
  * Someone who can be put in a new room: an agent, or a person. A person from

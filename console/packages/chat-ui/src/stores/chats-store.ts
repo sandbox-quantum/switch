@@ -4,7 +4,7 @@ import type {
   ChatRemovalReason,
   ChatStreamState,
   ChatSummary,
-} from '../contracts/chats';
+} from '@switch-console/switch-client/contracts/chats';
 import { failureText } from '../model/failures';
 import { ChatTimelines, type TimelineApi } from './chat-timeline-store';
 

@@ -1,8 +1,8 @@
 import { Lock, SearchX, UserPlus } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
-import { SERVER_TOO_OLD_FOR_ACTIVITY } from '../contracts/activity';
-import type { ChatMessage, ChatSummary } from '../contracts/chats';
+import { SERVER_TOO_OLD_FOR_ACTIVITY } from '@switch-console/switch-client/contracts/activity';
+import type { ChatMessage, ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { useChatHost } from '../host';
 import { readThroughSeq } from '../model/read-progress';
 import { Button } from '../primitives/button';

@@ -1,6 +1,6 @@
 import { ChatComposer } from '@switch-console/chat-ui/components/chat-composer';
-import type { ChatApproval } from '@switch-console/chat-ui/contracts/activity';
-import type { ChatAgent } from '@switch-console/chat-ui/contracts/chats';
+import type { ChatApproval } from '@switch-console/switch-client/contracts/activity';
+import type { ChatAgent } from '@switch-console/switch-client/contracts/chats';
 import { ChatHostProvider } from '@switch-console/chat-ui/host';
 import {
   type ActivityApi,

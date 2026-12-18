@@ -6,7 +6,8 @@ import {
   type RosterPerson,
   RoomRoster,
 } from "@switch-console/chat-ui/components/room-roster";
-import { type ChatSummary, chatAgentNaming } from "@switch-console/chat-ui/contracts/chats";
+import { type ChatSummary } from "@switch-console/switch-client/contracts/chats";
+import { chatAgentNaming } from "@switch-console/chat-ui/model/agent-naming";
 import {
   agentParticipant,
   type Participant,

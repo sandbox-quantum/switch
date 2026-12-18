@@ -1,5 +1,5 @@
 import { ChatActivityBlock } from '@switch-console/chat-ui/components/chat-activity-block';
-import type { ChatActivityItem } from '@switch-console/chat-ui/contracts/activity';
+import type { ChatActivityItem } from '@switch-console/switch-client/contracts/activity';
 import { ChatHostProvider } from '@switch-console/chat-ui/host';
 import {
   type ActivityApi,

@@ -4,8 +4,8 @@ import {
   type ChatApproval,
   type RoomActivity,
   SERVER_TOO_OLD_FOR_ACTIVITY,
-} from '@switch-console/chat-ui/contracts/activity';
-import type { ChatMessage } from '@switch-console/chat-ui/contracts/chats';
+} from '@switch-console/switch-client/contracts/activity';
+import type { ChatMessage } from '@switch-console/switch-client/contracts/chats';
 import {
   bindTurns,
   foldTurnEndNotices,

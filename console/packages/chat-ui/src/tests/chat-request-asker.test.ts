@@ -2,8 +2,8 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatApprovalCard, requestAsker } from '../components/chat-approval-card';
-import type { ChatApproval } from '../contracts/activity';
-import type { ChatAgent } from '../contracts/chats';
+import type { ChatApproval } from '@switch-console/switch-client/contracts/activity';
+import type { ChatAgent } from '@switch-console/switch-client/contracts/chats';
 import { withChatHost } from '../testing';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

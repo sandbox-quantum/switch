@@ -2,7 +2,7 @@ import {
   type BuddySetupServices,
   BuddySetupCards,
 } from "@switch-console/chat-ui/components/buddy-setup-cards";
-import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
+import type { ChatSummary } from "@switch-console/switch-client/contracts/chats";
 import { useChatHost } from "@switch-console/chat-ui/host";
 import {
   type BuddyRefusal,
@@ -27,13 +27,14 @@ import { LinkAccountPanel } from "../messaging-apps/LinkAccountDialog";
 import { LINKED_PARAM } from "../messaging-apps/linkReturn";
 import { isListed } from "../../telemetry/events";
 import { report } from "../../telemetry/report";
-import { ChatRequestError, webChatsClient } from "./webChatClient";
+import { GatewayRequestError } from "@switch-console/switch-client/client/browser-gateway";
+import { webChatsClient } from "./webChatClient";
 
 /** What the person says in the Welcome chat when they choose to stay in the dashboard's chat. */
 export const WEB_BUDDY_STAY_MESSAGE = "I’ll stay here in Switch for now.";
 
 function refusalOf(cause: unknown): BuddyRefusal | null {
-  if (!(cause instanceof ChatRequestError) || !cause.apiCode) return null;
+  if (!(cause instanceof GatewayRequestError) || !cause.apiCode) return null;
   if (!REFUSAL_CODES.includes(cause.apiCode)) return null;
   return { code: cause.apiCode as BuddyRefusal["code"], message: cause.message };
 }
@@ -129,7 +130,7 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
     try {
       return await handOff(bridge, requestId, true);
     } catch (cause) {
-      if (cause instanceof ChatRequestError && cause.apiCode === "NO_SUCH_OPERATION") return null;
+      if (cause instanceof GatewayRequestError && cause.apiCode === "NO_SUCH_OPERATION") return null;
       throw cause;
     }
   };

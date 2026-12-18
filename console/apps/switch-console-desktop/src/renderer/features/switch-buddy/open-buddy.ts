@@ -1,6 +1,6 @@
 import { focusComposerWhenOpened } from '@switch-console/chat-ui/components/chat-composer';
 import { introduceChat } from '@switch-console/chat-ui/components/chat-entrance';
-import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import {
   buddyHandoffRequestId,
   buddyHandoffSpace,

@@ -3,7 +3,7 @@ import {
   addEach,
   addLabel,
 } from '@switch-console/chat-ui/components/add-participants-panel';
-import { type ChatSummary } from '@switch-console/chat-ui/contracts/chats';
+import { type ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import {
   agentParticipant,
   type Participant,

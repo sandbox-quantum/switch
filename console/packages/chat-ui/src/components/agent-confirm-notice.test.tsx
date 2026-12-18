@@ -2,7 +2,7 @@
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ChatMessage } from '../contracts/chats';
+import type { ChatMessage } from '@switch-console/switch-client/contracts/chats';
 import { ChatHostProvider } from '../host';
 import { ChatTimeline, type TimelineApi } from '../stores/chat-timeline-store';
 import { stubChatHost } from '../testing';

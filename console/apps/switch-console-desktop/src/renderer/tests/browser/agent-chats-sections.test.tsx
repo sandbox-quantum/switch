@@ -120,7 +120,7 @@ vi.mock('@switch-console/chat-ui/components/chat-panel', async (importOriginal) 
 }));
 
 import '@renderer/index.css';
-import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { chatDraftKey, unsavedChatKey } from '@switch-console/chat-ui/stores/chat-drafts';
 import { runInAction } from 'mobx';
 import { ConsoleChatHost } from '@renderer/features/chats/console-chat-host';

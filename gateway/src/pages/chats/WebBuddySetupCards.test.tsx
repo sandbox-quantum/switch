@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { platformLabel } from "../../theme/format";
-import { ChatRequestError } from "./webChatClient";
+import { GatewayRequestError } from "@switch-console/switch-client/client/browser-gateway";
 import { WEB_BUDDY_STAY_MESSAGE, WebBuddySetupCards } from "./WebBuddySetupCards";
 
 const auth = vi.hoisted(() => ({ canAdminTenant: true }));
@@ -125,7 +125,7 @@ beforeEach(() => {
   api.fetchBridges.mockResolvedValue([]);
   api.fetchMyIdentities.mockResolvedValue([]);
   client.createChat.mockRejectedValue(
-    new ChatRequestError("http", "No such operation", 404, "NO_SUCH_OPERATION"),
+    new GatewayRequestError("http", "No such operation", 404, "NO_SUCH_OPERATION"),
   );
 });
 

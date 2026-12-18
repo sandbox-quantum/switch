@@ -13,7 +13,6 @@ vi.mock("./webChatClient", () => ({
   webFailures: {},
   warn: vi.fn(),
   callGateway: vi.fn(),
-  ChatRequestError: class extends Error {},
 }));
 vi.mock("@switch-console/chat-ui/model/failures", () => ({
   configureFailures: vi.fn(),

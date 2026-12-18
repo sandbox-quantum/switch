@@ -16,7 +16,8 @@ import { openChannelLink } from "../../data/channelLinks";
 import { AGENT_MANAGEMENT } from "../../data/featureFlags";
 import { fetchManagedAgents } from "../../data/management";
 import { platformLabel } from "../../theme/format";
-import { ChatRequestError, webChatsClient } from "../chats/webChatClient";
+import { GatewayRequestError } from "@switch-console/switch-client/client/browser-gateway";
+import { webChatsClient } from "../chats/webChatClient";
 import { useAppLogos } from "./appLogos";
 
 /**
@@ -85,7 +86,7 @@ export async function buddyChannelIn(
   try {
     chat = await make(buddyHandoffRequestId(agentId, app.bridge_id));
   } catch (cause) {
-    if (!(cause instanceof ChatRequestError && cause.apiCode === "LINKED_ACCOUNT_CHANGED")) throw cause;
+    if (!(cause instanceof GatewayRequestError && cause.apiCode === "LINKED_ACCOUNT_CHANGED")) throw cause;
     chat = await make(buddyRestartedHandoffRequestId(agentId, app.bridge_id, externalUserId));
   }
   const url = (await fetchRoom(chat.roomId))?.external_channel_url ?? null;

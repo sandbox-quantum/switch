@@ -14,7 +14,7 @@ import { ChatHeaderControls, ChatHeaderTitle } from "@switch-console/chat-ui/com
 import { chatActions, ChatActionItems, type ChatRemovalContext } from "@switch-console/chat-ui/components/chat-actions";
 import { MessagingAppBanner } from "@switch-console/chat-ui/components/messaging-app-banner";
 import { NewRoomRow } from "@switch-console/chat-ui/components/new-room-row";
-import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
+import type { ChatSummary } from "@switch-console/switch-client/contracts/chats";
 import {
   type MachineRest,
   agentRestState,

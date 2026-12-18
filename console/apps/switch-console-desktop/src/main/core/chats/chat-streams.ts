@@ -1,6 +1,7 @@
-import { ChatActivityStream } from '@switch-console/chat-ui/client/activity-stream';
-import { ChatStream, defaultBackoffMs } from '@switch-console/chat-ui/client/chat-stream';
-import type { ChatStreamState } from '@switch-console/chat-ui/contracts/chats';
+import { activityEventsPath, chatEventsPath } from '@switch-console/switch-client/client/chats-client';
+import { ChatActivityStream } from '@switch-console/switch-client/client/activity-stream';
+import { ChatStream, defaultBackoffMs } from '@switch-console/switch-client/client/chat-stream';
+import type { ChatStreamState } from '@switch-console/switch-client/contracts/chats';
 import { GatewayError, gatewayRequest } from '@main/core/switch-servers/gateway-client';
 import { withWorkspaceSession } from '@main/core/workspaces/workspace-session';
 import { requireWorkspaceForServer } from '@main/core/workspaces/workspaces-store';
@@ -45,11 +46,7 @@ function makeStream(serverId: string, workspaceId: string): ChatStream {
     listChats: () => withWorkspaceSession(workspaceId, listChats),
     open: (after, signal) =>
       withWorkspaceSession(workspaceId, (server) =>
-        gatewayRequest(
-          server,
-          `/chats/events${after ? `?${new URLSearchParams({ after })}` : ''}`,
-          { authenticated: true, signal }
-        )
+        gatewayRequest(server, chatEventsPath(after, null), { authenticated: true, signal })
       ),
     isUnauthorized: (error) => error instanceof GatewayError && error.kind === 'unauthorized',
     backoffMs: defaultBackoffMs,
@@ -78,7 +75,7 @@ function makeActivityStream(serverId: string, workspaceId: string): ChatActivity
   return new ChatActivityStream({
     open: (signal) =>
       withWorkspaceSession(workspaceId, (server) =>
-        gatewayRequest(server, '/chats/activity/events', { authenticated: true, signal })
+        gatewayRequest(server, activityEventsPath(null), { authenticated: true, signal })
       ),
     isUnauthorized: (error) => error instanceof GatewayError && error.kind === 'unauthorized',
     backoffMs: defaultBackoffMs,

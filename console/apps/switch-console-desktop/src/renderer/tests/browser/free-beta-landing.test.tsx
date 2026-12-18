@@ -9,7 +9,7 @@
  * stood in for. Someone who already has a buddy lands on Home the same way.
  */
 import { ChatTimelineView } from '@switch-console/chat-ui/components/chat-timeline';
-import type { ChatMessage } from '@switch-console/chat-ui/contracts/chats';
+import type { ChatMessage } from '@switch-console/switch-client/contracts/chats';
 import { ChatTimeline, type TimelineApi } from '@switch-console/chat-ui/stores/chat-timeline-store';
 import { withChatHost } from '@switch-console/chat-ui/testing';
 import { QueryClientProvider } from '@tanstack/react-query';

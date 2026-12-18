@@ -1,6 +1,6 @@
 import { Archive, ArchiveRestore, LogOut, Pencil, Trash2 } from 'lucide-react';
 import { Fragment, type ReactNode } from 'react';
-import type { ChatSummary } from '../contracts/chats';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import type { ChatHost } from '../host';
 import { chatRemovalNavigation } from '../model/chat-removal';
 import { failureText } from '../model/failures';

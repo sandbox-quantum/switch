@@ -2,14 +2,8 @@ import { useQuery } from '@tanstack/react-query';
 import { ChevronDown, Minimize2, Plus, RotateCcw, RotateCw, SquareIcon, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useRef, useState } from 'react';
-import {
-  type ChatAgent,
-  type ChatCommand,
-  type ChatMessage,
-  chatAgentNameText,
-  chatAgentNaming,
-  requestIdOfClientTxn,
-} from '../contracts/chats';
+import { type ChatAgent, type ChatCommand, type ChatMessage, requestIdOfClientTxn } from '@switch-console/switch-client/contracts/chats';
+import { chatAgentNameText, chatAgentNaming } from '../model/agent-naming';
 import { AgentAvatar, useChatHost } from '../host';
 import { agentInitials } from '../model/agent-avatar';
 import { snippetOf } from '../model/chat-threads';

@@ -1,6 +1,6 @@
 import { observable, runInAction } from 'mobx';
 import { describe, expect, it, vi } from 'vitest';
-import type { ChatMessage, ChatSummary } from '../contracts/chats';
+import type { ChatMessage, ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { readThroughSeq } from '../model/read-progress';
 import type { TimelineApi } from '../stores/chat-timeline-store';
 import {

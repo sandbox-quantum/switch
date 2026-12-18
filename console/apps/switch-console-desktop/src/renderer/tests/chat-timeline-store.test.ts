@@ -1,4 +1,4 @@
-import type { ChatMessage } from '@switch-console/chat-ui/contracts/chats';
+import type { ChatMessage } from '@switch-console/switch-client/contracts/chats';
 import { configureFailures } from '@switch-console/chat-ui/model/failures';
 import {
   ChatTimeline,

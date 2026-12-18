@@ -5,7 +5,7 @@ import {
   type ChatMessagesPage,
   type ChatUpload,
   requestIdOfClientTxn,
-} from '../contracts/chats';
+} from '@switch-console/switch-client/contracts/chats';
 import { type ChatFailure, chatFailure } from '../model/failures';
 
 /**

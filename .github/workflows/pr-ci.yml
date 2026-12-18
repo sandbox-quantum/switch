@@ -155,9 +155,11 @@ jobs:
             gateway:
               - *shared
               - 'gateway/**'
-              # The chat UI the gateway compiles from Console's package, and
-              # the AI providers' icons it takes from Console's plugins.
+              # The chat UI and client library the gateway compiles from
+              # Console's packages, and the AI providers' icons it takes from
+              # Console's plugins.
               - 'console/packages/chat-ui/**'
+              - 'console/packages/switch-client/**'
               - 'console/packages/plugins/src/agents/impl/*/icon.ts'
               # The dashboard pages Switch Console opens, which the gateway's
               # tests check it still routes.
@@ -192,6 +194,7 @@ jobs:
               - *shared
               - 'gateway/**'
               - 'console/packages/chat-ui/**'
+              - 'console/packages/switch-client/**'
               - 'console/packages/plugins/src/agents/impl/*/icon.ts'
               - 'core/**'
               - 'console/tooling-e2e/**'

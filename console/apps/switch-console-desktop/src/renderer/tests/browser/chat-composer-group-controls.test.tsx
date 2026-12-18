@@ -10,8 +10,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 const toast = vi.hoisted(() => vi.fn());
 
 import { ChatComposer } from '@switch-console/chat-ui/components/chat-composer';
-import type { ChatActivityItem } from '@switch-console/chat-ui/contracts/activity';
-import type { ChatAgent } from '@switch-console/chat-ui/contracts/chats';
+import type { ChatActivityItem } from '@switch-console/switch-client/contracts/activity';
+import type { ChatAgent } from '@switch-console/switch-client/contracts/chats';
 import { ChatHostProvider } from '@switch-console/chat-ui/host';
 import {
   type ActivityApi,

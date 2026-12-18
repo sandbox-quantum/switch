@@ -1,4 +1,4 @@
-import { type ChatSummary, chatAgentLabel } from '@switch-console/chat-ui/contracts/chats';
+import { type ChatSummary, chatAgentLabel } from '@switch-console/switch-client/contracts/chats';
 import { isConsoleDirectChatSummary } from '@switch-console/chat-ui/model/agent-conversations';
 import { managedAgentLabel } from '@renderer/features/managed-agents/managed-agent-state';
 import type { ManagedAgentView } from '@shared/core/managed-agents/managed-agents';

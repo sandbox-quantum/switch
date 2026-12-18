@@ -9,7 +9,7 @@ import {
   type ChatMessage,
   SESSION_START_WAIT_MS,
   SESSION_STARTING_MESSAGE,
-} from '../contracts/chats';
+} from '@switch-console/switch-client/contracts/chats';
 import type { AgentActivity } from '../stores/chat-activity-store';
 import { ChatTimeline, type TimelineApi } from '../stores/chat-timeline-store';
 import { withChatHost } from '../testing';

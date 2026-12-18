@@ -1,0 +1,82 @@
+# @switch-console/switch-client
+
+A client for Switch's gateway with no UI: what a web or desktop app needs to
+show Switch rooms and take part in them. Switch Console, the web dashboard and
+the design playground all use it; there is no other implementation of these
+calls.
+
+Everything the server answers is parsed against the contracts in
+`src/contracts/` (zod) before the app sees it.
+
+## Calling the gateway
+
+Every client takes a `call(path, request)` that reaches a gateway route as the
+signed-in person and throws for a refusal. Paths are relative to the gateway
+(`/chats`, `/auth/session`).
+
+- In a page served on Switch's own address (the dashboard, the playground
+  behind its dev proxy), use `browserGateway({ base: '/gateway', headers })`
+  from `client/browser-gateway`. It signs in with the browser's cookie and
+  throws a `GatewayRequestError` (`kind`: `network`, `unauthorized`, `http`;
+  `status`; `apiCode` for a coded refusal such as `NOT_A_MEMBER`).
+- Switch Console's main process brings its own `call`, through its stored
+  sign-in.
+
+Apps served from another address cannot sign in yet: the gateway only accepts
+its own cookie, from its own origins.
+
+## What you can do
+
+`SessionClient` (`client/session-client`)
+
+- `authConfig()`: which ways of signing in the server offers.
+- `session()`: who is signed in, their workspaces and which one this session
+  is in; null when nobody is.
+- `signIn(email, password)`, `signOut()`, `selectWorkspace(id)`.
+- `oidcLoginPath(provider, next)`: where to send the browser for single
+  sign-on.
+
+`ChatsClient` (`client/chats-client`), for one kind of room
+
+- Constructed with `roomKind`: the client app's own kind of room (a lowercase
+  slug, such as `design`), or null for ordinary chats. It lists, streams and
+  creates only rooms of that kind. Asked for a kind, a server that predates
+  room kinds is refused with an error rather than shown as having none.
+- Rooms: `listChats()`, `listArchivedChats()`, `createChat({...})`
+  (`followUps: false` starts it with only messages that name an agent reaching
+  one), `renameChat`, `archiveChat`, `unarchiveChat`.
+- Messages: `fetchChatMessages(roomId, { beforeSeq, limit })` pages back from
+  the newest; `fetchThreadMessages`; `sendChatMessage`; `uploadChatAttachment`;
+  `fetchChatMedia`; `pressChatCard`.
+- People and agents: `listChatMembers`, `addChatMember`, `removeChatMember`,
+  `listWorkspaceMembers(workspaceId)`; `addChatAgent`, `removeChatAgent`,
+  `listAgentCandidates` (the agents the person may add).
+- Read position: `markChatRead(roomId, seq)`; each `ChatSummary` carries
+  `unreadCount` and `lastMessage`.
+- Agent activity: `fetchRoomActivity`, `sendChatControl`,
+  `answerChatApproval`.
+- `chatEventsPath(after, roomKind)` and `activityEventsPath(roomKind)`: the
+  routes the two live streams open.
+
+`AgentDirectory` (`client/agent-directory`)
+
+- `listAgents()`: the workspace's agents the person can see, every page.
+- `agentNamed(name)`: one of them by its unique name, or an error.
+
+## What you receive, live
+
+`ChatStream` (`client/chat-stream`) follows the chat event stream: every
+message (`sink.message`), every change to a room's summary (`sink.summary`), a
+room the person left or lost (`sink.removed`), and the stream's state
+(`connecting`, `catching-up`, `live`, `offline`). It reconnects on its own,
+resuming each room from the last message it delivered, so nothing is missed or
+repeated across a drop.
+
+`ChatActivityStream` (`client/activity-stream`) follows agent activity: the
+steps of each agent's turn and the approvals it asks for. It has no resume
+point, so on every reconnect it asks the app to reload activity
+(`sink.resync`).
+
+Both take an `open(…)` that opens the stream's route (`chatEventsPath`,
+`activityEventsPath`) and timers, so they run the same in a browser, in
+Electron's main process and in tests.

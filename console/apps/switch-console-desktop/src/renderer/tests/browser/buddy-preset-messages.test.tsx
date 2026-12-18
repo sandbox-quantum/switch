@@ -1,6 +1,6 @@
 import { NO_ENTRANCE } from '@switch-console/chat-ui/components/chat-entrance';
 import { ChatTimelineView } from '@switch-console/chat-ui/components/chat-timeline';
-import type { ChatAgent, ChatMessage } from '@switch-console/chat-ui/contracts/chats';
+import type { ChatAgent, ChatMessage } from '@switch-console/switch-client/contracts/chats';
 import { ChatHostProvider } from '@switch-console/chat-ui/host';
 import {
   BUDDY_PRESET_CHATS,

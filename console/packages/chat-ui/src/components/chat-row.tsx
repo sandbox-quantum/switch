@@ -1,7 +1,7 @@
 import { DoorOpen, Loader2, MessageSquare, MoreHorizontal } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { type ReactNode, useState } from 'react';
-import type { ChatSummary } from '../contracts/chats';
+import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
 import { BridgeIcon, type ChatHost, useChatHost } from '../host';
 import {
   DropdownMenu,

@@ -52,12 +52,35 @@ export type ChatsClientDeps = {
    */
   call: (path: string, request: ChatsRequest) => Promise<Response>;
   warn: Warn;
+  /**
+   * The kind of room this client is for (`roomKind` on the server): it lists,
+   * streams and creates only rooms of that kind. Null for ordinary chats, the
+   * rooms Switch Console and the dashboard show.
+   */
+  roomKind: string | null;
 };
 
 /** Who may see a chat. */
 export type RoomAccess = 'public' | 'private';
 
 const room = (roomId: string) => `/chats/${encodeURIComponent(roomId)}`;
+
+function withKind(path: string, roomKind: string | null, query: Record<string, string> = {}) {
+  const params = new URLSearchParams(query);
+  if (roomKind !== null) params.set('roomKind', roomKind);
+  const text = params.toString();
+  return text ? `${path}?${text}` : path;
+}
+
+/** The chat event stream's route (`ChatStream`'s `open`), resuming after `after` when set. */
+export function chatEventsPath(after: string, roomKind: string | null): string {
+  return withKind('/chats/events', roomKind, after ? { after } : {});
+}
+
+/** The agent activity stream's route (`ChatActivityStream`'s `open`). */
+export function activityEventsPath(roomKind: string | null): string {
+  return withKind('/chats/activity/events', roomKind);
+}
 
 /** Each row parsed alone: a row that fails the contract is skipped with a warning, not the list. */
 export function parseChatRows(warn: Warn, rows: unknown[]): ChatSummary[] {
@@ -96,14 +119,49 @@ export class ChatsClient {
   }
 
   async listChats(): Promise<ChatSummary[]> {
-    return parseChatRows(this.deps.warn, (await this.json('/chats', chatListSchema)).chats);
+    return this.ofKind(
+      parseChatRows(
+        this.deps.warn,
+        (await this.json(withKind('/chats', this.deps.roomKind), chatListSchema)).chats
+      )
+    );
   }
 
   async listArchivedChats(): Promise<ChatSummary[]> {
-    return parseChatRows(
-      this.deps.warn,
-      (await this.json('/chats/archived', chatListSchema)).chats
+    return this.ofKind(
+      parseChatRows(
+        this.deps.warn,
+        (await this.json(withKind('/chats/archived', this.deps.roomKind), chatListSchema)).chats
+      )
     );
+  }
+
+  /**
+   * A server that predates room kinds ignores `roomKind` and answers with
+   * ordinary chats: refused here rather than shown as rooms of the kind. A
+   * room of a kind among ordinary chats is skipped with a warning, as a row
+   * that fails the contract is.
+   */
+  private ofKind(chats: ChatSummary[]): ChatSummary[] {
+    const kind = this.deps.roomKind;
+    if (kind === null)
+      return chats.filter((chat) => {
+        if ((chat.roomKind ?? null) === null) return true;
+        this.deps.warn('Skipped a room of a client app among ordinary chats', {
+          event: 'chat_row_other_kind',
+          roomId: chat.roomId,
+          roomKind: chat.roomKind,
+        });
+        return false;
+      });
+    const stray = chats.find((chat) => (chat.roomKind ?? null) !== kind);
+    if (stray !== undefined)
+      throw new Error(
+        `This Switch server does not keep rooms of a kind apart: asked for "${kind}" rooms, it answered with ${
+          stray.roomKind == null ? 'an ordinary chat' : `a "${stray.roomKind}" room`
+        }.`
+      );
+    return chats;
   }
 
   /**
@@ -132,6 +190,8 @@ export class ChatsClient {
     groupId?: string | null;
     /** Null or absent leaves the chat private. */
     access?: RoomAccess | null;
+    /** False starts the room with follow-ups off: only a message naming an agent reaches it. */
+    followUps?: boolean;
   }): Promise<ChatSummary> {
     const agentIds = input.agentIds ?? [];
     const body: Record<string, string | string[] | boolean> = {
@@ -155,7 +215,11 @@ export class ChatsClient {
       body.readVisibility = input.access;
       body.writeVisibility = 'private';
     }
-    return (await this.json('/chats', chatCreatedSchema, { method: 'POST', body })).chat;
+    if (input.followUps !== undefined) body.followUps = input.followUps;
+    if (this.deps.roomKind !== null) body.roomKind = this.deps.roomKind;
+    const { chat } = await this.json('/chats', chatCreatedSchema, { method: 'POST', body });
+    this.ofKind([chat]);
+    return chat;
   }
 
   async fetchChatMessages(

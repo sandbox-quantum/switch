@@ -1,4 +1,4 @@
-import type { ChatAgent, ChatMentionSpan } from '../contracts/chats';
+import type { ChatAgent, ChatMentionSpan } from '@switch-console/switch-client/contracts/chats';
 
 /** Characters a name may hold; matches the server's `NAME_CHAR`, so a badge is what the server reads as a mention. */
 const NAME_CHAR = /[A-Za-z0-9._-]/;

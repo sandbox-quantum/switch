@@ -1,87 +1,22 @@
-import { ChatsClient, type ChatsRequest } from "@switch-console/chat-ui/client/chats-client";
-import { chatErrorBodySchema } from "@switch-console/chat-ui/contracts/chats";
+import {
+  GatewayRequestError,
+  browserGateway,
+} from "@switch-console/switch-client/client/browser-gateway";
+import { ChatsClient } from "@switch-console/switch-client/client/chats-client";
 import type { ChatFailure, FailureReader } from "@switch-console/chat-ui/model/failures";
 import { CLIENT_HEADER, CLIENT_NAME } from "../../data/gatewayFetch";
 
-const BASE = "/gateway";
-
-/** A `/chats` call that failed: Switch could not be reached, refused it, or answered with an error. */
-export class ChatRequestError extends Error {
-  constructor(
-    readonly kind: "network" | "unauthorized" | "http",
-    message: string,
-    /** 0 when Switch did not answer. */
-    readonly status: number,
-    /** The code of a refusal `/chats` explained, such as `NOT_A_MEMBER`; null for any other. */
-    readonly apiCode: string | null,
-  ) {
-    super(message);
-    this.name = "ChatRequestError";
-  }
-}
-
-async function refusal(response: Response): Promise<ChatRequestError> {
-  const text = await response.text().catch(() => "");
-  let parsed: unknown = null;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    // Not JSON: a proxy's page, say. The status says what happened.
-  }
-  const coded = chatErrorBodySchema.safeParse(parsed);
-  if (coded.success)
-    return new ChatRequestError(
-      "http",
-      coded.data.detail.message,
-      response.status,
-      coded.data.detail.code,
-    );
-  const detail = (parsed as { detail?: unknown } | null)?.detail;
-  const message =
-    typeof detail === "string" && detail ? detail : `Switch answered ${response.status}.`;
-  return new ChatRequestError(
-    response.status === 401 ? "unauthorized" : "http",
-    message,
-    response.status,
-    null,
-  );
-}
-
-/** Calls a gateway route with the browser's sign-in, raising a {@link ChatRequestError} for any failure. */
-export async function callGateway(
-  path: string,
-  request: ChatsRequest & { signal?: AbortSignal },
-): Promise<Response> {
-  const json = request.body !== undefined;
-  let response: Response;
-  try {
-    response = await fetch(`${BASE}${path}`, {
-      method: request.method ?? "GET",
-      credentials: "include",
-      headers: json
-        ? { "Content-Type": "application/json", [CLIENT_HEADER]: CLIENT_NAME }
-        : { [CLIENT_HEADER]: CLIENT_NAME },
-      body: request.formData ?? (json ? JSON.stringify(request.body) : undefined),
-      signal: request.signal,
-    });
-  } catch (error) {
-    if (request.signal?.aborted) throw error;
-    throw new ChatRequestError(
-      "network",
-      error instanceof Error ? error.message : String(error),
-      0,
-      null,
-    );
-  }
-  if (!response.ok) throw await refusal(response);
-  return response;
-}
+/** Calls a gateway route with the browser's sign-in, raising a {@link GatewayRequestError} for any failure. */
+export const callGateway = browserGateway({
+  base: "/gateway",
+  headers: { [CLIENT_HEADER]: CLIENT_NAME },
+});
 
 export function warn(message: string, context: Record<string, unknown>): void {
   console.warn(message, context);
 }
 
-export const webChatsClient = new ChatsClient({ call: callGateway, warn });
+export const webChatsClient = new ChatsClient({ call: callGateway, warn, roomKind: null });
 
 /** Reads as a finished sentence rather than a status line or a stack-ish blob. */
 function isSentence(text: string): boolean {
@@ -107,7 +42,7 @@ const API_CODES: Record<string, ChatFailure["kind"]> = {
 /** How the chat UI reads the dashboard's failures. */
 export const webFailures: FailureReader = {
   describe: (error, fallback) => {
-    if (error instanceof ChatRequestError) {
+    if (error instanceof GatewayRequestError) {
       if (error.kind === "unauthorized")
         return { headline: "Your session expired. Sign in again, then retry.", detail: null };
       if (error.kind === "network")
@@ -123,7 +58,7 @@ export const webFailures: FailureReader = {
     return { headline: fallback, detail: raw || null };
   },
   chatFailure: (error) => {
-    if (error instanceof ChatRequestError) {
+    if (error instanceof GatewayRequestError) {
       if (error.apiCode !== null)
         return {
           kind: API_CODES[error.apiCode] ?? "other",
@@ -146,6 +81,6 @@ export const webFailures: FailureReader = {
     };
   },
   serverTooOld: (error) =>
-    error instanceof ChatRequestError && error.status === 404 && error.apiCode === null,
+    error instanceof GatewayRequestError && error.status === 404 && error.apiCode === null,
   warn,
 };
