@@ -1332,6 +1332,14 @@ def render_activity_plan(
     are shown. A stream draws the same block (`render_activity_stream`), so a
     reader cannot tell which transport carried their turn.
     """
+    if turn.status == "interrupted" and not _live(items, turn):
+        stopped = _stopped_line(elapsed_seconds)
+        return SlackMessage(
+            text=stopped,
+            blocks=[
+                {"type": "context", "elements": [{"type": "mrkdwn", "text": stopped}]}
+            ],
+        )
     blocks = [
         _status_plan(
             items, turn, finished_order, elapsed_seconds, awaiting, step_seconds
@@ -1348,6 +1356,16 @@ def render_activity_plan(
     if control is not None:
         blocks.append(control)
     return SlackMessage(text=escape_mrkdwn(blocks[0]["title"]), blocks=blocks)
+
+
+def _stopped_line(elapsed_seconds: float | None) -> str:
+    """What a stopped turn leaves: one quiet line saying how long it ran
+    (`7s`, `1m23s`, `2m00s`)."""
+    if elapsed_seconds is None:
+        return "Stopped"
+    minutes, seconds = divmod(max(int(elapsed_seconds), 0), 60)
+    took = f"{minutes}m{seconds:02d}s" if minutes else f"{seconds}s"
+    return f"Stopped after {took}"
 
 
 def render_left_status(

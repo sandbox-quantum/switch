@@ -247,7 +247,8 @@ def test_a_task_that_did_not_simply_finish_says_how_it_ended() -> None:
 
 def test_a_call_left_open_when_the_turn_stopped_is_unfinished() -> None:
     items = [_open("c1", description="Run the tests")]
-    card = _card(items, _turn("interrupted"), "switch-done")
+    stream = render_activity_stream(items, _turn("interrupted"), elapsed_seconds=10)
+    [card] = [c for c in stream.blocks[0]["tasks"] if c["task_id"] == "switch-done"]
     assert card["title"] == "Run the tests · Unfinished"
 
 

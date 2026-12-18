@@ -5418,7 +5418,10 @@ class CollaborationCore:
                 self._bridge_id,
                 interaction.message_ref,
             )
-            await tell("There's nothing running here to stop any more.")
+            # Where the status sits on the agent's posts it already shows
+            # the work is over; a private note would only repeat it.
+            if not self._adapter.draws_status_on_posts:
+                await tell("There's nothing running here to stop any more.")
             return
         actor_id = await self._identify_actor(interaction)
         if actor_id is None:
@@ -5442,9 +5445,10 @@ class CollaborationCore:
             )
             or interaction.value is None
         ):
-            await tell(
-                "The agent had already finished that work, so nothing was stopped."
-            )
+            if not self._adapter.draws_status_on_posts:
+                await tell(
+                    "The agent had already finished that work, so nothing was stopped."
+                )
             return
         try:
             await self._session_activity_service.authorize_room_control(

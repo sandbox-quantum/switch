@@ -220,6 +220,20 @@ async def test_a_press_naming_a_turn_that_is_no_longer_running_is_refused(
     ]
 
 
+@pytest.mark.parametrize("resolved", [True, False])
+async def test_a_late_press_says_nothing_where_the_status_shows_the_work_is_over(
+    service, people, room, resolved
+):
+    registry = AgentConnectionRegistry()
+    conn = _watching(registry)
+    target = _target(room, "turn-2") if resolved else None
+    bridge, platform = _bridge(service, registry, target, people.owner)
+    platform.draws_status_on_posts = True
+    await bridge._handle_inbound_interaction(_press("turn-1"))
+    assert conn.session_commands == []
+    assert platform.told == []
+
+
 async def test_someone_who_may_not_address_the_agent_cannot_stop_it(
     service, session_factory, people, room
 ):
