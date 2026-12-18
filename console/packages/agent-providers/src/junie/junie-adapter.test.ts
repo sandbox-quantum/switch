@@ -93,11 +93,14 @@ const {
   junieMcpServer,
   junieOwnProvider,
   junieReadiness,
+  junieServiceAccount,
   junieSessionReport,
   junieSubagent,
+  parseJunieTaskReply,
   readinessFromAuthStatus,
   withJunieHome,
 } = await import('./junie-adapter');
+const { EXECUTION_INHERIT_ENV } = await import('../host/agent-env');
 
 beforeEach(() => {
   servers.length = 0;
@@ -523,6 +526,38 @@ describe('sign-in check', () => {
     const result = await checkAcpSignIn(junieAcp, { ...input, env: { JUNIE_API_KEY: 'perm-x' } });
     expect(result.status).toBe('authenticated');
     expect(spawned).toHaveLength(0);
+  });
+
+  it('takes a JetBrains service account as signed in, and one half of it as unusable', async () => {
+    const account = {
+      JUNIE_SERVICE_ACCOUNT_ID: 'client-id-placeholder',
+      JUNIE_SERVICE_ACCOUNT_SECRET: 'secret-placeholder',
+    };
+    await expect(checkAcpSignIn(junieAcp, { ...input, env: account })).resolves.toMatchObject({
+      status: 'authenticated',
+    });
+    await expect(
+      checkAcpSignIn(junieAcp, {
+        ...input,
+        env: { JUNIE_SERVICE_ACCOUNT_ID: 'client-id-placeholder' },
+      })
+    ).resolves.toMatchObject({ status: 'unconfigured', loginHelps: false });
+    expect(spawned).toHaveLength(0);
+    expect(junieServiceAccount({ ...account, JUNIE_SERVICE_ACCOUNT_SECRET: ' ' })).toBe(
+      'incomplete'
+    );
+    expect(junieServiceAccount({})).toBeUndefined();
+    // A service account and inline proxies set on the machine reach the session, as Junie documents them.
+    for (const name of [
+      'JUNIE_SERVICE_ACCOUNT_ID',
+      'JUNIE_SERVICE_ACCOUNT_SECRET',
+      'JUNIE_WORKSPACE_ID',
+      'JUNIE_PROXY_CONFIG',
+    ])
+      expect(EXECUTION_INHERIT_ENV).toContain(name);
+    expect(
+      parseJunieTaskReply('{"errors":["Cannot find authorization"]}', '', 'service-account').message
+    ).toMatch(/^Junie didn't accept the JetBrains service account it was given/);
   });
 
   it('reads the account from the status Junie publishes for an empty session, never calling authenticate', async () => {

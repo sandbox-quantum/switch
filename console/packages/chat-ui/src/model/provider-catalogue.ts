@@ -199,7 +199,8 @@ const API_KEY_HINTS: Record<string, string> = {
   droid:
     'Paste a Factory API key (fk-…), made in your Factory account under Settings → API keys. Droid needs one even to use a model key of your own.',
   'mistral-vibe': 'Paste a Mistral API key, made in Mistral’s console under API keys.',
-  junie: 'Paste a Junie API key, made at junie.jetbrains.com/cli. Its use is billed to that key.',
+  junie:
+    'Paste a Junie API key, made at junie.jetbrains.com/cli. Its use is billed to that key. On a computer of your own, a JetBrains service account with AI access, set in JUNIE_SERVICE_ACCOUNT_ID and JUNIE_SERVICE_ACCOUNT_SECRET where Switch runs, signs Junie in too.',
   copilot:
     'Paste a fine-grained GitHub personal access token with the Copilot Requests permission, made at github.com/settings/personal-access-tokens. Copilot then uses your own Copilot plan.',
   cline: 'Paste a Cline API key, made in your Cline account at app.cline.bot.',
