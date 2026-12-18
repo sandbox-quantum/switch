@@ -226,6 +226,11 @@ describe('a flagged provider given only its own API key', () => {
       'Cline runs a model it does not list on its default instead'
     );
     expect(loginHint('junie', 'Junie', 'api-key', 'key')).toContain('junie.jetbrains.com/cli');
+    // Where the form takes an endpoint (a machine of your own), Cline says what to name with one.
+    expect(loginHint('cline', 'Cline CLI', 'model-key', 'key', true)).toContain(
+      'name the model as that endpoint serves it'
+    );
+    expect(loginHint('cline', 'Cline CLI', 'model-key', 'key', false)).not.toContain('endpoint');
   });
 
   it('is removed from a Switch Cloud device like any given login, not signed out there', () => {

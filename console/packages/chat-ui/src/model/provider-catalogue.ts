@@ -225,6 +225,8 @@ const MODEL_KEY_HINTS: Record<string, string> = {
  * on. Qwen's are on OpenAI-compatible endpoints (Qwen Code's own list).
  */
 const MODEL_KEY_ENDPOINT_HINTS: Record<string, string> = {
+  cline:
+    'An Anthropic or OpenAI endpoint of your own also works: name the model as that endpoint serves it.',
   qwen: 'For Qwen models, pick OpenAI and give an Alibaba Cloud Model Studio or QwenCloud key with that service’s endpoint, such as https://dashscope-intl.aliyuncs.com/compatible-mode/v1 or https://maas.qwencloudapi.com/compatible-mode/v1.',
 };
 

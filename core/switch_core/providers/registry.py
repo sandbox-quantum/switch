@@ -534,7 +534,15 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         # A model provider's key only: never a Claude Free, Pro or Max login.
         login_kinds=("model-key",),
         model_key=ModelKeySupport(
-            providers=("anthropic", "openai", "google", "openrouter", "amazon-bedrock"),
+            providers=(
+                "anthropic",
+                "openai",
+                "google",
+                "openrouter",
+                "amazon-bedrock",
+                "xai",
+                "groq",
+            ),
             model="optional",
             base_url=True,
         ),
@@ -669,7 +677,15 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         flag=ADDITIONAL_AGENT_PROVIDERS,
         login_kinds=("model-key",),
         model_key=ModelKeySupport(
-            providers=("anthropic", "openai", "google", "openrouter", "amazon-bedrock"),
+            providers=(
+                "anthropic",
+                "openai",
+                "google",
+                "openrouter",
+                "amazon-bedrock",
+                "xai",
+                "groq",
+            ),
             model="required",
             base_url=True,
         ),
@@ -786,13 +802,22 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         sign_in_command="cline auth",
         flag=ADDITIONAL_AGENT_PROVIDERS,
         # A Cline API key (`CLINE_API_KEY`), or a model provider's key with
-        # `CLINE_PROVIDER` and `CLINE_MODEL`. Cline's own account sign-in has
+        # `CLINE_PROVIDER` and `CLINE_MODEL`, and an Anthropic or OpenAI
+        # endpoint in a settings file each launch writes. Cline's own account sign-in has
         # no headless flow, and its terms limit automation: not offered.
         login_kinds=("api-key", "model-key"),
         model_key=ModelKeySupport(
-            providers=("anthropic", "openai", "google", "openrouter", "amazon-bedrock"),
+            providers=(
+                "anthropic",
+                "openai",
+                "google",
+                "openrouter",
+                "amazon-bedrock",
+                "xai",
+                "groq",
+            ),
             model="optional",
-            base_url=False,
+            base_url=True,
         ),
         # On a box its Cline API key is kept in its agents' environment, and
         # a model provider's key is fronted by the gateway, Cline pointed at
@@ -845,7 +870,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         flag=ADDITIONAL_AGENT_PROVIDERS,
         login_kinds=("api-key", "model-key"),
         model_key=ModelKeySupport(
-            providers=("anthropic", "openai", "google", "openrouter"),
+            providers=("anthropic", "openai", "google", "openrouter", "xai"),
             model="optional",
             base_url=False,
         ),

@@ -148,7 +148,7 @@
     "new_agent_auto_approve": false,
     "new_agent_auto_approve_on_cloud": true,
     "model_key": {
-      "providers": ["anthropic", "openai", "google", "openrouter", "amazon-bedrock"],
+      "providers": ["anthropic", "openai", "google", "openrouter", "amazon-bedrock", "xai", "groq"],
       "model": "optional",
       "base_url": true
     },
@@ -226,7 +226,7 @@
     "new_agent_auto_approve": false,
     "new_agent_auto_approve_on_cloud": false,
     "model_key": {
-      "providers": ["anthropic", "openai", "google", "openrouter", "amazon-bedrock"],
+      "providers": ["anthropic", "openai", "google", "openrouter", "amazon-bedrock", "xai", "groq"],
       "model": "required",
       "base_url": true
     },
@@ -309,9 +309,9 @@
     "new_agent_auto_approve": false,
     "new_agent_auto_approve_on_cloud": false,
     "model_key": {
-      "providers": ["anthropic", "openai", "google", "openrouter", "amazon-bedrock"],
+      "providers": ["anthropic", "openai", "google", "openrouter", "amazon-bedrock", "xai", "groq"],
       "model": "optional",
-      "base_url": false
+      "base_url": true
     },
     "steers_mid_turn": false
   },
@@ -343,7 +343,7 @@
     "new_agent_auto_approve": false,
     "new_agent_auto_approve_on_cloud": false,
     "model_key": {
-      "providers": ["anthropic", "openai", "google", "openrouter"],
+      "providers": ["anthropic", "openai", "google", "openrouter", "xai"],
       "model": "optional",
       "base_url": false
     },
