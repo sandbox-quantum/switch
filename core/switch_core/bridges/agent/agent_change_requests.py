@@ -591,7 +591,11 @@ def addressing_widens(current: dict[str, Any] | None, choice: str) -> bool:
 def _own_workspace(placement: CheckedPlacement, name: str) -> set[str]:
     """The folder the machine makes for an agent named `name`, written either
     way round, or nothing when the machine has not said where it keeps them."""
-    if placement.workspaces_dir is None:
+    if (
+        placement.workspaces_dir is None
+        or not VALID_AGENT_NAME_RE.match(name)
+        or ".." in name
+    ):
         return set()
     root = placement.workspaces_dir.rstrip("/\\")
     return {f"{root}/{name}", f"{root}\\{name}"}
