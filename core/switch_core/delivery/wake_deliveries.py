@@ -5,18 +5,20 @@ reconnecting wakes the box, and the room is told "I'll pick this up as soon
 as it's back". The message is already the agent's own event in
 `agent_events`; what could go wrong is the agent never being sent it. A
 controller stream attaches each agent from a cursor (`controller_stream.py`),
-and an agent attached at its head, which is what happens to one the
-controller didn't name when it connected or one bound to it afterwards,
+and an agent attached at its head (one bound to the controller after it
+connected, or one whose controller resumes past a message it was never sent)
 starts just past the message. A controller's relay also drops anything
 numbered at or below what it has already seen, so sending the same number
 again later doesn't help.
 
 So the promise is kept in three places, each with a row of `wake_deliveries`
-saying the message is owed:
+saying the message is owed. A row holds ids only, never the message.
 
 - **Held** (`record_held`): the recipient that posted the waking line records
-  it, once per message, after the message has committed. That is the only
-  cost on the message path, and only for an agent whose box is not live.
+  it, once per message, after the message has committed: the only cost on
+  the message path, and only for an agent whose box is not live. At most
+  `MAX_HELD_PER_AGENT` are held for one agent at a time; past that a message
+  waits as the agent's own event, as before, and the refusal is logged.
 - **Delivered** (`deliver_on_attach`): whenever a controller stream attaches
   the agent, on whichever Core process holds it, before anything is sent.
   Every pending message numbered above the cursor is sent by that stream as
@@ -24,24 +26,32 @@ saying the message is owed:
   agent's head, oldest first (`EventBuffer.requeue_at_head`), so the stream
   sends them in order and the relay takes them as new. Nothing above the
   cursor has been sent when this runs, so moving one sends it once. The rows
-  are locked (`FOR UPDATE SKIP LOCKED`) for the decision, so two processes
-  attaching the same agent never both move it. A Core restart loses nothing:
-  the rows are in Postgres, and the stream that attaches after it delivers.
+  are locked for the decision (`FOR UPDATE`, waiting for a sweep that holds
+  one, whose transactions are short), so two processes attaching the same
+  agent never both move it. A Core restart loses nothing: the rows are in
+  Postgres, and the stream that attaches after it delivers.
 - **Settled** (`WakeDeliverySweeper`): every few seconds, in every process,
-  for the workspaces with a row open. A message the agent started a turn on,
-  or answered after, is `done`. One still not taken `WAKE_DELIVERY_TIMEOUT`
-  after it was held gets one plain line in the room, as the agent, saying
-  why where it can tell, and its own event is deleted with the row's change,
-  so it is never delivered late after the room was told to send it again
-  (`expired`). The line is keyed per row, so a retry, or two processes,
-  post it once. The team's alert A21 names the box and clears once a later
-  message on it is taken.
+  for the workspaces with a row open. A message the agent started a turn on
+  (or, once it was sent, answered after) is done. One still not taken
+  `WAKE_DELIVERY_TIMEOUT` after it was held (`WAKE_ROOM_TIMEOUT` while the
+  box waits for room on a new machine) gets one fixed line in its thread,
+  as the agent, saying why where Core can tell, and its own event is
+  deleted, so it is never delivered late after the room was told to send it
+  again. The line is keyed per row, so a retry, or two processes, post it
+  once. A settled row is deleted at once. A timeout logs the paging line
+  `Core ALERT: a message held while a box woke wasn't taken`, ids only, and
+  raises the team's alert A21 for the box.
 
 Nothing is delivered, or said, for a person who has since left the room
 (or whose account went, which takes the row with it), for an agent no
 longer in the room (its own events went with it), or for a deleted message.
 An agent on its owner's own computer, or on a cloud machine of the first
 kind, is never held here: their behaviour is as it was.
+
+The sweep also watches the controllers this process holds (`check_unbound`):
+an agent placed on a box whose controller has been connected here for
+`UNBOUND_ALERT_AFTER` without the agent being bound to it logs
+`Core ALERT: an agent placed on a connected box isn't bound` and raises A22.
 """
 
 from __future__ import annotations
@@ -49,33 +59,44 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, Protocol
 
-from sqlalchemy import and_, delete, exists, or_, select, update
+from sqlalchemy import and_, delete, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from switch_core.clients.admin_messages import AUTO_REPLY_FLAG, SAID_FOR_AGENT_FLAG
 from switch_core.db.models import (
     Agent,
+    AgentDefinition,
     AgentEventRow,
     AgentSessionActivityItem,
     Client,
     ClientRoom,
     CloudMachine,
+    MachineWorkspace,
     Message,
     WakeDelivery,
 )
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.hosted_machine_store import admin_stopped, owner_stopped
 from switch_core.db.stores.session_activity_store import TURN_ITEM_ID
 from switch_core.db.tenant_lookup import tenants_with_wake_deliveries_open
+from switch_core.delivery.device_lines import (
+    _cloud_machine_admin_stopped_message,
+    _cloud_machine_stopped_message,
+    _hosted_block_message,
+)
+from switch_core.gateway.cloud_controllers import waiting_for_room
 from switch_core.observability.catalogue import WAKE_DELIVERIES
 from switch_core.observability.metrics import metrics
 from switch_core.tenant_context import no_tenant
 from switch_core.visibility.alerts import Condition, Verdict, apply_alert
 from switch_core.visibility.box_identity import box_keyed_id
+from switch_core.visibility.hosted_access import block_reason_in
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -89,13 +110,24 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 #: How long a held message may wait for its agent to start on it before the
-#: room is told. A box is back in well under a minute, and its agent starts a
-#: turn seconds after that.
+#: room is told. A box wakes in about half a minute (its image is kept on the
+#: machine it ran on, and its disk is kept), and its agent starts a turn
+#: seconds after: 2 minutes is four wakes, and short enough that the person
+#: isn't left wondering.
 WAKE_DELIVERY_TIMEOUT = timedelta(minutes=2)
+#: How long instead while the box scaler says the box is waiting for room: a
+#: new machine has to join the cluster and pull the box's image first.
+WAKE_ROOM_TIMEOUT = timedelta(minutes=10)
+#: At most this many held messages for one agent at a time: the bound on
+#: what a person can make Core hold by writing to an agent whose box sleeps.
+#: Messages past it wait as the agent's own events, as they always did.
+MAX_HELD_PER_AGENT = 20
 #: How often the sweep looks, in every process.
 SWEEP_INTERVAL_SECONDS = 5.0
-#: How long a settled row is kept, for whoever looks into what happened.
-KEEP_SETTLED = timedelta(days=1)
+#: How long an agent placed on a box whose controller is connected here may
+#: go unbound before the team is told, and how often that is looked at.
+UNBOUND_ALERT_AFTER = timedelta(seconds=60)
+UNBOUND_CHECK_SECONDS = 30.0
 
 OPEN_STATES = ("pending", "delivered", "notifying")
 
@@ -114,6 +146,10 @@ NOTICE_DIDNT_START_ON_IT = (
     "Please send it again."
 )
 NOTICE_GENERIC = "Sorry, I couldn't get to your message. Please send it again."
+
+# The paging lines (`deploy/hosted/contract/log-lines.json`): fixed words, then ids.
+TIMEOUT_ALERT_WORDS = "Core ALERT: a message held while a box woke wasn't taken"
+UNBOUND_ALERT_WORDS = "Core ALERT: an agent placed on a connected box isn't bound"
 
 
 def notice_key(delivery_id: str) -> str:
@@ -146,8 +182,27 @@ async def record_held(
     """Record that the message is owed to the agent. Once per message: a
     second record of the same one changes nothing. The person who sent it is
     kept only while they are a member of the room, which is what later
-    stops a delivery, or a line, for someone who has left it."""
+    stops a delivery, or a line, for someone who has left it. Not past
+    `MAX_HELD_PER_AGENT` open for the agent."""
     async with tenant_session(session_factory, tenant_id) as session:
+        held = await session.scalar(
+            select(func.count())
+            .select_from(WakeDelivery)
+            .where(
+                WakeDelivery.agent_id == agent_id,
+                WakeDelivery.state.in_(OPEN_STATES),
+            )
+        )
+        if (held or 0) >= MAX_HELD_PER_AGENT:
+            _count("over_cap", cause)
+            logger.warning(
+                "Agent %s already has %d messages held while its cloud device "
+                "wakes; message %s waits as its own event without being held",
+                agent_id,
+                MAX_HELD_PER_AGENT,
+                message_key,
+            )
+            return
         found = (
             await session.execute(
                 select(Client.id, Client.user_id)
@@ -231,30 +286,34 @@ async def _sender_left(session: AsyncSession, row: WakeDelivery) -> bool:
     return not still
 
 
-async def _taken(session: AsyncSession, row: WakeDelivery) -> bool:
+async def _taken(session: AsyncSession, row: WakeDelivery, *, sent: bool) -> bool:
     """Whether the agent has the message in hand: a turn or a queued message
-    names it, it started a turn in the room since it was held that names no
-    message (a host from before turns said which message they answer), or it
-    said something in the room after it, other than what Switch says in its
-    name."""
+    names it. Once it was sent (`sent`), also a turn in the room since it was
+    held that names no message (a host from before turns said which message
+    they answer), or something the agent said in the room after it, other
+    than what Switch says in its name. Never those for a message it may not
+    have been sent: a later answer was to something else."""
+    names_it = AgentSessionActivityItem.message_id == row.message_key
     started = await session.scalar(
         select(
             exists().where(
                 AgentSessionActivityItem.agent_id == row.agent_id,
                 or_(
-                    AgentSessionActivityItem.message_id == row.message_key,
+                    names_it,
                     and_(
                         AgentSessionActivityItem.item_id == TURN_ITEM_ID,
                         AgentSessionActivityItem.message_id.is_(None),
                         AgentSessionActivityItem.room_id == row.room_id,
                         AgentSessionActivityItem.created_at >= row.created_at,
                     ),
-                ),
+                )
+                if sent
+                else names_it,
             )
         )
     )
-    if started:
-        return True
+    if started or not sent:
+        return bool(started)
     agent_client = select(Agent.client_id).where(Agent.id == row.agent_id)
     answered = await session.scalar(
         select(
@@ -270,10 +329,10 @@ async def _taken(session: AsyncSession, row: WakeDelivery) -> bool:
     return bool(answered)
 
 
-def _settle(row: WakeDelivery, state: str, now: datetime) -> None:
-    row.state = state
-    row.settled_at = now
-    _count(state, row.cause)
+async def _settle(session: AsyncSession, row: WakeDelivery, outcome: str) -> None:
+    """The row is settled: deleted at once, counted."""
+    await session.delete(row)
+    _count(outcome, row.cause)
 
 
 # ── Delivered ────────────────────────────────────────────────────────────────
@@ -304,21 +363,20 @@ class WakeDeliveries:
                         WakeDelivery.state == "pending",
                     )
                     .order_by(WakeDelivery.created_at, WakeDelivery.room_seq)
-                    .with_for_update(skip_locked=True)
+                    .with_for_update()
                 )
             ).all()
             if not rows:
                 return
             owed: list[tuple[WakeDelivery, int]] = []
             for row in rows:
-                if await _sender_left(session, row):
-                    _settle(row, "cancelled", now)
-                    continue
-                seq = await _own_event_seq(session, row)
+                seq = (
+                    None
+                    if await _sender_left(session, row)
+                    else await _own_event_seq(session, row)
+                )
                 if seq is None:
-                    _settle(row, "cancelled", now)
-                elif await _taken(session, row):
-                    _settle(row, "done", now)
+                    await _settle(session, row, "cancelled")
                 else:
                     owed.append((row, seq))
             skipped = any(seq <= cursor for _row, seq in owed)
@@ -328,11 +386,14 @@ class WakeDeliveries:
                     row.delivered_at = now
                     _count("delivered", row.cause)
                     continue
+                if await _taken(session, row, sent=False):
+                    await _settle(session, row, "done")
+                    continue
                 new_seq = await self.buffer.requeue_at_head(
                     session, tenant_id=tenant_id, agent_id=agent_id, seq=seq
                 )
                 if new_seq is None:
-                    _settle(row, "cancelled", now)
+                    await _settle(session, row, "cancelled")
                     continue
                 row.state = "delivered"
                 row.delivered_at = now
@@ -396,8 +457,9 @@ class WakeDeliverySweeper:
     """Settles held messages: taken, or told about once they are overdue.
 
     Runs in every process. Each row is decided under its own lock (`SKIP
-    LOCKED`), and the room's line is keyed per row, so processes never
-    double up; any one of them carries on when another stops."""
+    LOCKED`, in a short transaction that posts nothing), and the room's line
+    is keyed per row, so processes never double up; any one of them carries
+    on when another stops."""
 
     def __init__(
         self,
@@ -413,6 +475,12 @@ class WakeDeliverySweeper:
         self._post_as_agent = post_as_agent
         self._keyed_id_key = keyed_id_key
         self._interval = interval_seconds
+        # (agent id, controller id) -> when this process first saw the agent
+        # placed on the box and not bound while its controller was here.
+        self._unbound_since: dict[tuple[str, str], float] = {}
+        # Boxes this process raised A22 for, by machine id.
+        self._unbound_raised: set[str] = set()
+        self._next_unbound_check = 0.0
 
     async def run_forever(self) -> None:
         # Spread out, so processes started together don't sweep together.
@@ -420,6 +488,9 @@ class WakeDeliverySweeper:
         while True:
             try:
                 await self.sweep_once(datetime.now(UTC))
+                if time.monotonic() >= self._next_unbound_check:
+                    self._next_unbound_check = time.monotonic() + UNBOUND_CHECK_SECONDS
+                    await self.check_unbound(datetime.now(UTC))
             except Exception:
                 logger.exception("Settling held messages for waking devices failed")
             await asyncio.sleep(self._interval)
@@ -441,16 +512,44 @@ class WakeDeliverySweeper:
             )
         return totals
 
-    def _notice_for(self, row: WakeDelivery) -> str:
-        """Why the agent couldn't get to it, as far as Core can tell."""
+    async def _notice_for(
+        self, session: AsyncSession, tenant_id: str, row: WakeDelivery
+    ) -> str:
+        """Why the agent couldn't get to it, as far as Core can tell: the
+        device's own stop line when it was paused, turned off or stopped
+        while the message waited, else what happened to the wake."""
+        machine = (
+            await session.get(CloudMachine, row.machine_id)
+            if row.machine_id is not None
+            else None
+        )
+        binding = self._presence.binding(row.agent_id)
+        name = binding.controller_name if binding is not None else "Switch Cloud"
+        if machine is not None:
+            if admin_stopped(machine):
+                return _cloud_machine_admin_stopped_message(name)
+            blocked = await block_reason_in(session, machine.owner_id, tenant_id)
+            if blocked is not None:
+                return _hosted_block_message(blocked.value, None)
+            if owner_stopped(machine):
+                return _cloud_machine_stopped_message(name, None)
         if row.delivered_at is not None:
             return NOTICE_DIDNT_START_ON_IT
-        binding = self._presence.binding(row.agent_id)
         if binding is None or binding.controller_id != row.controller_id:
             return NOTICE_GENERIC
         if self._presence.is_connected(binding.controller_id):
             return NOTICE_AGENT_DIDNT_CONNECT
         return NOTICE_DEVICE_DIDNT_START
+
+    async def _overdue(
+        self, session: AsyncSession, row: WakeDelivery, now: datetime
+    ) -> bool:
+        if row.due_at > now:
+            return False
+        if row.machine_id is None or now >= row.created_at + WAKE_ROOM_TIMEOUT:
+            return True
+        machine = await session.get(CloudMachine, row.machine_id)
+        return machine is None or not waiting_for_room(machine)
 
     async def _sweep_tenant(self, tenant_id: str, now: datetime) -> SweepResult:
         owed: list[_Owed] = []
@@ -466,28 +565,29 @@ class WakeDeliverySweeper:
                 )
             ).all()
             for row in rows:
+                sent = row.delivered_at is not None
                 if row.state == "notifying":
                     # Its line was owed by a pass that didn't finish: posted
                     # again under the same key, which posts nothing twice.
-                    owed.append(self._owed(row, self._notice_for(row)))
+                    owed.append(
+                        self._owed(row, await self._notice_for(session, tenant_id, row))
+                    )
                     continue
                 if await _sender_left(session, row):
-                    _settle(row, "cancelled", now)
+                    await _settle(session, row, "cancelled")
                     cancelled += 1
-                elif await _taken(session, row):
-                    _settle(row, "done", now)
-                    done += 1
+                elif await _taken(session, row, sent=sent):
                     if row.machine_id is not None:
                         taken_on.add(row.machine_id)
-                elif await _own_event_seq(session, row) is None and (
-                    row.state == "pending"
-                ):
+                    await _settle(session, row, "done")
+                    done += 1
+                elif not sent and await _own_event_seq(session, row) is None:
                     # Never sent, and nothing left to send: the agent left
                     # the room or the message was deleted.
-                    _settle(row, "cancelled", now)
+                    await _settle(session, row, "cancelled")
                     cancelled += 1
-                elif row.due_at <= now:
-                    text = self._notice_for(row)
+                elif await self._overdue(session, row, now):
+                    text = await self._notice_for(session, tenant_id, row)
                     await session.execute(
                         delete(AgentEventRow).where(
                             AgentEventRow.agent_id == row.agent_id,
@@ -497,15 +597,11 @@ class WakeDeliverySweeper:
                     )
                     row.state = "notifying"
                     owed.append(self._owed(row, text))
-            await session.execute(
-                delete(WakeDelivery).where(
-                    WakeDelivery.state.not_in(OPEN_STATES),
-                    WakeDelivery.settled_at < now - KEEP_SETTLED,
-                )
-            )
             await session.commit()
         for machine_id in taken_on:
-            await self._alert(machine_id, raised=False, now=now)
+            await self._alert(
+                Condition.WAKE_DELIVERY_TIMEOUT, machine_id, raised=False, now=now
+            )
         for line in owed:
             await self._tell_room(tenant_id, line, now)
         return SweepResult(done=done, expired=len(owed), cancelled=cancelled)
@@ -523,8 +619,8 @@ class WakeDeliverySweeper:
         )
 
     async def _tell_room(self, tenant_id: str, line: _Owed, now: datetime) -> None:
-        """Post the line, then mark the row expired. A post that fails leaves
-        the row `notifying`, and the next pass posts it under the same key."""
+        """Post the line, then delete the row. A post that fails leaves the
+        row `notifying`, and the next pass posts it under the same key."""
         try:
             event_id = await self._post_as_agent(
                 tenant_id,
@@ -545,53 +641,119 @@ class WakeDeliverySweeper:
             return
         async with tenant_session(self._session_factory, tenant_id) as session:
             await session.execute(
-                update(WakeDelivery)
-                .where(
+                delete(WakeDelivery).where(
                     WakeDelivery.id == line.delivery_id,
                     WakeDelivery.state == "notifying",
                 )
-                .values(state="expired", settled_at=now)
             )
             await session.commit()
         _count("expired", line.cause)
-        logger.warning(
-            "Agent %s didn't get to a message held while its cloud device "
-            "woke (delivery %s); %s",
+        box = await self._box_id(line.machine_id)
+        logger.error(
+            "%s (box %s, agent %s, delivery %s, room told: %s)",
+            TIMEOUT_ALERT_WORDS,
+            box or "none",
             line.agent_id,
             line.delivery_id,
-            "the room was told"
-            if event_id is not None
-            else "the agent is no longer in the room, so nothing was said",
+            "yes" if event_id is not None else "no, the agent left the room",
         )
         if line.machine_id is not None:
-            await self._alert(line.machine_id, raised=True, now=now)
+            await self._alert(
+                Condition.WAKE_DELIVERY_TIMEOUT, line.machine_id, raised=True, now=now
+            )
 
-    async def _alert(self, machine_id: str, *, raised: bool, now: datetime) -> None:
-        """A21 for the box, by its keyed id only. Not written without the
-        key, which is said once per pass that needed it."""
+    async def _box_id(self, machine_id: str | None) -> str | None:
+        """The box's keyed id, the only way an alert or a paging line names it."""
         key = self._keyed_id_key()
-        if key is None:
-            if raised:
-                logger.error(
-                    "A held message wasn't taken on a cloud device, but no "
-                    "keyed-id key is loaded to name the box in an alert"
-                )
-            return
+        if key is None or machine_id is None:
+            return None
         with no_tenant():
             async with self._session_factory() as session:
                 machine = await session.get(CloudMachine, machine_id)
-        if machine is None:
+        return None if machine is None else box_keyed_id(key, machine)
+
+    async def _alert(
+        self, condition: Condition, machine_id: str, *, raised: bool, now: datetime
+    ) -> None:
+        """A21 or A22 for the box, by its keyed id only. Not written without
+        the key, which is said when one was due."""
+        box = await self._box_id(machine_id)
+        if box is None:
+            if raised and self._keyed_id_key() is None:
+                logger.error(
+                    "An alert about a cloud device was due, but no keyed-id key "
+                    "is loaded to name the box"
+                )
             return
         try:
             await apply_alert(
                 self._session_factory,
-                Verdict(
-                    Condition.WAKE_DELIVERY_TIMEOUT,
-                    box_keyed_id(key, machine),
-                    raised,
-                    1 if raised else None,
-                ),
+                Verdict(condition, box, raised, 1 if raised else None),
                 now,
             )
         except Exception:
-            logger.exception("The held-message alert for a box wasn't written")
+            logger.exception("An alert about a cloud device wasn't written")
+
+    # ── Placed but not bound ──────────────────────────────────────────────────
+
+    async def check_unbound(self, now: datetime) -> list[tuple[str, str]]:
+        """For each box controller this process holds a live connection for,
+        the agents placed on it that aren't bound to it. One past
+        `UNBOUND_ALERT_AFTER` logs the paging line and raises A22; A22 clears
+        once every agent this process saw unbound on that box is bound.
+        Returns the (agent, controller) pairs overdue now. One query per
+        workspace with a controller held here."""
+        clock = time.monotonic()
+        held: dict[str, list[str]] = {}
+        for conn in self._presence.held_connections():
+            if conn.closure is None and conn.stream_attached:
+                held.setdefault(conn.tenant_id, []).append(conn.controller_id)
+        unbound: dict[tuple[str, str], str] = {}
+        for tenant_id, controller_ids in held.items():
+            async with tenant_session(self._session_factory, tenant_id) as session:
+                placed = (
+                    await session.execute(
+                        select(
+                            AgentDefinition.agent_id,
+                            AgentDefinition.controller_id,
+                            MachineWorkspace.machine_id,
+                        )
+                        .join(
+                            MachineWorkspace,
+                            MachineWorkspace.controller_id
+                            == AgentDefinition.controller_id,
+                        )
+                        .where(AgentDefinition.controller_id.in_(controller_ids))
+                    )
+                ).all()
+            for agent_id, controller_id, machine_id in placed:
+                binding = self._presence.binding(agent_id)
+                if binding is None or binding.controller_id != controller_id:
+                    unbound[(agent_id, controller_id)] = machine_id
+        for pair in set(self._unbound_since) - set(unbound):
+            del self._unbound_since[pair]
+        overdue: list[tuple[str, str]] = []
+        boxes_overdue: set[str] = set()
+        for pair, machine_id in unbound.items():
+            since = self._unbound_since.setdefault(pair, clock)
+            if clock - since >= UNBOUND_ALERT_AFTER.total_seconds():
+                overdue.append(pair)
+                boxes_overdue.add(machine_id)
+        for agent_id, controller_id in overdue:
+            logger.error(
+                "%s (box %s, controller %s, agent %s)",
+                UNBOUND_ALERT_WORDS,
+                await self._box_id(unbound[(agent_id, controller_id)]) or "none",
+                controller_id,
+                agent_id,
+            )
+        for machine_id in boxes_overdue - self._unbound_raised:
+            await self._alert(
+                Condition.AGENT_NOT_BOUND, machine_id, raised=True, now=now
+            )
+        for machine_id in self._unbound_raised - boxes_overdue:
+            await self._alert(
+                Condition.AGENT_NOT_BOUND, machine_id, raised=False, now=now
+            )
+        self._unbound_raised = boxes_overdue
+        return overdue

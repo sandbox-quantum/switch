@@ -4400,11 +4400,12 @@ class WakeDelivery(TenantScoped, Base):
     The message itself is the agent's own event in `agent_events`, found by
     `message_key`; this row says it is owed. `pending` until the agent's
     controller stream attaches the agent, which either sends the own event as
-    it is or moves it to the agent's head first (`delivered`); `done` once
-    the agent started on it or replied; `notifying` while the room's line
-    saying the agent couldn't get to it is posted, then `expired`, after
-    which it is never delivered; `cancelled` when there is nothing left to
-    deliver or nobody left to tell.
+    it is or moves it to the agent's head first (`delivered`); `notifying`
+    while the room's line saying the agent couldn't get to it is posted. A
+    row is deleted as soon as it is settled: the agent took the message, the
+    room was told (its own event deleted with it, so it is never delivered
+    late), or there was nothing left to deliver or nobody left to tell. Ids
+    only: the message stays in `messages`.
     """
 
     __tablename__ = "wake_deliveries"

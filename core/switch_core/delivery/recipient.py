@@ -102,6 +102,12 @@ from switch_core.delivery.conversation import (
     UntaggedReach,
     untagged_reach,
 )
+from switch_core.delivery.device_lines import (
+    _cloud_machine_admin_stopped_message,
+    _cloud_machine_stopped_message,
+    _hosted_block_message,
+    _owner_ref,
+)
 from switch_core.delivery.wake_deliveries import record_held
 from switch_core.events import (
     CommandEvent,
@@ -427,10 +433,6 @@ def _stopped_owner_message(owner_handle: str | None, asker_handle: str) -> str:
     )
 
 
-def _owner_ref(owner_handle: str | None) -> str:
-    return f"my owner (@{owner_handle})" if owner_handle else "my owner"
-
-
 # The process state a controller reports for an agent host it gave up on: down,
 # with the failure recorded, until a restart. Not "crashed", which is a host
 # found not running with no failure recorded, that the controller starts again
@@ -571,20 +573,6 @@ _hosted_block_notices: dict[tuple[str, str], float] = {}
 _HOSTED_BLOCK_NOTICES_MAX = 10_000
 
 
-def _hosted_block_message(code: str, owner_handle: str | None) -> str:
-    owner = f"my owner ({owner_handle})" if owner_handle else "my owner"
-    if code == "paused_by_switch":
-        return (
-            f"Switch has paused hosted agents for {owner}, so I can't answer. "
-            "This message won't be answered later. Contact your workspace admin."
-        )
-    return (
-        f"Hosted agents are turned off for {owner}, so I can't answer. This "
-        "message won't be answered later. Ask your workspace admin to turn them "
-        "back on."
-    )
-
-
 def _hosted_block_notice_due(room_id: str, code: str) -> bool:
     """Whether this room is due the line again: at most once an hour."""
     now = time.monotonic()
@@ -595,24 +583,6 @@ def _hosted_block_notice_due(room_id: str, code: str) -> bool:
         _hosted_block_notices.clear()
     _hosted_block_notices[(room_id, code)] = now
     return True
-
-
-def _cloud_machine_stopped_message(machine: str, owner_handle: str | None) -> str:
-    """A managed agent whose Switch Cloud machine its owner stopped: a message
-    does not start it again."""
-    return (
-        f"My device, **{machine}**, is stopped, so I can't answer. "
-        f"{_owner_ref(owner_handle).capitalize()} can start it again in Switch Console."
-    )
-
-
-def _cloud_machine_admin_stopped_message(machine: str) -> str:
-    """A managed agent whose Switch Cloud machine a server administrator
-    stopped: neither a message nor its owner can start it again."""
-    return (
-        f"My device, **{machine}**, was stopped by a server administrator, so "
-        "I can't answer until they release it."
-    )
 
 
 def _machine_removed_message(

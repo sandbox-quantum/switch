@@ -131,6 +131,8 @@ class Relay:
 class _Posts:
     def __init__(self) -> None:
         self.keys: list[str] = []
+        # The held message each line was for: its thread, which is the message.
+        self.about: list[str] = []
 
     async def __call__(
         self,
@@ -143,6 +145,8 @@ class _Posts:
         client_txn_id: str,
     ) -> str | None:
         self.keys.append(client_txn_id)
+        assert thread_root_id is not None
+        self.about.append(thread_root_id)
         return "$told"
 
 
@@ -191,6 +195,12 @@ async def _scenario(factory: async_sessionmaker[Any], steps: list[Step]) -> None
         await WakeDeliveries(factory, buffer).deliver_on_attach(
             TENANT_ZERO_ID, agent_id, cursor
         )
+        async with tenant_session(factory, TENANT_ZERO_ID) as session:
+            for held_row in (await session.scalars(select(WakeDelivery))).all():
+                if held_row.delivered_seq is not None:
+                    COVERAGE["moved"] += 1
+                elif held_row.delivered_at is not None:
+                    COVERAGE["sent_as_is"] += 1
         relay.attach(cursor)
         for event in await buffer.read_from(TENANT_ZERO_ID, agent_id, cursor):
             before = len(relay.received)
@@ -207,11 +217,10 @@ async def _scenario(factory: async_sessionmaker[Any], steps: list[Step]) -> None
             WAKE_DELIVERY_TIMEOUT + timedelta(seconds=1) if late else timedelta(0)
         )
         await sweeper().sweep_once(now)
-        async with tenant_session(factory, TENANT_ZERO_ID) as session:
-            for row in (await session.scalars(select(WakeDelivery))).all():
-                if row.state == "expired" and row.message_key not in told:
-                    told[row.message_key] = 1
-                    COVERAGE["told"] += 1
+        for key in posts.about:
+            if key not in told:
+                told[key] = 1
+                COVERAGE["told"] += 1
 
     for step in steps:
         match step:
@@ -234,7 +243,7 @@ async def _scenario(factory: async_sessionmaker[Any], steps: list[Step]) -> None
                     room_id=room_id,
                     message_key=row.transport_event_id,
                     room_seq=row.seq,
-                    reply_thread_root=None,
+                    reply_thread_root=row.transport_event_id,
                     sender="@ada:test",
                     controller_id=controller.controller_id,
                     machine_id=None,
@@ -275,12 +284,6 @@ async def _scenario(factory: async_sessionmaker[Any], steps: list[Step]) -> None
             f"taken={sorted(taken)} told={sorted(told)}"
         )
     assert len(posts.keys) == len(set(posts.keys)), "a room was told twice"
-    async with tenant_session(factory, TENANT_ZERO_ID) as session:
-        for row in (await session.scalars(select(WakeDelivery))).all():
-            if row.delivered_seq is not None:
-                COVERAGE["moved"] += 1
-            elif row.delivered_at is not None:
-                COVERAGE["sent_as_is"] += 1
 
 
 async def _check(
