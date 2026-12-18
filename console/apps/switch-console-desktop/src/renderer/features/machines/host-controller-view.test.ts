@@ -4,7 +4,7 @@ import { hostControllerView } from './host-controller-view';
 describe('the Agent controller card', () => {
   const standard = { kind: 'standard' as const, installedVersion: '0.33.4-dev.998.gd043cf2' };
 
-  it('says what a standard controller runs now, against the server’s release, with the install only as where it came from', () => {
+  it('says what a standard controller runs now, against the server’s release, each version once, with the install only as where it came from', () => {
     expect(
       hostControllerView(standard, {
         version: '0.33.4-dev.1002.ga99bd0c',
@@ -19,21 +19,23 @@ describe('the Agent controller card', () => {
       title: 'Standard self-updating controller',
       lines: [
         'Follows the controller release named by this Switch server.',
-        'Runs 0.33.4-dev.1002.ga99bd0c; the server names 0.33.4-dev.1002.ga99bd0c. Installed at 0.33.4-dev.998.gd043cf2.',
+        'Runs 0.33.4-dev.1002.ga99bd0c (installed at 0.33.4-dev.998.gd043cf2).',
       ],
       badge: { label: 'Up to date', tone: 'ok' },
     });
-    expect(
-      hostControllerView(standard, {
-        version: '0.33.4-dev.998.gd043cf2',
-        release: {
-          wanted: '0.33.4-dev.1002.ga99bd0c',
-          running: '0.33.4-dev.998.gd043cf2',
-          current: false,
-          behind: true,
-        },
-      }).badge
-    ).toEqual({ label: 'Behind', tone: 'warning' });
+    const behind = hostControllerView(standard, {
+      version: '0.33.4-dev.998.gd043cf2',
+      release: {
+        wanted: '0.33.4-dev.1002.ga99bd0c',
+        running: '0.33.4-dev.998.gd043cf2',
+        current: false,
+        behind: true,
+      },
+    });
+    expect(behind.badge).toEqual({ label: 'Behind', tone: 'warning' });
+    expect(behind.lines[1]).toBe(
+      'Runs 0.33.4-dev.998.gd043cf2; the server names 0.33.4-dev.1002.ga99bd0c.'
+    );
   });
 
   it('gives this Console’s controller its reason and no badge', () => {

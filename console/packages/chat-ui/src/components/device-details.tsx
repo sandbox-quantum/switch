@@ -438,6 +438,16 @@ function ControllerUpdatesCard({
             }}
           />
         )}
+        {updates.restartNeeded && (
+          <Notice
+            notice={{
+              key: 'update-restart',
+              tone: 'warning',
+              title: 'Restart needed',
+              body: updates.restartNeeded,
+            }}
+          />
+        )}
         {updates.withheld && (
           <Notice
             notice={{

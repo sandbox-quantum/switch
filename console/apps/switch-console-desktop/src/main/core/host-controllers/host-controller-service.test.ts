@@ -1145,3 +1145,38 @@ describe('the release versions Console accepts', () => {
       if (version !== null) expect(RELEASE_VERSION.test(version)).toBe(line !== null);
   });
 });
+
+describe('a controller that enrolls without naming an absolute folder', () => {
+  it('is revoked before the host falls back', async () => {
+    release = RELEASE;
+    host.enroll = { ok: true, controllerId: 'controller-7', dataDir: 'workspace-a' };
+    let enrolls = 0;
+    const inner = deps();
+    const service = new HostControllerService({
+      ...inner,
+      shell: async (h) => {
+        const shell = await inner.shell(h);
+        return {
+          ...shell,
+          script: async (script: string, args: string[]) => {
+            if (script === ENROLL_SCRIPT && ++enrolls === 2)
+              host.enroll = { ok: true, controllerId: 'controller-8', dataDir: DATA_DIR };
+            return shell.script(script, args);
+          },
+        };
+      },
+    });
+    await service.enable(HOST, SERVER, WORKSPACE);
+    expect(records.get(`${HOST}|${SERVER}`)).toMatchObject({
+      kind: 'console',
+      controllerId: 'controller-8',
+    });
+    expect(options['standard-stop']).toEqual({
+      unit: null,
+      dataDir: `${BASE}/package-${RELEASE.version}`,
+      base: BASE,
+      wipe: true,
+    });
+    expect(calls).toContain('revoke');
+  });
+});

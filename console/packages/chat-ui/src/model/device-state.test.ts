@@ -184,6 +184,31 @@ describe('the controller and its release', () => {
         body: '0.33.4 was installed but did not start (exit code 2). This device went back to 0.33.3.',
       },
     });
+    // Offline, the failure is still the last thing it said: the badge agrees with the notice.
+    expect(controllerUpdates({ ...reverted, state: 'offline' }).badge).toEqual({
+      label: 'Update failed',
+      tone: 'problem',
+    });
+  });
+
+  it('says a restart is needed, and waits for idle, only while the device is connected', () => {
+    const update = { target: '0.33.4', state: 'restart_needed', problem: null };
+    const restart = device({ ...online, release: named({ behind: true }), update });
+    expect(controllerUpdates(restart)).toMatchObject({
+      badge: { label: 'Restart needed', tone: 'warning' },
+      restartNeeded: 'It installed it; restart it to run it.',
+    });
+    const waiting = { ...restart, update: { ...update, state: 'waiting_idle' } };
+    expect(controllerUpdates(waiting)).toMatchObject({
+      badge: { label: 'Updating when idle', tone: 'warning' },
+      waiting: 'Waiting for running sessions to finish before installing 0.33.4 and restarting.',
+    });
+    for (const offline of [restart, waiting].map((m) => ({ ...m, state: 'offline' as const })))
+      expect(controllerUpdates(offline)).toMatchObject({
+        badge: { label: 'Behind', tone: 'warning' },
+        waiting: null,
+        restartNeeded: null,
+      });
   });
 
   it('explains a release on the other line with no badge, and says when the server names none', () => {

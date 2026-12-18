@@ -3,6 +3,7 @@ import { Button } from '@switch-console/chat-ui/primitives/button';
 import { TonePill } from '@switch-console/chat-ui/primitives/tone-pill';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents-key';
 import { describeFailure } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import type { MachineDetail } from '@shared/core/managed-agents/managed-agents';
@@ -44,7 +45,11 @@ export function HostControllerCard({
     setProblem(null);
     try {
       await rpc.hostControllers.removeLeftover({ sshHost, serverId });
-      await queryClient.invalidateQueries({ queryKey: key });
+      // The leftover was a device of its own: the machines list drops it too.
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: key }),
+        queryClient.invalidateQueries({ queryKey: [MANAGED_AGENTS_KEY, serverId, 'machines'] }),
+      ]);
     } catch (error) {
       const { headline, detail } = describeFailure(error, 'Could not turn it off.');
       setProblem(detail ? `${headline} ${detail}` : headline);

@@ -567,10 +567,21 @@ export class HostControllerService {
       if (!outcome.ok) throw new Error(`The host could not be enrolled: ${outcome.reason}`);
       if (!outcome.controllerId)
         throw new Error('The controller enrolled, but did not say which controller it is.');
-      if (!posix.isAbsolute(outcome.dataDir))
+      if (!posix.isAbsolute(outcome.dataDir)) {
+        // Enrolled in Switch but with no folder to name a unit by: revoke it,
+        // so it isn't left as an offline device nobody runs.
+        await this.deps.management
+          .revoke(workspaceId, outcome.controllerId)
+          .catch((error: unknown) =>
+            this.deps.log.error(
+              'Could not revoke a controller that enrolled on an SSH host without naming its folder; remove it from the Machines page',
+              { sshHost, controllerId: outcome.controllerId, error: message(error) }
+            )
+          );
         throw new Error(
           `The controller did not say which folder it enrolled in, so its service can't be named.`
         );
+      }
       enrolled = {
         kind: 'standard',
         sshHost,

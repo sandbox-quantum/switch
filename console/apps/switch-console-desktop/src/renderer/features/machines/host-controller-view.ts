@@ -34,13 +34,17 @@ export function hostControllerView(
     return { title: 'This Console’s controller', lines: [REASONS[runs.reason]], badge: null };
   const running = machine?.version ?? null;
   const release = machine?.release ?? null;
+  // Each version at most once: the server's release only when it differs
+  // (the badge says "Up to date" otherwise), and where it came from only once
+  // it has moved on from it.
+  const names = release && !release.current ? `; the server names ${release.wanted}` : '';
+  const installed =
+    runs.installedVersion !== running ? ` (installed at ${runs.installedVersion})` : '';
   return {
     title: 'Standard self-updating controller',
     lines: [
       'Follows the controller release named by this Switch server.',
-      running
-        ? `Runs ${running}${release ? `; the server names ${release.wanted}` : ''}. Installed at ${runs.installedVersion}.`
-        : `Installed at ${runs.installedVersion}.`,
+      running ? `Runs ${running}${installed}${names}.` : `Installed at ${runs.installedVersion}.`,
     ],
     badge: release?.current
       ? { label: 'Up to date', tone: 'ok' }

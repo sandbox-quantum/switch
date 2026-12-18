@@ -10,6 +10,8 @@ export type ControllerUpdates = {
   serverRelease: string | null;
   failed: { title: string; body: string } | null;
   waiting: string | null;
+  /** It installed the release and needs restarting to run it: what it said. */
+  restartNeeded: string | null;
   /** Why the release Switch names isn't named to it: it is on the other line. */
   withheld: string | null;
   /** Switch names no release at all. */
@@ -159,25 +161,37 @@ export function deviceState(words: DeviceWords) {
    */
   function controllerUpdates(machine: DeviceDetail): ControllerUpdates {
     const release = machine.release;
-    const status = controllerRelease(machine);
-    const badge =
-      status.badge ?? (release?.current ? { label: 'Up to date', tone: 'ok' as const } : null);
     const update =
       machine.update && release && machine.update.target === release.wanted ? machine.update : null;
+    // A failed update is the last thing the device said, so it stands while
+    // the device is offline too. Waiting and restart needed describe a
+    // connected device, and only show while it is (as controllerRelease).
+    const failed =
+      update && update.state !== 'waiting_idle' && update.state !== 'restart_needed'
+        ? update
+        : null;
+    const online = machine.state === 'online';
+    const status = controllerRelease(machine);
+    const badge = failed
+      ? { label: 'Update failed', tone: 'problem' as const }
+      : (status.badge ?? (release?.current ? { label: 'Up to date', tone: 'ok' as const } : null));
     return {
       badge,
       running: machine.version,
       serverRelease: release?.wanted ?? null,
-      failed:
-        update && update.state !== 'waiting_idle' && update.state !== 'restart_needed'
-          ? {
-              title: `Update to ${update.target} failed`,
-              body: update.problem ?? 'It did not say why.',
-            }
-          : null,
+      failed: failed
+        ? {
+            title: `Update to ${failed.target} failed`,
+            body: failed.problem ?? 'It did not say why.',
+          }
+        : null,
       waiting:
-        update?.state === 'waiting_idle'
+        online && update?.state === 'waiting_idle'
           ? `Waiting for running sessions to finish before installing ${update.target} and restarting.`
+          : null,
+      restartNeeded:
+        online && update?.state === 'restart_needed'
+          ? (update.problem ?? 'It installed it; restart it to run it.')
           : null,
       withheld: machine.releaseWithheld ? withheldText(machine.releaseWithheld) : null,
       noRelease: release === null && machine.releaseWithheld === null,
