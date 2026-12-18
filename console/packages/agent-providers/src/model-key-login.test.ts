@@ -5,6 +5,7 @@ import { applyHostedProvider } from './host/hosted-provider';
 import { hostedCredentialSchema, providerLoginEnvironment } from './host/provider-login';
 import {
   MODEL_PROVIDERS,
+  type ModelProvider,
   modelKeyLoginCredential,
   modelKeyRefusal,
   parseModelKeyLogin,
@@ -20,6 +21,7 @@ import {
   PI_SUPPORT,
   QWEN_SUPPORT,
 } from './providers/support';
+import { QWEN_AUTH_TYPE_ENV } from './qwen/qwen-acp';
 import { providerLoginSchema } from './sealed-login';
 
 /** A placeholder key: no real one is ever in a fixture. */
@@ -485,10 +487,95 @@ describe("each CLI's variables for a model provider key", () => {
       OPENAI_API_KEY: KEY,
       OPENAI_BASE_URL: 'https://llm.example.test/v1',
       OPENAI_MODEL: 'qwen.qwen3-coder-next',
+      [QWEN_AUTH_TYPE_ENV]: 'openai',
+    });
+  });
+
+  it('Qwen Code: a plain key gets its auth type, the model provider’s endpoint and a model', () => {
+    // Qwen picks a provider from its environment only with key, model and
+    // endpoint all set, and a provider in its settings.json before that.
+    expect(
+      providerLoginEnvironment('/root', given('qwen', { provider: 'openai', key: KEY }))
+    ).toEqual({
+      ANTHROPIC_API_KEY: '',
+      OPENAI_API_KEY: KEY,
+      OPENAI_BASE_URL: 'https://api.openai.com/v1',
+      OPENAI_MODEL: defaultModel('openai'),
+      [QWEN_AUTH_TYPE_ENV]: 'openai',
     });
     expect(
       providerLoginEnvironment('/root', given('qwen', { provider: 'anthropic', key: KEY }))
-    ).toEqual({ OPENAI_API_KEY: '', ANTHROPIC_API_KEY: KEY });
+    ).toEqual({
+      OPENAI_API_KEY: '',
+      ANTHROPIC_API_KEY: KEY,
+      ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
+      ANTHROPIC_MODEL: defaultModel('anthropic'),
+      [QWEN_AUTH_TYPE_ENV]: 'anthropic',
+    });
+    // Another OpenAI-compatible service with no model: Qwen's own default
+    // (a Qwen model, as Model Studio and QwenCloud serve), never OpenAI's.
+    expect(
+      providerLoginEnvironment(
+        '/root',
+        given('qwen', {
+          provider: 'openai',
+          key: KEY,
+          baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+        })
+      )
+    ).toEqual({
+      ANTHROPIC_API_KEY: '',
+      OPENAI_API_KEY: KEY,
+      OPENAI_BASE_URL: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+      OPENAI_MODEL: '',
+      [QWEN_AUTH_TYPE_ENV]: 'openai',
+    });
+    // An Anthropic-compatible one still needs a model: Qwen has none for Anthropic.
+    expect(
+      providerLoginEnvironment(
+        '/root',
+        given('qwen', { provider: 'anthropic', key: KEY, baseUrl: 'https://llm.example.test' })
+      )
+    ).toMatchObject({
+      ANTHROPIC_BASE_URL: 'https://llm.example.test',
+      ANTHROPIC_MODEL: defaultModel('anthropic'),
+    });
+  });
+
+  it('Qwen Code on a box: every model provider with its auth type and a model, none named', () => {
+    const box = (provider: ModelProvider, region?: string) =>
+      QWEN_SUPPORT.gatewayModelKeyEnvironment!({
+        provider,
+        endpoint: 'http://127.0.0.1:41000',
+        token: 'gateway-token-placeholder',
+        ...(region ? { region } : {}),
+      });
+    expect(box('openai')).toEqual({
+      ANTHROPIC_API_KEY: '',
+      GEMINI_API_KEY: '',
+      OPENAI_API_KEY: 'gateway-token-placeholder',
+      OPENAI_BASE_URL: 'http://127.0.0.1:41000/v1',
+      OPENAI_MODEL: defaultModel('openai'),
+      [QWEN_AUTH_TYPE_ENV]: 'openai',
+    });
+    expect(box('anthropic')).toMatchObject({
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:41000',
+      ANTHROPIC_MODEL: defaultModel('anthropic'),
+      [QWEN_AUTH_TYPE_ENV]: 'anthropic',
+    });
+    expect(box('google')).toMatchObject({
+      GEMINI_MODEL: defaultModel('google'),
+      [QWEN_AUTH_TYPE_ENV]: 'gemini',
+    });
+    expect(box('amazon-bedrock', 'eu-west-1')).toMatchObject({
+      ANTHROPIC_MODEL: 'anthropic.claude-opus-5-5',
+      [QWEN_AUTH_TYPE_ENV]: 'anthropic',
+    });
+    for (const provider of ['xai', 'openrouter', 'groq'] as const)
+      expect(box(provider)).toMatchObject({
+        OPENAI_MODEL: defaultModel(provider),
+        [QWEN_AUTH_TYPE_ENV]: 'openai',
+      });
   });
 
   it('Junie: its own key, or a provider’s key named as its provider', () => {

@@ -435,7 +435,7 @@ describe('each login', () => {
     expect(JSON.stringify(openai.env(ENDPOINT, TOKEN))).not.toContain('REAL');
   });
 
-  it('a Qwen Code model key: its own endpoint variable on the gateway, the token as its key', () => {
+  it('a Qwen Code model key: its own endpoint variable on the gateway, the token as its key, its auth type and a model', () => {
     const plan = gatewayPlanFor(
       login({
         provider: 'qwen',
@@ -449,6 +449,9 @@ describe('each login', () => {
       GEMINI_API_KEY: '',
       OPENAI_API_KEY: TOKEN,
       OPENAI_BASE_URL: `${ENDPOINT}/v1`,
+      // Without a model Qwen won't take the key from its environment.
+      OPENAI_MODEL: 'gpt-5',
+      SWITCH_QWEN_AUTH_TYPE: 'openai',
     });
   });
 
