@@ -440,13 +440,23 @@ describe('with skill sharing switched off', () => {
     expect(container.textContent).toContain(
       'Hidden while skill sharing is off. Only workspace admins can see this page.'
     );
-    expect(button('Delete for everyone…')).toBeDefined();
+    await act(async () => button('More actions')?.click());
+    expect(
+      Array.from(document.querySelectorAll('[role="menuitem"]')).find(
+        (el) => el.textContent?.trim() === 'Delete for everyone…'
+      )
+    ).toBeDefined();
     expect(button(/Attach to agent/)).toBeUndefined();
     expect(button(/Duplicate to my Library/)).toBeUndefined();
   });
 });
 
 describe('Delete for everyone', () => {
+  const menuItem = (label: string) =>
+    Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+      (el) => el.textContent?.trim() === label
+    );
+
   it('is offered to an admin on a shared skill, and asks with the counts', async () => {
     workspaceAdmin.value = true;
     rpcMock.getSkill.mockResolvedValue(theirs());
@@ -456,7 +466,8 @@ describe('Delete for everyone', () => {
       peopleCount: 1,
     });
     await mount(page('sk-2'));
-    await act(async () => button('Delete for everyone…')?.click());
+    await act(async () => button('More actions')?.click());
+    await act(async () => menuItem('Delete for everyone…')?.click());
     expect(asked().title).toBe('Delete "Release notes" for everyone?');
     expect(asked().description).toBe(
       "It will be deleted for its owner and taken off 2 agents belonging to 1 person, including any frozen copies. This can't be undone."
@@ -467,21 +478,23 @@ describe('Delete for everyone', () => {
     workspaceAdmin.value = true;
     rpcMock.getSkill.mockResolvedValue(skill());
     await mount(page('sk-1'));
-    expect(button(/Delete skill/)).toBeDefined();
-    expect(button('Delete for everyone…')).toBeUndefined();
+    await act(async () => button('More actions')?.click());
+    expect(menuItem('Delete skill')).toBeDefined();
+    expect(menuItem('Delete for everyone…')).toBeUndefined();
     await act(async () => root.unmount());
     root = createRoot(container);
 
     rpcMock.getSkill.mockResolvedValue(skill({ othersAgentsCount: 2, othersPeopleCount: 1 }));
     await mount(page('sk-1'));
-    expect(button('Delete for everyone…')).toBeDefined();
+    await act(async () => button('More actions')?.click());
+    expect(menuItem('Delete for everyone…')).toBeDefined();
   });
 
   it('is not offered to a member', async () => {
     rpcMock.getSkill.mockResolvedValue(theirs());
     await mount(page('sk-2'));
     expect(button(/Attach to agent/)).toBeDefined();
-    expect(button('Delete for everyone…')).toBeUndefined();
+    expect(button('More actions')).toBeUndefined();
   });
 });
 
@@ -493,7 +506,11 @@ describe('deleting a skill', () => {
     rpcMock.deleteSkill.mockResolvedValue(undefined);
     await mount(<SkillsPanel serverId="srv" workspaceId="ws" skillId="sk-1" createNonce={0} />);
 
-    await act(async () => button(/Delete skill/)?.click());
+    await act(async () => button('More actions')?.click());
+    const del = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+      (el) => el.textContent?.trim() === 'Delete skill'
+    );
+    await act(async () => del?.click());
     expect(rpcMock.deleteSkill).not.toHaveBeenCalled();
     expect(showModal.mock.lastCall?.[0]).toBe('confirmActionModal');
     expect(asked().title).toBe('Delete "Release notes"?');
@@ -534,7 +551,7 @@ describe('a copy you keep of a skill someone stopped sharing', () => {
     await mount(page('sk-kept'));
     expect(button(/Attach to agent/)).toBeUndefined();
     expect(button(/Duplicate to my Library/)).toBeDefined();
-    await act(async () => button('Detach from scout')?.click());
+    await act(async () => button('Remove from scout')?.click());
     expect(asked().title).toBe('Detach "Triage"?');
     await act(async () => asked().run?.());
     expect(rpcMock.detachAgentSkill).toHaveBeenCalledWith({
@@ -615,7 +632,7 @@ describe('attaching your own skill from the skill page', () => {
     rpcMock.getSkill.mockResolvedValue(own);
     await mount(page('sk-own'));
 
-    expect(container.textContent).toContain('None of your agents yet.');
+    expect(container.textContent).toContain('None of your agents have this skill yet.');
     expect(container.textContent).not.toContain("Open an agent's Skills section");
     await act(async () => button(/Attach to agent/)?.click());
     expect(showModal.mock.lastCall?.[0]).toBe('attachSkillModal');
@@ -679,159 +696,5 @@ describe('attaching your own skill from the skill page', () => {
       description: 'Ops helper gets it once Switch Console on Studio Mac is updated.',
     });
     expect(onSuccess).toHaveBeenCalledWith('attached');
-  });
-});
-
-describe('attaching with the + Attach chip', () => {
-  it('lists unattached agents, shows blocks/scripts, handles refusal, and toasts on one-tap attach', async () => {
-    const shared = theirs({
-      id: 'sk-ada-chip',
-      slug: 'triage',
-      title: 'Triage',
-      hasScripts: true,
-      attachedAgents: [
-        { id: 'a1', name: 'scout', displayName: 'Scout', controllerSupportsSkills: true },
-      ],
-    });
-    managedAgents.list = [
-      {
-        agentId: 'a1',
-        name: 'scout',
-        displayName: 'Scout',
-        workspaceId: 'ws',
-        canEdit: true,
-        controllerSupportsSkills: true,
-      },
-      {
-        agentId: 'a2',
-        name: 'clash-bot',
-        displayName: 'Clash Bot',
-        workspaceId: 'ws',
-        canEdit: true,
-        controllerSupportsSkills: true,
-      },
-      {
-        agentId: 'a3',
-        name: 'helper',
-        displayName: 'Helper',
-        workspaceId: 'ws',
-        canEdit: true,
-        controllerSupportsSkills: false,
-        machine: { id: 'm1', name: 'Studio Mac', kind: 'console', state: 'online' },
-      },
-    ];
-    rpcMock.getSkill.mockResolvedValue(shared);
-    rpcMock.listAgentSkills.mockImplementation(({ agentId }: { agentId: string }) => {
-      if (agentId === 'a1') return Promise.resolve([shared]);
-      if (agentId === 'a2') return Promise.resolve([{ id: 'sk-other', slug: 'triage' }]);
-      return Promise.resolve([]);
-    });
-    rpcMock.attachAgentSkill
-      .mockRejectedValueOnce(new Error('Limit reached'))
-      .mockResolvedValueOnce(undefined);
-
-    await mount(page('sk-ada-chip'));
-    // Opening the page must not fire per-agent skill queries until the chip opens.
-    expect(rpcMock.listAgentSkills).not.toHaveBeenCalled();
-
-    const trigger = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Attach to an agent"]'
-    );
-    expect(trigger).not.toBeNull();
-    await act(async () => trigger?.click());
-
-    const popover = document.body.querySelector<HTMLElement>('[data-slot="popover-content"]');
-    expect(popover).not.toBeNull();
-    expect(popover?.textContent).toContain('By Ada Lovelace');
-    expect(popover?.textContent).toContain('includes scripts');
-    // Already-attached Scout is omitted from the popover list.
-    expect(popover?.textContent).not.toContain('Scout');
-    // Clash Bot is disabled with its reason.
-    expect(popover?.textContent).toContain('Clash Bot');
-    expect(popover?.textContent).toContain('already has a skill called triage');
-    // Helper is selectable with the old-controller hint.
-    expect(popover?.textContent).toContain('Helper');
-    expect(popover?.textContent).toContain('needs an update');
-
-    const helperBtn = [...(popover?.querySelectorAll('button') ?? [])].find((b) =>
-      b.textContent?.includes('Helper')
-    );
-    expect(helperBtn).toBeDefined();
-    // First tap fails -> popover stays open and shows refusal in place.
-    await act(async () => helperBtn?.click());
-    expect(popover?.textContent).toContain('Limit reached');
-    // Second tap succeeds -> attaches Helper and emits the toast with the old-controller sentence.
-    toastMock.mockClear();
-    await act(async () => helperBtn?.click());
-    expect(rpcMock.attachAgentSkill).toHaveBeenLastCalledWith({
-      workspaceId: 'ws',
-      agentId: 'a3',
-      skillId: 'sk-ada-chip',
-    });
-    expect(toastMock).toHaveBeenCalledWith({
-      title: 'Attached to Helper.',
-      description: 'Helper gets it once Switch Console on Studio Mac is updated.',
-    });
-  });
-
-  it('still shows the toast when the first attach (0 to 1 agents) remounts the chip before per-agent refetch finishes', async () => {
-    const empty = theirs({
-      id: 'sk-first',
-      slug: 'standup',
-      title: 'Standup',
-      attachedAgents: [],
-    });
-    const withOne = theirs({
-      id: 'sk-first',
-      slug: 'standup',
-      title: 'Standup',
-      attachedAgents: [
-        { id: 'a1', name: 'helper', displayName: 'Helper', controllerSupportsSkills: false },
-      ],
-    });
-    managedAgents.list = [
-      {
-        agentId: 'a1',
-        name: 'helper',
-        displayName: 'Helper',
-        workspaceId: 'ws',
-        canEdit: true,
-        controllerSupportsSkills: false,
-        machine: { id: 'm1', name: 'Studio Mac', kind: 'console', state: 'online' },
-      },
-    ];
-    let resolveSlowAgentRefetch!: (val: unknown[]) => void;
-    let listCalls = 0;
-    rpcMock.getSkill.mockResolvedValueOnce(empty).mockResolvedValue(withOne);
-    rpcMock.listAgentSkills.mockImplementation(() => {
-      listCalls += 1;
-      if (listCalls === 1) return Promise.resolve([]);
-      // Second call (post-attach invalidation) finishes after getSkill has already remounted the chip.
-      return new Promise((resolve) => {
-        resolveSlowAgentRefetch = resolve;
-      });
-    });
-    rpcMock.attachAgentSkill.mockResolvedValue(undefined);
-
-    await mount(page('sk-first'));
-    const trigger = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Attach to an agent"]'
-    );
-    await act(async () => trigger?.click());
-
-    const popover = document.body.querySelector<HTMLElement>('[data-slot="popover-content"]');
-    const helperBtn = [...(popover?.querySelectorAll('button') ?? [])].find((b) =>
-      b.textContent?.includes('Helper')
-    );
-    toastMock.mockClear();
-    await act(async () => helperBtn?.click());
-    await act(async () => {
-      resolveSlowAgentRefetch?.([withOne]);
-    });
-
-    expect(toastMock).toHaveBeenCalledWith({
-      title: 'Attached to Helper.',
-      description: 'Helper gets it once Switch Console on Studio Mac is updated.',
-    });
   });
 });

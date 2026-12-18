@@ -1,35 +1,39 @@
-import { ArrowLeft, Lock, Plus, RefreshCw, Trash2, Users } from "lucide-react";
+import {
+  SkillAgentsPanel,
+  type SkillMenuAction,
+  SkillPageHeader,
+  SkillPageShell,
+} from "@switch-console/chat-ui/components/skill-page-layout";
+import type { SkillPanelAgent } from "@switch-console/chat-ui/model/skill-page";
+import { SegmentedControl } from "@switch-console/chat-ui/primitives/segmented-control";
+import { ArrowLeft, Lock, RefreshCw, Trash2, Users } from "lucide-react";
 import {
   Alert,
   Box,
   Button,
-  Chip,
   CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
-  Divider,
   Stack,
   TextField,
   Typography,
 } from "@mui/material";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useBlocker, useLocation, useNavigate, useParams } from "react-router";
-import { AccessSelect } from "../../components/AccessControls";
 import ConfirmDialog from "../../components/ConfirmDialog";
-import PageHeader from "../../components/PageHeader";
 import { useAuth } from "../../data/AuthContext";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import {
   type SkillDetail,
   deleteSkill,
+  detachAgentSkill,
   loadSkill,
   shareSkill,
   unshareSkill,
   updateSkill,
 } from "../../data/api";
-import type { AccessLevel } from "../../data/visibility";
 import { MONO_SX } from "../../theme/format";
 import {
   parseSkillFrontmatter,
@@ -37,9 +41,10 @@ import {
   validateSkillDescriptionInput,
   validateSkillNameInput,
 } from "@switch-console/chat-ui/model/skill-frontmatter";
+import { WEB_PARTICIPANT_MARKS } from "../chats/WebChatHost";
+import { WEB_SERVER_ID } from "../chats/webServer";
 import AttachSkillDialog from "./AttachSkillDialog";
 import ImportSkillDialog from "./ImportSkillDialog";
-import SkillAttachChip from "./SkillAttachChip";
 import SkillFilesEditor, {
   type EditableCompanionFile,
   hasWebCompanionFileErrors,
@@ -53,6 +58,7 @@ import {
 } from "./skillFiles";
 import SkillReadOnlyView from "./SkillReadOnlyView";
 import {
+  DELETE_FOR_EVERYONE_LABEL,
   SKILLS_PATH,
   type SkillPageState,
   canEdit,
@@ -65,27 +71,20 @@ import {
   othersText,
 } from "./skillSharing";
 import {
-  SkillAgentChips,
+  SkillAccessChip,
   SkillCallout,
   type SkillQuestion,
   SkillUnavailable,
-  RemoveFromWorkspaceButton,
   SharingLoadErrors,
   SkillWhen,
   deleteQuestion,
   makePrivateQuestion,
   shareQuestion,
+  useRemoveFromWorkspace,
   useSkillSharingState,
 } from "./skillSharingParts";
 import { useSkillLimits } from "./useSkillLimits";
-
-/** A skill is private or shared; the dashboard's "read-only" level is the shared one. */
-const ACCESS_LEVELS: AccessLevel[] = ["private", "read_only"];
-const ACCESS_LABELS = { private: "Private (only me)", read_only: "Shared" };
-const ACCESS_HELPERS = {
-  private: "Only you can see it or attach it.",
-  read_only: "Everyone in the workspace can see it and attach it to their agents. Only you can change it.",
-};
+import { useSkillPanelAgents } from "./useSkillPanelAgents";
 
 /** What the owner is asked before a skill's reach changes, and what to say if it fails. */
 type Asked = { kind: "share" | "private" | "delete"; question: SkillQuestion };
@@ -137,6 +136,18 @@ export default function SkillDetailPage() {
   const [reimportOpen, setReimportOpen] = useState(false);
   const [reimportUnsavedOpen, setReimportUnsavedOpen] = useState(false);
   const [attachOpen, setAttachOpen] = useState(false);
+  const [removingAgentId, setRemovingAgentId] = useState<string | null>(null);
+  const [removeAgentError, setRemoveAgentError] = useState<string | null>(null);
+  const panelRef = useRef<HTMLElement>(null);
+  const panelAgents = useSkillPanelAgents(skill?.attached_agents ?? []);
+  const removeFromWorkspace = useRemoveFromWorkspace({
+    skillId: id ?? "",
+    onRemoved: (message) => {
+      setDirty(false);
+      navigate(SKILLS_PATH, { replace: true, state: { notice: message } satisfies SkillPageState });
+    },
+    onError: setRemoveError,
+  });
 
   // The page stays mounted when a duplicate opens its copy, so an answer about
   // the skill it showed before can arrive late. Only the latest load is taken.
@@ -386,9 +397,9 @@ export default function SkillDetailPage() {
     if (!isShared(updated)) setSlug(parseSkillFrontmatter(content).name ?? updated.slug);
   };
 
-  const handleAccessChange = async (level: AccessLevel) => {
+  const handleVisibilityChange = async (next: "private" | "public") => {
     if (!skill || !id) return;
-    const share = level !== "private";
+    const share = next === "public";
     if (share === isShared(skill)) return;
     if (share) {
       ask("share", shareQuestion(skill));
@@ -408,6 +419,20 @@ export default function SkillDetailPage() {
       setAccessError(formatSkillApiError(err, ASK_FAILED.private));
     } finally {
       setAccessBusy(false);
+    }
+  };
+
+  const handleDetachAgent = async (agent: SkillPanelAgent) => {
+    if (!skill) return;
+    setRemoveAgentError(null);
+    setRemovingAgentId(agent.id);
+    try {
+      await detachAgentSkill(agent.id, skill.id);
+      await refreshAgents();
+    } catch (err) {
+      setRemoveAgentError(formatSkillApiError(err, `Could not remove from ${agent.name}.`));
+    } finally {
+      setRemovingAgentId(null);
     }
   };
 
@@ -472,235 +497,235 @@ export default function SkillDetailPage() {
     );
   }
 
-  const removed = (message: string) => {
-    setDirty(false);
-    navigate(SKILLS_PATH, { replace: true, state: { notice: message } satisfies SkillPageState });
-  };
-
   const shared = isShared(skill);
-  const attachChip = (
-    <SkillAttachChip
-      skill={skill}
-      onAttached={(message) => {
-        setNotice(message);
-        void refreshAgents();
-      }}
-      onGone={() => {
-        setDirty(false);
-        navigate(SKILLS_PATH, {
-          replace: true,
-          state: { notice: "This skill was deleted." } satisfies SkillPageState,
-        });
-      }}
-      onOpenPicker={() => setAttachOpen(true)}
-    />
-  );
+  const menuActions: SkillMenuAction[] = [
+    {
+      id: "reimport",
+      label: "Re-import…",
+      icon: <RefreshCw className="size-4" />,
+      onSelect: () => {
+        if (dirty) setReimportUnsavedOpen(true);
+        else setReimportOpen(true);
+      },
+    },
+    {
+      id: "delete",
+      label: "Delete skill",
+      icon: <Trash2 className="size-4" />,
+      destructive: true,
+      separatorBefore: true,
+      onSelect: () => ask("delete", deleteQuestion(skill)),
+    },
+    ...(admin && offersDeleteForEveryone(skill)
+      ? [
+          {
+            id: "remove-everyone",
+            label: DELETE_FOR_EVERYONE_LABEL,
+            icon: <Trash2 className="size-4" />,
+            destructive: true,
+            disabled: removeFromWorkspace.loading,
+            onSelect: () => void removeFromWorkspace.open(),
+          },
+        ]
+      : []),
+  ];
 
   return (
-    <Stack spacing={3} sx={{ maxWidth: 920 }}>
-      <Box>
-        <Button startIcon={<ArrowLeft size="1em" />} onClick={handleBack} sx={{ mb: 1 }}>
-          Back to skills
-        </Button>
-        <PageHeader
-          title={
-            <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
-              <Typography variant="h5">{skill.title}</Typography>
-              <Chip label={skill.slug} size="small" sx={MONO_SX} />
-            </Stack>
-          }
-          actions={
-            <Stack direction="row" spacing={1}>
-              <Button
-                variant="outlined"
-                startIcon={<RefreshCw size="1em" />}
-                onClick={() => {
-                  if (dirty) {
-                    setReimportUnsavedOpen(true);
-                  } else {
-                    setReimportOpen(true);
-                  }
-                }}
-              >
-                Re-import
-              </Button>
-              <Button
-                variant="contained"
-                startIcon={<Plus size="1em" />}
-                onClick={() => setAttachOpen(true)}
-              >
-                Attach to agent…
-              </Button>
-              <Button
-                color="error"
-                variant="outlined"
-                startIcon={<Trash2 size="1em" />}
-                onClick={() => ask("delete", deleteQuestion(skill))}
-              >
-                Delete
-              </Button>
-              {admin && offersDeleteForEveryone(skill) && (
-                <RemoveFromWorkspaceButton skillId={skill.id} onRemoved={removed} onError={setRemoveError} />
-              )}
-            </Stack>
-          }
-        />
-        <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
-          Owned by you · updated <SkillWhen iso={skill.updated_at} />
-        </Typography>
-      </Box>
-
-      <Stack spacing={1.5}>
-        {/* Sharing is its own step, asked about and applied at once: it is not part of Save. */}
-        <AccessSelect
-          value={shared ? "read_only" : "private"}
-          onChange={(level) => void handleAccessChange(level)}
-          levels={ACCESS_LEVELS}
-          optionLabels={ACCESS_LABELS}
-          helpers={sharingOff && !shared ? { private: SHARING_OFF_REASON } : ACCESS_HELPERS}
-          // Off, a private skill can't be shared; one already shared can
-          // still be made private.
-          disabled={accessBusy || (sharingOff && !shared)}
-          sx={{ width: { xs: "100%", sm: 420 } }}
-        />
-        {accessError && <Alert severity="error">{accessError}</Alert>}
-        {removeError && <Alert severity="error">{removeError}</Alert>}
-        <SharingLoadErrors settingError={settingError} noticesError={noticesError} onRetry={reload} />
-        {shared && sharingOff && <SkillCallout icon={Lock}>{SHARED_WHILE_OFF_TEXT}</SkillCallout>}
-        {shared && !sharingOff && (
-          <SkillCallout icon={Users}>
-            {/* The Access helper above says who can see and change it; this is the rest. */}
-            <strong>Changes you save reach their agents too</strong>
-            {skill.has_scripts ? ", scripts included." : "."}
-          </SkillCallout>
-        )}
-      </Stack>
-
-      <form onSubmit={handleSave}>
-        <Stack spacing={2.5}>
-          {skill.delivery_warning && (
-            <Alert severity="warning">{skill.delivery_warning}</Alert>
-          )}
-          {saveError && <Alert severity="error">{saveError}</Alert>}
-          <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
-            <TextField
-              label="Title (optional)"
-              value={title}
-              onChange={(e) => {
-                setTitle(e.target.value);
-                setDirty(true);
-                setSaved(false);
-              }}
-              fullWidth
-            />
-            <TextField
-              label="Short name"
-              value={slug}
-              onChange={(e) => handleSlugChange(e.target.value)}
-              error={Boolean(nameError)}
-              helperText={
-                locked
-                  ? "Locked while the skill is shared: it's the skill's name on other people's agents. Make it private to change it."
-                  : (nameError ?? "Synced with frontmatter name (max 64 chars).")
-              }
-              required
-              fullWidth
-              slotProps={{ htmlInput: { readOnly: locked, style: { fontFamily: "monospace" } } }}
-            />
-          </Stack>
-          <TextField
-            label="When should an agent use this skill?"
-            value={description}
-            onChange={(e) => handleDescriptionChange(e.target.value)}
-            error={Boolean(descriptionError)}
-            helperText={descriptionError ?? "Synced with frontmatter description (max 1024 chars)."}
-            required
-            fullWidth
-          />
-          <TextField
-            label="SKILL.md"
-            value={content}
-            disabled={saving}
-            onChange={(e) => handleContentChange(e.target.value)}
-            error={mainTooBig || nameMismatch}
-            helperText={
-              nameMismatch ? (
-                <>
-                  The name in SKILL.md must stay{" "}
-                  <Box component="code" sx={MONO_SX}>
-                    {skill.slug}
-                  </Box>{" "}
-                  while the skill is shared.
-                </>
-              ) : mainTooBig
-                ? `SKILL.md is ${formatSkillBytes(mainBytes)}. It can be up to ${formatSkillBytes(limits.maxSkillBytes)}: move some detail into another file.`
-                : `Up to ${formatSkillBytes(limits.maxSkillBytes)}.`
+    <>
+      <SkillPageShell
+        header={
+          <SkillPageHeader
+            backLabel="Skills"
+            onBack={handleBack}
+            title={skill.title}
+            slug={skill.slug}
+            badges={shared ? <SkillAccessChip shared /> : undefined}
+            meta={
+              <span>
+                Owned by you · updated <SkillWhen iso={skill.updated_at} />
+                {skill.has_scripts && (
+                  <>
+                    {" · "}
+                    <strong className="font-medium text-foreground">includes scripts</strong>
+                  </>
+                )}
+              </span>
             }
-            multiline
-            minRows={14}
-            required
-            fullWidth
-            sx={{ "& textarea": MONO_SX }}
+            attachedCount={panelAgents.length}
+            onJumpToAgents={() =>
+              panelRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" })
+            }
+            actions={
+              <SegmentedControl
+                ariaLabel="Who can use this skill"
+                value={shared ? "public" : "private"}
+                onChange={(next) => void handleVisibilityChange(next)}
+                options={[
+                  {
+                    value: "private",
+                    label: "Private",
+                    icon: Lock,
+                    disabled: accessBusy,
+                  },
+                  {
+                    value: "public",
+                    label: "Shared",
+                    icon: Users,
+                    disabled: accessBusy || (sharingOff && !shared),
+                  },
+                ]}
+              />
+            }
+            menuActions={menuActions}
           />
-          <SkillFilesEditor
-            rows={fileRows}
-            mainContent={content}
-            limits={limits}
-            unchangedFiles={skill.files}
-            disabled={saving}
-            onChange={(next) => {
-              setFileRows(next);
-              setSaved(false);
-            }}
-          />
-          <Stack direction="row" spacing={2} sx={{ alignItems: "center", justifyContent: "flex-end" }}>
-            {saved && (
-              <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                Saved
+        }
+        details={
+          <Stack spacing={2.5}>
+            {accessError && <Alert severity="error">{accessError}</Alert>}
+            {removeError && <Alert severity="error">{removeError}</Alert>}
+            {refreshError && <Alert severity="error">{refreshError}</Alert>}
+            <SharingLoadErrors settingError={settingError} noticesError={noticesError} onRetry={reload} />
+            {shared && sharingOff && <SkillCallout icon={Lock}>{SHARED_WHILE_OFF_TEXT}</SkillCallout>}
+            {shared && !sharingOff && (
+              <SkillCallout icon={Users}>
+                Everyone in the workspace can see this skill and attach it to their agents. Only you
+                can change it. <strong>Changes you save reach their agents too</strong>
+                {skill.has_scripts ? ", scripts included." : "."}
+              </SkillCallout>
+            )}
+            {!shared && sharingOff && (
+              <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                {SHARING_OFF_REASON}
               </Typography>
             )}
-            <Button
-              type="submit"
-              variant="contained"
-              disabled={saving || !dirty || !formValid}
-            >
-              {saving ? "Saving…" : "Save changes"}
-            </Button>
-          </Stack>
-        </Stack>
-      </form>
 
-      <Divider />
-
-      <Stack spacing={1.5}>
-        <Typography variant="h6">Attached agents</Typography>
-        <Typography variant="subtitle2">Yours</Typography>
-        {skill.attached_agents.length === 0 ? (
-          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap", alignItems: "center" }}>
-            <Typography variant="body2" sx={{ color: "text.secondary" }}>
-              None of your agents yet.
-            </Typography>
-            {attachChip}
+            <form onSubmit={handleSave}>
+              <Stack spacing={2.5}>
+                {skill.delivery_warning && (
+                  <Alert severity="warning">{skill.delivery_warning}</Alert>
+                )}
+                {saveError && <Alert severity="error">{saveError}</Alert>}
+                <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+                  <TextField
+                    label="Title (optional)"
+                    value={title}
+                    onChange={(e) => {
+                      setTitle(e.target.value);
+                      setDirty(true);
+                      setSaved(false);
+                    }}
+                    fullWidth
+                  />
+                  <TextField
+                    label="Short name"
+                    value={slug}
+                    onChange={(e) => handleSlugChange(e.target.value)}
+                    error={Boolean(nameError)}
+                    helperText={
+                      locked
+                        ? "Locked while the skill is shared: it's the skill's name on other people's agents. Make it private to change it."
+                        : (nameError ?? "Synced with frontmatter name (max 64 chars).")
+                    }
+                    required
+                    fullWidth
+                    slotProps={{ htmlInput: { readOnly: locked, style: { fontFamily: "monospace" } } }}
+                  />
+                </Stack>
+                <TextField
+                  label="When should an agent use this skill?"
+                  value={description}
+                  onChange={(e) => handleDescriptionChange(e.target.value)}
+                  error={Boolean(descriptionError)}
+                  helperText={descriptionError ?? "Synced with frontmatter description (max 1024 chars)."}
+                  required
+                  fullWidth
+                />
+                <TextField
+                  label="SKILL.md"
+                  value={content}
+                  disabled={saving}
+                  onChange={(e) => handleContentChange(e.target.value)}
+                  error={mainTooBig || nameMismatch}
+                  helperText={
+                    nameMismatch ? (
+                      <>
+                        The name in SKILL.md must stay{" "}
+                        <Box component="code" sx={MONO_SX}>
+                          {skill.slug}
+                        </Box>{" "}
+                        while the skill is shared.
+                      </>
+                    ) : mainTooBig
+                      ? `SKILL.md is ${formatSkillBytes(mainBytes)}. It can be up to ${formatSkillBytes(limits.maxSkillBytes)}: move some detail into another file.`
+                      : `Up to ${formatSkillBytes(limits.maxSkillBytes)}.`
+                  }
+                  multiline
+                  minRows={14}
+                  required
+                  fullWidth
+                  sx={{ "& textarea": MONO_SX }}
+                />
+                <SkillFilesEditor
+                  rows={fileRows}
+                  mainContent={content}
+                  limits={limits}
+                  unchangedFiles={skill.files}
+                  disabled={saving}
+                  onChange={(next) => {
+                    setFileRows(next);
+                    setSaved(false);
+                  }}
+                />
+                <Stack direction="row" spacing={2} sx={{ alignItems: "center", justifyContent: "flex-end" }}>
+                  {saved && (
+                    <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                      Saved
+                    </Typography>
+                  )}
+                  <Button
+                    type="submit"
+                    variant="contained"
+                    disabled={saving || !dirty || !formValid}
+                  >
+                    {saving ? "Saving…" : "Save changes"}
+                  </Button>
+                </Stack>
+              </Stack>
+            </form>
           </Stack>
-        ) : (
-          <SkillAgentChips agents={skill.attached_agents} trailing={attachChip} />
-        )}
-        {/* Counts only: other people's agents are not the owner's to see. */}
-        {shared && (
-          <Typography variant="body2" sx={{ color: "text.secondary" }}>
-            {othersAgents(skill) > 0 ? (
-              <>
-                Other people&apos;s:{" "}
-                <Box component="strong" sx={{ color: "text.primary" }}>
-                  {othersText(skill, { other: false })}
-                </Box>
-              </>
-            ) : (
-              "No one else has attached it yet."
-            )}
-          </Typography>
-        )}
-      </Stack>
+        }
+        panel={
+          <SkillAgentsPanel
+            panelRef={panelRef}
+            agents={panelAgents}
+            canAttach
+            onOpenAttach={() => setAttachOpen(true)}
+            onRemoveAgent={(agent) => void handleDetachAgent(agent)}
+            removingAgentId={removingAgentId}
+            removeError={removeAgentError}
+            emptyText="None of your agents have this skill yet."
+            othersFooter={
+              shared ? (
+                othersAgents(skill) > 0 ? (
+                  <>
+                    Other people&apos;s agents:{" "}
+                    <strong className="font-medium text-foreground">
+                      {othersText(skill, { other: false })}
+                    </strong>
+                  </>
+                ) : (
+                  "No one else has attached it yet."
+                )
+              ) : undefined
+            }
+            serverId={WEB_SERVER_ID}
+            vocabulary="device"
+            marks={WEB_PARTICIPANT_MARKS}
+          />
+        }
+      />
+
+      {removeFromWorkspace.dialog}
 
       <Dialog
         open={blocker.state === "blocked"}
@@ -798,6 +823,6 @@ export default function SkillDetailPage() {
           }}
         />
       )}
-    </Stack>
+    </>
   );
 }

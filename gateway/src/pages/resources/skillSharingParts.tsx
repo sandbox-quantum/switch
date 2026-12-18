@@ -453,17 +453,14 @@ export function RemovalNoticeLines({
  * "Delete for everyone…" for a workspace admin: reads the counts, asks with
  * them, removes, and says what happened. `onRemoved` gets the sentence to show.
  */
-export function RemoveFromWorkspaceButton({
+/** Hook backing "Delete for everyone…" from either a button or an overflow menu item. */
+export function useRemoveFromWorkspace({
   skillId,
-  fullWidth = false,
   onRemoved,
   onError,
 }: {
   skillId: string;
-  fullWidth?: boolean;
   onRemoved: (message: string) => void;
-  /** Why the counts couldn't be read (null to clear): said in the page's own
-   * alert area, since the button sits in a row of header actions. */
   onError: (message: string | null) => void;
 }) {
   const [question, setQuestion] = useState<{ title: string; body: string; name: string } | null>(null);
@@ -483,6 +480,37 @@ export function RemoveFromWorkspaceButton({
       setLoading(false);
     }
   };
+  const dialog = question && (
+    <ConfirmDialog
+      open
+      title={question.title}
+      description={question.body}
+      confirmLabel="Delete for everyone"
+      tone="destructive"
+      onConfirm={async () => {
+        const result = await removeSkillFromWorkspace(skillId);
+        onRemoved(removedText(question.name, result));
+      }}
+      onClose={() => setQuestion(null)}
+    />
+  );
+  return { open, loading, dialog };
+}
+
+export function RemoveFromWorkspaceButton({
+  skillId,
+  fullWidth = false,
+  onRemoved,
+  onError,
+}: {
+  skillId: string;
+  fullWidth?: boolean;
+  onRemoved: (message: string) => void;
+  /** Why the counts couldn't be read (null to clear): said in the page's own
+   * alert area, since the button sits in a row of header actions. */
+  onError: (message: string | null) => void;
+}) {
+  const { open, loading, dialog } = useRemoveFromWorkspace({ skillId, onRemoved, onError });
   return (
     <>
       <Button
@@ -495,20 +523,7 @@ export function RemoveFromWorkspaceButton({
       >
         {DELETE_FOR_EVERYONE_LABEL}
       </Button>
-      {question && (
-        <ConfirmDialog
-          open
-          title={question.title}
-          description={question.body}
-          confirmLabel="Delete for everyone"
-          tone="destructive"
-          onConfirm={async () => {
-            const result = await removeSkillFromWorkspace(skillId);
-            onRemoved(removedText(question.name, result));
-          }}
-          onClose={() => setQuestion(null)}
-        />
-      )}
+      {dialog}
     </>
   );
 }
