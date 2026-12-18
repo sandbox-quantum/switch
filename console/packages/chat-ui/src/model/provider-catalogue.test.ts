@@ -351,6 +351,23 @@ describe('loginHint', () => {
     expect(opencode).toContain('Don’t pick a sign-in file OpenCode uses anywhere else');
   });
 
+  it("warns that this computer's ChatGPT sign-in, sent to a machine, is shared with it", () => {
+    for (const [id, name] of [
+      ['codex', 'Codex'],
+      ['opencode', 'OpenCode'],
+    ]) {
+      const hint = loginHint(id, name, 'this-computer', 'key');
+      expect(hint).toContain(
+        `The ${name} sign-in on this computer is sent, sealed for the machine.`
+      );
+      expect(hint).toContain('either can sign the other out when it renews');
+      expect(hint).toContain(`Sign ${name} in on the machine itself to avoid that.`);
+    }
+    expect(loginHint('antigravity', 'Antigravity', 'this-computer', 'key')).toBe(
+      'The Antigravity sign-in on this computer is sent, sealed for the machine.'
+    );
+  });
+
   it("tells Qwen Code's key form Qwen OAuth has ended, and where Qwen models are when it takes an endpoint", () => {
     const onBox = loginHint('qwen', 'Qwen Code', 'model-key', 'key', false);
     expect(onBox).toContain('Qwen OAuth cannot be used: its free tier has ended.');

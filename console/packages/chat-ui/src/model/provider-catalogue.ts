@@ -181,6 +181,9 @@ const SIGN_IN_FILES: Record<string, string> = {
     'Pick the sign-in file Antigravity writes when Switch Console signs it in: `~/.local/state/switch/antigravity-acp/antigravity-acp/acp_token.json`.',
 };
 
+/** Providers whose sign-in file may hold a ChatGPT sign-in, which renews with a token that works only once. */
+const CHATGPT_SIGN_IN = new Set(['codex', 'opencode']);
+
 /** What a provider's own API key is called, where "API key" alone would not say whose. */
 const API_KEY_LABELS: Record<string, string> = {
   opencode: 'OpenCode Go API key',
@@ -434,8 +437,12 @@ export function loginHint(
     return 'Run `claude setup-token` in a terminal where you’re signed in to Claude, then paste the token here.';
   if (kind === 'auth-json')
     return SIGN_IN_FILES[provider] ?? `Pick the sign-in file ${name} writes when you sign in.`;
-  if (kind === 'this-computer')
-    return `The ${name} sign-in on this computer is sent, sealed for the machine.`;
+  if (kind === 'this-computer') {
+    const sent = `The ${name} sign-in on this computer is sent, sealed for the machine.`;
+    return CHATGPT_SIGN_IN.has(provider)
+      ? `${sent} If it’s a ChatGPT sign-in, this computer and the machine then share it, and either can sign the other out when it renews. Sign ${name} in on the machine itself to avoid that.`
+      : sent;
+  }
   if (kind === 'model-key') {
     const hint =
       MODEL_KEY_HINTS[provider] ??

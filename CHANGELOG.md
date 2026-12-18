@@ -7431,6 +7431,10 @@ version of their own to them without also giving them a release of their own.
   and a machine sharing one file sign each other out. The hints now say to
   sign in with `CODEX_HOME` or `XDG_DATA_HOME` set to a new, empty folder and
   pick the file written there, and not to pick a file used anywhere else.
+  Console's "This computer's sign-in" for Codex and OpenCode warns that a
+  ChatGPT sign-in sent this way is shared with the machine, so either can
+  sign the other out when it renews, and says to sign in on the machine
+  itself to avoid that.
 - **The Vertex AI login form names its two ways the same everywhere**:
   "Service account key (recommended)" or "Your Google Cloud sign-in", read
   from this computer, switch-buddy's setup included. It refuses a sign-in
