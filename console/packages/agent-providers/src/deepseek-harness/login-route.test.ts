@@ -63,7 +63,7 @@ it('routes the default model and the ACP server along it, naming where the key i
   });
 });
 
-it('points dsh at the gateway as DeepSeek, with the token as its key and no route left', () => {
+it('points dsh at the gateway as DeepSeek, with the token as its key, no route left and no saved key read', () => {
   expect(dshGatewayEnvironment('http://127.0.0.1:41000', 'swpg_token')).toEqual({
     ANTHROPIC_API_KEY: '',
     OPENAI_API_KEY: '',
@@ -72,5 +72,6 @@ it('points dsh at the gateway as DeepSeek, with the token as its key and no rout
     DEEPSEEK_BASE_URL: 'http://127.0.0.1:41000/anthropic',
     DEEPSEEK_SEARCH_BASE_URL: 'http://127.0.0.1:41000/anthropic/v1',
     SWITCH_DSH_LOGIN_ROUTE: '',
+    SWITCH_DSH_GIVEN_LOGIN: '1',
   });
 });
