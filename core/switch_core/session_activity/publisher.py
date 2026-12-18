@@ -105,6 +105,7 @@ from switch_core.delivery.addressing import AddressingResolver
 from switch_core.logging_context import bind_log_context, log_context
 from switch_core.session_activity.bridge_turns import (
     TurnView,
+    as_working,
     status_state,
     turn_view,
 )
@@ -1360,6 +1361,7 @@ class AgentSessionActivityPublisher:
             if view is None or view.row.room_id is None:
                 self._forget_turn(key)
                 return
+            view = as_working(view)
             room_id = view.row.room_id
             target = await self._target(db, key, agent_id, room_id, view.row.thread_id)
             if target is None:
@@ -2635,6 +2637,7 @@ class AgentSessionActivityPublisher:
             if view is None:
                 return None
             now: datetime = (await db.execute(select(func.now()))).scalar_one()
+        view = as_working(view)
         return ActivitySnapshot(
             items=view.items,
             turn=view.turn,

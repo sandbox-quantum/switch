@@ -13,7 +13,7 @@ steps to be recorded to the moment its end was recorded.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from switch_core.bridges.collaboration.session.renderers.subagents import (
@@ -103,6 +103,17 @@ class TurnView:
         if self.ended:
             return elapsed if elapsed >= 0 else None
         return max(0.0, elapsed)
+
+
+def as_working(view: TurnView) -> TurnView:
+    """The turn as a reader sees it: one that finished but is still waiting on
+    background work it started is at work, so it reads as running until the
+    last of that work ends. Whether work runs in the foreground or the
+    background is the agent's business, not the reader's.
+    """
+    if not view.in_background:
+        return view
+    return replace(view, turn=view.turn.model_copy(update={"status": "running"}))
 
 
 def turn_view(rows: list[AgentSessionActivityItem]) -> TurnView | None:

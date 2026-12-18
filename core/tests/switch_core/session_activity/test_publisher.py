@@ -1137,10 +1137,12 @@ async def test_a_subagent_that_outlives_its_turn_redraws_the_turn_when_it_ends(
     service, session_factory, bridged, listener, platform, online, restart
 ):
     """A background subagent goes on after the turn that started it, and its
-    host closes its call only when the subagent itself ends. The turn's message
-    has to move then too, or it says "running" over a subagent long finished;
-    and it has to even when Switch restarted in between, so a publisher that
-    never drew the turn still edits the message it has.
+    host closes its call only when the subagent itself ends. Until then the
+    turn is still at work as far as a reader can tell, so its message keeps
+    saying so. It has to move when the subagent ends, or it says "running"
+    over a subagent long finished; and it has to even when Switch restarted in
+    between, so a publisher that never drew the turn still edits the message
+    it has.
 
     Adapted from atharvgaur1845's test in #1714, with the restart run from
     himanshu748's in #1546."""
@@ -1159,14 +1161,14 @@ async def test_a_subagent_that_outlives_its_turn_redraws_the_turn_when_it_ends(
             title="Find the retry setting",
             subagent=True,
         )
+        await platform.wait_until(lambda: len(_turns(platform)) == 2)
         await _turn(service, bridged.room_id, "completed", 3)
-        await platform.wait_until(
-            lambda: _turns(platform)[-1].content.turn.status == "completed"
-        )
+        await asyncio.sleep(0.5)
         ended = len(_turns(platform))
-        assert [(i.subagent, i.status) for i in _turns(platform)[-1].content.items] == [
-            (True, "in-progress")
-        ]
+        shown = _turns(platform)[-1].content
+        assert shown.turn.status == "running"
+        assert [(i.subagent, i.status) for i in shown.items] == [(True, "in-progress")]
+        assert platform.marks[-1] == (ASKED_POST, "working", True)
         if restart:
             await publisher.stop()
             publisher = _publisher(session_factory, bridged, listener, platform, online)
@@ -1185,9 +1187,11 @@ async def test_a_subagent_that_outlives_its_turn_redraws_the_turn_when_it_ends(
         await platform.wait_until(lambda: len(_turns(platform)) > ended)
         last = _turns(platform)[-1]
         assert last.call == "update_rich"
+        assert last.content.turn.status == "completed"
         assert [(i.subagent, i.status) for i in last.content.items] == [
             (True, "completed")
         ]
+        await platform.wait_until(lambda: platform.marks[-1][2] is False)
         assert (await _turn_post(session_factory)).external_post_id == last.ref
     finally:
         await publisher.stop()
