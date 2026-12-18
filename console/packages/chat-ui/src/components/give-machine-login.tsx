@@ -14,7 +14,14 @@ import {
   loginHint,
 } from '../model/provider-catalogue';
 import { signInFileCredential } from '../model/seal-login';
-import { VERTEX_DEFAULT_REGION } from '../model/vertex-login';
+import {
+  googleCredentialsAs,
+  ownSignInWarning,
+  VERTEX_DEFAULT_REGION,
+  VERTEX_SOURCES,
+  type VertexSource,
+  vertexFrom,
+} from '../model/vertex-login';
 import { Button } from '../primitives/button';
 import { Input } from '../primitives/input';
 import { SegmentedControl } from '../primitives/segmented-control';
@@ -30,6 +37,7 @@ import {
   ModelKeyProvider,
 } from './model-key-fields';
 import { isOpenCodeKey, OpenCodeKeySteps } from './opencode-key-steps';
+import { WithCode } from './with-code';
 
 /** Where an operation sent to a machine stands: still being worked on, done, or why not. */
 export type OperationOutcome =
@@ -39,13 +47,6 @@ export type OperationOutcome =
 
 /** The code a machine fails a login with when its provider turned it down, rather than leaving it unchecked. */
 export const LOGIN_REJECTED = 'login_rejected';
-
-type VertexSource = 'key' | 'this-computer';
-
-const VERTEX_SOURCES: { value: VertexSource; label: string }[] = [
-  { value: 'key', label: 'Service account key (recommended)' },
-  { value: 'this-computer', label: "This computer's Google sign-in" },
-];
 
 /**
  * Gives a machine a provider login, on demand, and says whether the provider
@@ -79,6 +80,7 @@ export function GiveMachineLogin({
   title,
   hint,
   succeededText,
+  vertexRegion,
 }: {
   machineName: string;
   provider: string;
@@ -89,7 +91,7 @@ export function GiveMachineLogin({
   kinds: LoginKindOption[];
   /** How the provider takes a model provider's key, where `kinds` offers one; else null. */
   modelKey: ModelKeySupport | null;
-  /** The app runs on a computer whose own Google sign-in it can send (Console), not in a browser. */
+  /** The app runs on a computer whose own Google sign-in it reads and sends (Console); in a browser that sign-in's file is given instead. */
   thisComputer: boolean;
   /** How the app runs a browser sign-in on the machine, when `kinds` offers one; else null. */
   browser: BrowserSignInHost | null;
@@ -111,13 +113,16 @@ export function GiveMachineLogin({
   hint?: string;
   /** Said once the machine took the login up, in place of "<provider> signs in on <machine>". */
   succeededText?: string;
+  /** The one region a Vertex AI login may name here, and why (`fixedVertexRegion`); absent where any may. */
+  vertexRegion?: { region: string; why: string } | null;
 }) {
   const queryClient = useQueryClient();
   const [kind, setKind] = useState<LoginKind>(kinds[0]!.value);
   const [credential, setCredential] = useState('');
   const [vertexSource, setVertexSource] = useState<VertexSource>('key');
   const [project, setProject] = useState('');
-  const [region, setRegion] = useState(VERTEX_DEFAULT_REGION);
+  const [typedRegion, setRegion] = useState(VERTEX_DEFAULT_REGION);
+  const region = vertexRegion ? vertexRegion.region : typedRegion;
   const [modelLogin, setModelLogin] = useState<ModelKeyDraft | null>(() =>
     modelKey ? modelKeyDraft(modelKey) : null
   );
@@ -135,19 +140,23 @@ export function GiveMachineLogin({
   if (kinds.some((each) => each.value === 'model-key') && !modelKey)
     throw new Error('A model provider key is offered without the model providers it can be for.');
 
+  // A Vertex AI login's Google credential given in the form, rather than read from this computer.
+  const googleJson =
+    kind === 'vertex' && vertexFrom(vertexSource, thisComputer) !== 'this-computer';
+
   const giving = useMutation({
     mutationFn: () => {
       if (kind === 'browser') throw new Error('A browser sign-in is started, not given.');
+      if (googleJson) googleCredentialsAs(credential, vertexSource);
       const login: MachineLoginInput =
         kind === 'vertex'
           ? {
               source: 'vertex',
               project,
               region,
-              credentials:
-                vertexSource === 'key'
-                  ? { from: 'key', json: credential }
-                  : { from: 'this-computer' },
+              credentials: googleJson
+                ? { from: 'key', json: credential }
+                : { from: 'this-computer' },
             }
           : kind === 'this-computer'
             ? { source: 'this-computer' }
@@ -215,11 +224,13 @@ export function GiveMachineLogin({
   const waiting =
     giving.isPending || (operationId !== null && (!result || result.state === 'pending'));
   const needsCredential =
-    kind === 'vertex' ? vertexSource === 'key' : kind !== 'this-computer' && kind !== 'browser';
-  // Pasted or picked as JSON: a Vertex AI login's service account key.
+    kind === 'vertex' ? googleJson : kind !== 'this-computer' && kind !== 'browser';
+  // Pasted or picked as JSON: a Vertex AI login's Google credential, or a box model login's service account key.
   const serviceAccountKey =
-    (kind === 'vertex' && vertexSource === 'key') ||
+    googleJson ||
     (kind === 'model-key' && modelLogin !== null && keyIsServiceAccount(modelLogin.provider));
+  const ownSignIn = kind === 'vertex' && vertexSource === 'own';
+  const jsonName = ownSignIn ? 'Google sign-in' : 'Service account key';
   const ready =
     (sealing === null || sealing.ready) &&
     (!needsCredential || credential.trim() !== '') &&
@@ -246,7 +257,7 @@ export function GiveMachineLogin({
     setPickError(null);
     if (file.size > 16384) {
       setPickError(
-        `${file.name} is too large to be a ${kind === 'auth-json' ? 'sign-in file' : 'service account key'}.`
+        `${file.name} is too large to be a ${kind === 'auth-json' ? 'sign-in file' : ownSignIn ? 'Google sign-in' : 'service account key'}.`
       );
       return;
     }
@@ -282,7 +293,7 @@ export function GiveMachineLogin({
               ariaLabel={`${name} login`}
             />
           )}
-          {kind === 'vertex' && thisComputer && (
+          {kind === 'vertex' && (
             <SegmentedControl
               value={vertexSource}
               onChange={(next) => {
@@ -305,7 +316,18 @@ export function GiveMachineLogin({
             <OpenCodeKeySteps />
           ) : (
             <p className="text-xs text-foreground-muted">
-              {hint ?? loginHint(provider, name, kind, vertexSource, modelKey?.baseUrl === true)}
+              <WithCode
+                text={
+                  hint ??
+                  loginHint(
+                    provider,
+                    name,
+                    kind,
+                    vertexFrom(vertexSource, thisComputer),
+                    modelKey?.baseUrl === true
+                  )
+                }
+              />
             </p>
           )}
           {kind === 'model-key' && modelKey && modelLogin && (
@@ -339,20 +361,21 @@ export function GiveMachineLogin({
               </button>
             </p>
           )}
-          {kind === 'vertex' && vertexSource === 'this-computer' && (
+          {ownSignIn && (
             <p className="flex items-start gap-2 text-xs" role="note">
               <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
-              This gives {machineName} all of your Google Cloud access, and agents there run any
-              command they choose. A key for a Vertex-only service account gives it only Vertex AI.
+              {ownSignInWarning(machineName)}
             </p>
           )}
           {serviceAccountKey && (
             <div className="space-y-2">
               <Textarea
-                aria-label="Service account key"
+                aria-label={jsonName}
                 autoComplete="off"
                 spellCheck={false}
-                placeholder='{"type": "service_account", …}'
+                placeholder={
+                  ownSignIn ? '{"type": "authorized_user", …}' : '{"type": "service_account", …}'
+                }
                 className="max-h-32 font-mono text-xs [-webkit-text-security:disc]"
                 value={credential}
                 onChange={(event) => {
@@ -367,7 +390,7 @@ export function GiveMachineLogin({
                   type="file"
                   accept=".json,application/json"
                   className="hidden"
-                  aria-label="Service account key file"
+                  aria-label={`${jsonName} file`}
                   onChange={(event) => {
                     void pickKey(event.target.files?.[0]);
                     event.target.value = '';
@@ -389,26 +412,29 @@ export function GiveMachineLogin({
             </div>
           )}
           {kind === 'vertex' && (
-            <div className="flex gap-2">
-              <label className="flex-1 space-y-1 text-xs text-foreground-muted">
-                <span>Google Cloud project</span>
-                <Input
-                  aria-label="Google Cloud project"
-                  placeholder="my-gcp-project"
-                  value={project}
-                  onChange={(event) => setProject(event.target.value)}
-                  disabled={waiting}
-                />
-              </label>
-              <label className="w-32 space-y-1 text-xs text-foreground-muted">
-                <span>Region</span>
-                <Input
-                  aria-label="Region"
-                  value={region}
-                  onChange={(event) => setRegion(event.target.value)}
-                  disabled={waiting}
-                />
-              </label>
+            <div className="space-y-1">
+              <div className="flex gap-2">
+                <label className="flex-1 space-y-1 text-xs text-foreground-muted">
+                  <span>Google Cloud project</span>
+                  <Input
+                    aria-label="Google Cloud project"
+                    placeholder="my-gcp-project"
+                    value={project}
+                    onChange={(event) => setProject(event.target.value)}
+                    disabled={waiting}
+                  />
+                </label>
+                <label className="w-32 space-y-1 text-xs text-foreground-muted">
+                  <span>Region</span>
+                  <Input
+                    aria-label="Region"
+                    value={region}
+                    onChange={(event) => setRegion(event.target.value)}
+                    disabled={waiting || Boolean(vertexRegion)}
+                  />
+                </label>
+              </div>
+              {vertexRegion && <p className="text-xs text-foreground-muted">{vertexRegion.why}</p>}
             </div>
           )}
           {kind === 'auth-json' && (

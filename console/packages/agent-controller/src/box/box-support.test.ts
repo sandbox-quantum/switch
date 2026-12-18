@@ -1,6 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { keepsSignInFiles, PROVIDER_RUNTIMES } from '@switch-console/agent-providers';
+import {
+  ANTIGRAVITY_GATEWAY_CHECKED_WITH,
+  keepsSignInFiles,
+  PROVIDER_RUNTIMES,
+} from '@switch-console/agent-providers';
 import {
   BROWSER_SIGN_IN_PROVIDERS,
   KEPT_LOGIN_FILES,
@@ -72,6 +76,10 @@ describe('the box image', () => {
       expect(pinned, id).toBeDefined();
       expect(dockerfile, id).toContain(`ARG ${arg}=${pinned}\n`);
     }
+  });
+
+  it('installs the agy Antigravity’s gateway models were checked with: a new agy needs them checked again', () => {
+    expect(dockerfile).toContain(`ARG AGY_VERSION=${ANTIGRAVITY_GATEWAY_CHECKED_WITH}\n`);
   });
 
   it('turns off the self-update of every provider a box offers, as its sessions do', () => {

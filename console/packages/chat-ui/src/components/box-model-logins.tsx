@@ -40,6 +40,7 @@ export type BoxModelLoginInput = Extract<MachineLoginInput, { source: 'model-key
 export function GiveBoxModelLogin({
   machineName,
   modelProviders,
+  note,
   queryKey,
   give,
   outcome,
@@ -51,6 +52,8 @@ export function GiveBoxModelLogin({
   machineName: string;
   /** The model providers the box takes a login for (`boxModelProviders`). */
   modelProviders: readonly ModelProvider[];
+  /** Said after the hint, for the providers on the box (`boxModelLoginNote`). */
+  note: string | null;
   queryKey: readonly unknown[];
   /** Seals and sends the login for its model provider; answers the operation the box takes it up with. */
   give: (login: BoxModelLoginInput) => Promise<string>;
@@ -93,7 +96,7 @@ export function GiveBoxModelLogin({
       sealing={sealing}
       onClose={onClose}
       title="Add a model login"
-      hint={`Give ${machineName} a model provider’s key once. Every provider there that can use that model provider signs in with it, unless it has a login of its own. One for a model provider ${machineName} already has a login for replaces it.`}
+      hint={`Give ${machineName} a model provider’s key once. Every provider there that can use that model provider signs in with it, unless it has a login of its own. One for a model provider ${machineName} already has a login for replaces it.${note ? ` ${note}` : ''}`}
       succeededText={`${machineName} has the login. Providers there without a login of their own use it.`}
     />
   );

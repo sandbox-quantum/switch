@@ -189,6 +189,11 @@ export interface Controller {
    */
   model_logins?: boolean;
   /**
+   * Its controller runs Antigravity on a Vertex AI login through its provider
+   * gateway: a Switch Cloud box that says so. Absent from older servers.
+   */
+  antigravity_vertex?: boolean;
+  /**
    * Its controller restarts itself when asked (run by Switch Console or as a
    * service): false for one that says it runs by hand, null for one too old to
    * say either way. Absent from older servers.
