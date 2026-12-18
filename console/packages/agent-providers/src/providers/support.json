@@ -236,9 +236,11 @@
     "login_kinds": ["model-key"],
     "browser_sign_in": null,
     "cloud": {
-      "login": "gateway",
-      "login_modes": {},
-      "browser_sign_in": false,
+      "login": "kept",
+      "login_modes": {
+        "model-key": "gateway"
+      },
+      "browser_sign_in": true,
       "login_kinds": ["model-key"],
       "model_providers": [
         "anthropic",
@@ -249,7 +251,7 @@
         "openrouter",
         "groq"
       ],
-      "sign_in_proxy_host": null
+      "sign_in_proxy_host": "auth.qwen.ai"
     },
     "local_sign_in": false,
     "supports_auto_mode": true,

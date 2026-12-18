@@ -203,6 +203,9 @@ def test_with_the_flagged_providers_on_every_box_lets_its_agents_reach_each_kept
             "api.factory.ai",
             "api.cline.bot",
             "junie.jetbrains.com",
+            # Qwen Code on the subscription sign-in the box keeps.
+            "api.qwen.ai",
+            "auth.qwen.ai",
         ):
             assert host in files["ada.list"].split()
             if split:

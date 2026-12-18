@@ -137,6 +137,7 @@ describe('a browser sign-in on a box', () => {
       'copilot',
       'cursor',
       'muse',
+      'qwen',
     ]);
     // What `claude setup-token` and `codex login --device-auth` end with.
     expect(

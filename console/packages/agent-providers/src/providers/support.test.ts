@@ -45,7 +45,9 @@ describe("each provider's capabilities", () => {
       // This computer's sign-in is sent as its sign-in file.
       if (localSignIn) expect(loginKinds, id).toContain('auth-json');
       expect(loginKinds.includes('vertex'), id).toBe(signsInThroughVertex(id));
-      if (box?.browserSignIn) expect(browserSignIn, id).not.toBeNull();
+      // A browser sign-in a box offers is one a machine has, but one only a box
+      // keeps (Qwen Code's: a machine of the person's own signs in in Qwen itself).
+      if (box?.browserSignIn && !keepsSignInFiles(box)) expect(browserSignIn, id).not.toBeNull();
       for (const kind of box?.loginKinds ?? []) expect(loginKinds, id).toContain(kind);
       // The box asks its proxy for a sign-in host only before a browser sign-in.
       if (box?.browserSignIn) expect(box.signInProxyHost, id).not.toBeNull();
@@ -109,7 +111,9 @@ describe("each provider's capabilities", () => {
 
   it('keep sign-in files on a box only for a kept browser sign-in', () => {
     expect(
-      PROVIDER_RUNTIMES.filter((runtime) => keepsSignInFiles(runtime.box)).map(({ id }) => id)
-    ).toEqual(['antigravity', 'cursor', 'muse']);
+      PROVIDER_RUNTIMES.filter((runtime) => keepsSignInFiles(runtime.box))
+        .map(({ id }) => id)
+        .sort()
+    ).toEqual(['antigravity', 'cursor', 'muse', 'qwen']);
   });
 });

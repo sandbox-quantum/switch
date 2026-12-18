@@ -16,6 +16,7 @@ from switch_core.providers.registry import (
     agent_provider,
     agent_providers,
     browser_sign_in_offered,
+    kept_on_box,
     provider_ids,
 )
 from switch_core.providers.schema import (
@@ -141,7 +142,10 @@ def test_each_providers_support_agrees_with_itself(provider: Any) -> None:
         # This computer's sign-in is given as its sign-in file.
         assert "auth-json" in provider.login_kinds
     if provider.cloud is not None:
-        if provider.cloud.browser_sign_in:
+        # A browser sign-in a box offers is one a machine has, but one only a
+        # box keeps (Qwen Code's: a machine of the person's own signs in in
+        # Qwen itself).
+        if provider.cloud.browser_sign_in and not kept_on_box(provider.id):
             assert provider.browser_sign_in is not None
         assert set(provider.cloud.login_kinds) <= set(provider.login_kinds)
         assert provider.cloud.egress_hosts

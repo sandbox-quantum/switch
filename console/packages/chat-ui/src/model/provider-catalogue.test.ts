@@ -510,3 +510,16 @@ describe("Copilot's device sign-in on a Switch Cloud box", () => {
     );
   });
 });
+
+describe("Qwen Code's subscription sign-in", () => {
+  it('is offered on a Switch Cloud box only, kept there, and says which plan it uses', () => {
+    expect(browserSignInKind(s('qwen'), true)?.value).toBe('browser');
+    expect(browserSignInKind(s('qwen'), false)).toBeNull();
+    expect(keptOnCloudDevice(s('qwen'))).toBe(true);
+    expect(loginHint('qwen', 'Qwen Code', 'browser', 'key')).toContain('Plus or Pro subscription');
+    // Its model provider keys are still offered there, through the gateway.
+    expect(providerLoginKinds(s('qwen'), false, true).map((kind) => kind.value)).toEqual([
+      'model-key',
+    ]);
+  });
+});

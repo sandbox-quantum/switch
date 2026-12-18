@@ -118,7 +118,7 @@ Each item below is gated on box mode, with a test for box on and one showing box
     a provider every server offers. The given key wins over a kept browser sign-in, as `CURSOR_API_KEY` does for
     Cursor's CLI; Remove takes the key back first, and a second Remove signs the box out.
 - A browser sign-in (`provider.login` with `method: "browser"`) runs for Claude Code, Codex, Cursor, Antigravity,
-  Muse Code and GitHub Copilot (`BOX_BROWSER_SIGN_IN` in `gateway-logins.ts`, from each runtime's `box.browserSignIn`). The sign-in CLI runs in the controller; on a split box it gets the
+  Muse Code, GitHub Copilot and Qwen Code (`BOX_BROWSER_SIGN_IN` in `gateway-logins.ts`, from each runtime's `box.browserSignIn`). The sign-in CLI runs in the controller; on a split box it gets the
   controller's own proxy login (`SWITCH_CONTROLLER_GATEWAY_PROXY`) in every proxy variable (`HTTPS_PROXY`,
   `HTTP_PROXY` and `ALL_PROXY`, upper and lower case), as the plain proxy URL lets nothing out and each CLI reads
   another spelling. That CLI runs as the controller's user, which holds that login already.
@@ -151,6 +151,22 @@ Each item below is gated on box mode, with a test for box on and one showing box
     relax the gateway's rule**: every agent on the box can read the real login, so a prompt-injected agent could
     take it. Accepted because a box is one person's. Withdrawing it from Switch is not possible, as Switch holds
     nothing to withdraw; a new sign-in replaces it.
+  - Qwen Code, with `additional_agent_providers` on, and on a box only: its subscription sign-in ("Qwen Account with
+    Subscription", Qwen OAuth for a Plus or Pro plan from chat.qwen.ai). Qwen Code 0.29.7 has no sign-in command, so
+    the controller starts `qwen serve` on a loopback port with a bearer token and a home of its own, and drives its
+    documented remote sign-in routes (`/auth/subscription/flows`, `qwen-sign-in.ts` in plugins): the page is
+    chat.qwen.ai's, with the code in its address, and the sign-in ends with `~/.qwen/subscription_credentials.json`,
+    kept in the agents' home like the files above. `qwen serve` goes through the proxy only with Node's own proxy
+    support on (`NODE_USE_ENV_PROXY=1`, seen behind a logging proxy). Its sessions read that sign-in only when told
+    to (`--auth-type qwen-subscription`), which they are where the box image sets `SWITCH_QWEN_KEPT_SUBSCRIPTION`, the
+    file is there and Switch gave them no model provider key (`qwenAuthTypeArgs` in agent-providers). Qwen starts a
+    session on it whether or not Qwen still takes it, so the check says signed in where the file holds a token and that
+    the first answer confirms the plan; Qwen renews the token itself, in that file, and removes the file once Qwen
+    refuses the renewal, after which the check reads signed out. The agents' CLI calls `api.qwen.ai` and
+    `auth.qwen.ai` itself (the hosted egress lists' `provider-qwen`). As for the others above, the kept sign-in comes
+    first: a model provider key or box model login is used only while there is none. On a machine of the person's
+    own, Switch offers no Qwen browser sign-in: a session reads that login only where Qwen is set up for it, so the
+    sign-in is made in Qwen itself.
   - Muse Code also takes a Meta API key (`META_API_KEY`, `api-key` login) with `additional_agent_providers` on.
     Unlike its browser sign-in, that key is fronted by the provider gateway (`loginModes: { 'api-key': 'gateway' }`):
     `login-check.ts` checks it against `api.meta.ai/muse-code/models` through the proxy before accepting it, the
@@ -241,6 +257,9 @@ Each item below is gated on box mode, with a test for box on and one showing box
   every box where the egress-lists deployment names `additional_agent_providers` in `FEATURE_FLAGS_ENABLED` (as
   switch-core's own list does), and for none otherwise. Their hosts are taken from each CLI's pinned build and the vendors' own
   allow-lists, not watched on a live box; one a CLI reaches beyond those would be refused.
+- Qwen Code on its kept subscription sign-in calls Qwen itself too, from the agents (`provider-qwen`, on with the
+  flagged providers): its hosts were watched with 0.29.7 behind a logging proxy, for a sign-in and one refused turn
+  only, not with a real subscription.
 - Cursor and Antigravity call their providers themselves, from the agents, with the real login on the box (see
   above). The `provider-clis` part names their hosts for every box's agents (and so for the controller, which runs
   their sign-in); a host Cursor's server names for its agent stream beyond those listed would be refused.

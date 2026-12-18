@@ -224,6 +224,10 @@ PARTS: dict[str, tuple[str, ...]] = {
         "auth.meta.com",
         "dev.meta.ai",
     ),
+    # Qwen Code on the Qwen subscription sign-in a box keeps (Qwen OAuth, `qwen serve`'s sign-in in the controller):
+    # Qwen's sign-in and renewal host, and the API its sessions call with that sign-in (checked with Qwen Code 0.29.7
+    # behind a logging proxy). A model provider's key for it is fronted by the gateway, on `ai-providers`.
+    "provider-qwen": ("auth.qwen.ai", "api.qwen.ai"),
     # What a flagged provider's browser sign-in needs that its agents never call, run by the controller: Copilot's
     # device sign-in (`copilot login --device-code`), which asks github.com for a device code and then for the token
     # (`/login/device/code`, `/login/oauth/access_token`). On a split box's controller login only, where the flagged
@@ -245,6 +249,7 @@ PROVIDER_PARTS = (
     "provider-cline",
     "provider-junie",
     "provider-muse",
+    "provider-qwen",
 )
 # The flagged providers' parts on a split box's controller login alone (`BoxEgress.ctl_hosts`), where they are on.
 CONTROLLER_PROVIDER_PARTS = ("provider-copilot-sign-in",)
@@ -261,6 +266,7 @@ OPTIONAL_PARTS = (
         "provider-cline",
         "provider-junie",
         "provider-muse",
+        "provider-qwen",
         "provider-copilot-sign-in",
     }
 )  # ai-providers follows the split rule, provider-clis is on for every box, and each provider's part for every box

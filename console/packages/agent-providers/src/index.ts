@@ -85,7 +85,7 @@ export {
 export { droidAcp, createDroidAdapter } from './droid/droid-adapter';
 export { gooseAcp, createGooseAdapter } from './goose/goose-adapter';
 export { kiroAcp, createKiroAdapter } from './kiro/kiro-acp';
-export { qwenAcp, createQwenAdapter } from './qwen/qwen-acp';
+export { QWEN_KEPT_SUBSCRIPTION_ENV, qwenAcp, createQwenAdapter } from './qwen/qwen-acp';
 export { clineAcp, createClineAdapter } from './cline/cline-adapter';
 export { createJunieAdapter, junieAcp } from './junie/junie-adapter';
 export { createHermesAdapter, hermesAcp } from './hermes/hermes-acp';

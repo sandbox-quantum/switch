@@ -189,6 +189,8 @@ RUN mkdir -p /etc/switch && printf 'hosted agents box\n' > /etc/switch/box \
 # and Goose keeps its keys out of an OS keyring, which a box has none of.
 # OpenCode's own free backend (OpenCode Zen) is off: a box's egress doesn't reach it, and OpenCode's sign-in check would
 # read signed in with no login at all, so the box would never take up the ChatGPT sign-in Switch gives it.
+# Qwen Code runs on the Qwen subscription sign-in the box keeps in the agents' home where it is given no model provider
+# key (SWITCH_QWEN_KEPT_SUBSCRIPTION: its sessions then pass `--auth-type qwen-subscription`, `qwen-acp.ts`).
 ENV PATH=/opt/switch/controller/bin:/opt/switch/providers/bin:/usr/local/bin:/usr/bin:/bin \
     HOME=/data/home \
     SWITCH_CONTROLLER_DATA_DIR=/data/controller \
@@ -203,6 +205,7 @@ ENV PATH=/opt/switch/controller/bin:/opt/switch/providers/bin:/usr/local/bin:/us
     CLINE_NO_AUTO_UPDATE=1 \
     QWEN_CODE_SKIP_UPDATE_CHECK_ONCE=true \
     QWEN_USAGE_STATISTICS_ENABLED=false \
+    SWITCH_QWEN_KEPT_SUBSCRIPTION=1 \
     PI_SKIP_VERSION_CHECK=1 \
     JUNIE_SKIP_UPDATE_CHECK=1 \
     GOOSE_DISABLE_KEYRING=1 \

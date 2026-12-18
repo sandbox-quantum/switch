@@ -13,6 +13,7 @@ import {
   signInSnag,
   terminalText,
 } from './output';
+import { QWEN_SUBSCRIPTION_FILE, startQwenSignIn } from './qwen-sign-in';
 
 /** The providers whose CLI can sign in through a browser on a machine nobody sits at. */
 export const BROWSER_SIGN_IN_PROVIDERS = [
@@ -24,6 +25,7 @@ export const BROWSER_SIGN_IN_PROVIDERS = [
   'kiro',
   'copilot',
   'muse',
+  'qwen',
 ] as const;
 export type BrowserSignInProvider = (typeof BROWSER_SIGN_IN_PROVIDERS)[number];
 
@@ -58,6 +60,7 @@ export const KEPT_LOGIN_FILES = {
     '.config/antigravity/credential-user-scope',
   ],
   muse: ['.config/muse/auth.json'],
+  qwen: [QWEN_SUBSCRIPTION_FILE],
 } as const satisfies Record<string, readonly string[]>;
 export type KeptLoginProvider = keyof typeof KEPT_LOGIN_FILES;
 
@@ -233,6 +236,13 @@ function underTerminal(file: string, args: string[]): { file: string; args: stri
  *   now and then refuses its first request for a code, so a refusal is tried
  *   once more.
  *
+ * - Qwen Code, on a Switch Cloud box only (`keepLoginFiles`): its
+ *   subscription sign-in through `qwen serve`'s sign-in routes
+ *   (`qwen-sign-in.ts`), which show chat.qwen.ai's page with the code in its
+ *   address, and end with `subscription_credentials.json` in a home of its
+ *   own. On a machine of the person's own Qwen keeps that login where only a
+ *   session set up for it reads it, so the sign-in is made in Qwen there.
+ *
  * With `keepLoginFiles`, Cursor and Antigravity sign in with a home of their
  * own and their file store (never a keyring), and it ends with the files
  * they wrote (`KEPT_LOGIN_FILES`).
@@ -256,6 +266,7 @@ export function startBrowserSignIn(input: {
   /** Variables the CLI runs with on top of this process's, e.g. a proxy of its own. */
   env?: Record<string, string>;
 }): BrowserSignIn {
+  if (input.provider === 'qwen') return qwenSignIn();
   let page: SignInPage | null = null;
   let child: ChildProcess | null = null;
   let entered: string | null = null;
@@ -266,6 +277,44 @@ export function startBrowserSignIn(input: {
   const done = run();
   // The caller may not be listening yet when it fails early.
   done.catch(() => {});
+
+  /** Qwen's subscription sign-in, through its daemon rather than a CLI to read (`qwen-sign-in.ts`). */
+  function qwenSignIn(): BrowserSignIn {
+    if (!input.keepLoginFiles) {
+      const refused = Promise.reject(
+        new Error(
+          "Qwen Code's subscription sign-in is kept through Switch only on a Switch Cloud box. On this machine, run qwen and choose Qwen Account with Subscription under /auth."
+        )
+      );
+      refused.catch(() => {});
+      return {
+        page: () => null,
+        enterCode: () => {
+          throw new Error('The sign-in has already ended.');
+        },
+        cancel: () => {},
+        done: refused,
+      };
+    }
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const name of CLEARED) delete env[name];
+    Object.assign(env, input.env);
+    const qwen = startQwenSignIn({
+      binaryPath: input.binaryPath,
+      env,
+      timeoutMs: input.timeoutMs,
+      signal: input.signal,
+      onPage: input.onPage,
+    });
+    return {
+      page: qwen.page,
+      enterCode: () => {
+        throw new Error("Qwen's sign-in takes no code here: the person signs in on its page.");
+      },
+      cancel: qwen.cancel,
+      done: qwen.done.then(({ files }) => ({ kind: 'login-files' as const, files })),
+    };
+  }
 
   async function run(): Promise<SignedIn> {
     const home = await mkdtemp(join(tmpdir(), `switch-${input.provider}-sign-in-`));

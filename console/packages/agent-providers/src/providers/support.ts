@@ -86,7 +86,11 @@ export type ProviderBox = {
    * it through `boxLoginMode`. Absent: every kind is held as `login` says.
    */
   loginModes?: Partial<Record<GivenLoginKind, 'gateway' | 'kept'>>;
-  /** Whether a box signs it in through a browser. Needs `browserSignIn`. */
+  /**
+   * Whether a box signs it in through a browser. Needs `browserSignIn`, but
+   * for a sign-in only a box keeps (Qwen Code's: on a machine of the person's
+   * own it is made in the CLI itself), whose box keeps its files.
+   */
   browserSignIn: boolean;
   /**
    * For a `kept` provider whose browser sign-in ends in a login given
@@ -807,15 +811,27 @@ export const QWEN_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,
   loginKinds: ['model-key'],
   modelKey: { providers: ['openai', 'anthropic'], model: 'optional', baseUrl: true },
-  box: modelKeyGatewayBox([
-    'anthropic',
-    'openai',
-    'google',
-    'amazon-bedrock',
-    'xai',
-    'openrouter',
-    'groq',
-  ]),
+  // On a box, a model provider's key is fronted by the gateway, and its
+  // subscription sign-in (Qwen OAuth for a Plus or Pro plan) is kept in the
+  // agents' home, run through `qwen serve` by the controller
+  // (`qwen-sign-in.ts` in plugins). Its sessions use that sign-in only where
+  // given no model provider key (`qwenAuthTypeArgs`). Box only: on a machine
+  // of the person's own the sign-in is made in Qwen itself.
+  box: {
+    ...modelKeyGatewayBox([
+      'anthropic',
+      'openai',
+      'google',
+      'amazon-bedrock',
+      'xai',
+      'openrouter',
+      'groq',
+    ]),
+    login: 'kept',
+    loginModes: { 'model-key': 'gateway' },
+    browserSignIn: true,
+    signInProxyHost: 'auth.qwen.ai',
+  },
   loginEnvironment: (_root, given) => {
     const login = modelKeyOf(given);
     if (login.provider !== 'anthropic' && login.provider !== 'openai')

@@ -744,13 +744,21 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
             providers=("openai", "anthropic"), model="optional", base_url=True
         ),
         cloud=CloudSupport(
-            login="gateway",
-            browser_sign_in=False,
+            # Its subscription sign-in (Qwen OAuth for a Plus or Pro plan,
+            # through `qwen serve` in the box's controller) is kept in the
+            # agents' home, where its CLI renews it itself; a model provider's
+            # key is fronted by the gateway. Box only: a machine of the
+            # person's own signs in in Qwen itself.
+            login="kept",
+            browser_sign_in=True,
             login_kinds=("model-key",),
+            login_modes=(("model-key", "gateway"),),
             # The gateway holds the person's model provider key, and the CLI
             # gets the gateway as that provider's endpoint and an opaque
             # token. Not Vertex AI (see Pi's). Bedrock's regional hosts are on
-            # the same `ai-providers` part.
+            # the same `ai-providers` part. On the kept subscription the
+            # agents' CLI calls Qwen itself: its sign-in and renewal host and
+            # its API (the hosted egress lists' `provider-qwen`).
             egress_hosts=(
                 "api.anthropic.com",
                 "api.openai.com",
@@ -758,6 +766,8 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
                 "api.x.ai",
                 "openrouter.ai",
                 "api.groq.com",
+                "auth.qwen.ai",
+                "api.qwen.ai",
             ),
             model_providers=(
                 "anthropic",

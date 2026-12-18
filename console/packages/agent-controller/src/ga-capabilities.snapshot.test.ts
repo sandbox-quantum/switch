@@ -40,10 +40,11 @@ describe('the GA five, as before provider capabilities became data', () => {
       'antigravity',
       'claude',
       'codex',
-      // A flagged provider, by GitHub's device flow, since.
+      // Flagged providers since: Copilot by GitHub's device flow, Qwen Code by its subscription's.
       'copilot',
       'cursor',
       'muse',
+      'qwen',
     ]);
   });
 
@@ -56,12 +57,18 @@ describe('the GA five, as before provider capabilities became data', () => {
       antigravity: 'oauth2.googleapis.com',
       copilot: 'github.com',
       muse: 'auth.meta.com',
+      qwen: 'auth.qwen.ai',
     });
   });
 
   it('a box keeps the same providers’ logins itself, and the launcher takes only theirs', () => {
-    expect(PROVIDERS.filter(isKeptLoginProvider).sort()).toEqual(['antigravity', 'cursor', 'muse']);
-    expect(Object.keys(KEPT_LOGIN_FILES).sort()).toEqual(['antigravity', 'cursor', 'muse']);
+    expect(PROVIDERS.filter(isKeptLoginProvider).sort()).toEqual([
+      'antigravity',
+      'cursor',
+      'muse',
+      'qwen',
+    ]);
+    expect(Object.keys(KEPT_LOGIN_FILES).sort()).toEqual(['antigravity', 'cursor', 'muse', 'qwen']);
     const takes = (kind: 'keep-login' | 'forget-login') =>
       PROVIDERS.filter(
         (provider) =>
@@ -72,8 +79,8 @@ describe('the GA five, as before provider capabilities became data', () => {
             ...(kind === 'keep-login' ? { files: {} } : {}),
           }).success
       ).sort();
-    expect(takes('keep-login')).toEqual(['antigravity', 'cursor', 'muse']);
-    expect(takes('forget-login')).toEqual(['antigravity', 'cursor', 'muse']);
+    expect(takes('keep-login')).toEqual(['antigravity', 'cursor', 'muse', 'qwen']);
+    expect(takes('forget-login')).toEqual(['antigravity', 'cursor', 'muse', 'qwen']);
   });
 
   it('a machine signs the same providers in through a browser, and Copilot and Kiro by their device flows', () => {
@@ -90,6 +97,8 @@ describe('the GA five, as before provider capabilities became data', () => {
       'copilot',
       'kiro',
       'muse',
+      // On a Switch Cloud box only (`keepLoginFiles`).
+      'qwen',
     ]);
   });
 });

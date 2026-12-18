@@ -355,6 +355,7 @@ const BROWSER_HINTS: Record<string, string> = {
   kiro: 'Sign in with your AWS Builder ID on a page that opens in a new tab, and type in the code shown here. The sign-in stays on the machine, where its agents use it. A Kiro account made with Google, GitHub or IAM Identity Center signs in on the machine itself, or with a Kiro API key.',
   copilot:
     'Sign in with your GitHub account on a page that opens in a new tab, and type in the code shown here. Copilot then uses your own Copilot plan.',
+  qwen: 'Sign in with your Qwen account on a page that opens in a new tab; the machine notices by itself. Qwen Code then uses your Qwen Plus or Pro subscription from chat.qwen.ai. The sign-in stays on the machine, where its agents use it.',
 };
 
 /**
