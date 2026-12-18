@@ -305,18 +305,24 @@ void FSwitchBrokerClient::HandleIncomingMessage(const FString& Message)
     }
 
     TSharedRef<FJsonObject> ParamsCopy = (*ParamsPtr).ToSharedRef();
-    AsyncTask(ENamedThreads::GameThread, [this, RequestId, ParamsCopy]()
-    {
-        if (!bRunning || !Dispatcher.IsValid())
+    // Dispatch from a one-shot ticker, not an AsyncTask: tool handlers run
+    // synchronous work that pumps the GameThread task queue (Interchange
+    // import does), and pumping it from inside a task on that queue trips
+    // the task graph's recursion guard and crashes the editor.
+    FTSTicker::GetCoreTicker().AddTicker(
+        FTickerDelegate::CreateLambda([this, RequestId, ParamsCopy](float)
         {
-            return;
-        }
+            if (!bRunning || !Dispatcher.IsValid())
+            {
+                return false;
+            }
 
-        TSharedRef<FJsonObject> Result = Dispatcher->Dispatch(ParamsCopy);
-        TSharedRef<FJsonObject> Response = MakeShared<FJsonObject>();
-        Response->SetStringField(TEXT("jsonrpc"), TEXT("2.0"));
-        Response->SetStringField(TEXT("id"), RequestId);
-        Response->SetObjectField(TEXT("result"), Result);
-        SendJson(Response);
-    });
+            TSharedRef<FJsonObject> Result = Dispatcher->Dispatch(ParamsCopy);
+            TSharedRef<FJsonObject> Response = MakeShared<FJsonObject>();
+            Response->SetStringField(TEXT("jsonrpc"), TEXT("2.0"));
+            Response->SetStringField(TEXT("id"), RequestId);
+            Response->SetObjectField(TEXT("result"), Result);
+            SendJson(Response);
+            return false;
+        }));
 }
