@@ -6,6 +6,7 @@ import {
   CLINE_PROVIDERS,
   clineGatewaySettings,
 } from '../cline/gateway-settings';
+import { parseCopilotLogin } from '../copilot/ghe-host';
 import {
   DSH_LOGIN_ROUTE,
   DSH_ROUTE_KEYS,
@@ -911,7 +912,12 @@ export const DROID_SUPPORT: ProviderSupport = {
 export const COPILOT_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,
   loginKinds: ['api-key'],
-  loginEnvironment: (_root, login) => ({ COPILOT_GITHUB_TOKEN: login.credential }),
+  // A token for a GHE.com tenant names the tenant too (`parseCopilotLogin`),
+  // which Copilot signs in to through COPILOT_GH_HOST.
+  loginEnvironment: (_root, login) => {
+    const { token, host } = parseCopilotLogin(login.credential);
+    return { COPILOT_GITHUB_TOKEN: token, ...(host ? { COPILOT_GH_HOST: host } : {}) };
+  },
   browserSignIn: { account: 'GitHub' },
   box: KEPT_KEY_BOX,
 };

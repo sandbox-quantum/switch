@@ -6,6 +6,7 @@ import type {
   BrowserSignInState,
   MachineLoginInput,
 } from '../contracts/machine-logins';
+import { copilotHostOf, copilotLoginCredential } from '../model/copilot-host';
 import {
   KIRO_ACCOUNTS,
   KIRO_SIGN_IN_DRAFT,
@@ -144,6 +145,9 @@ export function GiveMachineLogin({
   const announced = useRef<string | null>(null);
   const [signInId, setSignInId] = useState<string | null>(null);
   const [kiro, setKiro] = useState<KiroSignInDraft>(KIRO_SIGN_IN_DRAFT);
+  // A Copilot token's GHE.com tenant, where it was made in one; empty for github.com.
+  const [copilotHost, setCopilotHost] = useState('');
+  const gheTenant = provider === 'copilot' && kind === 'api-key' ? copilotHostOf(copilotHost) : '';
   const name = providerName;
   // Kiro signs in with the account a person's Kiro account was made with, chosen here.
   const kiroChoice = provider === 'kiro' && kind === 'browser' ? kiroSignInOptions(kiro) : null;
@@ -178,7 +182,13 @@ export function GiveMachineLogin({
               ? { source: 'model-key', key: credential, ...modelLogin! }
               : kind === 'bedrock'
                 ? { source: 'bedrock', key: credential, ...bedrock }
-                : { source: 'typed', kind, credential };
+                : {
+                    source: 'typed',
+                    kind,
+                    credential: gheTenant
+                      ? copilotLoginCredential(credential, gheTenant)
+                      : credential,
+                  };
       return give(login);
     },
     // The login stays in its field while the machine checks it, to correct if it is refused.
@@ -253,7 +263,8 @@ export function GiveMachineLogin({
     (!needsCredential || credential.trim() !== '') &&
     (kind !== 'vertex' || (project.trim() !== '' && region.trim() !== '')) &&
     (kind !== 'model-key' || (modelKey !== null && modelKeyDraftReady(modelKey, modelLogin!))) &&
-    (kind !== 'bedrock' || bedrock.region.trim() !== '');
+    (kind !== 'bedrock' || bedrock.region.trim() !== '') &&
+    gheTenant !== null;
 
   const chooseKind = (next: LoginKind) => {
     setKind(next);
@@ -268,6 +279,7 @@ export function GiveMachineLogin({
     starting.reset();
     setSignInId(null);
     setKiro(KIRO_SIGN_IN_DRAFT);
+    setCopilotHost('');
   };
 
   const pickKey = async (file: File | undefined) => {
@@ -567,6 +579,28 @@ export function GiveMachineLogin({
                 disabled={waiting}
               />
             )}
+          {provider === 'copilot' && kind === 'api-key' && (
+            <label className="block space-y-1 text-xs text-foreground-muted">
+              <span>
+                GHE.com host (only for a token made in GitHub Enterprise Cloud with data residency)
+              </span>
+              <Input
+                aria-label="GHE.com host"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="octocorp.ghe.com"
+                value={copilotHost}
+                onChange={(event) => setCopilotHost(event.target.value)}
+                disabled={waiting}
+              />
+              {gheTenant === null && (
+                <span className="block text-amber-600" role="alert">
+                  Give the tenant&apos;s host, such as octocorp.ghe.com, or leave it empty for
+                  github.com.
+                </span>
+              )}
+            </label>
+          )}
           {kind === 'model-key' && modelKey && modelLogin && (
             <ModelKeyDetails
               support={modelKey}

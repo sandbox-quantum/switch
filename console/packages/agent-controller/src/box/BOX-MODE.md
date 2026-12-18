@@ -224,6 +224,13 @@ Each item below is gated on box mode, with a test for box on and one showing box
   every box where the egress-lists deployment names `additional_agent_providers` in `FEATURE_FLAGS_ENABLED` (as
   switch-core's own list does), and for none otherwise. Their hosts are taken from each CLI's pinned build and the vendors' own
   allow-lists, not watched on a live box; one a CLI reaches beyond those would be refused.
+- A Copilot token made in a GHE.com tenant is given with the tenant's host (the form's GHE.com host field), and Copilot
+  signs in there through `COPILOT_GH_HOST`. Its CLI then calls the tenant's API and Copilot API
+  (`api.<tenant>.ghe.com`, `copilot-api.<tenant>.ghe.com`), which no part names: the box's controller reports them
+  (`machine.login_hosts`, `keptLoginHosts`) while it holds that login, Core lists them on the box's machine, the box
+  scaler writes them into `egress-login-hosts`, and the egress lists let that box's agents through to those two hosts
+  alone. Each step takes only those two shapes. They reach squid a minute or so after the login is given, so a check
+  right after it may find the tenant refused; Recheck then signs in.
 - Cursor and Antigravity call their providers themselves, from the agents, with the real login on the box (see
   above). The `provider-clis` part names their hosts for every box's agents (and so for the controller, which runs
   their sign-in); a host Cursor's server names for its agent stream beyond those listed would be refused.

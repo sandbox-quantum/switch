@@ -433,6 +433,13 @@ export const statusReportSchema = z.object({
      */
     valve_memory: z.enum(['unprotected', 'failing']).optional(),
     /**
+     * Box only: the hosts its agents must reach for a login given to it that
+     * names a host of its own: a GHE.com tenant's API and Copilot API, for a
+     * Copilot token made there (`keptLoginHosts`). Switch Cloud's egress lets
+     * this box's agents reach them while the login is there. Absent with none.
+     */
+    login_hosts: z.array(z.string().min(1).max(253)).max(8).optional(),
+    /**
      * Box only: the provider gateway's agents whose login it fronts, and calls
      * it refused since the controller started. Absent where it is off.
      */

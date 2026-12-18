@@ -9,6 +9,7 @@ import {
   isKeptLoginProvider,
   keptGivenLogin,
   keptLoginEnvironment,
+  keptLoginHosts,
   keptLoginVariables,
   writeKeptLogin,
 } from './kept-logins';
@@ -162,6 +163,27 @@ describe('a key kept in the agents’ environment on a box', () => {
       CLINE_MODEL: '',
     });
     expect(keptLoginEnvironment('/root', login('junie'))).toEqual({ JUNIE_API_KEY: 'the-key' });
+  });
+
+  it('signs Copilot in to a GHE.com tenant, and names its hosts for the box’s egress', () => {
+    const tenant = {
+      ...login('copilot'),
+      credential: JSON.stringify({ token: 'the-key', host: 'octocorp.ghe.com' }),
+    };
+    expect(keptLoginEnvironment('/root', tenant)).toEqual({
+      COPILOT_GITHUB_TOKEN: 'the-key',
+      COPILOT_GH_HOST: 'octocorp.ghe.com',
+    });
+    expect(keptLoginHosts(tenant)).toEqual([
+      'api.octocorp.ghe.com',
+      'copilot-api.octocorp.ghe.com',
+    ]);
+    // github.com's token, another provider's key, and no login need no host of their own.
+    expect(keptLoginHosts(login('copilot'))).toEqual([]);
+    expect(keptLoginHosts({ ...login('droid'), credential: tenant.credential })).toEqual([]);
+    expect(keptLoginHosts(null)).toEqual([]);
+    // Only the token is held to the split box's rule: the host may cross.
+    expect(keptLoginVariables('copilot')).toEqual(['COPILOT_GITHUB_TOKEN']);
   });
 
   it('is no gateway provider’s login, no kind a box doesn’t take, and not Cursor’s key', () => {

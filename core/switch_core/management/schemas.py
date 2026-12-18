@@ -43,6 +43,7 @@ from switch_core.management.advanced_config import validate_advanced_config
 from switch_core.management.device_identity import DEVICE_ID_PATTERN
 from switch_core.management.sealed_logins import PublicKey
 from switch_core.process_lease import ProcessLeases
+from switch_core.providers.login_hosts import valid_login_hosts
 from switch_core.providers.registry import AgentProviderId, with_new_agent_auto_mode
 from switch_core.sealed_envelope import key_id
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, get_skill_limits
@@ -449,6 +450,19 @@ class MachineStatus(_StatusBody):
     # int, so a report can't put anything else in the hosted metrics. Absent
     # where the valve is off, and from older controllers.
     valve_parks: int | None = Field(default=None, ge=0, le=1_000_000, strict=True)
+    # Hosts a login given to the box needs its agents to reach (a GHE.com
+    # tenant's, for a Copilot token made there): `providers/login_hosts.py`.
+    # Any other entry is dropped, never refused: a bad one must not cost the
+    # box its report.
+    login_hosts: list[str] | None = None
+
+    @field_validator("login_hosts", mode="before")
+    @classmethod
+    def _only_login_hosts(cls, value: object) -> list[str] | None:
+        if value is None:
+            return None
+        return valid_login_hosts(value)
+
     # How busy the box's processors were since its previous report, as a
     # share of the processors it sees, from its /proc/stat. The box can make this up
     # (its owner's agents run there), like its memory and disk: for
@@ -564,6 +578,7 @@ class _BeforeBoxesMachineStatus(MachineStatus):
     gateway_refused: Any = None
     valve_parks: Any = None
     cpu_used_percent: Any = None
+    login_hosts: Any = None
 
     @model_validator(mode="before")
     @classmethod
@@ -574,6 +589,12 @@ class _BeforeBoxesMachineStatus(MachineStatus):
     @field_validator("disk_scope", mode="before")
     @classmethod
     def _disk_scope_or_unknown(cls, value: object) -> Any:
+        # As before boxes: any value, kept as sent.
+        return value
+
+    @field_validator("login_hosts", mode="before")
+    @classmethod
+    def _only_login_hosts(cls, value: object) -> Any:
         # As before boxes: any value, kept as sent.
         return value
 

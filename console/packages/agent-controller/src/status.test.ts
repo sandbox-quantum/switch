@@ -2468,6 +2468,12 @@ describe('StatusCollector', () => {
       gatewayCounts: () => ({ agents: 4, refused: 1 }),
       // The valve's count is left out while the valve is off.
       boxCounts: () => ({ valveParks: null }),
+      // A Copilot token made in a GHE.com tenant: its hosts, once each.
+      loginHosts: () => [
+        'api.octocorp.ghe.com',
+        'copilot-api.octocorp.ghe.com',
+        'api.octocorp.ghe.com',
+      ],
       dataDir: dir,
       workspacesDir: join(dir, 'workspaces'),
       deviceId: 'd'.repeat(64),
@@ -2515,6 +2521,10 @@ describe('StatusCollector', () => {
     expect(first.machine.sessions_running).toBe(2);
     expect(first.machine.sessions_max).toBe(12);
     expect(first.machine).toMatchObject({ valve_hosts: 3, valve_hosts_joined: 2 });
+    expect(first.machine.login_hosts).toEqual([
+      'api.octocorp.ghe.com',
+      'copilot-api.octocorp.ghe.com',
+    ]);
     // A box whose memory the valve has never read is reported, so an operator sees it.
     expect(first.machine.valve_memory).toBe('unprotected');
     expect(first.machine).toMatchObject({

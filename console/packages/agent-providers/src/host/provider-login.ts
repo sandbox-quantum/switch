@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseCopilotLogin } from '../copilot/ghe-host';
 import { modelKeyRefusal, parseModelKeyLogin } from '../model-key-login';
 import { PROVIDER_RUNTIMES, providerRuntime } from '../providers/registry';
 import { GIVEN_LOGIN_KINDS } from '../providers/support';
@@ -36,6 +37,16 @@ export const hostedCredentialSchema = z.discriminatedUnion('status', [
           message: 'Only Claude Code signs in with an Amazon Bedrock login.',
         });
       refineBedrockCredential(login, context);
+      if (login.provider === 'copilot' && login.kind === 'api-key')
+        try {
+          parseCopilotLogin(login.credential);
+        } catch (error) {
+          context.addIssue({
+            code: 'custom',
+            path: ['credential'],
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
       if (login.kind === 'model-key') {
         // The model provider login, and whether this provider can use it:
         // on a machine of the person's own, or through a Switch Cloud box's

@@ -202,7 +202,7 @@ const API_KEY_HINTS: Record<string, string> = {
   junie:
     'Paste a Junie API key, made at junie.jetbrains.com/cli. Its use is billed to that key. On a computer of your own, a JetBrains service account with AI access, set in JUNIE_SERVICE_ACCOUNT_ID and JUNIE_SERVICE_ACCOUNT_SECRET where Switch runs, signs Junie in too.',
   copilot:
-    'Paste a fine-grained GitHub personal access token with the Copilot Requests permission, made at github.com/settings/personal-access-tokens. Copilot then uses your own Copilot plan.',
+    'Paste a fine-grained GitHub personal access token with the Copilot Requests permission, made at github.com/settings/personal-access-tokens. Copilot then uses your own Copilot plan. A token made in a GHE.com tenant also needs the tenant’s host below.',
   cline: 'Paste a Cline API key, made in your Cline account at app.cline.bot.',
   kiro: 'Paste a Kiro API key (ksk_…), made at app.kiro.dev. Only paid Kiro plans (Pro, Pro+, Pro Max and Power) have API keys. A Kiro login already stored on the machine is used instead of the key: run kiro-cli logout there first.',
   'deepseek-harness':
