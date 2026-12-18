@@ -915,4 +915,59 @@ describe('Claude Code on Amazon Bedrock on a box', () => {
   it('is not fronted in a region Bedrock doesn’t run in', () => {
     expect(gatewayPlanFor(bedrock({ region: 'eu-nowhere-9' }), quietCache())).toBeNull();
   });
+
+  const PROFILE_ARN =
+    'arn:aws:bedrock:eu-west-1:111122223333:application-inference-profile/abc123def456';
+
+  it('binds the route to an application inference profile ARN in the key’s region', () => {
+    const plan = gatewayPlanFor(
+      bedrock({ region: 'eu-west-1', model: PROFILE_ARN }),
+      quietCache()
+    )!;
+    expect(plan.route.bedrock).toEqual({ region: 'eu-west-1', profileArn: PROFILE_ARN });
+    expect(plan.env(ENDPOINT, TOKEN).ANTHROPIC_MODEL).toBe(PROFILE_ARN);
+    // A plain model id binds no ARN.
+    expect(
+      gatewayPlanFor(
+        bedrock({ region: 'eu-west-1', model: 'eu.anthropic.claude-sonnet-5' }),
+        quietCache()
+      )!.route.bedrock
+    ).toEqual({ region: 'eu-west-1' });
+  });
+
+  it('is not fronted for an ARN in another region, or any ARN that isn’t an application inference profile', () => {
+    for (const model of [
+      'arn:aws:bedrock:us-east-1:111122223333:application-inference-profile/abc123def456',
+      'arn:aws:bedrock:eu-west-1:111122223333:inference-profile/eu.anthropic.claude-sonnet-5',
+      'arn:aws:bedrock:eu-west-1::foundation-model/anthropic.claude-sonnet-5',
+      'arn:aws:bedrock:eu-west-1:111122223333:provisioned-model/abc',
+      'arn:aws-us-gov:bedrock:eu-west-1:111122223333:application-inference-profile/abc',
+      `${PROFILE_ARN}/x`,
+    ])
+      expect(
+        gatewayPlanFor(bedrock({ region: 'eu-west-1', model }), quietCache()),
+        model
+      ).toBeNull();
+  });
+
+  it('binds a model key’s application inference profile ARN the same way, for a CLI with a Bedrock client', () => {
+    const goose = (model: string) =>
+      login({
+        provider: 'goose',
+        kind: 'model-key',
+        credential: modelKeyLoginCredential({
+          provider: 'amazon-bedrock',
+          key: 'k',
+          region: 'eu-west-1',
+          model,
+        }),
+      });
+    expect(gatewayPlanFor(goose(PROFILE_ARN), quietCache())!.route.bedrock).toEqual({
+      region: 'eu-west-1',
+      profileArn: PROFILE_ARN,
+    });
+    expect(
+      gatewayPlanFor(goose(PROFILE_ARN.replace('eu-west-1', 'eu-central-1')), quietCache())
+    ).toBeNull();
+  });
 });

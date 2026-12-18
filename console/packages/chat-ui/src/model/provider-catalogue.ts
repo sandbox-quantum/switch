@@ -424,7 +424,7 @@ export function loginHint(
         ? `${name} signs in to Google Vertex AI as you, with the sign-in \`gcloud auth application-default login\` made on this computer.`
         : `${name} signs in to Google Vertex AI as you, with the sign-in \`gcloud auth application-default login\` makes. Paste or pick the file it writes: application_default_credentials.json, in ~/.config/gcloud (%APPDATA%\\gcloud on Windows).`;
   if (kind === 'bedrock')
-    return `${name} signs in to Amazon Bedrock with a Bedrock API key, made in the Bedrock console, and the AWS region it was made in. The model is optional: a Claude model or inference profile id available there.`;
+    return `${name} signs in to Amazon Bedrock with a Bedrock API key, made in the Bedrock console, and the AWS region it was made in. The model is optional: a Claude model or inference profile id available there, or an application inference profile ARN made in that region.`;
   if (kind === 'browser')
     return namedGrokBuild(provider, name)
       ? 'Sign in with your Grok or Cursor account on a page that opens in a new tab; the machine notices by itself. The sign-in stays on the machine, where its agents use it.'

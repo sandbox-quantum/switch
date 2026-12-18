@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { grokBuildEnabled } from '@switch-console/shared';
-import { parseBedrockLogin } from '../bedrock-login';
+import { bedrockModelBoxRefusal, parseBedrockLogin } from '../bedrock-login';
 import {
   CLINE_GATEWAY_SETTINGS,
   CLINE_PROVIDERS,
@@ -280,6 +280,26 @@ export function claudeBedrockEnvironment(credential: string): Record<string, str
     AWS_REGION: login.region,
     ANTHROPIC_MODEL: login.model ?? defaultModel('amazon-bedrock', login.region),
   };
+}
+
+/**
+ * Why a Switch Cloud box can't run a login of a kind it takes, for what the
+ * login holds (a Bedrock model its gateway won't call: `bedrockModelBoxRefusal`),
+ * in words to show as they are; null where it can. A login that can't be read
+ * is null here: its own check says what is wrong with it.
+ */
+export function boxLoginRefusal(login: GivenLoginCredential): string | null {
+  let bedrock: { model?: string | undefined; region?: string | undefined } | null = null;
+  try {
+    if (login.kind === 'bedrock') bedrock = parseBedrockLogin(login.credential);
+    else if (login.kind === 'model-key') {
+      const key = parseModelKeyLogin(login.credential);
+      if (key.provider === 'amazon-bedrock') bedrock = key;
+    }
+  } catch {
+    return null;
+  }
+  return bedrock ? bedrockModelBoxRefusal(bedrock.model, bedrock.region ?? '') : null;
 }
 
 export const CLAUDE_SUPPORT: ProviderSupport = {

@@ -86,7 +86,9 @@ Each item below is gated on box mode, with a test for box on and one showing box
   Bedrock API key, its region and an optional model, such as an inference profile id). On a box the gateway holds the
   key, and Claude Code runs in Bedrock mode with the gateway as `ANTHROPIC_BEDROCK_BASE_URL` and
   `CLAUDE_CODE_SKIP_BEDROCK_AUTH=1`, its token in the path as for Vertex AI. On a person's own computer or a device
-  the same login sets `AWS_BEARER_TOKEN_BEDROCK` and `AWS_REGION`.
+  the same login sets `AWS_BEARER_TOKEN_BEDROCK` and `AWS_REGION`. Its model may be an application inference profile
+  ARN in the key's region: the gateway's route is bound to that one ARN, the only one it lets through, and any other
+  ARN is refused when the login is given.
 - The gateway's Bedrock and Vertex AI calls go to the host of the login's own region (and, for Vertex AI, its own
   project), from the region lists in `cloud-regions.ts`; a region not in them is refused. Vertex AI's `us` and `eu`
   multi-regions have hosts of their own (`aiplatform.us.rep.googleapis.com`, `aiplatform.eu.rep.googleapis.com`).

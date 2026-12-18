@@ -270,6 +270,8 @@ export {
   type BedrockLogin,
   bedrockLoginCredential,
   bedrockLoginSchema,
+  bedrockModelBoxRefusal,
+  isApplicationProfileArn,
   parseBedrockLogin,
 } from './bedrock-login';
 export {
@@ -344,6 +346,7 @@ export {
 export type { ProviderRuntime, ProviderRuntimeOptions } from './providers/registry';
 export {
   boxLoginMode,
+  boxLoginRefusal,
   claudeBedrockEnvironment,
   keepsSignInFiles,
   loginVariables,
