@@ -1,8 +1,8 @@
 /**
  * Giving a machine a Claude login through Google Vertex AI: a service account
- * key, pasted or picked, which the form recommends, or this computer's own
- * Google sign-in, which it warns gives the machine all of the user's Google
- * Cloud access.
+ * key, pasted or picked, which the form recommends, or the user's own Google
+ * sign-in, read from this computer, which it warns gives the machine all of
+ * their Google Cloud access.
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
@@ -46,6 +46,7 @@ import '@renderer/index.css';
 const KEY = JSON.stringify({
   type: 'service_account',
   client_email: 'a@b.iam.gserviceaccount.com',
+  private_key: 'not-a-real-key',
 });
 
 const FINGERPRINT = '6668 7aad f862 bd77 6c8f c18b 8e9f 8e20';
@@ -226,10 +227,10 @@ describe('giving a machine a Claude login through Vertex AI', () => {
     });
   });
 
-  it("warns that this computer's Google sign-in gives all of the user's access, and sends it", async () => {
+  it("warns that the user's own Google sign-in, read from this computer, gives all of their access, and sends it", async () => {
     const el = await render();
     await chooseVertex(el);
-    await click(byLabel(el, "This computer's Google sign-in"));
+    await click(byLabel(el, 'Your Google Cloud sign-in'));
 
     expect(el.querySelector('[role="note"]')?.textContent).toContain(
       'This gives cloud-box all of your Google Cloud access'
@@ -255,7 +256,7 @@ describe('giving a machine a Claude login through Vertex AI', () => {
     );
     const el = await render();
     await chooseVertex(el);
-    await click(byLabel(el, "This computer's Google sign-in"));
+    await click(byLabel(el, 'Your Google Cloud sign-in'));
     await type(byLabel<HTMLInputElement>(el, 'Google Cloud project'), 'acme-ai');
     await click(button(el, 'Sign in'));
 
@@ -268,7 +269,7 @@ describe('giving a machine a Claude login through Vertex AI', () => {
   it('needs a project and a region', async () => {
     const el = await render();
     await chooseVertex(el);
-    await click(byLabel(el, "This computer's Google sign-in"));
+    await click(byLabel(el, 'Your Google Cloud sign-in'));
     expect(byLabel<HTMLInputElement>(el, 'Google Cloud project').placeholder).toBe(
       'my-gcp-project'
     );

@@ -467,7 +467,7 @@ function AgentsCard({
                           </DropdownMenuItem>
                           {moveAgent && (
                             <DropdownMenuItem onClick={() => moveAgent(agent)}>
-                              Move to another device…
+                              Change device or AI provider…
                             </DropdownMenuItem>
                           )}
                         </DropdownMenuContent>

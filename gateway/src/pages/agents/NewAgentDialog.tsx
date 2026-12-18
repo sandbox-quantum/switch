@@ -16,6 +16,7 @@ import { deviceRest } from "@switch-console/chat-ui/model/cloud-machine-state";
 import { NO_PROVIDER_PERMISSIONS, type NewAgentFormState } from "@switch-console/chat-ui/model/new-agent-form";
 import { defaultAgentPolicy } from "@switch-console/chat-ui/model/owner-policy";
 import {
+  cloudSupportOn,
   offCloudTag,
   type ProviderSupport,
   providerReportSettled,
@@ -261,7 +262,12 @@ function NewAgent({
     refetchInterval: REFRESH_MS,
   });
   const loginsOf = (device: Controller) =>
-    device.id === modelLoginBox?.id && boxLogins.data ? { listed: boxLogins.data, support: supportOf } : null;
+    device.id === modelLoginBox?.id && boxLogins.data
+      ? {
+          listed: boxLogins.data,
+          support: (id: string) => cloudSupportOn(supportOf(id), { antigravityVertex: device.antigravity_vertex }),
+        }
+      : null;
 
   const host: NewAgentHost = {
     serverId: WEB_SERVER_ID,

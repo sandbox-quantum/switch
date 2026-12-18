@@ -30,7 +30,7 @@ from switch_core.box_cluster import (
 )
 from switch_core.bridges.agent.app import create_agent_bridge_app
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
-from switch_core.feature_flags import CUSTOM_CONNECTORS
+from switch_core.feature_flags import AGENT_SECRETS, CUSTOM_CONNECTORS
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.hosted_controller import (
     box_controller_session,
@@ -205,8 +205,10 @@ def _gated(dependant: Dependant | None) -> bool:
 
 def _apps() -> dict[str, Any]:
     # Flags that mount routes are on, so the walk sees every route.
-    gateway = _app(feature_flags_enabled=f"skills,{CUSTOM_CONNECTORS}")
+    gateway = _app(feature_flags_enabled=f"skills,{CUSTOM_CONNECTORS},{AGENT_SECRETS}")
     mount_gateway_routes(gateway)  # as `Management.install` does
+    bridge_config = _bridge_config()
+    bridge_config.feature_flags = {AGENT_SECRETS: True}
     bridge, _ = create_agent_bridge_app(
         agent_store=object(),  # type: ignore[arg-type]
         agent_session_store=object(),  # type: ignore[arg-type]
@@ -222,7 +224,7 @@ def _apps() -> dict[str, Any]:
         external_user_store=object(),  # type: ignore[arg-type]
         bridge_store=object(),  # type: ignore[arg-type]
         session_factory=object(),
-        config=_bridge_config(),
+        config=bridge_config,
         approval_outcomes=object(),  # type: ignore[arg-type]
         controller_auth=None,
         trust_client=NullTrustClient(),

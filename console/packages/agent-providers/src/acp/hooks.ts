@@ -344,9 +344,10 @@ export interface AcpProviderHooks {
    * What a person can do about a failure the agent reported, where its own
    * words name a cause Switch knows (an organization's policy, say): added
    * on a line of its own to the message a failed turn or session start ends
-   * with, which the room shows. Undefined leaves the message as it is.
+   * with, which the room shows. `env` is the environment the session's agent
+   * runs with. Undefined leaves the message as it is.
    */
-  explainFailure?(message: string): string | undefined;
+  explainFailure?(message: string, env: Record<string, string>): string | undefined;
   /**
    * The failure a turn's closing reply reports, for an agent that answers a
    * failed prompt with the error written into its reply and a normal end of

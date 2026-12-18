@@ -69,6 +69,13 @@ export type {
   AcpSignInInput,
 } from './acp/hooks';
 export { antigravityAcp, createAntigravityAdapter } from './antigravity/antigravity-adapter';
+export {
+  ANTIGRAVITY_GATEWAY_CHECKED_WITH,
+  ANTIGRAVITY_GATEWAY_MODELS,
+  ANTIGRAVITY_GATEWAY_TIERS,
+  antigravityGatewayEnvironment,
+  onAntigravityGateway,
+} from './antigravity/gateway';
 export { cursorAcp, createCursorAdapter } from './cursor/cursor-adapter';
 export {
   createDeepseekHarnessAdapter,

@@ -21,7 +21,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.agent_secrets.schemas import SecretDeliveriesRequest
 from switch_core.bridges.agent.auth import ControllerPrincipal, get_agent_from_scope
-from switch_core.bridges.agent.dependencies import get_session
+from switch_core.bridges.agent.dependencies import get_protocol, get_session
+from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.connections.broker import (
     FORBIDDEN,
     GRANT_MISSING,
@@ -33,6 +34,7 @@ from switch_core.connections.broker import (
 )
 from switch_core.db.models import Agent
 from switch_core.db.stores.agent_secret_store import AgentSecretStore
+from switch_core.feature_flags import agent_secrets_enabled
 
 NO_STORE = {"Cache-Control": "no-store"}
 SECRETS = AgentSecretStore()
@@ -56,6 +58,8 @@ class ServiceRoute(APIRoute):
 
 
 router = APIRouter(route_class=ServiceRoute)
+# Mounted only with the agent_secrets flag on (`bridges/agent/app.py`).
+secrets_router = APIRouter(route_class=ServiceRoute)
 
 
 def _principal(request: Request) -> Principal:
@@ -169,12 +173,17 @@ async def secret_grants(
     response: Response,
     agent: Annotated[Agent, Depends(get_agent_from_scope)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    protocol: Annotated[AgentCore, Depends(get_protocol)],
 ) -> dict[str, Any]:
     """The secrets granted to the agent on the machine that runs it now and
     not expired, each sealed to that machine's key, with the scope sealed
-    with it. Read when a session starts, and again while it runs."""
+    with it. Read when a session starts, and again while it runs. None with
+    the agent_secrets flag off: mounted either way, since a controller reads
+    it at every session start and would report a refusal as a failure."""
     response.headers.update(NO_STORE)
     _require_path_agent(agent, agent_id)
+    if not agent_secrets_enabled(protocol.config.feature_flags):
+        return {"grants": []}
     controller_id = await _secret_machine(session, agent, request)
     if controller_id is None or agent.owner_id is None:
         return {"grants": []}
@@ -198,7 +207,7 @@ async def secret_grants(
     }
 
 
-@router.post("/{agent_id}/secret-deliveries")
+@secrets_router.post("/{agent_id}/secret-deliveries")
 async def secret_deliveries(
     agent_id: str,
     body: SecretDeliveriesRequest,

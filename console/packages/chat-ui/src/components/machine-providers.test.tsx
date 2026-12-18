@@ -17,6 +17,19 @@ import {
 
 const KEY = ['machines-of', 'server-1'] as const;
 
+const SERVICE_ACCOUNT_KEY = JSON.stringify({
+  type: 'service_account',
+  client_email: 'vertex@acme-ai.iam.gserviceaccount.com',
+  private_key: 'not-a-real-key',
+});
+
+const GOOGLE_SIGN_IN = JSON.stringify({
+  type: 'authorized_user',
+  client_id: 'client',
+  client_secret: 'not-a-real-secret',
+  refresh_token: 'not-a-real-token',
+});
+
 const ONLINE: MachineProvidersAccess = { kind: 'online' };
 
 afterEach(cleanup);
@@ -32,8 +45,10 @@ function row(extra: Partial<MachineProviderRow> = {}): MachineProviderRow {
     source: null,
     checked: { label: '5 min ago', title: 'yesterday' },
     canGive: true,
+    givesOwnLogin: false,
     canRecheck: true,
     canRemove: false,
+    removesGivenOnly: false,
     ...extra,
   };
 }
@@ -252,6 +267,27 @@ describe('MachineProvidersTable', () => {
     expect(screen.queryByRole('button', { name: 'the login form' })).toBeNull();
   });
 
+  it('says Use its own login, not Sign in, for a provider signed in on a box model login', async () => {
+    renderWith(
+      <MachineProvidersTable
+        access={ONLINE}
+        machineName="Switch Cloud"
+        rows={[
+          row({
+            signIn: { tone: 'ok', label: 'Signed in', detail: null },
+            source: "Uses the box's Vertex AI login",
+            givesOwnLogin: true,
+          }),
+        ]}
+        host={host()}
+      />
+    );
+    const [claude] = screen.getAllByRole('row').slice(1);
+    expect(within(claude!).queryByRole('button', { name: /^Sign in$/ })).toBeNull();
+    await userEvent.click(within(claude!).getByRole('button', { name: 'Use its own login' }));
+    expect(screen.getByRole('button', { name: 'the login form' })).toBeTruthy();
+  });
+
   it('says Checking… after a removal until the machine reports a check made since', async () => {
     const before = { label: '5 min ago', title: 'earlier', at: '2026-01-01T00:00:00Z' };
     const signedIn = row({
@@ -319,6 +355,37 @@ describe('MachineProvidersTable', () => {
     await waitFor(() =>
       expect(screen.queryByText("Remove Claude's login from laptop?")).toBeNull()
     );
+  });
+
+  it('says a Remove beside a sign-in the machine keeps takes back only the login Switch gave', async () => {
+    const removeLogin = vi.fn(async () => {});
+    renderWith(
+      <MachineProvidersTable
+        access={ONLINE}
+        machineName="Switch Cloud"
+        rows={[
+          row({
+            provider: 'antigravity',
+            name: 'Antigravity',
+            signIn: { tone: 'ok', label: 'Signed in', detail: null },
+            canRemove: true,
+            removesGivenOnly: true,
+          }),
+        ]}
+        host={host({ removeLogin })}
+      />
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: "Remove Antigravity's login from Switch Cloud" })
+    );
+    expect(
+      screen.getByText(
+        'This takes back the login Switch gave Antigravity, which it isn’t using. Antigravity keeps its own sign-in on Switch Cloud, so its agents keep working; Remove again to sign that out.'
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/stop working/)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Remove login' }));
+    await waitFor(() => expect(removeLogin).toHaveBeenCalledWith('antigravity'));
   });
 
   it('offers no Remove where the app can’t remove logins', () => {
@@ -710,28 +777,129 @@ describe('GiveMachineLogin', () => {
     expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
   });
 
-  it('offers a browser only a service account key for Vertex AI, and sends it with the project and region', async () => {
+  it('offers a browser both Vertex AI logins, recommends a service account key, and sends a pasted one with the project and region', async () => {
     const props = form();
     renderWith(<GiveMachineLogin {...props} />);
     await userEvent.click(screen.getByLabelText('Vertex AI'));
-    expect(screen.queryByText("This computer's Google sign-in")).toBeNull();
+    const sources = screen.getByRole('group', { name: 'Google credential' });
+    expect(
+      within(sources)
+        .getAllByRole('button')
+        .map((each) => each.textContent)
+    ).toEqual(['Service account key (recommended)', 'Your Google Cloud sign-in']);
+    expect(screen.getByLabelText('Service account key (recommended)')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    expect(screen.getByText(/roles\/aiplatform\.user/)).toBeInTheDocument();
+    expect(screen.queryByText(/all of your Google Cloud access/)).toBeNull();
 
     await userEvent.click(screen.getByLabelText('Service account key'));
-    await userEvent.paste('{"type":"service_account"}');
+    await userEvent.paste(SERVICE_ACCOUNT_KEY);
     await userEvent.type(screen.getByLabelText('Google Cloud project'), 'acme-ai');
     await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     expect(props.give).toHaveBeenCalledWith({
       source: 'vertex',
       project: 'acme-ai',
       region: 'global',
-      credentials: { from: 'key', json: '{"type":"service_account"}' },
+      credentials: { from: 'key', json: SERVICE_ACCOUNT_KEY },
     });
   });
 
-  it('offers this computer’s Google sign-in where the app can send it', async () => {
-    renderWith(<GiveMachineLogin {...form({ thisComputer: true })} />);
+  it('holds a Vertex AI login to the one region the machine takes, and says why', async () => {
+    const props = form({
+      provider: 'antigravity',
+      providerName: 'Antigravity',
+      vertexRegion: { region: 'europe-west4', why: 'Only at europe-west4 here.' },
+    });
+    renderWith(<GiveMachineLogin {...props} />);
     await userEvent.click(screen.getByLabelText('Vertex AI'));
-    expect(screen.getByLabelText("This computer's Google sign-in")).toBeInTheDocument();
+    expect(screen.getByLabelText('Region')).toBeDisabled();
+    expect(screen.getByLabelText('Region')).toHaveValue('europe-west4');
+    expect(screen.getByText('Only at europe-west4 here.')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByLabelText('Service account key'));
+    await userEvent.paste(SERVICE_ACCOUNT_KEY);
+    await userEvent.type(screen.getByLabelText('Google Cloud project'), 'acme-ai');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(props.give).toHaveBeenCalledWith({
+      source: 'vertex',
+      project: 'acme-ai',
+      region: 'europe-west4',
+      credentials: { from: 'key', json: SERVICE_ACCOUNT_KEY },
+    });
+  });
+
+  it('takes the person’s own Google sign-in in a browser as the file gcloud writes, warns what it gives, and sends it', async () => {
+    const props = form();
+    renderWith(<GiveMachineLogin {...props} />);
+    await userEvent.click(screen.getByLabelText('Vertex AI'));
+    await userEvent.click(screen.getByLabelText('Your Google Cloud sign-in'));
+
+    expect(screen.getByRole('note')).toHaveTextContent(
+      'This gives laptop all of your Google Cloud access'
+    );
+    expect(screen.getByText(/application_default_credentials\.json/)).toBeInTheDocument();
+    // The command it names is shown as code, not between backticks.
+    const command = screen.getByText('gcloud auth application-default login');
+    expect(command.tagName).toBe('CODE');
+    expect(command.parentElement!.textContent).not.toContain('`');
+    expect(screen.queryByLabelText('Service account key')).toBeNull();
+    expect(screen.getByLabelText('Google sign-in file')).toBeInTheDocument();
+    await userEvent.click(screen.getByLabelText('Google sign-in'));
+    await userEvent.paste(GOOGLE_SIGN_IN);
+    await userEvent.type(screen.getByLabelText('Google Cloud project'), 'acme-ai');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(props.give).toHaveBeenCalledWith({
+      source: 'vertex',
+      project: 'acme-ai',
+      region: 'global',
+      credentials: { from: 'key', json: GOOGLE_SIGN_IN },
+    });
+  });
+
+  it('refuses a Google sign-in given as a service account key, and a key given as a sign-in, saying which to choose', async () => {
+    const props = form();
+    renderWith(<GiveMachineLogin {...props} />);
+    await userEvent.click(screen.getByLabelText('Vertex AI'));
+    await userEvent.type(screen.getByLabelText('Google Cloud project'), 'acme-ai');
+
+    await userEvent.click(screen.getByLabelText('Service account key'));
+    await userEvent.paste(GOOGLE_SIGN_IN);
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Choose Your Google Cloud sign-in to give it.'
+    );
+
+    await userEvent.click(screen.getByLabelText('Your Google Cloud sign-in'));
+    await userEvent.click(screen.getByLabelText('Google sign-in'));
+    await userEvent.paste(SERVICE_ACCOUNT_KEY);
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Choose Service account key to give it.'
+    );
+    expect(props.give).not.toHaveBeenCalled();
+  });
+
+  it('reads the person’s own Google sign-in from this computer where the app can', async () => {
+    const props = form({ thisComputer: true });
+    renderWith(<GiveMachineLogin {...props} />);
+    await userEvent.click(screen.getByLabelText('Vertex AI'));
+    await userEvent.click(screen.getByLabelText('Your Google Cloud sign-in'));
+
+    expect(screen.getByText(/made on this computer/)).toBeInTheDocument();
+    expect(screen.getByRole('note')).toHaveTextContent(
+      'This gives laptop all of your Google Cloud access'
+    );
+    expect(screen.queryByLabelText('Google sign-in')).toBeNull();
+    await userEvent.type(screen.getByLabelText('Google Cloud project'), 'acme-ai');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(props.give).toHaveBeenCalledWith({
+      source: 'vertex',
+      project: 'acme-ai',
+      region: 'global',
+      credentials: { from: 'this-computer' },
+    });
   });
 
   it('shows a login the app refused, and one the machine could not sign in with', async () => {

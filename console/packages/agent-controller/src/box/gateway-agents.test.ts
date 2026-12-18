@@ -517,3 +517,87 @@ describe('a withdrawn Vertex login', () => {
     expect(made).toBe(2);
   });
 });
+
+describe('Antigravity’s Vertex login moved to another project', () => {
+  const vertexOn = (project: string) =>
+    JSON.stringify({
+      v: 1,
+      project,
+      region: 'global',
+      credentials: {
+        type: 'authorized_user',
+        client_id: 'c.apps.googleusercontent.com',
+        client_secret: 's',
+        refresh_token: 'r',
+      },
+    });
+
+  it('is swapped in place: the same token, no restart, and calls go to the new project', async () => {
+    const chosen: URL[] = [];
+    const gw = new ProviderGateway({
+      log: silentLogger,
+      send: standInSend(
+        () => upstreamUrl,
+        (url) => chosen.push(url)
+      ),
+    });
+    await gw.start();
+    gw.setReady();
+    const vertex = new VertexTokenCache(
+      () =>
+        new VertexTokens(
+          {
+            type: 'authorized_user',
+            client_id: 'c',
+            client_secret: 's',
+            refresh_token: 'r',
+          } as never,
+          {
+            post: async () => ({ status: 200, body: { access_token: 'ya29.T', expires_in: 3600 } }),
+          }
+        )
+    );
+    const vertexDeps: GatewayDeps = { gateway: gw, vertex, chatgpt: chatgptCache() };
+    const call = (token: string) =>
+      new Promise<number>((resolve, reject) => {
+        const req = request(`${gw.endpoint}/v1beta/models/gemini-3-flash:generateContent`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        });
+        req.on('response', (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode ?? 0));
+        });
+        req.on('error', reject);
+        req.end('{}');
+      });
+    try {
+      const first = resolveGateway(
+        AGENT,
+        undefined,
+        given('1', { provider: 'antigravity', kind: 'vertex', credential: vertexOn('project-a') }),
+        null,
+        vertexDeps
+      );
+      expect(first.change).toBe('given');
+      const token = first.record!.token;
+      expect(await call(token)).toBe(200);
+      const moved = resolveGateway(
+        AGENT,
+        undefined,
+        given('2', { provider: 'antigravity', kind: 'vertex', credential: vertexOn('project-b') }),
+        first.record,
+        vertexDeps
+      );
+      expect(moved.change).toBe(false);
+      expect(moved.record).toMatchObject({ token, revision: '2' });
+      expect(await call(token)).toBe(200);
+      expect(chosen.map((url) => url.pathname)).toEqual([
+        '/v1/projects/project-a/locations/global/publishers/google/models/gemini-3-flash:generateContent',
+        '/v1/projects/project-b/locations/global/publishers/google/models/gemini-3-flash:generateContent',
+      ]);
+    } finally {
+      await gw.close();
+    }
+  });
+});

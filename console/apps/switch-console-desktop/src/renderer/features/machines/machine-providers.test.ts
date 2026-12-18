@@ -77,6 +77,7 @@ describe("a provider's row on a Switch Cloud box with model logins", () => {
     const row = providerRow(goose({ boxModelLogin: 'anthropic' }), box, now, [], on, anthropic);
     expect(row.source).toBe("Uses the box's Anthropic login");
     expect(row.canGive).toBe(true);
+    expect(row.givesOwnLogin).toBe(true);
     expect(row.canRemove).toBe(false);
   });
 
@@ -90,6 +91,7 @@ describe("a provider's row on a Switch Cloud box with model logins", () => {
   it('reads as before with no box login that fits, or none offered', () => {
     expect(providerRow(goose(), box, now, [], on, []).source).toBe('Sent from Switch Console');
     expect(providerRow(goose(), box, now, [], on, []).canGive).toBe(false);
+    expect(providerRow(goose(), box, now, [], on, []).givesOwnLogin).toBe(false);
     // Claude Code signs in with the box's Anthropic, Vertex AI or Bedrock login, not Groq.
     const groqOnly = boxModelLogins([{ provider: 'model:groq', revision: 1, updatedAt: null }]);
     const claude = providerRow(goose({ provider: 'claude' }), box, now, [], on, groqOnly);
@@ -132,6 +134,36 @@ describe("a provider's row on a Switch Cloud box with model logins", () => {
       providerRow(goose({ ready: false, problem: 'not signed in' }), box, now, [], on, both).source
     ).toBeNull();
     expect(providerRow(goose(), box, now, [], on, both).source).toBe('Sent from Switch Console');
+  });
+
+  it('offers no Remove for Antigravity on the box’s Vertex AI login, only for a sign-in the box keeps', () => {
+    const vertex = boxModelLogins([{ provider: 'model:vertex', revision: 1, updatedAt: null }]);
+    const onVertex = { ...box, antigravityVertex: true } as MachineDetail;
+    const antigravity = (extra: Partial<MachineProviderDetail>) =>
+      providerRow(goose({ provider: 'antigravity', ...extra }), onVertex, now, [], on, vertex);
+    const onBoxLogin = antigravity({ boxModelLogin: 'vertex' });
+    expect(onBoxLogin.source).toBe("Uses the box's Vertex AI login");
+    expect(onBoxLogin.canRemove).toBe(false);
+    expect(antigravity({ authSource: 'local' }).canRemove).toBe(true);
+    expect(antigravity({ authSource: 'local' }).removesGivenOnly).toBe(false);
+  });
+
+  it('says a Remove beside a sign-in the box keeps takes back only the login Switch gave', () => {
+    const onVertex = { ...box, antigravityVertex: true } as MachineDetail;
+    const kept = goose({ provider: 'antigravity', authSource: 'local' });
+    const beside = providerRow(kept, onVertex, now, ['antigravity'], on, []);
+    expect(beside.canRemove).toBe(true);
+    expect(beside.removesGivenOnly).toBe(true);
+    // Running on the login Switch gave, Remove takes away what its agents use.
+    const onGiven = providerRow(
+      goose({ provider: 'antigravity', authSource: 'sealed' }),
+      onVertex,
+      now,
+      ['antigravity'],
+      on,
+      []
+    );
+    expect(onGiven.removesGivenOnly).toBe(false);
   });
 
   it('names on removal the providers the box reported using that login', () => {

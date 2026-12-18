@@ -67,9 +67,12 @@ Each item below is gated on box mode, with a test for box on and one showing box
   | Qwen Code | yes | yes | yes | | | Mantle regions only | yes | yes | yes |
   | Cline | yes | yes | yes | | | yes | yes | yes | yes |
   | Junie | yes | yes | yes | yes | yes | yes | yes | yes | yes |
+  | Antigravity | | | | | `global` only | | | | |
 
   - Claude Code's Anthropic and Vertex AI logins are offered on every server; the rest of the table only with the
     flag on.
+  - Antigravity's own Vertex AI login is offered on every server, its box model login only with the flag on, and
+    either only to a box whose controller reports `provider.antigravity_vertex` (below).
   - Goose has no Vertex AI host setting and mints its own Google token, so it gets no Vertex AI.
   - Qwen Code takes a Vertex AI token only from a token exchange, which the gateway doesn't serve, so it gets no
     Vertex AI. Neither does Cline: its Claude on Vertex AI needs that exchange too, and though its Gemini there could
@@ -136,6 +139,32 @@ Each item below is gated on box mode, with a test for box on and one showing box
     gateway holds the real key and forwards only Muse's inference and catalog routes to `api.meta.ai`, and
     `muse serve` is pointed at the gateway via `SWITCH_MUSE_BASE_URL` (`-c endpoint_transport.base_url=<url>`) with
     the agent's opaque token in `META_API_KEY`, so the real key never enters the agents container.
+- Antigravity also takes a Vertex AI login, its own (`vertex`) or the box's Vertex AI model login, offered only to a
+  box whose controller reports `provider.antigravity_vertex`. The gateway fronts it (`loginModes: { vertex: 'gateway' }`):
+  agy runs in its enterprise gateway mode (`antigravity/gateway.ts` in agent-providers), with the gateway as
+  `AGY_LLM_GATEWAY_URL`, the agent's opaque token as `AGY_LLM_GATEWAY_API_KEY`, the `genai` wire protocol, and the
+  model list and tiers Switch sets (`ANTIGRAVITY_GATEWAY_MODELS`, checked with the agy the image pins,
+  `ANTIGRAVITY_GATEWAY_CHECKED_WITH`, which `box-support.test.ts` holds to the image's `AGY_VERSION`). agy calls
+  `/v1beta/models/<model>:streamGenerateContent?alt=sse`, which the gateway sends to the login's own project at
+  location `global`, with a token minted from the login. Google serves its Gemini models at `global` only, so a login
+  naming another location is refused, in words of its own. agy gives up on an answer whose headers have not come in
+  60 seconds, and Vertex AI can take longer than that to start a long answer, so on that route alone the gateway
+  answers `200 text/event-stream` after 45 seconds without the provider's headers and sends an SSE comment every 15
+  seconds until the answer comes (`relayKeptAlive` in `provider-gateway.ts`). An error that comes after that is sent
+  as an SSE event carrying an `error` object, as Gemini's own errors are: the provider's own error keeps its code
+  there. A success the gateway can't pass on there (not a plain event stream, or compressed) ends with a 502 error
+  event instead, and is counted and logged as the gateway's refusal. agy's web search is a non-streamed
+  `:generateContent` grounded with Google Search, which Vertex AI serves at `global` (checked live with agy 1.5.21).
+  In gateway mode agy has no Auto model; the person picks one from the list, and a model chosen before (a `-high`
+  one) fails its session with the list it can choose from. Its environment names no project, so a login moved to
+  another project is swapped under the same token, with no restart. The sign-in check sends one prompt of one output
+  token to the utility model through the gateway, since minting a token says nothing of the login's Vertex AI roles.
+  A Google sign-in kept on the box still wins, as agy's own check reads it first, and stays what agents use while
+  its check can't tell (it timed out); Remove then takes back only the login Switch gave, and a second Remove signs
+  the box out. A sign-out of Antigravity running on the box's Vertex AI model login is refused, saying it is removed
+  under Model logins. When Google refuses the token exchange for any Vertex AI login (or OpenAI the renewal of a
+  ChatGPT sign-in), the gateway answers 401 `credential_refused`, so the agent's failed turn has its login checked
+  again; Google unreachable or failing stays a 502.
 - OpenCode signs in with an OpenCode Go API key (OpenCode's subscription, provider `opencode-go`), given like any
   pasted key. The box checks it before it is used by asking opencode.ai for its usage (`login-check.ts`): a 401 says
   the key is wrong, a 403 that its account has no OpenCode Go subscription, each in words of its own. The gateway
