@@ -873,7 +873,8 @@ the limit. Don't retry, and don't split the work to get round it.
   People can do the same from a bridged chat with
   `!rename-agent @agent new-name [Display Name]` and `!delete-agent @agent`
   (also `/rename-agent` and `/delete-agent` on Slack, Discord and Telegram,
-  where Telegram writes them with `_`). Only the agent's owner may rename it,
+  where the official Switch app on Slack prefixes them with `switch-` and
+  Telegram writes them with `_`). Only the agent's owner may rename it,
   and its owner or a workspace admin delete it, recognised through the chat
   account they linked to Switch; delete asks for `!delete-agent @agent
   confirm` within two minutes. These
@@ -996,7 +997,8 @@ can read it and Switch stores its messages.
   with the reason, so relay that rather than retrying.
   Confirm with the person asking before removing anything. People do the same
   in a room with `!remove-agent @agent-name` (a slash command where
-  `/invite-agent` is one, `/remove_agent` on Telegram), under the same rule:
+  `/invite-agent` is one — `/switch-remove-agent` with the official Switch app
+  on Slack, `/remove_agent` on Telegram), under the same rule:
   the room's owner or a room admin, or the agent's own owner. As with inviting, the tool is refused in a direct or
   group conversation, where the command still works (except in a person's
   chat with their switch-buddy on Telegram or WhatsApp, which refuses it).
