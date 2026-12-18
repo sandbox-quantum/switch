@@ -3,8 +3,8 @@ import type {
   ChatApprovalAnswer,
 } from '@switch-console/switch-client/contracts/activity';
 import type { ChatAgent } from '@switch-console/switch-client/contracts/chats';
+import { failureText } from '@switch-console/switch-client/model/failures';
 import { useEffect, useRef, useState } from 'react';
-import { failureText } from '../model/failures';
 import { Button } from '../primitives/button';
 import { Textarea } from '../primitives/textarea';
 

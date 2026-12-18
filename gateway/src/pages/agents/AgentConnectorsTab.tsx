@@ -1,6 +1,6 @@
 import { AgentConnectionsTab } from "@switch-console/chat-ui/components/agent-connections-tab";
 import type { GrantableService } from "@switch-console/chat-ui/contracts/service-grants";
-import { failureText } from "@switch-console/chat-ui/model/failures";
+import { failureText } from "@switch-console/switch-client/model/failures";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useLocation, useNavigate } from "react-router";

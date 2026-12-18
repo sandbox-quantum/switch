@@ -1,6 +1,6 @@
-import type { TimelineApi } from '@switch-console/chat-ui/stores/chat-timeline-store';
-import { ChatsStore, type ChatsEvents } from '@switch-console/chat-ui/stores/chats-store';
 import type { ChatSummary } from '@switch-console/switch-client/contracts/chats';
+import type { TimelineApi } from '@switch-console/switch-client/stores/chat-timeline-store';
+import { ChatsStore, type ChatsEvents } from '@switch-console/switch-client/stores/chats-store';
 import { describe, expect, it } from 'vitest';
 import { withConsoleGroupChats } from '@renderer/features/switch-servers/room-filters';
 

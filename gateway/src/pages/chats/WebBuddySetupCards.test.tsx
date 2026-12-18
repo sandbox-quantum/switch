@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
+import type { ChatsStore } from "@switch-console/switch-client/stores/chats-store";
 import { withChatHost } from "@switch-console/chat-ui/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router";

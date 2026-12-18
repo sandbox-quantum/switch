@@ -4,14 +4,17 @@ import {
   SESSION_START_WAIT_MS,
   SESSION_STARTING_MESSAGE,
 } from '@switch-console/switch-client/contracts/chats';
+import type { AgentActivity } from '@switch-console/switch-client/stores/chat-activity-store';
+import {
+  ChatTimeline,
+  type TimelineApi,
+} from '@switch-console/switch-client/stores/chat-timeline-store';
 import { act, render as renderInDom } from '@testing-library/react';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type ChatEntrance, EntranceHeld, NO_ENTRANCE } from '../components/chat-entrance';
 import { ChatTimelineView } from '../components/chat-timeline';
-import type { AgentActivity } from '../stores/chat-activity-store';
-import { ChatTimeline, type TimelineApi } from '../stores/chat-timeline-store';
 import { withChatHost } from '../testing';
 
 function message(seq: number, userId: string, name: string): ChatMessage {

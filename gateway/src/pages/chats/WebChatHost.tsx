@@ -12,7 +12,7 @@ import type { ParticipantMarks } from "@switch-console/chat-ui/components/partic
 import { pickAccent } from "@switch-console/chat-ui/model/agent-accent";
 import { attachmentFilename } from "@switch-console/chat-ui/model/attachment-filename";
 import { findBuddy } from "@switch-console/chat-ui/model/buddy";
-import { configureFailures, failureText } from "@switch-console/chat-ui/model/failures";
+import { configureFailures, failureText } from "@switch-console/switch-client/model/failures";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { type ReactNode, createContext, useContext, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router";

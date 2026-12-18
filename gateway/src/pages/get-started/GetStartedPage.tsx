@@ -17,7 +17,7 @@ import {
   buddySignInTurn,
 } from "@switch-console/chat-ui/model/buddy-setup";
 import type { BrowserSignInState } from "@switch-console/chat-ui/contracts/machine-logins";
-import { failureText } from "@switch-console/chat-ui/model/failures";
+import { failureText } from "@switch-console/switch-client/model/failures";
 import {
   OpenAiKeyMenu,
   OpenAiKeyPanel,

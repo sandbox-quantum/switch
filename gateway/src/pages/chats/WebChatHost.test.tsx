@@ -14,7 +14,7 @@ vi.mock("./webChatClient", () => ({
   warn: vi.fn(),
   callGateway: vi.fn(),
 }));
-vi.mock("@switch-console/chat-ui/model/failures", () => ({
+vi.mock("@switch-console/switch-client/model/failures", () => ({
   configureFailures: vi.fn(),
 }));
 vi.mock("../../data/api", () => ({

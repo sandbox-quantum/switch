@@ -3,13 +3,13 @@ import type {
   UIButton,
   UISpec,
 } from '@switch-console/switch-client/contracts/ui-spec';
+import type { CardPress } from '@switch-console/switch-client/stores/chat-timeline-store';
 import { ExternalLink } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useChatHost } from '../host';
 import { cn } from '../model/cn';
 import { Button } from '../primitives/button';
 import { Spinner } from '../primitives/spinner';
-import type { CardPress } from '../stores/chat-timeline-store';
 import { AskBeforeLoading } from '../ui/ask-before-loading';
 import { CardChart } from '../ui/card-chart';
 import { ChatMarkdown } from '../ui/chat-markdown';

@@ -6,10 +6,10 @@ import {
   interruptedLabel,
   turnEndNotice,
 } from '@switch-console/switch-client/contracts/chats';
+import { groupTurns, type TurnActivity } from '@switch-console/switch-client/model/activity-join';
+import type { AgentActivity } from '@switch-console/switch-client/stores/chat-activity-store';
 import { act, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { groupTurns, type TurnActivity } from '../model/activity-join';
-import type { AgentActivity } from '../stores/chat-activity-store';
 import { withChatHost } from '../testing';
 import {
   ChatActivityBlock,

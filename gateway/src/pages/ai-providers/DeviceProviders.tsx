@@ -35,7 +35,7 @@ import {
   type ProviderSupport,
   providerLoginKinds,
 } from "@switch-console/chat-ui/model/provider-catalogue";
-import { failureText } from "@switch-console/chat-ui/model/failures";
+import { failureText } from "@switch-console/switch-client/model/failures";
 import { localSignInDetail } from "@switch-console/chat-ui/components/remove-provider-login";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import type { ProviderLogin } from "@switch-console/chat-ui/model/seal-login";

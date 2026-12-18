@@ -6,7 +6,7 @@ import { DeviceDetails } from "@switch-console/chat-ui/components/device-details
 import { type MachineProviderRow, MachineProvidersTable } from "@switch-console/chat-ui/components/machine-providers";
 import type { DeviceCloudUpdate, DeviceDetail } from "@switch-console/chat-ui/contracts/devices";
 import { type MachineAction, machinePresentation } from "@switch-console/chat-ui/model/cloud-machine-state";
-import { failureText } from "@switch-console/chat-ui/model/failures";
+import { failureText } from "@switch-console/switch-client/model/failures";
 import type { ProviderSupport } from "@switch-console/chat-ui/model/provider-catalogue";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Button } from "@switch-console/chat-ui/primitives/button";

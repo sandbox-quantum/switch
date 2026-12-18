@@ -8,7 +8,7 @@ import type {
   ManagedAgentView,
 } from "@switch-console/chat-ui/client/agents-client";
 import { deviceRest } from "@switch-console/chat-ui/model/cloud-machine-state";
-import { failureText } from "@switch-console/chat-ui/model/failures";
+import { failureText } from "@switch-console/switch-client/model/failures";
 import { moveTargetOn, providerReadiness } from "@switch-console/chat-ui/model/provider-placement";
 import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog";
 import { useQuery } from "@tanstack/react-query";

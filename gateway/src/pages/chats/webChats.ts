@@ -10,12 +10,12 @@ import type {
   ChatStreamState,
   ChatSummary,
 } from "@switch-console/switch-client/contracts/chats";
-import { AgentActivities } from "@switch-console/chat-ui/stores/chat-activity-store";
+import { AgentActivities } from "@switch-console/switch-client/stores/chat-activity-store";
 import { ChatTitler } from "@switch-console/chat-ui/stores/chat-titler";
-import { type ChatsEvents, ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
+import { type ChatsEvents, ChatsStore } from "@switch-console/switch-client/stores/chats-store";
 import type { DirectChatStarter } from "@switch-console/chat-ui/stores/direct-chat-starter";
 import { CLIENT_HEADER, CLIENT_NAME } from "../../data/gatewayFetch";
-import { GatewayRequestError } from "@switch-console/switch-client/client/browser-gateway";
+import { GatewayRequestError, browserFeed } from "@switch-console/switch-client/client/browser-gateway";
 import { callGateway, warn, webChatsClient } from "./webChatClient";
 import { WEB_SERVER_ID } from "./webServer";
 
@@ -41,16 +41,7 @@ const isUnauthorized = (error: unknown) =>
   error instanceof GatewayRequestError && error.kind === "unauthorized";
 
 /** Opens a live feed; any answer but a sign-in refusal is the feed's to judge. */
-async function openFeed(path: string, signal: AbortSignal): Promise<Response> {
-  const response = await fetch(`/gateway${path}`, {
-    credentials: "include",
-    headers: { [CLIENT_HEADER]: CLIENT_NAME },
-    signal,
-  });
-  if (response.status === 401)
-    throw new GatewayRequestError("unauthorized", "You are signed out.", 401, null);
-  return response;
-}
+const openFeed = browserFeed({ base: "/gateway", headers: { [CLIENT_HEADER]: CLIENT_NAME } });
 
 const TITLE_WORDS = 6;
 const TITLE_CHARACTERS = 48;

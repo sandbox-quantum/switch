@@ -39,7 +39,7 @@ import { SearchInput } from "@switch-console/chat-ui/primitives/search-input";
 import { SegmentedControl } from "@switch-console/chat-ui/primitives/segmented-control";
 import { SidebarMenuRow } from "@switch-console/chat-ui/primitives/sidebar";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
-import type { ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
+import type { ChatsStore } from "@switch-console/switch-client/stores/chats-store";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { DoorOpen, KeyRound, Laptop, MessageCircle, Plug, Settings, Sparkles, UserRound } from "lucide-react";
 import { observer } from "mobx-react-lite";

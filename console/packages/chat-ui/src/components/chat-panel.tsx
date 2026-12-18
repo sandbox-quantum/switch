@@ -1,13 +1,13 @@
 import { SERVER_TOO_OLD_FOR_ACTIVITY } from '@switch-console/switch-client/contracts/activity';
 import type { ChatMessage, ChatSummary } from '@switch-console/switch-client/contracts/chats';
+import type { AgentActivity } from '@switch-console/switch-client/stores/chat-activity-store';
+import type { ChatTimeline } from '@switch-console/switch-client/stores/chat-timeline-store';
 import { Lock, SearchX, UserPlus } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { useChatHost } from '../host';
 import { readThroughSeq } from '../model/read-progress';
 import { Button } from '../primitives/button';
-import type { AgentActivity } from '../stores/chat-activity-store';
-import type { ChatTimeline } from '../stores/chat-timeline-store';
 import {
   MessageScroller,
   MessageScrollerButton,

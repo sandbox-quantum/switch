@@ -1,7 +1,7 @@
 import {
   ChatTimelines,
   type TimelineApi,
-} from '@switch-console/chat-ui/stores/chat-timeline-store';
+} from '@switch-console/switch-client/stores/chat-timeline-store';
 /**
  * A view that opens a chat's timeline while it renders (the chat panel) must
  * not change what another view on screen observes (a chat row peeking at it):

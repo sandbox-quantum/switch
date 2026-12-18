@@ -4,6 +4,15 @@ import {
   type ChatMessage,
   requestIdOfClientTxn,
 } from '@switch-console/switch-client/contracts/chats';
+import { isInterruptAck } from '@switch-console/switch-client/model/stop-rows';
+import type {
+  AgentActivity,
+  ControlRequest,
+} from '@switch-console/switch-client/stores/chat-activity-store';
+import type {
+  ChatFile,
+  ChatTimeline,
+} from '@switch-console/switch-client/stores/chat-timeline-store';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronDown, Minimize2, Plus, RotateCcw, RotateCw, SquareIcon, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
@@ -33,12 +42,9 @@ import {
 } from '../model/mentions';
 import { MENU_SURFACE_CLASS } from '../model/menu-surface';
 import { personColour } from '../model/person-colour';
-import { isInterruptAck } from '../model/stop-rows';
 import { Button } from '../primitives/button';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '../primitives/popover';
-import type { AgentActivity, ControlRequest } from '../stores/chat-activity-store';
 import { type ChatDraft, chatDraftKey, readChatDraft, writeChatDraft } from '../stores/chat-drafts';
-import type { ChatFile, ChatTimeline } from '../stores/chat-timeline-store';
 import {
   PROMPT_INPUT_BAR_CLASS,
   PROMPT_INPUT_SUBMIT_SHAPE,

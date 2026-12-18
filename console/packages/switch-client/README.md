@@ -63,6 +63,24 @@ its own cookie, from its own origins.
 - `listAgents()`: the workspace's agents the person can see, every page.
 - `agentNamed(name)`: one of them by its unique name, or an error.
 
+## Stores
+
+For an app that wants the conversation already held for it, the stores the
+Switch chat UI draws from are here too (mobx observables, so a React app
+reads them with `mobx-react-lite`'s `observer`):
+
+- `ChatsStore` (`stores/chats-store`): the chat list, unread counts, and one
+  `ChatTimeline` per room (`stores/chat-timeline-store`): messages with
+  paging back, sends that show at once and are retried safely with the same
+  request id, threads, and card presses.
+- `AgentActivities` (`stores/chat-activity-store`): each agent's turns in a
+  room, their steps joined under the message that started them
+  (`model/activity-join`), and the approvals they ask for.
+- `model/tool-presentation`: a tool call as a person reads it (a verb, a
+  target such as a file or a command).
+- `model/failures`: how an app reads its own errors as kinds the stores act
+  on (`configureFailures`).
+
 ## What you receive, live
 
 `ChatStream` (`client/chat-stream`) follows the chat event stream: every
@@ -78,5 +96,6 @@ point, so on every reconnect it asks the app to reload activity
 (`sink.resync`).
 
 Both take an `open(…)` that opens the stream's route (`chatEventsPath`,
-`activityEventsPath`) and timers, so they run the same in a browser, in
+`activityEventsPath`; `browserFeed` from `client/browser-gateway` opens it
+from a page on Switch's address) and timers, so they run the same in a browser, in
 Electron's main process and in tests.

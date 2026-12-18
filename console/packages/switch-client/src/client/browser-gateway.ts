@@ -84,3 +84,24 @@ export function browserGateway(options: {
     return response;
   };
 }
+
+/**
+ * Opens one of the gateway's live feeds (`chatEventsPath`, `activityEventsPath`)
+ * from a page on Switch's address. Any answer but a sign-in refusal is handed
+ * back as it is, for the stream to judge (a refused or missing feed included).
+ */
+export function browserFeed(options: {
+  base: string;
+  headers: Record<string, string>;
+}): (path: string, signal: AbortSignal) => Promise<Response> {
+  return async (path, signal) => {
+    const response = await fetch(`${options.base}${path}`, {
+      credentials: 'include',
+      headers: options.headers,
+      signal,
+    });
+    if (response.status === 401)
+      throw new GatewayRequestError('unauthorized', 'You are signed out.', 401, null);
+    return response;
+  };
+}

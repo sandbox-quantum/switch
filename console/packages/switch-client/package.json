@@ -1,7 +1,7 @@
 {
   "name": "@switch-console/switch-client",
   "private": true,
-  "description": "A client for Switch's gateway: rooms, messages, live updates and agent activity, with no UI",
+  "description": "A client for Switch's gateway: rooms, messages, live updates, agent activity and the stores that hold them, with no UI",
   "license": "Apache-2.0",
   "author": {
     "name": "Switch Console Contributors"
@@ -11,6 +11,8 @@
   "exports": {
     "./contracts/*": "./src/contracts/*.ts",
     "./client/*": "./src/client/*.ts",
+    "./stores/*": "./src/stores/*.ts",
+    "./model/*": "./src/model/*.ts",
     "./package.json": "./package.json"
   },
   "scripts": {
@@ -21,6 +23,7 @@
     "typecheck": "tsgo --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "mobx": "^7.1.8",
     "zod": "^4.6.7"
   },
   "devDependencies": {

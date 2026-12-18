@@ -1,14 +1,14 @@
 import type { ChatMessage, ChatSummary } from '@switch-console/switch-client/contracts/chats';
-import { observable, runInAction } from 'mobx';
-import { describe, expect, it, vi } from 'vitest';
-import { readThroughSeq } from '../model/read-progress';
-import type { TimelineApi } from '../stores/chat-timeline-store';
+import type { TimelineApi } from '@switch-console/switch-client/stores/chat-timeline-store';
 import {
   ChatsStore,
   type ChatsApi,
   type ChatsEvents,
   READ_DEBOUNCE_MS,
-} from '../stores/chats-store';
+} from '@switch-console/switch-client/stores/chats-store';
+import { observable, runInAction } from 'mobx';
+import { describe, expect, it, vi } from 'vitest';
+import { readThroughSeq } from '../model/read-progress';
 
 function summary(roomId: string, seq: number): ChatSummary {
   return {

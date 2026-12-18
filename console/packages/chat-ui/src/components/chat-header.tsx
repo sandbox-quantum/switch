@@ -1,10 +1,11 @@
 import { type ChatSummary } from '@switch-console/switch-client/contracts/chats';
+import { failureText } from '@switch-console/switch-client/model/failures';
+import type { AgentActivity } from '@switch-console/switch-client/stores/chat-activity-store';
 import { MoreVertical, RotateCw } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import type { ReactNode } from 'react';
 import { AgentAvatar, useChatHost } from '../host';
 import { chatAgentNaming } from '../model/agent-naming';
-import { failureText } from '../model/failures';
 import { Button } from '../primitives/button';
 import {
   DropdownMenu,
@@ -13,7 +14,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '../primitives/dropdown-menu';
-import type { AgentActivity } from '../stores/chat-activity-store';
 import { ChatActionItems, chatActions, type ChatRemovalContext } from './chat-actions';
 
 const STREAM_LABEL = {

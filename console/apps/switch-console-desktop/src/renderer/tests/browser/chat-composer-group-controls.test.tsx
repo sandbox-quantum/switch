@@ -11,14 +11,17 @@ const toast = vi.hoisted(() => vi.fn());
 
 import { ChatComposer } from '@switch-console/chat-ui/components/chat-composer';
 import { ChatHostProvider } from '@switch-console/chat-ui/host';
-import {
-  type ActivityApi,
-  AgentActivities,
-} from '@switch-console/chat-ui/stores/chat-activity-store';
-import { ChatTimeline, type TimelineApi } from '@switch-console/chat-ui/stores/chat-timeline-store';
 import { stubChatHost } from '@switch-console/chat-ui/testing';
 import type { ChatActivityItem } from '@switch-console/switch-client/contracts/activity';
 import type { ChatAgent } from '@switch-console/switch-client/contracts/chats';
+import {
+  type ActivityApi,
+  AgentActivities,
+} from '@switch-console/switch-client/stores/chat-activity-store';
+import {
+  ChatTimeline,
+  type TimelineApi,
+} from '@switch-console/switch-client/stores/chat-timeline-store';
 
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;

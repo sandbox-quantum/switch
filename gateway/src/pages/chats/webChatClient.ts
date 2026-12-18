@@ -3,7 +3,7 @@ import {
   browserGateway,
 } from "@switch-console/switch-client/client/browser-gateway";
 import { ChatsClient } from "@switch-console/switch-client/client/chats-client";
-import type { ChatFailure, FailureReader } from "@switch-console/chat-ui/model/failures";
+import type { ChatFailure, FailureReader } from "@switch-console/switch-client/model/failures";
 import { CLIENT_HEADER, CLIENT_NAME } from "../../data/gatewayFetch";
 
 /** Calls a gateway route with the browser's sign-in, raising a {@link GatewayRequestError} for any failure. */

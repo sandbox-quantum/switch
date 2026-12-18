@@ -7,11 +7,7 @@ import {
   DEVICE_UPDATE_STOP_TEXT,
   interruptedLabel,
 } from '@switch-console/switch-client/contracts/chats';
-import { useQuery } from '@tanstack/react-query';
-import { observer } from 'mobx-react-lite';
-import { type ComponentProps, type ReactNode, useEffect, useState } from 'react';
-import { reasoningLabel } from '../contracts/reasoning';
-import { AgentAvatar } from '../host';
+import { reasoningLabel } from '@switch-console/switch-client/contracts/reasoning';
 import {
   isThinking,
   subagentStatus,
@@ -20,10 +16,14 @@ import {
   type TurnActivity,
   turnSubagents,
   turnTools,
-} from '../model/activity-join';
+} from '@switch-console/switch-client/model/activity-join';
+import type { AgentActivity } from '@switch-console/switch-client/stores/chat-activity-store';
+import { useQuery } from '@tanstack/react-query';
+import { observer } from 'mobx-react-lite';
+import { type ComponentProps, type ReactNode, useEffect, useState } from 'react';
+import { AgentAvatar } from '../host';
 import { cn } from '../model/cn';
 import { Button } from '../primitives/button';
-import type { AgentActivity } from '../stores/chat-activity-store';
 import { Reasoning } from '../ui/reasoning';
 import {
   DoneMark,

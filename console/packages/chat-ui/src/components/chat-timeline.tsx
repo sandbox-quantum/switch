@@ -14,18 +14,24 @@ import {
   turnEndNotice,
 } from '@switch-console/switch-client/contracts/chats';
 import type { ChatCardAnswer } from '@switch-console/switch-client/contracts/ui-spec';
-import { format, isToday, isYesterday } from 'date-fns';
-import { CornerUpLeft, Loader2, RotateCw, X } from 'lucide-react';
-import { observer } from 'mobx-react-lite';
-import { Fragment, type ReactNode, useEffect, useState } from 'react';
-import { AgentAvatar, BridgePlatformLabel, useChatHost } from '../host';
 import {
   foldTurnEndNotices,
   placeRequests,
   placeTurns,
   splitTurn,
   type TurnActivity,
-} from '../model/activity-join';
+} from '@switch-console/switch-client/model/activity-join';
+import { hiddenStopRows } from '@switch-console/switch-client/model/stop-rows';
+import type { AgentActivity } from '@switch-console/switch-client/stores/chat-activity-store';
+import type {
+  ChatTimeline,
+  PendingSend,
+} from '@switch-console/switch-client/stores/chat-timeline-store';
+import { format, isToday, isYesterday } from 'date-fns';
+import { CornerUpLeft, Loader2, RotateCw, X } from 'lucide-react';
+import { observer } from 'mobx-react-lite';
+import { Fragment, type ReactNode, useEffect, useState } from 'react';
+import { AgentAvatar, BridgePlatformLabel, useChatHost } from '../host';
 import { agentInitials } from '../model/agent-avatar';
 import { chatAgentNaming } from '../model/agent-naming';
 import { buddyPresetChatForName } from '../model/buddy-welcome-message';
@@ -41,11 +47,8 @@ import {
 } from '../model/mentions';
 import { messageText } from '../model/message-text';
 import { personColour } from '../model/person-colour';
-import { hiddenStopRows } from '../model/stop-rows';
 import { readsAsSwitchBuddy } from '../model/switch-buddy';
 import { Button } from '../primitives/button';
-import type { AgentActivity } from '../stores/chat-activity-store';
-import type { ChatTimeline, PendingSend } from '../stores/chat-timeline-store';
 import { ChatMarkdown } from '../ui/chat-markdown';
 import { WorkLogRow } from '../ui/work-log';
 import { AgentChangeButtons } from './agent-change-buttons';

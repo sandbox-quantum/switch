@@ -1,3 +1,4 @@
+import { failureText } from '@switch-console/switch-client/model/failures';
 import { useQuery } from '@tanstack/react-query';
 import { format } from 'date-fns';
 import { KeyRound, MoreHorizontal, Plus, TriangleAlert } from 'lucide-react';
@@ -12,7 +13,6 @@ import type {
   SecretDelivery,
   SecretExpiryChange,
 } from '../contracts/agent-secrets';
-import { failureText } from '../model/failures';
 import { AbsoluteTime } from '../primitives/absolute-time';
 import { Alert, AlertDescription } from '../primitives/alert';
 import { Badge } from '../primitives/badge';
