@@ -338,11 +338,17 @@ describe('loginHint', () => {
   });
 
   it("names each provider's own sign-in file", () => {
-    expect(loginHint('codex', 'Codex', 'auth-json', 'key')).toContain('~/.codex/auth.json');
-    expect(loginHint('opencode', 'OpenCode', 'auth-json', 'key')).toContain(
-      '~/.local/share/opencode/auth.json'
-    );
     expect(loginHint('antigravity', 'Antigravity', 'auth-json', 'key')).toContain('acp_token.json');
+  });
+
+  it('asks for a ChatGPT sign-in file made for the machine, not one used elsewhere', () => {
+    const codex = loginHint('codex', 'Codex', 'auth-json', 'key');
+    expect(codex).toContain('`codex login` with `CODEX_HOME` set to a new, empty folder');
+    expect(codex).toContain('Don’t pick a sign-in file Codex uses anywhere else');
+    expect(codex).toContain('sign each other out');
+    const opencode = loginHint('opencode', 'OpenCode', 'auth-json', 'key');
+    expect(opencode).toContain('`opencode auth login` with `XDG_DATA_HOME` set to a new');
+    expect(opencode).toContain('Don’t pick a sign-in file OpenCode uses anywhere else');
   });
 
   it("tells Qwen Code's key form Qwen OAuth has ended, and where Qwen models are when it takes an endpoint", () => {

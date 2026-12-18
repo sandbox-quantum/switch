@@ -174,9 +174,9 @@ export function supportOf(list: readonly ProviderSupport[], id: string): Provide
 /** How to get each provider's sign-in file, for a browser that picks it. */
 const SIGN_IN_FILES: Record<string, string> = {
   codex:
-    'Pick the sign-in file Codex writes when you sign in with your ChatGPT account (`codex login`): `~/.codex/auth.json`. It uses your ChatGPT subscription.',
+    'Sign Codex in for this machine alone: run `codex login` with `CODEX_HOME` set to a new, empty folder, and pick the `auth.json` it writes there. It uses your ChatGPT subscription. Don’t pick a sign-in file Codex uses anywhere else, such as your own `~/.codex/auth.json`: a ChatGPT sign-in renews with a token that works only once, so the two would sign each other out.',
   opencode:
-    'Pick the sign-in file OpenCode writes when you sign in (`opencode auth login`): `~/.local/share/opencode/auth.json`.',
+    'Sign OpenCode in for this machine alone: run `opencode auth login` with `XDG_DATA_HOME` set to a new, empty folder, and pick the `opencode/auth.json` it writes there. Don’t pick a sign-in file OpenCode uses anywhere else, such as your own `~/.local/share/opencode/auth.json`: a ChatGPT sign-in renews with a token that works only once, so the two would sign each other out.',
   antigravity:
     'Pick the sign-in file Antigravity writes when Switch Console signs it in: `~/.local/state/switch/antigravity-acp/antigravity-acp/acp_token.json`.',
 };

@@ -7424,6 +7424,13 @@ version of their own to them without also giving them a release of their own.
   it takes back only that login, and that agents keep working.
 
 #### Changed
+- **Codex's and OpenCode's sign-in file hints ask for a sign-in made for the
+  machine.** They used to point at `~/.codex/auth.json` and
+  `~/.local/share/opencode/auth.json`, the files the person's own computer
+  uses. A ChatGPT sign-in renews with a token that works once, so a computer
+  and a machine sharing one file sign each other out. The hints now say to
+  sign in with `CODEX_HOME` or `XDG_DATA_HOME` set to a new, empty folder and
+  pick the file written there, and not to pick a file used anywhere else.
 - **The Vertex AI login form names its two ways the same everywhere**:
   "Service account key (recommended)" or "Your Google Cloud sign-in", read
   from this computer, switch-buddy's setup included. It refuses a sign-in
