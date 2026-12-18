@@ -100,10 +100,7 @@ describe("Junie's model profile at the provider gateway", () => {
       name: 'switch-bedrock',
       kind: 'Bedrock',
       'api-url': ENDPOINT,
-      'available-models': [
-        'eu.anthropic.claude-opus-5-5',
-        'eu.anthropic.claude-haiku-5-5',
-      ],
+      'available-models': ['eu.anthropic.claude-opus-5-5', 'eu.anthropic.claude-haiku-5-5'],
       headers: [`Authorization: Bearer ${TOKEN}`],
     });
   });

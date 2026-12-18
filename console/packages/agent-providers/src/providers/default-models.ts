@@ -21,10 +21,7 @@ export function defaultModel(provider: ModelProvider, region?: string, faster = 
     google: ['gemini-2.5-pro', 'gemini-2.5-flash'],
     vertex: ['gemini-2.5-pro', 'gemini-2.5-flash'],
     openrouter: ['anthropic/claude-opus-5.5', 'anthropic/claude-haiku-5.5'],
-    'amazon-bedrock': [
-      `${geo}.anthropic.claude-opus-5-5`,
-      `${geo}.anthropic.claude-haiku-5-5`,
-    ],
+    'amazon-bedrock': [`${geo}.anthropic.claude-opus-5-5`, `${geo}.anthropic.claude-haiku-5-5`],
     xai: ['grok-4', 'grok-3-mini'],
     groq: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'],
   };
