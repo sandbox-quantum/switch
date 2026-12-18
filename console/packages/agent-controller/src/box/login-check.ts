@@ -25,7 +25,14 @@ import { TokenRefused, TokenUnreachable, VertexTokens } from './vertex-tokens';
  *
  * Codex's status check only says a key is there, never whether OpenAI takes
  * it. So the box lists OpenAI's models with it (`GET /v1/models`, which costs
- * nothing), through its own proxy as the provider gateway's calls go. An
+ * nothing), through its own proxy as the provider gateway's calls go. A
+ * restricted key whose Models permission is None is refused that (403,
+ * "Missing scopes: api.model.read") though Codex, which calls only
+ * Responses, runs on it: so a 403 there is asked again of Responses with an
+ * empty request (`POST /v1/responses` with `{}`), which costs nothing either.
+ * OpenAI checks the key and its permissions before the request, so a key
+ * Responses takes is answered 400 for the missing model, and one it doesn't
+ * 401 or 403. An
  * OpenCode Go key is asked for its usage the same way (`GET
  * /inference/go/v1/usage` on opencode.ai), which also says whether its
  * account has the OpenCode Go subscription.
@@ -81,7 +88,8 @@ export function givenLoginCheck(
     new VertexTokens(credentials),
   openAiModels: KeyStatus = proxiedOpenAiModels(),
   openCodeGoUsage: KeyStatus = proxiedOpenCodeGoUsage(),
-  ask: AskProvider = proxiedAsk()
+  ask: AskProvider = proxiedAsk(),
+  openAiResponses: KeyStatus = proxiedOpenAiResponses()
 ): LoginCheck {
   const vertexToken = async (credentials: () => GoogleCredentials): Promise<LoginVerdict> => {
     let source: Pick<VertexTokens, 'token'>;
@@ -99,7 +107,7 @@ export function givenLoginCheck(
   };
   return async (login) => {
     if (login.provider === 'codex' && login.kind === 'api-key')
-      return keyVerdict(login.credential, openAiModels, 'rejected');
+      return codexKeyVerdict(login.credential, openAiModels, openAiResponses);
     if (login.provider === 'opencode' && login.kind === 'api-key')
       return keyVerdict(login.credential, openCodeGoUsage, 'unsubscribed');
     if (login.provider === 'muse' && login.kind === 'api-key')
@@ -392,6 +400,14 @@ export function proxiedOpenAiModels(
   return proxiedKeyStatus(`${upstreamFor('openai')}/v1/models`, send, timeoutMs);
 }
 
+/** `KeyStatus` for an empty Responses request: 400 from a key Responses takes, as it names no model. */
+export function proxiedOpenAiResponses(
+  send = proxiedUpstreamSend(),
+  timeoutMs = KEY_CHECK_TIMEOUT_MS
+): KeyStatus {
+  return proxiedKeyStatus(`${upstreamFor('openai')}/v1/responses`, send, timeoutMs, '{}');
+}
+
 /** `KeyStatus` for OpenCode Go's usage. */
 export function proxiedOpenCodeGoUsage(
   send = proxiedUpstreamSend(),
@@ -400,19 +416,61 @@ export function proxiedOpenCodeGoUsage(
   return proxiedKeyStatus(`${upstreamFor('opencode-go')}/inference/go/v1/usage`, send, timeoutMs);
 }
 
-/** A `GET` of `url` with the key as the bearer, through the box's proxy, reading only the status: error text can echo the key. */
-function proxiedKeyStatus(url: string, send: UpstreamSend, timeoutMs: number): KeyStatus {
+/**
+ * A `GET` of `url` with the key as the bearer, or a `POST` of `body`, through
+ * the box's proxy, reading only the status: error text can echo the key.
+ */
+function proxiedKeyStatus(
+  url: string,
+  send: UpstreamSend,
+  timeoutMs: number,
+  body?: string
+): KeyStatus {
   return async (key) => {
+    const headers = { authorization: `Bearer ${key}`, accept: 'application/json' };
     const { request, response } = await send(new URL(url), {
-      method: 'GET',
-      headers: { authorization: `Bearer ${key}`, accept: 'application/json' },
+      method: body === undefined ? 'GET' : 'POST',
+      headers:
+        body === undefined
+          ? headers
+          : {
+              ...headers,
+              'content-type': 'application/json',
+              'content-length': Buffer.byteLength(body),
+            },
       timeoutMs,
     });
-    request.end();
+    if (body === undefined) request.end();
+    else request.end(body);
     const answer = await response;
     answer.resume();
     return answer.statusCode ?? 0;
   };
+}
+
+/**
+ * The verdict on a Codex API key: OpenAI's model list, and where that is
+ * forbidden (a key without the Models permission), an empty Responses
+ * request, the one API Codex calls. Its 400 says the key got past OpenAI's
+ * sign-in and permission checks to the request itself.
+ */
+export async function codexKeyVerdict(
+  key: string,
+  models: KeyStatus,
+  responses: KeyStatus
+): Promise<LoginVerdict> {
+  let status: number;
+  try {
+    status = await models(key);
+    if (status === 403) {
+      status = await responses(key);
+      if (status === 400) return 'ok';
+    }
+  } catch {
+    // Never the error: it could carry what was sent.
+    return 'unreachable';
+  }
+  return statusVerdict(status, 'rejected');
 }
 
 /** The verdict on a key from the status the provider answered; `forbidden` is what a 403 means. */
@@ -428,6 +486,11 @@ async function keyVerdict(
     // Never the error: it could carry what was sent.
     return 'unreachable';
   }
+  return statusVerdict(status, forbidden);
+}
+
+/** The verdict on a key from an HTTP status; `forbidden` is what a 403 means. */
+function statusVerdict(status: number, forbidden: 'rejected' | 'unsubscribed'): LoginVerdict {
   if (status >= 200 && status < 300) return 'ok';
   if (status === 401) return 'rejected';
   if (status === 403) return forbidden;
