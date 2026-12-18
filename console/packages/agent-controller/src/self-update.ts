@@ -1,7 +1,17 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, open, readdir, rename, rm, stat } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { delimiter, dirname, join } from 'node:path';
 import { z } from 'zod';
 import type { Fetch } from './api';
@@ -372,8 +382,10 @@ async function exists(path: string): Promise<boolean> {
  * scripts into `<prefix>.partial`, checked to say its version, and renamed
  * into place. Nothing is left behind when any of that fails: the download
  * and npm's cache are in a temporary folder beside the prefix, removed either
- * way. A prefix that already holds this release is left as it is. Resolves
- * to the CLI to run from it.
+ * way. A prefix it already installed this release into (by its SHA-256,
+ * recorded there) is left as it is; one it installed from another package is
+ * replaced; anything else in the way is refused. The prefix's folder is made
+ * owner-only when it is new. Resolves to the CLI to run from it.
  */
 export async function installRelease(input: {
   release: ControllerReleaseTarget;
@@ -383,15 +395,31 @@ export async function installRelease(input: {
 }): Promise<string> {
   const { release, prefix } = input;
   const cli = join(packageDir(prefix), 'cli.mjs');
-  if ((await installedVersion(prefix)) === release.version) return cli;
-  if (await exists(prefix)) {
-    const entries = await readdir(prefix);
-    if (entries.length > 0)
+  // Which package this command put there: a retried setup reuses it only
+  // when it is the very release asked for, hash and all.
+  const installedFrom = join(prefix, INSTALLED_FROM);
+  const kind = await stat(prefix).then(
+    (found) => (found.isDirectory() ? 'folder' : 'other'),
+    () => 'none' as const
+  );
+  if (kind === 'other')
+    throw new ConfigurationError(
+      `${prefix} is not a folder; install-release installs into a new prefix of its own.`
+    );
+  if (kind === 'folder') {
+    const recorded = await readFile(installedFrom, 'utf8').then(
+      (text) => text.trim(),
+      () => null
+    );
+    if (recorded === release.sha256 && (await installedVersion(prefix)) === release.version)
+      return cli;
+    if (recorded === null && (await readdir(prefix)).length > 0)
       throw new ConfigurationError(
         `${prefix} is not empty; install-release installs into a new prefix of its own.`
       );
+    // One this command installed from another package: replaced.
   }
-  await mkdir(dirname(prefix), { recursive: true });
+  await mkdir(dirname(prefix), { recursive: true, mode: 0o700 });
   const work = await mkdtemp(join(dirname(prefix), '.install-release-'));
   const partial = `${prefix}.partial`;
   const npm: NpmSetup = { ...input.npm, cacheDir: join(work, 'npm-cache') };
@@ -400,6 +428,8 @@ export async function installRelease(input: {
     await rm(partial, { recursive: true, force: true });
     await npmInstall(npm, partial, file, null);
     await assertCliVersion(npm, prefixBin(partial), release.version);
+    await writeFile(join(partial, INSTALLED_FROM), `${release.sha256}\n`);
+    await rm(prefix, { recursive: true, force: true });
     await rename(partial, prefix);
   } catch (error) {
     await rm(partial, { recursive: true, force: true });
@@ -409,6 +439,9 @@ export async function installRelease(input: {
   }
   return cli;
 }
+
+/** In a prefix install-release made: the SHA-256 of the package it installed. */
+const INSTALLED_FROM = '.installed-sha256';
 
 /** What the controller reports about an update it has not made (`update` in its status). */
 export type UpdateReport = {

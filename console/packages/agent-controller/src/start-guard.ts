@@ -166,9 +166,14 @@ async function writePending(releasesDir: string, pending: PendingUpdate): Promis
   await fsyncPath(releasesDir, 'r');
 }
 
+/**
+ * The marker first: a snapshot left behind by a kill between the two is
+ * harmless (the next arm replaces it), a marker left with no snapshot is not
+ * (a guard would then have nothing to put back).
+ */
 async function clearPending(releasesDir: string, database: string): Promise<void> {
-  await rm(snapshotPath(database), { force: true });
   await rm(pendingUpdatePath(releasesDir), { force: true });
+  await rm(snapshotPath(database), { force: true });
 }
 
 /** The marker, or null with a log line when it can't be read: a release then acts as if there were none. */
@@ -446,10 +451,12 @@ export function guardVerdict(input: {
   // The hand-over itself is one restart: the leaving release exits for
   // systemd to start the new one. After a reboot there is no hand-over, and
   // the counter started again.
+  // A restart of the user manager (or the container) keeps the boot id but
+  // starts the counter again, so the same boot also needs a count at or above
+  // the armed one.
   const sameBoot =
-    pending.boot !== undefined && input.boot !== null
-      ? pending.boot === input.boot
-      : input.restartsAtStart >= pending.restarts;
+    (pending.boot === undefined || input.boot === null || pending.boot === input.boot) &&
+    input.restartsAtStart >= pending.restarts;
   const baseline = sameBoot ? pending.restarts + 1 : input.restartsAtStart;
   const extra = unit.restarts - baseline;
   if (extra >= GUARD_EXTRA_RESTARTS)
@@ -544,7 +551,8 @@ export async function restoreSnapshot(
   const aside = asideDir(database, attempt);
   await mkdir(aside, { recursive: true, mode: 0o700 });
   const asideFile = join(aside, 'controller.db');
-  if (!(await exists(asideFile))) await link(database, asideFile);
+  // No store at all (a person removed it): nothing to put aside but sidecars.
+  if (!(await exists(asideFile)) && (await exists(database))) await link(database, asideFile);
   reached('aside');
   for (const suffix of ['-wal', '-shm']) {
     const sidecar = `${database}${suffix}`;
@@ -616,10 +624,14 @@ export async function revertUpdate(
   if (decided.store === 'restore') {
     await restoreSnapshot(deps.database, pending.id, reached);
     reached('restored');
-    if (!deps.quickCheck(deps.database) || !deps.hasIdentity(deps.database))
+    if (!deps.quickCheck(deps.database) || !deps.hasIdentity(deps.database)) {
+      const aside = asideDir(deps.database, pending.id);
       throw new Error(
-        `The store put back at ${deps.database} does not open whole with this device's identity; the store it replaced is in ${asideDir(deps.database, pending.id)}.`
+        (await exists(aside))
+          ? `The store put back at ${deps.database} does not open whole with this device's identity; the store it replaced is in ${aside}.`
+          : `${deps.database} does not open whole with this device's identity, and there was no snapshot to put back.`
       );
+    }
     deps.log.info('Put back the store from before the update', { database: deps.database });
   }
   deps.saveAttempt({

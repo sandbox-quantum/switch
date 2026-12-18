@@ -116,6 +116,20 @@ describe('guardVerdict', () => {
     }
   });
 
+  it('counts from its own first look when the user manager restarted on the same boot, resetting the counter', () => {
+    const look = (restarts: number) =>
+      guardVerdict({
+        pending: { ...pending, restarts: 5, boot: 'boot-1' },
+        attempt: 'attempt-1',
+        unit: { ...running, restarts },
+        restartsAtStart: 0,
+        boot: 'boot-1',
+        elapsedMs: 1_000,
+      });
+    expect(look(2).kind).toBe('wait');
+    expect(look(3).kind).toBe('revert');
+  });
+
   it('reverts at the deadline when the new release never confirmed', () => {
     expect(verdict({}, GUARD_WINDOW_MS)).toEqual({
       kind: 'revert',
@@ -480,6 +494,25 @@ describe('reverting and confirming', () => {
       'reverted'
     );
     expect(ControllerStore.peek(database)?.identity.controllerId).toBe('c-1');
+  });
+
+  it('puts the snapshot back when the store file is gone altogether', async () => {
+    snapshotThenSchemaBump();
+    for (const suffix of ['', '-wal', '-shm']) rmSync(`${database}${suffix}`, { force: true });
+    const { deps } = revertDeps();
+    expect(await revertUpdate(deps, marker, { problem: 'did not start', start: true })).toBe(
+      'reverted'
+    );
+    expect(ControllerStore.peek(database)?.identity.controllerId).toBe('c-1');
+  });
+
+  it('removes the marker before the snapshot when it confirms, so a cut-short clean-up leaves no marker without one', async () => {
+    // A snapshot that can't be removed stands in for a kill between the two.
+    mkdirSync(join(snapshotPath(database), 'stuck'), { recursive: true });
+    await expect(
+      confirmPendingUpdate({ releasesDir, database, version: '0.33.4', log: silentLogger })
+    ).rejects.toThrow();
+    expect(existsSync(pendingUpdatePath(releasesDir))).toBe(false);
   });
 
   it('keeps looking after a look that fails, and removes its unit once the update is confirmed', async () => {

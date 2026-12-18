@@ -17,6 +17,7 @@ import {
   isSupervised,
   main,
   planServiceReleases,
+  updateCommand,
 } from './main';
 import { dataLayout, defaultDataDir } from './paths';
 import { CONTROLLER_CREDENTIAL, FileSecretStore } from './secrets';
@@ -802,6 +803,21 @@ describe('announceUpdate', () => {
     }) as typeof fetch);
     expect(asked).toBe(false);
     expect(lines).toEqual([]);
+  });
+});
+
+describe('updateCommand', () => {
+  it('refuses on a development build before it looks for a release, with or without --check', async () => {
+    const fetched = vi.spyOn(globalThis, 'fetch');
+    try {
+      for (const args of [['--check'], []])
+        await expect(updateCommand(args, '0.33.4-dev.997.g84b768d')).rejects.toThrow(
+          /This is a development build, 0.33.4-dev.997.g84b768d: it follows the development build its Switch server names/
+        );
+      expect(fetched).not.toHaveBeenCalled();
+    } finally {
+      fetched.mockRestore();
+    }
   });
 });
 

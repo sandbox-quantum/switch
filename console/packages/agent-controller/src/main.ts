@@ -1818,7 +1818,7 @@ async function doctorCommand(args: string[]): Promise<number> {
   }
 }
 
-async function updateCommand(args: string[]): Promise<number> {
+export async function updateCommand(args: string[], version: string = VERSION): Promise<number> {
   const { values } = parseArgs({
     args,
     options: {
@@ -1828,22 +1828,22 @@ async function updateCommand(args: string[]): Promise<number> {
     },
     strict: true,
   });
-  if (releaseLine(VERSION) === 'prerelease')
+  if (releaseLine(version) === 'prerelease')
     throw new ConfigurationError(
-      `This is a development build, ${VERSION}: it follows the development build its Switch server names, and update installs only stable releases, which are older code than this build. To move this machine to a stable release, install it by hand with npm (npm install --global <the release's .tgz URL>) and run switch-agent-controller install-service again.`
+      `This is a development build, ${version}: it follows the development build its Switch server names, and update installs only stable releases, which are older code than this build. To move this machine to a stable release, install it by hand with npm (npm install --global <the release's .tgz URL>) and run switch-agent-controller install-service again.`
     );
   const latest = await latestRelease(fetch, releasesRepository(process.env));
   if (!latest) {
     process.stdout.write('No switch-agent-controller release is published yet.\n');
     return 1;
   }
-  if (!isNewer(latest.version, VERSION)) {
-    process.stdout.write(`This is the latest release, ${VERSION}.\n`);
+  if (!isNewer(latest.version, version)) {
+    process.stdout.write(`This is the latest release, ${version}.\n`);
     return EXIT_OK;
   }
   if (values.check) {
     process.stdout.write(
-      `${latest.version} is available (this is ${VERSION}). Install it with: switch-agent-controller update${await updateFlags(values)}\n`
+      `${latest.version} is available (this is ${version}). Install it with: switch-agent-controller update${await updateFlags(values)}\n`
     );
     return EXIT_OK;
   }

@@ -8,6 +8,7 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -358,37 +359,44 @@ function installed(releases: string, version: string, ageS: number): string {
 describe.skipIf(process.platform === 'win32')('installRelease', () => {
   const release = { version: '0.31.0', url: 'https://example.invalid/c-0.31.0.tgz', sha256: SHA };
 
-  it('installs the release into a new prefix and says which CLI to run, leaving nothing else beside it', async () => {
-    const parent = join(dir, 'base');
-    const prefix = join(parent, 'package-0.31.0');
-    const npm = fakeNpm();
-    const cli = await installRelease({
-      release,
+  function install(prefix: string, options: { says?: string; sha256?: string } = {}) {
+    const npm = fakeNpm(options.says ? { says: options.says } : {});
+    const fetched: string[] = [];
+    const done = installRelease({
+      release: { ...release, sha256: options.sha256 ?? SHA },
       prefix,
       npm: { run: npm.setup.run, node: npm.setup.node, env: npm.setup.env },
       download: async (named, into) => {
+        fetched.push(named.sha256);
         const file = join(into, 'download.tgz');
         writeFileSync(file, named.version);
         return file;
       },
     });
-    expect(cli).toBe(join(packageDir(prefix), 'cli.mjs'));
+    return { done, fetched, npm };
+  }
+
+  it('installs the release into a new owner-only base and says which CLI to run, leaving nothing else beside it', async () => {
+    const parent = join(dir, 'base');
+    const prefix = join(parent, 'package-0.31.0');
+    expect(await install(prefix).done).toBe(join(packageDir(prefix), 'cli.mjs'));
     expect(JSON.parse(readFileSync(join(packageDir(prefix), 'package.json'), 'utf8')).version).toBe(
       '0.31.0'
     );
     expect(readdirSync(parent)).toEqual(['package-0.31.0']);
-    // Run again, as a retried setup does: the release is there, nothing is fetched.
-    await installRelease({
-      release,
-      prefix,
-      npm: { run: npm.setup.run, node: npm.setup.node, env: npm.setup.env },
-      download: async () => {
-        throw new Error('not fetched again');
-      },
-    });
+    expect(statSync(parent).mode & 0o777).toBe(0o700);
+
+    // A retried setup: the same release is reused, the same version from another package replaced.
+    const again = install(prefix);
+    await again.done;
+    expect(again.fetched).toEqual([]);
+    const other = install(prefix, { sha256: 'c'.repeat(64) });
+    await other.done;
+    expect(other.fetched).toEqual(['c'.repeat(64)]);
+    expect(readdirSync(parent)).toEqual(['package-0.31.0']);
   });
 
-  it('leaves nothing behind when the download is refused, and refuses a prefix that holds something else', async () => {
+  it('leaves nothing behind when the download or the installed package is refused', async () => {
     const parent = join(dir, 'base');
     const prefix = join(parent, 'package-0.31.0');
     const npm = fakeNpm();
@@ -407,16 +415,24 @@ describe.skipIf(process.platform === 'win32')('installRelease', () => {
     expect(readdirSync(parent)).toEqual([]);
     expect(npm.calls).toEqual([]);
 
-    mkdirSync(prefix);
+    // npm has written <prefix>.partial by the time the version check fails.
+    const wrong = install(prefix, { says: '0.29.0' });
+    await expect(wrong.done).rejects.toThrow(/says it is 0.29.0, not 0.31.0/);
+    expect(wrong.npm.calls.map((call) => call[1])).toEqual([
+      'install',
+      join(prefix + '.partial', 'bin', 'switch-agent-controller'),
+    ]);
+    expect(readdirSync(parent)).toEqual([]);
+  });
+
+  it('refuses a prefix that holds something else, or is a file', async () => {
+    const prefix = join(dir, 'base', 'package-0.31.0');
+    mkdirSync(prefix, { recursive: true });
     writeFileSync(join(prefix, 'something'), '');
-    await expect(
-      installRelease({
-        release,
-        prefix,
-        npm: { run: npm.setup.run, node: npm.setup.node, env: npm.setup.env },
-        download: async () => packageFile('0.31.0'),
-      })
-    ).rejects.toThrow(/is not empty/);
+    await expect(install(prefix).done).rejects.toThrow(/is not empty/);
+    rmSync(prefix, { recursive: true });
+    writeFileSync(prefix, '');
+    await expect(install(prefix).done).rejects.toBeInstanceOf(ConfigurationError);
   });
 });
 
@@ -455,31 +471,35 @@ describe.skipIf(process.platform === 'win32')('ReleasesDirInstaller', () => {
     ]);
   });
 
-  it('counts the switch as made once current has moved, logging a prune that fails', async () => {
-    const releases = join(dir, 'releases');
-    mkdirSync(releases);
-    const previous = installed(releases, '0.30.0', 10);
-    symlinkSync(previous, join(releases, 'current'));
-    // A leftover the controller may not remove.
-    const stuck = join(releases, '0.29.0.partial', 'locked');
-    mkdirSync(stuck, { recursive: true });
-    writeFileSync(join(stuck, 'file'), '');
-    chmodSync(stuck, 0o500);
-    const warned: string[] = [];
-    const installer = new ReleasesDirInstaller({
-      npm: fakeNpm().setup,
-      releasesDir: releases,
-      log: { ...silentLogger, warn: (message) => void warned.push(message) },
-    });
-    try {
-      await installer.prepare('0.31.0', packageFile('0.31.0'), null);
-      await installer.activate('0.31.0');
-    } finally {
-      chmodSync(stuck, 0o700);
+  // Root removes a folder it may not write anyway.
+  it.skipIf(process.getuid?.() === 0)(
+    'counts the switch as made once current has moved, logging a prune that fails',
+    async () => {
+      const releases = join(dir, 'releases');
+      mkdirSync(releases);
+      const previous = installed(releases, '0.30.0', 10);
+      symlinkSync(previous, join(releases, 'current'));
+      // A leftover the controller may not remove.
+      const stuck = join(releases, '0.29.0.partial', 'locked');
+      mkdirSync(stuck, { recursive: true });
+      writeFileSync(join(stuck, 'file'), '');
+      chmodSync(stuck, 0o500);
+      const warned: string[] = [];
+      const installer = new ReleasesDirInstaller({
+        npm: fakeNpm().setup,
+        releasesDir: releases,
+        log: { ...silentLogger, warn: (message) => void warned.push(message) },
+      });
+      try {
+        await installer.prepare('0.31.0', packageFile('0.31.0'), null);
+        await installer.activate('0.31.0');
+      } finally {
+        chmodSync(stuck, 0o700);
+      }
+      expect(readlinkSync(join(releases, 'current'))).toBe(join(releases, '0.31.0'));
+      expect(warned).toEqual(['Switched to the new release, but could not remove older ones']);
     }
-    expect(readlinkSync(join(releases, 'current'))).toBe(join(releases, '0.31.0'));
-    expect(warned).toEqual(['Switched to the new release, but could not remove older ones']);
-  });
+  );
 
   it('never prunes a release outside the directory that current named', async () => {
     const releases = join(dir, 'releases');
