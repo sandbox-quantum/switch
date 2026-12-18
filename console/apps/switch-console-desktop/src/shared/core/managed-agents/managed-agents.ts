@@ -144,7 +144,7 @@ export type OwnedMachine = ManagedMachine & {
   providers: MachineProvider[];
   /**
    * It can be given a provider login sealed to its key: its controller
-   * registered one. Never this computer, whose controller keeps none.
+   * registered one.
    */
   acceptsLogins: boolean;
   /**
@@ -157,6 +157,12 @@ export type OwnedMachine = ManagedMachine & {
    * server's `model_logins`); null, or absent, from a server too old to say.
    */
   modelLogins?: boolean | null;
+  /**
+   * It is a Switch Cloud box whose controller runs Antigravity on a Vertex AI
+   * login (the server's `antigravity_vertex`); null, or absent, from a server
+   * too old to say.
+   */
+  antigravityVertex?: boolean | null;
   /** The owner's Switch Cloud machine, offered as "Switch Cloud" rather than by name. */
   cloud: boolean;
   /**

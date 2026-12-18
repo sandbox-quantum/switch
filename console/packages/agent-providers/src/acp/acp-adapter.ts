@@ -141,6 +141,8 @@ interface PendingQuestion {
 interface State {
   id: string;
   cwd: string;
+  /** The environment the session's agent runs with, which `explainFailure` reads. */
+  env: Record<string, string>;
   nativeId: string;
   client: StdioJsonRpcClient;
   turn: string | null;
@@ -362,6 +364,7 @@ export class AcpAdapter implements ProviderAdapter {
     const state: State = {
       id: input.sessionId,
       cwd,
+      env: input.env,
       nativeId: '',
       client,
       turn: null,
@@ -519,7 +522,7 @@ export class AcpAdapter implements ProviderAdapter {
           ? `. ${signInWith(loginCommandOf(hooks, binaryPath))}`
           : '';
       const said = `${String(cause)}${details ? `: ${details}` : ''}`;
-      const explained = hooks.explainFailure?.(`${said}\n${client.stderr}`);
+      const explained = hooks.explainFailure?.(`${said}\n${client.stderr}`, input.env);
       throw new ProviderSessionError(
         hooks.provider,
         state.id,
@@ -743,7 +746,7 @@ export class AcpAdapter implements ProviderAdapter {
         return;
       }
       const said = promptErrorText(answer.error);
-      const explained = this.hooks.explainFailure?.(said);
+      const explained = this.hooks.explainFailure?.(said, state.env);
       this.complete(state, 'error', explained ? `${said}\n${explained}` : said);
       return;
     }

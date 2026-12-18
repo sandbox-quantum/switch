@@ -28,6 +28,7 @@ import {
   type AgentAssignment,
   type AgentStatus,
   type Assignment,
+  AGENT_SECRETS_FEATURE,
   BOX_CONTROLLER_FEATURES,
   CONTROLLER_FEATURES,
   type Platform,
@@ -370,6 +371,8 @@ export function unusableLoginMessage(login: Pick<GivenLogin, 'provider' | 'kind'
     return 'Switch Cloud uses a Codex sign-in file only when it holds a ChatGPT sign-in (from `codex login`). Sign Codex in with the browser, or add an OpenAI API key.';
   if (login.provider === 'opencode' && login.kind === 'auth-json')
     return 'Switch Cloud uses an OpenCode sign-in file only when it holds a ChatGPT sign-in. Give OpenCode an OpenCode Go API key instead.';
+  if (login.provider === 'antigravity' && login.kind === 'vertex')
+    return 'Antigravity on Switch Cloud runs on Vertex AI only at location global. Give it a Vertex AI login at global, or sign it in with Google.';
   if (login.provider === 'claude' && login.kind === 'vertex')
     return "Switch Cloud can't use Vertex AI in this login's region. Give it a Claude setup token or API key, or a Vertex AI login in a region with its own endpoint.";
   if (login.kind === 'model-key')
@@ -672,7 +675,22 @@ export class ProviderStatuses {
     let unchecked = false;
     // The box's model logins could not be fetched: not cached either.
     let boxUnreached = false;
-    if (
+    // A sign-in the box keeps that worked, whose check now can't tell (agy
+    // timed out, say), is still what agents use: moving them to a given login
+    // would restart them onto it and back once the next check says signed in.
+    const keptHeld = this.entries.get(provider);
+    const keptStands =
+      this.deps.box &&
+      located !== null &&
+      (readiness === null || readiness.status === 'unknown') &&
+      keepsSignInFiles(providerRuntime(provider).box) &&
+      keptHeld?.status.auth === 'ok' &&
+      keptHeld.status.auth_source === 'local' &&
+      keptHeld.login === null;
+    if (keptStands) {
+      status = { ...keptHeld.status, checked_at: checkedAt };
+      unchecked = true;
+    } else if (
       located &&
       readiness?.status !== 'authenticated' &&
       this.deps.sealed &&
@@ -894,7 +912,7 @@ export class ProviderStatuses {
         };
       }
     } else if (given) {
-      // A provider whose browser sign-in a box keeps (Cursor, Antigravity) is never given one there: its own check is the whole answer.
+      // With nothing given, a provider whose browser sign-in a box keeps (Cursor, Antigravity) has its own check as the whole answer.
       const keptOnBox =
         this.deps.box &&
         given.problem.code === 'provider_login_missing' &&
@@ -1553,6 +1571,8 @@ export class StatusCollector {
       updatedBy: UpdatedBy;
       /** Whether something starts this controller again once it ends (`RESTART_FEATURE`, else `UNSUPERVISED_FEATURE`). */
       supervised: boolean;
+      /** Whether it delivers agent secrets (`AGENT_SECRETS_FEATURE`). */
+      deliversSecrets: boolean;
       now: () => number;
       /** Told each agent's awake count from its health, for the box valve's floor. */
       onAgentAwake?: (agentId: string, awake: number) => void;
@@ -1700,6 +1720,7 @@ export class StatusCollector {
         features: [
           ...CONTROLLER_FEATURES,
           ...(box ? BOX_CONTROLLER_FEATURES : []),
+          ...(this.deps.deliversSecrets ? [AGENT_SECRETS_FEATURE] : []),
           this.deps.supervised ? RESTART_FEATURE : UNSUPERVISED_FEATURE,
         ],
       },

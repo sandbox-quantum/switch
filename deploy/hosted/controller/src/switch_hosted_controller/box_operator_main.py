@@ -34,8 +34,10 @@ from .box_operator import (
     MACHINE_ID_RE,
     NAMESPACE_RE,
     POOL_MAP_SECRET,
+    PRESS_HELD_DATA,
     ROLLOUT_CONFIGMAP,
     ROLLOUT_KEY,
+    UPDATE_FAILURES,
     BoxMapConflict,
     BoxOperator,
     Refused,
@@ -262,7 +264,22 @@ class OperatorKubeApi:
         state = (cm.get("data") or {}).get(ROLLOUT_KEY)
         return (state if isinstance(state, str) else None), cm["metadata"]["resourceVersion"]
 
-    def write_rollout_state(self, state: str, resource_version: str | None) -> str:
+    def rollout_press_held(self) -> str | None:
+        """The boxes a press moved back (`press_held` in `box-rollout`), or None when there are none saved."""
+        try:
+            cm = self._call(
+                "GET", f"/api/v1/namespaces/{HOME_NAMESPACE}/configmaps/{ROLLOUT_CONFIGMAP}"
+            )
+        except HTTPError as error:
+            if error.code == 404:
+                return None
+            raise
+        held = (cm.get("data") or {}).get(PRESS_HELD_DATA)
+        return held if isinstance(held, str) else None
+
+    def write_rollout_state(
+        self, state: str, resource_version: str | None, press_held: str | None = None
+    ) -> str:
         """Saves the update pass's progress: made the first time, then replaced at the version read (a 409 means
         another operator wrote meanwhile: BoxMapConflict, read again). Returns the new resourceVersion."""
         path = f"/api/v1/namespaces/{HOME_NAMESPACE}/configmaps"
@@ -270,7 +287,7 @@ class OperatorKubeApi:
             "apiVersion": "v1",
             "kind": "ConfigMap",
             "metadata": {"name": ROLLOUT_CONFIGMAP, "namespace": HOME_NAMESPACE},
-            "data": {ROLLOUT_KEY: state},
+            "data": {ROLLOUT_KEY: state, **({PRESS_HELD_DATA: press_held} if press_held else {})},
         }
         try:
             if resource_version is None:
@@ -420,7 +437,7 @@ class OperatorCoreApi:
         if not ACTION_ID_RE.fullmatch(action_id) or not CLAIM_TOKEN_RE.fullmatch(claim_token):
             raise ValueError("an action id or claim token out of form")
         if result not in ("done", "failed") or (
-            failed_at is not None and failed_at not in FAILURES + BIND_FAILURES
+            failed_at is not None and failed_at not in FAILURES + BIND_FAILURES + UPDATE_FAILURES
         ):
             raise ValueError("a result or failure code out of form")
         self._call(

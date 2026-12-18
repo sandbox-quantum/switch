@@ -822,7 +822,10 @@ def run_services() -> Cluster:
         _, version = kube.rollout_state()
         version = kube.write_rollout_state('{"image":""}', version)
         kube.rollout_state()
-        kube.write_rollout_state('{"image":""}', version)
+        kube.rollout_press_held()
+        kube.write_rollout_state(
+            '{"image":""}', version, '{"image":"","namespaces":["agents-box-k1-0000000000000000"]}'
+        )
 
     return cluster
 
@@ -1995,6 +1998,15 @@ LOG_LINES: list[dict[str, Any]] = [
      "source": "box_operator.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: a box didn't come ready on its new image",
      "source": "box_image_rollout.py", "pages": True},
+    {"service": "switch-hosted-provisioner",
+     "words": "Box operator ALERT: a box didn't start on its new image at its owner's press and was moved back",
+     "source": "box_image_rollout.py", "pages": True},
+    {"service": "switch-hosted-provisioner",
+     "words": "Box operator ALERT: no canary box has proven the update target for a day",
+     "source": "box_image_rollout.py", "pages": True},
+    {"service": "switch-hosted-provisioner",
+     "words": "Box operator ALERT: more release names than Core takes",
+     "source": "box_operator.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the box image rollout stage is stalled",
      "source": "box_image_rollout.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the cluster refused bringing a box's agent-egress up to date",

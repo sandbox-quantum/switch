@@ -126,7 +126,8 @@ export function givenLoginCheck(
       }
       return modelKeyVerdict(key.provider, request, ask);
     }
-    if (login.provider !== 'claude' || login.kind !== 'vertex') return 'ok';
+    // Claude Code's and Antigravity's own Vertex AI login: Google mints it a token.
+    if (login.kind !== 'vertex') return 'ok';
     return vertexToken(() => parseVertexLogin(login.credential).credentials);
   };
 }

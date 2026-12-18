@@ -97,6 +97,11 @@ _ALLOWED_MODULES = {
     # policy in a read-only transaction, the same shape as the Connectors
     # page above.
     "switch_core.routing_migration_dryrun",
+    # The operator skill-storage CLI (`switch-skill-storage`) reports status,
+    # migrates, verifies, and sweeps skill blobs across every workspace:
+    # enumerate workspaces via `all_tenant_ids`, then bind each workspace with
+    # `tenant_session`.
+    "switch_core.skill_storage_admin",
     # Data retention deletes what each workspace no longer keeps, hourly:
     # enumerate, then bind each tenant and work under its own policy, the same
     # shape as session-activity upkeep.
@@ -371,6 +376,10 @@ _RAW_SESSION_FACTORY_MODULES = {
     # and no policy (`rls_ddl.GLOBAL_TABLES`): a process serves every tenant,
     # so its lease belongs to none. It touches only that table.
     "switch_core.process_lease",
+    # `switch-skill-storage` records instance-wide operator audit events in
+    # `server_audit_events` (global table, no tenant policy) under `no_tenant()`.
+    # Every workspace-scoped query in the module uses `tenant_session`.
+    "switch_core.skill_storage_admin",
     # Which process runs each piece of work that must run once: it reads
     # `switch_core_processes` and claims and releases `ownership_leases`, both
     # tables with no tenant and no policy (`rls_ddl.GLOBAL_TABLES`). One
@@ -491,6 +500,13 @@ _RAW_SESSION_FACTORY_MODULES = {
     # the store's `workspaces_on`; the owner notice reads the person and
     # workspace in its own module.
     "switch_core.visibility.box_updates",
+    # An owner's update of their box: its unbound sessions touch only
+    # `box_update_requests` (each press and where it has got to),
+    # `server_audit_events` (who pressed, how it ended), `hosted_migrations`
+    # and `cloud_machines` (sleeping and waking the box), all tables with no
+    # tenant and no policy (`GLOBAL_TABLES`). The box's turns are read and
+    # interrupted on a session with its workspace bound (`tenant_session`).
+    "switch_core.visibility.box_update_now",
     #
     # ── Factories handed in as `factory`. The check below only
     # saw calls named `session_factory` until it was widened to bare

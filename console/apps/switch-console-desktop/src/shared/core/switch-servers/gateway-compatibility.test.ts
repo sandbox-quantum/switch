@@ -3,9 +3,11 @@ import { describe, expect, it } from 'vitest';
 import {
   type ConsoleGatewaySide,
   SKILLS_IMPORT_MIN_GATEWAY_REVISION,
+  SKILLS_SHARING_MIN_GATEWAY_REVISION,
   THIS_CONSOLE,
   gatewayCompatibility,
   serverSupportsSkillsImport,
+  serverSupportsSkillsSharing,
 } from './gateway-compatibility';
 
 const app: ConsoleGatewaySide = { version: '0.41.0', range: { speaks: 3, accepts: 2 } };
@@ -81,5 +83,12 @@ describe('gatewayCompatibility', () => {
     expect(serverSupportsSkillsImport(declared(rev - 1, 1), THIS_CONSOLE)).toBe(false);
     expect(serverSupportsSkillsImport(declared(rev, 1), THIS_CONSOLE)).toBe(true);
     expect(serverSupportsSkillsImport(null, THIS_CONSOLE)).toBe(false);
+  });
+
+  it('gates sharing skills on SKILLS_SHARING_MIN_GATEWAY_REVISION', () => {
+    const rev = SKILLS_SHARING_MIN_GATEWAY_REVISION;
+    expect(serverSupportsSkillsSharing(declared(rev - 1, 1), THIS_CONSOLE)).toBe(false);
+    expect(serverSupportsSkillsSharing(declared(rev, 1), THIS_CONSOLE)).toBe(true);
+    expect(serverSupportsSkillsSharing(null, THIS_CONSOLE)).toBe(false);
   });
 });

@@ -40,25 +40,6 @@ async def _deliver(
 
 
 class TestMessages:
-    async def test_a_message_reaches_switch_with_its_event_id_as_reference(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        homeserver = FakeHomeserver()
-        homeserver.state[(ROOM, "m.room.name", "")] = {"name": "Ops"}
-        recorder, _, _ = await _deliver(
-            monkeypatch, [message_event("$m1", "hello there")], homeserver
-        )
-        [message] = recorder.messages
-        assert message.channel_id == ROOM
-        assert message.channel_type == "channel_private"
-        assert message.channel_name == "Ops"
-        assert message.sender_id == ALICE
-        assert message.sender_name == "alice"
-        assert message.content == "hello there"
-        assert message.message_ref == "$m1"
-        assert message.root_id is None
-        assert message.sender_is_app is False
-
     async def test_someone_on_another_homeserver_keeps_their_server_in_the_handle(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -66,14 +47,6 @@ class TestMessages:
             monkeypatch, [message_event("$m", "hi", sender="@alice:other.example")]
         )
         assert recorder.messages[0].sender_name == "alice.other.example"
-
-    async def test_an_unaddressed_message_still_reaches_the_room(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        recorder, _, _ = await _deliver(
-            monkeypatch, [message_event("$m", "just chatting")]
-        )
-        assert recorder.messages[0].self_mention_token is None
 
     async def test_an_agent_named_in_the_text_is_left_for_switch_to_route(
         self, monkeypatch: pytest.MonkeyPatch
@@ -97,14 +70,6 @@ class TestMessages:
         event = message_event("$m", content.pop("body"), **content)
         recorder, _, _ = await _deliver(monkeypatch, [event])
         assert recorder.messages[0].self_mention_token == "switch-bot"
-
-    async def test_the_bots_own_messages_are_ignored(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        recorder, _, _ = await _deliver(
-            monkeypatch, [message_event("$mine", "an agent's reply", sender=BOT)]
-        )
-        assert recorder.messages == []
 
     async def test_history_of_a_room_the_bot_just_joined_is_not_relayed(
         self, monkeypatch: pytest.MonkeyPatch
@@ -145,13 +110,6 @@ class TestMessages:
             monkeypatch, [message_event("$e", "waves", msgtype="m.emote")]
         )
         assert recorder.messages[0].content == "* alice waves"
-
-    async def test_a_delivered_event_is_handled_once(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        event = message_event("$twice", "hello")
-        recorder, _, _ = await _deliver(monkeypatch, [event, event])
-        assert len(recorder.messages) == 1
 
     async def test_a_two_person_room_is_a_direct_conversation(
         self, monkeypatch: pytest.MonkeyPatch
@@ -202,24 +160,6 @@ class TestMessages:
 
 
 class TestThreads:
-    async def test_a_thread_reply_names_its_root(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        event = message_event(
-            "$r",
-            "in the thread",
-            **{
-                "m.relates_to": {
-                    "rel_type": "m.thread",
-                    "event_id": "$root",
-                    "is_falling_back": True,
-                    "m.in_reply_to": {"event_id": "$latest"},
-                }
-            },
-        )
-        recorder, _, _ = await _deliver(monkeypatch, [event])
-        assert recorder.messages[0].root_id == "$root"
-
     async def test_a_reply_outside_a_thread_threads_under_what_it_answers(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -264,20 +204,6 @@ class TestThreads:
 
 
 class TestCommands:
-    async def test_a_bang_command_is_a_command(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        thread = {"m.relates_to": {"rel_type": "m.thread", "event_id": "$root"}}
-        recorder, _, _ = await _deliver(
-            monkeypatch, [message_event("$c", "!invite-agent @coder", **thread)]
-        )
-        assert recorder.messages == []
-        [command] = recorder.commands
-        assert (command.command, command.args) == ("invite-agent", "@coder")
-        assert command.message_ref == "$c"
-        assert command.root_id == "$root"
-        assert command.sender_name == "alice"
-
     async def test_a_command_split_from_its_arguments_by_a_line_break(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

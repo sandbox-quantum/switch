@@ -1,9 +1,15 @@
 import { isRelayToken } from '@sandboxaq/switch-agent-runtime';
 import {
+  type AgentStreamDeps,
   isSafeId,
   type DeviceConsentNeed,
+  modelProviderLabel,
   type OpenAgentStream,
+  openAgentSecret,
   type ProviderReadiness,
+  providerName,
+  type SealedLogin,
+  type SecretScope,
 } from '@switch-console/agent-providers';
 import type { ModelProvider } from '@switch-console/agent-providers';
 import type { RestartNotice } from '@switch-console/agent-providers/box';
@@ -187,6 +193,8 @@ export type ControllerDeps = {
   deviceId: string | null;
   /** Who moves it onto another release, as its status reports to Switch. */
   updatedBy: UpdatedBy;
+  /** Whether agents' sessions run in this controller's process as its OS user (the default runtime), not as users of their own. */
+  agentsInProcess: boolean;
   /**
    * Follows the release Switch names for this controller; null where Switch
    * Console updates it instead.
@@ -506,7 +514,28 @@ export async function runController(
   });
   const runtime = boxed
     ? deps.runtime(boxed.openStream(hub), workspaces, boxed.restartNotice(client))
-    : deps.runtime((agentId) => (streamDeps) => hub.open(agentId, streamDeps), workspaces);
+    : deps.runtime(
+        (agentId) =>
+          Object.assign((streamDeps: AgentStreamDeps) => hub.open(agentId, streamDeps), {
+            // Bound to this controller and agent as the controller runs them, never as Switch names them.
+            openSecret: Object.assign(
+              (grant: { scope: SecretScope; sealed: SealedLogin }) => {
+                if (!keys)
+                  throw new Error(
+                    'This machine keeps no sealing key across starts, so it cannot open secrets'
+                  );
+                return openAgentSecret({
+                  keys,
+                  expected: { controllerId: identity.controllerId, agentId },
+                  ...grant,
+                  now: new Date(deps.now()),
+                });
+              },
+              { controllerId: identity.controllerId }
+            ),
+          }),
+        workspaces
+      );
   boxed?.setRuntime(runtime);
   const hubSocket = (): HubSocket => {
     if (!boxed) return new HubSocket({ hub, log });
@@ -685,6 +714,8 @@ export async function runController(
     version: deps.version,
     updatedBy: deps.updatedBy,
     supervised: deps.supervised,
+    // Only the in-process runtime hands its agent hosts the secret opener.
+    deliversSecrets: Boolean(keys && deps.agentsInProcess && !boxed),
     now: deps.now,
     ...boxed?.collectorDeps(hub),
   });
@@ -967,6 +998,16 @@ export async function runController(
           ...(boxed
             ? {
                 signOut: async (provider: Provider) => {
+                  // On the box's model login it keeps no sign-in, so a sign-out
+                  // (an older Console's Remove on its row) would change nothing.
+                  const using = await providers.givenLogin(provider);
+                  if (using?.boxModelLogin)
+                    return {
+                      problem: {
+                        code: 'provider_login_missing',
+                        message: `${providerName(provider)} keeps no sign-in on this box: it runs on the box's ${modelProviderLabel(using.boxModelLogin)} login, which is removed under Model logins.`,
+                      },
+                    };
                   const problem = await boxed.forgetKeptLogin(provider);
                   if (problem) return { problem };
                   // The CLI has no login now: checked for real, and agents move off it.

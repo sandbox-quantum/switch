@@ -140,7 +140,7 @@ from switch_core.management.schemas import (
     takes_model_logins,
     workspaces_dir_of,
 )
-from switch_core.management.sealed_logins import PublicKey, SealedLogin, key_id
+from switch_core.management.sealed_logins import PublicKey
 from switch_core.management.signals import ControllerSignals
 from switch_core.process_lease import ProcessLeases, read_leases
 from switch_core.providers.box_model_logins import (
@@ -165,6 +165,7 @@ from switch_core.quotas import (
     require_controller_room,
     require_enrollment_code_room,
 )
+from switch_core.sealed_envelope import SealedLogin, key_id
 from switch_core.skill_validation import (
     log_unrenderable_skill_once,
     render_skill_markdown_cached,
@@ -989,7 +990,9 @@ class ManagementService:
         archived = await is_archived(session, principal.tenant_id)
         attached_by_agent = (
             await SkillStore().list_bundles_for_agents(
-                session, [agent.id for _, agent in rows]
+                session,
+                [agent.id for _, agent in rows],
+                sharing_on=await SkillStore().sharing_on(session),
             )
             if supports_isolated_skills(controller)
             and skills_enabled(getattr(self.settings, "feature_flags", None) or {})
@@ -2493,10 +2496,12 @@ class ManagementService:
         provider: str,
     ) -> None:
         """Take the provider login back, and have the controller check the
-        provider again, which stops using it. On a box, a provider whose login
-        the box keeps itself rather than being given it (`kept_on_box`:
-        Cursor's and Antigravity's) has the box sign it out instead
-        (`provider.sign_out`), which checks it again too."""
+        provider again, which stops using it. On a box, a provider whose
+        sign-in the box keeps itself (`kept_on_box`: Cursor's and
+        Antigravity's) and that Switch gave no login to take back has the box
+        sign it out instead (`provider.sign_out`), which checks it again too.
+        A login Switch gave such a provider (Antigravity's Vertex AI login) is
+        taken back alone, leaving the sign-in the box keeps."""
         controller = await self._sealing_target(
             session, tenant_id, owner_id, controller_id, provider
         )
@@ -2507,7 +2512,8 @@ class ManagementService:
             session, tenant_id, controller_id, provider
         )
         kept = (
-            not model_login
+            not removed
+            and not model_login
             and kept_on_box(provider)
             and await on_box(session, tenant_id, controller.id)
         )

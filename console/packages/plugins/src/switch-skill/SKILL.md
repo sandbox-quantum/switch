@@ -1569,6 +1569,35 @@ ui-avatars.com is not accepted.
   grant that names a level there is refused. For yourself, call
   `request_own_service` with the same `service`, `access` and `resources`:
   it needs no "can manage agents", and your owner approves it the same way.
+- **`list_my_secrets`** — the secrets your owner gave you (API keys,
+  passwords): each one's name, how it is delivered, and when it expires,
+  never a value. `env` is an environment variable of that name in sessions
+  started after it was given; `file` is a file in a private folder for the
+  session, `$SWITCH_SECRETS_DIR`, whose path the session is told. Use the value in your own code
+  and commands. Your owner adds and gives secrets in Switch Console; no
+  Switch tool reads or sets a value. A value you can read, the model can
+  read: never post it, write it into a file you keep, or print it. If someone pastes a secret into a room, tell
+  them to rotate it.
+- **`request_secret(name, purpose)`** — ask your owner for a secret you
+  need; Switch makes it a file when the value has several lines, a key block
+  or JSON, and a variable otherwise. It only asks:
+  no tool takes or returns a value, and never ask anyone to paste one into a
+  room. The room is told only that you asked, with no name and no purpose;
+  only your owner can answer, right where you asked: in a Switch Console chat
+  they get a form under the notice, and on Slack and Discord the notice has an
+  Answer button that opens one. Tell them to fill in that form, and never to
+  paste the key into the chat. The Slack and Discord form is weaker than
+  Console: the value passes through the chat platform and Switch's server
+  before it is sealed. It returns `pending` with a `request_id`, or
+  `granted` when you already hold it; asking again while one waits returns
+  the same request, moved to the room you ask in now, which gets the notice
+  (and its form or Answer button). When your owner answers you get a message addressed to
+  you naming the request id: then call `list_my_secrets`, or poll it. A
+  secret given while your session runs reaches it without a restart: it
+  appears as the file `$SWITCH_SECRETS_DIR/<NAME>` by the time
+  `list_my_secrets` answers, or within half a minute, and you are told when
+  it does (one given as a variable is a variable only in later sessions).
+  Never ask your owner to `!reset` for it.
 - **A connected service's own confirmations.** A service's MCP server may ask
   for a confirmation with a form of its own (MCP elicitation). Codex shows such
   a form as an approval; in other hosts it may never reach your session, and
@@ -1859,10 +1888,10 @@ Every Switch tool you call in normal operation, one line each.
 - `list_all_references` — every reference your owner can read, instance-wide.
 - `load_internal_documents` — read the content of attached internal documents.
 - `read_skill` — read a Switch skill attached to you (`SKILL.md` and any companion files by relative `path`).
-- `list_skills` — if your Switch server offers it, list skills attached to this agent and your owner's Switch Library (owner-only).
+- `list_skills` — if your Switch server offers it, list skills attached to this agent and find skills in your owner's Switch Library or shared in the workspace (`query`, `scope`: `"mine"` | `"shared"` | `"all"`; owner-only).
 - `save_skill` — if your Switch server offers it, create or update a skill in your owner's Switch Library (owner-only).
-- `attach_skill` — if your Switch server offers it, attach a Library skill to yourself or another managed agent of your owner (owner-only; targeting another agent requires 'Can manage agents').
-- `detach_skill` — if your Switch server offers it, detach a Library skill from yourself or another managed agent of your owner (owner-only; targeting another agent requires 'Can manage agents').
+- `attach_skill` — if your Switch server offers it, attach a skill from your owner's Library (by `name`) or a shared workspace skill (by `skill_id`; shared skills with files besides `SKILL.md` are held for your owner to approve in chat via Switch's notice, which shows the skill link and file list) to yourself or another managed agent of your owner (owner-only; targeting another agent requires 'Can manage agents').
+- `detach_skill` — if your Switch server offers it, detach a Library skill (own or shared) from yourself or another managed agent of your owner (owner-only; targeting another agent requires 'Can manage agents').
 - `create_room_document` — author a document scoped to the connected room.
 - `update_room_document` — change a document you created, or one the room's template made if your owner can edit the room.
 - `delete_room_document` — remove a document you created, or one the room's template made if your owner can edit the room.
@@ -1901,6 +1930,8 @@ Every Switch tool you call in normal operation, one line each.
 - `list_service_resources` — list selectable resources on a service your owner connected.
 - `set_agent_service` — give one of your owner's agents a service your owner connected; waits for your owner to confirm.
 - `remove_agent_service` — take an agent's access to a service away.
+- `list_my_secrets` — the names, delivery and expiry of the secrets your owner gave you; never values.
+- `request_secret` — ask your owner for a secret by name and purpose; the room sees neither, and you never get the value.
 - `request_own_service` — ask your owner, in the room, to give you a service they connected.
 - `list_reference_types` — the Reference types and their value schemas.
 - `create_reference` — register an external Reference.

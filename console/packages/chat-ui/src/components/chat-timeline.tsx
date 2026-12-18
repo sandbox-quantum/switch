@@ -3,10 +3,12 @@ import { CornerUpLeft, Loader2, RotateCw, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { Fragment, type ReactNode, useEffect, useState } from 'react';
 import type { ChatApproval } from '../contracts/activity';
-import type { ChatAgent, ChatKickoff, ChatMessage } from '../contracts/chats';
+import type { ChatAgent, ChatKickoff, ChatMessage, ChatSecretRequest } from '../contracts/chats';
 import {
   awaitingAgentStart,
   chatAgentNaming,
+  DEVICE_UPDATE_REASON,
+  interruptedLabel,
   isSessionStartingNotice,
   liveSessionStartingNotices,
   turnEndNotice,
@@ -48,6 +50,7 @@ import {
   ChatActivityBlock,
   ChatRequests,
   type RowAgent,
+  InterruptedBar,
   TurnEndRow,
   turnShown,
 } from './chat-activity-block';
@@ -56,6 +59,7 @@ import { ChatAttachments } from './chat-attachments';
 import { type ChatEntrance, Entrance, useEntranceHeld } from './chat-entrance';
 import { MentionMark } from './mention-mark';
 import { MessageCard } from './message-card';
+import { SecretRequestCard, type SecretRequestAnswer } from './secret-request-card';
 import { TypedMessage } from './typed-message';
 
 /**
@@ -97,6 +101,68 @@ function Separator({ children, className }: { children: ReactNode; className?: s
       <span className="h-px flex-1 bg-border" />
       {children}
       <span className="h-px flex-1 bg-border" />
+    </div>
+  );
+}
+
+/**
+ * Switch's notices about an agent's secret request, drawn from what they carry
+ * rather than their text, which is written for the agent and the platforms:
+ * the request as a card, answerable by its owner where the app can seal
+ * (`ChatHost.AnswerSecretRequest`), and the answer folded into that card. An
+ * answer whose request is not loaded is a line saying who answered.
+ */
+function SecretRequestRow({
+  id,
+  className,
+  serverId,
+  message,
+  request,
+  agent,
+  answer,
+  folded,
+}: {
+  id: string;
+  className: string;
+  serverId: string;
+  message: ChatMessage;
+  request: ChatSecretRequest & { agentId: string };
+  agent: ChatAgent | null;
+  answer: SecretRequestAnswer | null;
+  folded: boolean;
+}) {
+  const { AnswerSecretRequest } = useChatHost();
+  const asker = requestAsker(agent, request.agentId);
+  if (request.state !== 'asked') {
+    if (folded) return null;
+    const owner = asker.ownedByViewer ? 'You' : (asker.ownerName ?? 'Its owner');
+    return (
+      <p id={id} className={cn('text-center text-xs text-foreground-muted', className)}>
+        {owner} {request.state === 'granted' ? 'gave' : 'declined'} the secret {asker.name} asked
+        for
+      </p>
+    );
+  }
+  return (
+    <div id={id} className={className}>
+      {AnswerSecretRequest && asker.ownedByViewer ? (
+        <AnswerSecretRequest
+          serverId={serverId}
+          agentId={request.agentId}
+          requestId={request.requestId}
+          askedAt={message.sentAt}
+          expiresAt={request.expiresAt}
+          answer={answer}
+          asker={asker}
+        />
+      ) : (
+        <SecretRequestCard
+          asker={asker}
+          answer={answer}
+          expiresAt={request.expiresAt}
+          state={{ kind: 'notice' }}
+        />
+      )}
     </div>
   );
 }
@@ -334,6 +400,9 @@ export const ChatTimelineView = observer(function ChatTimelineView({
       return turnKey ? [[turnKey, turnEndNotice(message)?.reason ?? null] as const] : [];
     })
   );
+  // A stopped reply carries its device-update notice as its last row.
+  const interruptedTails = interruptedReplies(timeline.messages);
+  const carriedNotices = new Set(interruptedTails.values());
   const agentOf = (agentId: string | null) => agents.find((agent) => agent.id === agentId) ?? null;
   const find = (messageId: string) => timeline.byId(messageId);
   const turnAgents = new Map(
@@ -381,6 +450,14 @@ export const ChatTimelineView = observer(function ChatTimelineView({
         message.threadRootId,
         (agentChangeAnswers.get(message.threadRootId) ?? 0) + 1
       );
+  /** How each secret request was answered, by request, from Switch's word to the agent. */
+  const secretAnswers = new Map<string, SecretRequestAnswer>();
+  /** The secret requests whose notice is loaded, which then says how each was answered. */
+  const secretAsks = new Set<string>();
+  for (const { secretRequest, sentAt } of timeline.messages)
+    if (secretRequest?.state === 'asked') secretAsks.add(secretRequest.requestId);
+    else if (secretRequest)
+      secretAnswers.set(secretRequest.requestId, { state: secretRequest.state, at: sentAt });
   /**
    * Each card's answer, by card, from the first press posted under it: the
    * press reaches the timeline before the card's own read says it is answered.
@@ -461,7 +538,13 @@ export const ChatTimelineView = observer(function ChatTimelineView({
       {timeline.messages.map((message, index) => {
         const notice = isSessionStartingNotice(message);
         if (notice && !liveNotices.has(message.messageId)) return null;
-        if (foldedNotices.has(message.messageId) || stopRows.has(message.messageId)) return null;
+        // A device update's notice is drawn on the stopped reply, or as a row of its own without one.
+        if (
+          (foldedNotices.has(message.messageId) && !isDeviceUpdateNotice(message)) ||
+          carriedNotices.has(message.messageId) ||
+          stopRows.has(message.messageId)
+        )
+          return null;
         if (held && (message.messageId === enteringId || message.messageId === enteringOwnId))
           return null;
         if (message.sender.kind === 'system' && kickoffHeadlines.has(message.messageId))
@@ -503,6 +586,16 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                 head={head}
                 named={agents.length > 1}
               />
+            ) : ended?.reason === DEVICE_UPDATE_REASON ? (
+              <AgentRow
+                id={messageAnchorId(message.messageId)}
+                className={spacing(head)}
+                agent={agentLabel}
+                serverId={serverId}
+                head={head}
+              >
+                <InterruptedBar />
+              </AgentRow>
             ) : ended ? (
               <AgentRow
                 id={messageAnchorId(message.messageId)}
@@ -515,12 +608,12 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                 <TurnEndRow
                   label={
                     ended.outcome === 'interrupted'
-                      ? 'Stopped'
+                      ? interruptedLabel(ended.reason)
                       : ended.outcome === 'failed'
                         ? 'The turn ended with an error'
                         : 'Finished without replying'
                   }
-                  reason={ended.reason}
+                  reason={ended.outcome === 'interrupted' ? null : ended.reason}
                   tone={ended.outcome === 'completed' ? 'passive' : 'failed'}
                 />
               </AgentRow>
@@ -602,8 +695,18 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                         {entrance.typed && message.messageId === enteringId ? (
                           <TypedMessage text={messageText(message)} />
                         ) : (
-                          <ChatMarkdown>{messageText(message)}</ChatMarkdown>
+                          <ChatMarkdown
+                            className={
+                              interruptedTails.has(message.messageId)
+                                ? // Its last line is muted, so a stopped reply never reads as complete.
+                                  '[&>*:last-child:not(ul,ol)]:text-foreground-passive [&>:is(ul,ol):last-child>li:last-child]:text-foreground-passive'
+                                : undefined
+                            }
+                          >
+                            {messageText(message)}
+                          </ChatMarkdown>
                         )}
+                        {interruptedTails.has(message.messageId) && <InterruptedBar />}
                       </div>
                     )}
                     {message.ui && (
@@ -623,6 +726,17 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                   </div>
                 </AgentRow>
               </Entrance>
+            ) : message.secretRequest?.agentId ? (
+              <SecretRequestRow
+                id={messageAnchorId(message.messageId)}
+                className={spacing()}
+                serverId={serverId}
+                message={message}
+                request={{ ...message.secretRequest, agentId: message.secretRequest.agentId }}
+                agent={agentOf(message.secretRequest.agentId)}
+                answer={secretAnswers.get(message.secretRequest.requestId) ?? null}
+                folded={secretAsks.has(message.secretRequest.requestId)}
+              />
             ) : message.body.includes('\n') || message.agentChange ? (
               // Multi-line / list system notices (such as held-change confirmations)
               // render left-aligned in a subtle card so bullets and wrapped lines
@@ -919,4 +1033,32 @@ function KickoffRow({
       )}
     </div>
   );
+}
+
+/** A notice that a device update stopped the agent's reply. */
+function isDeviceUpdateNotice(message: ChatMessage): boolean {
+  return turnEndNotice(message)?.reason === DEVICE_UPDATE_REASON;
+}
+
+/**
+ * The replies a device update stopped, each to the notice that says so: for
+ * each notice, the same agent's latest message before it, with no person's
+ * message between (other agents' replies may be). A notice with no such
+ * reply (the agent had posted nothing yet) is left out, and shows as a row of
+ * its own.
+ */
+export function interruptedReplies(messages: readonly ChatMessage[]): Map<string, string> {
+  const tails = new Map<string, string>();
+  messages.forEach((message, at) => {
+    if (!isDeviceUpdateNotice(message)) return;
+    for (let back = at - 1; back >= 0; back -= 1) {
+      const before = messages[back];
+      if (before.sender.kind !== 'agent') return;
+      if (before.sender.agentId !== message.sender.agentId) continue;
+      if (turnEndNotice(before) !== null || tails.has(before.messageId)) return;
+      tails.set(before.messageId, message.messageId);
+      return;
+    }
+  });
+  return tails;
 }

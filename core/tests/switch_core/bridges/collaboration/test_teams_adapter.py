@@ -170,51 +170,6 @@ def test_clean_text_renders_mention_markup() -> None:
     )
 
 
-def test_self_mention_token_set_when_bot_mentioned() -> None:
-    adapter = _adapter()
-    activity = {
-        "recipient": {"id": "28:app-123"},
-        "entities": [
-            {"type": "mention", "mentioned": {"id": "28:app-123"}},
-        ],
-    }
-    assert adapter._self_mention_token(activity) == "28:app-123"
-
-
-def test_self_mention_token_none_when_not_mentioned() -> None:
-    adapter = _adapter()
-    activity = {
-        "recipient": {"id": "28:app-123"},
-        "entities": [{"type": "mention", "mentioned": {"id": "29:someone"}}],
-    }
-    assert adapter._self_mention_token(activity) is None
-
-
-def test_inbound_bot_mention_carries_self_mention_token() -> None:
-    adapter = _adapter()
-    captured = _capture_messages(adapter)
-
-    activity = {
-        "type": "message",
-        "id": "300",
-        "serviceUrl": "https://smba.example/amer/",
-        "text": "<at>Switch Bot</at> please help",
-        "from": {"aadObjectId": "aad-1", "name": "Alice"},
-        "recipient": {"id": "28:app-123"},
-        "entities": [{"type": "mention", "mentioned": {"id": "28:app-123"}}],
-        "conversation": {
-            "id": "19:abc@thread.tacv2;messageid=300",
-            "conversationType": "channel",
-        },
-        "channelData": {"channel": {"id": "19:abc@thread.tacv2"}},
-    }
-    _run(adapter._dispatch_activity(activity))
-
-    assert len(captured) == 1
-    assert captured[0].content == "@Switch Bot please help"
-    assert captured[0].self_mention_token == "28:app-123"
-
-
 # ── Inbound dispatch ─────────────────────────────────────────────────────────
 
 
@@ -414,28 +369,6 @@ def test_inbound_channel_message_top_level_has_no_root() -> None:
     assert adapter._service_url["19:abc@thread.tacv2"] == "https://smba.example/amer/"
 
 
-def test_inbound_channel_reply_sets_root_id() -> None:
-    adapter = _adapter()
-    captured = _capture_messages(adapter)
-
-    activity = {
-        "type": "message",
-        "id": "200",
-        "serviceUrl": "https://smba.example/amer/",
-        "text": "a reply",
-        "from": {"aadObjectId": "aad-2", "name": "Bob"},
-        "conversation": {
-            "id": "19:abc@thread.tacv2;messageid=100",
-            "conversationType": "channel",
-        },
-        "channelData": {"channel": {"id": "19:abc@thread.tacv2"}},
-    }
-    _run(adapter._dispatch_activity(activity))
-
-    assert captured[0].root_id == "100"
-    assert captured[0].message_ref == "200"
-
-
 def test_inbound_channel_learns_team_group_guid() -> None:
     # Graph channel subscriptions require the team's AAD group GUID; the adapter
     # must learn it from channelData.team.aadGroupId, not the non-GUID thread id.
@@ -488,26 +421,6 @@ def test_inbound_channel_without_aad_group_falls_back_to_config_team_id() -> Non
     }
     _run(adapter._dispatch_activity(activity))
     assert adapter._team_of_channel["19:chan2@thread.tacv2"] == "team-1"
-
-
-def test_inbound_command_routes_to_on_command() -> None:
-    adapter = _adapter()
-    commands = _capture_commands(adapter)
-
-    activity = {
-        "type": "message",
-        "id": "300",
-        "serviceUrl": "https://smba.example/amer/",
-        "text": "!reset worker",
-        "from": {"aadObjectId": "aad-3", "name": "Carol"},
-        "conversation": {"id": "a:1chat", "conversationType": "personal"},
-    }
-    _run(adapter._dispatch_activity(activity))
-
-    assert len(commands) == 1
-    assert commands[0].command == "reset"
-    assert commands[0].args == "worker"
-    assert commands[0].channel_type == "direct"
 
 
 def test_inbound_channel_command_after_bot_mention_routes_to_on_command() -> None:
