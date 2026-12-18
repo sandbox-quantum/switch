@@ -79,7 +79,7 @@ describe("Junie's model profile at the provider gateway", () => {
       apiType: 'Anthropic',
       baseUrl: `${ENDPOINT}/t/${TOKEN}/v1/projects/example-project/locations/europe-west1/publishers/anthropic/models/claude-sonnet-5:rawPredict`,
       extraBody: { anthropic_version: 'vertex-2023-10-16' },
-      fasterModel: { id: 'claude-haiku-4-5' },
+      fasterModel: { id: 'claude-haiku-5-5' },
     });
     expect(claude.apiKey).toBeUndefined();
     expect(vertex('gemini-2.5-pro').baseUrl).toMatch(
@@ -101,8 +101,8 @@ describe("Junie's model profile at the provider gateway", () => {
       kind: 'Bedrock',
       'api-url': ENDPOINT,
       'available-models': [
-        'eu.anthropic.claude-sonnet-5',
-        'eu.anthropic.claude-haiku-4-5-20251001-v1:0',
+        'eu.anthropic.claude-opus-5-5',
+        'eu.anthropic.claude-haiku-5-5',
       ],
       headers: [`Authorization: Bearer ${TOKEN}`],
     });

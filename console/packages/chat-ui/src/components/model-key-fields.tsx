@@ -69,7 +69,7 @@ const MODEL_PLACEHOLDERS: Partial<Record<ModelProvider, string>> = {};
 
 /** A Bedrock model field's placeholder: the region's own model once a region is typed. */
 export function bedrockModelPlaceholder(region: string): string {
-  return bedrockDefaultModel(region) ?? 'eu.anthropic.claude-sonnet-5';
+  return bedrockDefaultModel(region) ?? 'eu.anthropic.claude-opus-5-5';
 }
 
 /** The model field's placeholder for `draft`. */

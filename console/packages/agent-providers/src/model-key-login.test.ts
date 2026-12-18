@@ -264,7 +264,7 @@ describe("each CLI's variables for a model provider key", () => {
       AWS_REGION: 'eu-central-1',
       ANTHROPIC_API_KEY: '',
       // Pi's own Bedrock default is a US-only model, which an EU key is refused.
-      [PI_LOGIN_MODEL]: 'amazon-bedrock/eu.anthropic.claude-sonnet-5',
+      [PI_LOGIN_MODEL]: 'amazon-bedrock/eu.anthropic.claude-opus-5-5',
     });
     // Any other model provider with no model keeps Pi's own default.
     expect(
@@ -282,29 +282,29 @@ describe("each CLI's variables for a model provider key", () => {
         ...(model ? { model } : {}),
       });
     expect(box(PI_SUPPORT, 'eu-west-1')[PI_LOGIN_MODEL]).toBe(
-      'amazon-bedrock/eu.anthropic.claude-sonnet-5'
+      'amazon-bedrock/eu.anthropic.claude-opus-5-5'
     );
     expect(box(PI_SUPPORT, 'us-east-2')[PI_LOGIN_MODEL]).toBe(
-      'amazon-bedrock/us.anthropic.claude-sonnet-5'
+      'amazon-bedrock/us.anthropic.claude-opus-5-5'
     );
     expect(box(PI_SUPPORT, 'eu-west-1', 'eu.anthropic.claude-opus-5')[PI_LOGIN_MODEL]).toBe(
       'amazon-bedrock/eu.anthropic.claude-opus-5'
     );
     const cline = box(CLINE_SUPPORT, 'ap-northeast-1');
-    expect(cline.CLINE_MODEL).toBe('apac.anthropic.claude-sonnet-5');
+    expect(cline.CLINE_MODEL).toBe('apac.anthropic.claude-opus-5-5');
     expect(JSON.parse(cline.SWITCH_CLINE_PROVIDER_SETTINGS!)).toMatchObject({
-      model: 'apac.anthropic.claude-sonnet-5',
+      model: 'apac.anthropic.claude-opus-5-5',
     });
     expect(
       providerLoginEnvironment(
         '/root',
         given('cline', { provider: 'amazon-bedrock', key: KEY, region: 'eu-central-1' })
       ).CLINE_MODEL
-    ).toBe('eu.anthropic.claude-sonnet-5');
+    ).toBe('eu.anthropic.claude-opus-5-5');
     expect(
       claudeBedrockEnvironment(bedrockLoginCredential({ key: KEY, region: 'eu-west-3' }))
     ).toMatchObject({
-      ANTHROPIC_MODEL: 'eu.anthropic.claude-sonnet-5',
+      ANTHROPIC_MODEL: 'eu.anthropic.claude-opus-5-5',
     });
     expect(
       claudeBedrockEnvironment(

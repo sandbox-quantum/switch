@@ -114,7 +114,7 @@ export function bedrockDefaultModel(region: string): string | null {
       : trimmed.startsWith('ap-')
         ? 'apac'
         : 'global';
-  return `${geography}.anthropic.claude-sonnet-5`;
+  return `${geography}.anthropic.claude-opus-5-5`;
 }
 /** A Google Cloud region Vertex AI is called in: `global`, the `us` and `eu` multi-regions, `europe-west1`. */
 export const GCP_REGION = /^(global|us|eu|[a-z]+-[a-z]+\d+)$/;

@@ -168,17 +168,17 @@ describe('a Bedrock key with no model', () => {
     renderForm({ providers: ['amazon-bedrock'], model: 'optional', baseUrl: false });
     expect(screen.queryByText(/Left empty/)).toBeNull();
     type('AWS region', 'eu-west-1');
-    expect(screen.getByText('Left empty, eu.anthropic.claude-sonnet-5 is used.')).toBeVisible();
+    expect(screen.getByText('Left empty, eu.anthropic.claude-opus-5-5 is used.')).toBeVisible();
     expect(screen.getByLabelText('Model')).toHaveAttribute(
       'placeholder',
-      'eu.anthropic.claude-sonnet-5'
+      'eu.anthropic.claude-opus-5-5'
     );
     type('AWS region', 'us-east-2');
-    expect(screen.getByText('Left empty, us.anthropic.claude-sonnet-5 is used.')).toBeVisible();
+    expect(screen.getByText('Left empty, us.anthropic.claude-opus-5-5 is used.')).toBeVisible();
     // The placeholder follows the region too, rather than showing an EU id in the US.
     expect(screen.getByLabelText('Model')).toHaveAttribute(
       'placeholder',
-      'us.anthropic.claude-sonnet-5'
+      'us.anthropic.claude-opus-5-5'
     );
     type('Model', 'eu.anthropic.claude-opus-5');
     expect(screen.queryByText(/Left empty/)).toBeNull();
@@ -216,7 +216,7 @@ describe('Claude Code’s Amazon Bedrock login', () => {
       type('Bedrock API key', 'test-key');
       expect(signIn).toBeDisabled();
       type('AWS region', 'eu-central-1');
-      expect(screen.getByText('Left empty, eu.anthropic.claude-sonnet-5 is used.')).toBeVisible();
+      expect(screen.getByText('Left empty, eu.anthropic.claude-opus-5-5 is used.')).toBeVisible();
       expect(signIn).toBeEnabled();
       await userEvent.click(signIn);
       expect(give).toHaveBeenCalledWith({
