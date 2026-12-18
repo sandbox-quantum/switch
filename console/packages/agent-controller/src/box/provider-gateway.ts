@@ -407,7 +407,10 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
     },
   ],
   // Meta's Muse Code API on api.meta.ai: its model catalog at the origin root
-  // (`/muse-code/models`), Responses API under `/v1`, and built-in search.
+  // (`/muse-code/models`), Responses API under `/v1`, built-in search, and the
+  // config and page-open calls its 1.4.28 binary names on the same origin.
+  // Telemetry and feedback stay refused: telemetry goes to api.meta.ai itself
+  // whatever the base URL, and Switch turns it off (`muse-adapter.ts`).
   muse: [
     { method: 'POST', path: /^\/v1\/responses$/, name: 'responses', keyIn: 'authorization' },
     {
@@ -419,6 +422,13 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
     { method: 'GET', path: /^\/muse-code\/models$/, name: 'models', keyIn: 'authorization' },
     { method: 'GET', path: /^\/v1\/models$/, name: 'v1_models', keyIn: 'authorization' },
     { method: 'POST', path: /^\/muse-code\/search$/, name: 'search', keyIn: 'authorization' },
+    { method: 'GET', path: /^\/muse-code\/config$/, name: 'config', keyIn: 'authorization' },
+    {
+      method: 'POST',
+      path: /^\/muse-code\/browser_open$/,
+      name: 'browser_open',
+      keyIn: 'authorization',
+    },
   ],
 };
 

@@ -344,7 +344,7 @@ describe('loginHint', () => {
     expect(hint).toContain('kiro-cli logout');
   });
 
-  it('asks DeepSeek Harness for a DeepSeek API key or a model provider key, saying a saved key wins', () => {
+  it('asks DeepSeek Harness for a DeepSeek API key or a model provider key, which beats a saved one', () => {
     expect(providerLoginKinds(s('deepseek-harness'), true)).toEqual([
       { value: 'api-key', label: 'DeepSeek API key' },
       { value: 'model-key', label: 'Model provider key' },
@@ -352,7 +352,8 @@ describe('loginHint', () => {
     expect(providerLoginKinds(s('deepseek-harness'), false, true)).toEqual([]);
     const hint = loginHint('deepseek-harness', 'DeepSeek Harness', 'api-key', 'key');
     expect(hint).toContain('platform.deepseek.com');
-    expect(hint).toContain('used instead of this one');
+    // A key given through Switch wins over one saved in dsh (its sessions read none).
+    expect(hint).not.toContain('used instead of this one');
     expect(loginHint('deepseek-harness', 'DeepSeek Harness', 'model-key', 'key')).toContain(
       'instead of DeepSeek’s own'
     );
@@ -360,6 +361,23 @@ describe('loginHint', () => {
 
   it("names each provider's own sign-in file", () => {
     expect(loginHint('antigravity', 'Antigravity', 'auth-json', 'key')).toContain('acp_token.json');
+    expect(loginHint('muse', 'Muse Code', 'auth-json', 'key')).toContain(
+      'Meta account (`muse login`): `~/.config/muse/auth.json`'
+    );
+  });
+
+  it('names what Muse Code signs in with: a Meta account, or a Meta API key in META_API_KEY', () => {
+    expect(providerLoginKinds(s('muse'), false)).toEqual([
+      { value: 'api-key', label: 'Meta API key' },
+      { value: 'auth-json', label: 'Sign-in file' },
+    ]);
+    const key = loginHint('muse', 'Muse Code', 'api-key', 'key');
+    expect(key).toContain('Meta API key');
+    expect(key).toContain('META_API_KEY');
+    expect(key).not.toContain('Muse Code API key');
+    const browser = loginHint('muse', 'Muse Code', 'browser', 'key');
+    expect(browser).toContain('Meta account');
+    expect(browser).not.toContain('Muse Code account');
   });
 
   it('asks for a ChatGPT sign-in file made for the machine, not one used elsewhere', () => {

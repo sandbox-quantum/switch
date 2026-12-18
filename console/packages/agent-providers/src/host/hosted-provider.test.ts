@@ -107,6 +107,24 @@ it('keeps the different providers in their native authentication locations', asy
   }
 });
 
+it('writes a Muse sign-in under its own folder, leaving XDG_CONFIG_HOME to the agent’s other tools', async () => {
+  const env: Record<string, string> = { XDG_CONFIG_HOME: '/home/u/.config', META_API_KEY: 'own' };
+  await materializeHostedProvider(
+    root,
+    env,
+    { ...credential('{"schema_version":1,"providers":{"meta":{}}}'), provider: 'muse' },
+    'muse'
+  );
+  expect(env).toEqual({
+    XDG_CONFIG_HOME: '/home/u/.config',
+    META_API_KEY: '',
+    SWITCH_MUSE_CONFIG_HOME: join(root, 'provider-config'),
+  });
+  const path = join(root, 'provider-config', 'muse', 'auth.json');
+  expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ schema_version: 1 });
+  expect(await clearHostedProvider(root, null)).toContain(path);
+});
+
 it("writes an OpenCode Go key as OpenCode's own login, in no variable", async () => {
   const env: Record<string, string> = { OPENAI_API_KEY: 'inherited' };
   await materializeHostedProvider(

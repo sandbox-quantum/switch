@@ -565,7 +565,7 @@ export function gatewayPlanFor(login: GivenLogin, caches: LoginCaches): GatewayP
       },
       env: (endpoint, token) => openCodeGoGatewayEnv(endpoint, token),
     };
-  // Meta's Muse Code API key: the gateway holds META_API_KEY and calls
+  // Muse Code's Meta API key: the gateway holds META_API_KEY and calls
   // api.meta.ai; Muse's adapter passes SWITCH_MUSE_BASE_URL to `muse serve`
   // via `-c endpoint_transport.base_url=<url>` with the opaque token as
   // META_API_KEY, so the real key never enters the agents container.

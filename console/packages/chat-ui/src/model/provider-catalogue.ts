@@ -179,6 +179,7 @@ const SIGN_IN_FILES: Record<string, string> = {
     'Sign OpenCode in for this machine alone: run `opencode auth login` with `XDG_DATA_HOME` set to a new, empty folder, and pick the `opencode/auth.json` it writes there. Don’t pick a sign-in file OpenCode uses anywhere else, such as your own `~/.local/share/opencode/auth.json`: a ChatGPT sign-in renews with a token that works only once, so the two would sign each other out.',
   antigravity:
     'Pick the sign-in file an older Antigravity ACP install writes (`antigravity-acp --login`): `~/.local/state/switch/antigravity-acp/antigravity-acp/acp_token.json`. Google’s agy CLI does not read one: sign it in with a browser, or give it a Vertex AI login.',
+  muse: 'Pick the sign-in file Muse Code writes when you sign in with your Meta account (`muse login`): `~/.config/muse/auth.json`.',
 };
 
 /** Providers whose sign-in file may hold a ChatGPT sign-in, which renews with a token that works only once. */
@@ -194,6 +195,7 @@ const API_KEY_LABELS: Record<string, string> = {
   cline: 'Cline API key',
   kiro: 'Kiro API key',
   'deepseek-harness': 'DeepSeek API key',
+  muse: 'Meta API key',
 };
 
 /** Where a provider's own API key comes from, where a person would not guess. */
@@ -208,7 +210,8 @@ const API_KEY_HINTS: Record<string, string> = {
   cline: 'Paste a Cline API key, made in your Cline account at app.cline.bot.',
   kiro: 'Paste a Kiro API key (ksk_…), made at app.kiro.dev. Only paid Kiro plans (Pro, Pro+, Pro Max and Power) have API keys. A Kiro login already stored on the machine is used instead of the key: run kiro-cli logout there first.',
   'deepseek-harness':
-    'Paste a DeepSeek API key (sk-…), made on platform.deepseek.com under API keys. A key already saved in DeepSeek Harness on the machine (from dsh web) is used instead of this one.',
+    'Paste a DeepSeek API key (sk-…), made on platform.deepseek.com under API keys.',
+  muse: 'Paste a Meta API key, the key Muse Code reads from META_API_KEY. It is used instead of a Meta account sign-in on the machine.',
 };
 
 /** What a provider's model provider key form says above its fields, where it needs saying. */
@@ -333,6 +336,7 @@ const BROWSER_HINTS: Record<string, string> = {
   kiro: 'Sign in with your AWS Builder ID on a page that opens in a new tab, and type in the code shown here. The sign-in stays on the machine, where its agents use it. A Kiro account made with Google, GitHub or IAM Identity Center signs in on the machine itself, or with a Kiro API key.',
   copilot:
     'Sign in with your GitHub account on a page that opens in a new tab, and type in the code shown here. Copilot then uses your own Copilot plan.',
+  muse: 'Sign in with your Meta account on a page that opens in a new tab, and approve the code shown here. The sign-in stays on the machine, where its agents use it.',
 };
 
 /**

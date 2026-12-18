@@ -134,7 +134,7 @@ export function givenLoginCheck(
   };
 }
 
-/** The request that tries a Muse Code API key (`META_API_KEY`) against Meta's model catalog. */
+/** The request that tries Muse Code's Meta API key (`META_API_KEY`) against Meta's model catalog. */
 export function museKeyAsk(key: string): KeyAsk {
   return {
     url: `${upstreamFor('muse')}/muse-code/models`,
@@ -143,7 +143,7 @@ export function museKeyAsk(key: string): KeyAsk {
   };
 }
 
-/** Verdict on a Muse Code API key from Meta's model catalog answer: 401/403 is rejected, anything else non-2xx is unreachable. */
+/** Verdict on Muse Code's Meta API key from Meta's model catalog answer: 401/403 is rejected, anything else non-2xx is unreachable. */
 export async function museKeyVerdict(key: string, ask: AskProvider): Promise<LoginVerdict> {
   let answer: KeyAnswer;
   try {

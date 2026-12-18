@@ -32,9 +32,19 @@ export const PI_BASE_URL_ENV = {
 } as const;
 
 /**
+ * The variable naming the model of an OpenAI-compatible endpoint a login
+ * names (a `model-key` login's `baseUrl` and `model`, for OpenAI). Pi's own
+ * OpenAI provider speaks the Responses API and knows only OpenAI's models, so
+ * the Switch extension registers this model on the endpoint instead, over
+ * Chat Completions (`openai-completions`), which such endpoints serve.
+ */
+export const PI_OPENAI_COMPATIBLE_MODEL_ENV = 'SWITCH_PI_OPENAI_COMPATIBLE_MODEL';
+
+/**
  * The Pi extension every Switch session loads with `-e`, as ESM source. It
  * registers the session's MCP servers, points Pi's providers at the
- * endpoints a login names (`PI_BASE_URL_ENV`), and asks the
+ * endpoints a login names (`PI_BASE_URL_ENV`), registering the model of an
+ * OpenAI-compatible one (`PI_OPENAI_COMPATIBLE_MODEL_ENV`), and asks the
  * adapter about every tool call through an extension dialog, which RPC mode
  * forwards as an `extension_ui_request`. Anything but a yes blocks the call: a dismissed
  * dialog, an aborted turn (the dialog is tied to the turn's signal) and a
@@ -64,9 +74,30 @@ export default function switchSession(pi) {
   globalThis[SESSION] ??= readSession();
   const { mcpServers } = globalThis[SESSION];
   for (const [name, config] of Object.entries(mcpServers)) pi.registerMcpServer(name, config);
+  const compatible = process.env.${PI_OPENAI_COMPATIBLE_MODEL_ENV};
   for (const [provider, name] of Object.entries(${JSON.stringify(PI_BASE_URL_ENV)})) {
     const baseUrl = process.env[name];
-    if (baseUrl) pi.registerProvider(provider, { baseUrl });
+    if (!baseUrl) continue;
+    pi.registerProvider(
+      provider,
+      provider === 'openai' && compatible
+        ? {
+            baseUrl,
+            api: 'openai-completions',
+            models: [
+              {
+                id: compatible,
+                name: compatible,
+                reasoning: false,
+                input: ['text'],
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                contextWindow: 128000,
+                maxTokens: 16384,
+              },
+            ],
+          }
+        : { baseUrl }
+    );
   }
   pi.on('tool_call', async (event, ctx) => {
     const call = { toolCallId: event.toolCallId, toolName: event.toolName, input: event.input };
@@ -134,6 +165,14 @@ export function piMcpToolPrefix(server: string): string {
   return `mcp__${server.replaceAll('-', '_')}__`;
 }
 
+/** Pi's agent directory under `env`: `PI_CODING_AGENT_DIR`, else `~/.pi/agent`. */
+export function piAgentDir(env: Record<string, string>): string {
+  return (
+    env.PI_CODING_AGENT_DIR?.replace(/^~(?=$|[/\\])/, env.HOME || homedir()) ||
+    join(env.HOME || homedir(), '.pi', 'agent')
+  );
+}
+
 /**
  * Refuses a session whose MCP server the user's own Pi configuration would
  * replace or pass for: a server in `mcp.json` takes precedence over one an
@@ -146,9 +185,7 @@ export async function assertNoShadowingServers(
   cwd: string,
   env: Record<string, string>
 ): Promise<void> {
-  const agentDir =
-    env.PI_CODING_AGENT_DIR?.replace(/^~(?=$|[/\\])/, env.HOME || homedir()) ||
-    join(env.HOME || homedir(), '.pi', 'agent');
+  const agentDir = piAgentDir(env);
   for (const file of [join(agentDir, 'mcp.json'), join(cwd, '.pi', 'mcp.json')]) {
     let text: string;
     try {

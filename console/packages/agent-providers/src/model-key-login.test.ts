@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { bedrockLoginCredential } from './bedrock-login';
-import { DSH_LOGIN_ROUTE } from './deepseek-harness/login-route';
+import { DSH_GIVEN_LOGIN, DSH_LOGIN_ROUTE } from './deepseek-harness/login-route';
 import { applyHostedProvider } from './host/hosted-provider';
 import { hostedCredentialSchema, providerLoginEnvironment } from './host/provider-login';
 import {
@@ -10,7 +10,7 @@ import {
   modelKeyRefusal,
   parseModelKeyLogin,
 } from './model-key-login';
-import { PI_BASE_URL_ENV } from './pi/extension';
+import { PI_BASE_URL_ENV, PI_OPENAI_COMPATIBLE_MODEL_ENV } from './pi/extension';
 import { PI_LOGIN_MODEL, PI_LOGIN_PROVIDER } from './pi/sign-in';
 import { defaultModel } from './providers/default-models';
 import { providerRuntime } from './providers/registry';
@@ -236,6 +236,9 @@ describe("each CLI's variables for a model provider key", () => {
         given('pi', { provider: 'openai', key: KEY, model: 'gpt-5.6' })
       )
     ).toEqual({
+      // Read ahead of ANTHROPIC_API_KEY: an inherited Claude subscription token would win.
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_OAUTH_TOKEN: '',
       ANTHROPIC_API_KEY: '',
       OPENAI_API_KEY: KEY,
       GEMINI_API_KEY: '',
@@ -245,6 +248,7 @@ describe("each CLI's variables for a model provider key", () => {
       GROQ_API_KEY: '',
       GOOGLE_CLOUD_API_KEY: '',
       ...Object.fromEntries(Object.values(PI_BASE_URL_ENV).map((name) => [name, ''])),
+      [PI_OPENAI_COMPATIBLE_MODEL_ENV]: '',
       [PI_LOGIN_MODEL]: 'openai/gpt-5.6',
       [PI_LOGIN_PROVIDER]: 'openai',
     });
@@ -257,6 +261,24 @@ describe("each CLI's variables for a model provider key", () => {
       ANTHROPIC_API_KEY: KEY,
       [PI_BASE_URL_ENV.anthropic]: 'https://llm.example.test',
       [PI_BASE_URL_ENV.openai]: '',
+      [PI_OPENAI_COMPATIBLE_MODEL_ENV]: '',
+    });
+    // An OpenAI-compatible endpoint's model, which Pi's catalogue does not know.
+    expect(
+      providerLoginEnvironment(
+        '/root',
+        given('pi', {
+          provider: 'openai',
+          key: KEY,
+          baseUrl: 'https://llm.example.test/v1',
+          model: 'qwen3-coder',
+        })
+      )
+    ).toMatchObject({
+      OPENAI_API_KEY: KEY,
+      [PI_BASE_URL_ENV.openai]: 'https://llm.example.test/v1',
+      [PI_OPENAI_COMPATIBLE_MODEL_ENV]: 'qwen3-coder',
+      [PI_LOGIN_MODEL]: 'openai/qwen3-coder',
     });
     expect(
       providerLoginEnvironment(
@@ -341,6 +363,10 @@ describe("each CLI's variables for a model provider key", () => {
     expect(box(PI_SUPPORT, 'eu-west-1', 'eu.anthropic.claude-opus-5')[PI_LOGIN_MODEL]).toBe(
       'amazon-bedrock/eu.anthropic.claude-opus-5'
     );
+    expect(box(PI_SUPPORT, 'eu-west-1')).toMatchObject({
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_OAUTH_TOKEN: '',
+    });
     const cline = box(CLINE_SUPPORT, 'ap-northeast-1');
     expect(cline.CLINE_MODEL).toBe('jp.anthropic.claude-opus-5-5');
     expect(JSON.parse(cline.SWITCH_CLINE_PROVIDER_SETTINGS!)).toMatchObject({
@@ -687,7 +713,7 @@ describe("each CLI's variables for a model provider key", () => {
         kind: 'api-key',
         credential: KEY,
       })
-    ).toEqual({ DEEPSEEK_API_KEY: KEY, [DSH_LOGIN_ROUTE]: '' });
+    ).toEqual({ DEEPSEEK_API_KEY: KEY, [DSH_LOGIN_ROUTE]: '', [DSH_GIVEN_LOGIN]: '1' });
     expect(
       providerLoginEnvironment(
         '/root',
@@ -704,6 +730,8 @@ describe("each CLI's variables for a model provider key", () => {
       AWS_BEARER_TOKEN_BEDROCK: KEY,
       AWS_REGION: 'eu-central-1',
       [DSH_LOGIN_ROUTE]: '{"provider":"amazon-bedrock","model":"eu.anthropic.claude-sonnet-5"}',
+      // So its sessions read no key saved in dsh's own credentials file.
+      [DSH_GIVEN_LOGIN]: '1',
     });
     expect(
       providerLoginEnvironment(
@@ -721,6 +749,7 @@ describe("each CLI's variables for a model provider key", () => {
       AWS_BEARER_TOKEN_BEDROCK: '',
       [DSH_LOGIN_ROUTE]:
         '{"provider":"openai","model":"gpt-oss-120b","baseUrl":"https://gw.example/v1"}',
+      [DSH_GIVEN_LOGIN]: '1',
     });
     // Its route needs the model, and pi-ai's other model providers are not offered.
     const support = providerRuntime('deepseek-harness').modelKey;

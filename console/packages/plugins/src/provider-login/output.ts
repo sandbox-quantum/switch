@@ -161,3 +161,19 @@ export function signInSnag(lines: readonly string[]): 'retry' | 'token-not-saved
 export function tokenNotSavedMessage(name: string): string {
   return `${name} signed you in but could not keep the login: it found no system keychain it could use. If a keychain prompt appeared, sign in again and allow it. Or give it a token instead.`;
 }
+
+/** Meta's words when an account with no payment method signs Muse Code in. */
+const MUSE_PAYMENT_REQUIRED = /requires a payment method/i;
+
+/**
+ * Why Meta turned down a Muse Code sign-in, in short, when it was for an
+ * account with no payment method: `muse login` signs in, then Meta logs it
+ * out again ("Muse Code requires a payment method — subscribe at …, then log
+ * in again"). Names the page it linked to. Null when it said no such thing.
+ */
+export function musePaymentRequired(lines: readonly string[]): string | null {
+  const said = lines.find((line) => MUSE_PAYMENT_REQUIRED.test(line));
+  if (said === undefined) return null;
+  const page = linksIn([said]).find((link) => link.startsWith('https://'));
+  return `Meta needs a payment method on this account for Muse Code.${page ? ` Add one at ${page}, then sign in again.` : ' Add one in your Meta account, then sign in again.'}`;
+}

@@ -2327,6 +2327,27 @@ describe('Meta Muse Code API', () => {
     expect(chosen[1]?.toString()).toBe(`${META}/muse-code/models`);
   });
 
+  it('forwards the config and page-open calls Muse 1.4.28 makes on its API origin', async () => {
+    const token = gateway.mint('agent-m', bareKey('muse', KEY, META));
+    const headers = { authorization: `Bearer ${token}`, 'x-client-id': 'tbh:serve' };
+    const config = await call(gateway.endpoint, '/muse-code/config', {
+      method: 'GET',
+      body: '',
+      headers,
+    });
+    expect(config.status).toBe(200);
+    const open = await call(gateway.endpoint, '/muse-code/browser_open', {
+      body: JSON.stringify({ url: 'https://example.com/' }),
+      headers,
+    });
+    expect(open.status).toBe(200);
+    expect(chosen.map(String)).toEqual([
+      `${META}/muse-code/config`,
+      `${META}/muse-code/browser_open`,
+    ]);
+    for (const seen of upstream.seen) expect(seen.headers.authorization).toBe(`Bearer ${KEY}`);
+  });
+
   it('refuses every other path or method', async () => {
     const token = gateway.mint('agent-m', bareKey('muse', KEY, META));
     const headers = { authorization: `Bearer ${token}` };
@@ -2335,6 +2356,9 @@ describe('Meta Muse Code API', () => {
       ['POST', '/muse-code/models'],
       ['POST', '/muse-code/feedback'],
       ['POST', '/muse-code/telemetry/traces'],
+      ['POST', '/muse-code/config'],
+      ['GET', '/muse-code/config/other'],
+      ['GET', '/muse-code/browser_open'],
       ['POST', '/v1/files'],
       ['POST', '/v1/messages'],
     ] as const)

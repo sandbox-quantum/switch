@@ -7,6 +7,7 @@ import {
   assertNoShadowingServers,
   PI_BASE_URL_ENV,
   PI_EXTENSION_SOURCE,
+  PI_OPENAI_COMPATIBLE_MODEL_ENV,
   PI_SESSION_ENV,
   PI_SESSION_KEY,
   PI_TOOL_CALL_DIALOG,
@@ -89,6 +90,35 @@ describe('the Switch extension', () => {
     expect(providers).toEqual([
       ['anthropic', { baseUrl: 'http://127.0.0.1:7000/anthropic' }],
       ['openai', { baseUrl: 'http://127.0.0.1:7000/openai/v1' }],
+    ]);
+  });
+
+  it('registers an OpenAI-compatible endpoint’s model over Chat Completions, which Pi’s catalogue lacks', async () => {
+    await withSession({});
+    const providers: Array<[string, unknown]> = [];
+    const registerProvider = (name: string, config: unknown) => providers.push([name, config]);
+    vi.stubEnv(PI_BASE_URL_ENV.openai, 'https://llm.example.test/v1');
+    vi.stubEnv(PI_OPENAI_COMPATIBLE_MODEL_ENV, 'qwen3-coder');
+    await load({ registerProvider });
+    expect(providers).toEqual([
+      [
+        'openai',
+        {
+          baseUrl: 'https://llm.example.test/v1',
+          api: 'openai-completions',
+          models: [
+            {
+              id: 'qwen3-coder',
+              name: 'qwen3-coder',
+              reasoning: false,
+              input: ['text'],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 128000,
+              maxTokens: 16384,
+            },
+          ],
+        },
+      ],
     ]);
   });
 

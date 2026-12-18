@@ -7,6 +7,7 @@ import {
   clineGatewaySettings,
 } from '../cline/gateway-settings';
 import {
+  DSH_GIVEN_LOGIN,
   DSH_LOGIN_ROUTE,
   DSH_ROUTE_KEYS,
   isDshModelProvider,
@@ -24,7 +25,8 @@ import {
   parseModelKeyLogin,
 } from '../model-key-login';
 import { MUSE_BASE_URL_ENV } from '../muse/muse-adapter';
-import { PI_BASE_URL_ENV } from '../pi/extension';
+import { MUSE_CONFIG_HOME_ENV } from '../muse/sign-in';
+import { PI_BASE_URL_ENV, PI_OPENAI_COMPATIBLE_MODEL_ENV } from '../pi/extension';
 import { PI_LOGIN_MODEL, PI_LOGIN_PROVIDER } from '../pi/sign-in';
 import { QWEN_AUTH_TYPE_ENV } from '../qwen/qwen-acp';
 import { parseVertexLogin, VERTEX_CREDENTIALS_FILE, vertexEnvironment } from '../vertex-login';
@@ -578,6 +580,13 @@ const PI_KEYS: Readonly<Record<ModelProvider, string>> = {
   vertex: 'GOOGLE_CLOUD_API_KEY',
 };
 
+/**
+ * Anthropic credentials Pi reads ahead of `ANTHROPIC_API_KEY`: a bearer token,
+ * then an OAuth token such as a Claude subscription's. Blank, so one the
+ * sessions inherit is not used instead of the given login.
+ */
+const PI_ANTHROPIC_TOKENS = { ANTHROPIC_AUTH_TOKEN: '', ANTHROPIC_OAUTH_TOKEN: '' };
+
 /** Pi's id for each model provider, as its models are named (`<id>/<model>`). */
 const PI_PROVIDERS: Readonly<Record<ModelProvider, keyof typeof PI_BASE_URL_ENV>> = {
   anthropic: 'anthropic',
@@ -619,7 +628,12 @@ function piLoginModel(login: {
 
 /**
  * Pi signs in to a model provider with that provider's own key, never with a
- * Claude subscription. Its model provider ids are Switch's. Pi reads no
+ * Claude subscription. An OpenAI key at an endpoint of the person's own runs
+ * the login's model there over Chat Completions (`PI_OPENAI_COMPATIBLE_MODEL_ENV`),
+ * as Pi knows only OpenAI's own models. A credential saved in Pi's own `auth.json` would win
+ * over that key, so a session on a given login (`PI_LOGIN_PROVIDER`) runs on an
+ * agent directory of its own without it (the adapter's `loginAgentDir`). Its
+ * model provider ids are Switch's. Pi reads no
  * endpoint from its environment, so an Anthropic or OpenAI endpoint goes to
  * the Switch extension every session loads (`PI_BASE_URL_ENV`), which
  * registers it as that provider's base URL. On a Switch Cloud box that is how
@@ -652,7 +666,10 @@ export const PI_SUPPORT: ProviderSupport = {
         ? { [PI_BASE_URL_ENV[login.provider]]: login.baseUrl }
         : {};
     return only(PI_KEYS, {
+      ...PI_ANTHROPIC_TOKENS,
       ...only(PI_BASE_URL_ENV, endpoint),
+      [PI_OPENAI_COMPATIBLE_MODEL_ENV]:
+        login.provider === 'openai' && login.baseUrl ? (login.model ?? '') : '',
       ...(login.provider === 'amazon-bedrock'
         ? bedrock(login)
         : { [PI_KEYS[login.provider]]: login.key }),
@@ -669,9 +686,11 @@ export const PI_SUPPORT: ProviderSupport = {
           ? { GOOGLE_CLOUD_PROJECT: login.project ?? '', GOOGLE_CLOUD_LOCATION: login.region ?? '' }
           : {};
     return only(PI_KEYS, {
+      ...PI_ANTHROPIC_TOKENS,
       ...only(PI_BASE_URL_ENV, {
         [PI_BASE_URL_ENV[pi]]: `${login.endpoint}${PI_GATEWAY_PATHS[login.provider]}`,
       }),
+      [PI_OPENAI_COMPATIBLE_MODEL_ENV]: '',
       [PI_KEYS[login.provider]]: login.token,
       ...where,
       ...piLoginModel(login),
@@ -1099,14 +1118,16 @@ export const MISTRAL_VIBE_SUPPORT: ProviderSupport = {
 /**
  * Meta's Muse Code signs in with a Meta API key (`META_API_KEY`), or with a
  * Meta account subscription via `muse login` (OAuth device-code flow), which
- * writes `$XDG_CONFIG_HOME/muse/auth.json`.
+ * writes `$XDG_CONFIG_HOME/muse/auth.json`. A sign-in file given to the machine
+ * is kept under `MUSE_CONFIG_HOME_ENV`, which only `muse serve` runs on, so the
+ * agent's other tools keep the config folder they had.
  */
 export const MUSE_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,
   loginKinds: ['api-key', 'auth-json'],
   loginEnvironment: (root, login): Record<string, string> =>
     login.kind === 'auth-json'
-      ? { XDG_CONFIG_HOME: join(root, 'provider-config'), META_API_KEY: '' }
+      ? { [MUSE_CONFIG_HOME_ENV]: join(root, 'provider-config'), META_API_KEY: '' }
       : { META_API_KEY: login.credential },
   localSignIn: true,
   browserSignIn: { account: 'Meta' },
@@ -1138,7 +1159,8 @@ export const KIRO_SUPPORT: ProviderSupport = {
  * runs on a model provider's key of one's own: Anthropic's or OpenAI's, each
  * maybe at another endpoint, or an Amazon Bedrock API key. That route goes in
  * `DSH_LOGIN_ROUTE`, which each session turns into a `--patch` overlay, and
- * needs the model. A machine's own `DEEPSEEK_BASE_URL` still applies to a
+ * needs the model. Either way a key saved in dsh's own credentials file
+ * would win, so the sessions read none (`DSH_GIVEN_LOGIN`). A machine's own `DEEPSEEK_BASE_URL` still applies to a
  * DeepSeek key. Kept off Switch Cloud while it is a 0.x preview, which its own
  * SAFETY.md says is not production-ready.
  */
@@ -1153,7 +1175,7 @@ export const DEEPSEEK_HARNESS_SUPPORT: ProviderSupport = {
   loginEnvironment: (_root, given) => {
     // Blank, so a route given before does not stay in the agent's configuration.
     if (given.kind === 'api-key')
-      return { DEEPSEEK_API_KEY: given.credential, [DSH_LOGIN_ROUTE]: '' };
+      return { DEEPSEEK_API_KEY: given.credential, [DSH_LOGIN_ROUTE]: '', [DSH_GIVEN_LOGIN]: '1' };
     const login = modelKeyOf(given);
     if (login.provider === 'vertex' || !isDshModelProvider(login.provider) || !login.model)
       throw new Error(`DeepSeek Harness cannot run on this ${login.provider} login.`);
@@ -1166,6 +1188,7 @@ export const DEEPSEEK_HARNESS_SUPPORT: ProviderSupport = {
         model: login.model,
         ...(login.baseUrl ? { baseUrl: login.baseUrl } : {}),
       }),
+      [DSH_GIVEN_LOGIN]: '1',
     });
   },
 };
@@ -1232,6 +1255,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'KIRO_API_KEY',
   'META_API_KEY',
   MUSE_BASE_URL_ENV,
+  MUSE_CONFIG_HOME_ENV,
   'MISTRAL_API_KEY',
   'OPENAI_API_KEY',
   'OPENAI_BASE_PATH',
@@ -1239,11 +1263,16 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'OPENAI_HOST',
   'OPENAI_MODEL',
   'OPENROUTER_API_KEY',
+  // Pi's, blanked so an inherited one does not beat the login.
+  'ANTHROPIC_AUTH_TOKEN',
+  'ANTHROPIC_OAUTH_TOKEN',
   PI_LOGIN_MODEL,
   PI_LOGIN_PROVIDER,
   ...Object.values(PI_BASE_URL_ENV),
   QWEN_AUTH_TYPE_ENV,
+  PI_OPENAI_COMPATIBLE_MODEL_ENV,
   DSH_LOGIN_ROUTE,
+  DSH_GIVEN_LOGIN,
 ];
 
 /**

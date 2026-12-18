@@ -9,6 +9,7 @@ import {
   deviceCodeIn,
   linesOf,
   linksIn,
+  musePaymentRequired,
   setupTokenIn,
   signInSnag,
   terminalText,
@@ -508,6 +509,9 @@ export function startBrowserSignIn(input: {
             return finish({
               error: new Error(`${what} signed in but kept no token. It printed:\n${lastLines()}`),
             });
+          const unpaid =
+            provider === 'muse' ? musePaymentRequired(linesOf(terminalText(raw))) : null;
+          if (unpaid) return finish({ error: new Error(unpaid) });
           if (code !== 0)
             return finish({
               error: new Error(

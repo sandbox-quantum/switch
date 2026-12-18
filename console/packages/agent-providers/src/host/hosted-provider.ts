@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { grokBuildEnabled } from '@switch-console/shared';
 import { AGY_LOGIN, isLegacyAntigravityRuntime } from '../antigravity/runtime';
 import { shareCodexLogin } from '../codex/home';
+import { MUSE_CONFIG_HOME_ENV } from '../muse/sign-in';
 import { providerRuntime } from '../providers/registry';
 import { claudeBedrockEnvironment, grokBuildKeyVariable } from '../providers/support';
 import {
@@ -231,9 +232,10 @@ export async function materializeHostedProvider(
     env.GEMINI_HOME = join(root, ANTIGRAVITY_HOME);
     await writeAuthentication(env.GEMINI_HOME, ANTIGRAVITY_LOGIN, credential.credential);
   } else if (credential.provider === 'muse' && credential.kind === 'auth-json') {
-    env.XDG_CONFIG_HOME = join(root, MUSE_CONFIG_HOME);
+    // Not XDG_CONFIG_HOME, which git's and every other tool's config follows.
+    env[MUSE_CONFIG_HOME_ENV] = join(root, MUSE_CONFIG_HOME);
     env.META_API_KEY = '';
-    await writeAuthentication(env.XDG_CONFIG_HOME, MUSE_LOGIN_FILE, credential.credential);
+    await writeAuthentication(env[MUSE_CONFIG_HOME_ENV], MUSE_LOGIN_FILE, credential.credential);
   }
 }
 

@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 import type { ModelChoice, SessionContext } from '@switch-console/shared/session-v1';
 import {
   type McpServerSpec,
@@ -27,6 +29,7 @@ import type {
   UserInputAnswers,
   UserInputQuestion,
 } from '../events';
+import { linkHomeAsset } from '../host/provider-home';
 import {
   JsonRpcError,
   noopLogger,
@@ -73,6 +76,7 @@ import {
   type MuseUserInputSettledNotification,
   uuidv7,
 } from './protocol';
+import { MUSE_CONFIG_HOME_ENV, museConfigDir } from './sign-in';
 
 const PROVIDER = 'muse';
 /**
@@ -134,6 +138,45 @@ function permissionProfileFor(mode: RuntimeMode, isResume: boolean): string | un
   return undefined;
 }
 
+/**
+ * Makes the folder of a Muse Code sign-in given to the machine
+ * (`MUSE_CONFIG_HOME_ENV`) an overlay of the person's own config folder, and
+ * answers it, for `muse serve` to run with as its XDG_CONFIG_HOME; null when no
+ * sign-in was given. Muse reads its sign-in only from that folder, and the
+ * agent's tools inherit Muse's environment, so everything in the person's
+ * config folder is linked in (git's, gh's, Muse's own settings), and only
+ * `muse/auth.json` is the given sign-in, a file of the overlay's own that Muse
+ * renews in place. Links are added on each start, for what the person added
+ * since; what is already there is kept.
+ */
+export async function museConfigOverlay(env: Record<string, string>): Promise<string | null> {
+  const overlay = env[MUSE_CONFIG_HOME_ENV]?.trim();
+  if (!overlay) return null;
+  const home = env.HOME?.trim() || env.USERPROFILE?.trim() || homedir();
+  // An agent configured before the overlay may still name it as XDG_CONFIG_HOME.
+  const person: Record<string, string> = { ...env, [MUSE_CONFIG_HOME_ENV]: '' };
+  if (person.XDG_CONFIG_HOME && resolve(person.XDG_CONFIG_HOME) === resolve(overlay))
+    delete person.XDG_CONFIG_HOME;
+  const ownRoot = person.XDG_CONFIG_HOME?.trim() || join(home, '.config');
+  const ownMuse = museConfigDir(person);
+  await mkdir(join(overlay, 'muse'), { recursive: true, mode: 0o700 });
+  for (const entry of await entries(ownRoot))
+    if (entry !== 'muse') await linkHomeAsset(join(ownRoot, entry), join(overlay, entry));
+  for (const entry of await entries(ownMuse))
+    if (entry !== 'auth.json' && entry !== '.auth.json.lock')
+      await linkHomeAsset(join(ownMuse, entry), join(overlay, 'muse', entry));
+  return overlay;
+}
+
+async function entries(directory: string): Promise<string[]> {
+  try {
+    return await readdir(directory);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
 function serveArgsFor(input: ProviderSessionStartInput): string[] {
   const args = ['serve', '--trust-workspace'];
   if (input.runtimeMode === 'full-access') {
@@ -144,7 +187,14 @@ function serveArgsFor(input: ProviderSessionStartInput): string[] {
   }
   const baseUrl = input.env?.[MUSE_BASE_URL_ENV]?.trim();
   if (baseUrl) {
-    args.push('-c', `endpoint_transport.base_url=${JSON.stringify(baseUrl)}`);
+    // Muse sends its telemetry to api.meta.ai whatever the base URL, with the
+    // key it holds, which on a Switch Cloud box is the agent's gateway token.
+    args.push(
+      '-c',
+      `endpoint_transport.base_url=${JSON.stringify(baseUrl)}`,
+      '-c',
+      'telemetry.enabled=false'
+    );
   }
   return args;
 }
@@ -360,12 +410,27 @@ export class MuseAdapter implements ProviderAdapter {
       throw new ProviderSessionError(PROVIDER, input.sessionId, 'Session already exists');
     }
 
+    let configHome: string | null;
+    try {
+      configHome = await museConfigOverlay(input.env);
+    } catch (cause) {
+      throw new ProviderSessionError(
+        PROVIDER,
+        input.sessionId,
+        `Could not set up the Muse Code sign-in Switch gave: ${(cause as Error).message}`,
+        { cause }
+      );
+    }
     const stateRef: { current?: MuseSessionState } = {};
     const client = new StdioJsonRpcClient({
       command: this.binaryPath,
       args: serveArgsFor(input),
       cwd: input.cwd,
-      env: { ...input.env, MUSE_NO_AUTO_UPDATE: '1' },
+      env: {
+        ...input.env,
+        ...(configHome ? { XDG_CONFIG_HOME: configHome } : {}),
+        MUSE_NO_AUTO_UPDATE: '1',
+      },
       logger: this.logger,
       onExit: (reason) => {
         const s = stateRef.current;
