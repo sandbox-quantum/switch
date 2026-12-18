@@ -279,8 +279,11 @@ squid must read them first:
 - once squid has loaded them (their hash lines with `squid-passwd`'s, their
   `rules-<n>.conf` after the boxes' files), squid's wrapper writes the
   ConfigMap `squid-reads` in `egress-proxy` with `login-shards: "32"`;
-- the generator's account needs `get` on `squid-reads`, and `get` and `patch`
-  on each shard (the contract's `rbac.json` lists every name).
+- the generator's account needs `get` on `squid-reads`, `get` and `patch` on
+  each shard, and `get` on `squid-passwd-32`, which it asks for to check that
+  no newer generator with more shards left logins there (the contract's
+  `rbac.json` lists every name). Without that grant the check is refused and
+  sees nothing, so grant it.
 
 If the shards hold logins and `squid-reads` stops saying 32 (or goes), the
 generator writes nothing and logs `Egress ALERT: the login shards hold logins

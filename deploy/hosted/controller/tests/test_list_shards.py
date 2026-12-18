@@ -27,7 +27,7 @@ from test_box_operator import PoolCore, cfg, pool_action, result
 from switch_hosted_controller import list_shards
 from switch_hosted_controller.box_operator import BoxMapConflict, BoxOperator
 from switch_hosted_controller.box_scaler import load_box_map
-from switch_hosted_controller.egress_lists import EgressKubeApi
+from switch_hosted_controller.egress_lists import PASSWD_SHARDS, EgressKubeApi
 from switch_hosted_controller.list_shards import (
     BASE_SEAL_BYTES,
     SHARD_SEAL_BYTES,
@@ -1111,3 +1111,40 @@ def test_c2_a_new_shard_gets_only_the_fixed_labels_never_the_bases(
     assert made["labels"] == list_shards.SHARD_LABELS == LIST_LABELS
     assert "annotations" not in made
     assert cluster.policy_refusals == []
+
+
+# ---- the probes past the last shard are granted, so on a real cluster they see ----
+
+
+def test_every_reader_is_granted_the_name_past_the_last_and_refuses_a_list_with_it(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The fake cluster refuses (403) any call the contract doesn't record, as a real cluster's RBAC does. A probe
+    past the last shard that isn't granted would read every 403 as "not there" and see nothing. Each reader is
+    granted `<list>-16`, so the probe sees a stray shard there and refuses the list."""
+    monkeypatch.setattr(list_shards, "BASE_SEAL_BYTES", 66)
+    monkeypatch.setattr(list_shards, "SHARD_SEAL_BYTES", 66)
+    cluster = FakeCluster.deployed(enforce_policies=False)
+    _lay_in(cluster, "box-owners", [{_box(n): f"k1-{n:016x}"} for n in range(16)])
+    cluster.admin_put(
+        _path("box-owners-16"), _secret("box-owners-16", {_box(99): "k1-0000000000000099"})
+    )
+    with caplog.at_level(logging.ERROR):
+        with pytest.raises(list_shards.ListGap):
+            reaper_kube(cluster).read_list("box-owners")
+        with pytest.raises(list_shards.ListGap):
+            _egress(cluster).box_owners()
+        with pytest.raises(list_shards.ListGap):
+            operator_kube(cluster).read_list("box-owners")
+    assert "box-owners-16 exists, past the last shard" in caplog.text
+    assert cluster.contract_refusals == []
+
+
+def test_the_egress_probe_past_the_last_login_shard_is_granted() -> None:
+    cluster = FakeCluster.deployed(enforce_policies=False)
+    egress = _egress(cluster)
+    egress.passwd_shard_or_none(PASSWD_SHARDS)  # not there: a 404, never a refusal
+    assert cluster.contract_refusals == []
+    with pytest.raises(HTTPError) as refused:  # a name nobody is granted is refused, as RBAC would
+        egress._secret_data("egress-proxy", f"squid-passwd-{PASSWD_SHARDS + 1}")
+    assert refused.value.code == 403 and cluster.contract_refusals != []

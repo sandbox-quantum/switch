@@ -760,6 +760,8 @@ def run_services() -> Cluster:
         for n in range(egress_lists.PASSWD_SHARDS):  # the sharded layout's login shards
             egress.passwd_shard(n)
         egress.squid_reads()  # what proves squid reads the login shards (`sharded_proven`)
+        # The one past the last login shard, checked not there (`shards_beyond`).
+        egress.passwd_shard_or_none(egress_lists.PASSWD_SHARDS)
     with cluster.acting(ACCOUNT["egress_lists"], "egress lists: squid's box files written"):
         egress.patch_boxes_files({"contract.conf": "# placeholder\n"})
     with cluster.acting(ACCOUNT["egress_lists"], "egress lists: squid's logins written"):
@@ -880,6 +882,7 @@ def run_services() -> Cluster:
 
     # Last of all, so no earlier sample's setup carries a shard: each list's base full, and the next shard made.
     _lists_past_their_base(cluster, core, op, scaler, egress)
+    _past_each_lists_last(cluster)
 
     return cluster
 
@@ -1017,6 +1020,28 @@ def _lists_past_their_base(
             egress.box_map()
             egress.box_owners()
             egress.box_removals()
+
+
+def _past_each_lists_last(cluster: Cluster) -> None:
+    """Every service that reads a list also asks for the one name past its last shard (`<list>-16`), to check it isn't
+    there (`list_shards._none_past_the_last`). It asks only once it has read every shard before it, so it's stated
+    here for each list each service reads."""
+    readers = sorted(
+        {
+            (account, name)
+            for account, calls in cluster.calls.items()
+            for verb, _group, resource, _sub, namespace, name in calls
+            if verb == "get"
+            and resource == "secrets"
+            and namespace == HOME
+            and name in list_shards.LISTS
+        }
+    )
+    for account, base in readers:
+        with cluster.acting(account, "a list reader: the name past the list's last shard checked"):
+            list_shards._none_past_the_last(
+                base, lambda name: cluster.call("GET", f"/api/v1/namespaces/{HOME}/secrets/{name}")
+            )
 
 
 def _edit_list(cluster: Cluster, name: str, add: dict[str, str]) -> None:
