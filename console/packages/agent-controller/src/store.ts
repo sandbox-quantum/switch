@@ -78,6 +78,29 @@ const MIGRATIONS: readonly string[] = [
 
 export const STORE_SCHEMA_VERSION = MIGRATIONS.length;
 
+/** Whether the store file at `path` passes `PRAGMA quick_check`, read without writing to it. */
+export function storeQuickCheck(path: string): boolean {
+  const { DatabaseSync } = loadNodeSqlite();
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const row = db.prepare('PRAGMA quick_check').get() as Row | undefined;
+    return row?.quick_check === 'ok';
+  } finally {
+    db.close();
+  }
+}
+
+/** The schema version of the store at `path`, read without writing to it. */
+export function storeSchemaVersion(path: string): number {
+  const { DatabaseSync } = loadNodeSqlite();
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    return Number((db.prepare('PRAGMA user_version').get() as Row).user_version);
+  } finally {
+    db.close();
+  }
+}
+
 type Row = Record<string, unknown>;
 
 export class ControllerStore {
@@ -435,8 +458,11 @@ export class ControllerStore {
       if (typeof parsed.target === 'string' && typeof parsed.at === 'number')
         return {
           target: parsed.target,
+          // Saved by a controller before attempts carried these.
+          sha256: typeof parsed.sha256 === 'string' ? parsed.sha256 : null,
           at: parsed.at,
           problem: typeof parsed.problem === 'string' ? parsed.problem : null,
+          hold: parsed.hold === 'day' ? 'day' : 'hour',
         };
     } catch {
       // Unreadable: as if no attempt was recorded.
@@ -447,6 +473,14 @@ export class ControllerStore {
   saveUpdateAttempt(attempt: UpdateAttempt | null): void {
     if (attempt === null) this.db.prepare("DELETE FROM meta WHERE key = 'update_attempt'").run();
     else this.setMeta('update_attempt', JSON.stringify(attempt));
+  }
+
+  /**
+   * A consistent copy of the whole store in a new file at `path`
+   * (`VACUUM INTO`), as one file with no WAL beside it.
+   */
+  snapshotTo(path: string): void {
+    this.db.prepare('VACUUM INTO ?').run(path);
   }
 
   private meta(key: string): string | null {

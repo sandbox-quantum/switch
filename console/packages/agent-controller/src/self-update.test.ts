@@ -30,6 +30,8 @@ import {
   ReleasesDirInstaller,
   RETRY_AFTER_MS,
   SELF_UPDATE_OFF,
+  START_FAILURE_HOLD_MS,
+  type StartGuard,
   SelfUpdater,
   selfUpdateTurnedOff,
   type UpdateAttempt,
@@ -487,6 +489,7 @@ function updater(
       return file;
     },
     attempts: { last: () => saved, save: (attempt) => void (saved = attempt) },
+    guard: null,
     supervised: true,
     log: silentLogger,
     now: () => clock.now,
@@ -641,6 +644,85 @@ describe('SelfUpdater', () => {
     expect(downloads).toEqual(['0.31.0', '0.31.0']);
     expect(calls).toEqual(['prepare 0.31.0', 'prepare 0.31.0']);
     expect(idle.restarts()).toBe(0);
+  });
+
+  it('tries a corrected package under the same version at once, and holds the same one', async () => {
+    const { installer } = recordingInstaller({ prepare: 'SHA-256 mismatch' });
+    const { self, downloads } = updater({ installer });
+    const idle = host();
+    await self.offer(named, idle.lent);
+    await self.offer(named, idle.lent);
+    expect(downloads).toEqual(['0.31.0']);
+    await self.offer({ ...named, sha256: 'b'.repeat(64) }, idle.lent);
+    expect(downloads).toEqual(['0.31.0', '0.31.0']);
+  });
+
+  it('holds a release that did not start for a day, saying why', async () => {
+    const { installer } = recordingInstaller();
+    const { self, downloads, clock } = updater({
+      installer,
+      attempts: {
+        last: () => ({
+          target: '0.31.0',
+          sha256: SHA,
+          at: 1_000_000,
+          problem:
+            '0.31.0 was installed but did not start (exit code 2). This device went back to 0.30.0.',
+          hold: 'day',
+        }),
+        save: () => {},
+      },
+    });
+    const idle = host();
+    clock.now = 1_000_000 + START_FAILURE_HOLD_MS - 1;
+    await self.offer(named, idle.lent);
+    expect(downloads).toEqual([]);
+    expect(self.status()).toEqual({
+      target: '0.31.0',
+      state: 'failed',
+      problem: expect.stringContaining('did not start (exit code 2)'),
+    });
+    clock.now += 1;
+    await self.offer(named, idle.lent);
+    expect(downloads).toEqual(['0.31.0']);
+  });
+
+  it('arms the start guard before switching, and switches nothing when it cannot', async () => {
+    const calls: string[] = [];
+    const guard = (arm: () => Promise<boolean>): StartGuard => ({
+      arm: async () => {
+        calls.push('arm');
+        return arm();
+      },
+      disarm: async () => void calls.push('disarm'),
+    });
+    const ok = recordingInstaller();
+    const armed = updater({ installer: ok.installer, guard: guard(async () => true) });
+    await armed.self.offer(named, host().lent);
+    expect([...calls, ...ok.calls]).toEqual(['arm', 'prepare 0.31.0', 'activate 0.31.0']);
+
+    calls.length = 0;
+    const refused = recordingInstaller();
+    const broken = updater({
+      installer: refused.installer,
+      guard: guard(async () => {
+        throw new Error('systemctl enable failed');
+      }),
+    });
+    const idle = host();
+    await broken.self.offer(named, idle.lent);
+    expect(refused.calls).toEqual(['prepare 0.31.0']);
+    expect(idle.restarts()).toBe(0);
+    expect(broken.self.status()).toMatchObject({
+      state: 'failed',
+      problem: expect.stringContaining('Could not arm the start guard'),
+    });
+
+    calls.length = 0;
+    const failing = recordingInstaller({ activate: 'rename failed' });
+    const undone = updater({ installer: failing.installer, guard: guard(async () => true) });
+    await undone.self.offer(named, host().lent);
+    expect(calls).toEqual(['arm', 'disarm']);
   });
 
   it('tries a release Switch names next at once, whatever failed before', async () => {

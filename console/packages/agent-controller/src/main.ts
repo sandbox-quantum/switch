@@ -156,9 +156,18 @@ import {
   installService,
   LAUNCHD_FINAL_EXIT_CODES,
   restartService,
+  serviceIdentity,
   serviceState,
+  systemdUserDir,
   uninstallService,
 } from './service';
+import {
+  confirmPendingUpdate,
+  dropStalePendingUpdate,
+  runStartGuard,
+  systemdStartGuard,
+  type UserSystemctl,
+} from './start-guard';
 import {
   contractPlatform,
   mapAgentProcess,
@@ -167,7 +176,12 @@ import {
   ProviderStatuses,
   toolStatuses,
 } from './status';
-import { ControllerStore } from './store';
+import {
+  ControllerStore,
+  STORE_SCHEMA_VERSION,
+  storeQuickCheck,
+  storeSchemaVersion,
+} from './store';
 import { SystemdRuntime, systemctl } from './systemd-runtime';
 import { installPrefix, isNewer, latestRelease, releasesRepository } from './update';
 
@@ -969,6 +983,17 @@ async function runCommand(args: string[], box = false): Promise<number> {
         });
       }
     }
+    // The start guard (`start-guard.ts`) covers a controller run by the
+    // systemd user unit install-service wrote, which passes --releases-dir.
+    const guarded =
+      updatedBy === 'self' &&
+      !selfUpdateOff &&
+      releasesDir !== null &&
+      separateUsers === null &&
+      process.platform === 'linux' &&
+      Boolean(process.env.INVOCATION_ID);
+    if (releasesDir !== null)
+      await dropStalePendingUpdate({ releasesDir, database: layout.database, version: VERSION });
     const selfUpdate =
       updatedBy === 'self'
         ? new SelfUpdater({
@@ -994,6 +1019,24 @@ async function runCommand(args: string[], box = false): Promise<number> {
               last: () => store.updateAttempt(),
               save: (attempt) => store.saveUpdateAttempt(attempt),
             },
+            guard:
+              guarded && releasesDir !== null
+                ? systemdStartGuard({
+                    unit: serviceIdentity(dataDir).unit,
+                    unitDir: systemdUserDir(process.env, homedir()),
+                    releasesDir,
+                    dataDir,
+                    database: layout.database,
+                    node: process.execPath,
+                    path: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+                    pid: process.pid,
+                    snapshot: (path) => store.snapshotTo(path),
+                    quickCheck: storeQuickCheck,
+                    systemctl: userSystemctl,
+                    log,
+                    now: Date.now,
+                  })
+                : null,
             supervised: isSupervised(separateUsers, values.launchd === true, process.env),
             log,
             now: Date.now,
@@ -1122,6 +1165,17 @@ async function runCommand(args: string[], box = false): Promise<number> {
         updatedBy,
         agentsInProcess: agentRuntime === 'default',
         selfUpdate,
+        ...(releasesDir !== null
+          ? {
+              confirmUpdate: () =>
+                confirmPendingUpdate({
+                  releasesDir,
+                  database: layout.database,
+                  version: VERSION,
+                  log,
+                }),
+            }
+          : {}),
         supervised,
         box,
         ...(boxParts ? { boxDeps: boxParts.deps } : {}),
@@ -1314,6 +1368,68 @@ async function announceUpdate(
       error: errorMessage(error),
     });
   }
+}
+
+/** `systemctl --user`, for the service of this user's that runs the controller. */
+const userSystemctl: UserSystemctl = (args) => systemctl(['--user', ...args]);
+
+/**
+ * `start-guard`, which the unit a controller arms before switching releases
+ * runs (`start-guard.ts`): not for people.
+ */
+async function startGuardCommand(args: string[]): Promise<number> {
+  const { values } = parseArgs({
+    args,
+    options: {
+      unit: { type: 'string' },
+      'data-dir': { type: 'string' },
+      'releases-dir': { type: 'string' },
+      attempt: { type: 'string' },
+    },
+    strict: true,
+  });
+  const { unit, attempt } = values;
+  if (!unit || !values['data-dir'] || !values['releases-dir'] || !attempt)
+    throw new UsageError(
+      'start-guard needs --unit, --data-dir, --releases-dir and --attempt; it is run by the unit a controller arms before an update.'
+    );
+  const dataDir = resolve(values['data-dir']);
+  const database = dataLayout(dataDir).database;
+  const log = createLogger({
+    level: process.env.SWITCH_CONTROLLER_LOG_LEVEL,
+    write: (line) => process.stderr.write(line),
+  });
+  const outcome = await runStartGuard({
+    unit,
+    unitDir: systemdUserDir(process.env, homedir()),
+    releasesDir: resolve(values['releases-dir']),
+    database,
+    systemctl: userSystemctl,
+    ownSchema: STORE_SCHEMA_VERSION,
+    schemaOf: storeSchemaVersion,
+    quickCheck: storeQuickCheck,
+    hasIdentity: (path) => ControllerStore.peek(path) !== null,
+    saveAttempt: (saved) => {
+      const store = ControllerStore.open(database);
+      try {
+        store.saveUpdateAttempt(saved);
+      } finally {
+        store.close();
+      }
+    },
+    log,
+    now: Date.now,
+    monotonic: () => performance.now(),
+    sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+    attempt,
+  });
+  log.info(
+    outcome === 'confirmed'
+      ? 'The update is confirmed; the start guard is done'
+      : 'Undid the update',
+    { unit }
+  );
+  return EXIT_OK;
 }
 
 /** Where downloaded releases and npm's cache go: the controller's own data directory. */
@@ -1784,6 +1900,8 @@ export async function main(argv: string[], inBox: boolean = insideBox()): Promis
         return await precheckCommand(rest, box);
       case 'update':
         return await updateCommand(rest);
+      case 'start-guard':
+        return await startGuardCommand(rest);
       case undefined:
       case '-h':
       case '--help':

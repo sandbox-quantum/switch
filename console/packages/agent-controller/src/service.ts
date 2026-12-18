@@ -154,7 +154,7 @@ export type ServicePaths = {
   logFile: string | null;
 };
 
-function systemdUserDir(env: NodeJS.ProcessEnv, home: string): string {
+export function systemdUserDir(env: NodeJS.ProcessEnv, home: string): string {
   const config = env.XDG_CONFIG_HOME;
   return join(config && isAbsolute(config) ? config : join(home, '.config'), 'systemd', 'user');
 }

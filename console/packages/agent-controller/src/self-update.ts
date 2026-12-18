@@ -27,6 +27,12 @@ import { compareVersions, RELEASE_VERSION, UnreadableVersionError } from './upda
 export const MAX_PACKAGE_BYTES = 200 * 1024 * 1024;
 /** How long a failed attempt at one release keeps another from starting. */
 export const RETRY_AFTER_MS = 60 * 60 * 1000;
+/**
+ * How long a release that was installed but did not start is held back: a
+ * start failure is almost always the same next time, and each try takes the
+ * device away for a while (`start-guard.ts`).
+ */
+export const START_FAILURE_HOLD_MS = 24 * 60 * 60 * 1000;
 const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 const INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_PROBLEM = 500;
@@ -348,8 +354,46 @@ export type UpdateReport = {
   problem?: string;
 };
 
-/** The last attempt at a release, kept across restarts so a failing one is not retried at each start. */
-export type UpdateAttempt = { target: string; at: number; problem: string | null };
+/**
+ * The last attempt at a release, kept across restarts so a failing one is not
+ * retried at each start. Keyed by version and SHA-256, so a corrected package
+ * under the same version is a new attempt; one saved by an older controller
+ * has no `sha256` and holds that version whatever its hash. `hold` is how long
+ * it holds: an hour, or a day for a release that did not start.
+ */
+export type UpdateAttempt = {
+  target: string;
+  sha256: string | null;
+  at: number;
+  problem: string | null;
+  hold: 'hour' | 'day';
+};
+
+/** How long `attempt` keeps its release from being tried again. */
+export function holdMs(attempt: UpdateAttempt): number {
+  return attempt.hold === 'day' ? START_FAILURE_HOLD_MS : RETRY_AFTER_MS;
+}
+
+/** Whether `attempt` was at this very release: its version, and its hash when it recorded one. */
+export function sameRelease(attempt: UpdateAttempt, release: ControllerReleaseTarget): boolean {
+  return (
+    attempt.target === release.version &&
+    (attempt.sha256 === null || attempt.sha256 === release.sha256)
+  );
+}
+
+/**
+ * What makes a switch to a new release undoable when the new release does
+ * not start (`start-guard.ts`): armed after the release is installed and
+ * before it is switched to; disarmed when the switch then fails. `arm` says
+ * false when this controller runs where no guard can be armed, and the
+ * update goes ahead as before; it throws when arming failed, and nothing is
+ * switched.
+ */
+export type StartGuard = {
+  arm(release: ControllerReleaseTarget): Promise<boolean>;
+  disarm(): Promise<void>;
+};
 
 export type SelfUpdaterDeps = {
   version: string;
@@ -357,6 +401,8 @@ export type SelfUpdaterDeps = {
   /** Fetches the release and checks it; the verified file, which the updater deletes. */
   download: (release: ControllerReleaseTarget, signal: AbortSignal) => Promise<string>;
   attempts: { last(): UpdateAttempt | null; save(attempt: UpdateAttempt | null): void };
+  /** Null where switching is not guarded (a prefix install, another supervisor). */
+  guard: StartGuard | null;
   /** Whether exiting with `EXIT_RESTARTING` brings the controller back, as a service does. */
   supervised: boolean;
   log: Logger;
@@ -395,8 +441,9 @@ function unreadableVersionProblem(
  * signed, so a server that could roll a controller back could take it back
  * to a release with a fixed vulnerability; rolling back is for whoever runs
  * the machine. So is one this controller cannot rank against its own
- * version, said as that. A failed attempt is not repeated for an hour; what
- * stands in the way is reported (`status()`).
+ * version, said as that. A failed attempt at a release is not repeated for
+ * an hour, or for a day when the release was installed and did not start;
+ * what stands in the way is reported (`status()`).
  */
 export class SelfUpdater {
   private report: UpdateReport | null = null;
@@ -449,29 +496,29 @@ export class SelfUpdater {
       order = compareVersions(target, version);
     } catch (error) {
       if (!(error instanceof UnreadableVersionError)) throw error;
-      this.fail(target, unreadableVersionProblem(error, target, version), false);
+      this.fail(target, unreadableVersionProblem(error, target, version), null);
       return;
     }
     if (order < 0) {
       this.fail(
         target,
         `Switch names ${target}, which is older than the ${version} this controller runs; a controller does not install an older release on Switch's word. To roll back, install ${target} on this machine yourself.`,
-        false
+        null
       );
       return;
     }
     if (this.report?.target === target && this.report.state === 'restart_needed') return;
     if (installer.unavailable) {
-      this.fail(target, installer.unavailable, false);
+      this.fail(target, installer.unavailable, null);
       return;
     }
     const last = this.deps.attempts.last();
-    if (last && last.target === target && this.deps.now() - last.at < RETRY_AFTER_MS) {
+    if (last && sameRelease(last, release) && this.deps.now() - last.at < holdMs(last)) {
       this.fail(
         target,
         last.problem ??
           `An attempt at ${target} at ${new Date(last.at).toISOString()} did not finish, or restarted into it and still ran ${version}.`,
-        true
+        last.hold
       );
       return;
     }
@@ -479,8 +526,16 @@ export class SelfUpdater {
     if (host.signal.aborted) return;
     log.info('Updating this controller to the release Switch names', { from: version, to: target });
     const at = this.deps.now();
-    this.deps.attempts.save({ target, at, problem: null });
+    const attempt = (problem: string | null): UpdateAttempt => ({
+      target,
+      sha256: release.sha256,
+      at,
+      problem,
+      hold: 'hour',
+    });
+    this.deps.attempts.save(attempt(null));
     let file: string | null = null;
+    let armed = false;
     try {
       file = await this.deps.download(release, host.signal);
       await installer.prepare(target, file, host.signal);
@@ -492,15 +547,35 @@ export class SelfUpdater {
         this.deps.attempts.save(null);
         return this.waitForIdle(target);
       }
+      if (this.deps.guard) {
+        try {
+          armed = await this.deps.guard.arm(release);
+        } catch (error) {
+          throw new Error(
+            `Could not arm the start guard, so ${target} was not switched to: ${errorMessage(error)}`
+          );
+        }
+        if (!armed)
+          log.info(
+            'This controller runs where no start guard can be armed; switching without one',
+            { to: target }
+          );
+      }
       await installer.activate(target, file);
     } catch (error) {
+      if (armed)
+        await this.deps.guard
+          ?.disarm()
+          .catch((disarmError: unknown) =>
+            log.warn('Could not disarm the start guard', { error: errorMessage(disarmError) })
+          );
       if (host.signal.aborted) {
         this.deps.attempts.save(null);
         return;
       }
       const problem = errorMessage(error).slice(0, MAX_PROBLEM);
-      this.deps.attempts.save({ target, at, problem });
-      this.fail(target, problem, true);
+      this.deps.attempts.save(attempt(problem));
+      this.fail(target, problem, 'hour');
       return;
     } finally {
       if (file) await rm(file, { force: true });
@@ -534,12 +609,13 @@ export class SelfUpdater {
     );
   }
 
-  private fail(target: string, problem: string, retrying: boolean): void {
+  /** `retry`: how soon it is tried again, or null when it is not. */
+  private fail(target: string, problem: string, retry: UpdateAttempt['hold'] | null): void {
     this.report = { target, state: 'failed', problem: problem.slice(0, MAX_PROBLEM) };
     this.logOnce(`failed:${target}:${problem}`, () =>
       this.deps.log.warn(
-        retrying
-          ? 'This controller could not update to the release Switch names; it tries again in an hour'
+        retry
+          ? `This controller could not update to the release Switch names; it tries again in ${retry === 'day' ? 'a day' : 'an hour'}`
           : 'This controller cannot update itself to the release Switch names',
         { from: this.deps.version, to: target, problem }
       )

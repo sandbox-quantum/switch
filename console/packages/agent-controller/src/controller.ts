@@ -66,6 +66,7 @@ import { type GivenLogin, registerSealingKey, SealedLogins, sealingKeys } from '
 import { CONTROLLER_CREDENTIAL, type SecretStore } from './secrets';
 import type { SelfUpdater } from './self-update';
 import { SocketCalls } from './socket-calls';
+import type { Confirmation } from './start-guard';
 import {
   ChosenBoxLoginRefused,
   noSessionMidTurn,
@@ -200,6 +201,13 @@ export type ControllerDeps = {
    * Console updates it instead.
    */
   selfUpdate: SelfUpdater | null;
+  /**
+   * Called on status answers from Switch, before anything an answer offers is
+   * looked at, until it says other than `reverting`: tells the start guard
+   * the switch to this release worked (`confirmPendingUpdate`). While it says
+   * `reverting`, no release Switch names is taken.
+   */
+  confirmUpdate?: () => Promise<Confirmation>;
   /** Whether ending with `restarting` starts this controller again: a service, or Switch Console. */
   supervised: boolean;
   /** Box mode (`--box` on a box image): only the box's providers are offered (`providersFor`). */
@@ -1070,8 +1078,13 @@ export async function runController(
     );
   /** What the last status response named; looked at again while an update waits for idle. */
   let offeredRelease: unknown = null;
+  /**
+   * Until a status answer has been checked against the start guard's marker,
+   * and while the guard is undoing an update here, no offer is taken.
+   */
+  let guardReverting = deps.confirmUpdate !== undefined;
   const offerRelease = () => {
-    if (deps.selfUpdate && !stop.signal.aborted)
+    if (deps.selfUpdate && !stop.signal.aborted && !guardReverting)
       void deps.selfUpdate.offer(offeredRelease, { idle, restart, signal: stop.signal });
   };
   reporter = new StatusReporter({
@@ -1088,6 +1101,14 @@ export async function runController(
         void sync('status says the assignment moved on');
       offeredRelease = answer.controller_release;
       serverFlags = answer.feature_flags;
+      if (guardReverting && deps.confirmUpdate)
+        guardReverting = await deps.confirmUpdate().then(
+          (confirmation) => confirmation === 'reverting',
+          (error: unknown) => {
+            failed('Confirming the update to this release', error);
+            return false;
+          }
+        );
       offerRelease();
       if (setGrokBuildEnabled(grokBuildFrom(answer.feature_flags))) {
         log.info('The cursor provider follows grok_build, as Switch says', {
