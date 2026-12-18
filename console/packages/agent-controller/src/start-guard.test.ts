@@ -631,7 +631,8 @@ describe.skipIf(process.platform === 'win32')('arming', () => {
 
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  function guard(mainPid: number, guardStates: string[] = ['active']) {
+  /** What `systemctl show` says of the guard unit at each look, the last one repeating. */
+  function guard(mainPid: number, guardStates: string[] = [RUNNING]) {
     const calls: string[] = [];
     const store = ControllerStore.open(database);
     const armed = systemdStartGuard({
@@ -647,7 +648,7 @@ describe.skipIf(process.platform === 'win32')('arming', () => {
       quickCheck: storeQuickCheck,
       systemctl: async (args) => {
         if (args[0] === 'show' && args[1]?.endsWith('-start-guard.service'))
-          return `ActiveState=${guardStates.length > 1 ? guardStates.shift() : guardStates[0]}\n`;
+          return (guardStates.length > 1 ? guardStates.shift() : guardStates[0]) ?? '';
         if (args[0] === 'show') return `MainPID=${mainPid}\nNRestarts=5\n`;
         calls.push(args.join(' '));
         return '';
@@ -660,6 +661,7 @@ describe.skipIf(process.platform === 'win32')('arming', () => {
     return { armed, calls, close: () => store.close() };
   }
 
+  const RUNNING = 'ActiveState=active\nMainPID=4321\n';
   const release = {
     version: '0.33.4-dev.2',
     url: 'https://example.invalid/c.tgz',
@@ -713,14 +715,19 @@ describe.skipIf(process.platform === 'win32')('arming', () => {
     expect(existsSync(unitFile())).toBe(false);
   });
 
-  it('switches only once the guard unit runs, and calls it off when the unit failed or never came up', async () => {
-    const slow = guard(42, ['inactive', 'activating']);
+  it('switches only once the guard unit runs with a process, and calls it off otherwise', async () => {
+    const slow = guard(42, ['ActiveState=inactive\n', 'ActiveState=activating\n', RUNNING]);
     expect(await slow.armed.arm(release)).toBe(true);
     slow.close();
     await guard(42).armed.disarm();
 
-    for (const states of [['failed'], ['inactive']]) {
-      const { armed, calls, close } = guard(42, states);
+    for (const state of [
+      'ActiveState=failed\n',
+      'ActiveState=inactive\n',
+      'ActiveState=activating\n',
+      'ActiveState=active\nMainPID=0\n',
+    ]) {
+      const { armed, calls, close } = guard(42, [state]);
       await expect(armed.arm(release)).rejects.toThrow(/did not start/);
       close();
       expect(existsSync(pendingUpdatePath(releasesDir))).toBe(false);

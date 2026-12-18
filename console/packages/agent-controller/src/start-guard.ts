@@ -340,21 +340,24 @@ export const GUARD_START_WAIT_MS = 5_000;
 const GUARD_START_POLL_MS = 250;
 
 /**
- * Waits until the guard unit runs (`active`, or `activating` on its way),
- * for up to `GUARD_START_WAIT_MS`: `restart --no-block` only queues the job.
- * Throws when it failed or never came up, so the switch doesn't happen
- * unguarded.
+ * Waits until the guard unit runs, for up to `GUARD_START_WAIT_MS`:
+ * `restart --no-block` only queues the job. Running means `active` with a
+ * main process; `activating`, or `active` with none, doesn't prove the
+ * leaving release's guard started. Throws otherwise, so the switch doesn't
+ * happen unguarded.
  */
 async function waitForGuardUnit(deps: StartGuardDeps, guard: string): Promise<void> {
   const sleep = deps.sleep ?? ((ms: number) => new Promise((done) => setTimeout(done, ms)));
-  let state = '';
+  let state: UnitState | null = null;
   for (let waited = 0; ; waited += GUARD_START_POLL_MS) {
-    state = (await readUnitState(deps.systemctl, guard)).active;
-    if (state === 'active' || state === 'activating') return;
-    if (state === 'failed' || waited >= GUARD_START_WAIT_MS) break;
+    state = await readUnitState(deps.systemctl, guard);
+    if (state.active === 'active' && state.mainPid > 0) return;
+    if (state.active === 'failed' || waited >= GUARD_START_WAIT_MS) break;
     await sleep(GUARD_START_POLL_MS);
   }
-  throw new Error(`The start guard unit ${guard} did not start (it is ${state || 'unknown'}).`);
+  throw new Error(
+    `The start guard unit ${guard} did not start (it is ${state?.active || 'unknown'}${state?.active === 'active' ? ' with no process' : ''}).`
+  );
 }
 
 async function removeGuardUnit(
