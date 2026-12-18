@@ -458,8 +458,7 @@ class TestBulkAlert:
 
 class TestEventAlertsNeverStickOpen:
     """A21 and A22 are raised by what happened; the evaluator clears them
-    after 24 hours, when the box is gone, and A21 once its controller has
-    reported since (`event_alert_verdicts`)."""
+    only after 24 hours or when the box is gone (`event_alert_verdicts`)."""
 
     def _row(self, reported_at: datetime | None) -> MachineRow:
         heartbeat = (
@@ -493,19 +492,15 @@ class TestEventAlertsNeverStickOpen:
         )
         assert verdict.true_now
 
-    def test_a21_clears_once_the_box_reported_after_it(self) -> None:
-        alert = self._open(Condition.WAKE_DELIVERY_TIMEOUT, NOW - timedelta(minutes=5))
-        [verdict] = event_alert_verdicts(
-            [self._row(NOW - timedelta(minutes=1))], [alert], KEY, NOW
-        )
-        assert not verdict.true_now
-
-    def test_a22_is_not_cleared_by_a_report(self) -> None:
-        alert = self._open(Condition.AGENT_NOT_BOUND, NOW - timedelta(minutes=5))
-        [verdict] = event_alert_verdicts(
-            [self._row(NOW - timedelta(minutes=1))], [alert], KEY, NOW
-        )
-        assert verdict.true_now
+    def test_a_report_from_the_box_clears_neither(self) -> None:
+        """The box's controller reporting again says nothing about whether a
+        message reached its agent, or the agent was bound."""
+        for condition in (Condition.WAKE_DELIVERY_TIMEOUT, Condition.AGENT_NOT_BOUND):
+            alert = self._open(condition, NOW - timedelta(minutes=5))
+            [verdict] = event_alert_verdicts(
+                [self._row(NOW - timedelta(minutes=1))], [alert], KEY, NOW
+            )
+            assert verdict.true_now
 
     def test_both_clear_after_a_day(self) -> None:
         for condition in (Condition.WAKE_DELIVERY_TIMEOUT, Condition.AGENT_NOT_BOUND):
