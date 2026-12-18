@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { TokenUsage } from '../events';
 import { Journal } from './journal';
 import { roomMessageWords } from './room-prompt';
+import type { TurnEnd } from './session-host';
 import type { TurnErrorKind } from './turn-error-kind';
 
 /**
@@ -73,6 +74,18 @@ export type ActivityRow = {
    * takes the row.
    */
   background?: BackgroundRow[];
+  /**
+   * How full the context was as the turn ended, on its own row once it has.
+   * Left out when the provider did not say, so a server that predates it
+   * takes the row.
+   */
+  context?: { used_tokens: number; window_tokens: number | null };
+  /** The compactions the provider made during the turn, on its own row once it has ended. */
+  compactions?: {
+    trigger: 'auto' | 'manual';
+    tokens_before: number | null;
+    tokens_after: number | null;
+  }[];
 };
 
 export type BackgroundRow = {
@@ -165,8 +178,7 @@ export class ActivityReporter {
   reports(
     event: ServerEvent,
     originOf: (turnId: string) => Origin | null,
-    usageOf: (turnId: string) => TokenUsage[],
-    errorKindOf: (turnId: string) => TurnErrorKind | null
+    endOf: (turnId: string) => TurnEnd
   ): Report[] {
     const body = event.body;
     const place = (turnId: string, itemOrigin?: Origin | null): Placement => {
@@ -197,8 +209,10 @@ export class ActivityReporter {
     });
     switch (body.type) {
       case 'turn.upsert': {
-        const usage = ENDED.has(body.status) ? usageOf(body.turnId) : [];
-        const errorKind = body.status === 'error' ? errorKindOf(body.turnId) : null;
+        const end = ENDED.has(body.status) ? endOf(body.turnId) : null;
+        const usage = end?.usage ?? [];
+        const errorKind = body.status === 'error' ? (end?.errorKind ?? null) : null;
+        const compactions = end?.compactions ?? [];
         return [
           {
             kind: 'activity',
@@ -215,6 +229,23 @@ export class ActivityReporter {
               occurred_at: event.occurredAt,
               ...(usage.length > 0 ? { usage: usage.map(usageRow) } : {}),
               ...(errorKind !== null ? { error_kind: errorKind } : {}),
+              ...(end?.context
+                ? {
+                    context: {
+                      used_tokens: end.context.usedTokens,
+                      window_tokens: end.context.windowTokens,
+                    },
+                  }
+                : {}),
+              ...(compactions.length > 0
+                ? {
+                    compactions: compactions.map((c) => ({
+                      trigger: c.trigger,
+                      tokens_before: c.tokensBefore,
+                      tokens_after: c.tokensAfter,
+                    })),
+                  }
+                : {}),
               ...(body.outputTokens !== undefined ? { output_tokens: body.outputTokens } : {}),
               ...(body.background
                 ? {

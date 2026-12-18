@@ -1135,6 +1135,70 @@ it('publishes context usage when a turn ends and clears it on reset', async () =
   expect(host.snapshot().session.context).toBeNull();
 });
 
+it("keeps an ended turn's context and compactions for Switch, across a restart", async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sdk-turn-end-test-'));
+  roots.push(root);
+  const fixture = setup('claude');
+  fixture.adapter.contextUsage = vi.fn(async () => ({ usedTokens: 82000, windowTokens: 200000 }));
+  const host = await startHost(root, fixture.config, fixture.adapter);
+  hosts.push(host);
+  await until(() => expect(host.snapshot().session.status).toBe('ready'));
+  await host.command(message('turn'));
+  await until(() => expect(fixture.adapter.sendTurn).toHaveBeenCalledTimes(1));
+  const compaction = { trigger: 'auto' as const, tokensBefore: 190000, tokensAfter: 30000 };
+  fixture.emit({
+    type: 'item.completed',
+    turnId: 'turn',
+    item: {
+      id: 'compaction',
+      type: 'context_compaction',
+      status: 'completed',
+      title: 'Context compaction',
+      compaction,
+    },
+  });
+  fixture.emit({ type: 'turn.completed', turnId: 'turn', outcome: 'completed', usage: [] });
+  const end = {
+    usage: [],
+    errorKind: null,
+    context: { usedTokens: 82000, windowTokens: 200000 },
+    compactions: [compaction],
+  };
+  await until(() => expect(host.endOf('turn')).toEqual(end));
+  await host.shutdown();
+  const again = await startHost(root, fixture.config, fixture.adapter);
+  hosts.push(again);
+  expect(again.endOf('turn')).toEqual(end);
+});
+
+it('says how much a requested compaction freed', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sdk-compact-size-test-'));
+  roots.push(root);
+  const fixture = setup('claude');
+  let used = 160000;
+  fixture.adapter.contextUsage = vi.fn(async () => ({ usedTokens: used, windowTokens: 200000 }));
+  fixture.adapter.compactSession = vi.fn(async () => {
+    used = 22000;
+  });
+  const host = await startHost(root, fixture.config, fixture.adapter);
+  hosts.push(host);
+  await until(() => expect(host.snapshot().session.capabilities.compact).toBe(true));
+  await host.command({ ...message('compact'), body: { type: 'session.compact' } });
+  await until(() =>
+    expect(
+      host
+        .replay(0)
+        .events.some(
+          (event) =>
+            event.body.type === 'notice' &&
+            event.body.code === 'COMPACTION_COMPLETED' &&
+            event.body.message.includes('160k → 22k tokens')
+        )
+    ).toBe(true)
+  );
+  expect(host.snapshot().session.context).toMatchObject({ usedTokens: 22000 });
+});
+
 it('stages attachments before dispatch and never executes after shutdown during transfer', async () => {
   const { adapter, config } = setup('codex');
   let resolve!: (files: Array<{ path: string; mimeType: string }>) => void;

@@ -620,7 +620,13 @@ export async function runSharedHost(
             report.kind !== 'activity'
           )
             throw error;
-          if (report.row.error_kind) {
+          if (report.row.context || report.row.compactions) {
+            const { context: _context, compactions: _compactions, ...row } = report.row;
+            console.warn(
+              `Switch does not take how full the context was after turn ${row.turn_id}, so its summary leaves it out: ${error.message}`
+            );
+            report = { kind: 'activity', row };
+          } else if (report.row.error_kind) {
             const { error_kind: _errorKind, ...row } = report.row;
             console.warn(
               `Switch does not take why turn ${row.turn_id} failed, so its usage data says only that it did: ${error.message}`
@@ -688,8 +694,7 @@ export async function runSharedHost(
         const reports = reporter.reports(
           event,
           (turnId) => host!.originOf(turnId),
-          (turnId) => host!.usageOf(turnId),
-          (turnId) => host!.errorKindOf(turnId)
+          (turnId) => host!.endOf(turnId)
         );
         for (const item of reports) {
           try {

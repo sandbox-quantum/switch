@@ -5391,6 +5391,14 @@ class AgentSessionActivityItem(TenantScoped, Base):
     # description, kind}]`, as it stands now. Null where its host does not
     # report it.
     background: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    # On an ended turn's own row: how full the provider's context was as the
+    # turn ended, and the window's size, each null where the provider did not
+    # say. Null on every other row.
+    context_used_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    context_window_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # On an ended turn's own row: the compactions the provider made during it,
+    # each `{"trigger", "tokens_before", "tokens_after"}`. Null when none.
+    compactions: Mapped[list[dict] | None] = mapped_column(JSONB, nullable=True)
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )

@@ -262,6 +262,23 @@ class BackgroundTask(_Model):
     kind: Literal["subagent", "shell", "other"]
 
 
+class TurnContext(_Model):
+    """How full the context was as a turn ended."""
+
+    used_tokens: int = Field(ge=0)
+    window_tokens: int | None = Field(gt=0)
+
+
+class TurnCompaction(_Model):
+    """A compaction the provider made during a turn: on its own (`auto`) or
+    asked to (`manual`), with the context's size before and after where the
+    provider says."""
+
+    trigger: Literal["auto", "manual"]
+    tokens_before: int | None = Field(ge=0)
+    tokens_after: int | None = Field(ge=0)
+
+
 class TurnUpsert(_Model):
     type: Literal["turn.upsert"]
     turn_id: Id
@@ -273,6 +290,9 @@ class TurnUpsert(_Model):
     # The work the agent has running in the background. None where its host
     # does not report it.
     background: list[BackgroundTask] | None = None
+    # On an ended turn, where the provider said.
+    context: TurnContext | None = None
+    compactions: list[TurnCompaction] = Field(default_factory=list)
 
 
 TURN_ENDED = frozenset({"completed", "interrupted", "error"})
