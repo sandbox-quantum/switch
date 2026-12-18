@@ -5,6 +5,7 @@ import {
   deviceCodeIn,
   linesOf,
   linksIn,
+  musePaymentRequired,
   setupTokenIn,
   signInSnag,
   terminalText,
@@ -230,5 +231,20 @@ describe('what a sign-in said went wrong', () => {
         )
       )
     ).toBeNull();
+  });
+});
+
+describe('musePaymentRequired', () => {
+  it('says in short why Meta turned down a Muse sign-in for an account with no payment method', () => {
+    const lines = linesOf(
+      'Logged in.\nMuse Code requires a payment method — subscribe at https://accountscenter.meta.com/muse_code/?ep=no_payg, then log in again\n'
+    );
+    expect(musePaymentRequired(lines)).toBe(
+      'Meta needs a payment method on this account for Muse Code. Add one at https://accountscenter.meta.com/muse_code/?ep=no_payg, then sign in again.'
+    );
+    expect(musePaymentRequired(linesOf('Muse Code requires a payment method\n'))).toBe(
+      'Meta needs a payment method on this account for Muse Code. Add one in your Meta account, then sign in again.'
+    );
+    expect(musePaymentRequired(linesOf('Logged in as someone.\n'))).toBeNull();
   });
 });

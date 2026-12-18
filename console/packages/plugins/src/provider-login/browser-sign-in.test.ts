@@ -289,6 +289,21 @@ exit 1
     await expect(signIn.done).rejects.toThrow(/signed in but kept no token[\s\S]*not saved/);
   });
 
+  it('says in short when Meta turns a Muse sign-in down for want of a payment method', async () => {
+    // As `muse login` 1.4.28 was seen to end on an account with none: signed in, then logged out.
+    const fakeMuse = `#!/bin/sh
+[ "$*" = "login" ] || { echo "bad args: $*"; exit 2; }
+echo "Open https://www.meta.ai/device and enter code ABCD-1234"
+sleep 0.2
+echo "Muse Code requires a payment method — subscribe at https://accountscenter.meta.com/muse_code/?ep=no_payg, then log in again"
+exit 1
+`;
+    const { signIn } = start('muse', await fake('muse', fakeMuse));
+    await expect(signIn.done).rejects.toThrow(
+      'Meta needs a payment method on this account for Muse Code. Add one at https://accountscenter.meta.com/muse_code/?ep=no_payg, then sign in again.'
+    );
+  });
+
   it('signs Cursor in on the machine itself: its page, then the CLI keeps the login', async () => {
     const { signIn, pages } = start('cursor', await fake('agent', FAKE_CURSOR));
     await expect(signIn.done).resolves.toEqual({ kind: 'kept-on-machine' });
