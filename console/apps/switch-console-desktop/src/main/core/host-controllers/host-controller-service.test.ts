@@ -11,6 +11,7 @@ import {
   type OfferedRelease,
   STANDARD_START_TIMEOUT_MS,
   serverUrlProblem,
+  RELEASE_VERSION,
   standardUnitName,
 } from './host-controller-service';
 import {
@@ -987,5 +988,160 @@ describe('a leftover controller beside a standard one', () => {
     });
     expect(records.get(`${HOST}|${SERVER}`)).toMatchObject({ kind: 'standard' });
     expect(shadowed).toBeNull();
+  });
+});
+
+describe('the standard install, at the edges review found', () => {
+  beforeEach(() => {
+    release = RELEASE;
+    host.enroll = { ok: true, controllerId: 'controller-7', dataDir: PLACED };
+  });
+
+  /** A service whose shell lets a test act on, or answer, one script. */
+  function serviceWith(
+    on: (script: string, args: string[]) => Promise<void> | void
+  ): HostControllerService {
+    const base = deps();
+    return new HostControllerService({
+      ...base,
+      shell: async (h) => {
+        const inner = await base.shell(h);
+        return {
+          ...inner,
+          script: async (script: string, args: string[]) => {
+            await on(script, args);
+            return inner.script(script, args);
+          },
+        };
+      },
+    });
+  }
+
+  it('removes the package when the host refuses to enroll, then falls back and enrolls this Console’s controller', async () => {
+    let enrolls = 0;
+    const service = serviceWith((script) => {
+      if (script === ENROLL_SCRIPT)
+        host.enroll =
+          ++enrolls === 1
+            ? { ok: false, reason: 'already holds controller X, still connected' }
+            : { ok: true, controllerId: 'controller-8', dataDir: DATA_DIR };
+    });
+    await service.enable(HOST, SERVER, WORKSPACE);
+    expect(calls).not.toContain('revoke');
+    expect(options['standard-stop']).toEqual({
+      unit: null,
+      dataDir: `${BASE}/package-${RELEASE.version}`,
+      base: BASE,
+      wipe: true,
+    });
+    expect(records.get(`${HOST}|${SERVER}`)).toMatchObject({
+      kind: 'console',
+      reason: 'install_failed',
+      controllerId: 'controller-8',
+    });
+  });
+
+  it('removes the unit install-service really installed when its name is not the one expected', async () => {
+    host.installService = { ok: true, unit: 'switch-agent-controller-ffffffff' };
+    const stops: string[] = [];
+    const service = serviceWith((script, args) => {
+      if (script === STANDARD_STOP_SCRIPT) stops.push(args.join(' '));
+    });
+    await service.enable(HOST, SERVER, WORKSPACE);
+    expect(stops.join('\n')).toContain('switch-agent-controller-ffffffff');
+  });
+
+  it('does not tidy packages while the service is being installed (no current link yet)', async () => {
+    let during: string[] = [];
+    const service: HostControllerService = serviceWith(async (script) => {
+      if (script !== INSTALL_SERVICE_SCRIPT) return;
+      await service.overview(HOST, SERVER, WORKSPACE);
+      during = [...calls];
+    });
+    await service.enable(HOST, SERVER, WORKSPACE);
+    expect(during).not.toContain('prune');
+  });
+
+  it('on a development build, enrolls a host set up before this again with this Console’s controller', async () => {
+    release = null;
+    await new HostControllerService(deps()).enable(HOST, SERVER, WORKSPACE);
+    const record = records.get(`${HOST}|${SERVER}`) as ConsoleHostRecord;
+    records.set(`${HOST}|${SERVER}`, { ...record, reason: undefined });
+    release = RELEASE;
+    devBuild = true;
+    let asked = false;
+    const again = new HostControllerService({
+      ...deps(),
+      management: {
+        ...deps().management,
+        read: async () =>
+          asked
+            ? { kind: 'ok', controller: { state: 'online', lastSeenAt: null }, agents: [] }
+            : ((asked = true), { kind: 'ok', controller: null, agents: [] }),
+      },
+    });
+    calls = [];
+    await again.enrollAgain(HOST, SERVER);
+    expect(calls).not.toContain('install-release');
+    expect(calls).not.toContain('release');
+    expect(records.get(`${HOST}|${SERVER}`)).toMatchObject({
+      kind: 'console',
+      reason: 'installed_before',
+    });
+  });
+
+  it('removing a host with both records, in the real record files, revokes both and leaves neither', async () => {
+    const { mkdtempSync, existsSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { HostControllerFile } = await import('./host-controller-records');
+    const dir = mkdtempSync(join(tmpdir(), 'both-records-'));
+    const file = new HostControllerFile({
+      carried: () => join(dir, 'state.json'),
+      standard: () => join(dir, 'standard.json'),
+    });
+    const service = new HostControllerService({ ...deps(), records: file });
+    release = null;
+    host.enroll = { ok: true, controllerId: 'controller-old', dataDir: DATA_DIR };
+    await service.enable(HOST, SERVER, WORKSPACE);
+    await file.set({
+      kind: 'standard',
+      sshHost: HOST,
+      serverId: SERVER,
+      controllerId: 'controller-7',
+      workspaceId: WORKSPACE,
+      name: 'build-box',
+      base: BASE,
+      dataDir: PLACED,
+      unit: UNIT,
+      node: '/usr/bin/node',
+      installedVersion: RELEASE.version,
+      enrolledAt: '2026-12-18T01:00:00.000Z',
+    });
+    calls = [];
+    await service.forgetHost(HOST);
+    expect(calls.filter((call) => call === 'revoke')).toHaveLength(2);
+    expect(calls).toContain('standard-stop');
+    expect(calls).toContain('stop');
+    expect(await file.all()).toEqual([]);
+    for (const name of ['state.json', 'standard.json'])
+      if (existsSync(join(dir, name)))
+        expect(readFileSync(join(dir, name), 'utf8')).not.toContain(HOST);
+  });
+});
+
+describe('the release versions Console accepts', () => {
+  it('are the ones the shared vectors put on a line, and no others', () => {
+    const { lines } = JSON.parse(
+      readFileSync(
+        new URL(
+          '../../../../../../../properties/contracts/controller-release-vectors.json',
+          import.meta.url
+        ),
+        'utf8'
+      )
+    ) as { lines: { version: string | null; line: string | null }[] };
+    for (const { version, line } of lines)
+      if (version !== null) expect(RELEASE_VERSION.test(version)).toBe(line !== null);
   });
 });

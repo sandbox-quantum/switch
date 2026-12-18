@@ -407,6 +407,31 @@ console.log(JSON.stringify({ ok: true }));
 `;
 
 /**
+ * What the release packages in a standard install's base folder are to every
+ * controller there: the ones a controller's `current` names (`kept`), and
+ * whether any could still be in use without saying so (`unsure`: an update
+ * pending, whose guard may go back to one; a controller with no `current`
+ * yet, being installed; or a `current` that can't be read). Defines
+ * `packagesInUse(base)`.
+ */
+const PACKAGES_IN_USE = String.raw`
+const packagesInUse = (base) => {
+  const kept = new Set();
+  let unsure = false;
+  let servers = [];
+  try { servers = fs.readdirSync(path.join(base, 'workspace-controllers')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  for (const server of servers)
+    for (const name of fs.readdirSync(path.join(base, 'workspace-controllers', server))) {
+      const releases = path.join(base, 'workspace-controllers', server, name, 'releases');
+      // current before the marker: an update armed in between is then seen pending.
+      try { kept.add(fs.realpathSync(path.join(releases, 'current'))); } catch (e) { unsure = true; }
+      if (fs.existsSync(path.join(releases, 'pending-update.json'))) unsure = true;
+    }
+  return { kept, unsure };
+};
+`;
+
+/**
  * Stops and removes a standard install, with this Console's own commands
  * rather than the release's: its start guard unit first (inside its window
  * it could start the service again), then the unit by the name Console
@@ -414,10 +439,13 @@ console.log(JSON.stringify({ ok: true }));
  * and the base folder with its packages once no other controller is left in
  * it.
  *
+ * A package folder given as `dataDir` (an install that never enrolled) is
+ * kept while any controller in the base might run from it (`packagesInUse`).
+ *
  * Options: `{ unit, dataDir, base, wipe }`; `unit` without `.service`, or
  * null when none was installed.
  */
-export const STANDARD_STOP_SCRIPT = String.raw`${EXPAND}
+export const STANDARD_STOP_SCRIPT = String.raw`${EXPAND}${PACKAGES_IN_USE}
 const o = JSON.parse(process.argv[1]);
 const units = path.join(os.homedir(), '.config', 'systemd', 'user');
 if (o.unit) for (const unit of [o.unit + '-start-guard.service', o.unit + '.service']) {
@@ -428,7 +456,15 @@ if (o.unit) for (const unit of [o.unit + '-start-guard.service', o.unit + '.serv
 try { cp.execFileSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'ignore' }); } catch (e) {}
 let removedBase = false;
 if (o.wipe) {
-  fs.rmSync(expand(o.dataDir), { recursive: true, force: true });
+  const target = expand(o.dataDir);
+  // A package (an install that never enrolled) stays while any controller in
+  // the base might run from it.
+  let keep = false;
+  if (/^package-/.test(path.basename(target)) && fs.existsSync(target)) {
+    const inUse = packagesInUse(expand(o.base));
+    keep = inUse.unsure || inUse.kept.has(fs.realpathSync(target));
+  }
+  if (!keep) fs.rmSync(target, { recursive: true, force: true });
   const base = expand(o.base);
   let left = [];
   try {
@@ -443,38 +479,24 @@ console.log(JSON.stringify({ removedBase }));
 /**
  * Removes the release packages in a standard install's base folder that no
  * controller there runs any more: the bootstrap's install, which the
- * controller's own pruning never reaches. Nothing while any controller in it
- * has an update pending, whose guard may go back to one of them, nor while
- * any controller's `current` can't be read.
+ * controller's own pruning never reaches. Nothing while any of them might
+ * still be in use (`packagesInUse`): an update pending, a controller being
+ * installed with no `current` yet, or a `current` that can't be read.
  *
  * Options: `{ base }`.
  */
-export const PRUNE_PACKAGES_SCRIPT = String.raw`${EXPAND}
+export const PRUNE_PACKAGES_SCRIPT = String.raw`${EXPAND}${PACKAGES_IN_USE}
 const o = JSON.parse(process.argv[1]);
 const base = expand(o.base);
-const kept = new Set();
-let pending = false;
-let servers = [];
-try { servers = fs.readdirSync(path.join(base, 'workspace-controllers')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-let unreadable = false;
-for (const server of servers)
-  for (const name of fs.readdirSync(path.join(base, 'workspace-controllers', server))) {
-    const releases = path.join(base, 'workspace-controllers', server, name, 'releases');
-    // current before the marker: an update armed in between is then seen pending.
-    try { kept.add(fs.realpathSync(path.join(releases, 'current'))); }
-    catch (e) { if (e.code !== 'ENOENT') unreadable = true; }
-    if (fs.existsSync(path.join(releases, 'pending-update.json'))) pending = true;
-  }
+const { kept, unsure } = packagesInUse(base);
 const removed = [];
-// A current that can't be read might name any of them: nothing goes.
-if (unreadable) pending = true;
-if (!pending)
+if (!unsure)
   for (const name of fs.readdirSync(base))
     if (/^package-/.test(name) && !kept.has(fs.realpathSync(path.join(base, name)))) {
       fs.rmSync(path.join(base, name), { recursive: true, force: true });
       removed.push(name);
     }
-console.log(JSON.stringify({ pending, removed }));
+console.log(JSON.stringify({ pending: unsure, removed }));
 `;
 
 export const pruneResultSchema = z.object({ pending: z.boolean(), removed: z.array(z.string()) });

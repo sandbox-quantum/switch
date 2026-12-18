@@ -499,3 +499,33 @@ describe('a standard install on the host', () => {
     expect(existsSync(base())).toBe(false);
   });
 });
+
+describe('a standard install on the host, while a controller is being installed', () => {
+  const base = () => join(home, '.local', 'state', 'switch', 'agent-controller', 'server-server-1');
+  const placed = () => join(base(), 'workspace-controllers', 'switch.example', 'workspace-a');
+
+  it('tidies nothing while a controller is enrolled but has no current link yet', async () => {
+    mkdirSync(join(base(), 'package-0.33.4-dev.2'), { recursive: true });
+    mkdirSync(placed(), { recursive: true });
+    expect(pruneResultSchema.parse(await run(PRUNE_PACKAGES_SCRIPT, { base: base() }))).toEqual({
+      pending: true,
+      removed: [],
+    });
+    expect(existsSync(join(base(), 'package-0.33.4-dev.2'))).toBe(true);
+  });
+
+  it('keeps the package a controller in the base runs from when removing an install that did not enroll', async () => {
+    const packageDir = join(base(), 'package-0.33.4-dev.2');
+    mkdirSync(packageDir, { recursive: true });
+    mkdirSync(join(placed(), 'releases'), { recursive: true });
+    symlinkSync(packageDir, join(placed(), 'releases', 'current'));
+    const stopped = await run(
+      STANDARD_STOP_SCRIPT,
+      { unit: null, dataDir: packageDir, base: base(), wipe: true },
+      { PATH: stubSystemctl().path }
+    );
+    expect(stopped).toEqual({ removedBase: false });
+    expect(existsSync(packageDir)).toBe(true);
+    expect(existsSync(placed())).toBe(true);
+  });
+});

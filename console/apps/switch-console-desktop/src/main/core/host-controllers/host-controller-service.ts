@@ -252,7 +252,13 @@ export class HostControllerService {
         : Promise.resolve(null),
       this.deps.movedAgents(sshHost, serverId),
     ]);
-    if (record?.kind === 'standard') await this.tidy(record);
+    // Not while it is being set up: install-service makes `current` (the
+    // script would keep everything then anyway).
+    if (
+      record?.kind === 'standard' &&
+      this.phases.get(key(sshHost, serverId))?.kind !== 'installing'
+    )
+      await this.tidy(record);
     const leftover =
       record?.kind === 'standard' ? await this.deps.records.leftover(sshHost, serverId) : null;
     const id = key(sshHost, serverId);
@@ -561,6 +567,10 @@ export class HostControllerService {
       if (!outcome.ok) throw new Error(`The host could not be enrolled: ${outcome.reason}`);
       if (!outcome.controllerId)
         throw new Error('The controller enrolled, but did not say which controller it is.');
+      if (!posix.isAbsolute(outcome.dataDir))
+        throw new Error(
+          `The controller did not say which folder it enrolled in, so its service can't be named.`
+        );
       enrolled = {
         kind: 'standard',
         sshHost,
@@ -578,10 +588,6 @@ export class HostControllerService {
         enrolledAt: new Date(this.deps.now()).toISOString(),
       };
       await this.deps.records.set(enrolled);
-      if (!posix.isAbsolute(outcome.dataDir))
-        throw new Error(
-          `The controller did not say which folder it enrolled in, so its service can't be named.`
-        );
       this.setPhase(sshHost, serverId, { kind: 'installing', step: 'Starting the controller…' });
       const service = parseLast(
         await shell.script(INSTALL_SERVICE_SCRIPT, [
@@ -590,10 +596,23 @@ export class HostControllerService {
         (value) => installServiceResultSchema.parse(value)
       );
       if (!service.ok) throw new Error(`The service could not be installed: ${service.reason}`);
-      if (service.unit !== enrolled.unit)
+      if (service.unit !== enrolled.unit) {
+        // The unit it really installed goes too; the clean-up below removes the expected one.
+        await shell
+          .script(STANDARD_STOP_SCRIPT, [
+            JSON.stringify({ unit: service.unit, dataDir: null, base, wipe: false }),
+          ])
+          .catch((error: unknown) =>
+            this.deps.log.warn('Could not remove a unit installed under another name', {
+              sshHost,
+              unit: service.unit,
+              error: message(error),
+            })
+          );
         throw new Error(
           `The controller installed its service as ${service.unit}, not the ${enrolled.unit} Console expected.`
         );
+      }
       await this.waitUntilUp(enrolled);
       this.deps.log.info('Installed the standard agent controller on an SSH host', {
         sshHost,
@@ -804,6 +823,12 @@ export class HostControllerService {
       if (left.length === 0) return;
       for (const record of left) await this.disable(sshHost, record.serverId, { force: true });
     }
+    const left = (await this.deps.records.all()).filter((record) => record.sshHost === sshHost);
+    if (left.length)
+      this.deps.log.warn('Gave up removing the controllers on an SSH host being removed', {
+        sshHost,
+        left: left.map((record) => `${record.kind} ${record.serverId}`),
+      });
   }
 
   /** The release the server names, or null, with a server that can't be asked read as naming none. */
@@ -1014,7 +1039,7 @@ export function standardUnitName(dataDir: string): string {
 }
 
 /** The versions a controller release has: `x.y.z` or `x.y.z-<dot-separated identifiers>`. */
-const RELEASE_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
+export const RELEASE_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
 
 /** The CLI a standard install runs, through its releases folder's `current`. */
 function standardCli(dataDir: string): string {
