@@ -472,9 +472,7 @@ def rollout(state: Path, forward: Forward, timeout_s: float) -> int:
     turn_tenant, turn_agent = _start_turn(boxes["ada"], run)
     start = _machine_row(boxes["ada"])["now"]
     _say(turn="started", machine=boxes["ada"], at=start)
-    subprocess.run(
-        [str(Path(__file__).parent / "lane.sh"), "rollout"], check=True
-    )
+    subprocess.run([str(Path(__file__).parent / "lane.sh"), "rollout"], check=True)
     forward.restart()
 
     def spared() -> bool:
