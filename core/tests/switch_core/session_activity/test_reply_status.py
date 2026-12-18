@@ -37,6 +37,7 @@ from .test_publisher import (
 )
 
 SHORT = timedelta(seconds=0.5)
+LEFT = object()
 EYES_ON = (ASKED_POST, "working", True)
 EYES_OFF = (ASKED_POST, "working", False)
 
@@ -48,6 +49,8 @@ class StatusPlatform(RecordingPlatform):
     keeps_stopped_status: bool = True
     statuses: list[tuple[str, TurnActivity | None]] = field(default_factory=list)
     alone: list[tuple[str, str | None]] = field(default_factory=list)
+    # Every draw in order: a status, None for one taken down, or LEFT.
+    draws: list[tuple[str, object]] = field(default_factory=list)
 
     async def post_status(
         self,
@@ -59,12 +62,26 @@ class StatusPlatform(RecordingPlatform):
         ref = f"alone-{len(self.alone) + 1}"
         self.alone.append((ref, thread_root_id))
         self.statuses.append((ref, activity))
+        self.draws.append((ref, activity))
         return ref
 
     async def show_status_on_post(
         self, channel_id: str, message_ref: str, activity: TurnActivity | None
     ) -> None:
         self.statuses.append((message_ref, activity))
+        self.draws.append((message_ref, activity))
+
+    async def leave_status_on_post(
+        self, channel_id: str, message_ref: str, activity: TurnActivity
+    ) -> None:
+        self.draws.append((message_ref, LEFT))
+
+    def left_on(self, ref: str) -> bool:
+        """Whether `ref`'s latest draw left the status behind on it."""
+        return (
+            next((drawn for at, drawn in reversed(self.draws) if at == ref), None)
+            is LEFT
+        )
 
     def status_on(self, ref: str) -> TurnActivity | None:
         return next(
@@ -88,7 +105,7 @@ def platform() -> StatusPlatform:
 
 @pytest.fixture(autouse=True)
 def short_waits(monkeypatch) -> None:
-    monkeypatch.setattr(publisher_module, "MOVE_AFTER", SHORT)
+    monkeypatch.setattr(publisher_module, "LEFT_FOR", SHORT)
 
 
 @pytest.fixture
@@ -172,7 +189,7 @@ async def test_a_turn_has_a_status_of_its_own_from_its_start(
     assert platform.of("post_rich") == []
 
 
-async def test_the_agents_first_post_takes_the_status_once_it_works_on(
+async def test_the_agents_first_post_takes_the_status_at_once(
     service, publisher, platform, bridged, session_factory
 ):
     await _turn(service, bridged.room_id, "running", 1)
@@ -180,19 +197,20 @@ async def test_the_agents_first_post_takes_the_status_once_it_works_on(
     [(ref, _)] = platform.alone
 
     await _agent_posts(session_factory, bridged, publisher, "C:5.1")
-    await asyncio.sleep(0.2)
-    assert platform.status_on("C:5.1") is None
-    assert (ref, None) not in platform.statuses
-    await platform.wait_until(lambda: platform.status_on("C:5.1") is not None)
-    assert (ref, None) in platform.statuses
+    await platform.wait_until(lambda: platform.left_on(ref))
+    assert platform.status_on("C:5.1") is not None
+    # Drawn below before it is left behind above.
+    assert platform.draws.index(("C:5.1", platform.status_on("C:5.1"))) < (
+        platform.draws.index((ref, LEFT))
+    )
+    await platform.wait_until(lambda: (ref, None) in platform.statuses)
     assert len(platform.alone) == 1
     assert platform.sent() == []
 
 
-async def test_a_turn_answered_in_one_post_never_draws_on_the_answer(
-    service, publisher, platform, bridged, session_factory, monkeypatch
+async def test_a_turn_answered_in_one_post_leaves_no_status_on_the_answer(
+    service, publisher, platform, bridged, session_factory
 ):
-    monkeypatch.setattr(publisher_module, "MOVE_AFTER", timedelta(hours=1))
     await _turn(service, bridged.room_id, "running", 1)
     await platform.wait_until(lambda: bool(platform.alone))
     [(ref, _)] = platform.alone
@@ -201,7 +219,8 @@ async def test_a_turn_answered_in_one_post_never_draws_on_the_answer(
     await _turn(service, bridged.room_id, "completed", 2)
     await platform.wait_until(lambda: (ref, None) in platform.statuses)
     await platform.wait_until(lambda: publisher._live_turns == {})
-    assert all(drawn != "C:7.1" for drawn, _ in platform.statuses)
+    await platform.wait_until(lambda: publisher._on_posts == {})
+    assert platform.status_on("C:7.1") is None
 
 
 async def test_a_turn_that_ends_well_with_nothing_said_takes_its_status_down(
@@ -283,35 +302,59 @@ async def test_a_stopped_turn_keeps_its_status(
     assert ("C:6.1", None) not in platform.statuses
 
 
-async def test_the_status_moves_down_only_once_the_agent_works_on(
+async def test_the_status_moves_down_at_once_and_is_left_behind_a_while(
     service, publisher, platform, bridged, session_factory
 ):
     await _turn(service, bridged.room_id, "running", 1)
     await _agent_posts(session_factory, bridged, publisher, "C:1.1")
     await platform.wait_until(lambda: platform.status_on("C:1.1") is not None)
-    drawn = len(platform.statuses)
+    drawn = len(platform.draws)
 
     await _agent_posts(session_factory, bridged, publisher, "C:1.2")
-    await asyncio.sleep(0.2)
-    assert platform.status_on("C:1.2") is None
-    await platform.wait_until(lambda: platform.status_on("C:1.2") is not None)
-    assert platform.statuses[drawn] == ("C:1.1", None)
+    await platform.wait_until(lambda: platform.left_on("C:1.1"))
+    assert platform.draws[drawn][0] == "C:1.2"
+    assert platform.draws[drawn + 1] == ("C:1.1", LEFT)
+    await platform.wait_until(lambda: platform.draws[-1] == ("C:1.1", None))
+    assert platform.status_on("C:1.2") is not None
     assert platform.sent() == []
     assert EYES_OFF not in platform.marks
 
 
-async def test_a_turn_that_ends_well_leaves_no_status_and_no_mark(
+async def test_dismiss_takes_the_statuses_left_behind_down_at_once(
     service, publisher, platform, bridged, session_factory, monkeypatch
+):
+    monkeypatch.setattr(publisher_module, "LEFT_FOR", timedelta(hours=1))
+    await _turn(service, bridged.room_id, "running", 1)
+    await _agent_posts(session_factory, bridged, publisher, "C:3.1")
+    await platform.wait_until(lambda: platform.status_on("C:3.1") is not None)
+    await _agent_posts(session_factory, bridged, publisher, "C:3.2")
+    await platform.wait_until(lambda: platform.status_on("C:3.2") is not None)
+    await _agent_posts(session_factory, bridged, publisher, "C:3.3")
+    await platform.wait_until(lambda: platform.left_on("C:3.2"))
+    await asyncio.sleep(0.2)
+    assert platform.left_on("C:3.1")
+
+    publisher.dismiss_left(bridged.channel_id)
+    await platform.wait_until(
+        lambda: not platform.left_on("C:3.1") and not platform.left_on("C:3.2")
+    )
+    assert platform.status_on("C:3.1") is None
+    assert platform.status_on("C:3.2") is None
+    assert platform.status_on("C:3.3") is not None
+
+
+async def test_a_turn_that_ends_well_leaves_no_status_and_no_mark(
+    service, publisher, platform, bridged, session_factory
 ):
     await _turn(service, bridged.room_id, "running", 1)
     await _agent_posts(session_factory, bridged, publisher, "C:2.1")
     await platform.wait_until(lambda: platform.status_on("C:2.1") is not None)
-    monkeypatch.setattr(publisher_module, "MOVE_AFTER", timedelta(hours=1))
     await _agent_posts(session_factory, bridged, publisher, "C:2.2")
     await _turn(service, bridged.room_id, "completed", 2)
 
     await platform.wait_until(lambda: EYES_OFF in platform.marks)
     await platform.wait_until(lambda: publisher._live_turns == {})
+    await platform.wait_until(lambda: publisher._on_posts == {})
     assert platform.status_on("C:2.1") is None
     assert platform.status_on("C:2.2") is None
     assert all(

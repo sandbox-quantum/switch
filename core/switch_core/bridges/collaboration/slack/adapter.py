@@ -88,6 +88,7 @@ from switch_core.bridges.collaboration.session.renderers.slack import (
     render_activity_plan,
     render_activity_stream,
     render_attention,
+    render_left_status,
     render_request,
     render_turn_with_request,
     ticked_positions,
@@ -2026,6 +2027,53 @@ class SlackAdapter(PlatformAdapter):
             ]
             blocks = body + self._status_plan(activity).blocks
         await self._write_blocks(channel_id, message_ref, text, blocks, {})
+
+    async def send_message_with_status(
+        self,
+        channel_id: str,
+        sender_name: str,
+        content: str,
+        thread_root_id: str | None,
+        activity: TurnActivity,
+    ) -> tuple[str | None, bool]:
+        thread_ts = self._reply_thread_ts(channel_id, thread_root_id, False)
+        if len(content) > _SECTION_TEXT_MAX:
+            ref = await self.send_message(channel_id, sender_name, content, thread_ts)
+            return ref, False
+        body = [{"type": "section", "text": {"type": "mrkdwn", "text": content}}]
+        plan = self._status_plan(activity)
+        ref = await self.post_blocks(
+            channel_id,
+            sender_name,
+            content,
+            body + plan.blocks,
+            thread_ts,
+            reply_broadcast=False,
+        )
+        self._remember_post_before_status(ref, (content, body))
+        return ref, True
+
+    async def leave_status_on_post(
+        self, channel_id: str, message_ref: str, activity: TurnActivity
+    ) -> None:
+        left = render_left_status(
+            activity.items,
+            activity.turn,
+            elapsed_seconds=activity.elapsed_seconds,
+            finished_order=activity.finished_order,
+            step_seconds=activity.step_seconds,
+        )
+        before = await self._post_before_status(channel_id, message_ref)
+        if before is None:
+            await self._write_blocks(
+                channel_id, message_ref, left.text, left.blocks, {}
+            )
+            return
+        text, blocks = before
+        body = blocks or [
+            {"type": "section", "text": {"type": "mrkdwn", "text": text[:3000]}}
+        ]
+        await self._write_blocks(channel_id, message_ref, text, body + left.blocks, {})
 
     async def _post_before_status(
         self, channel_id: str, message_ref: str

@@ -11,16 +11,17 @@ The conversation is where the person asked: anywhere in the channel, a new
 thread included, for a message at the channel root, and that thread for a
 message in a thread.
 
-The status moves down to a newer post only once the agent has kept working a
-few seconds after it, so a burst of posts does not drag it along, and an
-answer the agent ends its turn on takes it at once.
+The status moves down to each newer post as soon as it is posted. The post it
+leaves keeps it as it stood, under a header saying it went on below, never
+redrawn, and with Dismiss in place of the stop control, so nothing above the
+new post changes height as it arrives. Those left behind come down together
+`LEFT_FOR` after the agent's latest post, or at once when someone presses
+Dismiss on any of them.
 
 A turn has a status from its start: until the agent posts, the status is a
 post of its own in the agent's name, with no words. The agent's first post
-takes the status as any newer post does, once the agent has kept working after
-it, and the post that carried it is then deleted. A turn that ends well before
-that, as one answered in a single post does, has that post deleted and nothing
-drawn on the answer. A turn waiting on a question or approval before the
+takes the status as any newer post does, and the post that carried it is left
+behind like any other, then deleted. A turn waiting on a question or approval before the
 agent has posted gets none: the card is there to see. Nothing is posted for
 the agent when a message is steered into its turn.
 """
@@ -40,9 +41,9 @@ from switch_core.db.models import AgentSessionActivityItem, BridgeMessageMap, Me
 #: platform: the asking message's marker already says the agent is on it.
 HOST_SESSION_STARTING_LINE = "Starting a session to handle this — one moment."
 
-#: How long the agent has to keep working after a post before the status moves
-#: down to it.
-MOVE_AFTER = timedelta(seconds=3)
+#: How long after the agent's latest post the statuses left behind on its
+#: earlier posts come down.
+LEFT_FOR = timedelta(seconds=10)
 
 #: How long after a turn's end was recorded a post still counts as its own:
 #: the post can reach the platform a moment after the host reports the end.

@@ -116,7 +116,8 @@ from switch_core.session_activity.cards import (
 )
 from switch_core.session_activity.listener import AgentSessionActivityListener, Change
 from switch_core.session_activity.reply_status import (
-    MOVE_AFTER,
+    LEFT_FOR,
+    Reply,
     asked_at_root,
     latest_reply,
 )
@@ -262,6 +263,25 @@ class _OnPosts:
     # The post made to carry its status alone, while the agent has posted
     # nothing.
     alone: str | None = None
+    # Earlier posts still carrying the status as it was when the agent posted
+    # again (`leave_status_on_post`), until `LEFT_FOR` after its latest post.
+    left: list[str] = field(default_factory=list)
+    # Someone pressed Dismiss on one of those: they come down at once.
+    dismissed: bool = False
+    # Posts the status moved off when a new post was sent carrying it
+    # (`took_status`), still to be left behind.
+    to_leave: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class StatusForPost:
+    """A live turn's status, to be sent in the same post as the agent's next
+    words in its conversation (`status_for_post`)."""
+
+    key: tuple[str, ...]
+    activity: TurnActivity
+    state: str
+    at_work: tuple[int, bool]
 
 
 class _ThreadNotMappedYet(Exception):
@@ -1600,34 +1620,8 @@ class AgentSessionActivityPublisher:
         await self._marks(key, marked, view, target, waiting_behind=bool(unended))
         await self._steered_marks(key, view, target, steered_refs, steered_marks)
 
-        interrupt_turn_id = None if view.ended else running
         elapsed = view.elapsed_seconds(now)
-        awaiting: Literal["approval", "answer"] | None = (
-            "approval"
-            if "approval" in open_kinds
-            else "answer"
-            if "questions" in open_kinds
-            else None
-        )
-        activity = TurnActivity(
-            view.items,
-            view.turn,
-            elapsed,
-            interrupt_turn_id=interrupt_turn_id,
-            awaiting=awaiting,
-            finished_order=view.finished_order,
-            step_seconds=view.step_seconds(now),
-        )
-        shown = status_state(
-            view,
-            elapsed_seconds=elapsed,
-            interrupt_turn_id=interrupt_turn_id,
-            clock_redraws=self._adapter.redraws_for_elapsed_time,
-            clock_seconds=self._adapter.clock_redraw_seconds,
-            clock_until=self._adapter.clock_redraws_for_seconds,
-            closed_by_platform=False,
-            awaiting=awaiting,
-        )
+        activity, shown = self._on_posts_activity(view, now, running, open_kinds)
         drawn = self._remembered(key)
         if (
             view.turn.status == "running"
@@ -1644,19 +1638,6 @@ class AgentSessionActivityPublisher:
             drawn.status_state = f"{drawing.alone}|{shown}"
 
         anchor = reply.ref if reply is not None else drawing.alone
-        if (
-            reply is not None
-            and anchor == reply.ref
-            and drawing.drawn_on not in (None, anchor)
-            and not view.ended
-            and now - reply.sent_at < MOVE_AFTER
-        ):
-            # The agent may follow it with another at once: the status stays
-            # where it is until the agent has worked on past this one.
-            anchor = drawing.drawn_on
-            self._enqueue_later(
-                key, (MOVE_AFTER - (now - reply.sent_at)).total_seconds() + 0.2, _NOW
-            )
         if anchor is None:
             if view.ended and not view.in_background:
                 if marked.mark is None:
@@ -1687,19 +1668,14 @@ class AgentSessionActivityPublisher:
                 )
                 if stored is not None:
                     stored.external_post_id = anchor
+        # The status moves down to the new post, and the old one keeps it as
+        # it stood, so nothing above the new post changes height as it
+        # arrives (`_clear_left` takes it down later, all at once).
         previous = drawing.drawn_on
+        leave, drawing.to_leave = drawing.to_leave, []
         if previous is not None and previous != anchor:
+            leave.append(previous)
             drawing.drawn_on = None
-            try:
-                await self._adapter.show_status_on_post(channel, previous, None)
-            except Exception:
-                logger.warning(
-                    "Could not take turn %s's status off %s in %s; it stays there.",
-                    turn_id,
-                    previous,
-                    channel,
-                    exc_info=True,
-                )
             if previous == drawing.alone:
                 drawing.alone = None
 
@@ -1719,18 +1695,166 @@ class AgentSessionActivityPublisher:
                 self._enqueue_later(key, wait, _SOON)
             else:
                 await self._adapter.show_status_on_post(channel, anchor, activity)
-                drawn.status_state = state
-                drawn.redrawn_at = datetime.now(UTC)
-                drawn.at_work = at_work
-                drawing.drawn_on = anchor
+                # Unless a post sent meanwhile took the status from it
+                # (`took_status`): that post is where it is now.
+                if anchor not in drawing.to_leave:
+                    drawn.status_state = state
+                    drawn.redrawn_at = datetime.now(UTC)
+                    drawn.at_work = at_work
+                    drawing.drawn_on = anchor
                 if settled:
                     await self._stamp_drawn(post)
+        for ref in dict.fromkeys(leave):
+            if ref in drawing.left:
+                continue
+            try:
+                await self._adapter.leave_status_on_post(channel, ref, activity)
+                drawing.left.append(ref)
+            except Exception:
+                logger.warning(
+                    "Could not leave turn %s's status behind on %s in %s; it "
+                    "shows as last drawn.",
+                    turn_id,
+                    ref,
+                    channel,
+                    exc_info=True,
+                )
+        await self._clear_left(key, drawing, reply, now)
         if settled:
             self._live_turns.pop(key, None)
-            self._on_posts.pop(key, None)
+            if not drawing.left:
+                self._on_posts.pop(key, None)
         else:
             self._live_turns[key] = agent_id
             drawn.clock_due = self._redraw_due(drawn, elapsed)
+
+    def _on_posts_activity(
+        self,
+        view: TurnView,
+        now: datetime,
+        running: str | None,
+        open_kinds: set[str],
+    ) -> tuple[TurnActivity, str]:
+        """What a status on the agent's posts draws, and the state it is
+        redrawn on a change of."""
+        interrupt_turn_id = None if view.ended else running
+        elapsed = view.elapsed_seconds(now)
+        awaiting: Literal["approval", "answer"] | None = (
+            "approval"
+            if "approval" in open_kinds
+            else "answer"
+            if "questions" in open_kinds
+            else None
+        )
+        activity = TurnActivity(
+            view.items,
+            view.turn,
+            elapsed,
+            interrupt_turn_id=interrupt_turn_id,
+            awaiting=awaiting,
+            finished_order=view.finished_order,
+            step_seconds=view.step_seconds(now),
+        )
+        shown = status_state(
+            view,
+            elapsed_seconds=elapsed,
+            interrupt_turn_id=interrupt_turn_id,
+            clock_redraws=self._adapter.redraws_for_elapsed_time,
+            clock_seconds=self._adapter.clock_redraw_seconds,
+            clock_until=self._adapter.clock_redraws_for_seconds,
+            closed_by_platform=False,
+            awaiting=awaiting,
+        )
+        return activity, shown
+
+    async def status_for_post(
+        self, channel_id: str, agent_id: str, thread_event_id: str | None
+    ) -> StatusForPost | None:
+        """The status of the agent's running turn in this conversation, for
+        the post the bridge is about to send there to carry from the start;
+        None where there is none to carry."""
+        if not self._on_replies:
+            return None
+        for key, drawing in list(self._on_posts.items()):
+            if drawing.channel_id != channel_id or key[1] != agent_id:
+                continue
+            _, _, session_id, turn_id = key
+            async with tenant_session(self._sessions, self._tenant_id) as db:
+                view = turn_view(
+                    await self._activity.turn(db, agent_id, session_id, turn_id)
+                )
+                if view is None or view.ended:
+                    continue
+                if not asked_at_root(view.row) and view.row.thread_id != (
+                    thread_event_id
+                ):
+                    continue
+                running = await self._running_turn(db, agent_id, session_id)
+                open_kinds = await self._approvals.open_kinds_for_turn(
+                    db, agent_id, session_id, turn_id
+                )
+                now: datetime = (await db.execute(select(func.now()))).scalar_one()
+                db.expunge_all()
+            activity, shown = self._on_posts_activity(view, now, running, open_kinds)
+            return StatusForPost(
+                key=key,
+                activity=activity,
+                state=shown,
+                at_work=self._adapter.at_work(activity),
+            )
+        return None
+
+    def took_status(self, status: StatusForPost, ref: str) -> None:
+        """The post at `ref` was sent carrying `status`: it is where the
+        status is drawn now, and the post that had it is left behind."""
+        drawing = self._on_posts.get(status.key)
+        if drawing is None:
+            return
+        old = drawing.drawn_on
+        if old is not None and old != ref:
+            drawing.to_leave.append(old)
+            if old == drawing.alone:
+                drawing.alone = None
+        drawing.drawn_on = ref
+        drawn = self._remembered(status.key)
+        drawn.status_state = f"{ref}|{status.state}"
+        drawn.redrawn_at = datetime.now(UTC)
+        drawn.at_work = status.at_work
+        self._enqueue(status.key, _NOW)
+
+    async def _clear_left(
+        self, key: _Key, drawing: _OnPosts, reply: Reply | None, now: datetime
+    ) -> None:
+        """Take down every status the turn left behind on earlier posts, all
+        at once, when someone dismissed them or `LEFT_FOR` after the agent's
+        latest post; until then, come back when that is due."""
+        if not drawing.left:
+            return
+        if not drawing.dismissed and reply is not None:
+            wait = (reply.sent_at + LEFT_FOR - now).total_seconds()
+            if wait > 0:
+                self._enqueue_later(key, wait + 0.2, _SOON)
+                return
+        for ref in drawing.left:
+            try:
+                await self._adapter.show_status_on_post(drawing.channel_id, ref, None)
+            except Exception:
+                logger.warning(
+                    "Could not take a status left behind off %s in %s; it stays there.",
+                    ref,
+                    drawing.channel_id,
+                    exc_info=True,
+                )
+        drawing.left.clear()
+        drawing.dismissed = False
+
+    def dismiss_left(self, channel_id: str) -> None:
+        """Someone pressed Dismiss on a status left behind in `channel_id`:
+        every one there comes down now."""
+        for key, drawing in list(self._on_posts.items()):
+            if drawing.channel_id == channel_id and drawing.left:
+                drawing.dismissed = True
+                self._enqueue(key, _NOW)
 
     def _spacing_left(self, drawn: _TurnDrawn, at_work: tuple[int, bool]) -> float:
         """Seconds a redraw of a status on an agent's post must still wait

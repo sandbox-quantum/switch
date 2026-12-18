@@ -107,7 +107,10 @@ from switch_core.bridges.collaboration.models import (
     readable_size,
 )
 from switch_core.bridges.collaboration.session.refusal import InboundActor, Refused
-from switch_core.bridges.collaboration.session.renderers import INTERRUPT_ACTION
+from switch_core.bridges.collaboration.session.renderers import (
+    DISMISS_ACTION,
+    INTERRUPT_ACTION,
+)
 from switch_core.chat_account_links import (
     ACCOUNT_COMMANDS,
     CODE_REFUSED,
@@ -205,6 +208,7 @@ from switch_core.session_activity.bridge_answers import ApprovalAnswers
 from switch_core.session_activity.listener import AgentSessionActivityListener
 from switch_core.session_activity.publisher import (
     AgentSessionActivityPublisher,
+    StatusForPost,
 )
 from switch_core.session_activity.service import (
     AgentSessionActivityService,
@@ -5356,6 +5360,10 @@ class CollaborationCore:
         if interaction.action_id == INTERRUPT_ACTION:
             await self._handle_stop_press(interaction)
             return
+        if interaction.action_id == DISMISS_ACTION:
+            if self._activity_publisher is not None:
+                self._activity_publisher.dismiss_left(interaction.channel_id)
+            return
         if interaction.action_id == ANSWER_ACTION:
             await self._press_secret_answer(interaction)
             return
@@ -7199,13 +7207,26 @@ class CollaborationCore:
             else:
                 self._relay_got_through(channel_id, "card", card_ref)
                 return card_ref
-        message_ref = await self._adapter.send_message(
-            channel_id,
-            sender_name,
-            text,
-            thread_root_id=thread_root_ref,
-            room_wide_mention=room_wide,
+        status = (
+            None
+            if room_wide or card_refused is not None
+            else await self._status_for_post(channel_id, event)
         )
+        if status is None:
+            message_ref = await self._adapter.send_message(
+                channel_id,
+                sender_name,
+                text,
+                thread_root_id=thread_root_ref,
+                room_wide_mention=room_wide,
+            )
+        else:
+            message_ref, carried = await self._adapter.send_message_with_status(
+                channel_id, sender_name, text, thread_root_ref, status.activity
+            )
+            if carried and message_ref is not None:
+                assert self._activity_publisher is not None
+                self._activity_publisher.took_status(status, message_ref)
         if card_refused is not None:
             await self._tell_room_relay_failed(
                 channel_id,
@@ -8135,6 +8156,41 @@ class CollaborationCore:
         self._relay_failures_told = frozenset(
             told for told in self._relay_failures_told if told[:2] != (channel_id, what)
         )
+
+    async def _status_for_post(
+        self, channel_id: str, event: TransportMessage
+    ) -> StatusForPost | None:
+        """The status an agent's post is to carry from the start, where the
+        platform draws one under the agent's posts and its turn here runs."""
+        publisher = self._activity_publisher
+        if publisher is None or not self._adapter.draws_status_on_posts:
+            return None
+        rooms = self._channel_to_room.get(channel_id)
+        if rooms is None:
+            return None
+        tenant_id = await self._room_tenant(rooms[0])
+        agent_id = await self._agent_id_of(tenant_id, event.sender)
+        if agent_id is None:
+            return None
+        relates = event.content.get("m.relates_to")
+        thread_event_id = (
+            relates.get("event_id")
+            if isinstance(relates, dict) and relates.get("rel_type") == "m.thread"
+            else None
+        )
+        try:
+            return await publisher.status_for_post(
+                channel_id, agent_id, thread_event_id
+            )
+        except Exception:
+            logger.warning(
+                "[BRIDGE-OUT] could not read the status for %s's post in %s; it "
+                "is sent without, and the status is drawn on it after",
+                agent_id,
+                channel_id,
+                exc_info=True,
+            )
+            return None
 
     async def _agent_id_of(self, tenant_id: str, transport_user_id: str) -> str | None:
         """The agent a room participant is, or None for anyone else."""

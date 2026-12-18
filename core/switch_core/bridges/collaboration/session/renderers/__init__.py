@@ -317,6 +317,11 @@ INTERRUPT_ACTION = "switch:turn-interrupt"
 # queue and needs no resume, and only `session.stop` does otherwise.
 INTERRUPT_LABEL = "Stop current work"
 
+# The control on a status left behind on an earlier post once the agent
+# posted again: it takes every status left behind in the channel down, at
+# once, rather than the reader waiting for them to go on their own.
+DISMISS_ACTION = "switch:status-dismiss"
+
 # Said on a queued turn's message, where the control stops something other than
 # what the reader is looking at. Without it the button reads as a cancel.
 INTERRUPT_QUEUED_NOTE = (

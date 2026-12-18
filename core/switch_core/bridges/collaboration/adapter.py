@@ -2090,6 +2090,33 @@ class PlatformAdapter(ABC):
             f"{self.platform_name} does not draw a turn's status on an agent's post"
         )
 
+    async def send_message_with_status(
+        self,
+        channel_id: str,
+        sender_name: str,
+        content: str,
+        thread_root_id: str | None,
+        activity: TurnActivity,
+    ) -> tuple[str | None, bool]:
+        """`send_message`, with the turn's status drawn under it in the same
+        post, so it never arrives bare and then grows. Returns the ref, and
+        whether the status went with it: a post too long to carry it goes
+        without. Only where `draws_status_on_posts`."""
+        raise NotImplementedError(
+            f"{self.platform_name} does not draw a turn's status on an agent's post"
+        )
+
+    async def leave_status_on_post(
+        self, channel_id: str, message_ref: str, activity: TurnActivity
+    ) -> None:
+        """Redraw the status on a post the turn's status has moved on from, as
+        one left behind: as it stood, no longer updated, with a control that
+        dismisses it. `show_status_on_post` with None takes it down. Only where
+        `draws_status_on_posts`."""
+        raise NotImplementedError(
+            f"{self.platform_name} does not draw a turn's status on an agent's post"
+        )
+
     async def update_rich(
         self,
         channel_id: str,
