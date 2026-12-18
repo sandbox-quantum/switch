@@ -127,6 +127,18 @@ export function fittingBoxLogins(
 }
 
 /**
+ * The box model login a provider moves to once its own login is taken off
+ * the box: the first that fits it with no login of its own, as the box picks
+ * one. Null where none fits, so its agents stop until it is given a login.
+ */
+export function boxLoginTakeover(
+  support: ProviderSupport,
+  logins: readonly BoxModelLogin[]
+): ModelProvider | null {
+  return boxLoginInUse(fittingBoxLogins(support, logins, false));
+}
+
+/**
  * What a box last reported of a provider, as far as box model logins go:
  * whether it is signed in, and the model provider whose box model login it
  * runs on (the controller's `box_model_login`), set where that is its login,
@@ -193,6 +205,18 @@ export function boxLoginNote(provider: ModelProvider, failed = false): string {
 }
 
 /**
+ * What the AI providers table says of where the sign-in of a provider on a
+ * box model login comes from: a label short enough for its column, with
+ * `boxLoginNote`'s words as its hover title.
+ */
+export function boxLoginSource(provider: ModelProvider): { source: string; sourceDetail: string } {
+  return {
+    source: `Box's ${modelProviderLabel(provider)} login`,
+    sourceDetail: boxLoginNote(provider),
+  };
+}
+
+/**
  * What a New agent card says of the box model login a provider uses (`used`):
  * that it uses it, once the box reported the provider installed and signed
  * in, or that it didn't work, where the box reported that. Null otherwise,
@@ -205,6 +229,17 @@ export function boxLoginCardNote(
   if (!used) return null;
   if (boxLoginFailed(used, report)) return boxLoginNote(used, true);
   return report?.signedIn && report.installed !== false ? boxLoginNote(used) : null;
+}
+
+/**
+ * What a model field says where Switch lists no models for it, as on the web,
+ * which reads none from a machine: to enter one, and, where the provider uses
+ * a box model login (`used`), that the box lists none for that login.
+ */
+export function unlistedModelsNote(machineName: string, used: ModelProvider | null): string {
+  return used
+    ? `Enter a model ID; ${machineName} doesn't list models for the box's ${modelProviderLabel(used)} login.`
+    : `Enter a model alias or ID; Switch doesn't list ${machineName}'s models here, so it isn't checked.`;
 }
 
 /**

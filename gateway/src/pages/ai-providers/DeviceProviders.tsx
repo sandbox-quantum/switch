@@ -14,7 +14,8 @@ import {
   type BoxLoginReport,
   type BoxModelLogin,
   boxLoginInUse,
-  boxLoginNote,
+  boxLoginSource,
+  boxLoginTakeover,
   boxModelLogins,
   boxModelLoginsOffered,
   boxModelLoginNote,
@@ -160,9 +161,8 @@ export function providerRows(
       installed: report.installed,
       version: report.version,
       signIn: signIn(report, signedInWarnings),
-      source: onBoxLogin
-        ? boxLoginNote(boxLogin)
-        : report.installed && report.auth === "ok" && report.auth_source
+      source:
+        report.installed && report.auth === "ok" && report.auth_source
           ? report.auth_source === "sealed"
             ? "Given through Switch"
             : "On the device"
@@ -170,6 +170,7 @@ export function providerRows(
       ...(report.installed && report.auth === "ok" && report.auth_source === "local" && !keptOnDevice
         ? { sourceDetail: localSignInDetail(deviceName(device)) }
         : {}),
+      ...(onBoxLogin ? boxLoginSource(boxLogin) : {}),
       checked: report.checked_at
         ? {
             label: formatRelative(report.checked_at),
@@ -188,6 +189,8 @@ export function providerRows(
       // Not installed too: a CLI installed since is found at once rather than at the next check.
       canRecheck: true,
       canRemove: given.includes(report.provider) || (report.installed && keptOnDevice),
+      // Its own login removed, a box login that fits takes over.
+      takeover: cloud ? boxLoginTakeover(can, boxLogins) : null,
       removesGivenOnly: given.includes(report.provider) && keptOnDevice,
     };
   });

@@ -70,21 +70,26 @@ export type CreateAgentParams = {
 };
 
 /**
- * The permission settings a new agent on `providerId` starts with, wherever it
- * runs. Auto mode is on where it is the provider's own review, and off where
- * nothing would review an action in it (OpenCode, Factory Droid) or the
- * provider has no auto mode (`supportsAutoMode`): the agent asks its owner
- * instead. Bypass is off but on Cursor (`newAgentAutoApprove`), which has no
- * auto mode. All three come from the provider's runtime in
+ * The permission settings a new agent on `providerId` starts with, on a
+ * Switch Cloud machine when `cloud`. Auto mode is on where it is the
+ * provider's own review, and off where nothing would review an action in it
+ * (OpenCode, Factory Droid) or the provider has no auto mode
+ * (`supportsAutoMode`): the agent asks its owner instead. Bypass is off but
+ * on Cursor (`newAgentAutoApprove`), which has no auto mode, and on Pi on a
+ * Switch Cloud machine (`newAgentAutoApproveOnCloud`), which has no review
+ * either. All of them come from the provider's runtime in
  * `@switch-console/agent-providers`.
  */
-export function newAgentPermissions(providerId: AgentProviderId): {
+export function newAgentPermissions(
+  providerId: AgentProviderId,
+  { cloud = false }: { cloud?: boolean } = {}
+): {
   autoApprove: boolean;
   autoMode: boolean;
 } {
   const provider = requireProvider(providerId);
   return {
-    autoApprove: provider.newAgentAutoApprove,
+    autoApprove: provider.newAgentAutoApprove || (cloud && provider.newAgentAutoApproveOnCloud),
     autoMode: provider.supportsAutoMode && provider.newAgentAutoMode,
   };
 }

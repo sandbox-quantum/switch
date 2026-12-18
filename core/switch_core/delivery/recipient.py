@@ -26,6 +26,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
+from urllib.parse import quote
 
 from sqlalchemy import select
 
@@ -456,7 +457,13 @@ def _agent_entry(
     return None
 
 
-def _host_gave_up_message(owner_handle: str | None, reason: str) -> str:
+def _agent_page_link(agent_id: str) -> str:
+    """The agent's settings page as a Switch Console link, which the bridges
+    turn into the web page on chat platforms (`rewrite_console_links`)."""
+    return f"[my page](switchdash://open/agent/{quote(agent_id, safe='')}?tab=settings)"
+
+
+def _host_gave_up_message(owner_handle: str | None, reason: str, agent_id: str) -> str:
     """A managed agent whose controller is online but reports its agent host
     failed, so nothing will take the message.
 
@@ -477,7 +484,7 @@ def _host_gave_up_message(owner_handle: str | None, reason: str) -> str:
         )
     return (
         "I can't reply right now. I'm not running on my machine. "
-        f"{owner} can see why in Your Agents in Switch Console. I've kept your "
+        f"{owner} can see why on {_agent_page_link(agent_id)}. I've kept your "
         "message, so there's no need to send it again. I'll answer when I'm back."
     )
 
@@ -1867,7 +1874,7 @@ class AgentRecipient:
         if failure is None:
             return None
         owner = await self.owner_handle_in(session, agent, meta.bridge_id)
-        return _host_gave_up_message(owner, failure)
+        return _host_gave_up_message(owner, failure, self.agent.id)
 
     async def _agent_host_failure(self, controller_id: str) -> str | None:
         """Why this agent's controller last reported its agent host failed (the

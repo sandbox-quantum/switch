@@ -247,6 +247,22 @@ class AgentProvider:
     Switch Console's `newAgentAutoApprove` on the provider's runtime is the
     same, which a test holds this to."""
 
+    new_agent_auto_approve_on_cloud: bool = False
+    """Whether a new agent on it starts with bypass permissions on when it is
+    placed on a Switch Cloud machine and whoever creates it does not say, as
+    `new_agent_auto_approve` does everywhere. Only for a provider with no auto
+    mode (Pi): on a cloud box its agents work in the box's own workspace, while
+    on a person's own computer they keep asking. Switch Console's
+    `newAgentAutoApproveOnCloud` on the provider's runtime is the same, which a
+    test holds this to."""
+
+    steers_mid_turn: bool = False
+    """Whether a message sent while its agent works can reach the running turn
+    (its adapter steers). Where it can't, every such message waits for the
+    turn to end, whatever the agent's `mid_turn_delivery` says, so the setting
+    is not offered as a choice. Switch Console's `steersMidTurn` on the
+    provider's runtime is the same, which a test holds this to."""
+
     variant: ProviderVariant | None = None
     """What it is while the variant's flag is on. Read it through
     `provider_with_flags`, as `offered_providers` does."""
@@ -262,7 +278,9 @@ class AgentProvider:
     `bedrock`), on a machine and on a box."""
 
     def __post_init__(self) -> None:
-        if self.new_agent_auto_approve and self.supports_auto_mode:
+        if (
+            self.new_agent_auto_approve or self.new_agent_auto_approve_on_cloud
+        ) and self.supports_auto_mode:
             raise ValueError(
                 f"{self.id}: only a provider with no auto mode starts new agents "
                 "with bypass on"
@@ -276,6 +294,7 @@ class AgentProvider:
 AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
     AgentProvider(
         id="claude",
+        steers_mid_turn=True,
         label="Claude Code",
         sign_in_command="claude auth login",
         flag=None,
@@ -322,6 +341,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
     ),
     AgentProvider(
         id="codex",
+        steers_mid_turn=True,
         label="Codex",
         sign_in_command="codex login",
         flag=None,
@@ -345,6 +365,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
     ),
     AgentProvider(
         id="opencode",
+        steers_mid_turn=True,
         label="OpenCode",
         sign_in_command="opencode auth login",
         flag=None,
@@ -378,6 +399,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
     ),
     AgentProvider(
         id="antigravity",
+        steers_mid_turn=True,
         label="Antigravity",
         sign_in_command="agy acp --login",
         flag=None,
@@ -498,12 +520,17 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
     ),
     AgentProvider(
         id="pi",
+        steers_mid_turn=True,
         label="Pi",
         # Never Pi's own `/login`: it offers a Claude Pro or Max subscription.
         sign_in_command=None,
         flag=ADDITIONAL_AGENT_PROVIDERS,
         # Pi never asks before a tool runs; only Switch's own gate does.
         supports_auto_mode=False,
+        # With no review to turn on, asking before every command was judged
+        # too much on a Switch Cloud box, where it works in the box's own
+        # workspace; on a person's own computer it keeps asking.
+        new_agent_auto_approve_on_cloud=True,
         # A model provider's key only: never a Claude Free, Pro or Max login.
         login_kinds=("model-key",),
         model_key=ModelKeySupport(
@@ -812,6 +839,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
     ),
     AgentProvider(
         id="junie",
+        steers_mid_turn=True,
         label="Junie",
         sign_in_command="junie",
         flag=ADDITIONAL_AGENT_PROVIDERS,
@@ -1032,11 +1060,16 @@ def new_agent_auto_mode(provider_id: str) -> bool:
     return provider.supports_auto_mode and provider.new_agent_auto_mode
 
 
-def new_agent_auto_approve(provider_id: str) -> bool:
+def new_agent_auto_approve(provider_id: str, cloud: bool = False) -> bool:
     """Whether a new agent on `provider_id` starts with bypass permissions on
-    when its creator does not say (`AgentProvider.new_agent_auto_approve`).
-    Raises UnknownProvider for a provider Switch does not run."""
-    return agent_provider(provider_id).new_agent_auto_approve
+    when its creator does not say (`AgentProvider.new_agent_auto_approve`),
+    or, placed on a Switch Cloud machine (`cloud`),
+    `AgentProvider.new_agent_auto_approve_on_cloud`. Raises UnknownProvider
+    for a provider Switch does not run."""
+    provider = agent_provider(provider_id)
+    return provider.new_agent_auto_approve or (
+        cloud and provider.new_agent_auto_approve_on_cloud
+    )
 
 
 def browser_sign_in_offered(provider_id: str, cloud: bool) -> bool:

@@ -159,10 +159,6 @@ export const NewAgentForm = observer(function NewAgentForm({
   const selectedServer = switchServersStore.servers.find(
     (server) => server.id === selectedServerId
   );
-  // Ahead of `pickState.serverId`, which only catches up a tick later (see the
-  // effect below) — the icon form needs the server as early as possible so its
-  // own privacy check has the least time to run against a stale answer.
-  const form = useConfigureAgentForm(selectedServerId, pickState.providerId);
   // Running in the cloud is offered where the server's flag offers it, and can
   // be chosen only where the server says this workspace can claim a machine:
   // its cloud machine list is null where it cannot, and undefined until read.
@@ -241,6 +237,16 @@ export const NewAgentForm = observer(function NewAgentForm({
     ? (serverMachines?.find((candidate) => candidate.id === machineId) ?? null)
     : null;
   const isRemoteRun = runHost !== LOCAL_RUN_LOCATION && !isCloudRun && !isMachineRun;
+  // Ahead of `pickState.serverId`, which only catches up a tick later (see the
+  // effect below) — the icon form needs the server as early as possible so its
+  // own privacy check has the least time to run against a stale answer. On a
+  // Switch Cloud machine a provider with no review of its own (Pi) starts with
+  // bypass on.
+  const form = useConfigureAgentForm(
+    selectedServerId,
+    pickState.providerId,
+    isCloudRun || !!serverMachine?.cloud
+  );
   // The owner's cloud machine, chosen as a machine and gone offline (asleep, say):
   // said as its machine card says it, rather than as a computer of theirs.
   const offlineCloud =

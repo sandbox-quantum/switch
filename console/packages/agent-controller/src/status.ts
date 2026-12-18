@@ -417,6 +417,21 @@ function notAccepted(status: ProviderStatus, message: string): ProviderStatus {
   };
 }
 
+/**
+ * What a check said of a given login (`said`), as `the <provider> login given
+ * to this machine <verb>`. A box model login's is said as is: the status
+ * names that login (`The box's … login didn't work`).
+ */
+function givenLoginWords(
+  provider: Provider,
+  login: GivenLogin,
+  verb: string,
+  said: string | undefined
+): string {
+  if (login.boxModelLogin && said) return said;
+  return `The ${provider} login given to this machine ${verb}${said ? `: ${said}` : '.'}`;
+}
+
 function loginNotChecked(provider: Provider, checker: string | null): string {
   if (provider === 'opencode')
     return "Couldn't reach OpenCode Go to check this key. It will be checked again.";
@@ -722,6 +737,26 @@ export class ProviderStatuses {
         given = next;
       }
     }
+    // On a box, a provider signs in only with a login Switch gives it (or one
+    // the box keeps, which has no `provider_login_missing` problem): with none
+    // given it is not signed in, whatever its own check could or couldn't tell.
+    // That check can fail to answer (Codex's has a deadline it can run out of
+    // while a box starts, and none runs before the agents container's
+    // launcher links), which is no reason to say a sign-in could not be
+    // checked when there is none to check.
+    if (
+      this.deps.box &&
+      status.auth === 'unknown' &&
+      status.auth_source === null &&
+      problem?.code === 'provider_login_missing'
+    ) {
+      this.deps.log.warn('A provider’s own sign-in check did not answer; none was given', {
+        provider,
+        said: readiness?.message ?? null,
+      });
+      status = { ...status, auth: 'missing', reason: 'provider_login_missing' };
+      delete status.login_helps;
+    }
     // On Switch Cloud nobody can run the CLI's login command, which is what
     // its own check advises: the person signs in from Switch Console.
     if (
@@ -892,16 +927,21 @@ export class ProviderStatuses {
                   ? notChecked
                   : `The sign-in check of the ${provider} login given to this machine did not run.`,
             };
-      } else if (signedIn?.status === 'unauthenticated' && !workedBefore) {
+      } else if (
+        (signedIn?.status === 'unauthenticated' || signedIn?.status === 'unconfigured') &&
+        !workedBefore
+      ) {
+        // Refused before it ever signed in here (a key turned down, or a
+        // model the CLI won't run): not accepted, saying why.
         problem = {
           code: 'login_rejected',
-          message: `The ${provider} login given to this machine was not accepted${signedIn.message ? `: ${signedIn.message}` : '.'}`,
+          message: givenLoginWords(provider, given.login, 'was not accepted', signedIn.message),
         };
         status = notAccepted(status, problem.message);
       } else {
         problem = {
           code: 'provider_login_expired',
-          message: `The ${provider} login given to this machine does not sign in${signedIn?.message ? `: ${signedIn.message}` : '.'}`,
+          message: givenLoginWords(provider, given.login, 'does not sign in', signedIn?.message),
         };
         status = {
           ...status,
@@ -1462,6 +1502,15 @@ export function mapAgentProcess(input: {
     if (!health) return { process: 'starting', attached: false };
     switch (health.state) {
       case 'connected':
+        // Running, but a session of its own could not start: why, for its owner.
+        if (health.startFailure)
+          return {
+            process: 'running',
+            attached: input.relayAttached,
+            since: health.since,
+            reason: health.startFailure.kind === 'no_login' ? 'provider_login_missing' : 'internal',
+            detail: truncate(health.startFailure.detail),
+          };
         return { process: 'running', attached: input.relayAttached, since: health.since };
       case 'connecting':
         return { process: 'starting', attached: false, since: health.since };

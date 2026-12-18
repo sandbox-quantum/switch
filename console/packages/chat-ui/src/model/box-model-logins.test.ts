@@ -6,6 +6,7 @@ import {
   boxLoginNote,
   boxLoginRemoval,
   boxLoginRemovalDescription,
+  boxLoginTakeover,
   boxModelLoginNote,
   boxModelLogins,
   boxModelLoginsOffered,
@@ -16,6 +17,7 @@ import {
   modelProviderOfLogin,
   ownLogins,
   reportedBoxLogin,
+  unlistedModelsNote,
 } from './box-model-logins';
 import type { ModelProvider } from './model-key-login';
 import { noProviderSupport, type ProviderSupport } from './provider-catalogue';
@@ -83,6 +85,23 @@ describe('box model logins', () => {
     expect(boxLoginInUse(['anthropic'], 'amazon-bedrock')).toBe('anthropic');
     expect(boxLoginInUse([])).toBeNull();
     expect(boxLoginNote('anthropic')).toBe("Uses the box's Anthropic login");
+  });
+
+  it('take over a provider whose own login is removed: the first that fits it, else none', () => {
+    const logins = boxModelLogins(listed);
+    expect(boxLoginTakeover(goose, logins)).toBe('anthropic');
+    expect(boxLoginTakeover(qwen, logins)).toBe('amazon-bedrock');
+    expect(boxLoginTakeover(claude, [])).toBeNull();
+    expect(boxLoginTakeover(noProviderSupport('kiro'), logins)).toBeNull();
+  });
+
+  it('say on a model field that Switch lists no models, naming the box login a provider uses', () => {
+    expect(unlistedModelsNote('Switch Cloud', 'amazon-bedrock')).toBe(
+      "Enter a model ID; Switch Cloud doesn't list models for the box's Amazon Bedrock login."
+    );
+    expect(unlistedModelsNote('laptop', null)).toBe(
+      "Enter a model alias or ID; Switch doesn't list laptop's models here, so it isn't checked."
+    );
   });
 
   it('say on removal which providers it signs out, and which move to another', () => {

@@ -233,8 +233,15 @@ describe("AgentSettingsView", () => {
     );
     expect(api.updateAgentDescription).toHaveBeenCalledWith("agent-1", "Writes specs");
     expect(api.updateAgentDisplayName).not.toHaveBeenCalled();
-    expect(onManagedChanged).toHaveBeenCalled();
+    // Once on opening, and again after the save.
+    expect(onManagedChanged.mock.calls.length).toBeGreaterThanOrEqual(2);
     await waitFor(() => expect(screen.queryByText("Unsaved changes")).toBeNull());
+  });
+
+  it("asks again for what the machine reported when opened, so a link from a can't-start message shows why", async () => {
+    renderSettings(detail(), managed());
+    await screen.findByRole("button", { name: "Edit description" });
+    expect(onManagedChanged).toHaveBeenCalledTimes(1);
   });
 
   it("changes the agent's icon from its picture, saved from the bar", async () => {
@@ -303,6 +310,72 @@ describe("AgentSettingsView", () => {
     expect(screen.queryByText(/i-0abc/)).toBeNull();
     expect(
       screen.getByText("Switch Cloud runs every agent as a user of its own, apart from the other agents and the device's controller."),
+    ).toBeTruthy();
+  });
+
+  it("says under the model that Switch lists no models, naming the box login the agent's provider uses", async () => {
+    const onCloud = managed({ controller_id: "box-1", controller_kind: "ec2", controller_name: "i-0abc" });
+    agentsClient.getManagedAgent.mockResolvedValue(onCloud);
+    management.fetchControllers.mockResolvedValue([
+      {
+        id: "box-1",
+        kind: "ec2",
+        state: "online",
+        status: {
+          providers: [
+            {
+              provider: "claude",
+              installed: true,
+              auth: "ok",
+              auth_source: "sealed",
+              box_model_login: "amazon-bedrock",
+            },
+          ],
+        },
+      },
+    ]);
+    const user = userEvent.setup();
+    renderSettings(detail(), onCloud, null);
+    await user.click(await screen.findByRole("button", { name: /^Advanced configuration/ }));
+    expect(
+      await screen.findByText("Enter a model ID; Switch Cloud doesn't list models for the box's Amazon Bedrock login."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Couldn't read/)).toBeNull();
+  });
+
+  it("says why the agent can't start, while it can't, without the room seeing it", async () => {
+    const failing = managed({
+      status: {
+        agent_id: "agent-1",
+        applied_revision: 1,
+        process: "running",
+        attached: true,
+        sessions: { active: 0, ids: [] },
+        restarts_10m: 0,
+        oom_kills: 0,
+        since: "2026-12-17T10:00:00Z",
+        reason: "internal",
+        detail: "Pi names models provider/model; nope is not one.",
+      },
+    });
+    renderSettings(detail(), failing);
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "Can't start: Pi names models provider/model; nope is not one.",
+    );
+  });
+
+  it("says nothing of starting while the agent starts", async () => {
+    renderSettings(detail(), managed());
+    await screen.findByRole("button", { name: /^Advanced configuration/ });
+    expect(screen.queryByText(/Can't start/)).toBeNull();
+  });
+
+  it("says under the model that Switch lists no models of the agent's device", async () => {
+    const user = userEvent.setup();
+    renderSettings(detail(), managed());
+    await user.click(await screen.findByRole("button", { name: /^Advanced configuration/ }));
+    expect(
+      screen.getByText("Enter a model alias or ID; Switch doesn't list laptop's models here, so it isn't checked."),
     ).toBeTruthy();
   });
 

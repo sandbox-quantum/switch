@@ -11,7 +11,8 @@ import {
   type BoxLoginReport,
   type BoxModelLogin,
   boxLoginInUse,
-  boxLoginNote,
+  boxLoginSource,
+  boxLoginTakeover,
   boxModelLogins,
   boxModelLoginsOffered,
   boxModelLoginNote,
@@ -310,12 +311,9 @@ export function providerRow(
     provider.authSource === 'local' &&
     keptOnCloudDevice(providerSupport(provider.provider));
   // The box login the machine reported it runs on, past one it refused; the first that fits until it has.
+  const support = providerSupportOnMachine(machine, provider.provider, flags);
   const boxLogin = boxLoginInUse(
-    fittingBoxLogins(
-      providerSupportOnMachine(machine, provider.provider, flags),
-      boxLogins,
-      given.includes(provider.provider)
-    ),
+    fittingBoxLogins(support, boxLogins, given.includes(provider.provider)),
     null,
     boxLoginReport(provider)
   );
@@ -332,14 +330,14 @@ export function providerRow(
       label: machineHeadline(provider),
       detail: provider.detail,
     },
-    source: onBoxLogin
-      ? boxLoginNote(boxLogin)
-      : installed && provider.ready && provider.authSource
+    source:
+      installed && provider.ready && provider.authSource
         ? signInSource(provider.authSource, machine)
         : null,
     ...(installed && provider.ready && provider.authSource === 'local' && !keptOnDevice
       ? { sourceDetail: localSignInDetail(machine.name) }
       : {}),
+    ...(onBoxLogin ? boxLoginSource(boxLogin) : {}),
     checked: provider.checkedAt
       ? {
           label: agoLabel(provider.checkedAt, now),
@@ -358,6 +356,8 @@ export function providerRow(
     // Not installed too: a CLI installed since is found at once rather than at the next check.
     canRecheck: known !== null,
     canRemove: known !== null && (given.includes(provider.provider) || keptOnDevice),
+    // Its own login removed, a box login that fits takes over.
+    takeover: boxLoginTakeover(support, boxLogins),
     removesGivenOnly: given.includes(provider.provider) && keptOnDevice,
   };
 }
