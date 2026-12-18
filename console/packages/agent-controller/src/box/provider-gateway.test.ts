@@ -655,6 +655,7 @@ describe('xAI, OpenRouter and Groq on a model key', () => {
       [
         ['POST', '/api/v1/chat/completions'],
         ['GET', '/api/v1/models'],
+        ['GET', '/api/v1/models/user'],
       ],
     ],
     [
@@ -709,6 +710,10 @@ describe('xAI, OpenRouter and Groq on a model key', () => {
         ['GET', '/v1/api-key'],
         ['GET', '/api/v1/credits'],
         ['GET', '/api/v1/keys'],
+        ['GET', '/api/v1/models/user'],
+        ['POST', '/api/v1/models/user'],
+        ['GET', '/api/v1/models/user%2f..%2fkeys'],
+        ['GET', '/api/v1/models/other'],
         ['POST', '/openai/v1/batches'],
         ['POST', '/openai/v1/files'],
         ['POST', '/v1/messages'],
@@ -734,8 +739,12 @@ describe('xAI, OpenRouter and Groq on a model key', () => {
     }
   );
 
-  it('passes on OpenRouter’s app attribution, and only to OpenRouter', async () => {
-    const attribution = { 'http-referer': 'https://example.com', 'x-title': 'Switch' };
+  it('passes on OpenRouter’s app attribution and session, and only to OpenRouter', async () => {
+    const attribution = {
+      'http-referer': 'https://example.com',
+      'x-title': 'Switch',
+      'x-session-id': 'session-1',
+    };
     const openrouter = gateway.mint('agent-r', bareKey('openrouter', KEY));
     const groq = gateway.mint('agent-g', bareKey('groq', KEY));
     await call(gateway.endpoint, '/api/v1/chat/completions', {
@@ -747,6 +756,7 @@ describe('xAI, OpenRouter and Groq on a model key', () => {
     expect(upstream.seen[0]!.headers).toMatchObject(attribution);
     expect(upstream.seen[1]!.headers['http-referer']).toBeUndefined();
     expect(upstream.seen[1]!.headers['x-title']).toBeUndefined();
+    expect(upstream.seen[1]!.headers['x-session-id']).toBeUndefined();
   });
 
   it('fronts each only to its own host', () => {

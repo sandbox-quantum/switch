@@ -293,6 +293,13 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
       keyIn: 'authorization',
     },
     { method: 'GET', path: /^\/api\/v1\/models$/, name: 'models', keyIn: 'authorization' },
+    // The models the key's account may use, which Pi asks for with the key.
+    {
+      method: 'GET',
+      path: /^\/api\/v1\/models\/user$/,
+      name: 'models_user',
+      keyIn: 'authorization',
+    },
     // OpenRouter's Anthropic-shaped API, which takes the key as a bearer
     // token. Pi calls it with its one OpenRouter base URL (`…/api/v1`) and
     // the Anthropic SDK's own `/v1/messages` after it.
@@ -498,13 +505,15 @@ const REQUEST_HEADERS: Record<GatewayProvider, ReadonlySet<string>> = {
   'opencode-go': new Set([...COMMON_REQUEST, 'anthropic-version', 'anthropic-beta']),
   xai: new Set(COMMON_REQUEST),
   // OpenRouter's app attribution (the app's site, name and categories), nothing
-  // about an account; and the Anthropic SDK's version and features, for its
-  // Anthropic-shaped route.
+  // about an account; the session a call belongs to (Pi's `x-session-id`),
+  // which OpenRouter groups a session's calls by; and the Anthropic SDK's
+  // version and features, for its Anthropic-shaped route.
   openrouter: new Set([
     ...COMMON_REQUEST,
     'http-referer',
     'x-title',
     'x-openrouter-categories',
+    'x-session-id',
     'anthropic-version',
     'anthropic-beta',
   ]),
