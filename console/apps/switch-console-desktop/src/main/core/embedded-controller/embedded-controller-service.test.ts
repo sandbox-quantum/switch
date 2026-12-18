@@ -261,6 +261,7 @@ describe('EmbeddedControllerService', () => {
       HOME: '/home/someone',
       ELECTRON_RUN_AS_NODE: '1',
       SWITCH_CONTROLLER_LOG_LEVEL: 'info',
+      SWITCH_LOCAL_APPS_MCP_FILE: join(base, 'local-apps-mcp.json'),
     });
     await waitFor(() => call.child.stdin.writableEnded, 'stdin closed');
     // With the keypair logins given to this computer are sealed to, kept beside the credential.

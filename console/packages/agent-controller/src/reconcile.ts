@@ -16,6 +16,7 @@ import {
   unallowedDirectory,
 } from './device-policy';
 import { ReasonedError } from './errors';
+import type { LocalAppMcpServers } from './local-apps-mcp';
 import { errorCode, errorMessage, type Logger } from './log';
 import { MODEL_LOGIN_FIELD } from './model-logins';
 import { expandHome, insideDataDir } from './paths';
@@ -482,6 +483,11 @@ export type ReconcileDeps = {
    * one. Absent, logins go in the environment as they are.
    */
   gatewayEnv?: (agentId: string, login: GivenLogin) => Promise<GatewayCli | null>;
+  /**
+   * The local-app broker's MCP servers for `agentId`, when this controller
+   * runs beside Console's broker; absent, sessions get no local-app tools.
+   */
+  localAppMcp?: (agentId: string) => Promise<LocalAppMcpServers | undefined>;
   /** The agent is no longer assigned here: the relay stops accepting its token. */
   forgetAgent: (agentId: string) => void;
   binaryPath: (provider: Provider) => Promise<string | null>;
@@ -544,6 +550,7 @@ export async function startAgent(
       cwd,
       credentialsPath: deps.runtime.credentialsPath(agentId, provider),
       binaryPath,
+      localAppMcp: await deps.localAppMcp?.(agentId),
     });
     // What the CLI keeps once per machine that must stay this agent's own
     // (Qwen Code's saved memory): folders under the agent's state root.
