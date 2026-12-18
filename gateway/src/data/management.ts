@@ -128,6 +128,8 @@ export interface StatusReport {
     assignment_revision: number;
     /** Who moves it onto another release; absent from older controllers. */
     updated_by?: "self" | "console";
+    /** What it can do (`agent.secrets`, …); absent from older controllers. */
+    features?: string[];
   };
   machine: {
     platform: Platform;

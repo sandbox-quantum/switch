@@ -17,7 +17,7 @@ from typing import Any
 #: Stored in the published view's `private_metadata`. Slack sends the view a
 #: person last saw with every `app_home_opened`, so a view carrying this
 #: version is left as it is; bump it when the view below changes.
-HOME_VIEW_VERSION = "switch-home:1"
+HOME_VIEW_VERSION = "switch-home:2"
 
 DOCS_SLACK_APP_URL = (
     "https://docs.switchagents.ai/switch-rooms/deploy/messaging-apps/slack-app"
@@ -40,9 +40,10 @@ def _link_button(text: str, url: str, action_id: str) -> dict[str, Any]:
     }
 
 
-def home_view(bot_user_id: str) -> dict[str, Any]:
+def home_view(bot_user_id: str, command_prefix: str) -> dict[str, Any]:
     """The Home tab, for a bot whose Slack user id is `bot_user_id`."""
     bot = f"<@{bot_user_id}>"
+    cmd = f"/{command_prefix}"
     return {
         "type": "home",
         "private_metadata": HOME_VIEW_VERSION,
@@ -63,8 +64,8 @@ def home_view(bot_user_id: str) -> dict[str, Any]:
             ),
             _section(
                 "*2. Bring in an agent*\n"
-                "`/invite-agent @agent-name` adds one. "
-                "`/list-switch-agents` shows every agent you can add."
+                f"`{cmd}invite-agent @agent-name` adds one. "
+                f"`{cmd}list-switch-agents` shows every agent you can add."
             ),
             _section(
                 "*3. Talk to it*\n"
@@ -76,12 +77,12 @@ def home_view(bot_user_id: str) -> dict[str, Any]:
             {"type": "divider"},
             _section(
                 "*Handy commands*\n"
-                "`/help` every command · `/list-agents` who is in the room · "
-                "`/agents-status` who is busy · `/interrupt @agent` stop a turn"
+                f"`{cmd}help` every command · `{cmd}list-agents` who is in the room · "
+                f"`{cmd}agents-status` who is busy · `{cmd}interrupt @agent` stop a turn"
             ),
             _section(
                 "*Agent not answering?*\n"
-                "Check it is in the room with `/list-agents`. Some agents only "
+                f"Check it is in the room with `{cmd}list-agents`. Some agents only "
                 "answer their owner, so link your Slack account to Switch."
             ),
             {

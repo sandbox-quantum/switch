@@ -46,9 +46,7 @@ ANSWER_ACTION = f"{UI_ACTION_PREFIX}{ANSWER_BUTTON}"
 AGENT_SECRETS_FEATURE = "agent.secrets"
 # Console's words for the same refusal (`CANNOT_DELIVER_SECRETS` in its controller.ts).
 CANNOT_DELIVER_SECRETS = (
-    "This machine cannot deliver secrets yet: it runs agents as separate users "
-    "(cloud machines included). A controller older than agent secrets does not "
-    "say it can either; update it."
+    "This machine's agent controller is too old to deliver secrets; update it."
 )
 GONE = "This request was already answered, or it lapsed."
 DELIVERIES = {"env": "an environment variable", "file": "a file"}

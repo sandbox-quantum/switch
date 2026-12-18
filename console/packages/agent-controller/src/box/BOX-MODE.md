@@ -195,6 +195,15 @@ Each item below is gated on box mode, with a test for box on and one showing box
   `OPENCODE_AUTH_CONTENT`, and signs in with other arguments. The box image turns OpenCode's own free backend (OpenCode Zen) off
   in `OPENCODE_CONFIG_CONTENT`, and so does the gateway's: otherwise OpenCode's sign-in check reads signed in with no
   login, and the box never takes up the ChatGPT sign-in it is given.
+- Agent secrets (a person's own secrets given to an agent) are sealed to the box's machine key, which the controller
+  keeps on its own volume, and the controller reports `agent.secrets`. On an unsplit box the agent host runs in the
+  controller and is handed the opener. On a split box the host asks the controller over its hub (`open_secret`,
+  answered `secret`): the controller opens it for the agent the hub connection is signed for, only after the
+  host's ticketed hello, and the key never reaches the agents container. The controller names itself in each
+  host's credentials (`SWITCH_CONTROLLER_ID`, carried by the launch order), and the launcher removes earlier
+  sessions' secret files at its first launch, when none of them can be live. **A grant controls delivery, not
+  isolation**: every agent on a box runs as the same OS user, so any of them can read another's secret files and
+  the environment of its processes. Accepted because a box is one person's, and the secrets are that person's own.
 - Updates come only from rolling the box image, which is pinned by digest: a box runs `--updated-by-console`, and
   Switch sends such a controller no release.
 

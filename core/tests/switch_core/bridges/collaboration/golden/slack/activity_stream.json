@@ -22,20 +22,11 @@
               "tasks": [
                 {
                   "status": "in_progress",
-                  "task_id": "switch-session",
-                  "title": "Switch session"
-                },
-                {
-                  "icon": {
-                    "name": "code",
-                    "type": "icon"
-                  },
-                  "status": "in_progress",
-                  "task_id": "i1",
-                  "title": "Read README.md"
+                  "task_id": "switch-turn",
+                  "title": "Started less than a minute ago · 1 task"
                 }
               ],
-              "title": "Working… · Running: Read README.md",
+              "title": "Running a tool call",
               "type": "plan"
             }
           ],
@@ -78,17 +69,13 @@
               "tasks": [
                 {
                   "status": "complete",
-                  "task_id": "switch-session",
-                  "title": "Switch session"
+                  "task_id": "switch-done",
+                  "title": "Ran a tool call · OK"
                 },
                 {
-                  "icon": {
-                    "name": "code",
-                    "type": "icon"
-                  },
                   "status": "complete",
-                  "task_id": "i1",
-                  "title": "Read README.md"
+                  "task_id": "switch-turn",
+                  "title": "Took less than a minute · 1 task"
                 }
               ],
               "title": "Worked for 9s. 1 tool call.",

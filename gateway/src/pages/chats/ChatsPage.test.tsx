@@ -100,6 +100,9 @@ vi.mock("./AgentSettingsView", () => ({
   ),
   AgentConnectorsView: () => <div data-testid="agent-connectors">Agent Connectors</div>,
 }));
+vi.mock("./AgentSecretsView", () => ({
+  AgentSecretsView: () => <div data-testid="agent-secrets">Agent Secrets</div>,
+}));
 
 const create = vi.fn();
 
@@ -811,6 +814,21 @@ describe("ChatsPage", () => {
       expect(screen.queryByText(/Could not read agent management status/)).toBeNull();
     });
 
+    it("offers Secrets on the owner's agent Switch runs, only with agent secrets on", async () => {
+      managementAnswers(200, [managedA1]);
+      features.value = { agent_secrets: true };
+      renderAt("/chats/agents/a1?section=secrets", storeWith([chat("c1", "a1")]));
+      expect(await screen.findByRole("button", { name: "Secrets" })).toBeTruthy();
+      expect(await screen.findByTestId("agent-secrets")).toBeTruthy();
+      cleanup();
+
+      features.value = {};
+      renderAt("/chats/agents/a1?section=secrets", storeWith([chat("c1", "a1")]));
+      expect(await screen.findByRole("button", { name: "Turn off agent" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Secrets" })).toBeNull();
+      expect(screen.queryByTestId("agent-secrets")).toBeNull();
+    });
+
     describe("on someone else's agent", () => {
       const runForBob = { ...managedA1, agent_id: "a3", owner_id: "u2", owner_name: "Bob", can_edit: false, can_delete: true };
 
@@ -859,6 +877,16 @@ describe("ChatsPage", () => {
         expect(fetch).not.toHaveBeenCalledWith("/gateway/management/agents", expect.anything());
         expect(screen.queryByRole("button", { name: /Turn (on|off) agent/ })).toBeNull();
         expect(screen.queryByRole("button", { name: "Change device or AI provider…" })).toBeNull();
+      });
+
+      it("offers no Secrets on someone else's agent, even with agent secrets on", async () => {
+        theirAgent(true, { id: "m2", name: "bob-laptop", owner_name: "Bob", removed: false });
+        features.value = { agent_management: true, agent_secrets: true };
+        renderAt("/chats/agents/a3?section=secrets", storeWith([]));
+        expect(await screen.findByRole("toolbar", { name: "Agent" })).toBeTruthy();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(screen.queryByRole("button", { name: "Secrets" })).toBeNull();
+        expect(screen.queryByTestId("agent-secrets")).toBeNull();
       });
 
       it("asks nothing of agent management for someone who may not manage it", async () => {

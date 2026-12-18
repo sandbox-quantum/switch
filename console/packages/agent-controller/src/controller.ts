@@ -9,6 +9,7 @@ import {
   type ProviderReadiness,
   providerName,
   type SealedLogin,
+  type SecretOpener,
   type SecretScope,
 } from '@switch-console/agent-providers';
 import type { ModelProvider } from '@switch-console/agent-providers';
@@ -194,8 +195,6 @@ export type ControllerDeps = {
   deviceId: string | null;
   /** Who moves it onto another release, as its status reports to Switch. */
   updatedBy: UpdatedBy;
-  /** Whether agents' sessions run in this controller's process as its OS user (the default runtime), not as users of their own. */
-  agentsInProcess: boolean;
   /**
    * Follows the release Switch names for this controller; null where Switch
    * Console updates it instead.
@@ -286,17 +285,21 @@ export async function ensureRelayCredentials(
     runtime: AgentRuntime;
     relay: LocalRelay;
     log: Logger;
+    /** This controller's id, named in the file where it opens secrets over the hub (`hubSecrets`). */
+    controllerId: string;
     box?: { front?: FrontLogin };
   }
 ): Promise<CredentialChange> {
   const current = await deps.runtime.readCredentials(agentId);
   const endpoint = deps.relay.endpoint;
   const hub = deps.relay.hubUrl;
+  const controllerId = deps.runtime.hubSecrets ? deps.controllerId : undefined;
   const relayCurrent =
     current !== null &&
     current.endpoint === endpoint &&
     current.hub === hub &&
     isRelayToken(current.token);
+  const controllerCurrent = current?.controllerId === controllerId;
   const fronted = deps.box?.front
     ? deps.box.front(agentId, providerLogin, current?.gateway ?? null)
     : { fileLogin: providerLogin, record: null };
@@ -304,7 +307,7 @@ export async function ensureRelayCredentials(
   const record = fronted.record;
   const fileLoginCurrent = sameLogin(current?.providerLogin ?? null, fileLogin);
   const loginCurrent = fileLoginCurrent && sameRecord(current?.gateway ?? null, record);
-  if (current && relayCurrent && loginCurrent) {
+  if (current && relayCurrent && controllerCurrent && loginCurrent) {
     if (!deps.relay.isRegistered(agentId, current.token))
       deps.relay.register(agentId, current.token);
     return false;
@@ -328,6 +331,7 @@ export async function ensureRelayCredentials(
     hub,
     providerLogin: fileLogin,
     ...(record ? { gateway: record } : {}),
+    ...(controllerId ? { controllerId } : {}),
   });
   deps.log.info('Wrote the agent’s relay credentials', {
     agentId,
@@ -335,18 +339,21 @@ export async function ensureRelayCredentials(
       ? 'it had none'
       : !relayCurrent
         ? 'they named another endpoint, hub or a Switch key'
-        : record
-          ? 'its login goes through the provider gateway'
-          : providerLogin
-            ? `the ${providerLogin.provider} login given to this machine changed`
-            : 'the login given to this machine is no longer used',
+        : !controllerCurrent
+          ? 'the controller they name for opening secrets changed'
+          : record
+            ? 'its login goes through the provider gateway'
+            : providerLogin
+              ? `the ${providerLogin.provider} login given to this machine changed`
+              : 'the login given to this machine is no longer used',
   });
   if (!deps.box) return true;
   // A login withdrawn must not stay in use while a turn finishes, and one
   // given where there was none has no turn to wait for: only a login changed
   // for another waits for the turn. A login swapped inside the gateway changes
   // nothing the running host reads.
-  return !(current && relayCurrent)
+  // A host reads which controller opens its secrets only as it starts.
+  return !(current && relayCurrent && controllerCurrent)
     ? 'relay'
     : fronted.change !== undefined
       ? fronted.change
@@ -520,34 +527,38 @@ export async function runController(
     policy: deps.devicePolicy?.current() ?? null,
     offered: offered(),
   });
+  /** Opens `agentId`'s secrets: bound to this controller and agent as the controller runs them, never as Switch names them. */
+  const openSecretFor = (agentId: string): SecretOpener =>
+    Object.assign(
+      async (grant: { scope: SecretScope; sealed: SealedLogin }) => {
+        if (!keys)
+          throw new Error(
+            'This machine keeps no sealing key across starts, so it cannot open secrets'
+          );
+        return openAgentSecret({
+          keys,
+          expected: { controllerId: identity.controllerId, agentId },
+          ...grant,
+          now: new Date(deps.now()),
+        });
+      },
+      { controllerId: identity.controllerId }
+    );
   const runtime = boxed
-    ? deps.runtime(boxed.openStream(hub), workspaces, boxed.restartNotice(client))
+    ? deps.runtime(boxed.openStream(hub, openSecretFor), workspaces, boxed.restartNotice(client))
     : deps.runtime(
         (agentId) =>
           Object.assign((streamDeps: AgentStreamDeps) => hub.open(agentId, streamDeps), {
-            // Bound to this controller and agent as the controller runs them, never as Switch names them.
-            openSecret: Object.assign(
-              (grant: { scope: SecretScope; sealed: SealedLogin }) => {
-                if (!keys)
-                  throw new Error(
-                    'This machine keeps no sealing key across starts, so it cannot open secrets'
-                  );
-                return openAgentSecret({
-                  keys,
-                  expected: { controllerId: identity.controllerId, agentId },
-                  ...grant,
-                  now: new Date(deps.now()),
-                });
-              },
-              { controllerId: identity.controllerId }
-            ),
+            openSecret: openSecretFor(agentId),
           }),
         workspaces
       );
   boxed?.setRuntime(runtime);
+  const openSecret = (agentId: string, grant: { scope: SecretScope; sealed: SealedLogin }) =>
+    openSecretFor(agentId)(grant);
   const hubSocket = (): HubSocket => {
-    if (!boxed) return new HubSocket({ hub, log });
-    const socket = new HubSocket({ hub, log, ...boxed.hubSocketDeps() });
+    if (!boxed) return new HubSocket({ hub, log, openSecret });
+    const socket = new HubSocket({ hub, log, openSecret, ...boxed.hubSocketDeps() });
     boxed.setHubSocket(socket);
     return socket;
   };
@@ -722,8 +733,8 @@ export async function runController(
     version: deps.version,
     updatedBy: deps.updatedBy,
     supervised: deps.supervised,
-    // Only the in-process runtime hands its agent hosts the secret opener.
-    deliversSecrets: Boolean(keys && deps.agentsInProcess && !boxed),
+    // Secrets are opened with the sealing key, in this process or over the hub.
+    deliversSecrets: Boolean(keys),
     now: deps.now,
     ...boxed?.collectorDeps(hub),
   });
@@ -741,7 +752,13 @@ export async function runController(
               throw error;
             })
           : null,
-        { runtime, relay, log, ...(boxed ? { box: { front: boxed.frontLogin() } } : {}) }
+        {
+          runtime,
+          relay,
+          log,
+          controllerId: identity.controllerId,
+          ...(boxed ? { box: { front: boxed.frontLogin() } } : {}),
+        }
       ),
     givenLogin: (provider, modelLogin) => providers.givenLogin(provider, modelLogin),
     forgetAgent: (agentId) => {

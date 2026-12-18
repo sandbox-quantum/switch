@@ -41,7 +41,7 @@ import { SidebarMenuRow } from "@switch-console/chat-ui/primitives/sidebar";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import type { ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { DoorOpen, Laptop, MessageCircle, Plug, Settings, Sparkles, UserRound } from "lucide-react";
+import { DoorOpen, KeyRound, Laptop, MessageCircle, Plug, Settings, Sparkles, UserRound } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -88,6 +88,7 @@ import {
   PendingBuddyRow,
   useFreshOwnManagedAgents,
 } from "./PendingBuddy";
+import { AgentSecretsView } from "./AgentSecretsView";
 import { AgentConnectorsView, AgentSettingsView } from "./AgentSettingsView";
 import AgentSkillsSection from "../agents/AgentSkillsSection";
 
@@ -694,6 +695,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
   const yourRoomIds = useYourRoomIds();
   const own = agent.owner_id === userId;
   const skillsOn = capabilities.features.skills;
+  const secretsOn = capabilities.features.agent_secrets;
   const managedAgent = useManagedAgent(own ? agentId : null);
   // Someone else's agent Switch runs, for whoever may manage it (the platform
   // operator) or delete it (a workspace admin too): both see the workspace's
@@ -811,6 +813,18 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                   : setParams({ section: "connectors" })
               }
             />
+            {secretsOn && own && managedAgent.data && (
+              <ProfileButton
+                label="Secrets"
+                icon={KeyRound}
+                pressed={section === "secrets"}
+                onClick={() =>
+                  section === "secrets"
+                    ? setParams(chosen ? { chat: chosen } : shownRoom ? { room: shownRoom } : {})
+                    : setParams({ section: "secrets" })
+                }
+              />
+            )}
             {skillsOn && own && managedAgent.data && (
               <ProfileButton
                 label="Skills"
@@ -914,6 +928,17 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
           />
         ) : section === "connectors" ? (
           <AgentConnectorsView agentId={agentId} />
+        ) : section === "secrets" && secretsOn && own && managedAgent.data ? (
+          <AgentSecretsView
+            key={agentId}
+            managedAgent={managedAgent.data}
+            chatOf={(chatRoomId) => {
+              const chat = chats.chat(chatRoomId);
+              if (!chat) return null;
+              const open = isConsoleGroupChatSummary(chat) ? "room" : "chat";
+              return { title: chat.name, open: () => setParams({ [open]: chatRoomId }) };
+            }}
+          />
         ) : section === "skills" &&
           skillsOn &&
           own &&

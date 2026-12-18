@@ -409,6 +409,9 @@ class FakeOAuthServer:
         }
         # Leaves `active` out of the introspection answer.
         self.introspect_without_active = False
+        # A token answer names no expiry, and introspection gives the token's
+        # `exp` instead, as Salesforce's opaque tokens are.
+        self.undated = False
         # Fields every token response carries beside the tokens.
         self.token_extras: dict[str, Any] = {}
         # Credentials people paste rather than sign in for, each with whether
@@ -443,7 +446,7 @@ class FakeOAuthServer:
             client_id=query["client_id"],
             redirect_uri=query["redirect_uri"],
             challenge=query["code_challenge"],
-            scopes=query["scope"].split(),
+            scopes=query.get("scope", "").split(),
             resource=query.get("resource"),
         )
         separator = "&" if "?" in query["redirect_uri"] else "?"
@@ -458,7 +461,7 @@ class FakeOAuthServer:
         return {
             "access_token": access,
             "token_type": "Bearer",
-            "expires_in": self.lifetime,
+            **({} if self.undated else {"expires_in": self.lifetime}),
             "refresh_token": refresh,
             "scope": " ".join(scopes),
             **self.token_extras,
@@ -625,6 +628,7 @@ class FakeOAuthServer:
             "active": True,
             "scope": " ".join(scopes),
             "token_type": "bearer",
+            **({"exp": int(time.time()) + self.lifetime} if self.undated else {}),
             **self.introspected,
         }
         if self.introspect_without_active:

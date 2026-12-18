@@ -18,7 +18,7 @@ import { type ReactNode, createContext, useContext, useEffect, useMemo, useState
 import { useLocation, useNavigate } from "react-router";
 import AgentPicture, { agentPictureSrc } from "../../components/AgentPicture";
 import { useAuth } from "../../data/AuthContext";
-import { fetchAvatarSettings } from "../../data/api";
+import { fetchAvatarSettings, fetchServiceConnections } from "../../data/api";
 import { agentsClient } from "../../data/useManagedAgent";
 import { platformLabel } from "../../theme/format";
 import { askBuddy, buddyChatPath } from "./askBuddy";
@@ -28,6 +28,7 @@ import { webChatsClient, webFailures } from "./webChatClient";
 import { type WebChats, createWebChats } from "./webChats";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RenameChatDialog } from "./RenameChatDialog";
+import { WebSecretRequest } from "./WebSecretRequest";
 
 configureFailures(webFailures);
 
@@ -46,6 +47,17 @@ function useThirdPartyAvatars(): boolean | null {
     staleTime: Infinity,
   });
   return settings.data?.third_party_avatars_enabled ?? null;
+}
+
+/** A custom connector's name, read from the connections list only once a call to one is drawn. */
+function useConnectorName(_serverId: string, slug: string | null): string | null {
+  const services = useQuery({
+    queryKey: ["service-connections"],
+    queryFn: fetchServiceConnections,
+    enabled: slug !== null,
+    retry: false,
+  });
+  return services.data?.find((entry) => entry.slug === slug)?.name ?? null;
 }
 
 function AgentAvatar({ name, iconUrl, size }: Pick<AgentAvatarProps, "name" | "iconUrl" | "size">) {
@@ -201,9 +213,10 @@ type RenameRequest = {
 };
 
 export default function WebChatHost({ children }: { children: ReactNode }) {
-  const { user, session } = useAuth();
+  const { user, session, capabilities } = useAuth();
   const userId = user?.id ?? null;
   const tenantId = session?.tenant?.id ?? null;
+  const secretsOn = capabilities.features.agent_secrets;
   // Group chats are always on.
   const groupChats = true;
   const navigate = useNavigate();
@@ -286,10 +299,12 @@ export default function WebChatHost({ children }: { children: ReactNode }) {
         hasBridgeIcon: bridgeIcons.hasBridgeIcon,
         useChatPeople,
         useGroupChats: () => groupChats,
+        useConnectorName,
         useDarkMode,
         useAgentAccent,
         AgentAvatar,
         BridgeIcon: bridgeIcons.BridgeIcon,
+        AnswerSecretRequest: secretsOn ? WebSecretRequest : undefined,
         confirm: (opts) =>
           new Promise<boolean>((resolve) => {
             setConfirmRequest({ ...opts, resolve });
@@ -326,7 +341,7 @@ export default function WebChatHost({ children }: { children: ReactNode }) {
           }
         },
       },
-    [web, userId, tenantId, groupChats, navigate, location, setConfirmRequest, setRenameRequest, bridgeIcons, ownBuddyId],
+    [web, userId, tenantId, secretsOn, groupChats, navigate, location, setConfirmRequest, setRenameRequest, bridgeIcons, ownBuddyId],
   );
 
   if (!host || !web) return <>{children}</>;

@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, waitFor } from "@testing-library/react";
+import { cleanup, render, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import WebChatHost from "./WebChatHost";
+import { WebSecretRequest } from "./WebSecretRequest";
 import { useChatHost } from "@switch-console/chat-ui/host";
 import { useAuth } from "../../data/AuthContext";
 import { useState } from "react";
@@ -151,5 +152,31 @@ describe("WebChatHost chat removal", () => {
     await waitFor(() => {
       expect(currentLocation).toBe("/chats");
     });
+  });
+});
+
+describe("WebChatHost secret requests", () => {
+  async function hostWith(features: Record<string, boolean>) {
+    vi.mocked(useAuth).mockReturnValue({
+      user: { id: "test-user", name: "Test User" },
+      session: { tenant: { id: "test-tenant" } },
+      capabilities: { features },
+    } as any);
+    let capturedHost: any;
+    render(
+      <MemoryRouter initialEntries={["/chats"]}>
+        <WebChatHost>
+          <TestComponent onHost={(h) => (capturedHost = h)} onLocation={() => {}} />
+        </WebChatHost>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(capturedHost).toBeDefined());
+    return capturedHost;
+  }
+
+  it("answers a secret request in the chat only with agent secrets on", async () => {
+    expect((await hostWith({ agent_secrets: true })).AnswerSecretRequest).toBe(WebSecretRequest);
+    cleanup();
+    expect((await hostWith({})).AnswerSecretRequest).toBeUndefined();
   });
 });
