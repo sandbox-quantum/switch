@@ -90,7 +90,7 @@ export default function SkillReadOnlyView({
   // Seen only because the viewer is an admin and sharing is off: Remove is all.
   const hidden = skill.hidden_by_sharing_off === true;
   const owner = skillOwnerName(kept ?? skill);
-  const panelAgents = useSkillPanelAgents(skill.attached_agents);
+  const { agents: panelAgents, detailsError } = useSkillPanelAgents(skill.attached_agents);
   const files = useMemo(() => webRowsFromFilesMap(skill.files ?? {}), [skill.files]);
   const back = kept && fromAgent ? fromAgent : null;
 
@@ -260,6 +260,7 @@ export default function SkillReadOnlyView({
             onRemoveAgent={kept ? setDetaching : (agent) => void handleDetachAgent(agent)}
             removingAgentId={removingAgentId}
             removeError={removeAgentError}
+            detailsError={detailsError}
             emptyText={
               kept || hidden
                 ? "None of your agents have this skill."

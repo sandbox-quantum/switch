@@ -2,10 +2,9 @@ import { ChevronLeft, MoreHorizontal, Plus, X } from 'lucide-react';
 import type { ReactNode, RefObject } from 'react';
 import { cn } from '../model/cn';
 import { SHARED_UI_CLASS } from '../model/scope';
-import type { SkillAttachVocabulary } from '../model/skill-attach-picker';
+import { groupOldControllerNotice, type SkillAttachVocabulary } from '../model/skill-attach-picker';
 import {
   agentsJumpLinkText,
-  groupPanelOldControllerNotice,
   type SkillPanelAgent,
   skillPanelAgentDetail,
 } from '../model/skill-page';
@@ -75,7 +74,7 @@ export function SkillPageHeader({
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="m-0 text-xl font-semibold tracking-tight text-foreground">{title}</h1>
+            <h1 className="m-0 text-2xl font-semibold tracking-tight text-foreground">{title}</h1>
             <span className="rounded-md border border-border bg-[var(--fill)] px-1.5 py-0.5 font-mono text-xs text-foreground-muted">
               {slug}
             </span>
@@ -147,6 +146,7 @@ export function SkillAgentsPanel({
   onRemoveAgent,
   removingAgentId,
   removeError,
+  detailsError,
   emptyText,
   othersFooter,
   serverId,
@@ -161,6 +161,8 @@ export function SkillAgentsPanel({
   onRemoveAgent?: (agent: SkillPanelAgent) => void;
   removingAgentId?: string | null;
   removeError?: string | null;
+  /** Shown when managed-agent device/provider details couldn't be loaded. */
+  detailsError?: string | null;
   emptyText: string;
   /** Optional footer line for own shared skills ("Other people's agents: …"). */
   othersFooter?: ReactNode;
@@ -168,7 +170,7 @@ export function SkillAgentsPanel({
   vocabulary: SkillAttachVocabulary;
   marks: ParticipantMarks;
 }) {
-  const notice = groupPanelOldControllerNotice(agents, vocabulary);
+  const notice = groupOldControllerNotice(agents, vocabulary, 'attached');
 
   return (
     <aside
@@ -212,7 +214,7 @@ export function SkillAgentsPanel({
           )}
         </div>
       ) : (
-        <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+        <ul className="m-0 flex max-h-72 list-none flex-col gap-0.5 overflow-y-auto p-0">
           {agents.map((agent) => {
             const detail = skillPanelAgentDetail(agent);
             return (
@@ -258,6 +260,12 @@ export function SkillAgentsPanel({
             );
           })}
         </ul>
+      )}
+
+      {detailsError && agents.length > 0 && (
+        <p role="alert" className="mt-2 text-xs text-destructive">
+          {detailsError}
+        </p>
       )}
 
       {notice !== null && (

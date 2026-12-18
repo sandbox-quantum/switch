@@ -4,20 +4,28 @@ export type SkillAttachPlaceKind = 'cloud' | 'console' | 'controller';
 /** Console says "machine" / "cloud machine"; the web dashboard says "device" / "Switch Cloud device". */
 export type SkillAttachVocabulary = 'machine' | 'device';
 
-/** An agent offered (or shown as blocked) in the skill Attach picker. */
-export type SkillAttachCandidate = {
-  id: string;
+/** Minimal agent fields needed to group old-controller notices in either the picker or the skill panel. */
+export type OldControllerAgent = {
   name: string;
+  placeName: string | null;
+  placeKind: SkillAttachPlaceKind;
+  oldController: boolean;
+};
+
+/**
+ * `"picking"` is for the Attach dialog (before attaching: "won't use it… still be attached");
+ * `"attached"` is for the skill page's panel (already attached: "gets it once…").
+ */
+export type OldControllerNoticeTone = 'picking' | 'attached';
+
+/** An agent offered (or shown as blocked) in the skill Attach picker. */
+export type SkillAttachCandidate = OldControllerAgent & {
+  id: string;
   /** Unique machine name when different from display `name`, so search matches both. */
   uniqueName?: string | null;
   iconUrl: string | null;
   /** Provider display label (e.g. "Claude Code"), or empty when unknown. */
   provider: string;
-  /** Machine/device name (e.g. "mac-mini"), or null when unknown or cloud. */
-  placeName: string | null;
-  placeKind: SkillAttachPlaceKind;
-  /** True when the agent's controller is too old to deliver skills yet. */
-  oldController: boolean;
   /** Non-null when the agent cannot take the skill (e.g. "Already attached"). */
   blockReason: string | null;
 };
@@ -123,32 +131,33 @@ const VOCABULARY = {
   },
 } as const;
 
-function placeKey(candidate: SkillAttachCandidate): string {
-  if (candidate.placeKind === 'cloud') return 'cloud';
-  return `${candidate.placeKind}:${candidate.placeName ?? ''}`;
+function placeKey(agent: OldControllerAgent): string {
+  if (agent.placeKind === 'cloud') return 'cloud';
+  return `${agent.placeKind}:${agent.placeName ?? ''}`;
 }
 
 /**
- * Build one grouped amber notice for picked agents whose controller is too old
- * to deliver skills yet, grouped by machine/device. Returns null when no picked
- * agent has an old controller.
+ * Build one grouped amber notice for agents whose controller is too old to
+ * deliver skills yet, grouped by machine/device. Returns null when none have an
+ * old controller.
  */
 export function groupOldControllerNotice(
-  picked: readonly SkillAttachCandidate[],
-  vocabulary: SkillAttachVocabulary
+  agents: readonly OldControllerAgent[],
+  vocabulary: SkillAttachVocabulary,
+  tone: OldControllerNoticeTone = 'picking'
 ): OldControllerNotice | null {
-  const waiting = picked.filter((candidate) => candidate.oldController);
+  const waiting = agents.filter((agent) => agent.oldController);
   if (waiting.length === 0) return null;
 
   const words = VOCABULARY[vocabulary];
-  const groups = new Map<string, { sample: SkillAttachCandidate; names: string[] }>();
-  for (const candidate of waiting) {
-    const key = placeKey(candidate);
+  const groups = new Map<string, { sample: OldControllerAgent; names: string[] }>();
+  for (const agent of waiting) {
+    const key = placeKey(agent);
     const existing = groups.get(key);
     if (existing) {
-      existing.names.push(candidate.name);
+      existing.names.push(agent.name);
     } else {
-      groups.set(key, { sample: candidate, names: [candidate.name] });
+      groups.set(key, { sample: agent, names: [agent.name] });
     }
   }
 
@@ -156,6 +165,16 @@ export function groupOldControllerNotice(
     const group = [...groups.values()][0];
     const who = listedNames(group.names);
     const place = group.sample.placeName || words.fallbackPlace;
+    if (tone === 'attached') {
+      const verb = group.names.length === 1 ? 'gets' : 'get';
+      const tail =
+        group.sample.placeKind === 'cloud'
+          ? `once ${words.cloudPlace} updates by itself.`
+          : group.sample.placeKind === 'console'
+            ? `once Switch Console on ${place} is updated.`
+            : `once the agent controller on ${place} is updated.`;
+      return { kind: 'single', headline: `${who} ${verb} it ${tail}` };
+    }
     const tail =
       group.sample.placeKind === 'cloud'
         ? `until ${words.cloudPlace} updates, which it does by itself.`
@@ -181,9 +200,14 @@ export function groupOldControllerNotice(
     return { key, names: listedNames(group.names), text };
   });
 
+  const headline =
+    tone === 'attached'
+      ? `${waiting.length} of these won't use it until their ${words.placeWord} is updated.`
+      : `${waiting.length} of these won't use it until their ${words.placeWord} is updated. They'll still be attached now.`;
+
   return {
     kind: 'multiple',
-    headline: `${waiting.length} of these won't use it until their ${words.placeWord} is updated. They'll still be attached now.`,
+    headline,
     items,
   };
 }

@@ -1470,6 +1470,13 @@ type SkillValues = {
   files?: Record<string, string>;
 };
 
+function filesMapsEqual(a: Record<string, string>, b: Record<string, string>): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((key) => b[key] === a[key]);
+}
+
 function SkillEditor({
   heading,
   subheading,
@@ -1531,13 +1538,25 @@ function SkillEditor({
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [dirty, setDirty] = useState(false);
+  const [newDirty, setDirty] = useState(false);
   const confirm = useShowModal('confirmActionModal');
   const isNew = initial === undefined;
   const locked = lockedSlug !== undefined;
   // What is typed is kept while the name is locked, so it is there again once
   // the skill is private; until then the locked name is the one that counts.
   const slug = lockedSlug ?? typedSlug;
+  const hasNetChanges =
+    baseline !== undefined &&
+    (title !== baseline.title ||
+      slug !== baseline.slug ||
+      description !== baseline.description ||
+      content !== baseline.content ||
+      (supportsFiles && !filesMapsEqual(filesMapFromRows(fileRows), baseline.files ?? {})));
+  const dirty = isNew ? newDirty : hasNetChanges;
+
+  useEffect(() => {
+    if (!dirty) setError(null);
+  }, [dirty]);
 
   const handleDiscard = () => {
     if (!baseline) return;

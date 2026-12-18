@@ -1,7 +1,7 @@
 import type { SkillAttachPlaceKind } from "@switch-console/chat-ui/model/skill-attach-picker";
 import type { SkillPanelAgent } from "@switch-console/chat-ui/model/skill-page";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import type { SkillAttachedAgent } from "../../data/api";
 import {
   type ManagedAgent,
@@ -19,34 +19,30 @@ function placeKindFor(agent: ManagedAgent | undefined): SkillAttachPlaceKind {
 
 /**
  * Enrich a skill's `attached_agents` list with avatar, provider, and device
- * details from `/management/agents` when any agent is attached. Falls back
- * cleanly if managed agents or providers are unavailable.
+ * details from `/management/agents` when any agent is attached. Surfaces an
+ * error note if managed agents couldn't be loaded rather than silently
+ * omitting device details.
  */
-export function useSkillPanelAgents(attached: readonly SkillAttachedAgent[]): SkillPanelAgent[] {
-  const [managed, setManaged] = useState<ManagedAgent[]>([]);
+export function useSkillPanelAgents(attached: readonly SkillAttachedAgent[]): {
+  agents: SkillPanelAgent[];
+  detailsError: string | null;
+} {
   const hasAny = attached.length > 0;
+  const managedQuery = useQuery({
+    queryKey: [...PROVIDERS_KEY, "managed-agents"],
+    queryFn: fetchManagedAgents,
+    enabled: hasAny,
+  });
   const providersQuery = useQuery({
     queryKey: [...PROVIDERS_KEY, "catalogue"],
     queryFn: fetchProviders,
     staleTime: 5 * 60_000,
     enabled: hasAny,
   });
+  const managed = managedQuery.data ?? [];
   const providers = providersQuery.data ?? [];
 
-  useEffect(() => {
-    if (!hasAny) return;
-    let active = true;
-    void fetchManagedAgents()
-      .then((list) => {
-        if (active) setManaged(list);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [hasAny]);
-
-  return useMemo(() => {
+  const agents = useMemo(() => {
     const byId = new Map(managed.map((agent) => [agent.agent_id, agent]));
     return attached.map((each) => {
       const view = byId.get(each.id);
@@ -64,4 +60,9 @@ export function useSkillPanelAgents(attached: readonly SkillAttachedAgent[]): Sk
       };
     });
   }, [attached, managed, providers]);
+
+  return {
+    agents,
+    detailsError: hasAny && managedQuery.isError ? "Could not load device details." : null,
+  };
 }

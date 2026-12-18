@@ -1,3 +1,4 @@
+import "@switch-console/chat-ui/theme.css";
 import {
   SkillAgentsPanel,
   type SkillMenuAction,
@@ -140,7 +141,7 @@ export default function SkillDetailPage() {
   const [removingAgentId, setRemovingAgentId] = useState<string | null>(null);
   const [removeAgentError, setRemoveAgentError] = useState<string | null>(null);
   const panelRef = useRef<HTMLElement>(null);
-  const panelAgents = useSkillPanelAgents(skill?.attached_agents ?? []);
+  const { agents: panelAgents, detailsError } = useSkillPanelAgents(skill?.attached_agents ?? []);
   const removeFromWorkspace = useRemoveFromWorkspace({
     skillId: id ?? "",
     onRemoved: (message) => {
@@ -287,6 +288,7 @@ export default function SkillDetailPage() {
       !filesMapsEqual(webFilesMapFromRows(fileRows), skill.files ?? {}));
   useEffect(() => {
     setDirty(hasNetChanges);
+    if (!hasNetChanges) setSaveError(null);
   }, [hasNetChanges]);
 
   const handleSlugChange = (next: string) => {
@@ -692,7 +694,7 @@ export default function SkillDetailPage() {
                   dirty={dirty}
                   saving={saving}
                   saved={saved}
-                  canSave={formValid}
+                  canSave={formValid && dirty}
                   error={saveError}
                   onDiscard={handleDiscard}
                 />
@@ -709,6 +711,7 @@ export default function SkillDetailPage() {
             onRemoveAgent={(agent) => void handleDetachAgent(agent)}
             removingAgentId={removingAgentId}
             removeError={removeAgentError}
+            detailsError={detailsError}
             emptyText="None of your agents have this skill yet."
             othersFooter={
               shared ? (

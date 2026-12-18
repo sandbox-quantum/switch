@@ -766,14 +766,33 @@ describe("sticky save bar on own skill", () => {
     expect(titleInput.value).toBe("Release notes");
     expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
 
-    // A failed save shows the error inside the bar; retrying succeeds and shows All changes saved.
+    // A failed save shows the error inside the bar; editing back to the original hides the error bar.
     fireEvent.change(titleInput, { target: { value: "Updated notes" } });
     fireEvent.click(save());
     expect(await screen.findByText("Save failed")).toBeTruthy();
+    fireEvent.change(titleInput, { target: { value: "Release notes" } });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull());
+    expect(screen.queryByText("Save failed")).toBeNull();
+
+    // Re-editing and saving succeeds and shows All changes saved.
+    fireEvent.change(titleInput, { target: { value: "Updated notes" } });
     fireEvent.click(save());
     await waitFor(() =>
       expect(screen.getByRole("status").textContent).toContain("All changes saved"),
     );
     expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+  });
+
+  it("shows a device-details error in the agents panel when /management/agents fails", async () => {
+    answer({
+      "GET /skills/s1": [
+        200,
+        skill({ attached_agents: [{ id: "a1", name: "scout", display_name: "Scout" }], attached_agents_count: 1 }),
+      ],
+      "GET /management/agents": [500, { detail: "Backend down" }],
+    });
+    openSkill();
+    await screen.findByText("Scout");
+    expect(await screen.findByText("Could not load device details.")).toBeTruthy();
   });
 });

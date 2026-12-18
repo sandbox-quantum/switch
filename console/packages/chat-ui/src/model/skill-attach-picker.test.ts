@@ -168,6 +168,37 @@ describe('groupOldControllerNotice', () => {
       ],
     });
   });
+
+  it('uses already-attached wording for the skill page panel when tone is "attached"', () => {
+    expect(groupOldControllerNotice([writer, scout, ops], 'machine', 'attached')).toEqual({
+      kind: 'single',
+      headline: 'Scout and Ops get it once the agent controller on mac-mini is updated.',
+    });
+    expect(groupOldControllerNotice([triage], 'machine', 'attached')).toEqual({
+      kind: 'single',
+      headline: 'Triage gets it once Switch Console on studio is updated.',
+    });
+    expect(groupOldControllerNotice([buddy], 'device', 'attached')).toEqual({
+      kind: 'single',
+      headline: 'switch-buddy gets it once your Switch Cloud device updates by itself.',
+    });
+    expect(groupOldControllerNotice([scout, buddy], 'device', 'attached')).toEqual({
+      kind: 'multiple',
+      headline: "2 of these won't use it until their device is updated.",
+      items: [
+        {
+          key: 'controller:mac-mini',
+          names: 'Scout',
+          text: 'The agent controller on mac-mini needs updating.',
+        },
+        {
+          key: 'cloud',
+          names: 'switch-buddy',
+          text: 'Your Switch Cloud device updates by itself. Nothing to do.',
+        },
+      ],
+    });
+  });
 });
 
 describe('detail & block formatting', () => {

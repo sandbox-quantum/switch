@@ -698,3 +698,60 @@ describe('attaching your own skill from the skill page', () => {
     expect(onSuccess).toHaveBeenCalledWith('attached');
   });
 });
+
+describe('sticky save bar on own skill', () => {
+  const setInputValue = async (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+    const proto =
+      el instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    await act(async () => {
+      setter?.call(el, value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  it('hides the bar when edits are typed back to baseline, and discards title + companion file edits without prompting on leave', async () => {
+    rpcMock.getSkill.mockResolvedValue(
+      skill({
+        files: { 'notes.md': 'Original note' },
+      })
+    );
+    await mount(page('sk-1'));
+
+    expect(button('Save changes')).toBeUndefined();
+
+    // Typing a change shows the bar; typing it back to the saved baseline hides it again.
+    const titleInput = field('Title');
+    await setInputValue(titleInput, 'Release notes (edited)');
+    expect(button('Save changes')).toBeDefined();
+    await setInputValue(titleInput, 'Release notes');
+    expect(button('Save changes')).toBeUndefined();
+
+    // Edit both title and a companion file, then click Discard.
+    await setInputValue(titleInput, 'Temporary title');
+    await act(async () => button(/notes\.md/)?.click());
+    const fileTextarea = container.querySelector<HTMLTextAreaElement>(
+      'textarea[placeholder="Write the file here…"]'
+    );
+    expect(fileTextarea).not.toBeNull();
+    await setInputValue(fileTextarea!, 'Modified note');
+    expect(button('Save changes')).toBeDefined();
+
+    await act(async () => button('Discard')?.click());
+    expect(field('Title').value).toBe('Release notes');
+    expect(button('Save changes')).toBeUndefined();
+    // Re-open the companion file to verify its content was restored too.
+    await act(async () => button(/notes\.md/)?.click());
+    expect(
+      container.querySelector<HTMLTextAreaElement>('textarea[placeholder="Write the file here…"]')
+        ?.value
+    ).toBe('Original note');
+
+    // Leaving the page via "Skills" does not prompt for unsaved changes.
+    showModal.mockClear();
+    await act(async () => button('Skills')?.click());
+    expect(showModal).not.toHaveBeenCalled();
+  });
+});

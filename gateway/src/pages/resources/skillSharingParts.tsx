@@ -1,4 +1,4 @@
-import { ArrowLeft, type LucideIcon, Snowflake, Trash2 } from "lucide-react";
+import { ArrowLeft, type LucideIcon, Snowflake } from "lucide-react";
 import { Alert, Box, Button, Chip, Stack, useMediaQuery } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
@@ -19,7 +19,6 @@ import { absoluteTitle } from "../../theme/format";
 import { statusEdge, statusTone } from "../../theme/theme";
 import {
   REMOVED_BY_ADMIN,
-  DELETE_FOR_EVERYONE_LABEL,
   SKILLS_PATH,
   SKILL_GONE_TEXT,
   agentsText,
@@ -452,8 +451,8 @@ export function RemovalNoticeLines({
 /**
  * "Delete for everyone…" for a workspace admin: reads the counts, asks with
  * them, removes, and says what happened. `onRemoved` gets the sentence to show.
+ * `onError` gets why the counts couldn't be read (or null to clear).
  */
-/** Hook backing "Delete for everyone…" from either a button or an overflow menu item. */
 export function useRemoveFromWorkspace({
   skillId,
   onRemoved,
@@ -495,35 +494,4 @@ export function useRemoveFromWorkspace({
     />
   );
   return { open, loading, dialog };
-}
-
-export function RemoveFromWorkspaceButton({
-  skillId,
-  fullWidth = false,
-  onRemoved,
-  onError,
-}: {
-  skillId: string;
-  fullWidth?: boolean;
-  onRemoved: (message: string) => void;
-  /** Why the counts couldn't be read (null to clear): said in the page's own
-   * alert area, since the button sits in a row of header actions. */
-  onError: (message: string | null) => void;
-}) {
-  const { open, loading, dialog } = useRemoveFromWorkspace({ skillId, onRemoved, onError });
-  return (
-    <>
-      <Button
-        color="error"
-        variant="outlined"
-        startIcon={<Trash2 size="1em" />}
-        loading={loading}
-        fullWidth={fullWidth}
-        onClick={() => void open()}
-      >
-        {DELETE_FOR_EVERYONE_LABEL}
-      </Button>
-      {dialog}
-    </>
-  );
 }
