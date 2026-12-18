@@ -149,15 +149,16 @@ export function ghSignIn(
 }
 
 /**
- * Whether Copilot's providers file (`COPILOT_PROVIDERS_CONFIG`, else
- * `providers.json` in its home) sets up a model of a provider of one's own,
- * which Copilot runs on with no GitHub sign-in: a JSON object with a
- * `providers` list and a `models` list, each holding at least one entry.
- * Null when the file is not there, and why not where it can't be used.
+ * The models Copilot's providers file (`COPILOT_PROVIDERS_CONFIG`, else
+ * `providers.json` in its home) sets up, as Copilot names them:
+ * `<provider>/<model id>`. It runs on one with no GitHub sign-in, once one
+ * is chosen (`chosenCopilotModel`). A JSON object with a `providers` list and
+ * a `models` list whose entries name a listed provider. Null when the file is
+ * not there, and why not where it can't be used.
  */
 export function parseCopilotProviders(
   text: string | null
-): { models: number } | { problem: string } | null {
+): { models: string[] } | { problem: string } | null {
   if (text === null) return null;
   let file: unknown;
   try {
@@ -169,13 +170,58 @@ export function parseCopilotProviders(
     return { problem: 'it is not a JSON object' };
   const list = (name: string) => {
     const value = (file as Record<string, unknown>)[name];
-    return Array.isArray(value) ? value.filter((each) => each && typeof each === 'object') : [];
+    return Array.isArray(value)
+      ? value.filter((each): each is Record<string, unknown> => each && typeof each === 'object')
+      : [];
   };
-  const providers = list('providers');
-  const models = list('models');
-  if (providers.length === 0 || models.length === 0)
-    return { problem: 'it names no provider with a model' };
-  return { models: models.length };
+  const providers = new Set(
+    list('providers').flatMap((each) => (typeof each.name === 'string' ? [each.name] : []))
+  );
+  const models = list('models').flatMap((each) =>
+    typeof each.id === 'string' && typeof each.provider === 'string' && providers.has(each.provider)
+      ? [`${each.provider}/${each.id}`]
+      : []
+  );
+  if (models.length === 0) return { problem: 'it names no provider with a model' };
+  return { models };
+}
+
+/**
+ * The model Copilot starts on with nothing else naming one: COPILOT_MODEL,
+ * else the `model` its settings.json saved (`/model`). Null for neither. A
+ * session Switch starts on a model of the agent's own is put on that one.
+ */
+async function chosenCopilotModel(env: Record<string, string>): Promise<string | null> {
+  if (env.COPILOT_MODEL?.trim()) return env.COPILOT_MODEL.trim();
+  const text = await optionalText(join(copilotHome(env), 'settings.json'));
+  if (text === null) return null;
+  const settings: unknown = parse(text, [], { allowTrailingComma: true });
+  const model = (settings as { model?: unknown } | null)?.model;
+  return typeof model === 'string' && model.trim() ? model.trim() : null;
+}
+
+/**
+ * What Copilot does with its providers file at `path`: runs on it when a
+ * model it sets up is chosen. Otherwise, with no GitHub sign-in to fall back
+ * on, it exits ("No supported model available", 1.0.124), unless the agent
+ * has one of them as its own model, which a machine's check can't know: so
+ * that reads unconfirmed, saying what to choose.
+ */
+async function onProvidersFile(
+  env: Record<string, string>,
+  path: string,
+  models: string[]
+): Promise<ProviderReadiness> {
+  const chosen = await chosenCopilotModel(env);
+  if (chosen && models.includes(chosen))
+    return readiness(
+      'authenticated',
+      `Runs on ${chosen} from the model providers in ${path}, with no GitHub sign-in.`
+    );
+  return readiness(
+    'unconfirmed',
+    `${path} sets up ${models.join(', ')}, which Copilot runs on with no GitHub sign-in only once one is chosen: give the agent one of them as its model, set COPILOT_MODEL, or choose it with /model in Copilot.`
+  );
 }
 
 /** Copilot's offline switch, read as Copilot reads a yes. */
@@ -195,7 +241,9 @@ function offline(env: Record<string, string>): boolean {
  * - COPILOT_GITHUB_TOKEN;
  * - the login `copilot login` saved;
  * - the models saved in its own `providers.json`, which it runs on with no
- *   GitHub sign-in;
+ *   GitHub sign-in once one of them is chosen (COPILOT_MODEL, or `model` in
+ *   its settings.json; checked live with 1.0.124, which otherwise exits
+ *   "No supported model available");
  * - a GitHub CLI sign-in (`gh auth login`) to the same host, whose token it
  *   asks `gh` for.
  *
@@ -208,18 +256,18 @@ export async function checkCopilotSignIn({ env }: SignInCheckInput): Promise<Pro
   const named = env.COPILOT_PROVIDERS_CONFIG?.trim();
   if (named) {
     const providers = parseCopilotProviders(await optionalText(named));
-    if (providers && 'models' in providers)
-      return readiness(
-        'authenticated',
-        `Runs on the model providers in ${named} (COPILOT_PROVIDERS_CONFIG), with no GitHub sign-in.`
+    if (providers && 'models' in providers) {
+      const onFile = await onProvidersFile(env, named, providers.models);
+      // With no model chosen it still signs in to GitHub where it can.
+      if (onFile.status === 'authenticated') return onFile;
+    } else
+      // Copilot refuses to start on a providers file it was pointed at and can't read.
+      return loginWontHelp(
+        readiness(
+          'unconfigured',
+          `COPILOT_PROVIDERS_CONFIG names ${named}, which Copilot can't use: ${providers ? providers.problem : 'there is no such file'}.`
+        )
       );
-    // Copilot refuses to start on a providers file it was pointed at and can't read.
-    return loginWontHelp(
-      readiness(
-        'unconfigured',
-        `COPILOT_PROVIDERS_CONFIG names ${named}, which Copilot can't use: ${providers ? providers.problem : 'there is no such file'}.`
-      )
-    );
   }
   if (
     offline(env) &&
@@ -248,13 +296,13 @@ export async function checkCopilotSignIn({ env }: SignInCheckInput): Promise<Pro
   const path = join(copilotHome(env), 'config.json');
   const saved = parseCopilotConfig(await optionalText(path), path);
   if (saved.status === 'authenticated' || saved.status === 'unknown') return saved;
-  const providersPath = join(copilotHome(env), 'providers.json');
+  const providersPath = named || join(copilotHome(env), 'providers.json');
   const providers = parseCopilotProviders(await optionalText(providersPath));
-  if (providers && 'models' in providers)
-    return readiness(
-      'authenticated',
-      `Runs on the model providers saved in ${providersPath}, with no GitHub sign-in.`
-    );
+  const onFile =
+    providers && 'models' in providers
+      ? await onProvidersFile(env, providersPath, providers.models)
+      : null;
+  if (onFile?.status === 'authenticated') return onFile;
   if (saved.status === 'unconfirmed') return saved;
   const host = copilotGitHubHost(env);
   const gh = ghSignIn(
@@ -268,7 +316,8 @@ export async function checkCopilotSignIn({ env }: SignInCheckInput): Promise<Pro
       'unconfirmed',
       `The GitHub CLI is signed in to ${host} as ${gh.user}, with its token in the system keychain, which this check can't read; Copilot CLI asks gh for it. Recheck tries it with one request. If its sessions fail, run ${COPILOT_LOGIN} on this device.`
     );
-  return saved;
+  // A providers file with no model chosen, and nothing else to sign in with.
+  return onFile ?? saved;
 }
 
 /** What the test prompt asks for: one word, so it costs as little as a request can. */

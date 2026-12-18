@@ -246,30 +246,52 @@ it('counts a GitHub CLI sign-in to the same host, which Copilot asks gh for, rea
   expect(spawned).toEqual([]);
 });
 
-it('runs on the models saved in providers.json, or the providers file COPILOT_PROVIDERS_CONFIG names', async () => {
+it('runs on a model saved in providers.json once one is chosen, or the file COPILOT_PROVIDERS_CONFIG names', async () => {
   const providers = JSON.stringify({
     providers: [{ name: 'local', type: 'openai', baseUrl: 'http://127.0.0.1:8080/v1' }],
     models: [{ id: 'qwen3-coder', provider: 'local' }],
   });
+  const saved = join(home, '.copilot', 'providers.json');
   await mkdir(join(home, '.copilot'), { recursive: true });
-  await writeFile(join(home, '.copilot', 'providers.json'), providers);
-  await expect(signIn({})).resolves.toMatchObject({
+  await writeFile(saved, providers);
+  // Copilot 1.0.124 runs on it only with one of its models chosen ("No supported model available").
+  const none = await signIn({});
+  expect(none.status).toBe('unconfirmed');
+  expect(none.message).toContain('local/qwen3-coder');
+  await expect(signIn({ COPILOT_MODEL: 'local/qwen3-coder' })).resolves.toMatchObject({
     status: 'authenticated',
-    message: `Runs on the model providers saved in ${join(home, '.copilot', 'providers.json')}, with no GitHub sign-in.`,
+    message: `Runs on local/qwen3-coder from the model providers in ${saved}, with no GitHub sign-in.`,
   });
-  // A file with no model is not a provider to run on.
-  await writeFile(
-    join(home, '.copilot', 'providers.json'),
-    JSON.stringify({ providers: [{ name: 'local' }], models: [] })
-  );
-  await expect(signIn({})).resolves.toMatchObject({ status: 'unauthenticated' });
+  // Its model id alone is not the name Copilot takes.
+  await expect(signIn({ COPILOT_MODEL: 'qwen3-coder' })).resolves.toMatchObject({
+    status: 'unconfirmed',
+  });
+  // The model /model saved in settings.json counts as chosen.
+  await writeFile(join(home, '.copilot', 'settings.json'), '{"model": "local/qwen3-coder",}');
+  await expect(signIn({})).resolves.toMatchObject({ status: 'authenticated' });
+  await rm(join(home, '.copilot', 'settings.json'));
+  // A file with no model, or none of a listed provider, is not a provider to run on.
+  for (const file of [
+    { providers: [{ name: 'local' }], models: [] },
+    { providers: [{ name: 'local' }], models: [{ id: 'm', provider: 'elsewhere' }] },
+  ]) {
+    await writeFile(saved, JSON.stringify(file));
+    await expect(signIn({})).resolves.toMatchObject({ status: 'unauthenticated' });
+  }
   // A file named by COPILOT_PROVIDERS_CONFIG wins over the provider variables, and one Copilot
   // can't read stops it starting, which signing in can't fix.
   const named = join(home, 'my-providers.json');
   await writeFile(named, providers);
   await expect(
-    signIn({ COPILOT_PROVIDERS_CONFIG: named, COPILOT_PROVIDER_BASE_URL: 'http://127.0.0.1:1/v1' })
+    signIn({
+      COPILOT_PROVIDERS_CONFIG: named,
+      COPILOT_PROVIDER_BASE_URL: 'http://127.0.0.1:1/v1',
+      COPILOT_MODEL: 'local/qwen3-coder',
+    })
   ).resolves.toMatchObject({ status: 'authenticated' });
+  await expect(signIn({ COPILOT_PROVIDERS_CONFIG: named })).resolves.toMatchObject({
+    status: 'unconfirmed',
+  });
   await expect(
     signIn({ COPILOT_PROVIDERS_CONFIG: join(home, 'missing.json') })
   ).resolves.toMatchObject({ status: 'unconfigured', loginHelps: false });
