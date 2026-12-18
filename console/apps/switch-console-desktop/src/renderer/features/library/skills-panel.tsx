@@ -1638,13 +1638,24 @@ function SkillEditor({
   const mainTooBig = !readOnly && !contentUnchanged && mainBytes > limits.maxSkillBytes;
   const filesHaveErrors =
     supportsFiles && hasCompanionFileErrors(fileRows, content, limits, initial?.files);
+  const slugValidationError = validateSkillNameInput(slug);
+  const descriptionValidationError = validateSkillDescriptionInput(description);
   const formValid =
-    !validateSkillNameInput(slug) &&
-    !validateSkillDescriptionInput(description) &&
+    !slugValidationError &&
+    !descriptionValidationError &&
     Boolean(content.trim()) &&
     !mainTooBig &&
     !nameMismatch &&
     !filesHaveErrors;
+  const saveDisabledReason =
+    slugValidationError ??
+    (nameMismatch
+      ? `The name in SKILL.md must stay ${lockedSlug} while the skill is shared.`
+      : null) ??
+    descriptionValidationError ??
+    (!content.trim() ? 'SKILL.md cannot be empty.' : null) ??
+    (mainTooBig ? `SKILL.md exceeds the ${formatSkillBytes(limits.maxSkillBytes)} limit.` : null) ??
+    (filesHaveErrors ? 'Fix the file errors above before saving.' : null);
 
   const handleTitleChange = (next: string) => {
     setTitle(next);
@@ -1919,6 +1930,7 @@ function SkillEditor({
             saving={saving}
             saved={saved}
             canSave={formValid}
+            disabledReason={saveDisabledReason}
             error={error}
             onDiscard={handleDiscard}
             submitLabel={submitLabel}

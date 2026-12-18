@@ -144,6 +144,7 @@ export function SkillAgentsPanel({
   canAttach,
   onOpenAttach,
   onRemoveAgent,
+  renderAgentName,
   removingAgentId,
   removeError,
   detailsError,
@@ -159,6 +160,8 @@ export function SkillAgentsPanel({
   canAttach: boolean;
   onOpenAttach: () => void;
   onRemoveAgent?: (agent: SkillPanelAgent) => void;
+  /** Optional custom renderer for the agent name (e.g. a link to the agent's page). */
+  renderAgentName?: (agent: SkillPanelAgent) => ReactNode;
   removingAgentId?: string | null;
   removeError?: string | null;
   /** Shown when managed-agent device/provider details couldn't be loaded. */
@@ -239,7 +242,11 @@ export function SkillAgentsPanel({
                   )}
                 </span>
                 <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-[13.5px] text-foreground">{agent.name}</span>
+                  {renderAgentName ? (
+                    renderAgentName(agent)
+                  ) : (
+                    <span className="truncate text-[13.5px] text-foreground">{agent.name}</span>
+                  )}
                   {detail !== '' && (
                     <span className="truncate text-xs text-foreground-muted">{detail}</span>
                   )}
@@ -294,6 +301,7 @@ export function SkillSaveBar({
   saving,
   saved,
   canSave,
+  disabledReason,
   error,
   onDiscard,
   submitLabel = 'Save changes',
@@ -302,6 +310,8 @@ export function SkillSaveBar({
   saving: boolean;
   saved: boolean;
   canSave: boolean;
+  /** Shown in place of the default subtitle when validation disables Save. */
+  disabledReason?: string | null;
   error?: string | null;
   onDiscard: () => void;
   submitLabel?: string;
@@ -340,9 +350,13 @@ export function SkillSaveBar({
             <span className="font-medium text-foreground">
               {saving ? 'Saving changes…' : 'Unsaved changes'}
             </span>
-            <span className="block text-xs text-foreground-muted">
-              Agents keep the saved version until you save.
-            </span>
+            {!saving && !canSave && disabledReason ? (
+              <span className="block text-xs text-destructive">{disabledReason}</span>
+            ) : (
+              <span className="block text-xs text-foreground-muted">
+                Agents keep the saved version until you save.
+              </span>
+            )}
           </>
         )}
       </div>

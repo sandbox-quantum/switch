@@ -159,6 +159,21 @@ describe('SkillPageHeader and SkillAgentsPanel', () => {
     );
     expect(screen.getByRole('alert').textContent).toContain('Could not save skill.');
 
+    rerender(
+      <SkillSaveBar
+        dirty
+        saving={false}
+        saved={false}
+        canSave={false}
+        disabledReason="Short name is required."
+        onDiscard={onDiscard}
+      />
+    );
+    expect(screen.getByText('Short name is required.')).toBeTruthy();
+    expect(
+      (screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled
+    ).toBe(true);
+
     rerender(<SkillSaveBar dirty={false} saving={false} saved canSave onDiscard={onDiscard} />);
     expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
     expect(screen.getByRole('status').textContent).toContain('All changes saved');

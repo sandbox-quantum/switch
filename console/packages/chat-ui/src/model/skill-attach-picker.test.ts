@@ -178,6 +178,17 @@ describe('groupOldControllerNotice', () => {
       kind: 'single',
       headline: 'Triage gets it once Switch Console on studio is updated.',
     });
+    const unknownPlace = agent({
+      id: 'mystery',
+      name: 'Mystery',
+      placeName: null,
+      placeKind: 'unknown',
+      oldController: true,
+    });
+    expect(groupOldControllerNotice([unknownPlace], 'device', 'attached')).toEqual({
+      kind: 'single',
+      headline: 'Mystery gets it once its device is updated.',
+    });
     expect(groupOldControllerNotice([buddy], 'device', 'attached')).toEqual({
       kind: 'single',
       headline: 'switch-buddy gets it once your Switch Cloud device updates by itself.',

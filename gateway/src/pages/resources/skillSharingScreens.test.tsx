@@ -111,7 +111,7 @@ describe("a skill's page, for its owner", () => {
       target: { value: CONTENT.replace("name: release-notes", "name: notes") },
     });
     expect(shortName().value).toBe("release-notes");
-    expect(screen.getByText(/The name in SKILL\.md must stay/)).toBeTruthy();
+    expect(screen.getAllByText(/The name in SKILL\.md must stay/).length).toBeGreaterThanOrEqual(1);
     expect(save().disabled).toBe(true);
   });
 
@@ -893,5 +893,55 @@ describe("sticky save bar on own skill", () => {
     expect(getS1Calls).toBe(1);
     expect(shortName().value).toBe("beta-skill");
     expect(screen.getByRole("heading", { name: "Beta skill" })).toBeTruthy();
+  });
+
+  it("links each attached agent row to its agent page in both own-skill and read-only views", async () => {
+    const owned = skill({
+      attached_agents: [{ id: "a1", name: "scout", display_name: "Scout" }],
+      attached_agents_count: 1,
+    });
+    answer({
+      "GET /skills/s1": [200, owned],
+      "GET /management/agents": [200, []],
+    });
+    openSkill("s1");
+    const ownLink = await screen.findByRole("link", { name: "Scout" });
+    expect(ownLink.getAttribute("href")).toBe("/chats/agents/a1");
+
+    cleanup();
+    const shared = theirs({
+      attached_agents: [{ id: "a2", name: "helper", display_name: "Helper" }],
+      attached_agents_count: 1,
+    });
+    answer({
+      "GET /skills/s1": [200, shared],
+      "GET /management/agents": [200, []],
+    });
+    openSkill("s1");
+    const readOnlyLink = await screen.findByRole("link", { name: "Helper" });
+    expect(readOnlyLink.getAttribute("href")).toBe("/chats/agents/a2");
+  });
+
+  it("discloses includes scripts in AttachSkillDialog for a shared skill with scripts", async () => {
+    const shared = theirs({
+      id: "s1",
+      slug: "triage",
+      title: "Triage",
+      has_scripts: true,
+      attached_agents: [],
+    });
+    answer({
+      "GET /skills/s1": [200, shared],
+      "GET /management/agents": [
+        200,
+        [{ agent_id: "a1", name: "scout", display_name: "Scout", can_edit: true, controller_supports_skills: true }],
+      ],
+      "GET /agents/a1/skills": [200, []],
+    });
+    openSkill("s1");
+    fireEvent.click(await screen.findByRole("button", { name: /Attach to agents/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/includes scripts/)).toBeTruthy();
+    expect(within(dialog).getByText(/Updates reach these agents automatically\./)).toBeTruthy();
   });
 });

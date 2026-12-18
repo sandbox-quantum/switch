@@ -11,9 +11,13 @@ import {
 } from "../../data/management";
 import { PROVIDERS_KEY } from "../ai-providers/DeviceProviders";
 
+const EMPTY_MANAGED: ManagedAgent[] = [];
+const EMPTY_PROVIDERS: Awaited<ReturnType<typeof fetchProviders>> = [];
+
 function placeKindFor(agent: ManagedAgent | undefined): SkillAttachPlaceKind {
-  if (agent?.controller_kind === "ec2") return "cloud";
-  if (agent?.controller_kind === "console") return "console";
+  if (!agent) return "unknown";
+  if (agent.controller_kind === "ec2") return "cloud";
+  if (agent.controller_kind === "console") return "console";
   return "controller";
 }
 
@@ -39,8 +43,8 @@ export function useSkillPanelAgents(attached: readonly SkillAttachedAgent[]): {
     staleTime: 5 * 60_000,
     enabled: hasAny,
   });
-  const managed = managedQuery.data ?? [];
-  const providers = providersQuery.data ?? [];
+  const managed = managedQuery.data ?? EMPTY_MANAGED;
+  const providers = providersQuery.data ?? EMPTY_PROVIDERS;
 
   const agents = useMemo(() => {
     const byId = new Map(managed.map((agent) => [agent.agent_id, agent]));

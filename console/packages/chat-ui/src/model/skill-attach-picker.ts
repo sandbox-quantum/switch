@@ -1,5 +1,5 @@
 /** Where a managed agent runs, for grouping old-controller notices. */
-export type SkillAttachPlaceKind = 'cloud' | 'console' | 'controller';
+export type SkillAttachPlaceKind = 'cloud' | 'console' | 'controller' | 'unknown';
 
 /** Console says "machine" / "cloud machine"; the web dashboard says "device" / "Switch Cloud device". */
 export type SkillAttachVocabulary = 'machine' | 'device';
@@ -180,7 +180,9 @@ export function groupOldControllerNotice(
           ? `once ${words.cloudPlace} updates by itself.`
           : group.sample.placeKind === 'console'
             ? `once Switch Console on ${place} is updated.`
-            : `once the agent controller on ${place} is updated.`;
+            : group.sample.placeKind === 'unknown'
+              ? `once ${place} is updated.`
+              : `once the agent controller on ${place} is updated.`;
       return { kind: 'single', headline: `${who} ${verb} it ${tail}` };
     }
     const tail =
@@ -188,7 +190,9 @@ export function groupOldControllerNotice(
         ? `until ${words.cloudPlace} updates, which it does by itself.`
         : group.sample.placeKind === 'console'
           ? `until Switch Console on ${place} is updated.`
-          : `until the agent controller on ${place} is updated.`;
+          : group.sample.placeKind === 'unknown'
+            ? `until ${place} is updated.`
+            : `until the agent controller on ${place} is updated.`;
     const still =
       group.names.length === 1 ? "It'll still be attached now." : "They'll still be attached now.";
     return {
@@ -204,7 +208,9 @@ export function groupOldControllerNotice(
         ? `${capitalised(words.cloudPlace)} updates by itself. Nothing to do.`
         : group.sample.placeKind === 'console'
           ? `Switch Console on ${place} needs updating.`
-          : `The agent controller on ${place} needs updating.`;
+          : group.sample.placeKind === 'unknown'
+            ? `${capitalised(place)} needs updating.`
+            : `The agent controller on ${place} needs updating.`;
     return { key, names: listedNames(group.names), text };
   });
 

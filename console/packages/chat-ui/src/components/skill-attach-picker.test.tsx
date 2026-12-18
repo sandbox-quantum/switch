@@ -91,6 +91,7 @@ describe('SkillAttachPicker', () => {
     const blocked = screen.getByRole('option', { name: /Docs helper/ });
     expect(blocked.getAttribute('aria-disabled')).toBe('true');
     expect(blocked.textContent).toContain('Already attached');
+    expect(screen.getByTitle('Already attached')).toBeTruthy();
 
     // No notice until an old-controller agent is picked.
     expect(screen.queryByRole('status')).toBeNull();
@@ -109,9 +110,11 @@ describe('SkillAttachPicker', () => {
       "Scout and Ops won't use it until the agent controller on mac-mini is updated. They'll still be attached now."
     );
 
-    // Backspace on empty query removes Ops; Escape closes the dropdown.
+    // Backspace on empty query removes Ops; clicking ✕ on Scout restores focus to the input.
     fireEvent.keyDown(input, { key: 'Backspace' });
     expect(screen.getByRole('status').textContent).toContain("Scout won't use it");
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Scout' }));
+    expect(document.activeElement).toBe(input);
     fireEvent.keyDown(input, { key: 'Escape' });
     expect(screen.queryByRole('listbox')).toBeNull();
   });

@@ -9,8 +9,9 @@ import { Button as ChatButton } from "@switch-console/chat-ui/primitives/button"
 import { Copy, Lock, Snowflake, Trash2 } from "lucide-react";
 import { Alert, Stack, TextField, Typography } from "@mui/material";
 import { useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router";
+import { Link as RouterLink, useNavigate } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
+import { agentPath } from "../../data/agentPaths";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import { type SkillDetail, detachAgentSkill, duplicateSkill } from "../../data/api";
 import { MONO_SX } from "../../theme/format";
@@ -258,6 +259,14 @@ export default function SkillReadOnlyView({
             canAttach={!kept && !hidden}
             onOpenAttach={() => setAttachOpen(true)}
             onRemoveAgent={kept ? setDetaching : (agent) => void handleDetachAgent(agent)}
+            renderAgentName={(agent) => (
+              <RouterLink
+                to={agentPath(agent.id)}
+                className="truncate text-[13.5px] text-foreground hover:underline"
+              >
+                {agent.name}
+              </RouterLink>
+            )}
             removingAgentId={removingAgentId}
             removeError={removeAgentError}
             detailsError={detailsError}

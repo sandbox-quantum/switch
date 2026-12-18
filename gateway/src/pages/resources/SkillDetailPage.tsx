@@ -23,8 +23,9 @@ import {
   Typography,
 } from "@mui/material";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useBlocker, useLocation, useNavigate, useParams } from "react-router";
+import { Link as RouterLink, useBlocker, useLocation, useNavigate, useParams } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
+import { agentPath } from "../../data/agentPaths";
 import { useAuth } from "../../data/AuthContext";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import {
@@ -287,6 +288,15 @@ export default function SkillDetailPage() {
     Boolean(content.trim()) &&
     !mainTooBig &&
     !filesHaveErrors;
+  const saveDisabledReason =
+    nameError ??
+    (nameMismatch
+      ? `The name in SKILL.md must stay ${skill.slug} while the skill is shared.`
+      : null) ??
+    descriptionError ??
+    (!content.trim() ? "SKILL.md cannot be empty." : null) ??
+    (mainTooBig ? `SKILL.md exceeds the ${formatSkillBytes(limits.maxSkillBytes)} limit.` : null) ??
+    (filesHaveErrors ? "Fix the file errors above before saving." : null);
   const hasNetChanges =
     skill !== null &&
     (title !== skill.title ||
@@ -718,6 +728,7 @@ export default function SkillDetailPage() {
                   saving={saving}
                   saved={saved}
                   canSave={formValid && dirty}
+                  disabledReason={saveDisabledReason}
                   error={saveError}
                   onDiscard={handleDiscard}
                 />
@@ -732,6 +743,14 @@ export default function SkillDetailPage() {
             canAttach
             onOpenAttach={() => setAttachOpen(true)}
             onRemoveAgent={(agent) => void handleDetachAgent(agent)}
+            renderAgentName={(agent) => (
+              <RouterLink
+                to={agentPath(agent.id)}
+                className="truncate text-[13.5px] text-foreground hover:underline"
+              >
+                {agent.name}
+              </RouterLink>
+            )}
             removingAgentId={removingAgentId}
             removeError={removeAgentError}
             detailsError={detailsError}

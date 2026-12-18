@@ -112,6 +112,7 @@ export function SkillAttachPicker({
   const remove = (id: string) => {
     if (busy || fieldDisabled) return;
     onChange(pickedIds.filter((each) => each !== id));
+    fieldRef.current?.focus();
   };
 
   const renderPickableRow = (candidate: SkillAttachCandidate, index: number) => {
@@ -323,7 +324,10 @@ export function SkillAttachPicker({
                         <span className="flex min-w-0 flex-1 flex-col">
                           <span className="truncate text-foreground">{candidate.name}</span>
                           {candidate.blockReason !== null && (
-                            <span className="truncate text-xs text-foreground-muted">
+                            <span
+                              title={candidate.blockReason}
+                              className="truncate text-xs text-foreground-muted"
+                            >
                               {candidate.blockReason}
                             </span>
                           )}
