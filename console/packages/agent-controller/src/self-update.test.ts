@@ -559,20 +559,30 @@ describe('SelfUpdater', () => {
     });
   });
 
-  it('orders prereleases by semver: a dev build of the next release is newer, one of this is older', async () => {
+  it('follows only releases on its own line, saying why it refuses one on the other', async () => {
     const { installer } = recordingInstaller();
     const released = updater({ installer, version: '0.31.0' });
-    await released.self.offer({ ...named, version: '0.31.0-dev.12.gabc1234' }, host().lent);
-    expect(released.downloads).toEqual([]);
-    expect(released.self.status()).toMatchObject({ state: 'failed' });
     await released.self.offer({ ...named, version: '0.31.1-dev.3.gabc1234' }, host().lent);
-    expect(released.downloads).toEqual(['0.31.1-dev.3.gabc1234']);
+    expect(released.downloads).toEqual([]);
+    expect(released.self.status()).toEqual({
+      target: '0.31.1-dev.3.gabc1234',
+      state: 'failed',
+      problem: expect.stringContaining('follows only stable releases'),
+    });
 
-    const dev = updater({ installer, version: '0.31.0-dev.12.gabc1234' });
-    await dev.self.offer({ ...named, version: '0.31.0-dev.3.gabc1234' }, host().lent);
+    // The exact case: semver ranks 0.33.4 above this dev build, which is newer code.
+    const dev = updater({ installer, version: '0.33.4-dev.997.g84b768d' });
+    await dev.self.offer({ ...named, version: '0.33.4' }, host().lent);
     expect(dev.downloads).toEqual([]);
-    await dev.self.offer({ ...named, version: '0.31.0' }, host().lent);
-    expect(dev.downloads).toEqual(['0.31.0']);
+    expect(dev.attempt()).toBeNull();
+    expect(dev.self.status()).toMatchObject({
+      state: 'failed',
+      problem: expect.stringContaining('follows only development builds'),
+    });
+    await dev.self.offer({ ...named, version: '0.33.4-dev.3.gabc1234' }, host().lent);
+    expect(dev.downloads).toEqual([]);
+    await dev.self.offer({ ...named, version: '0.33.4-dev.998.gd043cf2' }, host().lent);
+    expect(dev.downloads).toEqual(['0.33.4-dev.998.gd043cf2']);
   });
 
   it('follows one canary build to the next', async () => {

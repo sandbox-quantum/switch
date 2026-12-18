@@ -1,9 +1,12 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   compareVersions,
   installPrefix,
   isNewer,
   latestRelease,
+  onSameLine,
+  releaseLine,
   releasesRepository,
   UnreadableVersionError,
 } from './update';
@@ -26,6 +29,29 @@ function release(tag: string, extra: Partial<{ draft: boolean; prerelease: boole
 
 const answering = (body: unknown, status = 200) =>
   (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
+
+describe('release lines, against the vectors the server reads too', () => {
+  const vectors = JSON.parse(
+    readFileSync(
+      new URL('../../../../properties/contracts/controller-release-vectors.json', import.meta.url),
+      'utf8'
+    )
+  ) as {
+    lines: { version: string | null; line: 'stable' | 'prerelease' | null }[];
+    named: { running: string | null; named: string; named_to_it: boolean }[];
+  };
+
+  it.each(vectors.lines)('$version is on the $line line', ({ version, line }) => {
+    expect(releaseLine(version)).toBe(line);
+  });
+
+  it.each(vectors.named)(
+    'a controller on $running is named $named: $named_to_it',
+    ({ running, named, named_to_it }) => {
+      expect(onSameLine(running, named)).toBe(named_to_it);
+    }
+  );
+});
 
 describe('isNewer', () => {
   it('compares x.y.z numerically, and never ranks a version it cannot read', () => {

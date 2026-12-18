@@ -31,7 +31,7 @@ from pydantic import (
 )
 
 from switch_core.box_cluster import box_cluster_on
-from switch_core.config import ControllerRelease
+from switch_core.config import ControllerRelease, release_line
 from switch_core.db.models import (
     Agent,
     AgentController,
@@ -987,8 +987,37 @@ def release_for(
     controller: AgentController, release: ControllerRelease | None
 ) -> ControllerRelease | None:
     """The release this controller is told to run. None for one Switch Console
-    updates, whatever is set."""
-    return None if updated_by_console(controller) else release
+    updates, whatever is set, and for one whose reported version isn't on the
+    release's line (`release_line`): a dev build is never named a stable
+    release, nor the reverse, and a controller that reported no readable
+    version is named nothing."""
+    if release is None or updated_by_console(controller):
+        return None
+    running = release_line(controller.version)
+    return (
+        release
+        if running is not None and running == release_line(release.version)
+        else None
+    )
+
+
+def release_withheld_view(
+    controller: AgentController, release: ControllerRelease | None
+) -> dict[str, str] | None:
+    """Why the release Switch names is not named to this controller, when the
+    line rule (`release_for`) is why: it runs a version on the other line.
+    Null otherwise, a controller Switch Console updates included."""
+    if release is None or updated_by_console(controller):
+        return None
+    running = release_line(controller.version)
+    named = release_line(release.version)
+    if running is None or named is None or running == named:
+        return None
+    return {
+        "reason": "different_line",
+        "named": release.version,
+        "running": controller.version or "",
+    }
 
 
 def controller_release_view(
@@ -1031,6 +1060,7 @@ def controller_view(
         "platform": controller.platform,
         "version": controller.version,
         "release": release_view(controller, release),
+        "release_withheld": release_withheld_view(controller, release),
         "browser_sign_in": can_sign_in_through_a_browser(controller),
         "model_logins": takes_model_logins(controller),
         "antigravity_vertex": runs_antigravity_on_vertex(controller),

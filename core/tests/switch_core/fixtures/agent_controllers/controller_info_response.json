@@ -14,6 +14,7 @@
     "running": "0.1.0",
     "current": false
   },
+  "release_withheld": null,
   "browser_sign_in": true,
   "model_logins": false,
   "antigravity_vertex": false,

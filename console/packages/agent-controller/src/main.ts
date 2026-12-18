@@ -183,7 +183,7 @@ import {
   storeSchemaVersion,
 } from './store';
 import { SystemdRuntime, systemctl } from './systemd-runtime';
-import { installPrefix, isNewer, latestRelease, releasesRepository } from './update';
+import { installPrefix, isNewer, latestRelease, releaseLine, releasesRepository } from './update';
 
 export const VERSION: string = packageJson.version;
 
@@ -1356,6 +1356,9 @@ async function announceUpdate(
   log: ReturnType<typeof createLogger>,
   dataDir: string
 ): Promise<void> {
+  // The check knows only stable releases, which a development build always
+  // ranks below although they are older code: it would always offer one.
+  if (releaseLine(VERSION) === 'prerelease') return;
   try {
     const latest = await latestRelease(fetch, releasesRepository(process.env));
     if (latest && isNewer(latest.version, VERSION))
@@ -1765,6 +1768,10 @@ async function updateCommand(args: string[]): Promise<number> {
     },
     strict: true,
   });
+  if (releaseLine(VERSION) === 'prerelease')
+    throw new ConfigurationError(
+      `This is a development build, ${VERSION}: it follows the development build its Switch server names, and update installs only stable releases, which are older code than this build. To move this machine to a stable release, install it by hand with npm (npm install --global <the release's .tgz URL>) and run switch-agent-controller install-service again.`
+    );
   const latest = await latestRelease(fetch, releasesRepository(process.env));
   if (!latest) {
     process.stdout.write('No switch-agent-controller release is published yet.\n');

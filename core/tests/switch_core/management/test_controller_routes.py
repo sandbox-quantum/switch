@@ -1081,6 +1081,33 @@ class TestControllerRelease:
         assert view["release"] is None
         assert view["status"]["controller"]["updated_by"] == "console"
 
+    async def test_a_dev_build_is_named_no_stable_release_and_the_view_says_why(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        report = status_report(1)
+        report["controller"]["version"] = "0.31.0-dev.5.gabc1234"
+        async with harness.client() as client:
+            controller = await enroll_daemon(harness, client, owner)
+            await ensure_connected(client, controller)
+            response = await client.put(
+                f"/v1/management/controllers/{controller.controller_id}/status",
+                json=report,
+                headers=controller.headers,
+            )
+            listed = await client.get(
+                "/gateway/management/controllers", cookies=cookies_for(owner)
+            )
+        assert response.status_code == 200, response.text
+        assert response.json()["controller_release"] is None
+        view = listed.json()[0]
+        assert view["release"] is None
+        assert view["release_withheld"] == {
+            "reason": "different_line",
+            "named": "0.31.0",
+            "running": "0.31.0-dev.5.gabc1234",
+        }
+
     async def test_a_controller_that_updates_itself_is_told_the_release(
         self, harness: Harness
     ) -> None:

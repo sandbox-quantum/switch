@@ -10,7 +10,7 @@ import { errorMessage, type Logger } from './log';
 import type { TrustedReleaseKey } from './release-keys';
 import { assertTrustedKeys, verifyDownloadedRelease } from './release-signing';
 import { pointCurrent, prefixBin, pruneReleases, readCurrent } from './releases';
-import { compareVersions, RELEASE_VERSION, UnreadableVersionError } from './update';
+import { compareVersions, RELEASE_VERSION, releaseLine, UnreadableVersionError } from './update';
 
 /**
  * Updating this controller to the release Switch names in its status
@@ -434,6 +434,17 @@ function unreadableVersionProblem(
     : `Switch names '${target}', which cannot be compared with the ${version} this controller runs: it is not x.y.z or x.y.z-<prerelease>, so this controller installs nothing.`;
 }
 
+/** Why a release on the other line from this controller's is not followed. */
+function otherLineProblem(
+  target: string,
+  version: string,
+  running: 'stable' | 'prerelease'
+): string {
+  return running === 'prerelease'
+    ? `Switch names ${target}, a stable release; this controller runs a development build, ${version}, and follows only development builds. To move it to ${target}, install ${target} on this machine yourself.`
+    : `Switch names ${target}, a development build; this controller runs a stable release, ${version}, and follows only stable releases. To move it to ${target}, install ${target} on this machine yourself.`;
+}
+
 /**
  * Follows the release Switch names: a newer version than this one is
  * installed while no session is mid-turn, and the controller restarts into
@@ -491,6 +502,11 @@ export class SelfUpdater {
       return;
     }
     const target = release.version;
+    const lines = { named: releaseLine(target), running: releaseLine(version) };
+    if (lines.named && lines.running && lines.named !== lines.running) {
+      this.fail(target, otherLineProblem(target, version, lines.running), null);
+      return;
+    }
     let order: number;
     try {
       order = compareVersions(target, version);

@@ -133,6 +133,22 @@ class ControllerRelease:
     sha256: str
 
 
+ReleaseLine = Literal["stable", "prerelease"]
+
+
+def release_line(version: str | None) -> ReleaseLine | None:
+    """Which line a controller version is on: a release's `x.y.z` is stable,
+    a dev build's `x.y.z-<prerelease>` is not. None for no version, or one in
+    neither shape.
+
+    The lines don't mix: dev builds made after 0.33.4 are `0.33.4-dev.N`, which
+    semver ranks below 0.33.4 although they are newer code, so a controller is
+    only ever named a release on its own line."""
+    if version is None or not _CONTROLLER_RELEASE_VERSION_RE.fullmatch(version):
+        return None
+    return "prerelease" if "-" in version else "stable"
+
+
 # Authorization parameters a login option may not set: the gateway's OIDC
 # client owns them, and letting configuration replace one would break the
 # flow or its protections.
