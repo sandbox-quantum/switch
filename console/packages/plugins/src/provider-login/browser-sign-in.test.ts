@@ -267,6 +267,16 @@ exit 1
     }
   });
 
+  it('ends in the token on a Switch Cloud box too, where nothing of it is kept in files', async () => {
+    const { signIn } = start('copilot', await fake('copilot', FAKE_COPILOT), 20_000, {
+      keepLoginFiles: true,
+    });
+    await expect(signIn.done).resolves.toEqual({
+      kind: 'api-key',
+      credential: 'token-placeholder',
+    });
+  });
+
   it('asks GitHub for a device code once more when it refuses the first request', async () => {
     process.env.FAKE_REFUSE_ONCE = join(dir, 'refused-once');
     const { signIn, pages } = start('copilot', await fake('copilot', FAKE_COPILOT));

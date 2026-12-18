@@ -394,6 +394,65 @@ describe('signInWithBrowser', { timeout: SLOW }, () => {
     }
   );
 
+  it.runIf(unix)(
+    'on a box, gives Copilot the token its device sign-in ends with, sealed, and keeps no file',
+    async () => {
+      const path = join(dir, 'copilot');
+      await writeFile(
+        path,
+        [
+          '#!/bin/sh',
+          '[ "$*" = "login --device-code" ] || { echo "bad args: $*"; exit 2; }',
+          '[ "$HTTPS_PROXY" = http://ctl@proxy:3128 ] || { echo "HTTPS_PROXY has no login"; exit 2; }',
+          'grep -q \'"storeTokenPlaintext":true\' "$COPILOT_HOME/settings.json" || exit 2',
+          'echo "To authenticate, visit https://github.com/login/device and enter code ABCD-1234"',
+          'sleep 0.2',
+          'cat > "$COPILOT_HOME/config.json" <<JSON',
+          '{"authTokens":{"https://github.com:octocat":{"token":"token-placeholder"}},',
+          '"lastLoggedInUser":{"host":"https://github.com","login":"octocat"}}',
+          'JSON',
+          'echo "Signed in successfully as octocat."',
+          '',
+        ].join('\n')
+      );
+      await chmod(path, 0o755);
+      const placed: string[] = [];
+      const { asked, proxy } = proxyAnswering(200);
+      const { deps, kept, takenUp, verified, keys, reports } = harness({
+        binaryPath: async () => path,
+        box: {
+          env: signInProxyEnv('http://ctl@proxy:3128'),
+          keepLogin: async (provider) => void placed.push(provider),
+          proxy,
+        },
+        takeUpLogin: async (provider, options) => {
+          takenUp.push(provider);
+          verified.push(options.verify);
+          return { status: { ...signedIn, provider: 'copilot' }, problem: null };
+        },
+      });
+      expect(await signInWithBrowser('op-1', 'copilot', deps)).toEqual({
+        outcome: 'succeeded',
+        output: { provider: { ...signedIn, provider: 'copilot' } },
+      });
+      expect(asked).toEqual(['copilot']);
+      expect(reports.some((report) => report.sign_in?.user_code === 'ABCD-1234')).toBe(true);
+      // Given like a pasted token, kept in the agents' environment: no file on the box.
+      expect(placed).toEqual([]);
+      expect(kept).toHaveLength(1);
+      expect(
+        openProviderLogin({
+          keys,
+          controllerId: 'controller-1',
+          provider: 'copilot',
+          sealed: kept[0]!,
+        })
+      ).toEqual({ kind: 'api-key', credential: 'token-placeholder' });
+      expect(takenUp).toEqual(['copilot']);
+      expect(verified).toEqual([true]);
+    }
+  );
+
   describe('on a box whose proxy does not let the login out', () => {
     afterEach(() => {
       vi.useRealTimers();

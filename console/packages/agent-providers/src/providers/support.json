@@ -162,10 +162,10 @@
     "cloud": {
       "login": "kept",
       "login_modes": {},
-      "browser_sign_in": false,
+      "browser_sign_in": true,
       "login_kinds": ["api-key"],
       "model_providers": [],
-      "sign_in_proxy_host": null
+      "sign_in_proxy_host": "github.com"
     },
     "local_sign_in": false,
     "supports_auto_mode": true,

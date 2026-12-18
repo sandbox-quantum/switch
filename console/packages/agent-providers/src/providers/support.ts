@@ -88,6 +88,14 @@ export type ProviderBox = {
   loginModes?: Partial<Record<GivenLoginKind, 'gateway' | 'kept'>>;
   /** Whether a box signs it in through a browser. Needs `browserSignIn`. */
   browserSignIn: boolean;
+  /**
+   * For a `kept` provider whose browser sign-in ends in a login given
+   * through Switch, as a pasted one is, rather than in files the box keeps
+   * (`KEPT_LOGIN_FILES`): that login's kind (Copilot's device sign-in ends
+   * in its token, kept as its `api-key`). Absent: a kept provider's browser
+   * sign-in keeps files.
+   */
+  browserSignInLogin?: GivenLoginKind;
   /** The logins a box may be given for it, in the order offered: for `gateway`, those the gateway fronts. */
   loginKinds: readonly GivenLoginKind[];
   /**
@@ -153,7 +161,7 @@ export type GatewayModelKey = {
  * there. A `kept` provider signed in only with a given key has none.
  */
 export function keepsSignInFiles(box: ProviderBox | null): boolean {
-  return box?.login === 'kept' && box.browserSignIn;
+  return box?.login === 'kept' && box.browserSignIn && box.browserSignInLogin === undefined;
 }
 
 /**
@@ -933,15 +941,21 @@ export const DROID_SUPPORT: ProviderSupport = {
  * Requests permission (`COPILOT_GITHUB_TOKEN`), its documented headless
  * sign-in. A machine nobody sits at signs in through a browser with GitHub's
  * device flow, which ends with the same: the OAuth token it kept, given as
- * that variable (`browser-sign-in.ts`). On a box, the token is kept in its
- * agents' environment, and only a pasted one is offered there.
+ * that variable (`browser-sign-in.ts`). On a box, the token, pasted or from
+ * that device sign-in (which the controller runs, reaching github.com), is
+ * kept in its agents' environment.
  */
 export const COPILOT_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,
   loginKinds: ['api-key'],
   loginEnvironment: (_root, login) => ({ COPILOT_GITHUB_TOKEN: login.credential }),
   browserSignIn: { account: 'GitHub' },
-  box: KEPT_KEY_BOX,
+  box: {
+    ...KEPT_KEY_BOX,
+    browserSignIn: true,
+    browserSignInLogin: 'api-key',
+    signInProxyHost: 'github.com',
+  },
 };
 
 /**

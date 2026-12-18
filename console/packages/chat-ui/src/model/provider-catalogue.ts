@@ -318,14 +318,26 @@ export function fixedVertexRegion(
 }
 
 /**
+ * The `kept` providers whose browser sign-in on a Switch Cloud box ends in a
+ * login given through Switch, as a pasted one is, rather than in files the box
+ * keeps: Copilot's device sign-in, which ends in its token (agent-providers'
+ * `box.browserSignInLogin`, which a test holds this to).
+ */
+export const CLOUD_SIGN_IN_GIVES_LOGIN: readonly string[] = ['copilot'];
+
+/**
  * Whether a Switch Cloud device keeps the provider's browser sign-in itself
  * (Cursor's and Antigravity's, in its agents' home) rather than being given it
  * through Switch: removing it signs the provider out on the device. A key a
- * device keeps for its agents (Copilot's, Droid's…) is given through Switch,
- * and removed like any given login.
+ * device keeps for its agents (Copilot's, Droid's…), typed or from Copilot's
+ * device sign-in, is given through Switch, and removed like any given login.
  */
 export function keptOnCloudDevice(provider: ProviderSupport): boolean {
-  return provider.cloud?.login === 'kept' && provider.cloud.browserSignIn;
+  return (
+    provider.cloud?.login === 'kept' &&
+    provider.cloud.browserSignIn &&
+    !CLOUD_SIGN_IN_GIVES_LOGIN.includes(provider.id)
+  );
 }
 
 /** What a browser sign-in asks of the person, by provider, once the machine shows its page. */

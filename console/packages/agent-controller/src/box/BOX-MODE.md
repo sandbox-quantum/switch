@@ -117,8 +117,8 @@ Each item below is gated on box mode, with a test for box on and one showing box
     `additional_agent_providers` flag is on (`box.flaggedLoginKinds`, `usableOnBox`): it is new on Switch Cloud for
     a provider every server offers. The given key wins over a kept browser sign-in, as `CURSOR_API_KEY` does for
     Cursor's CLI; Remove takes the key back first, and a second Remove signs the box out.
-- A browser sign-in (`provider.login` with `method: "browser"`) runs for every provider the box carries but
-  OpenCode (`BOX_BROWSER_SIGN_IN` in `gateway-logins.ts`). The sign-in CLI runs in the controller; on a split box it gets the
+- A browser sign-in (`provider.login` with `method: "browser"`) runs for Claude Code, Codex, Cursor, Antigravity,
+  Muse Code and GitHub Copilot (`BOX_BROWSER_SIGN_IN` in `gateway-logins.ts`, from each runtime's `box.browserSignIn`). The sign-in CLI runs in the controller; on a split box it gets the
   controller's own proxy login (`SWITCH_CONTROLLER_GATEWAY_PROXY`) in every proxy variable (`HTTPS_PROXY`,
   `HTTP_PROXY` and `ALL_PROXY`, upper and lower case), as the plain proxy URL lets nothing out and each CLI reads
   another spelling. That CLI runs as the controller's user, which holds that login already.
@@ -131,6 +131,14 @@ Each item below is gated on box mode, with a test for box on and one showing box
     Any other refusal, or a proxy it can't reach, fails the sign-in at once.
   - Claude Code and Codex: the setup token or ChatGPT sign-in it ends with is kept sealed and goes through the
     provider gateway like a pasted one.
+  - GitHub Copilot, with `additional_agent_providers` on: `copilot login --device-code` shows GitHub's page and a
+    code, and ends with the OAuth token Copilot kept in a `COPILOT_HOME` of its own (`browser-sign-in.ts`). That token
+    is sealed and given like a pasted one (`box.browserSignInLogin`), so it is a kept key as above, in the agents'
+    `COPILOT_GITHUB_TOKEN`, withdrawn like any given login, and not a login the box keeps in files. The sign-in asks
+    github.com for the device code and the token, which the agents never need: the hosted egress lists name it in
+    `provider-copilot-sign-in`, on a split box's controller login only (`CONTROLLER_PROVIDER_PARTS`), as squid can't
+    hold it to those paths. An unsplit box, whose one login is its agents' too, doesn't get it; there the proxy
+    refuses the sign-in host and Copilot is given a pasted token, unless the box has the operator's `github` part.
   - Cursor, Antigravity and Muse Code: their browser sign-ins read a login from their own files, so the gateway can't front
     those. The sign-in runs with a home of its own and their file store, and the files it writes (Cursor's
     `~/.config/cursor/auth.json`, agy's `~/.gemini/antigravity-cli/antigravity-oauth-token` and

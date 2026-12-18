@@ -40,6 +40,8 @@ describe('the GA five, as before provider capabilities became data', () => {
       'antigravity',
       'claude',
       'codex',
+      // A flagged provider, by GitHub's device flow, since.
+      'copilot',
       'cursor',
       'muse',
     ]);
@@ -52,6 +54,7 @@ describe('the GA five, as before provider capabilities became data', () => {
       opencode: 'auth.openai.com',
       cursor: 'api2.cursor.sh',
       antigravity: 'oauth2.googleapis.com',
+      copilot: 'github.com',
       muse: 'auth.meta.com',
     });
   });

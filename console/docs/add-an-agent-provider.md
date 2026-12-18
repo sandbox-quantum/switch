@@ -552,6 +552,18 @@ of these are needed:
        `agent-controller/src/box/kept-logins.ts`), and lets it into a split
        box's agents container only in the variables that function sets
        (`keptLoginVariables`). Removing it withdraws it like any given login.
+       A credential that can take another shape, whose secret goes in other
+       variables (Junie's JetBrains service account), names that shape in
+       the runtime's `loginVariableProbes`. A kind new on Switch Cloud for a
+       provider every server offers (Cursor's API key) goes in
+       `box.flaggedLoginKinds` (core: `cloud.flagged_login_kinds`, chat-ui:
+       `FLAGGED_CLOUD_LOGIN_KINDS`), offered only with
+       `additional_agent_providers` on.
+     - **A browser sign-in that ends in a given key** (Copilot's device
+       sign-in): set `box.browserSignIn` and `box.browserSignInLogin` to the
+       kind the sign-in ends in (core: `cloud.browser_sign_in_login`, chat-ui:
+       `CLOUD_SIGN_IN_GIVES_LOGIN`). The controller seals it and it is kept
+       as a given key, as above.
      - **A browser sign-in kept in files** (Cursor, Antigravity): name the
        files the sign-in writes in `KEPT_LOGIN_FILES`
        (`plugins/src/provider-login/browser-sign-in.ts`), and have
@@ -577,8 +589,11 @@ of these are needed:
    That means `ai-providers` for a host only the gateway calls, or, for one
    the agents' CLI calls itself, `provider-clis` (a kept browser sign-in) or
    a `provider-<id>` part of its own (a kept key: add it to `PROVIDER_PARTS`
-   there). `test_provider_support.py` holds every provider's hosts to those
-   parts. `box.signInProxyHost` is null for a provider a box doesn't sign in
+   there). A host only a flagged provider's browser sign-in reaches, which
+   its agents never call (github.com for Copilot's device sign-in), goes in a
+   part on a split box's controller login alone: add it to
+   `CONTROLLER_PROVIDER_PARTS`. `test_provider_support.py` holds every
+   provider's hosts to those parts. `box.signInProxyHost` is null for a provider a box doesn't sign in
    through a browser.
 
 Hosted metrics still count box providers from their own list,

@@ -224,6 +224,13 @@ PARTS: dict[str, tuple[str, ...]] = {
         "auth.meta.com",
         "dev.meta.ai",
     ),
+    # What a flagged provider's browser sign-in needs that its agents never call, run by the controller: Copilot's
+    # device sign-in (`copilot login --device-code`), which asks github.com for a device code and then for the token
+    # (`/login/device/code`, `/login/oauth/access_token`). On a split box's controller login only, where the flagged
+    # providers are on (`CONTROLLER_PROVIDER_PARTS`): squid can't tell those paths from the rest of github.com, so the
+    # agents never get it, which stays the operator's `github` part. An unsplit box doesn't get it either, as its
+    # agents share its one login; there Copilot signs in with a pasted token unless the box has the `github` part.
+    "provider-copilot-sign-in": ("github.com",),
 }
 # The `ai-providers` part, written once beside the boxes' files rather than into each box's list, which would put
 # every regional Bedrock and Vertex host into `squid-boxes` once per box. A box that may reach the part names this
@@ -239,6 +246,8 @@ PROVIDER_PARTS = (
     "provider-junie",
     "provider-muse",
 )
+# The flagged providers' parts on a split box's controller login alone (`BoxEgress.ctl_hosts`), where they are on.
+CONTROLLER_PROVIDER_PARTS = ("provider-copilot-sign-in",)
 # switch-core's flag for the providers `PROVIDER_PARTS` serve, read from the same list it reads (`ENV_FEATURE_FLAGS`).
 FLAGGED_PROVIDERS_FLAG = "additional_agent_providers"
 OPTIONAL_PARTS = (
@@ -252,6 +261,7 @@ OPTIONAL_PARTS = (
         "provider-cline",
         "provider-junie",
         "provider-muse",
+        "provider-copilot-sign-in",
     }
 )  # ai-providers follows the split rule, provider-clis is on for every box, and each provider's part for every box
 # where the flagged providers are on (`flagged_providers`): none is an operator's choice
@@ -315,8 +325,14 @@ class BoxEgress:
         return sorted({h for n in names for h in PARTS[n]} | set(self.extras))
 
     def ctl_hosts(self) -> list[str]:
-        """The controller's login's list, on a split box only: the box's list plus the provider hosts."""
-        return sorted(set(self.agent_hosts()) | set(PARTS["ai-providers"]))
+        """The controller's login's list, on a split box only: the box's list plus the provider hosts, and where the
+        flagged providers are on, the hosts only their browser sign-ins reach (`CONTROLLER_PROVIDER_PARTS`)."""
+        sign_in = (
+            {h for n in CONTROLLER_PROVIDER_PARTS for h in PARTS[n]}
+            if self.flagged_providers and self.fixed_hosts is None
+            else set()
+        )
+        return sorted(set(self.agent_hosts()) | set(PARTS["ai-providers"]) | sign_in)
 
 
 def load_egress(

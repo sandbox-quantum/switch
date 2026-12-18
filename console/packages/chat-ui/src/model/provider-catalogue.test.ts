@@ -5,6 +5,7 @@ import {
   BROWSER_SIGN_IN_UPDATE_NOTE,
   browserSignInKind,
   browserSignInOffer,
+  CLOUD_SIGN_IN_GIVES_LOGIN,
   cloudSupportOn,
   FLAGGED_CLOUD_LOGIN_KINDS,
   fixedVertexRegion,
@@ -188,7 +189,7 @@ describe('fixedVertexRegion', () => {
 });
 
 describe('a flagged provider given only its own API key', () => {
-  it('is offered that key on a device and on a Switch Cloud box, by its own name, and no browser but Copilot on a device', () => {
+  it('is offered that key on a device and on a Switch Cloud box, by its own name, and no browser but Copilot’s', () => {
     for (const cloud of [false, true]) {
       expect(providerLoginKinds(s('copilot'), true, cloud)).toEqual([
         { value: 'api-key', label: 'GitHub token' },
@@ -207,8 +208,8 @@ describe('a flagged provider given only its own API key', () => {
       ]);
       for (const provider of ['droid', 'cline', 'junie'])
         expect(browserSignInKind(s(provider), cloud), provider).toBeNull();
-      // Copilot signs in through GitHub's device flow on a machine of your own, not on a box.
-      expect(browserSignInKind(s('copilot'), cloud)?.value ?? null).toBe(cloud ? null : 'browser');
+      // Copilot signs in through GitHub's device flow, on a machine of your own and on a box.
+      expect(browserSignInKind(s('copilot'), cloud)?.value).toBe('browser');
     }
   });
 
@@ -492,5 +493,20 @@ describe('a login new on Switch Cloud for a provider every server offers', () =>
       )
     );
     expect(FLAGGED_CLOUD_LOGIN_KINDS).toEqual(flagged);
+  });
+});
+
+describe("Copilot's device sign-in on a Switch Cloud box", () => {
+  it('is offered there, and ends in a login given through Switch, not one the box keeps', () => {
+    expect(browserSignInKind(s('copilot'), true)?.value).toBe('browser');
+    expect(keptOnCloudDevice(s('copilot'))).toBe(false);
+  });
+
+  it('is each kept provider whose box sign-in gives a login, as agent-providers names them', () => {
+    expect([...CLOUD_SIGN_IN_GIVES_LOGIN].sort()).toEqual(
+      PROVIDER_RUNTIMES.filter((runtime) => runtime.box?.browserSignInLogin !== undefined)
+        .map(({ id }) => id)
+        .sort()
+    );
   });
 });

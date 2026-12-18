@@ -429,7 +429,7 @@ describe("AIProvidersPage", () => {
     expect(within(providerRow("Antigravity")).getByRole("button", { name: /^Sign in$/ })).toBeTruthy();
   });
 
-  it("gives a flagged provider its own key on Switch Cloud, by its own name and hint, with no browser sign-in", async () => {
+  it("gives a flagged provider its own key on Switch Cloud, by its own name and hint, beside Copilot's device sign-in", async () => {
     const key = await sealingKey();
     const calls = answer({
       "GET /management/controllers": [
@@ -446,6 +446,9 @@ describe("AIProvidersPage", () => {
       () => fireEvent.click(within(providerRow("GitHub Copilot")).getByRole("button", { name: /^Sign in$/ })),
       { timeout: 5000 },
     );
+    // GitHub's device sign-in is offered first on a box too; its token is given like a pasted one.
+    expect(screen.getByRole("button", { name: "Start sign-in" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "GitHub token" }));
     expect(screen.queryByRole("button", { name: "Start sign-in" })).toBeNull();
     expect(screen.getByText(/Copilot Requests permission/)).toBeTruthy();
     const form = screen.getByRole("group", { name: "" });

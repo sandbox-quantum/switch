@@ -51,28 +51,34 @@ def _assigned(module: ast.Module, name: str) -> ast.expr:
     raise AssertionError(f"{name} is not assigned in {_EGRESS_LISTS}")
 
 
+def _flagged_part_names(module: ast.Module) -> set[str]:
+    """The flagged providers' parts: those on the agents' login
+    (`PROVIDER_PARTS`) and those on a split box's controller login alone
+    (`CONTROLLER_PROVIDER_PARTS`, for a sign-in the controller runs)."""
+    agents: tuple[str, ...] = ast.literal_eval(_assigned(module, "PROVIDER_PARTS"))
+    controller: tuple[str, ...] = ast.literal_eval(
+        _assigned(module, "CONTROLLER_PROVIDER_PARTS")
+    )
+    return set(agents) | set(controller)
+
+
 def _every_box_egress_hosts(flagged: bool) -> frozenset[str]:
     """The hosts on the egress parts every box has: `PARTS` but the optional
-    ones a box switches on, and but the flagged providers' own parts
-    (`PROVIDER_PARTS`) unless `flagged`, as a deployment with
-    `additional_agent_providers` on has them."""
+    ones a box switches on, and but the flagged providers' own parts unless
+    `flagged`, as a deployment with `additional_agent_providers` on has them."""
     module = ast.parse(_EGRESS_LISTS.read_text())
     parts: dict[str, tuple[str, ...]] = ast.literal_eval(_assigned(module, "PARTS"))
     optional = _assigned(module, "OPTIONAL_PARTS")
     assert isinstance(optional, ast.BinOp) and isinstance(optional.op, ast.Sub)
     not_optional: set[str] = ast.literal_eval(optional.right)
-    flagged_parts: tuple[str, ...] = ast.literal_eval(
-        _assigned(module, "PROVIDER_PARTS")
-    )
-    names = not_optional if flagged else not_optional - set(flagged_parts)
+    names = not_optional if flagged else not_optional - _flagged_part_names(module)
     return frozenset(host for name in names for host in parts[name])
 
 
 def _flagged_provider_parts() -> dict[str, tuple[str, ...]]:
     module = ast.parse(_EGRESS_LISTS.read_text())
     parts: dict[str, tuple[str, ...]] = ast.literal_eval(_assigned(module, "PARTS"))
-    names: tuple[str, ...] = ast.literal_eval(_assigned(module, "PROVIDER_PARTS"))
-    return {name: parts[name] for name in names}
+    return {name: parts[name] for name in _flagged_part_names(module)}
 
 
 def test_switch_console_names_the_same_providers() -> None:

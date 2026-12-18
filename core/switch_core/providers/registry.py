@@ -147,6 +147,13 @@ class CloudSupport:
     and Junie's model provider key is fronted by the gateway, while their
     vendor's own key is kept in their agents' environment."""
 
+    browser_sign_in_login: LoginKind | None = None
+    """For a `kept` provider whose browser sign-in ends in a login given
+    through Switch, as a pasted one is, rather than in files the box keeps:
+    that login's kind (Copilot's device sign-in ends in its token, kept as
+    its `api-key`). Removing it withdraws it like any given login. Switch
+    Console's `box.browserSignInLogin` is the same."""
+
     flagged_login_kinds: tuple[LoginKind, ...] = ()
     """Kinds of `login_kinds` a box takes only where the provider's
     `flagged_logins` flag is on: a login new on Switch Cloud for a provider
@@ -606,11 +613,18 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         browser_sign_in=BrowserSignIn(account="GitHub"),
         cloud=CloudSupport(
             login="kept",
-            browser_sign_in=False,
+            # Its device sign-in runs in the box's controller and ends in the
+            # token, given and kept in the agents' environment as a pasted
+            # one is.
+            browser_sign_in=True,
+            browser_sign_in_login="api-key",
             login_kinds=("api-key",),
-            # GitHub's Copilot allowlist, less its browser sign-in: its API,
-            # each plan's API host, and GitHub's API for the token's user.
+            # GitHub's Copilot allowlist: its API, each plan's API host, and
+            # GitHub's API for the token's user; and github.com for the device
+            # sign-in, which only the controller's login reaches on a split
+            # box (the hosted egress lists' `provider-copilot-sign-in`).
             egress_hosts=(
+                "github.com",
                 "api.github.com",
                 "api.githubcopilot.com",
                 "api.individual.githubcopilot.com",
@@ -1103,14 +1117,16 @@ def browser_sign_in_offered(provider_id: str, cloud: bool) -> bool:
 def kept_on_box(provider_id: str) -> bool:
     """Whether a box keeps `provider_id`'s browser sign-in itself, in its
     agents' home, rather than being given it through Switch: a `kept`
-    provider a box signs in through a browser. A kept provider signed in only
-    with a given key is withdrawn like any given login. Raises UnknownProvider
+    provider a box signs in through a browser that keeps files. A kept
+    provider signed in with a given key, typed or from its browser sign-in
+    (`browser_sign_in_login`), is withdrawn like any given login. Raises UnknownProvider
     for a provider Switch does not run."""
     provider = agent_provider(provider_id)
     return (
         provider.cloud is not None
         and provider.cloud.login == "kept"
         and provider.cloud.browser_sign_in
+        and provider.cloud.browser_sign_in_login is None
     )
 
 
