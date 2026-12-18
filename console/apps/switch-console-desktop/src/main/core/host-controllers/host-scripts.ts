@@ -52,6 +52,9 @@ try { running = cp.execFileSync('ps', ['-eo', 'args='], { encoding: 'utf8' }); }
 for (const name of fs.readdirSync(directory))
   if (name !== o.bundleName && /^agent-controller-[a-f0-9]{64}\.mjs$/.test(name) && running && !running.includes(name))
     fs.rmSync(path.join(directory, name), { force: true });
+// npm where the controller's updater looks for it: beside this node, then on the PATH.
+let npm = fs.existsSync(path.join(path.dirname(process.execPath), 'npm'));
+if (!npm) try { cp.execFileSync('npm', ['--version'], { stdio: 'ignore', timeout: 10000 }); npm = true; } catch (e) {}
 let systemd = false, linger = false;
 try { cp.execFileSync('systemctl', ['--user', 'show-environment'], { stdio: 'ignore', timeout: 5000 }); systemd = true; } catch (e) {}
 try { linger = /Linger=yes/.test(cp.execFileSync('loginctl', ['show-user', os.userInfo().username, '-p', 'Linger'], { encoding: 'utf8', timeout: 5000 })); } catch (e) {}
@@ -64,6 +67,8 @@ console.log(JSON.stringify({
   directory,
   present,
   systemd: systemd && linger,
+  platform: process.platform,
+  npm,
 }));
 `;
 
@@ -76,6 +81,9 @@ export const prepareResultSchema = z.object({
   directory: z.string(),
   present: z.boolean(),
   systemd: z.boolean(),
+  // Absent from nothing Console runs today; defaulted so a test's fixture needn't say.
+  platform: z.string().default('linux'),
+  npm: z.boolean().default(false),
 });
 
 export type PrepareResult = z.infer<typeof prepareResultSchema>;
@@ -339,3 +347,129 @@ export function systemdUnit(input: {
     '',
   ].join('\n');
 }
+
+/** The last line of a command's output, without the controller's own prefix: why it failed. */
+const REASON = String.raw`
+const reasonOf = (result) => String(result.stderr || result.stdout || '').trim().split('\n').filter(Boolean).pop()?.replace(/^switch-agent-controller: /, '') || ('exit ' + result.status);
+`;
+
+/**
+ * The standard install's first step: the bootstrap (this Console's own
+ * controller bundle, already on the host) installs the release the server
+ * names into a prefix of its own, checked against its hash and signature,
+ * and prints the CLI to run from it (`install-release`).
+ *
+ * Options: `{ node, bootstrap, prefix, version, url, sha256 }`.
+ */
+export const INSTALL_RELEASE_SCRIPT = String.raw`${EXPAND}${REASON}
+const o = JSON.parse(process.argv[1]);
+const result = cp.spawnSync(o.node, [expand(o.bootstrap), 'install-release', '--prefix', expand(o.prefix), '--version', o.version, '--url', o.url, '--sha256', o.sha256], { encoding: 'utf8', timeout: 600000 });
+if (result.error) throw result.error;
+if (result.status !== 0) console.log(JSON.stringify({ ok: false, reason: reasonOf(result) }));
+else console.log(JSON.stringify({ ok: true, cli: String(result.stdout).trim().split('\n').pop() }));
+`;
+
+export const installReleaseResultSchema = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(true), cli: z.string().min(1) }),
+  z.object({ ok: z.literal(false), reason: z.string() }),
+]);
+
+/**
+ * The standard install's last step: the release's own `install-service`,
+ * which points `<data dir>/releases/current` at the release and writes and
+ * starts the user unit, named for the data folder. Prints the unit's name.
+ *
+ * Options: `{ node, cli, dataDir }`.
+ */
+export const INSTALL_SERVICE_SCRIPT = String.raw`${EXPAND}${REASON}
+const o = JSON.parse(process.argv[1]);
+const result = cp.spawnSync(o.node, [o.cli, 'install-service', '--data-dir', expand(o.dataDir)], { encoding: 'utf8', timeout: 120000 });
+if (result.error) throw result.error;
+const file = /^Installed and started: (.+\.service)$/m.exec(String(result.stdout));
+if (result.status !== 0 || !file) console.log(JSON.stringify({ ok: false, reason: result.status !== 0 ? reasonOf(result) : 'install-service did not say which unit it installed' }));
+else console.log(JSON.stringify({ ok: true, unit: path.basename(file[1], '.service') }));
+`;
+
+export const installServiceResultSchema = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(true), unit: z.string().min(1) }),
+  z.object({ ok: z.literal(false), reason: z.string() }),
+]);
+
+/**
+ * Starts a standard install's unit again, by the name Console recorded.
+ *
+ * Options: `{ unit }`, without `.service`.
+ */
+export const STANDARD_RESTART_SCRIPT = String.raw`${EXPAND}
+const o = JSON.parse(process.argv[1]);
+try { cp.execFileSync('systemctl', ['--user', 'reset-failed', o.unit + '.service'], { stdio: 'ignore' }); } catch (e) {}
+cp.execFileSync('systemctl', ['--user', 'restart', o.unit + '.service']);
+console.log(JSON.stringify({ ok: true }));
+`;
+
+/**
+ * Stops and removes a standard install, with this Console's own commands
+ * rather than the release's: its start guard unit first (inside its window
+ * it could start the service again), then the unit by the name Console
+ * recorded, whether or not either runs. With `wipe`, its data folder goes,
+ * and the base folder with its packages once no other controller is left in
+ * it.
+ *
+ * Options: `{ unit, dataDir, base, wipe }`; `unit` without `.service`, or
+ * null when none was installed.
+ */
+export const STANDARD_STOP_SCRIPT = String.raw`${EXPAND}
+const o = JSON.parse(process.argv[1]);
+const units = path.join(os.homedir(), '.config', 'systemd', 'user');
+if (o.unit) for (const unit of [o.unit + '-start-guard.service', o.unit + '.service']) {
+  try { cp.execFileSync('systemctl', ['--user', 'disable', '--now', unit], { stdio: 'ignore' }); } catch (e) {}
+  fs.rmSync(path.join(units, unit), { force: true });
+  try { cp.execFileSync('systemctl', ['--user', 'reset-failed', unit], { stdio: 'ignore' }); } catch (e) {}
+}
+try { cp.execFileSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'ignore' }); } catch (e) {}
+let removedBase = false;
+if (o.wipe) {
+  fs.rmSync(expand(o.dataDir), { recursive: true, force: true });
+  const base = expand(o.base);
+  let left = [];
+  try {
+    for (const server of fs.readdirSync(path.join(base, 'workspace-controllers')))
+      for (const name of fs.readdirSync(path.join(base, 'workspace-controllers', server))) left.push(name);
+  } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  if (left.length === 0) { fs.rmSync(base, { recursive: true, force: true }); removedBase = true; }
+}
+console.log(JSON.stringify({ removedBase }));
+`;
+
+/**
+ * Removes the release packages in a standard install's base folder that no
+ * controller there runs any more: the bootstrap's install, which the
+ * controller's own pruning never reaches. Nothing while any controller in it
+ * has an update pending, whose guard may go back to one of them.
+ *
+ * Options: `{ base }`.
+ */
+export const PRUNE_PACKAGES_SCRIPT = String.raw`${EXPAND}
+const o = JSON.parse(process.argv[1]);
+const base = expand(o.base);
+const kept = new Set();
+let pending = false;
+let servers = [];
+try { servers = fs.readdirSync(path.join(base, 'workspace-controllers')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+for (const server of servers)
+  for (const name of fs.readdirSync(path.join(base, 'workspace-controllers', server))) {
+    const releases = path.join(base, 'workspace-controllers', server, name, 'releases');
+    if (fs.existsSync(path.join(releases, 'pending-update.json'))) pending = true;
+    try { kept.add(fs.realpathSync(path.join(releases, 'current'))); } catch (e) {}
+  }
+const removed = [];
+if (!pending)
+  for (const name of fs.readdirSync(base))
+    if (/^package-/.test(name) && !kept.has(fs.realpathSync(path.join(base, name)))) {
+      fs.rmSync(path.join(base, name), { recursive: true, force: true });
+      removed.push(name);
+    }
+console.log(JSON.stringify({ pending, removed }));
+`;
+
+export const pruneResultSchema = z.object({ pending: z.boolean(), removed: z.array(z.string()) });

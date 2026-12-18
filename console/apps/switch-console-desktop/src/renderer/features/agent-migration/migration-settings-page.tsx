@@ -137,9 +137,11 @@ function MachineRow({
   const name = machine.sshHost ?? 'This computer';
   const controller = machine.controller;
   const turnOn = useMutation({
-    mutationFn: async (workspaceId: string) => {
+    mutationFn: async (input: { workspaceId: string; useConsoleController: boolean }) => {
       const { serverId, sshHost } = machine;
-      if (sshHost) await rpc.hostControllers.enable({ sshHost, serverId, workspaceId });
+      const { workspaceId, useConsoleController } = input;
+      if (sshHost)
+        await rpc.hostControllers.enable({ sshHost, serverId, workspaceId, useConsoleController });
       else await rpc.embeddedController.enable({ serverId, workspaceId });
     },
     onSuccess: onTurnedOn,
@@ -196,6 +198,7 @@ function MachineRow({
         <div className="pl-6.5">
           <TurnOnMachine
             serverId={machine.serverId}
+            workspaceId={controller.workspaceId}
             label={name}
             sshHost={machine.sshHost}
             buttonLabel={
@@ -204,7 +207,9 @@ function MachineRow({
                 : 'Run managed agents on this computer'
             }
             busy={turnOn.isPending}
-            onConfirm={() => turnOn.mutate(controller.workspaceId)}
+            onConfirm={(choice) =>
+              turnOn.mutate({ workspaceId: controller.workspaceId, ...choice })
+            }
           />
         </div>
       )}

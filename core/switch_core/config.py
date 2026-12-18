@@ -119,7 +119,9 @@ _RedirectMode = Literal["loopback", "core"]
 # The version shape the controller's package script accepts: a release's
 # x.y.z, or a dev build's x.y.z-<prerelease> (0.31.1-dev.412.gabc1234).
 _CONTROLLER_RELEASE_VERSION_RE = re.compile(
-    r"\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?"
+    r"\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?",
+    # ASCII digits only, as the controller's own pattern reads them.
+    re.ASCII,
 )
 _SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
 

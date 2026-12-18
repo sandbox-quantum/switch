@@ -6628,6 +6628,30 @@ export async function issueEnrollmentCode(server: SwitchServer): Promise<string>
   return (await issueMachineEnrollment(server)).code;
 }
 
+/**
+ * The release the server names for the standard install on an SSH host
+ * (`GET /gateway/management/controller-release`): null when it names none,
+ * when its `console_standard_host_install` flag is off, and from a server
+ * without the route.
+ */
+export async function fetchControllerRelease(
+  server: SwitchServer
+): Promise<{ version: string; url: string; sha256: string } | null> {
+  let res: Response;
+  try {
+    res = await managementFetch(server, '/controller-release', { authenticated: true });
+  } catch (error) {
+    // An older server has no such route: it names no release for this.
+    if (error instanceof AgentManagementUnavailableError) return null;
+    if (error instanceof GatewayError && error.status === 404) return null;
+    throw error;
+  }
+  const json = (await res.json()) as {
+    controller_release?: { version: string; url: string; sha256: string } | null;
+  };
+  return json.controller_release ?? null;
+}
+
 /** The signed-in user's controllers (`GET /gateway/management/controllers`). */
 export async function fetchManagementControllers(
   server: SwitchServer

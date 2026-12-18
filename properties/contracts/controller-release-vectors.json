@@ -19,7 +19,8 @@
     { "a": "1.0.0-1", "b": "1.0.0-a", "order": -1 },
     { "a": "0.33.4+build.5", "b": "0.33.4", "order": null },
     { "a": "0.33.4", "b": "v0.33.4", "order": null },
-    { "a": "0.33", "b": "0.33.4", "order": null }
+    { "a": "0.33", "b": "0.33.4", "order": null },
+    { "a": "\u0660.33.4", "b": "0.33.4", "order": null }
   ],
   "lines": [
     { "version": "0.33.4", "line": "stable" },
@@ -36,6 +37,7 @@
     { "version": "0.33.4-dev..1", "line": null },
     { "version": "0.33.4+build.5", "line": null },
     { "version": "0.33.4 ", "line": null },
+    { "version": "0.33.\u0664", "line": null },
     { "version": null, "line": null }
   ],
   "named": [

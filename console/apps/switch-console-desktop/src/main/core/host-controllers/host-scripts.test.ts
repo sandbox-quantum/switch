@@ -1,6 +1,15 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -11,8 +20,11 @@ import {
   enrollResultSchema,
   nodeIsNewEnough,
   PREPARE_SCRIPT,
+  PRUNE_PACKAGES_SCRIPT,
   prepareResultSchema,
+  pruneResultSchema,
   SEALING_KEY_SCRIPT,
+  STANDARD_STOP_SCRIPT,
   sealingKeyResultSchema,
   START_SCRIPT,
   STATUS_SCRIPT,
@@ -380,5 +392,58 @@ describe('the systemd unit', () => {
     expect(() => systemdUnit({ ...input, description: 'x\nExecStartPre=/bin/sh' })).toThrow(
       /control characters/
     );
+  });
+});
+
+describe('a standard install on the host', () => {
+  const base = () => join(home, '.local', 'state', 'switch', 'agent-controller', 'server-server-1');
+  const workspace = (name: string) => join(base(), 'workspace-controllers', 'switch.example', name);
+  function controllerOn(name: string, packageName: string): string {
+    const releases = join(workspace(name), 'releases');
+    mkdirSync(releases, { recursive: true });
+    symlinkSync(join(base(), packageName), join(releases, 'current'));
+    return releases;
+  }
+
+  beforeEach(() => {
+    for (const name of ['package-0.33.4-dev.1', 'package-0.33.4-dev.2'])
+      mkdirSync(join(base(), name), { recursive: true });
+  });
+
+  it('tidies the packages no controller there runs, and none while an update is pending', async () => {
+    const releases = controllerOn('workspace-a', 'package-0.33.4-dev.2');
+    writeFileSync(join(releases, 'pending-update.json'), '{}');
+    expect(pruneResultSchema.parse(await run(PRUNE_PACKAGES_SCRIPT, { base: base() }))).toEqual({
+      pending: true,
+      removed: [],
+    });
+    rmSync(join(releases, 'pending-update.json'));
+    expect(pruneResultSchema.parse(await run(PRUNE_PACKAGES_SCRIPT, { base: base() }))).toEqual({
+      pending: false,
+      removed: ['package-0.33.4-dev.1'],
+    });
+    expect(readdirSync(base()).sort()).toEqual(['package-0.33.4-dev.2', 'workspace-controllers']);
+  });
+
+  it('removes its units and data folder, and the base with its packages once no controller is left', async () => {
+    controllerOn('workspace-a', 'package-0.33.4-dev.1');
+    controllerOn('workspace-b', 'package-0.33.4-dev.2');
+    const units = join(home, '.config', 'systemd', 'user');
+    mkdirSync(units, { recursive: true });
+    for (const unit of ['switch-agent-controller-aaaa', 'switch-agent-controller-aaaa-start-guard'])
+      writeFileSync(join(units, `${unit}.service`), '');
+    const stop = (name: string, unit: string | null) =>
+      run(STANDARD_STOP_SCRIPT, { unit, dataDir: workspace(name), base: base(), wipe: true });
+
+    expect(await stop('workspace-a', 'switch-agent-controller-aaaa')).toEqual({
+      removedBase: false,
+    });
+    expect(readdirSync(units)).toEqual([]);
+    expect(existsSync(workspace('workspace-a'))).toBe(false);
+    expect(existsSync(join(base(), 'package-0.33.4-dev.2'))).toBe(true);
+
+    // The last one, with no unit installed yet (an install-service that failed).
+    expect(await stop('workspace-b', null)).toEqual({ removedBase: true });
+    expect(existsSync(base())).toBe(false);
   });
 });

@@ -13,6 +13,7 @@ import { ensureHostBundle } from '@main/core/sdk-host/host-bundle';
 import { ensureSshConnected } from '@main/core/ssh/connect/connect-agent-ssh';
 import {
   AgentManagementUnavailableError,
+  fetchControllerRelease,
   fetchManagedAgents,
   fetchManagementControllers,
   issueEnrollmentCode,
@@ -24,6 +25,7 @@ import { getServer } from '@main/core/switch-servers/servers-store';
 import { withReachableWorkspaceSession } from '@main/core/workspaces/workspace-session';
 import { events } from '@main/lib/events';
 import { log } from '@main/lib/logger';
+import { IS_RELEASE_BUILD } from '@shared/app-identity';
 import { hostControllerStateChannel } from '@shared/events/hostControllerEvents';
 import { HostControllerFile } from './host-controller-records';
 import { type HostShell, HostControllerService } from './host-controller-service';
@@ -50,9 +52,10 @@ let controllerBundle: { path: string; hash: string } | null = null;
 
 export const hostControllerService = new HostControllerService({
   shell: shellFor,
-  records: new HostControllerFile(() =>
-    join(app.getPath('userData'), 'host-controllers', 'state.json')
-  ),
+  records: new HostControllerFile({
+    carried: () => join(app.getPath('userData'), 'host-controllers', 'state.json'),
+    standard: () => join(app.getPath('userData'), 'host-controllers', 'standard.json'),
+  }),
   management: {
     enrollmentCode: async (workspaceId) => {
       try {
@@ -80,6 +83,8 @@ export const hostControllerService = new HostControllerService({
         return { kind: 'error', message: managementErrorMessage(error) };
       }
     },
+    controllerRelease: (workspaceId) =>
+      withReachableWorkspaceSession(workspaceId, fetchControllerRelease),
     revoke: async (workspaceId, controllerId) => {
       try {
         await withReachableWorkspaceSession(workspaceId, (server) =>
@@ -134,4 +139,6 @@ export const hostControllerService = new HostControllerService({
     error: (message, fields) => log.error(message, { event: 'host_controller', ...fields }),
   },
   now: Date.now,
+  sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+  devBuild: !IS_RELEASE_BUILD,
 });

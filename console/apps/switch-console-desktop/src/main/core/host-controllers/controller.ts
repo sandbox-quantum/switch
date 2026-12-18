@@ -1,4 +1,7 @@
-import type { HostControllerOverview } from '@shared/core/host-controllers/host-controllers';
+import type {
+  HostControllerOverview,
+  HostControllerSetupOffer,
+} from '@shared/core/host-controllers/host-controllers';
 import { createRPCController } from '@shared/lib/ipc/rpc';
 import { hostControllerService } from './host-controllers';
 
@@ -11,8 +14,20 @@ export const hostControllersController = createRPCController({
   }): Promise<HostControllerOverview> =>
     hostControllerService.overview(params.sshHost, params.serverId, params.workspaceId),
 
-  enable: (params: { sshHost: string; serverId: string; workspaceId: string }): Promise<void> =>
-    hostControllerService.enable(params.sshHost, params.serverId, params.workspaceId),
+  /** What setting up an SSH host offers: the server's release for the standard install, and whether this is a development build. */
+  setupOffer: (params: { workspaceId: string }): Promise<HostControllerSetupOffer> =>
+    hostControllerService.setupOffer(params.workspaceId),
+
+  /** `useConsoleController`: this Console's own controller rather than the standard one. */
+  enable: (params: {
+    sshHost: string;
+    serverId: string;
+    workspaceId: string;
+    useConsoleController?: boolean;
+  }): Promise<void> =>
+    hostControllerService.enable(params.sshHost, params.serverId, params.workspaceId, {
+      useConsoleController: params.useConsoleController === true,
+    }),
 
   restart: (params: { sshHost: string; serverId: string }): Promise<void> =>
     hostControllerService.restart(params.sshHost, params.serverId),

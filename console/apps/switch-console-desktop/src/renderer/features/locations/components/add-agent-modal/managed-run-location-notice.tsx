@@ -3,7 +3,10 @@ import type { AdvancedConfigValue } from '@switch-console/plugins/agents';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CircleAlert, Server } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { TurnOnMachine } from '@renderer/features/machines/turn-on-machine';
+import {
+  type MachineSetupChoice,
+  TurnOnMachine,
+} from '@renderer/features/machines/turn-on-machine';
 import {
   advancedConfigFromForm,
   MODEL_FIELD,
@@ -67,11 +70,11 @@ export function ManagedRunLocationNotice({
       </p>
     );
 
-  async function enable() {
+  async function enable(choice: MachineSetupChoice) {
     setEnabling(true);
     try {
       if (sshHost) {
-        await rpc.hostControllers.enable({ sshHost, serverId, workspaceId });
+        await rpc.hostControllers.enable({ sshHost, serverId, workspaceId, ...choice });
         // Making it a machine puts Switch's shared host there, which is what
         // checks a provider's sign-in on it.
         void invalidateHostProviderReadiness(queryClient, sshHost);
@@ -96,11 +99,12 @@ export function ManagedRunLocationNotice({
         {notice.enable && (
           <TurnOnMachine
             serverId={serverId}
+            workspaceId={workspaceId}
             label={label}
             sshHost={sshHost}
             buttonLabel={notice.enable.label}
             busy={enabling}
-            onConfirm={() => void enable()}
+            onConfirm={(choice) => void enable(choice)}
           />
         )}
       </div>

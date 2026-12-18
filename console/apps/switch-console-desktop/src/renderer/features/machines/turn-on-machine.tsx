@@ -1,7 +1,10 @@
 import { Button } from '@switch-console/chat-ui/primitives/button';
+import { Checkbox } from '@switch-console/chat-ui/primitives/checkbox';
+import { useQuery } from '@tanstack/react-query';
 import { observer } from 'mobx-react-lite';
 import { useState } from 'react';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
+import { rpc } from '@renderer/lib/ipc';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 
 /** The server as the person knows it: its name, and its address when that says more. */
@@ -35,6 +38,9 @@ export function machineConsent(input: { server: string; label: string; sshHost: 
   };
 }
 
+/** What the person chose at setup: an SSH host can run this Console's own controller instead of the standard one. */
+export type MachineSetupChoice = { useConsoleController: boolean };
+
 /**
  * The one way a computer becomes a machine of a server's workspace from
  * Console's pages: a button, then a confirmation saying which server will be
@@ -42,6 +48,7 @@ export function machineConsent(input: { server: string; label: string; sshHost: 
  */
 export const TurnOnMachine = observer(function TurnOnMachine({
   serverId,
+  workspaceId,
   label,
   sshHost,
   buttonLabel,
@@ -49,12 +56,14 @@ export const TurnOnMachine = observer(function TurnOnMachine({
   onConfirm,
 }: {
   serverId: string;
+  /** The workspace it becomes a machine of: what an SSH host is offered is asked there. */
+  workspaceId: string | null;
   /** The computer as the page names it: "This computer", or the host's name. */
   label: string;
   sshHost: string | null;
   buttonLabel: string;
   busy: boolean;
-  onConfirm: () => void;
+  onConfirm: (choice: MachineSetupChoice) => void;
 }) {
   const [confirming, setConfirming] = useState(false);
   if (!confirming)
@@ -72,13 +81,14 @@ export const TurnOnMachine = observer(function TurnOnMachine({
   return (
     <MachineConsentPrompt
       serverId={serverId}
+      workspaceId={workspaceId}
       label={label}
       sshHost={sshHost}
       confirmLabel="Turn on"
       onCancel={() => setConfirming(false)}
-      onConfirm={() => {
+      onConfirm={(choice) => {
         setConfirming(false);
-        onConfirm();
+        onConfirm(choice);
       }}
     />
   );
@@ -87,10 +97,14 @@ export const TurnOnMachine = observer(function TurnOnMachine({
 /**
  * The confirmation `TurnOnMachine` asks for, for a page that asks it from a
  * button of its own: which server will be able to run agents on the computer,
- * with Cancel and `confirmLabel`.
+ * with Cancel and `confirmLabel`. For an SSH host whose server offers the
+ * standard, self-updating controller, it also asks whether to run this
+ * Console's own controller there instead: ticked to start with on a
+ * development build of Console.
  */
 export const MachineConsentPrompt = observer(function MachineConsentPrompt({
   serverId,
+  workspaceId,
   label,
   sshHost,
   confirmLabel,
@@ -98,18 +112,29 @@ export const MachineConsentPrompt = observer(function MachineConsentPrompt({
   onConfirm,
 }: {
   serverId: string;
+  workspaceId: string | null;
   /** The computer as the page names it: "This computer", or the host's name. */
   label: string;
   sshHost: string | null;
   confirmLabel: string;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm: (choice: MachineSetupChoice) => void;
 }) {
   const consent = machineConsent({
     server: serverForConsent(switchServersStore.serverById(serverId)),
     label,
     sshHost,
   });
+  const offer = useQuery({
+    queryKey: ['host-controller-setup-offer', workspaceId],
+    queryFn: () => rpc.hostControllers.setupOffer({ workspaceId: workspaceId! }),
+    enabled: sshHost !== null && workspaceId !== null,
+    staleTime: 60_000,
+  });
+  // Null until the person changes it: the default follows the build.
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  const offered = sshHost !== null && offer.data?.release != null;
+  const useConsoleController = offered && (chosen ?? offer.data?.devBuild ?? false);
   return (
     <div
       role="group"
@@ -118,11 +143,32 @@ export const MachineConsentPrompt = observer(function MachineConsentPrompt({
     >
       <p className="font-medium text-foreground">{consent.title}</p>
       <p className="text-foreground-muted">{consent.text}</p>
+      {offered && (
+        <label className="flex cursor-pointer items-start gap-2 text-foreground">
+          <Checkbox
+            checked={useConsoleController}
+            onCheckedChange={(checked) => setChosen(checked === true)}
+            className="mt-0.5"
+          />
+          <span className="flex flex-col gap-0.5">
+            <span>Use this Console’s controller</span>
+            <span className="text-foreground-muted">
+              {offer.data?.devBuild
+                ? 'This is a development build of Switch Console. Untick to install the server’s release, which updates itself.'
+                : `Otherwise ${label} gets the server’s release (${offer.data?.release?.version}), which updates itself.`}
+            </span>
+          </span>
+        </label>
+      )}
       <div className="flex gap-2">
         <Button size="sm" variant="outline" onClick={onCancel}>
           Cancel
         </Button>
-        <Button size="sm" onClick={onConfirm}>
+        <Button
+          size="sm"
+          disabled={sshHost !== null && workspaceId !== null && offer.isPending}
+          onClick={() => onConfirm({ useConsoleController })}
+        >
           {confirmLabel}
         </Button>
       </div>
