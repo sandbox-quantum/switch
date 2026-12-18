@@ -136,7 +136,14 @@ class BusyGateway:
             at = "2026-12-17T00:00:00Z" if self.revoked else None
             return httpx.Response(
                 200,
-                json=[{"id": "c1", "name": prefix("r1") + "c001", "revoked_at": at}],
+                json=[
+                    {
+                        "id": "c1",
+                        "name": prefix("r1") + "c001",
+                        "description": "load test r1, removed when the run ends",
+                        "revoked_at": at,
+                    }
+                ],
             )
         if (request.method, path) == ("DELETE", "/management/controllers/c1"):
             self.revoked = True

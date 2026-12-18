@@ -29,14 +29,31 @@ CORE_SELECTOR = "app.kubernetes.io/component=switch-core"
 CORE_CONTAINER = "switch-core"
 SAMPLER = Path(__file__).with_name("pod_sampler.py")
 BULK_ROOMS = Path(__file__).with_name("bulk_rooms.py")
+LEFTOVERS = Path(__file__).with_name("leftovers.py")
 
 # The pilot's namespace and its public hostnames. A load test never goes there.
 PILOT_NAMESPACE = "switch"
 PILOT_HOST_LABELS = {"switch-gateway", "switch-api"}
 
 
+# Where `--cleanup` may run. It deletes by what it finds on the server and not
+# by what a run in this process made, so it is held to the namespaces a load
+# test owns. A run's own cleanup at its end is not held to this list: it
+# removes what that run made, wherever the run was allowed to run.
+CLEANUP_NAMESPACES = frozenset({"switch-staging"})
+
+
 class Refused(SystemExit):
     """A target the harness will not run against."""
+
+
+def guard_cleanup(namespace: str) -> None:
+    """Refuse `--cleanup` anywhere but a namespace on `CLEANUP_NAMESPACES`."""
+    if namespace not in CLEANUP_NAMESPACES:
+        allowed = ", ".join(sorted(CLEANUP_NAMESPACES))
+        raise Refused(
+            f"refusing --cleanup in namespace {namespace!r}: it runs only in {allowed}"
+        )
 
 
 def guard_target(namespace: str, *urls: str) -> None:
