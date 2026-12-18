@@ -419,10 +419,8 @@ class CollaborationBridgeLifecycleService:
         self._bridge_facts: dict[str, tuple[str, object]] = {}
         # Each started bridge's display name, so an alert can say which one died.
         self._bridge_names: dict[str, str] = {}
-        # The tenant of each bridge this process started or read the row of,
-        # so once its row is gone the tenant's other bridges can still be told
-        # (`_tell_tenant_bridge_removed`): a copy that crashed, or never got
-        # past its credential check, is not in `_bridges` to ask.
+        # Each bridge's tenant, kept from its row so the tenant's other bridges
+        # can be told once it is gone, even if its copy here never started.
         self._bridge_tenants: dict[str, str] = {}
         # Bridges the deployment's setup step registered rather than a person,
         # read off the row at start like `_bridge_facts`. Onboarding telemetry
@@ -913,7 +911,6 @@ class CollaborationBridgeLifecycleService:
         *,
         bridge_id: str,
         bridge_type: str,
-        current: Mapping[str, object],
         connection_config: dict[str, object],
     ) -> None:
         """Hold an edited config to what registration holds a new one to.
@@ -925,18 +922,10 @@ class CollaborationBridgeLifecycleService:
         accepts. The URL is checked first because checking the credentials
         sends them to it. Raises `ValidationError`, `BridgeClaimConflict`,
         `BridgeStartRefused` or `BridgeCredentialError`.
-
-        An edit that keeps the claims `current` already makes is not refused
-        for one held by another bridge of the same tenant: that duplicate
-        predates the edit, and refusing would only stop the bridge's token or
-        other settings being changed. Another tenant's holder still refuses it.
         """
         self.validate_connection_config(bridge_type, connection_config)
         await self.reject_claim_conflict(
-            bridge_type,
-            connection_config,
-            exclude_bridge_id=bridge_id,
-            keeps_claim=self._keeps_claims(bridge_type, current, connection_config),
+            bridge_type, connection_config, exclude_bridge_id=bridge_id
         )
         try:
             await self.check_outbound_urls(bridge_type, connection_config)
@@ -1001,46 +990,12 @@ class CollaborationBridgeLifecycleService:
         """
         self._reserved_resources[resource] = holder
 
-    def _keeps_claims(
-        self,
-        bridge_type: str,
-        current: Mapping[str, object],
-        edited: Mapping[str, object],
-    ) -> bool:
-        """Whether an edit leaves a bridge claiming exactly what it did.
-
-        A stored config whose claims can no longer be read counts as a change,
-        so the edit is checked in full.
-        """
-        adapter_cls = self._adapter_registry.get(bridge_type)
-        if adapter_cls is None:
-            return False
-        try:
-            before = (
-                adapter_cls.exclusive_resource(dict(current)),
-                adapter_cls.claimed_workspace(dict(current)),
-            )
-        except (KeyError, TypeError, ValueError):
-            logger.warning(
-                "Could not read the claims a %s bridge's stored settings make; "
-                "checking its edit as a new claim",
-                bridge_type,
-                exc_info=True,
-            )
-            return False
-        after = (
-            adapter_cls.exclusive_resource(dict(edited)),
-            adapter_cls.claimed_workspace(dict(edited)),
-        )
-        return before == after
-
     async def reject_claim_conflict(
         self,
         bridge_type: str,
         connection_config: dict[str, object],
         *,
         exclude_bridge_id: str | None = None,
-        keeps_claim: bool,
     ) -> None:
         """Refuse a bridge that would claim what another bridge already holds.
 
@@ -1050,10 +1005,6 @@ class CollaborationBridgeLifecycleService:
         `PlatformAdapter.claimed_workspace`). Checked against every stored
         bridge rather than the running set, so the answer does not depend on
         whether the incumbent happens to be up.
-
-        `keeps_claim` is for an edit that leaves the bridge's claims as they
-        were: a holder in the caller's own tenant is then a duplicate the edit
-        did not make, logged rather than refused.
 
         Raises `BridgeClaimConflict`.
         """
@@ -1139,17 +1090,6 @@ class CollaborationBridgeLifecycleService:
             else:
                 continue
             if caller_tenant_id is not None and other.tenant_id == caller_tenant_id:
-                if keeps_claim:
-                    logger.warning(
-                        "Bridge %s keeps %s, which bridge %s ('%s') in the same "
-                        "tenant also holds; the edit goes ahead because it does "
-                        "not change the claim",
-                        exclude_bridge_id,
-                        wanted,
-                        other.id,
-                        other.display_name,
-                    )
-                    continue
                 # The incumbent is the caller's own bridge, so naming it tells
                 # the caller nothing they cannot already see on their own
                 # bridge list — and the name is what turns this from "refused"
@@ -1235,9 +1175,7 @@ class CollaborationBridgeLifecycleService:
         validated = config_cls.model_validate(connection_config)
         connection_config = validated.model_dump(mode="json")
 
-        await self.reject_claim_conflict(
-            bridge_type, connection_config, keeps_claim=False
-        )
+        await self.reject_claim_conflict(bridge_type, connection_config)
         await self.check_outbound_urls(bridge_type, connection_config)
 
         # Before anything is written. The adapter runs in a background task

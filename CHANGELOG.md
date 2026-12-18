@@ -397,34 +397,23 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
-- **Editing a messaging app connection is no longer refused for a duplicate
-  it did not make.** Two connections saved with the same workspace, such as
-  one Slack Enterprise org id, could not have either one's token or settings
-  changed, so the move to one org-wide Slack app stalled at its first step.
-  An edit that keeps the connection's workspace, and any other setting only
-  one connection may hold, now goes ahead and the duplicate is logged. Moving a connection onto a workspace another one holds
-  is still refused, and so is any duplicate in another Switch workspace.
 - **Slack suggests each agent once after you delete an old connection.**
   Slack's `@` menu shows user groups from every workspace in an Enterprise
-  org, so every Switch app that made agent groups showed each agent again.
-  Deleting a connection left its groups on, and nothing could turn them off
-  once its app was uninstalled. The Slack connection that stays now turns
-  them off in the background, in every workspace it's in, at Slack's pace
-  (about 20 a minute): as soon as another connection is deleted, and every
-  hour. It only turns off another connection's group when it already keeps
-  its own group for that agent, and only if the connection that made it is
-  gone. Its own groups for deleted agents go too, in every workspace. Groups
-  that can't be traced to one of your agents and connections are counted in
-  the log and left alone. A workspace or group Slack refuses doesn't stop the
-  rest, and is tried again ten minutes later.
-- **Moving a Slack channel to another app no longer adds that app's bot to
-  the room as a person.** The app the room was leaving took the new app's bot
-  joining the channel for someone joining, and added them to the room as it
-  let go, so a room with one person and one agent no longer counted as that
-  and their untagged messages stopped reaching the agent. A bot joining a
-  channel is no longer taken for a person, as it already wasn't when Switch
-  lines a room up with its channel, and a move takes out every account of the
-  old app still in the room when it ends, including one added while it ran.
+  org, and deleting a connection left its agent groups on, so each agent
+  showed up again for every Switch app that had made groups. The Slack
+  connection that stays now turns those leftovers off in the background, in
+  every workspace it's in, at Slack's pace (about 20 a minute): as soon as
+  another connection is deleted, and every hour. It only turns off a group
+  whose agent keeps its own and whose connection is gone, and its own groups
+  for deleted agents. Groups it can't trace to your agents and connections
+  are counted in the log and left alone.
+- **A bot joining a Slack channel is no longer added to its room as a
+  person.** Switch already left bots out when lining a room up with its
+  channel, but not when one joined live, so adding an app to a channel added
+  it to the room. When a channel moved to another Switch app of the same
+  org, the old app added the new one's bot this way, and a room of one
+  person and one agent stopped counting as one. A move also takes out every
+  account of the old app still in the room when it ends.
 - **One stuck box removal no longer holds up every other.** The box operator
   lets go of a removal that hasn't moved on for 15 minutes and logs
   `Box operator ALERT: removal of <namespace> stuck: <reason>`, naming the

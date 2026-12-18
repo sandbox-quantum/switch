@@ -118,9 +118,7 @@ async def test_another_tenants_bot_account_is_refused_without_naming_it(
         with pytest.raises(BridgeClaimConflict, match="already claimed") as raised:
             # The same account under another token is the same account.
             await _service(session_factory).reject_claim_conflict(
-                "matrix",
-                {**_MATRIX, "access_token": "syt_other_placeholder"},
-                keeps_claim=False,
+                "matrix", {**_MATRIX, "access_token": "syt_other_placeholder"}
             )
     assert "Their Matrix" not in str(raised.value)
     assert "Matrix account @switch-bot:example.org" in str(raised.value)
@@ -140,9 +138,7 @@ async def test_a_second_connection_in_the_same_tenant_names_the_first(
     with tenant_scope(tenant):
         with pytest.raises(BridgeClaimConflict, match="'Our Matrix'"):
             await _service(session_factory).reject_claim_conflict(
-                "matrix",
-                {**_MATRIX, "bot_user_id": "@Switch-Bot:example.org"},
-                keeps_claim=False,
+                "matrix", {**_MATRIX, "bot_user_id": "@Switch-Bot:example.org"}
             )
 
 
@@ -155,9 +151,7 @@ async def test_another_bot_account_is_accepted(
 
     with tenant_scope(newcomer):
         await _service(session_factory).reject_claim_conflict(
-            "matrix",
-            {**_MATRIX, "bot_user_id": "@other-bot:example.org"},
-            keeps_claim=False,
+            "matrix", {**_MATRIX, "bot_user_id": "@other-bot:example.org"}
         )
 
 
@@ -176,6 +170,5 @@ async def test_an_edit_onto_a_claimed_account_is_refused(
             await _service(session_factory).check_edited_connection_config(
                 bridge_id="the-edited-bridge",
                 bridge_type="matrix",
-                current={**_MATRIX, "bot_user_id": "@other-bot:example.org"},
                 connection_config=dict(_MATRIX),
             )

@@ -207,9 +207,7 @@ class TestRegistrationRefusesASecondClaim:
         with tenant_scope(newcomer):
             with pytest.raises(BridgeClaimConflict, match="already claimed") as raised:
                 await _service(session_factory).reject_claim_conflict(
-                    bridge_type,
-                    dict(config),
-                    keeps_claim=False,
+                    bridge_type, dict(config)
                 )
         assert "Their bridge" not in str(raised.value)
 
@@ -228,9 +226,7 @@ class TestRegistrationRefusesASecondClaim:
         with tenant_scope(tenant):
             with pytest.raises(BridgeClaimConflict, match="'Our Slack'") as raised:
                 await _service(session_factory).reject_claim_conflict(
-                    "slack",
-                    dict(_SLACK),
-                    keeps_claim=False,
+                    "slack", dict(_SLACK)
                 )
         assert "listen_port" not in str(raised.value)
 
@@ -248,9 +244,7 @@ class TestRegistrationRefusesASecondClaim:
 
         with tenant_scope(newcomer):
             await _service(session_factory).reject_claim_conflict(
-                "slack",
-                {**_SLACK, "workspace_id": "T2"},
-                keeps_claim=False,
+                "slack", {**_SLACK, "workspace_id": "T2"}
             )
 
     async def test_the_same_id_on_another_platform_is_not_a_clash(
@@ -266,9 +260,7 @@ class TestRegistrationRefusesASecondClaim:
         )
 
         with tenant_scope(newcomer):
-            await _service(session_factory).reject_claim_conflict(
-                "slack", dict(_SLACK), keeps_claim=False
-            )
+            await _service(session_factory).reject_claim_conflict("slack", dict(_SLACK))
 
 
 class TestAnEditIsHeldToTheSameRules:
@@ -289,7 +281,6 @@ class TestAnEditIsHeldToTheSameRules:
                 await _service(session_factory).check_edited_connection_config(
                     bridge_id="the-edited-bridge",
                     bridge_type="discord",
-                    current={**_DISCORD, "guild_id": "222"},
                     connection_config=dict(_DISCORD),
                 )
 
@@ -313,7 +304,6 @@ class TestAnEditIsHeldToTheSameRules:
             await _service(session_factory).check_edited_connection_config(
                 bridge_id=bridge.id,
                 bridge_type="discord",
-                current=dict(_DISCORD),
                 connection_config={**_DISCORD, "agent_roles": False},
             )
 
@@ -326,145 +316,8 @@ class TestAnEditIsHeldToTheSameRules:
                 await _service(session_factory).check_edited_connection_config(
                     bridge_id="the-edited-bridge",
                     bridge_type="slack",
-                    current=dict(_SLACK),
                     connection_config={**_SLACK, "workspace_id": "T2"},
                 )
-
-
-class TestAnEditThatKeepsItsClaim:
-    """Two connections already saved with one claim, such as one Slack
-    Enterprise org id: an edit that leaves the claim alone is not refused for
-    a duplicate it did not make. Moving a claim is held to the full rule."""
-
-    async def test_a_new_token_goes_ahead_beside_a_duplicate_in_the_same_tenant(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        tenant = await _tenant(session_factory)
-        org = {**_SLACK, "workspace_id": "E1"}
-        await _bridge(
-            session_factory,
-            tenant_id=tenant,
-            bridge_type="slack",
-            connection_config=org,
-            display_name="Prod",
-        )
-        await _bridge(
-            session_factory,
-            tenant_id=tenant,
-            bridge_type="slack",
-            connection_config=org,
-            display_name="Dev",
-        )
-        dev = await _named(session_factory, tenant, "Dev")
-
-        with (
-            tenant_scope(tenant),
-            _auth_test(ok=True, team_id="E1", enterprise_id="E1"),
-        ):
-            await _service(session_factory).check_edited_connection_config(
-                bridge_id=dev.id,
-                bridge_type="slack",
-                current=org,
-                connection_config={**org, "bot_token": "xoxb-org-wide"},
-            )
-
-    async def test_moving_onto_a_workspace_the_same_tenant_holds_is_refused(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        tenant = await _tenant(session_factory)
-        await _bridge(
-            session_factory,
-            tenant_id=tenant,
-            bridge_type="slack",
-            connection_config={**_SLACK, "workspace_id": "T1"},
-            display_name="Prod",
-        )
-        await _bridge(
-            session_factory,
-            tenant_id=tenant,
-            bridge_type="slack",
-            connection_config={**_SLACK, "workspace_id": "T2"},
-            display_name="Dev",
-        )
-        dev = await _named(session_factory, tenant, "Dev")
-
-        with tenant_scope(tenant):
-            with pytest.raises(BridgeClaimConflict, match="'Prod' already uses"):
-                await _service(session_factory).check_edited_connection_config(
-                    bridge_id=dev.id,
-                    bridge_type="slack",
-                    current={**_SLACK, "workspace_id": "T2"},
-                    connection_config={**_SLACK, "workspace_id": "T1"},
-                )
-
-    async def test_a_kept_claim_another_tenant_holds_is_still_refused(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        incumbent = await _tenant(session_factory)
-        newcomer = await _tenant(session_factory)
-        await _bridge(
-            session_factory,
-            tenant_id=incumbent,
-            bridge_type="slack",
-            connection_config=_SLACK,
-        )
-        await _bridge(
-            session_factory,
-            tenant_id=newcomer,
-            bridge_type="slack",
-            connection_config=_SLACK,
-            display_name="Newcomer",
-        )
-        edited = await _named(session_factory, newcomer, "Newcomer")
-
-        with tenant_scope(newcomer):
-            with pytest.raises(BridgeClaimConflict, match="already claimed"):
-                await _service(session_factory).check_edited_connection_config(
-                    bridge_id=edited.id,
-                    bridge_type="slack",
-                    current=dict(_SLACK),
-                    connection_config={**_SLACK, "bot_token": "xoxb-new"},
-                )
-
-    async def test_stored_settings_with_no_readable_claim_are_checked_in_full(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        tenant = await _tenant(session_factory)
-        await _bridge(
-            session_factory,
-            tenant_id=tenant,
-            bridge_type="slack",
-            connection_config=_SLACK,
-            display_name="Prod",
-        )
-        await _bridge(
-            session_factory,
-            tenant_id=tenant,
-            bridge_type="slack",
-            connection_config=_SLACK,
-            display_name="Dev",
-        )
-        dev = await _named(session_factory, tenant, "Dev")
-
-        with tenant_scope(tenant):
-            with pytest.raises(BridgeClaimConflict, match="'Prod' already uses"):
-                await _service(session_factory).check_edited_connection_config(
-                    bridge_id=dev.id,
-                    bridge_type="slack",
-                    current={},
-                    connection_config=dict(_SLACK),
-                )
-
-
-async def _named(
-    session_factory: async_sessionmaker[AsyncSession],
-    tenant_id: str,
-    display_name: str,
-) -> CollaborationBridge:
-    async with tenant_session(session_factory, tenant_id) as session:
-        bridges = await CollaborationBridgeStore().get_all(session)
-    [bridge] = [bridge for bridge in bridges if bridge.display_name == display_name]
-    return bridge
 
 
 def _auth_test(**response: Any) -> Any:
@@ -547,7 +400,6 @@ class TestMattermostUrlIsCheckedUpFront:
                 await _service(session_factory).check_edited_connection_config(
                     bridge_id="the-edited-bridge",
                     bridge_type="mattermost",
-                    current=dict(_MATTERMOST),
                     connection_config={**_MATTERMOST, "url": url},
                 )
 

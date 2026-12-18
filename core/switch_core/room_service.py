@@ -3716,10 +3716,8 @@ class RoomService:
         Written as no departure: nobody left, they are reached through another
         app. Returns how many were in the room.
 
-        Read when called, not from the people the move set out to carry: the
-        old connection can still add someone while the move runs, from a join
-        it began handling before the room left it, and that account would
-        otherwise stay in the room beside the person's new one."""
+        Read when called rather than from the people the move set out to
+        carry, so an account the old connection added while it ran goes too."""
         require_tenant_id()
         async with self._session_factory() as session:
             room = _in_bound_tenant(await self._room_store.get(session, room_id))

@@ -527,7 +527,6 @@ class TestTheBotAsAResource:
             await lifecycle.reject_claim_conflict(
                 "telegram",
                 {"bot_token": "123456:placeholder", "bot_username": "switch_app_bot"},
-                keeps_claim=False,
             )
 
 

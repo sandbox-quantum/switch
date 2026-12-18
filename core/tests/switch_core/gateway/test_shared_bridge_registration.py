@@ -51,7 +51,6 @@ class _Lifecycle:
         self.registered: list[dict[str, object]] = []
         self.checked: list[dict[str, Any]] = []
         self.edits_checked: list[dict[str, Any]] = []
-        self.claims_checked: list[dict[str, Any]] = []
         self.restarted: list[str] = []
 
     def editable_config_keys(
@@ -95,7 +94,6 @@ class _Lifecycle:
         self.registered.append(kwargs)
 
     async def check_edited_connection_config(self, **kwargs: Any) -> None:
-        self.claims_checked.append(kwargs)
         if self.claimed:
             raise BridgeClaimConflict("Discord server 999 is already claimed")
 
@@ -242,34 +240,6 @@ async def test_an_edit_cannot_claim_a_workspace_another_bridge_holds(
     assert refused.status_code == 400
     assert "already claimed" in str(refused.detail)
     assert (await _stored_config(session_factory, bridge_id))["guild_id"] == "111"
-
-
-async def test_the_claim_check_is_given_the_stored_settings_beside_the_edit(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """Whether an edit keeps the bridge's claims is judged against what is
-    stored, so `current` must not already carry the edit."""
-    stored = {"guild_id": "111", "event_delivery": "shared"}
-    async with session_factory() as session:
-        bridge_id = await _shared_bridge(session, connection_config=dict(stored))
-        await session.commit()
-    lifecycle = _Lifecycle()
-
-    async with session_factory() as session:
-        await update_bridge(
-            bridge_id=bridge_id,
-            payload=BridgeUpdateRequest(connection_config={"guild_id": "999"}),
-            session=session,
-            bridge_store=_BRIDGE_STORE,
-            room_store=RoomStore(),
-            collab_lifecycle=lifecycle,  # type: ignore[arg-type]
-            user=_admin(),
-        )
-
-    [checked] = lifecycle.claims_checked
-    assert checked["bridge_id"] == bridge_id
-    assert checked["current"] == stored
-    assert checked["connection_config"] == {**stored, "guild_id": "999"}
 
 
 _TEAMS_SHARED = {

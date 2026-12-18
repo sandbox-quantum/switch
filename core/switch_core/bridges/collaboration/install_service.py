@@ -422,9 +422,7 @@ class MessagingInstallService:
             # this, but a refusal there would leave an active install with no
             # bridge, holding the workspace for nothing.
             try:
-                await self._lifecycle.reject_claim_conflict(
-                    platform, connection_config, keeps_claim=False
-                )
+                await self._lifecycle.reject_claim_conflict(platform, connection_config)
             except BridgeClaimConflict as exc:
                 raise MessagingInstallClaimedError(str(exc)) from exc
 

@@ -175,21 +175,16 @@ properties:
     status: checked
     notes: >
       `bridges/collaboration/slack/adapter.py` (`_sweep_agent_groups` and
-      `_left_behind`, run by `_run_group_sweeps` after the first
-      `sync_agent_identities`, hourly, and on `tenant_bridge_removed`, which
-      `lifecycle_service.py` calls on the tenant's bridges held in each
-      process once another's row is gone, from the tenant it recorded when it
-      started or read that bridge). Slack's `@` menu shows the groups of every
-      workspace in an Enterprise org side by side, so a group a deleted
-      connection left is the agent shown twice. Checked by
+      `_sweep_verdict`, run after the first `sync_agent_identities`, hourly,
+      and on `tenant_bridge_removed`, which `lifecycle_service.py` calls on
+      the tenant's other bridges once one's row is gone). Slack's `@` menu
+      shows the groups of every workspace in an Enterprise org, so a group a
+      deleted connection left is the agent shown twice. Checked by
       `test_slack_group_sweep.py` on generated orgs (one workspace, or three
-      with a Home workspace), with groups of the workspace's agents and of
-      other agents, from this connection, from connections that still exist,
-      from deleted ones and naming none, without an agent id, a workspace's
-      own, and some already off; connections are then deleted and the check
-      runs again. Seen to fail with these planted: a connection that still
-      exists losing its groups, the agent's own group switched off, groups
-      naming no connection, other agents' or untagged groups switched off,
-      this connection's groups of deleted agents left on outside Home
-      workspace, only Home workspace cleared, and a deletion not clearing up
-      after itself.
+      with a Home workspace) holding groups of every kind above, before and
+      after connections are deleted. Seen to fail with these planted: a live
+      connection's groups switched off, the agent's own group switched off,
+      groups naming no connection switched off, other agents' or untagged
+      groups switched off, this connection's groups of deleted agents left on
+      outside Home workspace, only Home workspace cleared, and a deletion not
+      clearing up after itself.

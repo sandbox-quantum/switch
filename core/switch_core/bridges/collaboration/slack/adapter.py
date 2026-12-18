@@ -162,11 +162,9 @@ _READ_BACK_SECONDS = 10.0
 _RATE_LIMIT_MAX_ATTEMPTS = 5
 _RATE_LIMIT_DEFAULT_DELAY = 30
 
-# Switching off the groups other connections left behind
-# (`SlackAdapter._sweep_agent_groups`) waits this long between groups, which
-# keeps to Slack's allowance for `usergroups.disable` in a workspace; runs a
-# pass this often besides when asked; and tries a pass that failed again after
-# this long.
+# The group sweep (`SlackAdapter._sweep_agent_groups`): the pause between
+# disables, within Slack's `usergroups.disable` allowance; how often it runs
+# unasked; and how soon a failed pass is tried again.
 _GROUP_SWEEP_PACE_SECONDS = 3.0
 _GROUP_SWEEP_EVERY_SECONDS = 3600.0
 _GROUP_SWEEP_RETRY_SECONDS = 600.0
@@ -1285,18 +1283,15 @@ class SlackAdapter(PlatformAdapter):
         self._bridge_id: str | None = None
         # Set by the lifecycle (`set_tenant_bridges_reader`).
         self._read_tenant_bridges: Callable[[], Awaitable[frozenset[str]]] | None = None
-        # The loop switching off groups other connections left behind
-        # (`_run_group_sweeps`), started by the first sync. `_wanted` asks it
-        # for a pass; `_idle` is set while it waits for the next one.
+        # The group sweep loop (`_run_group_sweeps`): `_wanted` asks it for a
+        # pass, and `_idle` is set while it waits for the next.
         self._group_sweep: asyncio.Task[None] | None = None
         self._group_sweep_requested = False
         self._group_sweep_wanted = asyncio.Event()
         self._group_sweep_idle = asyncio.Event()
-        # How many groups each workspace's last pass could not trace, so the
-        # count is said at info only when it changes.
+        # Per workspace, the last pass's untraced count and Slack's refusal,
+        # so each is logged loudly only when it changes.
         self._untraced_groups: dict[str | None, int] = {}
-        # Slack's refusal for each workspace whose groups the last pass could
-        # not reach, so it is said at warning only when it is new.
         self._sweep_refusals: dict[str | None, str] = {}
         # Set to Slack's error code once the workspace has told us it cannot
         # host user groups, so the bridge stops asking and says so only once.
@@ -4403,9 +4398,8 @@ class SlackAdapter(PlatformAdapter):
         self._read_tenant_bridges = read
 
     def tenant_bridge_removed(self) -> None:
-        """Another of the tenant's connections is gone: switch off the groups
-        it left behind. Before this bridge's first sync there is nothing to
-        do, as that sync looks for them itself."""
+        """Switch off the groups a removed connection left behind. Before the
+        first sync there is nothing to do: that sync starts a pass anyway."""
         if self._group_sweep_requested:
             self._request_group_sweep()
 
@@ -4526,9 +4520,7 @@ class SlackAdapter(PlatformAdapter):
         group another Switch installation made in the same workspace, or one
         from before groups carried ids, is never touched.
 
-        The first sync also starts switching off, in the background, the
-        groups connections that are gone left for these agents
-        (`_sweep_agent_groups`).
+        The first sync also starts the group sweep (`_sweep_agent_groups`).
         """
         if not self._agent_usergroups_available():
             return []
@@ -5009,10 +5001,9 @@ class SlackAdapter(PlatformAdapter):
         logger.info("Retired Slack user group %s for agent %s", group_id, agent_name)
 
     def _request_group_sweep(self) -> None:
-        """Ask for a pass of `_sweep_agent_groups` now, starting the loop that
-        runs them (`_run_group_sweeps`) if it is not running. Asked while a
-        pass runs, another follows it, so a connection removed meanwhile is
-        seen."""
+        """Ask for a sweep pass, starting the loop if it is not running. Asked
+        during a pass, another follows it, so a connection removed meanwhile
+        is seen."""
         if self._read_tenant_bridges is None:
             raise RuntimeError("set_tenant_bridges_reader was not called before start")
         self._group_sweep_requested = True
@@ -5024,13 +5015,11 @@ class SlackAdapter(PlatformAdapter):
             )
 
     async def _run_group_sweeps(self) -> None:
-        """`_sweep_agent_groups` whenever asked, and every
-        `_GROUP_SWEEP_EVERY_SECONDS` besides. Asking covers a connection
-        removed through a process that knew its workspace; the hourly pass
-        covers the rest: one deleted while it ran nowhere, a leftover someone
-        turned back on in Slack, an agent that got its own group late. A pass
-        that fails is tried again after `_GROUP_SWEEP_RETRY_SECONDS`: the
-        groups it did not reach are still a second suggestion for an agent."""
+        """Run `_sweep_agent_groups` when asked and every
+        `_GROUP_SWEEP_EVERY_SECONDS`, and again `_GROUP_SWEEP_RETRY_SECONDS`
+        after a pass that failed. The hourly pass catches what no request
+        does: a connection deleted while nothing ran it, or a leftover someone
+        turned back on in Slack."""
         while True:
             self._group_sweep_wanted.clear()
             wait = _GROUP_SWEEP_EVERY_SECONDS
@@ -5055,19 +5044,18 @@ class SlackAdapter(PlatformAdapter):
     def _sweep_verdict(
         self, group: _AgentGroup, mine: str, live_marks: set[str]
     ) -> Literal["leftover", "stays", "untraced"]:
-        """What `_sweep_agent_groups` does with one of ours that is on.
+        """What the sweep does with one of our groups that is on.
 
-        A leftover is switched off: made by this bridge, a second group for an
-        agent that keeps another, or one for an agent the tenant no longer
-        has; made by a connection that no longer exists, a group for an agent
-        that keeps another. A group stays where it is the agent's, its
-        connection still exists, or a gone connection's group is the only one
-        an agent of the tenant has. The rest name no agent or connection, or
-        an agent this tenant does not have, and cannot be proved either way.
+        - leftover, switched off: a second group for an agent that keeps
+          another, made here or by a connection that is gone; or this
+          connection's group for an agent the tenant no longer has.
+        - stays: the agent's own group, one whose connection still exists, or
+          a gone connection's group that is an agent's only one.
+        - untraced: one naming no agent or connection, or an agent the tenant
+          does not have.
 
-        The agent's group is read as it is now, not as the pass began, so a
-        group made for an agent during a long pass is never taken for a
-        second one.
+        The agent's group is read as it is now, so one made during a long
+        pass is not taken for a second.
         """
         if group.agent_id is None or group.bridge_mark is None:
             return "untraced"
@@ -5085,23 +5073,18 @@ class SlackAdapter(PlatformAdapter):
         return "untraced"
 
     async def _sweep_agent_groups(self) -> None:
-        """Switch off the Switch groups left behind for the tenant's agents,
-        in every workspace the token reaches (`_sweep_verdict`).
+        """Switch off the groups left behind for the tenant's agents in every
+        workspace the token reaches (`_sweep_verdict`).
 
-        Slack's `@` menu offers the groups of the org's other workspaces too,
-        each labelled with its workspace, so a group left by a connection
-        that is gone shows the agent a second time. Removing a connection
-        cannot take its groups with it: Slack allows about twenty changes a
-        minute, a connection can have hundreds, and once its app is
-        uninstalled nothing else holds its token. So the connection that stays
-        clears them, at Slack's pace.
+        Slack's `@` menu shows the groups of every workspace in the org, so a
+        gone connection's group shows its agent a second time. That
+        connection cannot clear its own: Slack allows about twenty changes a
+        minute, and once its app is uninstalled its token is gone. So the
+        connection that stays does, at Slack's pace.
 
-        Which connections exist is read after each workspace is listed: a
-        group is made after its connection is stored, so any group listed
-        whose connection exists is found to. A group that cannot be traced to
-        the tenant's agents and connections is counted and left alone.
-        Disabled rather than renamed first: its handle frees nothing a later
-        group needs, and one call a group halves the time it takes.
+        The tenant's connections are read after each workspace is listed: a
+        group is made after its connection is stored, so a listed group whose
+        connection exists is always seen as live.
         """
         read_tenant_bridges = self._read_tenant_bridges
         if read_tenant_bridges is None:
@@ -5196,9 +5179,8 @@ class SlackAdapter(PlatformAdapter):
         )
 
     def _report_refusal(self, team: str | None, where: str, error: str) -> None:
-        """Say that a workspace will not let this bridge manage its groups: at
-        warning when Slack's answer there is new, and at debug while it stays
-        the same, as the pass comes back to it every hour."""
+        """Log that a workspace refuses group changes: at warning when Slack's
+        answer there is new, at debug while it stays the same."""
         new = self._sweep_refusals.get(team) != error
         self._sweep_refusals[team] = error
         logger.log(
@@ -5212,9 +5194,8 @@ class SlackAdapter(PlatformAdapter):
     def _report_untraced(
         self, team: str | None, where: str, untraced: list[_AgentGroup]
     ) -> None:
-        """Say how many groups `_sweep_agent_groups` left alone in a
-        workspace: at info when the count changed since its last pass, which
-        runs hourly, and at debug otherwise, with the handles at debug."""
+        """Log how many groups a pass left alone in a workspace: at info when
+        the count changed, at debug otherwise, with the handles at debug."""
         if not untraced:
             self._untraced_groups.pop(team, None)
             return
@@ -5244,11 +5225,10 @@ class SlackAdapter(PlatformAdapter):
         mine: str,
         live_marks: set[str],
     ) -> int:
-        """Disable `leftovers` in `team`, one every `_GROUP_SWEEP_PACE_SECONDS`,
-        while this process still holds the bridge. Each is judged again just
-        before, as the agents' groups can change in the minutes this takes.
-        A group Slack refuses does not stop the rest; the refusals are raised
-        together at the end. Returns how many are off."""
+        """Disable `leftovers` in `team` at Slack's pace while this process
+        holds the bridge, judging each again first, as groups can change in
+        the minutes this takes. Refusals are raised together at the end.
+        Returns how many are off."""
         client = self._require_web_client()
         switched_off = 0
         sent = False
@@ -5346,10 +5326,8 @@ class SlackAdapter(PlatformAdapter):
             raise RuntimeError("Cannot load Slack user groups: Slack not connected")
 
         if self._org_install:
-            # One group per agent, in Home workspace: Slack's `@` menu offers
-            # the groups of the org's other workspaces too, each labelled with
-            # its workspace, so a group in each would show every agent once
-            # per workspace.
+            # One group per agent, in Home workspace: Slack's `@` menu already
+            # shows the groups of every workspace in the org.
             try:
                 self._group_team_id = await self._home_team("keep agent user groups")
             except BridgeOperationError as e:
@@ -5380,9 +5358,8 @@ class SlackAdapter(PlatformAdapter):
             raise
 
         listed: list[dict[str, Any]] = result.get("usergroups") or []
-        # This bridge's own groups last, so where a deleted connection left
-        # another group for the same agent, the agent keeps this bridge's and
-        # `_sweep_agent_groups` switches the other off.
+        # Own groups last, so an agent with a group left by a deleted
+        # connection keeps this one, and the sweep switches the other off.
         mine = self._bridge_mark()
         groups = sorted(
             (group for raw in listed if (group := _AgentGroup.from_slack(raw))),
@@ -5853,10 +5830,8 @@ class SlackAdapter(PlatformAdapter):
         if self._on_user_joined is None:
             return
 
-        # As in a channel's member list, a bot is not a person: another app's
-        # bot user joining, such as the app of the same org a channel's room
-        # is moving to, would otherwise be added to the room as someone. One
-        # Slack would not describe is taken in as before.
+        # A bot is not a person, as in `list_channel_members`; someone Slack
+        # will not describe is still taken in.
         if user_id not in self._not_a_person:
             await self._describe_users([user_id])
         if self._not_a_person.get(user_id):

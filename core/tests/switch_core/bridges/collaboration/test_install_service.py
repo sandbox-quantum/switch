@@ -207,7 +207,6 @@ class _FakeLifecycle:
         connection_config: dict[str, object],
         *,
         exclude_bridge_id: str | None = None,
-        keeps_claim: bool,
     ) -> None:
         if self.claim_conflict is not None:
             raise BridgeClaimConflict(self.claim_conflict)
