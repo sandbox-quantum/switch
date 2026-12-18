@@ -619,10 +619,18 @@ _ONCE_REFUSED = [
     )
 ]
 
+
 # One header past each limit, so that each limit is tried on every run and
 # not only on the runs that draw it. The test rests on these: without this
 # list a save path with no size limit passes on every seed tried, and one that
 # lets `?` keys through passes on most.
+def _header_short_of_the_limit_by(short: int) -> str:
+    """A file whose header, `name: notes` and a filler line, is `short` bytes
+    under the header limit, with no `description` line."""
+    room = get_skill_limits().max_frontmatter_bytes - len("name: notes\nfiller: ")
+    return f"---\nname: notes\nfiller: {'y' * (room - short)}\n---\n\n# Hi\n"
+
+
 _PAST_A_LIMIT = [
     _Save("notes", "desc", True, f"---\nname: notes\n{line}\n---\n# Hi\n")
     for line in (
@@ -633,6 +641,23 @@ _PAST_A_LIMIT = [
         "base: &base 1",
         "base: &base {a: 1}\ncopy: *base",
     )
+]
+# A save that clears the description of a header without one, with the
+# header a few bytes and some tens of bytes under its limit: delivery writes a
+# description in, so what is saved has to have room for it.
+_PAST_A_LIMIT += [
+    _Save(
+        "notes",
+        "",
+        False,
+        _header_short_of_the_limit_by(short),
+        header=(
+            ("name", ("name: notes",)),
+            ("other", (_header_short_of_the_limit_by(short).split("\n")[2],)),
+        ),
+        after_header="# Hi\n",
+    )
+    for short in (5, 40)
 ]
 # Ordinary saves that an edit has to store, one for each way a value runs
 # over several lines: the edit replaces all of the value's lines. The test
@@ -800,15 +825,25 @@ def test_a_name_written_as_a_block_at_the_end_of_the_header_is_rewritten() -> No
 
 def test_clearing_the_description_of_a_header_without_one_changes_nothing() -> None:
     """A header with no `description` line already says nothing, so a save
-    that clears the description stores the file as it was, even when it is
-    within a line of the size limits."""
-    limits = get_skill_limits()
+    that clears the description stores the file as it was, even within a
+    line of the file limit, and the skill is delivered."""
     near_the_file_limit = "---\nname: notes\n---\n\n"
-    near_the_file_limit += "x" * (limits.max_skill_bytes - len(near_the_file_limit) - 5)
-    filler = "y" * (limits.max_frontmatter_bytes - len("name: notes\nfiller: ") - 5)
-    near_the_header_limit = f"---\nname: notes\nfiller: {filler}\n---\n\n# Hi\n"
-    for content in (near_the_file_limit, near_the_header_limit):
+    near_the_file_limit += "x" * (
+        get_skill_limits().max_skill_bytes - len(near_the_file_limit) - 5
+    )
+    with_room_for_a_description = _header_short_of_the_limit_by(40)
+    for content in (near_the_file_limit, with_room_for_a_description):
         assert _saved(_Save("notes", "", False, content)) == content
+        assert get_skill_delivery_warning_cached("notes", "", content) is None
+
+
+def test_clearing_the_description_is_refused_where_delivery_could_not_add_one() -> None:
+    """Delivery writes `description: <name>` into a header that has none. A
+    header too near its limit to hold that line is refused at the save, as
+    it would otherwise be saved and then skipped at delivery."""
+    content = _header_short_of_the_limit_by(5)
+    with pytest.raises(ValueError, match="header must be at most"):
+        render_skill_markdown("notes", "", content, fallback_to_frontmatter=False)
 
 
 # Another key's value carried over to the margin, with a line there that

@@ -450,10 +450,18 @@ def _compose_and_verify_frontmatter(
 ) -> dict[str, str]:
     """Parse ``raw_header`` once with CSafeLoader, enforcing size, depth, mapping shape,
     no duplicate/complex keys, and optional ``expected_slug``. Returns top-level scalar strings."""
+    return _verify_header(raw_header, expected_slug=expected_slug)[0]
+
+
+def _verify_header(
+    raw_header: str, *, expected_slug: str | None = None
+) -> tuple[dict[str, str], frozenset[str]]:
+    """`_compose_and_verify_frontmatter`, also giving every top-level key,
+    whatever its value."""
     if not raw_header.strip():
         if expected_slug is not None:
             raise ValueError("Rendered SKILL.md frontmatter is empty")
-        return {}
+        return {}, frozenset()
     _check_frontmatter_bounds(raw_header)
     limits = get_skill_limits()
     # Read as it stands in the file, where a line break follows its last
@@ -473,7 +481,7 @@ def _compose_and_verify_frontmatter(
     if node is None:
         if expected_slug is not None:
             raise ValueError("Rendered SKILL.md frontmatter is empty")
-        return {}
+        return {}, frozenset()
     if (
         not isinstance(node, yaml.MappingNode)
         or node.flow_style
@@ -524,7 +532,7 @@ def _compose_and_verify_frontmatter(
         raise ValueError(
             f"SKILL.md frontmatter name must match skill slug {expected_slug!r}"
         )
-    return scalars
+    return scalars, frozenset(seen_keys)
 
 
 def _parse_frontmatter_dict(content: str) -> dict[str, str]:
@@ -760,13 +768,6 @@ def _top_level_entries(lines: list[str]) -> list[tuple[str | None, int, int]]:
     return entries
 
 
-def _has_top_level_key(raw_header: str, key: str) -> bool:
-    """Whether a header `_compose_and_verify_frontmatter` accepted has `key`
-    at the top, whatever its value."""
-    lines = raw_header.splitlines()
-    return any(found == key for found, _, _ in _top_level_entries(lines))
-
-
 def _set_frontmatter_key_in_place(lines: list[str], key: str, value: str) -> list[str]:
     """Replace a top-level YAML key in-place, preserving comments and key order."""
     formatted = f"{key}: {_yaml_scalar(value)}"
@@ -798,44 +799,42 @@ def render_skill_markdown(
     if match:
         nl = match.group(1)
         raw_header = match.group(2) or ""
-        scalars = _compose_and_verify_frontmatter(raw_header)
+        scalars, keys = _verify_header(raw_header)
         existing_desc = scalars.get("description", "").strip()
         if fallback_to_frontmatter:
             effective_desc = description.strip() or (existing_desc or slug)
         else:
             effective_desc = description.strip()
-        # Fast path: header already has canonical `name` and `description`.
-        # A description that is not text (a list, a number, nothing at all)
-        # reads as empty here, and a save that clears the description still
-        # has to write over it. A header with no `description` key at all
-        # already says nothing, so a save that clears it leaves it as it is.
-        if (
-            scalars.get("name") == slug
-            and existing_desc == effective_desc
-            and (
-                "description" in scalars
-                or (
-                    not effective_desc
-                    and not _has_top_level_key(raw_header, "description")
-                )
-            )
-        ):
-            body = content[match.end() :].lstrip("\r\n")
-            if body:
-                return f"---{nl}{raw_header}{nl}---{nl}{nl}{body}"
-            return f"---{nl}{raw_header}{nl}---{nl}"
         header_lines = raw_header.splitlines() if raw_header else []
         # `splitlines` drops a line break that ends the header, and with it a
         # blank last line, which a `|+` value there holds as its own.
         if raw_header.endswith(("\n", "\r")):
             header_lines.append("")
+        body = content[match.end() :].lstrip("\r\n")
+        # Fast path: header already has canonical `name` and `description`.
+        # A description that is not text (a list, a number, nothing at all)
+        # reads as empty here, and a save that clears the description still
+        # has to write over it. A header with no `description` key at all
+        # already says nothing, so a save that clears it leaves it as it is;
+        # delivery then writes one in, so that header has to fit with it.
+        if scalars.get("name") == slug and existing_desc == effective_desc:
+            kept = "description" in scalars
+            if not kept and not effective_desc and "description" not in keys:
+                delivered = _set_frontmatter_key_in_place(
+                    header_lines, "description", slug
+                )
+                _compose_and_verify_frontmatter(nl.join(delivered), expected_slug=slug)
+                kept = True
+            if kept:
+                if body:
+                    return f"---{nl}{raw_header}{nl}---{nl}{nl}{body}"
+                return f"---{nl}{raw_header}{nl}---{nl}"
         header_lines = _set_frontmatter_key_in_place(header_lines, "name", slug)
         header_lines = _set_frontmatter_key_in_place(
             header_lines, "description", effective_desc
         )
         new_header = nl.join(header_lines)
         _compose_and_verify_frontmatter(new_header, expected_slug=slug)
-        body = content[match.end() :].lstrip("\r\n")
         if body:
             return f"---{nl}{new_header}{nl}---{nl}{nl}{body}"
         return f"---{nl}{new_header}{nl}---{nl}"
