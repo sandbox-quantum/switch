@@ -63,10 +63,11 @@ properties:
       for that. Not claimed: a header line holding a character YAML reads as
       a line break (U+0085, U+2028, U+2029, a lone carriage return) and a
       comment indented under the name or description are not generated, and
-      an edit does not keep them as written. A header with mixed line endings is tried, in one example, for
-      being saved and delivered only, not for being kept as written. One
-      refusal the property allows and does not show: a description holding
-      17 or more `[` is refused as nested too deep.
+      an edit does not keep them as written. A header with mixed line
+      endings is tried, in one example, for being saved and delivered only,
+      not for being kept as written. One refusal the property allows and
+      does not show: a description holding 17 or more `[` is refused as
+      nested too deep.
   - id: skills.owner-turn-only
     title: An agent changes or lists its owner's skills only when its owner asked
     statement: >

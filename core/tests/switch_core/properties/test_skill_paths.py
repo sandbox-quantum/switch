@@ -429,7 +429,7 @@ def test_a_skill_never_holds_two_names_for_one_file() -> None:
 
     check()
     # A set accepted beside a kept file is the rare outcome, as few as 1
-    # example in 13, so its floor is lower than the others'.
+    # example in 12.5, so its floor is lower than the others'.
     examples = sum(seen[outcome] for outcome in ("accepted", "refused"))
     one_in = {"accepted": 20, "refused": 20, "accepted with a kept file": 40}
     for outcome, share in one_in.items():
