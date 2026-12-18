@@ -71,4 +71,13 @@ export const provider = registerPluginBehavior(plugin, {
       throw new Error('Muse Code runs through the MSP session host.');
     },
   },
+  mcp: {
+    // Muse takes its MCP servers over the MSP session host, not a config
+    // file, so there is no file for these to read or write.
+    readServers: async () => [],
+    writeServers: async () => {},
+    removeServer: async () => {},
+    // Read at session start, and only the model and the instructions.
+    launchProfileSettings: () => ({}),
+  },
 });
