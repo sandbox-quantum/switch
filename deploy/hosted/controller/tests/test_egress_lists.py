@@ -1982,3 +1982,37 @@ def test_a_warm_cache_makes_one_write_a_pass():
     kube.events.clear()
     result = reconcile_once(kube, [*boxes, BoxEgress("agents-user-k1-new", ())], PROXY, cache=cache)
     assert result.deferred == 0 and [k for k, _ in kube.events].count("passwd") == 1
+
+
+@pytest.mark.parametrize(
+    "layout", ["per-box", "sharded"]
+)  # `shared` keeps every hash in one Secret: not 10,000
+def test_c1_an_unchanged_pass_over_ten_thousand_boxes_reads_and_hashes_nothing(layout, monkeypatch):
+    """At scale: 10,000 boxes, most split. The second pass with nothing changed reads no login Secret, works out no
+    hash and writes nothing, where without the cache it would read all 10,000 and hash about 19,500 passwords."""
+    from switch_hosted_controller import egress_lists
+    from switch_hosted_controller.egress_lists import LoginCache
+
+    hashes = {"n": 0}
+
+    def quick(password: str, salt: str, rounds: int | None = None) -> str:
+        hashes["n"] += 1
+        digest = base64.b64encode(hashlib.sha512(f"{salt}{password}".encode()).digest()).decode()
+        return f"$6${salt[:16]}${digest[:86].replace('+', '.')}"
+
+    monkeypatch.setattr(egress_lists, "sha512_crypt", quick)
+    boxes = [
+        BoxEgress(f"agents-box-k1-{n:016x}", ("github",), split=n % 20 != 0) for n in range(10_000)
+    ]
+    kube = CountingKube({b.namespace: {} for b in boxes})
+    now = {"t": 0.0}
+    cache = LoginCache(lambda: now["t"])
+    reconcile_once(kube, boxes, PROXY, layout=layout, cache=cache)
+    assert len(kube.reads) == 10_000 and hashes["n"] == sum(2 if b.split else 1 for b in boxes)
+    kube.reads.clear()
+    kube.writes.clear()
+    hashes["n"] = 0
+    now["t"] = 30.0
+    second = reconcile_once(kube, boxes, PROXY, layout=layout, cache=cache)
+    assert kube.reads == [] and hashes["n"] == 0 and second.logins_read == 0
+    assert kube.writes == []
