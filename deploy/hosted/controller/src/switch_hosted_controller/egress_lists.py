@@ -1138,6 +1138,22 @@ def _take_out_gone_logins(
     """A pass too large to write: take out only the hash lines of boxes no longer in the map, from `squid-passwd`
     and every login shard, so a removed box's login stops working however full things are. That only ever shrinks
     them. Nothing else is written: new boxes wait, with the alert, until there's room."""
+    gone = _drop_gone_lines(kube, boxes, current_passwd, dict(enumerate(current_shards)))
+    logger.error(
+        "Egress ALERT: what squid reads would be over the API's size limit; nothing new written, %d removed"
+        " login(s) taken out.",
+        gone,
+    )
+
+
+def _drop_gone_lines(
+    kube: EgressKube,
+    boxes: Sequence[BoxEgress],
+    current_passwd: str,
+    current_shards: Mapping[int, Mapping[str, str]],
+) -> int:
+    """Takes out of `squid-passwd` and the given login shards (by number) the hash lines of users no box in `boxes`
+    has, and writes nothing else: only ever shrinks them. How many lines went."""
     present = {user for box in boxes for user in (box.user, box.ctl_user)}
 
     def kept(text: str) -> str:
@@ -1145,7 +1161,7 @@ def _take_out_gone_logins(
         return "".join(f"{line}\n" for line in lines)
 
     gone = 0
-    for n, shard in enumerate(current_shards):
+    for n, shard in sorted(current_shards.items()):
         key = f"passwd-{n}"
         if key in shard and kept(shard[key]) != shard[key]:
             gone += len(shard[key].splitlines()) - len(kept(shard[key]).splitlines())
@@ -1153,11 +1169,20 @@ def _take_out_gone_logins(
     if kept(current_passwd) != current_passwd:
         gone += len(current_passwd.splitlines()) - len(kept(current_passwd).splitlines())
         kube.set_passwd(kept(current_passwd))
-    logger.error(
-        "Egress ALERT: what squid reads would be over the API's size limit; nothing new written, %d removed"
-        " login(s) taken out.",
-        gone,
-    )
+    return gone
+
+
+def take_out_removed_while_held(kube: EgressKube, boxes: Sequence[BoxEgress]) -> int:
+    """While egress holds (`pass_layout` gives no layout), a removed box still loses its login: its hash lines are
+    taken out of `squid-passwd` and every login shard this account can read. Nothing is added or changed, and a shard
+    it can't read is left as it is. How many lines went."""
+    read = getattr(kube, "passwd_shard_or_refused", None)
+    shards: dict[int, Mapping[str, str]] = {}
+    for n in range(PASSWD_SHARDS):
+        data: object = read(n) if read is not None else kube.passwd_shard_or_none(n)
+        if isinstance(data, dict):
+            shards[n] = data
+    return _drop_gone_lines(kube, boxes, kube.passwd(), shards)
 
 
 @dataclass
@@ -1990,12 +2015,16 @@ def run(
                         LAYOUT_UNSHARDING,
                     )
                     if layout is None:
-                        if held_logged is None or now - held_logged >= interval:
+                        # Held: nothing new is written, but a removed box never keeps its login (fail closed).
+                        gone = take_out_removed_while_held(kube, boxes)
+                        if held_logged is None or now - held_logged >= interval or gone:
                             logger.error(
                                 "Egress ALERT: the login shards hold logins or can't be read (%s) and squid doesn't"
-                                " say it reads them (%s); nothing written until it does, or says 0 to leave them.",
+                                " say it reads them (%s); nothing new written until it does, or says 0 to leave"
+                                " them; %d removed login(s) taken out.",
                                 why,
                                 SQUID_READS_CONFIGMAP,
+                                gone,
                             )
                             held_logged = now
                         sleep(check)
@@ -2007,6 +2036,21 @@ def run(
                     reconcile_once(kube, boxes, proxy, rules=rules, layout=layout, cache=cache)
                 except Exception as error:
                     logger.error("Egress: pass failed (%s); retrying", type(error).__name__)
+                    # A pass that failed (a login shard refused, say) still takes removed boxes' logins out where it
+                    # can, writing nothing else: a removed box never keeps its login while it's retried.
+                    try:
+                        gone = take_out_removed_while_held(kube, boxes)
+                    except Exception as also:
+                        logger.warning(
+                            "Egress: removed logins not taken out either (%s)", type(also).__name__
+                        )
+                    else:
+                        if gone:
+                            logger.error(
+                                "Egress ALERT: the pass failed; %d removed login(s) taken out, nothing else"
+                                " written.",
+                                gone,
+                            )
                     retry_at = now + backoff
                     backoff = min(backoff * 2, interval)
                 else:

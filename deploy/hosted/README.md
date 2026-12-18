@@ -286,7 +286,10 @@ If the shards hold logins and `squid-reads` stops saying 32 (or goes), the
 generator writes nothing and logs `Egress ALERT: the login shards hold logins
 … but squid doesn't say it reads them`. A new box would reach nothing in
 `sharded`, and in `shared` a removed box's line in a shard would stay live.
-Put `squid-reads` back to fix it.
+Put `squid-reads` back to fix it. While it holds, a removed box still loses
+its login: its hash lines are taken out of `squid-passwd` and every shard the
+generator can read, and nothing else is written. A pass that fails for any
+other reason (a shard refused, say) does the same.
 
 **Never remove the egress generator's `get` on the login shards** once the
 sharded layout has run. Where it has run (another shard exists, or
