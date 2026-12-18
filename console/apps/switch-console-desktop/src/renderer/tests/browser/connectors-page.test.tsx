@@ -1554,7 +1554,7 @@ it('offers no Add custom connector on a server with custom_connectors off', asyn
   expect(button(/^Add custom connector$/, page)).toBeUndefined();
 });
 
-it('adds a custom connector that takes no sign-in, then opens its page with its tools', async () => {
+it('adds a custom connector that takes no sign-in, testing it first, then opens its page with Add agent open and its tools', async () => {
   workspaces.getServiceConnections.mockResolvedValue(CATALOG);
   workspaces.fetchCustomConnectorIcon.mockResolvedValue(null);
   workspaces.inspectCustomConnector.mockResolvedValue({
@@ -1586,26 +1586,13 @@ it('adds a custom connector that takes no sign-in, then opens its page with its 
       .find((each) => each.textContent === label)!
       .closest('[data-slot="field"]')!
       .querySelector('input')!;
-  const checkConnector = async () => {
-    await act(async () => button(/^Check connector$/, dialog()!)!.click());
-    await vi.waitFor(() => expect(button(/^Test connector$/, dialog()!)).toBeDefined());
-  };
   await userEvent.fill(field('Connector URL'), 'https://mcp.acme.example/mcp');
+  expect(button(/^Add connector$/, dialog()!)).toBeUndefined();
+  await act(async () => button(/^Check connector$/, dialog()!)!.click());
+  await vi.waitFor(() => expect(button(/^Add connector$/, dialog()!)).toBeDefined());
   expect(button(/^Test connector$/, dialog()!)).toBeUndefined();
-  await checkConnector();
   await act(async () => dialog()!.querySelector<HTMLElement>('button[aria-label="None"]')!.click());
   await userEvent.fill(field('Name'), 'Acme');
-  expect(button(/^Add connector$/, dialog()!)).toBeUndefined();
-  await act(async () => button(/^Test connector$/, dialog()!)!.click());
-  await vi.waitFor(() => expect(dialog()?.textContent).toContain('Connector works. 1 tools.'));
-  expect(button(/^Test connector$/, dialog()!)).toBeUndefined();
-  await userEvent.fill(field('Connector URL'), 'https://mcp.acme.example/mcp/x');
-  expect(button(/^Test connector$/, dialog()!)).toBeUndefined();
-  expect(button(/^Add connector$/, dialog()!)).toBeUndefined();
-  await userEvent.fill(field('Connector URL'), 'https://mcp.acme.example/mcp');
-  await checkConnector();
-  await act(async () => button(/^Test connector$/, dialog()!)!.click());
-  await vi.waitFor(() => expect(button(/^Add connector$/, dialog()!)).toBeDefined());
   await act(async () => button(/^Add connector$/, dialog()!)!.click());
 
   await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('Acme'));
@@ -1625,6 +1612,19 @@ it('adds a custom connector that takes no sign-in, then opens its page with its 
       audience: 'personal',
     },
   });
+  expect(workspaces.testCustomConnector).toHaveBeenCalledWith({
+    workspaceId: 'workspace',
+    auth: {
+      url: 'https://mcp.acme.example/mcp',
+      auth_type: 'none',
+      header_name: null,
+      header_prefix: null,
+      api_key: null,
+    },
+  });
+  await vi.waitFor(() =>
+    expect(page.querySelector('input[aria-label="Search agents to add"]')).not.toBeNull()
+  );
   const tools = () => page.querySelector<HTMLElement>('section[aria-label="Tools"]');
   await vi.waitFor(() => expect(tools()?.textContent).toContain('ask_question'));
   expect(tools()!.textContent).toContain('1 tool changes data. They are marked.');

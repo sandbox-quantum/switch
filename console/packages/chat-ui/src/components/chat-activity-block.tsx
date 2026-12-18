@@ -40,10 +40,12 @@ function ToolRows({
   items,
   turn,
   activity,
+  serverId,
 }: {
   items: ChatActivityItem[];
   turn: TurnActivity;
   activity: AgentActivity;
+  serverId: string;
 }) {
   return (
     <>
@@ -53,6 +55,7 @@ function ToolRows({
           item={item}
           state={toolState(item, turn.status)}
           detail={activity.toolDetails.get(item.itemId) ?? null}
+          serverId={serverId}
         />
       ))}
     </>
@@ -70,10 +73,12 @@ function ToolGroup({
   items,
   turn,
   activity,
+  serverId,
 }: {
   items: ChatActivityItem[];
   turn: TurnActivity;
   activity: AgentActivity;
+  serverId: string;
 }) {
   const [open, setOpen] = useState(false);
   const states = items.map((item) => toolState(item, turn.status));
@@ -94,7 +99,7 @@ function ToolGroup({
     >
       {open && (
         <div className="ms-3 border-l border-border ps-2">
-          <ToolRows items={items} turn={turn} activity={activity} />
+          <ToolRows items={items} turn={turn} activity={activity} serverId={serverId} />
         </div>
       )}
     </WorkLogRow>
@@ -428,8 +433,10 @@ export const ChatActivityBlock = observer(function ChatActivityBlock({
         />
       )}
       {/* Only the latest call gets a full line; the ones before it fold into one. */}
-      {work.length > 1 && <ToolGroup items={work.slice(0, -1)} turn={turn} activity={activity} />}
-      <ToolRows items={work.slice(-1)} turn={turn} activity={activity} />
+      {work.length > 1 && (
+        <ToolGroup items={work.slice(0, -1)} turn={turn} activity={activity} serverId={serverId} />
+      )}
+      <ToolRows items={work.slice(-1)} turn={turn} activity={activity} serverId={serverId} />
       {children.slice(0, 5).map((child) => (
         <WorkLogRow
           key={child.itemId}

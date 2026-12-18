@@ -18,7 +18,7 @@ import { type ReactNode, createContext, useContext, useEffect, useMemo, useState
 import { useLocation, useNavigate } from "react-router";
 import AgentPicture, { agentPictureSrc } from "../../components/AgentPicture";
 import { useAuth } from "../../data/AuthContext";
-import { fetchAvatarSettings } from "../../data/api";
+import { fetchAvatarSettings, fetchServiceConnections } from "../../data/api";
 import { agentsClient } from "../../data/useManagedAgent";
 import { platformLabel } from "../../theme/format";
 import { askBuddy, buddyChatPath } from "./askBuddy";
@@ -46,6 +46,17 @@ function useThirdPartyAvatars(): boolean | null {
     staleTime: Infinity,
   });
   return settings.data?.third_party_avatars_enabled ?? null;
+}
+
+/** A custom connector's name, read from the connections list only once a call to one is drawn. */
+function useConnectorName(_serverId: string, slug: string | null): string | null {
+  const services = useQuery({
+    queryKey: ["service-connections"],
+    queryFn: fetchServiceConnections,
+    enabled: slug !== null,
+    retry: false,
+  });
+  return services.data?.find((entry) => entry.slug === slug)?.name ?? null;
 }
 
 function AgentAvatar({ name, iconUrl, size }: Pick<AgentAvatarProps, "name" | "iconUrl" | "size">) {
@@ -286,6 +297,7 @@ export default function WebChatHost({ children }: { children: ReactNode }) {
         hasBridgeIcon: bridgeIcons.hasBridgeIcon,
         useChatPeople,
         useGroupChats: () => groupChats,
+        useConnectorName,
         useDarkMode,
         useAgentAccent,
         AgentAvatar,
