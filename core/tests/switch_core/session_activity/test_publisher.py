@@ -1737,6 +1737,34 @@ async def test_a_turn_draws_no_message_where_none_can_be_edited(
     assert (await _turn_post(session_factory)).mark is None
 
 
+async def test_a_turn_begun_without_a_message_keeps_to_its_marks_once_edits_are_allowed(
+    service, publisher, platform, bridged, session_factory
+):
+    """A platform whose workspace changed its edit setting mid-turn (Zulip's
+    organization setting): the turn has no message to redraw, so it goes on
+    showing only its marks rather than failing."""
+    platform.edits_messages = False
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: platform.marks == [(ASKED_POST, "working", True)])
+    assert (await _turn_post(session_factory)).external_post_id is None
+
+    platform.edits_messages = True
+    await _step(
+        service,
+        bridged.room_id,
+        item_id="tool-1",
+        kind="tool-activity",
+        status="completed",
+        revision=1,
+        title="Ran `pytest`",
+    )
+    await _turn(service, bridged.room_id, "completed", 3)
+    await platform.wait_until(lambda: len(platform.marks) == 2)
+
+    assert platform.marks[-1] == (ASKED_POST, "working", False)
+    assert platform.drawn == []
+
+
 async def test_each_new_problem_gets_a_post_of_its_own_where_none_can_be_edited(
     service, publisher, platform, bridged, online, session_factory
 ):

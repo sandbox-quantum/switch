@@ -10,6 +10,7 @@ describe('the room message a benchmark turn answers', () => {
       epoch: 'epoch',
       roomId: '!room:example.test',
       canSteer: false,
+      contextSeen: new Set(),
       message: roomMessageSchema.parse({
         type: 'message',
         payload: {

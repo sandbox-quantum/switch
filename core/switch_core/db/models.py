@@ -2927,6 +2927,13 @@ class CollaborationBridge(TenantScoped, Base):
     preconfigured: Mapped[bool] = mapped_column(
         Boolean, server_default="false", nullable=False
     )
+    # What the adapter keeps between runs (a stream position, a confirmation
+    # it is waiting for), apart from the connection config an admin edits.
+    # Written only through the adapter-state persister, while the bridge's
+    # lease is still this process's (`lifecycle_service._persist_adapter_state`);
+    # read only by the lifecycle as it starts the bridge; never returned by
+    # the API, and never written by an edit.
+    adapter_state: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[str] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -5356,6 +5363,14 @@ class AgentSessionActivityItem(TenantScoped, Base):
             name="ck_session_activity_items_delivery",
         ),
         Index("ix_session_activity_items_updated_at", "updated_at"),
+        # The turns running in a room, which the router reads for each
+        # message in a room whose people read threads as one conversation.
+        Index(
+            "ix_session_activity_items_running_turns",
+            "tenant_id",
+            "room_id",
+            postgresql_where=text("item_id = 'turn' AND status = 'running'"),
+        ),
     )
 
     agent_id: Mapped[str] = mapped_column(Text, nullable=False)

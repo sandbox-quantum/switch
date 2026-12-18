@@ -9,6 +9,15 @@ import {
   defaultRoutingFromJson,
 } from "@switch-console/chat-ui/client/decision-routing-wire";
 import type { RoomAutoRouteJson, RoomRoutingJson } from "@switch-console/chat-ui/client/room-settings-client";
+import {
+  zulipAccountBody,
+  zulipAccountCheckedFromJson,
+  zulipAgentBotsBody,
+  zulipBotBody,
+  zulipBotCheckedFromJson,
+  zulipServerBody,
+  zulipServerInfoFromJson,
+} from "@switch-console/chat-ui/client/zulip-setup-wire";
 import type {
   AgentSecret,
   AgentSecretDelivery,
@@ -20,6 +29,14 @@ import type {
 import type { CustomConnectorFacts } from "@switch-console/chat-ui/contracts/connectors";
 import type { SealedLogin } from "@switch-console/chat-ui/model/seal-login";
 import type { SecretScope } from "@switch-console/chat-ui/model/seal-secret";
+import type {
+  ZulipAccount,
+  ZulipAccountChecked,
+  ZulipAccountToCheck,
+  ZulipBot,
+  ZulipBotChecked,
+  ZulipServerInfo,
+} from "@switch-console/chat-ui/contracts/switch-servers";
 import type {
   CustomConnectorAuth,
   CustomConnectorEdit,
@@ -343,6 +360,10 @@ export interface BridgeDetail {
   // plain words for a banner on the connection. Null while nothing is known
   // to be wrong, or the bridge is not running.
   attention: string | null;
+  // The email of the account the connection makes a bot per agent with (a
+  // Zulip connection's agent bots owner), for a workspace admin. Null when it
+  // makes none, or to anyone else.
+  agent_bots_owner: string | null;
   // Whether the workspace chooses, here, which of the platform's teams the
   // connection's app is in (the distributed Teams app). False while the
   // bridge is not running.
@@ -1254,15 +1275,51 @@ export async function fetchSlackOwnAppSetup(): Promise<{
   return jsonRequest("/collaborations/setup/slack", "GET");
 }
 
+/** A check the server makes with the platform itself, which can take several of the platform's calls, each with a time
+ * limit of its own on the server. It waits as long as a long request does, so a platform that does not answer gets the
+ * server's sentence rather than a timeout here. */
+async function ownAppCheck<T>(path: string, body: Record<string, string>): Promise<T> {
+  const res = await gatewayFetch(
+    `${BASE}${path}`,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as T;
+}
+
 /** Whether a Slack app's two tokens work, and its workspace. A refusal says which token is wrong. */
 export async function checkSlackTokens(
   botToken: string,
   appToken: string,
 ): Promise<{ workspace_id: string; workspace_name: string; bot_name: string }> {
-  return jsonRequest("/collaborations/setup/slack/check", "POST", {
+  return ownAppCheck("/collaborations/setup/slack/check", {
     bot_token: botToken,
     app_token: appToken,
   });
+}
+
+/** A Zulip organization as its server describes itself, and whether Switch works with it. A refusal says why in plain words. */
+export async function checkZulipServer(serverUrl: string): Promise<ZulipServerInfo> {
+  return zulipServerInfoFromJson(
+    await ownAppCheck<unknown>("/collaborations/setup/zulip/server", zulipServerBody(serverUrl)),
+  );
+}
+
+/** Whether a person's Zulip account can make the Switch bot, the person's name and the turn mode. A refusal says
+ * what is wrong with the account. */
+export async function checkZulipAccount(account: ZulipAccountToCheck): Promise<ZulipAccountChecked> {
+  return zulipAccountCheckedFromJson(
+    await ownAppCheck<unknown>("/collaborations/setup/zulip/account", zulipAccountBody(account)),
+  );
+}
+
+/** Whether a Zulip bot's email and key work, its owner and the turn mode, and likewise the agent bots owner where
+ * one is given. A refusal says what is wrong with the bot or the account. */
+export async function checkZulipBot(bot: ZulipBot): Promise<ZulipBotChecked> {
+  return zulipBotCheckedFromJson(
+    await ownAppCheck<unknown>("/collaborations/setup/zulip/check", zulipBotBody(bot)),
+  );
 }
 
 export async function fetchBridgeUsers(
@@ -1321,6 +1378,40 @@ export async function updateBridge(
   update: BridgeUpdateInput,
 ): Promise<BridgeDetail> {
   return jsonRequest<BridgeDetail>(`/collaborations/${bridgeId}`, "PATCH", update);
+}
+
+/** Put new tokens on a connection to the workspace's own app, after the old ones were rotated or leaked. Switch checks
+ * them with the platform before saving and restarts the connection with them, waiting as long as the check at setup
+ * does; a token it won't take is refused with a sentence of its own. The body carries the tokens: do not log it. */
+export async function replaceBridgeTokens(bridgeId: string, tokens: Record<string, string>): Promise<BridgeDetail> {
+  const res = await gatewayFetch(
+    `${BASE}/collaborations/${bridgeId}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ connection_config: tokens }),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as BridgeDetail;
+}
+
+/** Name the account that makes a Zulip connection's agent bots, or with null turn agent bots off. Switch signs in to
+ * Zulip as that account before saving, and refuses one it won't take with a sentence of its own; it waits as long as
+ * the same check at setup does. The body carries the key: do not log it. */
+export async function setZulipAgentBotsOwner(bridgeId: string, owner: ZulipAccount | null): Promise<BridgeDetail> {
+  const res = await gatewayFetch(
+    `${BASE}/collaborations/${bridgeId}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(zulipAgentBotsBody(owner)),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as BridgeDetail;
 }
 
 // ── Your chat accounts ───────────────────────────────────────────────────────

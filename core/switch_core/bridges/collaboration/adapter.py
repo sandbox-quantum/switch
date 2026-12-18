@@ -655,6 +655,16 @@ def gone_for_certain(adapter: object, exc: BaseException) -> bool:
     return certain is not None and bool(certain(exc))
 
 
+@dataclass(frozen=True)
+class ProvisionedConfig:
+    """A connection's settings once what they asked Switch to make on the
+    platform is made (`PlatformAdapter.provision`), and how to take it back
+    should the connection not be kept; None where nothing was made."""
+
+    config: dict[str, object]
+    undo: Callable[[], Awaitable[None]] | None
+
+
 class PlatformAdapter(ABC):
     #: The platform as a person names it — "Microsoft Teams", not "teams".
     #:
@@ -684,6 +694,13 @@ class PlatformAdapter(ABC):
     #: Whether this platform draws agents' session activity: each turn step by
     #: step, and the approval and question cards a session waits on.
     draws_session_activity: ClassVar[bool] = False
+
+    #: Whether people on this platform treat a channel's threads as one
+    #: conversation, so an agent answering in one thread needs what was said
+    #: in the others. Where they do, a message an agent is asked comes with
+    #: the room's messages since it was last asked there, and while it works
+    #: in the room the rest of the room's messages reach its running turn.
+    threads_share_context: ClassVar[bool] = False
 
     #: Whether `show_status_on_post` can draw a turn's status on an agent's own
     #: post rather than in a status message of its own
@@ -827,7 +844,12 @@ class PlatformAdapter(ABC):
     #: False and also sets anything that needs an edit or a removal
     #: (`redraws_for_elapsed_time`, `removes_finished_status`,
     #: `removes_cleared_attention`, `removes_answered_cards`).
-    edits_messages: ClassVar[bool] = True
+    #:
+    #: Read through the instance wherever it decides anything, so an adapter
+    #: whose platform leaves editing to each workspace (Zulip's organization
+    #: setting) sets its own value as it starts and may change it while it
+    #: runs. Registration checks the class's value.
+    edits_messages: bool = True
 
     #: Whether a person's direct chat with the app is the lobby
     #: (`channel_type` "lobby"), which becomes their room with their
@@ -1038,6 +1060,21 @@ class PlatformAdapter(ABC):
     #: the channel instead and logs a warning saying so.
     private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "in_channel"
 
+    #: Whether the adapter keeps state of its own between runs (a stream
+    #: position, say) in the bridge's `adapter_state`, which is not part of
+    #: the connection config an admin edits. The lifecycle hands it the stored
+    #: value (`set_adapter_state`) and a way to save it
+    #: (`set_adapter_state_persister`) before `start`.
+    persists_adapter_state: ClassVar[bool] = False
+
+    #: Whether two running bridges with the same `claimed_workspace` is always
+    #: a mistake on this platform, rather than a share someone may intend (one
+    #: Slack workspace behind several tenants). Where every connection to one
+    #: bot gets every event, as with Zulip's event queues, both bridges relay
+    #: everything and agents answer twice. Such a clash at start is then a
+    #: warning, and an attention on each bridge, instead of an info line.
+    shared_claim_is_a_fault: ClassVar[bool] = False
+
     def __init__(self) -> None:
         # Whether this process holds the bridge: see
         # `keeps_quiet_unless_listening`. Set by the lifecycle before `start`.
@@ -1141,6 +1178,13 @@ class PlatformAdapter(ABC):
         self._gateway_public_url: str | None = None
         # Set by the lifecycle (`set_dashboard_base_url`).
         self._dashboard_base_url: str | None = None
+        # Set by the lifecycle (`set_adapter_state`, `set_adapter_state_persister`).
+        self._adapter_state: dict[str, object] = {}
+        self._persist_adapter_state: (
+            Callable[[dict[str, object]], Awaitable[None]] | None
+        ) = None
+        # Set by the core (`set_linked_member_check`).
+        self._linked_member_check: Callable[[str], Awaitable[bool]] | None = None
 
     def set_max_attachment_bytes(self, max_bytes: int) -> None:
         self._max_attachment_bytes = max_bytes
@@ -1175,6 +1219,45 @@ class PlatformAdapter(ABC):
         if self._holds is None:
             raise RuntimeError("set_hold_check was not called before start")
         return self._holds()
+
+    def set_adapter_state(self, state: Mapping[str, object] | None) -> None:
+        """The adapter's own stored state (`persists_adapter_state`), as last
+        saved. Before `start`."""
+        self._adapter_state = dict(state or {})
+
+    @property
+    def adapter_state(self) -> Mapping[str, object]:
+        return self._adapter_state
+
+    def set_adapter_state_persister(
+        self, persist: Callable[[dict[str, object]], Awaitable[None]]
+    ) -> None:
+        """How the adapter saves its own state. The persister writes only
+        while this process still holds the bridge, and raises when it cannot.
+        Before `start`."""
+        self._persist_adapter_state = persist
+
+    def set_linked_member_check(self, check: Callable[[str], Awaitable[bool]]) -> None:
+        """How the adapter asks whether a platform account belongs to a
+        verified linked member of this bridge's workspace. Set by the core
+        before `start`."""
+        self._linked_member_check = check
+
+    async def is_linked_member(self, external_user_id: str) -> bool:
+        """Whether `external_user_id` is a verified linked member of this
+        bridge's workspace (`set_linked_member_check`)."""
+        if self._linked_member_check is None:
+            raise RuntimeError("set_linked_member_check was not called before start")
+        return await self._linked_member_check(external_user_id)
+
+    async def save_adapter_state(self, state: Mapping[str, object]) -> None:
+        """Replace the adapter's stored state (`set_adapter_state_persister`)."""
+        if self._persist_adapter_state is None:
+            raise RuntimeError(
+                "set_adapter_state_persister was not called before start"
+            )
+        self._adapter_state = dict(state)
+        await self._persist_adapter_state(dict(state))
 
     def set_holder_relay(self, relay: Callable[[dict[str, str]], None]) -> None:
         """How a quiet copy hands the process holding the bridge a piece of
@@ -1245,6 +1328,7 @@ class PlatformAdapter(ABC):
             display_name=display_name,
             docs_slug=cls.docs_slug,
             icon_svg=cls.icon_svg(),
+            threads_share_context=cls.threads_share_context,
         )
 
     @classmethod
@@ -1342,6 +1426,54 @@ class PlatformAdapter(ABC):
         the event loop that carries every live client in switch-core.
         """
         return connection_config
+
+    @classmethod
+    async def provision(
+        cls, connection_config: dict[str, object], *, outbound_policy: OutboundPolicy
+    ) -> ProvisionedConfig:
+        """Make on the platform what a new connection asks Switch to make for
+        it, such as its bot, and fill it into the settings.
+
+        Called once, when a bridge is registered, after `prepare_config` and
+        before anything is checked or stored. Where the connection then fails
+        to register, its `undo` is awaited, so nothing made for a connection
+        that never existed is left behind. Nothing is made by default."""
+        return ProvisionedConfig(config=connection_config, undo=None)
+
+    @classmethod
+    def edit_needs_credentials(
+        cls, current: Mapping[str, object], changes: Mapping[str, object]
+    ) -> str | None:
+        """Why an edit of a connection's settings (`changes`, as sent) must
+        carry the connection's secret again, in words for the person, or None.
+
+        Asked before the edited settings are checked against the platform,
+        which sends the secret: a stored secret is never sent to an address,
+        or for an account, it was not given for. None by default.
+        """
+        return None
+
+    @classmethod
+    def agent_bots_owner(cls, connection_config: Mapping[str, object]) -> str | None:
+        """The email of the account a connection makes a bot per agent with,
+        for an admin to see which it is; None where it makes none, or the
+        platform never does. Not a secret: the platform shows the bots as
+        that account's."""
+        return None
+
+    @classmethod
+    def edit_needs_platform_check(
+        cls, current: Mapping[str, object], edited: Mapping[str, object]
+    ) -> bool:
+        """Whether the edited settings (`edited`, the stored ones with the
+        edit applied) must be accepted by the platform before they are stored.
+
+        True by default, since an edit can change anything the platform
+        accepted. An adapter answers False for an edit that only takes away
+        something it would otherwise check, so a connection whose credentials
+        the platform no longer accepts can still be turned down.
+        """
+        return True
 
     @classmethod
     def claimed_workspace(cls, connection_config: dict[str, object]) -> str | None:
@@ -1536,7 +1668,7 @@ class PlatformAdapter(ABC):
     @abstractmethod
     async def stop(self) -> None: ...
 
-    async def withdraw(self) -> None:
+    async def withdraw(self, others: Sequence[PlatformAdapter]) -> None:
         """Let go of what this bridge holds on the platform, because it is being
         removed for good.
 
@@ -1544,8 +1676,11 @@ class PlatformAdapter(ABC):
         stopped for the last time — never on a restart, which is what `stop`
         alone is for. Most adapters hold nothing on the platform that outlives
         them and have nothing to do; one that registered something there (a
-        subscription that keeps delivering, an app installed into a team) undoes
-        it here, so the platform stops sending traffic nobody will read.
+        subscription that keeps delivering, an app installed into a team, a bot
+        Switch made) undoes it here, so the platform stops sending traffic
+        nobody will read. `others` are the adapters of every other bridge
+        running in this process, so what this one shares with another
+        connection to the same place is left for that one.
 
         Best effort: a removal is what someone asked for, and it goes ahead
         whatever this manages. Raise to say what was left behind; the caller
@@ -2772,9 +2907,12 @@ class PlatformAdapter(ABC):
         """Retire the agent's platform handle. Raises when the platform could
         not be told, so the caller can say the clean-up is outstanding."""
 
-    async def check_agent_identity_name(self, agent_id: str, new_name: str) -> None:
+    async def check_agent_identity_name(
+        self, agent_id: str, new_name: str, new_display_name: str | None
+    ) -> None:
         """Raise `AgentIdentityConflict` if this platform has something other
-        than agent ``agent_id`` holding the handle ``new_name`` would need.
+        than agent ``agent_id`` holding the handle ``new_name`` (or, where the
+        platform names the agent by it, ``new_display_name``) would need.
 
         Asked before a rename is written, so a clash refuses the rename instead
         of leaving the agent renamed in Switch and stranded on the platform.

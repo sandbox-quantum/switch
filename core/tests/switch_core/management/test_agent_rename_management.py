@@ -25,6 +25,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.db.models import TENANT_ZERO_ID, Agent, AgentDefinition
 from switch_core.management.service import _inside_workspaces
+from tests.switch_core.bridges.agent.protocol.test_rename_agent import (
+    _Bridges,
+    _FakeAdapter,
+    _FakeBridge,
+)
 from tests.switch_core.management.harness import (
     WORKSPACES_DIR,
     Harness,
@@ -181,6 +186,40 @@ class TestTheToolRenames:
         result = response.json()["result"]
         assert (result["name"], result["display_name"]) == ("meeting-scribe", "Scribe")
         assert result["renamed"]["old_name"] == "notes-taker"
+
+    async def test_a_display_name_a_messaging_app_refuses_changes_nothing(
+        self, harness: Harness, client: httpx.AsyncClient
+    ) -> None:
+        """Without a new name too, the display name is still checked with the
+        platforms before anything is written."""
+        harness.protocol.collab_lifecycle = _Bridges(  # type: ignore[assignment]
+            [_FakeBridge(_FakeAdapter(conflict="Zulip already has 'Scribe'"))]
+        )
+        owner = await add_member(harness.session_factory, "ada")
+        helper_id, key = await _agent_with_key(
+            harness, owner, "helper", can_manage_agents=True
+        )
+        target_id, _ = await _agent_with_key(
+            harness, owner, "notes-taker", can_manage_agents=False
+        )
+
+        response = await _call(
+            client,
+            helper_id,
+            "update_agent_detail",
+            bearer(key),
+            {
+                "agent_id": target_id,
+                "display_name": "Scribe",
+                "description": "Takes notes",
+            },
+        )
+
+        assert response.status_code == 400, response.text
+        assert "'Scribe'" in response.json()["detail"]
+        agent = await _agent(harness, target_id)
+        assert agent.display_name is None
+        assert agent.description != "Takes notes"
 
     async def test_the_same_name_reports_no_rename(
         self, harness: Harness, client: httpx.AsyncClient

@@ -886,13 +886,13 @@ def test_a_handle_held_by_a_workspace_group_refuses_the_rename_up_front() -> Non
     )
 
     with pytest.raises(AgentIdentityConflict, match="@designers"):
-        _run(adapter.check_agent_identity_name(AGENT_ID, "designers"))
+        _run(adapter.check_agent_identity_name(AGENT_ID, "designers", None))
 
 
 def test_the_agents_own_handle_is_not_a_conflict() -> None:
     adapter, _ = _adapter(groups=[_tagged_group("S001", "flint-tracker")])
 
-    _run(adapter.check_agent_identity_name(AGENT_ID, "flint-tracker"))
+    _run(adapter.check_agent_identity_name(AGENT_ID, "flint-tracker", None))
 
 
 def test_a_handle_slack_refuses_during_rename_raises_a_conflict() -> None:

@@ -1553,6 +1553,36 @@
         ]
       }
     },
+    "/collaborations/setup/zulip/account": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/setup/zulip/check": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/collaborations/setup/zulip/server": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
     "/collaborations/types": {
       "GET": {
         "has_request_body": false,
@@ -6734,5 +6764,5 @@
       }
     }
   },
-  "route_count": 459
+  "route_count": 462
 }

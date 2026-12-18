@@ -83,6 +83,9 @@ const {
   addBridgeTeam,
   beginChatClaim,
   beginMessagingAppInstall,
+  checkZulipAccount,
+  checkZulipBot,
+  checkZulipServer,
   deleteMessagingAppInstall,
   disconnectChat,
   fetchConnectedChats,
@@ -605,6 +608,7 @@ describe('room creation', () => {
         directorySearchSupported: true,
         directorySearchHint: 'Your name, handle or email',
         attention: null,
+        agentBotsOwner: null,
         teamPlacementSupported: false,
         channelIdsRefused: null,
         privateChannels: null,
@@ -632,6 +636,7 @@ describe('room creation', () => {
         directorySearchSupported: true,
         directorySearchHint: 'Your name or handle',
         attention: null,
+        agentBotsOwner: null,
         teamPlacementSupported: false,
         channelIdsRefused: null,
         privateChannels: null,
@@ -664,6 +669,24 @@ describe('room creation', () => {
       attention: 'The organisation’s admin withdrew approval for this app.',
       teamPlacementSupported: true,
     });
+  });
+
+  it('carries whose account makes the agent bots on a Zulip connection', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse([
+        {
+          bridge_id: 'b1',
+          bridge_type: 'zulip',
+          display_name: 'Example Zulip',
+          status: 'active',
+          agent_bots_owner: 'ada@zulip.example.com',
+        },
+      ]) as never
+    );
+
+    const [bridge] = await fetchBridges(SERVER);
+
+    expect(bridge.agentBotsOwner).toBe('ada@zulip.example.com');
   });
 
   it('carries why a Teams connection cannot make a channel yet, leaving the switch as set', async () => {
@@ -4065,6 +4088,235 @@ describe("installing the deployment's own messaging app", () => {
     );
 
     await expect(disconnectChat(SERVER, 'i-1')).rejects.toMatchObject({ status: 502 });
+  });
+});
+
+describe('checking a Zulip bot of your own', () => {
+  const ORG = {
+    realm_url: 'https://zulip.example.com',
+    realm_name: 'Example',
+    zulip_version: '11.2',
+    feature_level: 400,
+    supported: true,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal('fetch', fetchMock);
+    getSessionCookie.mockResolvedValue(makeJwt(24 * 60 * 60));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('asks the server about an organization by its address', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(ORG) as never);
+
+    await expect(checkZulipServer(SERVER, 'https://zulip.example.com')).resolves.toEqual({
+      realmUrl: 'https://zulip.example.com',
+      realmName: 'Example',
+      zulipVersion: '11.2',
+      featureLevel: 400,
+      supported: true,
+    });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://switch.example.com/gateway/collaborations/setup/zulip/server');
+    expect(init.method).toBe('POST');
+    expect(bodyOf(fetchMock.mock.calls[0])).toEqual({ server_url: 'https://zulip.example.com' });
+  });
+
+  it('checks the account Switch is to make its bot with, reading its name and the turn mode', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ ...ORG, full_name: 'Grace Hopper', turn_mode: 'reactions' }) as never
+    );
+
+    await expect(
+      checkZulipAccount(SERVER, {
+        serverUrl: 'https://zulip.example.com',
+        email: 'grace@zulip.example.com',
+        apiKey: 'not-a-real-owner-key',
+      })
+    ).resolves.toMatchObject({ fullName: 'Grace Hopper', turnMode: 'reactions' });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://switch.example.com/gateway/collaborations/setup/zulip/account');
+    expect(init.method).toBe('POST');
+    expect(bodyOf(fetchMock.mock.calls[0])).toEqual({
+      server_url: 'https://zulip.example.com',
+      email: 'grace@zulip.example.com',
+      api_key: 'not-a-real-owner-key',
+    });
+  });
+
+  it("raises the server's sentence when it refuses the account, without the key", async () => {
+    fetchMock.mockResolvedValue(
+      errorResponse(
+        422,
+        '{"detail":"You\'re a guest in this Zulip organization, and guests can\'t make bots."}'
+      ) as never
+    );
+
+    const refused = checkZulipAccount(SERVER, {
+      serverUrl: 'https://zulip.example.com',
+      email: 'grace@zulip.example.com',
+      apiKey: 'not-a-real-owner-key',
+    });
+
+    await expect(refused).rejects.toThrow("You're a guest in this Zulip organization");
+    await expect(refused).rejects.not.toThrow(/not-a-real-owner-key/);
+  });
+
+  it('checks a bot, reading its owner and the turn mode it gets', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        ...ORG,
+        bot_full_name: 'Switch',
+        bot_email: 'switch-bot@zulip.example.com',
+        owner_name: null,
+        agent_bots_owner_name: null,
+        turn_mode: 'reactions',
+      }) as never
+    );
+
+    await expect(
+      checkZulipBot(SERVER, {
+        serverUrl: 'https://zulip.example.com',
+        botEmail: 'switch-bot@zulip.example.com',
+        apiKey: 'not-a-real-key',
+        owner: null,
+      })
+    ).resolves.toMatchObject({ botFullName: 'Switch', ownerName: null, turnMode: 'reactions' });
+    const [url] = fetchMock.mock.calls[0] as unknown as [string];
+    expect(url).toBe('https://switch.example.com/gateway/collaborations/setup/zulip/check');
+    expect(bodyOf(fetchMock.mock.calls[0])).toEqual({
+      server_url: 'https://zulip.example.com',
+      bot_email: 'switch-bot@zulip.example.com',
+      api_key: 'not-a-real-key',
+    });
+  });
+
+  it('checks the agent bots owner with the bot, and reads the name Zulip gives them', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        ...ORG,
+        bot_full_name: 'Switch',
+        bot_email: 'switch-bot@zulip.example.com',
+        owner_name: 'Ada Lovelace',
+        agent_bots_owner_name: 'Grace Hopper',
+        turn_mode: 'live',
+      }) as never
+    );
+
+    await expect(
+      checkZulipBot(SERVER, {
+        serverUrl: 'https://zulip.example.com',
+        botEmail: 'switch-bot@zulip.example.com',
+        apiKey: 'not-a-real-key',
+        owner: { email: 'grace@zulip.example.com', apiKey: 'not-a-real-owner-key' },
+      })
+    ).resolves.toMatchObject({ ownerName: 'Ada Lovelace', agentBotsOwnerName: 'Grace Hopper' });
+    expect(bodyOf(fetchMock.mock.calls[0])).toEqual({
+      server_url: 'https://zulip.example.com',
+      bot_email: 'switch-bot@zulip.example.com',
+      api_key: 'not-a-real-key',
+      owner_email: 'grace@zulip.example.com',
+      owner_api_key: 'not-a-real-owner-key',
+    });
+  });
+
+  it("raises the server's sentence when it refuses the agent bots owner, without either key", async () => {
+    fetchMock.mockResolvedValue(
+      errorResponse(
+        422,
+        '{"detail":"The agent bots owner is a bot. Use the zuliprc of a person\'s account."}'
+      ) as never
+    );
+
+    const refused = checkZulipBot(SERVER, {
+      serverUrl: 'https://zulip.example.com',
+      botEmail: 'switch-bot@zulip.example.com',
+      apiKey: 'not-a-real-key',
+      owner: { email: 'grace@zulip.example.com', apiKey: 'not-a-real-owner-key' },
+    });
+
+    await expect(refused).rejects.toThrow(
+      "The agent bots owner is a bot. Use the zuliprc of a person's account."
+    );
+    await expect(refused).rejects.not.toThrow(/not-a-real-(owner-)?key/);
+  });
+
+  it("raises the server's sentence when it refuses the bot, without the key", async () => {
+    fetchMock.mockResolvedValue(
+      errorResponse(
+        422,
+        '{"detail":"That bot is a webhook bot. Make a Generic bot instead."}'
+      ) as never
+    );
+
+    const refused = checkZulipBot(SERVER, {
+      serverUrl: 'https://zulip.example.com',
+      botEmail: 'switch-bot@zulip.example.com',
+      apiKey: 'not-a-real-key',
+      owner: null,
+    });
+
+    await expect(refused).rejects.toThrow('That bot is a webhook bot. Make a Generic bot instead.');
+    await expect(refused).rejects.not.toThrow(/not-a-real-key/);
+  });
+
+  it('says a server from before the guided setup is too old, rather than "Not Found"', async () => {
+    fetchMock.mockResolvedValue(errorResponse(404, '{"detail":"Not Found"}') as never);
+
+    await expect(checkZulipServer(SERVER, 'https://zulip.example.com')).rejects.toThrow(
+      'This Switch server is too old to connect Zulip. Ask whoever runs it to update it, then try again.'
+    );
+  });
+
+  it('says the server is too old when the 404 carries no sentence at all', async () => {
+    fetchMock.mockResolvedValue(errorResponse(404, '<html><h1>404</h1></html>') as never);
+
+    await expect(checkZulipServer(SERVER, 'https://zulip.example.com')).rejects.toThrow(
+      'This Switch server is too old to connect Zulip. Ask whoever runs it to update it, then try again.'
+    );
+  });
+
+  it("passes on a current server's own 404 sentence instead of calling it too old", async () => {
+    fetchMock.mockResolvedValue(
+      errorResponse(404, '{"detail":"This server does not offer Zulip."}') as never
+    );
+
+    const refused = checkZulipServer(SERVER, 'https://zulip.example.com');
+
+    await expect(refused).rejects.toThrow('This server does not offer Zulip.');
+    await expect(refused).rejects.not.toThrow(/too old/);
+  });
+
+  it('waits as long as a long call, so the server says when Zulip does not answer', async () => {
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      fetchMock.mockResolvedValueOnce(jsonResponse(ORG) as never);
+      await checkZulipServer(SERVER, 'https://zulip.example.com');
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({
+          ...ORG,
+          bot_full_name: 'Switch',
+          bot_email: 'switch-bot@zulip.example.com',
+          owner_name: null,
+          agent_bots_owner_name: null,
+          turn_mode: 'live',
+        }) as never
+      );
+      await checkZulipBot(SERVER, {
+        serverUrl: 'https://zulip.example.com',
+        botEmail: 'switch-bot@zulip.example.com',
+        apiKey: 'not-a-real-key',
+        owner: null,
+      });
+
+      expect(timeoutSpy.mock.calls).toEqual([[120_000], [120_000]]);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
   });
 });
 

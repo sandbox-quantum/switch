@@ -7,6 +7,7 @@ import logging
 import re
 import time
 import uuid
+from collections import deque
 from collections.abc import (
     AsyncIterator,
     Awaitable,
@@ -26,7 +27,7 @@ from sqlalchemy import Select, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.account_links import is_prompt_token
+from switch_core.account_links import is_prompt_token, prompt_offer_in
 from switch_core.accounts.suspension import (
     ACCOUNT_SUSPENDED_MESSAGE,
     owner_is_suspended,
@@ -140,6 +141,7 @@ from switch_core.clients.mentions import mention_regex, mentionable_text
 from switch_core.clients.workspace_consumer import RelayFailed
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.fingerprint import Fingerprint
+from switch_core.db.integrity import is_unique_violation
 from switch_core.db.models import (
     Agent,
     BridgeMessageMap,
@@ -174,7 +176,11 @@ from switch_core.db.stores.room_store import (
 from switch_core.db.stores.user_store import UserStore
 from switch_core.db.tenant_lookup import tenant_of_room
 from switch_core.delivery.addressing import AddressingResolver
-from switch_core.delivery.send_limits import MessageRefused, SendRateLimited
+from switch_core.delivery.send_limits import (
+    STOP_COMMANDS,
+    MessageRefused,
+    SendRateLimited,
+)
 from switch_core.events import typed_command
 from switch_core.feature_flags import agent_secrets_enabled
 from switch_core.invite_offers import (
@@ -184,6 +190,7 @@ from switch_core.invite_offers import (
     invite_notice_text,
     invite_offers_content,
     invite_offers_in,
+    offer_for,
     pressed_offer,
     suggested_invites,
 )
@@ -199,7 +206,7 @@ from switch_core.private_channel_rooms import notice_poster
 from switch_core.process_lease import LEASE_TTL, RENEW_EVERY_SECONDS
 from switch_core.provisioning import Provisioning
 from switch_core.retention.platform_deletes import PlatformDeletions
-from switch_core.room_invites import chat_invite_refusal
+from switch_core.room_invites import chat_invite_refusal, unnamed_inviter_may_invite
 from switch_core.room_read_only import ReadOnlyState, RoomReadOnly, read_only_state
 from switch_core.room_service import RoomAgentsFull, RoomCreateConfig, TakenOver
 from switch_core.room_wide_mention import is_room_wide_mention
@@ -530,6 +537,25 @@ class _PendingOutboundGroup:
 # remembers at once. A conversation is one notice rather than one per message.
 LOBBY_NOTICE_EVERY_SECONDS = 600.0
 _LOBBY_NOTICE_SENDERS_MAX = 4096
+
+# How many commands one person may type in the app's direct chat in a minute.
+# The rest are not run, and only the first of them is answered, until a minute
+# has passed with fewer: every answer is a call against the bot's budget at
+# its platform, which one person typing on would otherwise spend for every
+# room the bridge serves. A command that stops an agent in the person's own
+# buddy room is never held back (`_stops_an_agent_in_own_buddy_room`).
+LOBBY_COMMANDS_PER_MINUTE = 6
+_LOBBY_COMMAND_WINDOW_SECONDS = 60.0
+
+
+@dataclass
+class _LobbyCommands:
+    """The commands one person typed in the app's direct chat in the last
+    minute (`_lobby_command_allowed`): when each arrived, run or not, and
+    whether they were told of the limit since one was last run."""
+
+    arrived: deque[float]
+    told: bool
 
 
 # How long a channel the app was just added to waits before saying it has no
@@ -889,6 +915,9 @@ class CollaborationCore:
         # Who wrote to the app directly and was told agents don't answer
         # there, and when (`_lobby_notice_due`).
         self._lobby_notice_sent: dict[str, float] = {}
+        # When each command typed in the app's direct chat in the last minute
+        # arrived, per sender (`_lobby_command_allowed`).
+        self._lobby_commands: dict[str, _LobbyCommands] = {}
         # Channels Switch is itself provisioning right now (outbound room
         # creation / bridge change). The bot auto-joins a channel the instant
         # it is created, which fires an inbound join before the room↔channel
@@ -1197,6 +1226,7 @@ class CollaborationCore:
     async def _start(self) -> None:
         await self._load_channel_map()
         await self._load_existing_human_actors()
+        self._adapter.set_linked_member_check(self._is_linked_member)
         self._adapter.set_channel_migration_handler(self._handle_channel_migrated)
         self._adapter.set_channel_type_handler(self._record_channel_type)
         self._adapter.set_channel_rename_handler(self._handle_channel_named)
@@ -2497,6 +2527,12 @@ class CollaborationCore:
                 is not None
             ]
 
+    async def _is_linked_member(self, external_user_id: str) -> bool:
+        """Whether `external_user_id` is a verified linked member of the
+        bridge's workspace (`_member_claimants`). What the adapter asks
+        through `PlatformAdapter.is_linked_member`."""
+        return bool(await self._member_claimants(external_user_id))
+
     async def _linked_member(self, external_user_id: str) -> str | None:
         """The one member of the bridge's workspace who has confirmed a chat
         account on this connection (`_member_claimants`); None for an account
@@ -2666,6 +2702,60 @@ class CollaborationCore:
             self._lobby_notice_sent.pop(next(iter(self._lobby_notice_sent)))
         self._lobby_notice_sent[sender_id] = now
         return True
+
+    async def _lobby_command_allowed(self, cmd: InboundCommand) -> bool:
+        """Whether a command typed in the app's direct chat is run: its
+        sender has typed fewer than `LOBBY_COMMANDS_PER_MINUTE` there in the
+        last minute, counting the ones not run, so someone typing on has to
+        stop for a minute. The first one not run since one was is answered
+        with why, and logged as a warning; the rest are neither answered nor
+        logged above debug. In memory, like `_lobby_notice_due`."""
+        now = time.monotonic()
+        sent = self._lobby_commands.pop(cmd.sender_id, None)
+        if sent is None:
+            sent = _LobbyCommands(arrived=deque(), told=False)
+            if len(self._lobby_commands) >= _LOBBY_NOTICE_SENDERS_MAX:
+                self._lobby_commands.pop(next(iter(self._lobby_commands)))
+        while sent.arrived and now - sent.arrived[0] >= _LOBBY_COMMAND_WINDOW_SECONDS:
+            sent.arrived.popleft()
+        sent.arrived.append(now)
+        self._lobby_commands[cmd.sender_id] = sent
+        if len(sent.arrived) <= LOBBY_COMMANDS_PER_MINUTE:
+            sent.told = False
+            return True
+        first = not sent.told
+        sent.told = True
+        logger.log(
+            logging.WARNING if first else logging.DEBUG,
+            "[BRIDGE-IN] %s command %s from %s in direct chat %s dropped: more "
+            "than %d a minute",
+            _log_platform(self),
+            cmd.command,
+            _log_id(cmd.sender_id),
+            _log_id(cmd.channel_id),
+            LOBBY_COMMANDS_PER_MINUTE,
+        )
+        if first:
+            await self._adapter.answer_command(
+                cmd,
+                f"🚫 Your `{cmd.command}` command was not run. Slow down: "
+                f"commands here are limited to {LOBBY_COMMANDS_PER_MINUTE} a "
+                "minute. Wait a minute before the next one; any sent sooner "
+                "are not run or answered either.",
+            )
+        return False
+
+    async def _stops_an_agent_in_own_buddy_room(self, cmd: InboundCommand) -> bool:
+        """Whether `cmd`, typed in the app's direct chat, stops an agent
+        (`STOP_COMMANDS`) in the sender's own buddy room (`_owns_room`). No
+        limit on that chat holds one back, as no allowance does in a room
+        (`SendLimits.admit_command`), so stopping an agent always works
+        there. Only once the room is known to be theirs: anyone else typing
+        one on is paced like any other command, and so are their notices."""
+        if cmd.command not in STOP_COMMANDS:
+            return False
+        rooms = self._channel_to_room.get(cmd.channel_id)
+        return rooms is not None and await self._owns_room(cmd.sender_id, rooms[0])
 
     async def _handle_post(self, msg: InboundMessage) -> str | None:
         """`_handle_inbound_message`, once for each post, however often it is
@@ -3628,6 +3718,11 @@ class CollaborationCore:
         # Reported as its sender's, a room made for its channel included.
         await CollaborationCore._attribute_sender(self, cmd.sender_id, from_app=False)
         if cmd.channel_type == "lobby":
+            if not (
+                await CollaborationCore._stops_an_agent_in_own_buddy_room(self, cmd)
+                or await CollaborationCore._lobby_command_allowed(self, cmd)
+            ):
+                return
             reached = await self._remember_lobby_sender(cmd.sender_id, cmd.sender_name)
             if reached is not None:
                 await self._tell_command_limit_reached(cmd, reached)
@@ -3770,7 +3865,8 @@ class CollaborationCore:
         and there each command's own rules apply as in any room. A direct
         chat with no room yet gets none from a command, since only a message
         makes the buddy room (`_buddy_dm_room`), and Start is only ever the
-        hello. A command is answered every time, since it was run on purpose.
+        hello. A command is answered every time, since it was run on purpose,
+        up to `LOBBY_COMMANDS_PER_MINUTE` a minute (`_lobby_command_allowed`).
 
         That holds for a command on an agent change (`CONFIRM_COMMAND`) too,
         typed or pressed on its notice: the notice is posted in the agent's
@@ -3937,6 +4033,10 @@ class CollaborationCore:
         if existing is not None:
             logger.debug("Room already exist, add %s to channel", join.agent_name)
             room_id, _ = existing
+            if join.adder_unknown and not await self._takes_unnamed_add(
+                agent, existing, join.channel_id
+            ):
+                return
             try:
                 await self._room_service.add_agents_to_room(
                     room_id, agent_names=[join.agent_name], added_by_kind="system"
@@ -3955,12 +4055,99 @@ class CollaborationCore:
                 )
             return
 
+        if join.adder_unknown:
+            logger.info(
+                "Ignoring agent %s added to channel %s by someone %s doesn't "
+                "name: no room is bridged to the channel",
+                join.agent_name,
+                join.channel_id,
+                self._adapter.platform_name,
+            )
+            return
         await self._create_room_for_channel(
             channel_id=join.channel_id,
             channel_type=join.channel_type,
             agent_name=join.agent_name,
             channel_name=join.channel_name,
             added_by_external_user_id=join.added_by_external_user_id,
+        )
+
+    async def _takes_unnamed_add(
+        self, agent: Agent, room_ids: tuple[str, str], channel_id: str
+    ) -> bool:
+        """Whether the room takes in `agent`, whose own account someone the
+        platform doesn't name added to its channel: only where anyone may
+        address the agent there (`unnamed_inviter_may_invite`). Otherwise the
+        room is told the agent isn't in, with an Invite for it that someone
+        it takes requests from can press.
+
+        An agent already in the room (Switch added its account itself) and a
+        room that takes no posts take nothing, and are told nothing."""
+        room_id, transport_room_id = room_ids
+        async with self._session_factory() as session:
+            room = await self._room_store.get(session, room_id)
+            if room is None or agent.id in await self._room_store.get_agent_ids(
+                session, room_id
+            ):
+                return False
+            state = read_only_state(room)
+            if state is not None:
+                logger.info(
+                    "Not taking agent %s into room %s, whose account was added "
+                    "to channel %s: the room is %s",
+                    agent.name,
+                    room_id,
+                    channel_id,
+                    state,
+                )
+                return False
+            if await unnamed_inviter_may_invite(
+                self._invite_resolver(), session, target=agent, room_id=room_id
+            ):
+                return True
+        platform = self._adapter.platform_name
+        label = agent_label_with_identifier(agent.display_name, agent.name)
+        text = (
+            f"**{label}** was added to this channel in {platform}, but "
+            f"{platform} doesn't say by whom, so it isn't in this room yet and "
+            "can't see what's said here. Someone it takes requests from can "
+            "invite it."
+        )
+        tenant_id = await self._room_tenant(room_id)
+        admin = self._admin_actor(tenant_id)
+        if admin is None:
+            logger.error(
+                "Telling channel %s that agent %s isn't in its room without an "
+                "Invite button: no admin client is running for tenant %s",
+                channel_id,
+                agent.name,
+                tenant_id,
+            )
+            await self._adapter.admin_message(
+                channel_id, text, message_type=AdminMessageType.ABSENT_AGENT
+            )
+            return False
+        with tenant_scope(tenant_id):
+            await admin.send_admin(
+                transport_room_id,
+                text,
+                message_type=AdminMessageType.ABSENT_AGENT,
+                thread_root_id=None,
+                extra_content=invite_offers_content(
+                    [offer_for(agent, message_id=None)]
+                ),
+            )
+        return False
+
+    def _invite_resolver(self) -> AddressingResolver:
+        """The addressing rule as an invite from this bridge is judged by."""
+        return AddressingResolver(
+            room_store=self._room_store,
+            room_role_store=RoomRoleStore(),
+            client_store=self._client_store,
+            agent_store=self._agent_store,
+            external_user_store=self._external_user_store,
+            live_connection_ids=self._connections.live_connection_ids,
         )
 
     async def _handle_app_joined_channel(self, join: InboundAppJoin) -> None:
@@ -5361,7 +5548,10 @@ class CollaborationCore:
         if interaction.action_id == ANSWER_ACTION:
             await self._press_secret_answer(interaction)
             return
-        if is_prompt_token(interaction.value):
+        if (
+            is_prompt_token(interaction.value)
+            or prompt_offer_in(interaction.value) is not None
+        ):
             await answer_prompt(
                 interaction,
                 adapter=self._adapter,
@@ -5922,14 +6112,7 @@ class CollaborationCore:
             state = read_only_state(room) if room is not None else None
             if target is not None and not in_room and state is None:
                 refusal = await chat_invite_refusal(
-                    AddressingResolver(
-                        room_store=self._room_store,
-                        room_role_store=RoomRoleStore(),
-                        client_store=self._client_store,
-                        agent_store=self._agent_store,
-                        external_user_store=self._external_user_store,
-                        live_connection_ids=self._connections.live_connection_ids,
-                    ),
+                    self._invite_resolver(),
                     session,
                     target=target,
                     room_id=room_id,
@@ -6291,6 +6474,7 @@ class CollaborationCore:
                     channel_id=join.channel_id,
                     channel_type=join.channel_type,
                     agent_name=join.external_username,
+                    adder_unknown=False,
                     channel_name=join.channel_name,
                 )
             )
@@ -6567,8 +6751,23 @@ class CollaborationCore:
         # Two people whose names sanitize alike (`ann.marie` and `ann-marie`)
         # would share that localpart: the one who comes second gets it with
         # their platform id's digest appended, the same in every process.
+        # Should that be held too, by a client standing for nobody, a random
+        # one: a second process minting the same person meets this one's
+        # external user and adopts it.
         digest = hashlib.blake2b(external_user_id.encode(), digest_size=4).hexdigest()
-        candidates = (localpart, f"{localpart}-{digest}")
+        candidates = (
+            localpart,
+            f"{localpart}-{digest}",
+            f"{localpart}-{uuid.uuid4().hex[:8]}",
+        )
+
+        def whose(record: Client) -> ExternalUser:
+            return ExternalUser(
+                bridge_id=self._bridge_id,
+                external_user_id=external_user_id,
+                external_username=external_username,
+                client_id=record.id,
+            )
 
         for localpart in candidates:
             try:
@@ -6576,16 +6775,21 @@ class CollaborationCore:
                     client_type="user",
                     display_name=external_username,
                     localpart=localpart,
+                    whose=whose,
                 )
-            except IntegrityError:
-                # Taken: by this person, minted by another process between the
-                # read above and here, or by someone else whose name
-                # sanitizes the same.
-                adopted = await self._adopt_human_actor_client(
-                    external_user_id,
-                    external_username,
-                    f"@{localpart}:{self._id_server_name}",
-                )
+            except IntegrityError as exc:
+                if not is_unique_violation(exc):
+                    raise
+                # Taken: this person, minted by another process between the
+                # read above and here (under this localpart or the other), or
+                # the localpart by someone else whose name sanitizes the same.
+                adopted = await self._adopt_human_actor(external_user_id)
+                if adopted is None:
+                    adopted = await self._adopt_human_actor_client(
+                        external_user_id,
+                        external_username,
+                        f"@{localpart}:{self._id_server_name}",
+                    )
                 if adopted is not None:
                     return adopted
                 continue
@@ -6596,16 +6800,6 @@ class CollaborationCore:
                 f"{external_user_id} ({external_username!r}) on bridge "
                 f"{self._bridge_id}"
             )
-
-        ext_user = ExternalUser(
-            bridge_id=self._bridge_id,
-            external_user_id=external_user_id,
-            external_username=external_username,
-            client_id=client.client_id,
-        )
-        async with self._session_factory() as session:
-            await self._external_user_store.create(session, ext_user)
-            await session.commit()
 
         self._human_actors[external_user_id] = client.client_id
         self._human_user_ids.add(client.transport_user_id)
@@ -6640,7 +6834,7 @@ class CollaborationCore:
         self, external_user_id: str, external_username: str, transport_user_id: str
     ) -> str | None:
         """The human actor whose client row was written first, when it is this
-        person's; None when it stands for someone else."""
+        person's; None when it stands for someone else, or for nobody."""
         deadline = time.monotonic() + _HUMAN_ACTOR_MINTING_SECONDS
         while True:
             async with self._session_factory() as session:
@@ -6661,13 +6855,20 @@ class CollaborationCore:
                 )
             if person is not None:
                 break
-            # Its process writes whose it is right after the client row.
+            # Written with the client row, or just after it by a process on an
+            # older version.
             if time.monotonic() >= deadline:
-                raise RuntimeError(
-                    f"The human actor {transport_user_id} has no external user "
-                    f"after {_HUMAN_ACTOR_MINTING_SECONDS:.0f}s, so whose it is "
-                    "cannot be told"
+                # A creation cut short between those two writes left it: it
+                # stands for nobody, and the next localpart is tried.
+                logger.warning(
+                    "The human actor %s has no external user after %.0fs; "
+                    "it is left alone and another is made for %s on bridge %s",
+                    transport_user_id,
+                    _HUMAN_ACTOR_MINTING_SECONDS,
+                    external_user_id,
+                    self._bridge_id,
                 )
+                return None
             await asyncio.sleep(0.1)
         if (
             person.bridge_id != self._bridge_id

@@ -53,6 +53,110 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **A message delivered to an agent names the messaging app its room is
+  on** (`platform` on the message, such as "Zulip" or "Microsoft Teams";
+  none for a room on no app), so an agent can follow that app's ways without
+  looking the room up.
+- **Zulip, reworked for real organizations.** A connection is a Generic bot
+  a member creates. Switch checks the organization's own address, its version
+  (Zulip 11.0 or later; an older server waits and resumes by itself after the
+  upgrade) and that the bot is a Generic bot, and refuses the same bot twice.
+  A connection stays with its organization's server: an address on another
+  host is refused, and the other organization is connected as a new
+  messaging app. It resumes its event queue across restarts and catches up
+  on what is still unread, up to seven days (the last day on its first
+  start), at half of Zulip's rate budget. A channel's
+  general chat is the room's top level and each topic a thread. A direct
+  message with the bot is the person's chat with their switch-buddy, and
+  private notices go there. Progress shows by editing Switch's message where
+  the organization lets messages be edited any time, and as reactions
+  otherwise, switching by itself when the setting changes. A question that
+  offers one choice is also a poll whose votes answer it, and an agent's card
+  is drawn as Markdown with its buttons as a poll, a vote pressing that
+  button. A room-wide message pages the channel with `@all`, and says so
+  where Zulip won't let the bot page a channel that size. Offered by the new
+  `zulip_messaging` flag as well as `additional_messaging_platforms`.
+- **In a room whose threads are one conversation (Zulip), an agent hears
+  the whole room.** A message that asks it something carries the room's
+  messages since it was last asked there, across every thread
+  (`room_context` on the message: the newest 20, each cut at 2,000
+  characters, with a count of earlier ones and a reason when some may be
+  missing), worked out as the message is handed over, so nothing is stored
+  and nothing is said twice. While it is working in such a room, the room's
+  other messages reach it as they arrive (`context` on the message), and a
+  turn's own activity names them, so an owner-only tool call from that turn
+  is refused if any came from someone else. An agent that is not working is
+  never woken for one, and an owner who set messages to wait for the turn
+  to end gets none mid-turn. Neither counts toward the agent's unread count.
+  A messaging app opts in with `threads_share_context`.
+- **Switch makes the Zulip bot itself, so connecting Zulip is one step.** In
+  the dashboard and Switch Console you give the zuliprc of your own account
+  and a name, and Connect makes a Generic bot you own with Switch's picture,
+  connects it, and keeps your account as the agent bots owner, so each agent
+  gets a bot of its own too. Your account is checked first (not a bot, not a
+  guest), and Zulip's refusals, such as a name already in use or members not
+  allowed to make bots, come back as sentences. A bot made for a connection
+  that then fails is renamed out of the way and deactivated, and nothing is
+  stored. Connecting a bot made in Zulip still works, under "Use your bot
+  instead". Deleting the connection deactivates the bot Switch made and the
+  agents' bots, unless another connection to the same organization still
+  posts as them; a bot made in Zulip is left to whoever made it. On its
+  first connect the bot joins the organization's public default channels,
+  each a room whose welcome offers the agents to invite.
+- **On Zulip each agent can post as a bot of its own**, with its own name and
+  picture, and `@` completes to it, since Zulip can't show one bot's message
+  under another name. A connection given an agent bots owner (the email and
+  API key of the Switch bot's owner or an organization admin, who can already
+  read whatever the Switch bot reads; checked at setup) makes a bot for
+  each agent with that account, renames it with the agent and deactivates it
+  when the agent is deleted, at the next sync if Switch was down; it never
+  stores the bots' keys, never takes over or deactivates a bot someone else
+  owns, and holds the owner to the same rule at every sync. An owner set
+  later who is an organization admin is given the bots made with the earlier
+  owner; with anyone else the connection says an admin has to move them. A
+  bot deactivated in Zulip is brought back at the next sync, and a sync that
+  left an agent without its bot is tried again every five minutes. The agent's bot posts, edits,
+  uploads and votes; the Switch bot adds the 👀 for every agent, since Zulip
+  lets only the account that added a reaction remove it. Direct messages stay
+  with the Switch bot, and where an agent's bot can't post (a private channel
+  it couldn't join, a channel whose posting rules leave it out, a bot
+  deactivated in Zulip) the agent speaks through the Switch bot with its name
+  in bold, as everywhere without an owner. Bot names follow Zulip's own rules,
+  unique names included, and giving an agent a name or display name Zulip
+  keeps for another account is refused up front, wherever it is changed: a
+  rename, the agent page, `update_agent_detail`, or a template's new
+  revision, which keeps the old display name until a later one. Turning
+  agent bots off asks nothing of Zulip, so it works while the Switch bot's
+  key is refused. A quote of an agent's post names it without addressing it,
+  and a direct message to an agent's bot is answered with where the agent
+  listens. The Agent bots dialog says whose account makes the bots, or that
+  they are off, and keeps a pasted zuliprc when a save fails on the way.
+- **On Zulip, linking a chat account and Switch's own buttons are polls.**
+  The Switch bot sends the link numbers by direct message as a poll, and a
+  vote for the right one links the account (Not me cancels), whichever
+  process sent the poll and whichever hears the vote; the code still works.
+  The Invite under "isn't in this room" and the welcome's suggestions, and an
+  owner's Approve and Drop (then Ask again), are a poll under the notice,
+  which follows it as it changes; the notice shows when it expires in each
+  reader's own time, and says what to type where Zulip refuses the poll.
+- **Adding an agent's bot to a Zulip channel is an invite from someone Switch
+  can't name**, since Zulip doesn't say who did it: an agent anyone may
+  address joins the room, and any other is offered with an Invite that only
+  someone it takes requests from can use.
+- **The dashboard can replace a messaging app's token**, as Switch Console
+  can: Replace token in a connection's menu under Settings, Messaging apps,
+  for a connection to the workspace's own bot. A Zulip connection whose bot
+  key Zulip refuses says to use it, in either.
+- **A connection on a platform the server no longer offers is listed with
+  that as its attention**, so it can be seen and deleted, instead of the
+  messaging apps list failing. Its start is refused once, naming the feature
+  flag that would run it.
+- **Commands typed in a direct chat with a messaging app's bot are paced:**
+  six a minute per person are run and answered. Past that a command is not
+  run, and only the first of those is answered, telling the person to slow
+  down and wait a minute, so one person can't spend the bot's platform
+  budget for every room. A command that stops an agent in a person's own chat with
+  their switch-buddy is never held back.
 - **Gmail connector (beta).** Agents can read and search a person's mail and,
   at Read and write, send, reply and forward as them. No level deletes,
   archives or relabels mail, saves a draft, or changes a filter or forwarding
@@ -397,6 +501,17 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **An agent's rooms on a messaging app show that app's logo and the room's
+  own name in the dashboard's chat panel**, even in rooms the person isn't
+  in, instead of the generic room icon and a name like "Zulip: sandbox". A
+  room card titles a direct conversation on an app by its name rather than
+  as a `#channel`.
+- **Changing an agent's display name while the agent is being deleted
+  answers 404** instead of failing with a server error.
+- **The Zulip setup guide shows only the failure when the organization's
+  address fails a check asked again**, rather than that and the earlier
+  success with the next steps still open, and no longer checks the address
+  again when the field is left as it was.
 - **One stuck box removal no longer holds up every other.** The box operator
   lets go of a removal that hasn't moved on for 15 minutes and logs
   `Box operator ALERT: removal of <namespace> stuck: <reason>`, naming the
@@ -405,6 +520,16 @@ version of their own to them without also giving them a release of their own.
   on other boxes go through. The stuck-removal alert (A13) fires after an hour
   instead of a day, or after 15 minutes when an account deletion or reset is
   waiting on the removal. A volume the cluster kept is still deleted by hand.
+- **Two people or agents joining a room at the same moment no longer fail.**
+  One of the two writes could fail instead of finding the member already
+  there. At a messaging app's first start, that lost a message relayed while
+  its sender was joining the room.
+- **A person is no longer cut off from Switch when a messaging app moves to
+  another server process.** If the move came while Switch was first setting
+  someone up, it could leave a half-made identity behind, and every message
+  that person sent afterwards failed. Setting someone up is now all or
+  nothing, and anyone already left that way is set up afresh on their next
+  message.
 - **A Slack slash command that fails is answered.** A room command that
   failed partway left the person with no reply at all, as Slack never sends a
   slash command again. They are now told Switch couldn't process it, as a
@@ -7433,6 +7558,19 @@ version of their own to them without also giving them a release of their own.
   it takes back only that login, and that agents keep working.
 
 #### Changed
+- **Connecting Zulip asks for your own zuliprc and a name for the bot**, and
+  Switch makes the bot, rather than having you make one in Zulip first. "Use
+  your bot instead" keeps the steps for a bot you made there.
+- **An agent is told which messaging app a room message came from**: the
+  line it is handed says "… in room … on Zulip" (or Slack, Microsoft Teams
+  and so on) when the server names it. The skill points at the line for each
+  platform's formatting rules.
+- **On Zulip, an agent asked something is handed the channel's messages since
+  it was last asked there**, across every topic, before the message itself,
+  and while it works in a channel, what others post there joins its running
+  turn as context it is told not to answer, without marking those messages
+  as worked on. The newest messages are kept when they would not fit, and
+  one already passed into the turn is not said again.
 - **The Vertex AI login form names its two ways the same everywhere**:
   "Service account key (recommended)" or "Your Google Cloud sign-in", read
   from this computer, switch-buddy's setup included. It refuses a sign-in
@@ -7450,6 +7588,29 @@ version of their own to them without also giving them a release of their own.
   labelled WhatsApp in the rooms list.
 
 #### Added
+- **Connect your own Zulip bot with a guided form:** the organization's
+  address (checked for its name and version), then the bot's zuliprc pasted
+  or dropped (read in the browser, never stored) or its email and key typed,
+  then a check that runs by itself and shows the bot, its owner and how
+  progress will show.
+  Also in the dashboard. Zulip channels open at their https address.
+- **Zulip setup can give each agent a bot of its own:** an optional step after
+  the bot's check takes the zuliprc of the Switch bot's owner or an
+  organization admin, checks it and names them. Connect waits for an account
+  given until it checks out or is removed.
+- **Agent bots… on a Zulip connection** in Messaging apps, also in the
+  dashboard: give the zuliprc of the account that makes the agents' bots (a
+  new one, or the same with a new key), or turn agent bots off. It says that
+  a new owner who is an organization admin is given the bots already made,
+  and that otherwise a Zulip admin has to move them.
+- **The Switch skill tells agents how to work in Zulip:** answer with the
+  message's `thread_id`, or its `message_id` when it came without one, since
+  a post with neither starts a new topic; name a person by their full name,
+  since Zulip shows the bot no e-mail addresses; and expect a notice in the
+  room when Zulip, or Google Chat, refuses a post. On an older Console, an
+  agent's answer to a message that starts a conversation (a topic's first,
+  or one in general chat that quotes nothing) starts a new Zulip topic; its
+  answers later in a conversation stay in it.
 - **Everything new for the experimental providers shows only where a server
   turns on `additional_agent_providers`:** the key form on This computer and
   Meet switch-buddy, a login given to This computer (its controller is given
@@ -10854,6 +11015,15 @@ tags; see RELEASING.md.
   own, set to keep the token in a file rather than a keychain the machine
   hasn't got, and gives the machine the token it ends with, as a GitHub token
   pasted would be. A request for a code GitHub refuses is asked once more.
+- **The agents the controller runs answer in the Zulip topic they were
+  asked in.** They get the Switch skill's Zulip rules, as in Switch Console,
+  including naming a person by their full name. On an older controller, an
+  agent's answer to a message that starts a conversation (a topic's first,
+  or one in general chat that quotes nothing) starts a new Zulip topic; its
+  answers later in a conversation stay in it.
+- **What others post in a Zulip channel while an agent works there reaches
+  its running turn**, passed to the agent host already serving it. It never
+  starts or wakes an agent host.
 
 #### Fixed
 - **A Vertex AI login Google stopped accepting reads as a refused sign-in on
@@ -11157,6 +11327,11 @@ The Switch protocol client and MCP runtime
 ### [Unreleased]
 
 #### Changed
+- **The rule for when to read the room names Zulip:** a message on Zulip
+  comes with the channel's messages since the agent was last asked there,
+  so it reads the room only when they say some are not shown or may be
+  missing, and what others post while it works reaches it as context not
+  to answer. The message type carries `room_context` and `context`.
 - **`send_attachment` tells the agent when files didn't reach the messaging
   app** (Microsoft Teams and Google Chat): the result has a "Not delivered to
   …" line, from the server's `not_delivered`, instead of saying only that the

@@ -157,6 +157,8 @@ _AFTER_SEVENTEENTH = (
     "a4d8e2f19c3b",  # skill_blobs storage column for optional S3
     "e7a41c9d2b63",  # the index for clearing a deleted client from messages
     "b5d2e8f1c7a4",  # session activity description, tool, tokens and background
+    "44f12dc6c6a7",  # collaboration_bridges.adapter_state
+    "52f9cd717c8f",  # the index for the turns running in a room
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

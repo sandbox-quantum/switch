@@ -66,6 +66,7 @@ from switch_core.db.models import (
     AuditEvent,
     CollaborationBridge,
     MessagingInstall,
+    OwnershipLease,
     TenantMember,
     User,
     require_tenant_id,
@@ -156,6 +157,13 @@ def _log_refusal(bridge_id: str, exc: BridgeStartRefused, *, holder: bool) -> No
             bridge_id,
             exc,
         )
+
+
+class AdapterStateNotSaved(RuntimeError):
+    """An adapter's state was not saved: the adapter is a quiet copy, was
+    stopped or rebuilt since, or the bridge's lease is no longer this
+    process's under the hold the adapter was started with, so another
+    process may hold it and be saving its own."""
 
 
 class BridgeWorkspaceArchived(ValueError):
@@ -404,6 +412,9 @@ class CollaborationBridgeLifecycleService:
 
         self._adapter_registry: dict[str, type[PlatformAdapter]] = {}
         self._config_registry: dict[str, type[BridgeConnectionConfig]] = {}
+        # Platforms this build ships but this deployment's feature flags do
+        # not offer: each one's name and the flags that would.
+        self._unoffered: dict[str, tuple[str, frozenset[str]]] = {}
         self._bridges: dict[str, CollaborationCore] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
         # How many times each bridge has failed to come up since this
@@ -530,6 +541,45 @@ class CollaborationBridgeLifecycleService:
         messaging_platforms.register(adapter_cls.describe(bridge_type))
         self._adapter_registry[bridge_type] = adapter_cls
         self._config_registry[bridge_type] = config_cls
+        self._unoffered.pop(bridge_type, None)
+
+    def register_unoffered(
+        self, bridge_type: str, display_name: str, flags: frozenset[str]
+    ) -> None:
+        """Note a platform this build ships that the deployment does not
+        offer, so a stored bridge of it is refused, and shown, with the reason
+        rather than as an unknown type."""
+        if bridge_type in self._adapter_registry:
+            raise ValueError(f"Bridge type {bridge_type!r} is registered")
+        self._unoffered[bridge_type] = (display_name, flags)
+
+    def shared_claim_attention(self, bridge_id: str) -> str | None:
+        """What a workspace admin is told while this running bridge and
+        another connect the same workspace on a platform where that is always
+        a mistake (`PlatformAdapter.shared_claim_is_a_fault`), else None. The
+        other bridge may be another tenant's, so it is not named."""
+        adapter_cls = self._running_adapter_classes.get(bridge_id)
+        workspace = self._running_workspaces.get(bridge_id)
+        if adapter_cls is None or workspace is None:
+            return None
+        if not adapter_cls.shared_claim_is_a_fault:
+            return None
+        if not any(
+            held == workspace and other_id != bridge_id
+            for other_id, held in self._running_workspaces.items()
+        ):
+            return None
+        return (
+            f"Another Switch connection uses this same {adapter_cls.display_name} "
+            "bot, so every message reaches both and agents may answer twice. "
+            "Give this connection a bot of its own."
+        )
+
+    def unoffered_platform(self, bridge_type: str) -> str | None:
+        """The name of the platform `bridge_type` is when this build ships it
+        and the deployment does not offer it, else None."""
+        unoffered = self._unoffered.get(bridge_type)
+        return None if unoffered is None else unoffered[0]
 
     async def webhook_target(self, bridge_id: str) -> BridgeWebhookTarget:
         """The running bridge that receives webhooks at `bridge_id`'s address.
@@ -903,11 +953,35 @@ class CollaborationBridgeLifecycleService:
             raise ValueError(f"Unknown bridge type: {bridge_type}")
         config_cls.model_validate(connection_config)
 
+    def agent_bots_owner(
+        self, bridge_type: str, connection_config: Mapping[str, object]
+    ) -> str | None:
+        """`PlatformAdapter.agent_bots_owner` for the type's adapter; None for
+        a type with none registered."""
+        adapter_cls = self._adapter_registry.get(bridge_type)
+        if adapter_cls is None:
+            return None
+        return adapter_cls.agent_bots_owner(connection_config)
+
+    def edit_needs_credentials(
+        self,
+        bridge_type: str,
+        current: Mapping[str, object],
+        changes: Mapping[str, object],
+    ) -> str | None:
+        """`PlatformAdapter.edit_needs_credentials` for the type's adapter;
+        None for a type with none registered."""
+        adapter_cls = self._adapter_registry.get(bridge_type)
+        if adapter_cls is None:
+            return None
+        return adapter_cls.edit_needs_credentials(current, changes)
+
     async def check_edited_connection_config(
         self,
         *,
         bridge_id: str,
         bridge_type: str,
+        current: Mapping[str, object],
         connection_config: dict[str, object],
     ) -> None:
         """Hold an edited config to what registration holds a new one to.
@@ -916,9 +990,11 @@ class CollaborationBridgeLifecycleService:
         bridge claims, or the credentials proving it — so it is checked the
         same way before it is stored: valid for the type, no claim another
         bridge holds, a URL Switch may reach, and credentials the platform
-        accepts. The URL is checked first because checking the credentials
-        sends them to it. Raises `ValidationError`, `BridgeClaimConflict`,
-        `BridgeStartRefused` or `BridgeCredentialError`.
+        accepts, unless the adapter says the edit from `current` needs no
+        platform check (`PlatformAdapter.edit_needs_platform_check`). The URL
+        is checked first because checking the credentials sends them to it.
+        Raises `ValidationError`, `BridgeClaimConflict`, `BridgeStartRefused`
+        or `BridgeCredentialError`.
         """
         self.validate_connection_config(bridge_type, connection_config)
         await self.reject_claim_conflict(
@@ -929,7 +1005,9 @@ class CollaborationBridgeLifecycleService:
         except OutboundURLRefused as exc:
             raise BridgeStartRefused(f"Bridge {bridge_id}: {exc}") from exc
         adapter_cls = self._adapter_registry.get(bridge_type)
-        if adapter_cls is not None:
+        if adapter_cls is not None and adapter_cls.edit_needs_platform_check(
+            current, connection_config
+        ):
             await adapter_cls.verify_credentials(
                 connection_config, outbound_policy=self._config.outbound_policy
             )
@@ -1169,6 +1247,43 @@ class CollaborationBridgeLifecycleService:
         # the validated form — not the raw request — so a value minted here is
         # stored once and never re-derived.
         connection_config = await adapter_cls.prepare_config(connection_config)
+        provisioned = await adapter_cls.provision(
+            connection_config, outbound_policy=self._config.outbound_policy
+        )
+        try:
+            return await self._register_provisioned(
+                adapter_cls=adapter_cls,
+                config_cls=config_cls,
+                bridge_type=bridge_type,
+                display_name=display_name,
+                connection_config=provisioned.config,
+                channel_creation_enabled=channel_creation_enabled,
+                preconfigured=preconfigured,
+            )
+        except BaseException:
+            if provisioned.undo is not None:
+                try:
+                    await provisioned.undo()
+                except Exception:
+                    logger.exception(
+                        "A %s connection failed after Switch made what it asked "
+                        "for on the platform, and Switch could not take that "
+                        "back; it is left there",
+                        bridge_type,
+                    )
+            raise
+
+    async def _register_provisioned(
+        self,
+        *,
+        adapter_cls: type[PlatformAdapter],
+        config_cls: type[BridgeConnectionConfig],
+        bridge_type: str,
+        display_name: str,
+        connection_config: dict[str, object],
+        channel_creation_enabled: bool,
+        preconfigured: bool,
+    ) -> CollaborationBridge:
         validated = config_cls.model_validate(connection_config)
         connection_config = validated.model_dump(mode="json")
 
@@ -1374,6 +1489,14 @@ class CollaborationBridgeLifecycleService:
 
             adapter_cls = self._adapter_registry.get(bridge.type)
             config_cls = self._config_registry.get(bridge.type)
+            unoffered = self._unoffered.get(bridge.type)
+            if unoffered is not None:
+                name, flags = unoffered
+                raise BridgeStartRefused(
+                    f"Bridge {bridge_id} is on {name}, which this server does "
+                    f"not offer. Turn on the {' or '.join(sorted(flags))} "
+                    "feature flag to run it"
+                )
             if adapter_cls is None or config_cls is None:
                 raise ValueError(f"Unknown bridge type: {bridge.type}")
 
@@ -1408,15 +1531,27 @@ class CollaborationBridgeLifecycleService:
                     if pair in self._shared_workspaces_said:
                         continue
                     self._shared_workspaces_said.add(pair)
-                    logger.info(
-                        "Bridge %s (%s) connects %s, which bridge %s also "
-                        "connects. Its events may reach either bridge's "
-                        "tenant; delete one of them unless that is intended.",
-                        bridge_id,
-                        bridge.type,
-                        workspace,
-                        other_id,
-                    )
+                    if adapter_cls.shared_claim_is_a_fault:
+                        logger.warning(
+                            "Bridge %s (%s) connects %s, which bridge %s also "
+                            "connects. Both get every event and relay it; "
+                            "one of them needs a bot of its own.",
+                            bridge_id,
+                            bridge.type,
+                            workspace,
+                            other_id,
+                        )
+                    else:
+                        logger.info(
+                            "Bridge %s (%s) connects %s, which bridge %s also "
+                            "connects. Its events may reach either bridge's "
+                            "tenant; delete one of them unless that is "
+                            "intended.",
+                            bridge_id,
+                            bridge.type,
+                            workspace,
+                            other_id,
+                        )
 
             typed_config = config_cls.model_validate(bridge.connection_config or {})
             await self.check_start_guards(
@@ -1451,6 +1586,13 @@ class CollaborationBridgeLifecycleService:
             adapter.set_holder_relay(
                 lambda request: self._relay_to_holder(bridge_id, request)
             )
+            if adapter_cls.persists_adapter_state:
+                adapter.set_adapter_state(bridge.adapter_state)
+                adapter.set_adapter_state_persister(
+                    lambda state: self._persist_adapter_state(
+                        bridge_id, tenant_id, fence, adapter, state
+                    )
+                )
             adapter.set_max_attachment_bytes(self._config.agent_media_max_bytes)
             adapter.set_third_party_avatars(self._config.third_party_avatars_enabled)
             adapter.set_gateway_public_url(self._config.gateway_public_url)
@@ -1623,6 +1765,62 @@ class CollaborationBridgeLifecycleService:
         await self._config.outbound_policy.check_url(service_url)
         async with tenant_session(self._session_factory, tenant_id) as session:
             await self._bridge_store.set_service_url(session, bridge_id, service_url)
+            await session.commit()
+
+    async def _persist_adapter_state(
+        self,
+        bridge_id: str,
+        tenant_id: str,
+        fence: Fence | None,
+        adapter: PlatformAdapter,
+        state: dict[str, object],
+    ) -> None:
+        """Save what a bridge's adapter keeps between runs (`adapter_state`),
+        only from `adapter` while it is the bridge's running one, and only
+        while the bridge's lease is still this process's under `fence`, the
+        hold that adapter was started with. A quiet copy, an adapter stopped
+        or rebuilt since, or a holder taken over would overwrite what the
+        bridge's running holder saved. Raises `AdapterStateNotSaved` when
+        refused.
+
+        The lease is read from its row, not from what this process holds: a
+        bridge being stopped for a hand-over or a shutdown is no longer held
+        here (`OwnedKind._stop_held`), yet its lease is this process's until
+        the stop is done and it is let go of, and what the adapter does as it
+        stops is what the next holder must read. The row is locked for share
+        until the commit, so a claim taking the bridge over waits for this
+        save, and a holder already taken over is refused.
+
+        Called from inside the adapter's own task, which binds nothing, so the
+        bridge's tenant is carried here explicitly rather than inherited."""
+        if fence is None:
+            raise AdapterStateNotSaved(
+                f"Bridge {bridge_id} runs quietly in this process, so its "
+                "adapter's state is saved by the process that holds it"
+            )
+        running = self._bridges.get(bridge_id)
+        if running is None or running.adapter is not adapter:
+            raise AdapterStateNotSaved(
+                f"This adapter of bridge {bridge_id} was stopped or rebuilt, so "
+                "its state was not saved"
+            )
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            held = await session.scalar(
+                select(OwnershipLease.token)
+                .where(
+                    OwnershipLease.kind == fence.kind,
+                    OwnershipLease.key == fence.key,
+                    OwnershipLease.process_id == fence.process_id,
+                    OwnershipLease.token == fence.token,
+                )
+                .with_for_update(read=True)
+            )
+            if held is None:
+                raise AdapterStateNotSaved(
+                    f"Bridge {bridge_id}'s lease was let go of or taken over "
+                    "since this adapter started, so its state was not saved"
+                )
+            await self._bridge_store.set_adapter_state(session, bridge_id, state)
             await session.commit()
 
     async def _persist_channel_team(
@@ -2537,7 +2735,13 @@ class CollaborationBridgeLifecycleService:
         running = self._bridges.get(bridge_id)
         if running is not None:
             try:
-                await running.adapter.withdraw()
+                await running.adapter.withdraw(
+                    [
+                        other.adapter
+                        for other_id, other in self._bridges.items()
+                        if other_id != bridge_id
+                    ]
+                )
             except Exception:
                 logger.error(
                     "Collaboration bridge %s could not let go of everything it "
