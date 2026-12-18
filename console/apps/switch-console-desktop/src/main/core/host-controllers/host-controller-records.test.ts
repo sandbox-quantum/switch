@@ -76,4 +76,21 @@ describe('the host controller records', () => {
     expect(await records.get('build-box', 'server-1')).toEqual(carried);
     expect(await records.leftover('build-box', 'server-1')).toBeNull();
   });
+
+  it('lists a failed standard install still being cleaned up apart, so it never hides the host’s controller', async () => {
+    const records = new HostControllerFile({ carried: carriedPath, standard: standardPath });
+    await records.set(carried);
+    await records.set({
+      ...standard,
+      cleanup: { reason: 'Switch is unreachable', revoked: false, at: '' },
+    });
+    expect(await records.get('build-box', 'server-1')).toEqual(carried);
+    expect(await records.leftover('build-box', 'server-1')).toBeNull();
+    expect(await records.pending('build-box')).toEqual([
+      { ...standard, cleanup: { reason: 'Switch is unreachable', revoked: false, at: '' } },
+    ]);
+    await records.delete('build-box', 'server-1', 'standard');
+    expect(await records.pending()).toEqual([]);
+    expect(await records.get('build-box', 'server-1')).toEqual(carried);
+  });
 });

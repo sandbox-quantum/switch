@@ -40,6 +40,7 @@ const standardRecordSchema = z.object({
   node: z.string().min(1),
   installedVersion: z.string().min(1),
   enrolledAt: z.string(),
+  cleanup: z.object({ reason: z.string(), revoked: z.boolean(), at: z.string() }).optional(),
 });
 
 async function writeAtomic(path: string, body: string): Promise<void> {
@@ -124,7 +125,9 @@ class RecordFile<T extends Keyed> {
  *   leaves its unit alone.
  *
  * A host with both (set up again from an older Console after a standard
- * install) is the standard one's.
+ * install) is the standard one's, unless the standard record is a failed
+ * install still being cleaned up (`cleanup`): that one is listed only by
+ * `pending`, and the other is the host's controller.
  */
 export class HostControllerFile implements HostControllerRecords {
   private readonly carried: RecordFile<z.infer<typeof consoleRecordSchema>>;
@@ -135,11 +138,21 @@ export class HostControllerFile implements HostControllerRecords {
     this.standard = new RecordFile(paths.standard, standardRecordSchema);
   }
 
+  /** The standard installs that run, without the failed ones still being cleaned up. */
+  private async live(): Promise<StandardHostRecord[]> {
+    return (await this.standard.all())
+      .filter((record) => !record.cleanup)
+      .map((record) => ({ ...record, kind: 'standard' }));
+  }
+
+  async pending(sshHost?: string): Promise<StandardHostRecord[]> {
+    return (await this.standard.all())
+      .filter((record) => record.cleanup && (sshHost === undefined || record.sshHost === sshHost))
+      .map((record) => ({ ...record, kind: 'standard' }));
+  }
+
   async all(): Promise<HostControllerRecord[]> {
-    const standard: StandardHostRecord[] = (await this.standard.all()).map((record) => ({
-      ...record,
-      kind: 'standard',
-    }));
+    const standard = await this.live();
     const carried: ConsoleHostRecord[] = (await this.carried.all())
       .filter(
         (record) =>
@@ -157,7 +170,7 @@ export class HostControllerFile implements HostControllerRecords {
    * install, and listed apart so it can be turned off.
    */
   async leftover(sshHost: string, serverId: string): Promise<ConsoleHostRecord | null> {
-    const standard = (await this.standard.all()).some(
+    const standard = (await this.live()).some(
       (record) => record.sshHost === sshHost && record.serverId === serverId
     );
     if (!standard) return null;

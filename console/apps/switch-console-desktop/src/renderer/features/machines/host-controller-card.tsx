@@ -39,6 +39,7 @@ export function HostControllerCard({
   if (!runs) return null;
   const view = hostControllerView(runs, machine);
   const leftover = overview.data?.leftover ?? null;
+  const cleanup = overview.data?.cleanup ?? null;
 
   async function removeLeftover() {
     setRemoving(true);
@@ -77,6 +78,15 @@ export function HostControllerCard({
         <p className="text-xs text-foreground-muted">
           To change this, turn this host off and set it up again.
         </p>
+        {cleanup && (
+          <div className="mt-2 flex flex-col gap-1 rounded-md border border-border p-2 text-xs">
+            <p className="font-medium">A failed install is still being cleaned up</p>
+            <p className="[overflow-wrap:anywhere]">{cleanup.reason}</p>
+            <p className="text-foreground-muted">
+              Console tries again when this host is turned on or off, and when Console starts.
+            </p>
+          </div>
+        )}
         {leftover && (
           <div className="mt-2 flex flex-col gap-1.5 rounded-md border border-border p-2 text-xs">
             <p>

@@ -35,6 +35,7 @@ import { controlService } from './core/control-api/control-service';
 import { localDependencyManager } from './core/dependencies/dependency-managers';
 import { embeddedControllerService } from './core/embedded-controller/embedded-controllers';
 import { featureFlagsService } from './core/feature-flags/feature-flags';
+import { hostControllerService } from './core/host-controllers/host-controllers';
 import { locationManager } from './core/locations/location-manager';
 import { locationSettingsService } from './core/locations/settings/location-settings-service';
 import { deleteUnusedLocations } from './core/locations/store';
@@ -250,6 +251,12 @@ void app.whenReady().then(async () => {
     .then(reconcileAllWorkspaces)
     .catch((error: unknown) => {
       log.error('Workspace reconcile could not run; every server was left as it was:', error);
+    })
+    // Once the servers' sessions are back: finish cleaning up any standard
+    // install on an SSH host that failed and couldn't be cleaned up then.
+    .then(() => hostControllerService.retryCleanups())
+    .catch((error: unknown) => {
+      log.warn('Could not retry cleaning up failed installs on SSH hosts:', error);
     });
 
   // A server registered with a separate dashboard address keeps it until the

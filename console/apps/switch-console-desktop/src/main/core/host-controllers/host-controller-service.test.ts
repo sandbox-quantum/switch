@@ -9,6 +9,7 @@ import {
   HostControllerService,
   type HostShell,
   type OfferedRelease,
+  type StandardHostRecord,
   STANDARD_START_TIMEOUT_MS,
   serverUrlProblem,
   RELEASE_VERSION,
@@ -57,6 +58,8 @@ let host: Host;
 let calls: string[];
 let options: Record<string, Record<string, unknown>>;
 let records: Map<string, HostControllerRecord>;
+/** Failed standard installs still being cleaned up, which `get` and `all` leave out. */
+let pendingRecords: Map<string, StandardHostRecord>;
 let events: HostControllerStateEvent[];
 let revokeOutcome: 'revoked' | 'already_gone' | Error;
 let moved: string[];
@@ -182,12 +185,24 @@ function deps(): HostControllerDeps {
       all: async () => [...records.values()],
       get: async (sshHost, serverId) => records.get(`${sshHost}|${serverId}`) ?? null,
       set: async (record) => {
+        const key = `${record.sshHost}|${record.serverId}`;
+        if (record.kind === 'standard' && record.cleanup) {
+          calls.push('record pending');
+          pendingRecords.set(key, record);
+          if (records.get(key)?.kind === 'standard') {
+            records.delete(key);
+            if (shadowed) records.set(key, shadowed);
+            shadowed = null;
+          }
+          return;
+        }
         calls.push('record');
-        records.set(`${record.sshHost}|${record.serverId}`, record);
+        records.set(key, record);
       },
       delete: async (sshHost, serverId, kind) => {
         calls.push(`forget ${kind}`);
         const key = `${sshHost}|${serverId}`;
+        if (kind === 'standard' && pendingRecords.delete(key)) return;
         if (kind === 'console' && shadowed && records.get(key)?.kind === 'standard') {
           shadowed = null;
           return;
@@ -200,6 +215,10 @@ function deps(): HostControllerDeps {
       },
       leftover: async (sshHost, serverId) =>
         records.get(`${sshHost}|${serverId}`)?.kind === 'standard' ? shadowed : null,
+      pending: async (sshHost) =>
+        [...pendingRecords.values()].filter(
+          (record) => sshHost === undefined || record.sshHost === sshHost
+        ),
     },
     management: {
       enrollmentCode: async () => {
@@ -254,6 +273,7 @@ beforeEach(() => {
   calls = [];
   options = {};
   records = new Map();
+  pendingRecords = new Map();
   events = [];
   revokeOutcome = 'revoked';
   moved = [];
@@ -1178,5 +1198,82 @@ describe('a controller that enrolls without naming an absolute folder', () => {
       wipe: true,
     });
     expect(calls).toContain('revoke');
+  });
+});
+
+describe('a standard install that fails after enrolling, and whose clean-up fails too', () => {
+  /** The standard install enrolls into its workspace folder, the fallback into Console's own. */
+  function failingInstall(hooks: { stop?: () => void } = {}): HostControllerService {
+    release = RELEASE;
+    host.enroll = { ok: true, controllerId: 'controller-7', dataDir: PLACED };
+    host.installService = { ok: false, reason: 'Connection reset by peer' };
+    const inner = deps();
+    return new HostControllerService({
+      ...inner,
+      shell: async (h) => {
+        const shell = await inner.shell(h);
+        return {
+          ...shell,
+          script: async (script: string, args: string[]) => {
+            if (script === STANDARD_STOP_SCRIPT) hooks.stop?.();
+            const answer = await shell.script(script, args);
+            if (script === ENROLL_SCRIPT)
+              host.enroll = { ok: true, controllerId: 'controller-8', dataDir: DATA_DIR };
+            return answer;
+          },
+        };
+      },
+    });
+  }
+  const pending = () => pendingRecords.get(`${HOST}|${SERVER}`);
+
+  it('keeps the record when the revoke fails, lets the fallback be the host’s controller, says so, and finishes at the next start', async () => {
+    revokeOutcome = new Error('Switch is unreachable');
+    const service = failingInstall();
+    await service.enable(HOST, SERVER, WORKSPACE);
+
+    expect(pending()).toMatchObject({
+      controllerId: 'controller-7',
+      unit: UNIT,
+      cleanup: { revoked: false, reason: expect.stringContaining('Switch is unreachable') },
+    });
+    expect(records.get(`${HOST}|${SERVER}`)).toMatchObject({
+      kind: 'console',
+      controllerId: 'controller-8',
+      reason: 'install_failed',
+    });
+    const overview = await service.overview(HOST, SERVER, WORKSPACE);
+    expect(overview.runs).toEqual({ kind: 'console', reason: 'install_failed' });
+    expect(overview.cleanup?.reason).toContain('Switch could not remove it');
+
+    revokeOutcome = 'revoked';
+    calls = [];
+    await service.retryCleanups();
+    expect(calls).toEqual(['revoke', 'standard-stop', 'forget standard']);
+    expect(pending()).toBeUndefined();
+    expect(records.get(`${HOST}|${SERVER}`)).toMatchObject({ controllerId: 'controller-8' });
+    expect((await service.overview(HOST, SERVER, WORKSPACE)).cleanup).toBeNull();
+  });
+
+  it('keeps the record when the host can’t be cleaned up, and finishes it without revoking again when the host is turned off', async () => {
+    let hostDown = true;
+    const service = failingInstall({
+      stop: () => {
+        if (hostDown) throw new Error('ssh: connect to host build-box port 22: Connection refused');
+      },
+    });
+    await service.enable(HOST, SERVER, WORKSPACE);
+    expect(pending()?.cleanup).toMatchObject({
+      revoked: true,
+      reason: expect.stringContaining('Connection refused'),
+    });
+
+    hostDown = false;
+    calls = [];
+    await service.disable(HOST, SERVER, { force: false });
+    expect(calls.filter((call) => call === 'revoke')).toHaveLength(1); // the fallback's, not again
+    expect(calls).toContain('standard-stop');
+    expect(pending()).toBeUndefined();
+    expect(records.size).toBe(0);
   });
 });

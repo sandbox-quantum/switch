@@ -100,6 +100,12 @@ export type HostControllerOverview = {
    * Null when there is none.
    */
   leftover: { controllerId: string; name: string } | null;
+  /**
+   * A standard install on this host that failed and couldn't be cleaned up
+   * yet: it may still be enrolled in Switch or on the host. Console tries
+   * again when the host is turned on or off, and at start.
+   */
+  cleanup: { reason: string } | null;
 };
 
 export type HostControllerStateEvent = { sshHost: string; serverId: string };
