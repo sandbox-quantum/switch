@@ -330,6 +330,46 @@ class TestSealedLogins:
             ("provider.sign_out", {"provider": "antigravity"}),
         ]
 
+    async def test_removing_a_login_given_to_a_provider_a_box_keeps_signed_in_leaves_that_sign_in(
+        self, harness: Harness
+    ) -> None:
+        # Antigravity's Google sign-in is kept on a box, but a Vertex AI login
+        # Switch gave it is taken back alone: the first Remove withdraws it and
+        # leaves the sign-in, and only the next signs that out.
+        owner = await add_member(harness.session_factory, "ada")
+        key = _b64(32)
+        async with harness.client() as client:
+            box = await enroll_console(harness, client, owner, name="box")
+            await _on_box(harness, box)
+            await _register_key(client, box, key)
+            given = await client.put(
+                _logins_path(box, "antigravity"),
+                json={"sealed": _sealed(key)},
+                cookies=cookies_for(owner),
+            )
+            withdrawn = await client.delete(
+                _logins_path(box, "antigravity"), cookies=cookies_for(owner)
+            )
+            signed_out = await client.delete(
+                _logins_path(box, "antigravity"), cookies=cookies_for(owner)
+            )
+            pending = await client.get(
+                f"/v1/management/controllers/{box.controller_id}/operations",
+                params={"state": "pending"},
+                headers=box.headers,
+            )
+        assert given.status_code == 200, given.text
+        assert withdrawn.status_code == 200, withdrawn.text
+        assert signed_out.status_code == 200, signed_out.text
+        assert [
+            (operation["kind"], operation["params"].get("provider"))
+            for operation in pending.json()["operations"]
+        ] == [
+            ("provider.login", "antigravity"),
+            ("provider.recheck", "antigravity"),
+            ("provider.sign_out", "antigravity"),
+        ]
+
     async def test_removing_a_key_a_box_keeps_for_its_agents_withdraws_it(
         self, harness: Harness
     ) -> None:

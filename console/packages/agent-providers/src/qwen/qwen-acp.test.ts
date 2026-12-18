@@ -36,7 +36,7 @@ vi.mock('node:child_process', () => ({
     return server;
   },
 }));
-const { createQwenAdapter, qwenAcp } = await import('./qwen-acp');
+const { createQwenAdapter, qwenAcp, qwenToolResultText } = await import('./qwen-acp');
 const { qwenSkillsUsable } = await import('./skills');
 const { removeSessionSkillsDir } = await import('../host/managed-skills');
 
@@ -457,6 +457,75 @@ it('keeps a built-in tool typed by its ACP kind', async () => {
     item: { id: 'sh', type: 'command_execution' },
   });
   expect(qwenAcp.itemType?.({ toolCallId: 'x', _meta: { toolName: 'read_file' } })).toBe(undefined);
+});
+
+it('shows a finished tool’s output or content, not the record Qwen keeps of it as JSON', async () => {
+  const { adapter, events, server } = await setup();
+  await adapter.sendTurn({ sessionId: 's', turnId: 't', text: 'work' });
+  // The updates Qwen Code 0.29.7 finishes its tools with, trimmed.
+  const finished = {
+    sh: {
+      content: [
+        {
+          type: 'content',
+          content: {
+            type: 'text',
+            text: 'Directory: (root)\nOutput (stdout and stderr combined): a.txt\nExecution Error: (none)\nExit Code: 0\nSignal: (none)\nProcess Group PGID: 4242',
+          },
+        },
+      ],
+      rawOutput: {
+        type: 'shell_result',
+        version: 1,
+        directory: '/work',
+        exitCode: 0,
+        signal: null,
+        pid: 4242,
+        outcome: 'completed',
+        outputFiles: [],
+        output: 'a.txt',
+        text: 'a.txt',
+        error: null,
+        notices: [],
+        truncated: false,
+      },
+    },
+    write: {
+      content: [{ type: 'diff', path: '/work/b.txt', oldText: '', newText: 'new file\n' }],
+      rawOutput: {
+        fileDiff: '--- b.txt\n+++ b.txt\n@@ -0,0 +1,1 @@\n+new file\n',
+        fileName: 'b.txt',
+        filePath: '/work/b.txt',
+        originalContent: '',
+        newContent: 'new file\n',
+        diffStat: { model_added_lines: 1 },
+      },
+    },
+    glob: {
+      content: [
+        { type: 'content', content: { type: 'text', text: 'Found 1 file(s)\n---\n/work/a.txt' } },
+      ],
+      rawOutput: 'Found 1 matching file(s)',
+    },
+  };
+  for (const [toolCallId, update] of Object.entries(finished))
+    server.notify('session/update', {
+      sessionId: 'native',
+      update: { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', ...update },
+    });
+  const text = (id: string) =>
+    events.flatMap((e) =>
+      e.type === 'item.completed' && e.item.id === id ? [e.item.text] : []
+    )[0];
+  expect(text('sh')).toBe('a.txt');
+  expect(text('write')).toBe('/work/b.txt\nnew file\n');
+  expect(text('glob')).toBe('Found 1 file(s)\n---\n/work/a.txt');
+  for (const id of Object.keys(finished)) expect(text(id)).not.toMatch(/[{}"]/);
+  // With nothing to show but its record, the diff or summary.
+  expect(
+    qwenToolResultText({ toolCallId: 'w', rawOutput: finished.write.rawOutput }, '')
+  ).toContain('+new file');
+  expect(qwenToolResultText({ toolCallId: 'r' }, 'hello')).toBeUndefined();
 });
 
 it('adds the session skills folder to a copy of the machine’s system defaults, in the session’s state', async () => {

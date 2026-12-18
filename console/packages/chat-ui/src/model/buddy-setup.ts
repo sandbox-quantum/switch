@@ -2,10 +2,11 @@ import type { SetupStageState } from '../components/setup-checklist';
 import type { BrowserSignInState } from '../contracts/machine-logins';
 import type { ModelKeySupport } from './model-key-login';
 import {
+  fixedVertexRegion,
   type LoginKindOption,
+  keptOffCloud,
   type MachineProviderOption,
   modelKeyOn,
-  offCloudTag,
   type ProviderSupport,
 } from './provider-catalogue';
 
@@ -59,6 +60,8 @@ export type ProviderChoice = {
   account: string;
   /** How it takes a model provider key on the machine (`modelKeyOn`), where `logins` offers one; else null. */
   modelKey: ModelKeySupport | null;
+  /** The one region its Vertex AI login may name on the machine, and why (`fixedVertexRegion`); else null. */
+  vertexRegion: { region: string; why: string } | null;
 };
 
 /**
@@ -66,8 +69,9 @@ export type ProviderChoice = {
  * (`deviceName`): signed in, ready for a login given here, or why it cannot
  * be picked. Until a cloud box has checked a provider it can be picked if
  * every cloud box installs it; otherwise it waits for the machine to start
- * (`started`) and then for its check. One a cloud box does not run is coming
- * soon there. What each can do comes from `support`.
+ * (`started`) and then for its check. One no cloud box runs is left out on
+ * Switch Cloud, and one a box lacks is coming soon there. What each can do
+ * comes from `support`.
  */
 export function providerChoices(input: {
   /** Each provider offered, as the machine last reported it (`machineProviderOptions`). */
@@ -79,7 +83,11 @@ export function providerChoices(input: {
   support: (provider: string) => ProviderSupport;
 }): ProviderChoice[] {
   const { deviceName, cloud, started } = input;
-  return input.options.map(({ id, name, ready, problem }) => {
+  // Switch Cloud leaves out the providers no cloud box runs: a card for one could never be picked.
+  const offered = cloud
+    ? input.options.filter((option) => option.ready || !keptOffCloud(input.support(option.id)))
+    : input.options;
+  return offered.map(({ id, name, ready, problem }) => {
     const { kinds: logins, browserNote } = input.logins(id);
     const support = input.support(id);
     const card = {
@@ -89,6 +97,7 @@ export function providerChoices(input: {
       browserNote,
       account: browserSignInAccount(support, name),
       modelKey: modelKeyOn(support, cloud),
+      vertexRegion: fixedVertexRegion(id, cloud),
     };
     if (ready)
       return {
@@ -97,8 +106,6 @@ export function providerChoices(input: {
         tone: 'ready',
         disabled: false,
       } as const;
-    const offCloud = cloud ? offCloudTag(support) : null;
-    if (offCloud) return { ...card, tag: offCloud, tone: 'plain', disabled: true } as const;
     if (cloud && (problem === 'not installed' || problem === 'not available'))
       return { ...card, tag: 'Coming soon', tone: 'plain', disabled: true } as const;
     if (problem === 'not installed')

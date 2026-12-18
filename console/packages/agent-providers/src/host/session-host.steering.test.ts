@@ -201,6 +201,41 @@ describe('mid-turn steering', () => {
     expect(host.snapshot().turns).toHaveLength(1);
   });
 
+  it('tells the room when a turn stopped before reading a message steered into it', async () => {
+    const { host, emit } = await start({ steering: true });
+    await host.command(message('first', 'queue'));
+    await until(() => expect(host.snapshot().turns[0]?.status).toBe('running'));
+    await host.command(message('correction', 'steer'));
+
+    emit({
+      type: 'turn.completed',
+      turnId: 'first',
+      outcome: 'interrupted',
+      usage: [],
+      unreadSteered: 1,
+    });
+
+    await until(() =>
+      expect(
+        host.snapshot().notices.find((notice) => notice.code === 'STEERED_UNREAD')
+      ).toMatchObject({
+        level: 'warning',
+        message:
+          "1 message sent while I was working wasn't read before the turn stopped; send it again if it still matters.",
+      })
+    );
+  });
+
+  it('says nothing about steered messages when the provider read them', async () => {
+    const { host, complete } = await start({ steering: true });
+    await host.command(message('first', 'queue'));
+    await until(() => expect(host.snapshot().turns[0]?.status).toBe('running'));
+    await host.command(message('correction', 'steer'));
+    complete('first');
+    await until(() => expect(host.snapshot().turns[0]?.status).toBe('completed'));
+    expect(host.snapshot().notices.some((notice) => notice.code === 'STEERED_UNREAD')).toBe(false);
+  });
+
   it('advertises steering from the provider, not from a config saved before it could', async () => {
     // A session first started before its provider could steer saved
     // `input: 'queue'` in its config, which its host reuses on every restart.

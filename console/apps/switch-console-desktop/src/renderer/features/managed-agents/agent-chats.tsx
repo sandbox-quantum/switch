@@ -77,7 +77,7 @@ export function useAgentSection(
   const sections = agentSections(
     flags.service_connections,
     grants.data,
-    secrets.data,
+    flags.agent_secrets === true ? secrets.data : null,
     skillsSupported,
     isOwner
   );

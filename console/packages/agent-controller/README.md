@@ -504,6 +504,29 @@ agents' CLI never holds it. The others are refused: the gateway can't front
 Codex's or OpenCode's ChatGPT tokens, which refresh and rotate, and Cursor and
 Antigravity keep their login inside the CLI.
 
+### Agent secrets
+
+A person's own secrets given to an agent are sealed to the same machine key, and
+the controller reports `agent.secrets` whenever it keeps that key across starts.
+Each session's agent host reads the agent's grants from Switch, and the
+controller opens each one with its key, for its own id and the agent it runs,
+never for ones Switch names. The key never leaves the controller's process:
+
+- An agent host in the controller's process is handed the opener directly.
+- An agent host that runs as a user of its own (`--separate-users`), or in a
+  split box's agents container, asks the controller over its hub
+  (`open_secret`, answered `secret`). The agent is the one the hub connection's
+  signed upgrade names, never one the request does, and on a split box nothing
+  is opened before the host's ticketed hello. The controller names itself in
+  those hosts' credentials (`SWITCH_CONTROLLER_ID`), which is what turns the
+  request on.
+- An isolated agent run detached (desktop, an unsplit box) gets no secrets yet:
+  its session says so.
+
+Agents that share an OS user can read each other's delivered secrets: a grant
+controls delivery, not isolation. Only `--separate-users` keeps one agent's
+secrets from another's.
+
 ### The controller credential
 
 `enroll --secret-store` says where the controller credential is kept, and the data

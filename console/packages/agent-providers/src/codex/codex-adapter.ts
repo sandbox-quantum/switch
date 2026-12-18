@@ -667,7 +667,7 @@ export class CodexAdapter implements ProviderAdapter {
     )
       throw new SteerNotSentError('The authorized turn is no longer running.');
     if (active) {
-      const steered = await this.trySteer(state, active, codexInput);
+      const steered = await this.trySteer(state, active, codexInput, !input.expectedTurnId);
       if (steered) {
         return { turnId: input.turnId, steeredInto: state.turnIdByNative.get(steered) ?? steered };
       }
@@ -945,10 +945,15 @@ export class CodexAdapter implements ProviderAdapter {
       throw new Error('Codex did not take the API key handed over from the OS keyring.');
   }
 
+  /**
+   * `warn` says the message goes on as a new turn here when Codex refuses;
+   * for a steer the host asked for, the host queues it and says so itself.
+   */
   private async trySteer(
     state: CodexSessionState,
     activeTurnId: string,
-    input: CodexUserInput[]
+    input: CodexUserInput[],
+    warn: boolean
   ): Promise<string | null> {
     try {
       const response = await state.client.request<CodexTurnSteerResponse>(
@@ -962,10 +967,11 @@ export class CodexAdapter implements ProviderAdapter {
         sessionId: state.sessionId,
         error: cause.message,
       });
-      this.emit(state, {
-        type: 'runtime.warning',
-        message: `Codex could not steer the running turn (${cause.message}); the message was queued as a new turn.`,
-      });
+      if (warn)
+        this.emit(state, {
+          type: 'runtime.warning',
+          message: `Codex could not steer the running turn (${cause.message}); the message was queued as a new turn.`,
+        });
       return null;
     }
   }

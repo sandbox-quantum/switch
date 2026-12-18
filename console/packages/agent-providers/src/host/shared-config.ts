@@ -445,6 +445,9 @@ export async function readSharedCredentials(config: SharedHostConfig) {
         // Set when an agent controller runs the agent host in a process of
         // its own: the hub it hears its events on instead of Switch.
         SWITCH_AGENT_HUB: z.string().min(1).optional(),
+        // Set beside the hub by a controller that opens the agent's secrets
+        // over it: the controller's own id, which its secret files are kept under.
+        SWITCH_CONTROLLER_ID: z.string().min(1).optional(),
       }),
     })
     .parse(JSON.parse(await readFile(config.execution.credentialsPath, 'utf8'))).env;

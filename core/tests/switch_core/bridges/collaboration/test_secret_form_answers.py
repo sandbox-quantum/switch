@@ -28,6 +28,7 @@ from switch_core.agent_secrets.forms import (
     CANNOT_DELIVER_SECRETS,
     GONE,
 )
+from switch_core.agent_secrets.schemas import SECRETS_OFF
 from switch_core.bridges.agent.commands import LINK_YOUR_ACCOUNT
 from switch_core.bridges.collaboration import collaboration_core
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
@@ -46,6 +47,7 @@ from switch_core.db.models import (
     PendingAgentRequest,
     User,
 )
+from switch_core.feature_flags import AGENT_SECRETS
 from tests.switch_core.agent_secrets.test_requests import (  # noqa: F401
     NAME,
     PURPOSE,
@@ -67,6 +69,9 @@ class _Adapter:
     gateway_public_url: str | None = GATEWAY
     told: list[str] = field(default_factory=list)
     forms: list[SecretForm] = field(default_factory=list)
+    feature_flags: dict[str, bool] = field(
+        default_factory=lambda: {AGENT_SECRETS: True}
+    )
 
     async def tell_actor(self, *args: Any) -> None:
         self.told.append(args[-1])
@@ -228,6 +233,21 @@ class TestPress:
         [form] = bridge._adapter.forms
         assert (form.request_id, form.name, form.purpose) == (asked, NAME, PURPOSE)
         assert form.agent_name == "builder"
+
+    async def test_with_the_flag_off_nothing_opens_or_is_kept(
+        self,
+        world: World,  # noqa: F811
+        asked: str,
+    ) -> None:
+        bridge = _bridge(world)
+        bridge._adapter.feature_flags = {}
+
+        await _press(bridge, asked)
+        await _submit(bridge, asked)
+
+        assert bridge._adapter.forms == []
+        assert bridge._adapter.told == [SECRETS_OFF, f"{SECRETS_OFF} Nothing was kept."]
+        assert await _grants(world) == []
 
     async def test_a_suspended_owner_gets_no_form(
         self,

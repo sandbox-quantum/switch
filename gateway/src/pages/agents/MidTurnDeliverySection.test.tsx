@@ -132,6 +132,25 @@ describe("MidTurnDeliverySection", () => {
     ).toBeTruthy();
   });
 
+  it("shows the setting off and fixed for an agent whose CLI can't steer, and says why", async () => {
+    mockServer();
+    render(
+      <MidTurnDeliverySection
+        agent={{ ...agent, steers_mid_turn: false }}
+        canEdit
+        onUpdated={() => {}}
+      />,
+    );
+    const toggle = await screen.findByRole("switch", {
+      name: "Steer into the running turn",
+    });
+    expect((toggle as HTMLInputElement).checked).toBe(false);
+    expect((toggle as HTMLInputElement).disabled).toBe(true);
+    expect(
+      screen.getByText(/This agent's CLI can't take a message into a running turn/),
+    ).toBeTruthy();
+  });
+
   it("is not shown by a server that predates the setting", () => {
     const calls = mockServer();
     const { mid_turn_delivery: _, ...older } = agent;

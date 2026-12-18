@@ -2,6 +2,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { bedrockLoginCredential, modelKeyLoginCredential } from '@switch-console/agent-providers';
 import { vertexCredentialFixture } from '@switch-console/agent-providers/testing';
 import { describe, expect, it } from 'vitest';
+import { loginChecker } from '../model-logins';
 import type { GivenLogin } from '../sealed-logins';
 import {
   answerReason,
@@ -65,6 +66,15 @@ describe('the given-login check', () => {
   it.each([400, 401, 403])('rejects a key Google refuses (HTTP %i)', async (status) => {
     const { check } = checkWith({ status, body: { error: 'invalid_grant', echo: MARKER } });
     expect(await check(vertex())).toBe('rejected');
+  });
+
+  it('checks Antigravity’s Vertex AI login the same way', async () => {
+    const accepted = checkWith({ status: 200, body: { access_token: 'fake-google-access-token' } });
+    expect(await accepted.check({ ...vertex(), provider: 'antigravity' })).toBe('ok');
+    expect(accepted.calls).toEqual(['https://oauth2.googleapis.com/token']);
+    const refused = checkWith({ status: 401, body: { error: 'invalid_grant' } });
+    expect(await refused.check({ ...vertex(), provider: 'antigravity' })).toBe('rejected');
+    expect(loginChecker({ ...vertex(), provider: 'antigravity' })).toBe('Google');
   });
 
   it('rejects a key that cannot sign the request, without asking Google', async () => {

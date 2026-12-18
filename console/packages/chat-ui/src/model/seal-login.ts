@@ -56,6 +56,9 @@ export function signInFileCredential(text: string): string {
 
 const INFO = new TextEncoder().encode('switch provider login v1');
 
+// Not `CryptoKey`: Node's types, which this module is also compiled under in a test, declare no such type.
+type WebCryptoKey = Parameters<typeof crypto.subtle.deriveBits>[1];
+
 function bytesOf(base64: string, what: string): Uint8Array<ArrayBuffer> {
   let raw: Uint8Array<ArrayBuffer>;
   try {
@@ -94,12 +97,34 @@ export async function sealProviderLogin(input: {
   const credential = input.login.credential.trim();
   if (!credential) throw new Error('There is no key or token to give the machine.');
   if (input.login.kind === 'auth-json') signInFileCredential(credential);
+  return sealEnvelope({
+    publicKey: input.publicKey,
+    info: INFO,
+    aad: new TextEncoder().encode(
+      `switch-provider-login-v1\n${input.controllerId}\n${input.provider}`
+    ),
+    plaintext: new TextEncoder().encode(JSON.stringify({ kind: input.login.kind, credential })),
+  });
+}
+
+/**
+ * Seals `plaintext` to `publicKey` under the envelope above, with the HKDF
+ * `info` and the GCM `aad` the kind of payload names, as `sealEnvelope` in
+ * `@switch-console/agent-providers`' `sealed-login.ts` does.
+ */
+export async function sealEnvelope(input: {
+  publicKey: string;
+  info: Uint8Array<ArrayBuffer>;
+  aad: Uint8Array<ArrayBuffer>;
+  plaintext: Uint8Array<ArrayBuffer>;
+}): Promise<SealedLogin> {
   const subtle = crypto.subtle;
   const machinePublic = bytesOf(input.publicKey, 'machine key');
   const machine = await subtle.importKey('raw', machinePublic, { name: 'X25519' }, false, []);
-  const ephemeral = (await subtle.generateKey({ name: 'X25519' }, true, [
-    'deriveBits',
-  ])) as CryptoKeyPair;
+  const ephemeral = (await subtle.generateKey('X25519', true, ['deriveBits'])) as {
+    publicKey: WebCryptoKey;
+    privateKey: WebCryptoKey;
+  };
   const ephemeralPublic = new Uint8Array(await subtle.exportKey('raw', ephemeral.publicKey));
   const shared = await subtle.deriveBits(
     { name: 'X25519', public: machine },
@@ -111,28 +136,18 @@ export async function sealProviderLogin(input: {
   salt.set(machinePublic, 32);
   const hkdf = await subtle.importKey('raw', shared, 'HKDF', false, ['deriveKey']);
   const key = await subtle.deriveKey(
-    { name: 'HKDF', hash: 'SHA-256', salt, info: INFO },
+    { name: 'HKDF', hash: 'SHA-256', salt, info: input.info },
     hkdf,
     { name: 'AES-GCM', length: 256 },
     false,
     ['encrypt']
   );
   const nonce = crypto.getRandomValues(new Uint8Array(12));
-  const plaintext = new TextEncoder().encode(
-    JSON.stringify({ kind: input.login.kind, credential })
-  );
   const ciphertext = new Uint8Array(
     await subtle.encrypt(
-      {
-        name: 'AES-GCM',
-        iv: nonce,
-        additionalData: new TextEncoder().encode(
-          `switch-provider-login-v1\n${input.controllerId}\n${input.provider}`
-        ),
-        tagLength: 128,
-      },
+      { name: 'AES-GCM', iv: nonce, additionalData: input.aad, tagLength: 128 },
       key,
-      plaintext
+      input.plaintext
     )
   );
   return {

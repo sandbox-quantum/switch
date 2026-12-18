@@ -22,7 +22,7 @@ import pytest
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.agent_secrets.schemas import MAX_SECRET_CIPHERTEXT_BYTES
+from switch_core.agent_secrets.schemas import MAX_SECRET_CIPHERTEXT_BYTES, SECRETS_OFF
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.db.audit import AuditAction
 from switch_core.db.models import (
@@ -41,6 +41,7 @@ from switch_core.db.models import (
     Tool,
     User,
 )
+from switch_core.feature_flags import AGENT_SECRETS
 from switch_core.gateway.agent_secrets import router as agent_secrets_router
 from switch_core.sealed_envelope import key_id
 from tests.switch_core.connections.fake_vendor import FakeVendor
@@ -74,6 +75,7 @@ def harness(session_factory: async_sessionmaker[AsyncSession]) -> Iterator[Harne
         catalog=BEFORE_SPLIT_CATALOG,
     )[0]
     harness.gateway_app.include_router(agent_secrets_router)
+    harness.protocol.config.feature_flags = {AGENT_SECRETS: True}
     previous = op_context._protocol
     op_context.init_operations_protocol(harness.protocol)
     try:
@@ -540,6 +542,34 @@ class TestHost:
                 }
             ]
         }
+
+    async def test_with_the_flag_off_none_is_read_and_the_tools_refuse(
+        self, harness: Harness, client: httpx.AsyncClient
+    ) -> None:
+        setup = await _setup(harness, client)
+        await _granted(client, setup)
+        harness.protocol.config.feature_flags = {}
+
+        grants = await client.get(
+            f"/agents/{setup.agent_id}/secret-grants", headers=setup.controller.headers
+        )
+        refusals = [
+            await client.post(
+                f"/agents/{setup.agent_id}/ops/{tool}",
+                json=args,
+                headers=setup.controller.headers,
+            )
+            for tool, args in (
+                ("list_my_secrets", {}),
+                ("request_secret", {"name": NAME, "purpose": "a report"}),
+            )
+        ]
+
+        assert grants.status_code == 200, grants.text
+        assert grants.json() == {"grants": []}
+        for refusal in refusals:
+            assert refusal.status_code == 400, refusal.text
+            assert SECRETS_OFF in refusal.text
 
     async def test_another_agent_or_machine_never_reads_them(
         self, harness: Harness, client: httpx.AsyncClient

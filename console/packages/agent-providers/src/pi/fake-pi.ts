@@ -24,6 +24,8 @@ export class FakePi extends EventEmitter {
   readonly stderr = new PassThrough();
   /** Every record written to Pi, commands and dialog answers alike. */
   readonly received: FakePiRecord[] = [];
+  /** Pi's steering queue: messages steered into the run that it has not read yet. */
+  readonly steering: string[] = [];
   private readonly answers = new Map<string, (command: FakePiRecord) => Answer | null>();
   private buffer = '';
   private exited = false;
@@ -45,6 +47,17 @@ export class FakePi extends EventEmitter {
     }));
     this.answer('prompt', () => ({ data: { disposition: 'started' } }));
     this.answer('abort', () => ({}));
+    // As Pi 1.8.0 does: the queue changes, then the command is answered.
+    this.answer('steer', (command) => {
+      this.steering.push(String(command.message));
+      this.queueUpdate();
+      return { data: { disposition: 'queued' } };
+    });
+    this.answer('clear_queue', () => {
+      const steering = this.steering.splice(0);
+      this.queueUpdate();
+      return { data: { steering, followUp: [] } };
+    });
     this.stdin.on('data', (chunk: Buffer) => {
       this.buffer += chunk.toString('utf8');
       let newline = this.buffer.indexOf('\n');
@@ -67,6 +80,21 @@ export class FakePi extends EventEmitter {
   /** The commands of `type` received so far. */
   commands(type: string): FakePiRecord[] {
     return this.received.filter((record) => record.type === type);
+  }
+
+  /** Pi reads its oldest steered message into the run, as it does once a step's tool calls finish. */
+  readSteered(): void {
+    const message = this.steering.shift();
+    if (message === undefined) return;
+    this.queueUpdate();
+    this.emitRecord({
+      type: 'message_start',
+      message: { role: 'user', content: [{ type: 'text', text: message }] },
+    });
+  }
+
+  private queueUpdate(): void {
+    this.emitRecord({ type: 'queue_update', steering: [...this.steering], followUp: [] });
   }
 
   /** Writes a record on Pi's stdout. */

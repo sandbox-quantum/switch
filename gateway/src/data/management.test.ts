@@ -169,7 +169,17 @@ describe("each provider's auto mode, as the server serves it", () => {
   });
 
   it("never starts a new agent of these with bypass on", () => {
-    expect(where(providerNewAgentAutoApprove)).toEqual([]);
+    expect(where((provider) => providerNewAgentAutoApprove(provider))).toEqual([]);
     expect(providerNewAgentAutoApprove(servedProvider("cursor", "Cursor CLI"))).toBe(true);
+  });
+
+  it("starts a new Pi agent on a Switch Cloud machine with bypass on, and nowhere else", () => {
+    expect(where((provider) => providerNewAgentAutoApprove(provider, true))).toEqual(["pi"]);
+    expect(providerNewAgentAutoApprove(servedProvider("pi", "Pi"))).toBe(false);
+    expect(providerNewAgentAutoApprove(servedProvider("pi", "Pi"), true)).toBe(true);
+    expect(providerNewAgentAutoApprove(servedProvider("cursor", "Cursor CLI"), true)).toBe(true);
+    // A server older than the field: off.
+    const { new_agent_auto_approve_on_cloud: _, ...older } = servedProvider("pi", "Pi");
+    expect(providerNewAgentAutoApprove(older, true)).toBe(false);
   });
 });

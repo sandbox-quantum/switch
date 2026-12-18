@@ -85,12 +85,16 @@
     {
       "route": "DELETE /gateway/agent-secrets/{secret_id}",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "agent_secrets"
+      ]
     },
     {
       "route": "DELETE /gateway/agent-secrets/{secret_id}/grants/{agent_id}",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "agent_secrets"
+      ]
     },
     {
       "route": "DELETE /gateway/agents/by-name/{agent_name}",
@@ -409,17 +413,23 @@
     {
       "route": "GET /gateway/agent-secrets",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "agent_secrets"
+      ]
     },
     {
       "route": "GET /gateway/agent-secrets/deliveries",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "agent_secrets"
+      ]
     },
     {
       "route": "GET /gateway/agent-secrets/requests",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "agent_secrets"
+      ]
     },
     {
       "route": "GET /gateway/agent-sessions/approvals",
@@ -1402,12 +1412,16 @@
     {
       "route": "POST /gateway/agent-secrets",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "agent_secrets"
+      ]
     },
     {
       "route": "POST /gateway/agent-secrets/requests/{request_id}/decline",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "agent_secrets"
+      ]
     },
     {
       "route": "POST /gateway/agent-sessions/{agent_id}/{session_id}/approvals/{request_id}/answer",
@@ -2301,17 +2315,23 @@
     {
       "route": "PUT /gateway/agent-secrets/{secret_id}/expiry",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "agent_secrets"
+      ]
     },
     {
       "route": "PUT /gateway/agent-secrets/{secret_id}/grants/{agent_id}",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "agent_secrets"
+      ]
     },
     {
       "route": "PUT /gateway/agent-secrets/{secret_id}/note",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "agent_secrets"
+      ]
     },
     {
       "route": "PUT /gateway/agents/{agent_id}/addressing-policy",

@@ -5,13 +5,23 @@ import { bedrockLoginCredential } from '../model/bedrock-login';
 import { type ModelKeySupport, modelKeyLoginCredential } from '../model/model-key-login';
 import { type LoginKind, type LoginKindOption, loginHint } from '../model/provider-catalogue';
 import { signInFileCredential } from '../model/seal-login';
-import { VERTEX_DEFAULT_REGION, vertexLoginCredential } from '../model/vertex-login';
+import {
+  googleCredentialsAs,
+  ownSignInWarning,
+  VERTEX_DEFAULT_REGION,
+  VERTEX_SOURCES,
+  type VertexSource,
+  vertexFrom,
+  vertexLoginCredential,
+} from '../model/vertex-login';
 import { Button } from '../primitives/button';
 import { Input } from '../primitives/input';
 import { SegmentedControl } from '../primitives/segmented-control';
 import { Textarea } from '../primitives/textarea';
 import { GetStartedAlert } from './get-started';
 import {
+  BedrockModelDefault,
+  bedrockModelPlaceholder,
   keyIsServiceAccount,
   ModelKeyDetails,
   type ModelKeyDraft,
@@ -20,36 +30,13 @@ import {
   ModelKeyProvider,
 } from './model-key-fields';
 import { isOpenCodeKey, OpenCodeKeySteps } from './opencode-key-steps';
+import { WithCode } from './with-code';
 
 /** What switch-buddy's provider is given: a login pasted or picked, or a browser sign-in on the machine. */
 export type BuddyLogin = MachineLoginInput | 'browser';
 
-type VertexSource = 'key' | 'this-computer';
-
-const VERTEX_SOURCES: { value: VertexSource; label: string }[] = [
-  { value: 'key', label: 'Service account key (recommended)' },
-  { value: 'this-computer', label: "This computer's Google sign-in" },
-];
-
 /** The largest file read as a key or sign-in file. */
 const FILE_LIMIT = 16384;
-
-/** `text`, with what is between backticks shown as code. */
-function WithCode({ text }: { text: string }) {
-  return (
-    <>
-      {text.split('`').map((part, index) =>
-        index % 2 === 1 ? (
-          <code key={index} className="rounded bg-background-tertiary px-1">
-            {part}
-          </code>
-        ) : (
-          part
-        )
-      )}
-    </>
-  );
-}
 
 function message(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
@@ -69,6 +56,7 @@ export function BuddyLoginForm({
   account,
   kinds,
   modelKey = null,
+  vertexRegion,
   thisComputer,
   sealedNote,
   onStart,
@@ -82,7 +70,9 @@ export function BuddyLoginForm({
   kinds: LoginKindOption[];
   /** How it takes a model provider key here (`modelKeyOn`), where `kinds` offers one. */
   modelKey?: ModelKeySupport | null;
-  /** The app runs on a computer whose own Google sign-in it can send (Console), not in a browser. */
+  /** The one region a Vertex AI login may name here, and why (`fixedVertexRegion`); null where any may. */
+  vertexRegion: { region: string; why: string } | null;
+  /** The app runs on a computer whose own Google sign-in it reads and sends (Console); in a browser that sign-in's file is given instead. */
   thisComputer: boolean;
   /** What becomes of a login pasted or picked (`sealedLoginNote`). */
   sealedNote: string;
@@ -95,23 +85,28 @@ export function BuddyLoginForm({
   const [credential, setCredential] = useState('');
   const [vertexSource, setVertexSource] = useState<VertexSource>('key');
   const [project, setProject] = useState('');
-  const [region, setRegion] = useState(VERTEX_DEFAULT_REGION);
+  const [typedRegion, setRegion] = useState(VERTEX_DEFAULT_REGION);
+  const region = vertexRegion ? vertexRegion.region : typedRegion;
   const [file, setFile] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const value = shown.value;
   const browser = value === 'browser';
-  const vertexKey = value === 'vertex' && vertexSource === 'key';
+  // A Vertex AI login's Google credential given in the form, rather than read from this computer.
+  const googleJson =
+    value === 'vertex' && vertexFrom(vertexSource, thisComputer) !== 'this-computer';
+  const ownSignIn = value === 'vertex' && vertexSource === 'own';
+  const jsonName = ownSignIn ? 'Google sign-in' : 'Service account key';
   const modelKeyed = value === 'model-key' && modelKey !== null;
   const [draft, setDraft] = useState<ModelKeyDraft | null>(() =>
     modelKey ? modelKeyDraft(modelKey) : null
   );
   const [bedrock, setBedrock] = useState({ region: '', model: '' });
-  // Pasted or picked as JSON: a Vertex AI login's service account key.
+  // Pasted or picked as JSON: a Vertex AI login's Google credential, or a box model login's service account key.
   const serviceAccountKey =
-    vertexKey || (modelKeyed && draft !== null && keyIsServiceAccount(draft.provider));
+    googleJson || (modelKeyed && draft !== null && keyIsServiceAccount(draft.provider));
   const needsCredential =
-    vertexKey ||
+    googleJson ||
     value === 'setup-token' ||
     value === 'api-key' ||
     value === 'model-key' ||
@@ -138,10 +133,11 @@ export function BuddyLoginForm({
     if (browser) return 'browser';
     if (value === 'this-computer') return { source: 'this-computer' };
     if (value === 'vertex') {
-      if (vertexSource === 'this-computer')
+      if (!googleJson)
         return { source: 'vertex', project, region, credentials: { from: 'this-computer' } };
       // Checked as the machine will check it, so a mistake is said here.
       vertexLoginCredential({ project, region, googleCredentials: credential });
+      googleCredentialsAs(credential, vertexSource);
       return {
         source: 'vertex',
         project: project.trim(),
@@ -184,7 +180,7 @@ export function BuddyLoginForm({
     try {
       if (picked.size > FILE_LIMIT)
         throw new Error(
-          `${picked.name} is too large to be a ${value === 'auth-json' ? 'sign-in file' : 'service account key'}.`
+          `${picked.name} is too large to be a ${value === 'auth-json' ? 'sign-in file' : ownSignIn ? 'Google sign-in' : 'service account key'}.`
         );
       const text = await picked.text();
       setCredential(value === 'auth-json' ? signInFileCredential(text) : text);
@@ -205,7 +201,7 @@ export function BuddyLoginForm({
         type="file"
         hidden
         accept="application/json,.json"
-        aria-label={value === 'auth-json' ? `${name} sign-in file` : 'Service account key file'}
+        aria-label={value === 'auth-json' ? `${name} sign-in file` : `${jsonName} file`}
         onChange={(event) => {
           void pick(event.target.files?.[0]);
           event.target.value = '';
@@ -226,7 +222,7 @@ export function BuddyLoginForm({
           options={kinds}
         />
       )}
-      {value === 'vertex' && thisComputer && (
+      {value === 'vertex' && (
         <SegmentedControl
           value={vertexSource}
           onChange={(next) => {
@@ -248,46 +244,57 @@ export function BuddyLoginForm({
             `Sign in with your ${account} account`
           ) : (
             <WithCode
-              text={loginHint(provider, name, value, vertexSource, modelKey?.baseUrl === true)}
+              text={loginHint(
+                provider,
+                name,
+                value,
+                vertexFrom(vertexSource, thisComputer),
+                modelKey?.baseUrl === true
+              )}
             />
           )}
         </p>
       )}
-      {value === 'vertex' && vertexSource === 'this-computer' && (
+      {ownSignIn && (
         <p className="flex items-start gap-2 text-xs" role="note">
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
-          This gives the machine all of your Google Cloud access, and agents there run any command
-          they choose. A key for a Vertex-only service account gives it only Vertex AI.
+          {ownSignInWarning('the machine')}
         </p>
       )}
       {value === 'vertex' && (
-        <div className="flex gap-2">
-          <label className="flex-1 space-y-1 text-xs text-foreground-muted">
-            <span>Google Cloud project</span>
-            <Input
-              aria-label="Google Cloud project"
-              placeholder="my-gcp-project"
-              value={project}
-              onChange={(event) => setProject(event.target.value)}
-            />
-          </label>
-          <label className="w-32 space-y-1 text-xs text-foreground-muted">
-            <span>Region</span>
-            <Input
-              aria-label="Region"
-              value={region}
-              onChange={(event) => setRegion(event.target.value)}
-            />
-          </label>
+        <div className="space-y-1">
+          <div className="flex gap-2">
+            <label className="flex-1 space-y-1 text-xs text-foreground-muted">
+              <span>Google Cloud project</span>
+              <Input
+                aria-label="Google Cloud project"
+                placeholder="my-gcp-project"
+                value={project}
+                onChange={(event) => setProject(event.target.value)}
+              />
+            </label>
+            <label className="w-32 space-y-1 text-xs text-foreground-muted">
+              <span>Region</span>
+              <Input
+                aria-label="Region"
+                value={region}
+                onChange={(event) => setRegion(event.target.value)}
+                disabled={Boolean(vertexRegion)}
+              />
+            </label>
+          </div>
+          {vertexRegion && <p className="text-xs text-foreground-muted">{vertexRegion.why}</p>}
         </div>
       )}
       {serviceAccountKey && (
         <>
           <Textarea
-            aria-label="Service account key"
+            aria-label={jsonName}
             autoComplete="off"
             spellCheck={false}
-            placeholder='{"type": "service_account", …}'
+            placeholder={
+              ownSignIn ? '{"type": "authorized_user", …}' : '{"type": "service_account", …}'
+            }
             className="max-h-32 font-mono text-xs [-webkit-text-security:disc]"
             value={credential}
             onChange={(event) => {
@@ -339,10 +346,11 @@ export function BuddyLoginForm({
               aria-label="Model"
               autoComplete="off"
               spellCheck={false}
-              placeholder="eu.anthropic.claude-sonnet-5"
+              placeholder={bedrockModelPlaceholder(bedrock.region)}
               value={bedrock.model}
               onChange={(event) => setBedrock({ ...bedrock, model: event.target.value })}
             />
+            <BedrockModelDefault model={bedrock.model} region={bedrock.region} />
           </label>
           <label className="w-36 space-y-1 text-xs text-foreground-muted">
             <span>AWS region</span>

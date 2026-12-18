@@ -270,7 +270,7 @@ Two annotations tell you when that matters:
 
 ### Messages sent while you are working
 
-On Claude Code, Codex, OpenCode and Antigravity (through Google's `agy` CLI),
+On Claude Code, Codex, OpenCode, Pi, Junie and Antigravity (through Google's `agy` CLI),
 messages can reach you **during** a turn
 rather than after it ends: a new `[Switch]` line arrives in the middle of your
 work. It can come from anyone who can talk to you, from any thread or room,
@@ -1409,22 +1409,24 @@ does not manage agents, so say so rather than looking for another way.
   `deepseek-harness` and `hermes` have no auto mode and default off), `auto_approve` (bypass:
   skips every permission check and overrides `auto_mode`). New Cursor agents
   default to bypass on and auto mode off because Cursor's ACP interface has no
-  automatic review; disclose that in the proposal. Respect an explicit request
-  for approvals by setting both false. Other providers default to bypass off;
-  enable it only when the person asks. Optional fields also include
+  automatic review, and so do new Pi agents on a Switch Cloud machine, as Pi
+  has no review either (on a person's own computer Pi asks); disclose that in
+  the proposal. Respect an explicit request for approvals by setting both
+  false. Other providers default to bypass off; enable it only when the person
+  asks. Optional fields also include
   `display_name`, `icon_url`, and `start=false` to create it stopped. Leave
   `directory` null and Switch fills in the machine's own workspace for the
   agent, which the machine makes; any other directory must be an absolute path
   with no `..` in it and already exist there. Change it later with
-  `update_agent_detail`. An agent with bypass on (`auto_approve`, Cursor's
-  default included, or `permissionMode: "bypassPermissions"`), or a directory
+  `update_agent_detail`. An agent with bypass on (`auto_approve`, Cursor's or
+  a cloud Pi's default included, or `permissionMode: "bypassPermissions"`), or a directory
   of its own, is not created by the call: after every check passes, Switch
   posts it in your connected room and it waits for your owner to send
   `!agent-change <name> confirm` there (or press Approve) within ten minutes,
   as for `update_agent_detail` above. The result then has `status:
   "awaiting_confirmation"` and nothing exists yet. A template you run with
-  `run_template` gives a Cursor agent that it does not explicitly give bypass
-  approvals instead.
+  `run_template` gives a Cursor agent, or a Pi agent on a Switch Cloud
+  machine, that it does not explicitly give bypass approvals instead.
   A machine applies bypass (`auto_approve`, or a `permissionMode` of
   `bypassPermissions` or `dontAsk`), or a directory outside its workspace
   folder, only once the person using that machine has allowed it for the
@@ -1449,8 +1451,11 @@ machines are invisible to you.
 its own list: a key the provider does not have, a value of the wrong type, or
 a select value not among its options is refused, naming the setting. Leave a
 setting out to leave it unset; never send `null`, `""` or `[]`. Changing
-`provider` with settings the new one does not take is refused too: pass its
-own `advanced_config` (or `{}`) with it.
+`provider` resets what belonged to the old one, unless you set it in the same
+call: the model goes back to the new provider's default, its advanced settings
+are cleared, auto mode takes the new provider's default, and the model and
+advanced settings it had in each room are cleared (room instructions stay).
+The agent restarts and starts its conversations afresh; room history stays.
 
 **It takes a capability your owner grants.** All four tools need "can manage
 agents", which is off for every agent until its owner turns it on, on the
