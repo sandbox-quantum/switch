@@ -42,7 +42,11 @@ export const cliToolSchema = z
      * whose first word does not tell a read from a delete; null where the
      * first word alone decides, and from a Switch from before them.
      */
-    commands: z.array(z.array(z.string().regex(COMMAND)).min(1)).min(1).nullable().default(null),
+    commands: z
+      .array(z.array(z.string().regex(COMMAND)).min(1))
+      .min(1)
+      .nullable()
+      .default(null),
     path_flags: z.record(z.string().regex(FLAG), z.enum(['read', 'write'])),
     /** Positional file arguments: the one right after `after`, wherever it stands. */
     path_args: z.array(
