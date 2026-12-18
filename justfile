@@ -329,6 +329,23 @@ gateway-build:
 gateway-test:
     cd gateway && npm test
 
+# ── Design playground ─────────────────────────────────────────────────────────
+# A web client built only on console/packages/switch-client (playground/README.md).
+
+playground-install:
+    cd playground && npm install
+
+# Serves the playground on :5174, proxying /gateway to Switch on :8000.
+playground-dev:
+    cd playground && npm run dev
+
+playground-typecheck:
+    cd playground && npm run typecheck
+
+# `just run`, also accepting sign-ins and changes from the playground's dev address.
+playground-switch:
+    GATEWAY_EXTRA_ORIGINS='["http://localhost:5173","http://localhost:5174"]' just run
+
 # Create the local accounts the dev role switcher signs in as, one per
 # permission level (operator, org admin, workspace admin, member), and save
 # their logins where `just gateway-dev` serves them to it. Needs `just up`
