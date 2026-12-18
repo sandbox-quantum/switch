@@ -21,14 +21,26 @@ Fires on every insert or update of `session_activity_items`, every insert into
 expired, closed). Recording delivery is not news to anyone and announces
 nothing.
 
+The service that records a turn's steps announces them itself after its
+commit, as the router does its messages (`WRITER_ANNOUNCES_SETTING` in
+`notify_ddl.py`): the trigger stands down for a step written in a transaction
+that sets it. Approval requests are always announced by the trigger.
+
 The migration that installs this carries its own verbatim copy; this one is
 what `create_all` builds for tests.
 """
 
 from __future__ import annotations
 
+import json
+
+from switch_core.db.notify_ddl import WRITER_ANNOUNCES_SETTING
+
 SESSION_ACTIVITY_CHANNEL = "switch_session_activity"
 SESSION_ACTIVITY_NOTIFY_FUNCTION = "switch_notify_session_activity"
+SESSION_ACTIVITY_ITEMS_TRIGGER_NAME = "session_activity_items_notify"
+APPROVAL_REQUESTS_INSERT_TRIGGER_NAME = "approval_requests_notify_insert"
+APPROVAL_REQUESTS_STATE_TRIGGER_NAME = "approval_requests_notify_state"
 # Room under Postgres's 8000-byte payload limit for the envelope around the row.
 MAX_ROW_PAYLOAD_BYTES = 7500
 
@@ -40,6 +52,10 @@ DECLARE
     payload text;
 BEGIN
     IF TG_TABLE_NAME = 'session_activity_items' THEN
+        -- The writer announces this step itself, after its commit.
+        IF current_setting('{WRITER_ANNOUNCES_SETTING}', true) = 'on' THEN
+            RETURN NULL;
+        END IF;
         key := jsonb_build_object(
             'tenant_id', NEW.tenant_id,
             'agent_id', NEW.agent_id,
@@ -70,20 +86,48 @@ $$ LANGUAGE plpgsql
 """
 
 CREATE_ACTIVITY_TRIGGER = f"""
-CREATE TRIGGER session_activity_items_notify
+CREATE TRIGGER {SESSION_ACTIVITY_ITEMS_TRIGGER_NAME}
     AFTER INSERT OR UPDATE ON session_activity_items
     FOR EACH ROW EXECUTE FUNCTION {SESSION_ACTIVITY_NOTIFY_FUNCTION}()
 """
 
 CREATE_APPROVAL_INSERT_TRIGGER = f"""
-CREATE TRIGGER approval_requests_notify_insert
+CREATE TRIGGER {APPROVAL_REQUESTS_INSERT_TRIGGER_NAME}
     AFTER INSERT ON approval_requests
     FOR EACH ROW EXECUTE FUNCTION {SESSION_ACTIVITY_NOTIFY_FUNCTION}()
 """
 
 CREATE_APPROVAL_STATE_TRIGGER = f"""
-CREATE TRIGGER approval_requests_notify_state
+CREATE TRIGGER {APPROVAL_REQUESTS_STATE_TRIGGER_NAME}
     AFTER UPDATE OF state ON approval_requests
     FOR EACH ROW WHEN (OLD.state IS DISTINCT FROM NEW.state)
     EXECUTE FUNCTION {SESSION_ACTIVITY_NOTIFY_FUNCTION}()
 """
+
+
+def session_activity_item_announcement(
+    *,
+    tenant_id: str,
+    agent_id: str,
+    session_id: str,
+    room_id: str | None,
+    turn_id: str,
+    item_id: str,
+    revision: int,
+) -> str:
+    """What the trigger sends for a step, for a writer that announces it itself."""
+    return json.dumps(
+        {
+            "table": "session_activity_items",
+            "key": {
+                "tenant_id": tenant_id,
+                "agent_id": agent_id,
+                "session_id": session_id,
+                "room_id": room_id,
+                "key": turn_id,
+                "item_id": item_id,
+                "revision": revision,
+            },
+        },
+        separators=(",", ":"),
+    )

@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.gateway.auth import SECOND_WORKSPACE_REFUSAL
 from tests.switch_core.gateway.role_matrix.harness import (
     Persona,
     build_gateway,
@@ -176,8 +177,13 @@ async def test_a_name_in_any_script_is_kept(
 ) -> None:
     status, text = await _ask(session_factory, route, "Équipe 東京 فريق עברית 🚀")
     # 418 is the matrix's stand-in for a workspace's provisioning, reached
-    # only once the body is taken.
-    assert status < 300 or (route in WORKSPACE_AND_ORGANIZATION and status == 418), text
+    # only once the body is taken; so is the refusal of an organization's
+    # second workspace.
+    assert (
+        status < 300
+        or (route in WORKSPACE_AND_ORGANIZATION and status == 418)
+        or (route == "create a workspace" and SECOND_WORKSPACE_REFUSAL in text)
+    ), text
 
 
 @pytest.mark.parametrize("route", WORKSPACE_AND_ORGANIZATION)

@@ -1,5 +1,4 @@
-import Check from "@mui/icons-material/Check";
-import ExpandMoreOutlined from "@mui/icons-material/ExpandMoreOutlined";
+import { Check, ChevronDown } from "lucide-react";
 import { Alert, Button, Menu, MenuItem, Snackbar, Typography } from "@mui/material";
 import { useEffect, useState } from "react";
 import { useAuth } from "../data/AuthContext";
@@ -75,9 +74,7 @@ export default function DevRoleSwitcher() {
         aria-expanded={open}
         onClick={(event) => setAnchor(event.currentTarget)}
         endIcon={
-          <ExpandMoreOutlined
-            sx={{ fontSize: 14, transition: "transform 150ms", transform: open ? "rotate(180deg)" : "none" }}
-          />
+          <ChevronDown size={14} style={{ transition: "transform 150ms", transform: open ? "rotate(180deg)" : "none" }} />
         }
         sx={{
           height: "auto",
@@ -133,7 +130,7 @@ export default function DevRoleSwitcher() {
                 "&:hover": { color: "text.primary" },
               }}
             >
-              <Check sx={{ fontSize: 14, opacity: active ? 1 : 0 }} />
+              <Check size={14} style={{ opacity: active ? 1 : 0 }} />
               {account.label}
             </MenuItem>
           );

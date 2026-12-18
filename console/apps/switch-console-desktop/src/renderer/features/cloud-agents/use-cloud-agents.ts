@@ -1,3 +1,4 @@
+import { machinesPollMs } from '@switch-console/chat-ui/model/cloud-update';
 import { useQuery } from '@tanstack/react-query';
 import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
@@ -23,13 +24,15 @@ function serverNotSignedIn(serverId: string | null): boolean {
  * its session changes, which is when it may have gained them.
  */
 export function useCloudMachines(serverId: string | null) {
-  const signedOut = serverNotSignedIn(serverId);
+  const signedOut = serverId !== null && serverNotSignedIn(serverId);
   const user = serverId === null ? null : (switchServersStore.statusFor(serverId)?.user ?? null);
   return useQuery({
     queryKey: [CLOUD_MACHINES_KEY, serverId, user?.id ?? null],
     queryFn: () => rpc.switchServers.cloudMachines(serverId!),
     enabled: serverId !== null && !signedOut,
-    refetchInterval: (query) => (query.state.data === null ? false : 5000),
+    // Read more often while an update is under way, so each step shows as it happens.
+    refetchInterval: (query) =>
+      query.state.data === null ? false : machinesPollMs(query.state.data, 5000),
     retry: false,
   });
 }

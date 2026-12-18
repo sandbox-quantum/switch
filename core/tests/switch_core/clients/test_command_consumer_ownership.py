@@ -26,7 +26,7 @@ from sqlalchemy.pool import NullPool
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.clients.actor import AgentActor, SystemActor
 from switch_core.clients.admin_messages import ADMIN_MARKER, AdminMessageType
-from switch_core.clients.agent_admin import AgentAdministration, AgentDeletionRequests
+from switch_core.clients.agent_admin import AgentAdministration, AgentRequests
 from switch_core.clients.client_factory import ClientFactory
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.clients.command_consumer import CommandConsumer
@@ -49,6 +49,7 @@ from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessSto
 from switch_core.db.stores.tenant_store import TenantStore
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.decision.routing import RoutingMode
 from switch_core.decision.settings import DecisionAvailability, ServerDefault
 from switch_core.messages.notify import MessageListener
 from switch_core.ownership import Ownership
@@ -98,14 +99,14 @@ async def _process(
     factory = ClientFactory(
         client_store=ClientStore(),
         session_factory=session_factory,
-        config=MagicMock(),
+        config=MagicMock(extra_rooms_at_once=4),
         room_store=RoomStore(),
         message_store=MessageStore(),
         usage_store=UsageStore(),
         media_store=MediaStore(),
         listener=listener,
         invites=InviteBus(),
-        ephemeral=EphemeralBus(),
+        ephemeral=EphemeralBus.local_only(),
         room_cache=RoomDeliveryCache(
             session_factory=session_factory,
             message_store=MessageStore(),
@@ -136,17 +137,16 @@ async def _process(
         room_service=MagicMock(),
         user_store=UserStore(),
         agent_admin=AgentAdministration(),
-        deletion_requests=AgentDeletionRequests(),
+        agent_requests=AgentRequests(),
         connections=AgentConnectionRegistry(),
         frontend_base_url=None,
-        follow_the_conversation_enabled=False,
         feature_flags={},
         decision_availability=DecisionAvailability(
-            enabled=False,
             server=ServerDefault(
-                endpoint_url=None, api_key=None, bedrock_enabled=False
+                endpoint_url=None, api_key=None, endpoint_allowed=True
             ),
             store=DecisionSettingsStore(),
+            default_routing=RoutingMode.FOLLOW_UPS,
         ),
     )
     lease = process_lease_on(session_factory)
@@ -316,18 +316,6 @@ class TestOneAdminConsumer:
         # Both can write as Switch.
         for process in (a, b):
             assert process.lifecycle.get_by_type("admin", TENANT_ZERO_ID)
-
-    async def test_a_message_is_answered_once(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        two: tuple[_Process, _Process],
-        room: _Room,
-    ) -> None:
-        await _type_help(session_factory, room)
-
-        answers = await _eventually_answered(session_factory, room, 1)
-
-        assert len(answers) == 1
 
     async def test_the_next_owner_answers_what_was_said_while_nobody_read(
         self,

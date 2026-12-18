@@ -7,18 +7,27 @@ import {
 import { RenameAgentModal } from '@renderer/features/agent-identity/rename-agent-modal';
 import { RenameChatModal } from '@renderer/features/chats/components/chat-modals';
 import { CommandPaletteModal } from '@renderer/features/command-palette/command-palette-modal';
+import { AccountChangedDialog } from '@renderer/features/connectors/account-changed-dialog';
 import { ConnectServiceModal } from '@renderer/features/connectors/connect-service-modal';
+import {
+  AddCustomConnectorDialog,
+  EditCustomConnectorDialog,
+  RemoveCustomConnectorDialog,
+} from '@renderer/features/connectors/custom-connector-dialogs';
 import { DisconnectServiceDialog } from '@renderer/features/connectors/disconnect-dialog';
+import { FixGitHubAccessDialog } from '@renderer/features/connectors/fix-github-access-dialog';
 import {
   DeleteLibraryItemModal,
   NewLibraryItemModal,
 } from '@renderer/features/library/library-modals';
 import { ReferenceTypeModal } from '@renderer/features/library/reference-types';
+import { AttachSkillModal } from '@renderer/features/library/skill-attach-dialog';
 import { AddAgentModal } from '@renderer/features/locations/components/add-agent-modal/add-agent-modal';
 import { DeleteAgentModal } from '@renderer/features/locations/components/delete-agent-modal';
 import { ResetAgentModal } from '@renderer/features/locations/components/reset-agent-modal';
 import { AddMachineModal } from '@renderer/features/machines/add-machine-modal';
-import { MoveAgentModal } from '@renderer/features/machines/move-agent-modal';
+import { AgentPlacementModal } from '@renderer/features/machines/agent-placement-modal';
+import { DeviceConsentModal } from '@renderer/features/machines/device-consent-modal';
 import { RenameMachineModal } from '@renderer/features/machines/rename-machine-modal';
 import { AddHostModal } from '@renderer/features/remote-hosts/add-host-modal';
 import { RemoveAgentConfigModal } from '@renderer/features/remote-hosts/remove-agent-config-modal';
@@ -38,6 +47,7 @@ import { CreateRoomModal } from '@renderer/features/switch-servers/CreateRoomMod
 import { DeleteAccountModal } from '@renderer/features/switch-servers/delete-account-modal';
 import { DeleteServerModal } from '@renderer/features/switch-servers/DeleteServerModal';
 import { DisconnectMessagingAppModal } from '@renderer/features/switch-servers/DisconnectMessagingAppModal';
+import { LeaveOrganizationModal } from '@renderer/features/switch-servers/leave-organization-modal';
 import { RenameServerModal } from '@renderer/features/switch-servers/RenameServerModal';
 import { ReplaceTokenModal } from '@renderer/features/switch-servers/ReplaceTokenModal';
 import { RequireLinkConfirmationModal } from '@renderer/features/switch-servers/RequireLinkConfirmationModal';
@@ -79,7 +89,8 @@ export const modalRegistry = {
   sessionModal: createModal(CreateSessionModal, { dismissOnOutsideClick: false }),
   addAgentModal: createModal(AddAgentModal, { size: 'lg', dismissOnOutsideClick: false }),
   addMachineModal: createModal(AddMachineModal, { size: 'lg' }),
-  moveAgentModal: createModal(MoveAgentModal, { size: 'md' }),
+  agentPlacementModal: createModal(AgentPlacementModal, { size: 'md' }),
+  deviceConsentModal: createModal(DeviceConsentModal, { size: 'md', dismissOnOutsideClick: false }),
   renameMachineModal: createModal(RenameMachineModal, {
     size: 'sm',
     dismissOnOutsideClick: false,
@@ -92,6 +103,7 @@ export const modalRegistry = {
     dismissOnOutsideClick: false,
   }),
   deleteLibraryItemModal: createModal(DeleteLibraryItemModal, { size: 'sm' }),
+  attachSkillModal: createModal(AttachSkillModal, { size: 'sm', dismissOnOutsideClick: false }),
   referenceTypeModal: createModal(ReferenceTypeModal, {
     size: 'md',
     dismissOnOutsideClick: false,
@@ -125,6 +137,10 @@ export const modalRegistry = {
   }),
   deleteServerModal: createModal(DeleteServerModal, { size: 'sm' }),
   deleteAccountModal: createModal(DeleteAccountModal, { size: 'sm', dismissOnOutsideClick: false }),
+  leaveOrganizationModal: createModal(LeaveOrganizationModal, {
+    size: 'sm',
+    dismissOnOutsideClick: false,
+  }),
   createRoomModal: createModal(CreateRoomModal, { size: 'lg', dismissOnOutsideClick: false }),
   connectMessagingAppModal: createModal(ConnectMessagingAppModal, {
     size: 'md',
@@ -133,6 +149,17 @@ export const modalRegistry = {
   connectChatModal: createModal(ConnectChatModal, { size: 'md' }),
   connectServiceModal: createModal(ConnectServiceModal, { size: 'md' }),
   disconnectServiceModal: createModal(DisconnectServiceDialog, { size: 'sm' }),
+  addCustomConnectorModal: createModal(AddCustomConnectorDialog, {
+    size: 'md',
+    dismissOnOutsideClick: false,
+  }),
+  editCustomConnectorModal: createModal(EditCustomConnectorDialog, {
+    size: 'md',
+    dismissOnOutsideClick: false,
+  }),
+  removeCustomConnectorModal: createModal(RemoveCustomConnectorDialog, { size: 'sm' }),
+  fixGitHubAccessModal: createModal(FixGitHubAccessDialog, { size: 'md' }),
+  accountChangedModal: createModal(AccountChangedDialog, { size: 'md' }),
   connectorAppSetupModal: createModal(ConnectorAppSetupDialog, {
     size: 'md',
     dismissOnOutsideClick: false,

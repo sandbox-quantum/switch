@@ -24,6 +24,8 @@ import asyncio
 import json
 import logging
 import sys
+import time
+import uuid
 from collections.abc import Awaitable, Callable
 
 from sqlalchemy import func, select
@@ -32,7 +34,11 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
 from switch_core.config import SwitchConfig
-from switch_core.db.engine import create_engine_from_config, create_session_factory
+from switch_core.db.engine import (
+    connection_name,
+    create_engine_from_config,
+    create_session_factory,
+)
 from switch_core.db.models import User, agent_event_boot_sequence
 from switch_core.db.runtime_role import RuntimeRoleError, verify_restricted_role
 from switch_core.db.stores.agent_session_store import AgentSessionStore
@@ -47,9 +53,13 @@ from switch_core.db.stores.reference_store import ReferenceStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.tenant_lookup import all_tenant_ids
+from switch_core.decision.gate import DecisionGate
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
+from switch_core.delivery.fan_out import FanOutLimits
+from switch_core.delivery.media_limits import MediaLimits
 from switch_core.delivery.recipient import RecipientServices
 from switch_core.delivery.router import MessageRouter
+from switch_core.delivery.send_limits import SendLimits
 from switch_core.provisioning.postgres import PostgresProvisioning
 from switch_core.room_moderation import (
     AccountRemoval,
@@ -147,7 +157,7 @@ async def _router(
     async with engine.begin() as connection:
         event_boot = await connection.scalar(agent_event_boot_sequence.next_value())
     telemetry, _, telemetry_http = await build_telemetry(
-        config, factory, switch_core_version()
+        config, factory, switch_core_version(), keeps_deployment_state=False
     )
     message_store = MessageStore()
     room_store = RoomStore()
@@ -176,7 +186,9 @@ async def _router(
             message_telemetry=MessageTelemetry(
                 telemetry=telemetry, session_factory=factory
             ),
+            telemetry=telemetry,
             announcer=None,
+            feature_flags=config.feature_flags,
         ),
         message_store=message_store,
         client_store=ClientStore(),
@@ -189,7 +201,11 @@ async def _router(
             room_role_store=room_role_store,
         ),
         decisions=None,
+        decision_gate=DecisionGate.from_config(config),
         decision_max_age_seconds=config.decision_pending_max_age_seconds,
+        send_limits=SendLimits.from_config(config, clock=time.monotonic),
+        media_limits=MediaLimits.from_config(config, clock=time.monotonic),
+        fan_out=FanOutLimits.from_config(config),
     )
 
     async def close() -> None:
@@ -277,7 +293,9 @@ async def remove(
 
 
 async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
-    engine = create_engine_from_config(config)
+    engine = create_engine_from_config(
+        config, connection_name(f"room-moderation-{uuid.uuid4().hex[:8]}", "pool")
+    )
     try:
         # Every write here is scoped to the workspace by its session, so on a
         # connection the tenant policies do not bind it would not be.

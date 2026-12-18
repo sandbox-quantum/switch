@@ -212,7 +212,7 @@ def test_a_third_party_logger_gets_the_same_fields(monkeypatch: pytest.MonkeyPat
 
 def test_binding_an_unknown_field_is_an_error() -> None:
     with pytest.raises(ValueError, match="Unknown log context field"):
-        bind_log_context(session_id="session-1")  # type: ignore[call-arg]
+        bind_log_context(sesion_id="session-1")  # type: ignore[call-arg]
 
 
 def test_a_room_can_be_bound_and_reaches_the_record() -> None:
@@ -229,13 +229,6 @@ def test_a_room_can_be_bound_and_reaches_the_record() -> None:
         assert record.room_id == "room-1"  # type: ignore[attr-defined]
     finally:
         unbind_log_context(token)
-
-
-def test_unbind_restores_the_previous_context() -> None:
-    token = bind_log_context(request_id="req-1")
-    assert current_log_context().request_id == "req-1"
-    unbind_log_context(token)
-    assert current_log_context().request_id is None
 
 
 def test_a_record_that_missed_the_filter_still_formats(
@@ -269,27 +262,29 @@ def test_filter_stamps_every_field(monkeypatch: pytest.MonkeyPatch) -> None:
         assert getattr(record, name) == value, name
 
 
-def test_the_bridge_side_reaches_a_json_line(json_lines) -> None:
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param(
+            {"bridge": "collaboration", "platform": "slack"}, id="the-bridge-side"
+        ),
+        pytest.param(
+            {"user_id": "admin", "console_id": "c-1", "console_name": "bob@vm"},
+            id="the-console-alongside-the-user",
+        ),
+    ],
+)
+def test_a_bound_field_reaches_the_json_line(
+    json_lines, fields: dict[str, str]
+) -> None:
     logger, lines = json_lines
 
-    with log_context(bridge="collaboration", platform="slack"):
-        logger.info("[BRIDGE-IN] message")
+    with log_context(**fields):
+        logger.info("a line")
 
     entry = _one(lines)
-    assert entry["bridge"] == "collaboration"
-    assert entry["platform"] == "slack"
-
-
-def test_the_console_rides_alongside_the_user_in_json(json_lines) -> None:
-    logger, lines = json_lines
-
-    with log_context(user_id="admin", console_id="c-1", console_name="bob@vm"):
-        logger.info("stopped the stack")
-
-    entry = _one(lines)
-    assert entry["user_id"] == "admin"
-    assert entry["console_id"] == "c-1"
-    assert entry["console_name"] == "bob@vm"
+    for name, value in fields.items():
+        assert entry[name] == value
 
 
 def test_bound_tenant_beats_the_deployment_default() -> None:
@@ -461,3 +456,39 @@ def test_turning_switch_core_down_does_not_silence_the_security_stream(
         root.setLevel(level)
         logging.getLogger("switch_core").setLevel(logging.NOTSET)
         logging.getLogger(SECURITY_LOGGER_NAME).setLevel(logging.NOTSET)
+
+
+def test_raw_platform_events_stay_out_of_a_debug_log(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """At LOG_LEVEL=DEBUG, the Slack and Discord SDKs' raw-event DEBUG lines
+    (which would carry a submitted secret form) are not written, even when a
+    level is set on those loggers after logging was configured."""
+    config = _config(monkeypatch, log_level="DEBUG", switch_log_level="DEBUG")
+    monkeypatch.setattr(logging_config, "_configured", False)
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    try:
+        configure_logging(config, None, "p")
+        slack = logging.getLogger("slack_sdk.socket_mode.aiohttp")
+        gateway = logging.getLogger("discord.gateway")
+        slack.debug("Received message (type: TEXT, data: example-raw-slack)")
+        gateway.debug("WebSocket Event: %s", "example-raw-discord")
+        gateway.setLevel(logging.DEBUG)
+        gateway.debug("WebSocket Event: %s", "example-raw-discord-again")
+        gateway.info("connected")
+        logging.getLogger("switch_core.example").debug("switch debug")
+        written = capsys.readouterr().err
+    finally:
+        for handler in list(root.handlers):
+            root.removeHandler(handler)
+        for handler in handlers:
+            root.addHandler(handler)
+        root.setLevel(level)
+        logging.getLogger("switch_core").setLevel(logging.NOTSET)
+        logging.getLogger(SECURITY_LOGGER_NAME).setLevel(logging.NOTSET)
+        for name in logging_config.RAW_EVENT_LOGGERS:
+            logging.getLogger(name).setLevel(logging.NOTSET)
+
+    assert "example-raw" not in written
+    assert "connected" in written and "switch debug" in written

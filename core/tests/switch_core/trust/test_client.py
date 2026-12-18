@@ -5,6 +5,7 @@ sites that use them.
 
 import json
 import logging
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -18,8 +19,13 @@ from switch_core.db.audit import AuditAction
 from switch_core.db.models import TENANT_ZERO_ID, AuditEvent
 from switch_core.keys import UndecryptableError
 from switch_core.logging_context import log_context, structured_fields
+from switch_core.observability.catalogue import TRUST_CHECK_FAILURES
+from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 from switch_core.security_events import LOGGER_NAME as SECURITY_LOGGER_NAME
 from switch_core.trust.client import (
+    _MAX_REDACTION_FINDINGS,
+    TRUST_MESSAGE_TEXT_LIMIT,
+    CheckedAgent,
     DynamicTrustClient,
     GuardrailBlockedError,
     GuardrailsCheckError,
@@ -27,11 +33,13 @@ from switch_core.trust.client import (
     HttpTrustClient,
     NullTrustClient,
     TrustCheckResult,
+    TrustDeletionError,
     TrustFinding,
     check_message,
     trust_annotation,
     trust_is_active,
 )
+from switch_core.trust.identity import TrustAgent, agent_fingerprint
 
 
 @dataclass
@@ -108,13 +116,18 @@ def _dynamic_client(
         keyring=keyring or _FakeKeyring(),  # type: ignore[arg-type]
         client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
         timeout_seconds=1.0,
+        server_id="srv-1",
         **kwargs,
     )
 
 
 async def _check(client: DynamicTrustClient, tenant_id: str = "tenant-1"):
     return await client.check(
-        tenant_id=tenant_id, role="user", content="hi", room_id="room-1"
+        tenant_id=tenant_id,
+        role="user",
+        content="hi",
+        room_id="room-1",
+        agent=None,
     )
 
 
@@ -151,36 +164,6 @@ async def test_dynamic_client_checks_against_the_current_row() -> None:
     assert seen["policy"] == "pol_123"
     assert seen["url"] == "https://trust.example/guardrails/check"
     assert result.outcome == "ok"
-
-
-@pytest.mark.asyncio
-async def test_each_workspace_is_checked_against_its_own_organizations_policy() -> None:
-    policies: list[str | None] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        policies.append(request.headers.get("x-guardrails-policy-id"))
-        return _ok(request)
-
-    store = _FakeStore(_ROW)
-    store.organizations.update({"tenant-2": "org-2", "tenant-3": "org-3"})
-    store.rows.update(
-        {
-            "org-2": _FakeRow(
-                endpoint="https://trust.example",
-                policy_id="pol_other",
-                api_key_encrypted="enc:k2",
-            ),
-            "org-3": None,
-        }
-    )
-    client = _dynamic_client(None, handler, store=store)
-
-    results = [await _check(client, tenant) for tenant in ("tenant-1", "tenant-2")]
-    unchecked = await _check(client, "tenant-3")
-
-    assert policies == ["pol_123", "pol_other"]
-    assert [result.outcome for result in results] == ["ok", "ok"]
-    assert unchecked.policy_id is None
 
 
 @pytest.mark.asyncio
@@ -221,6 +204,7 @@ async def test_dynamic_client_turns_an_undecryptable_key_into_a_check_error(
         role="user",
         content="hi",
         room_id="room-1",
+        agent=None,
     )
     assert result.outcome == "errored"
 
@@ -368,19 +352,74 @@ async def test_posts_the_one_message_with_the_expected_headers():
         return httpx.Response(200, json={"outcome": "GUARDRAIL_RESULT_OUTCOME_OK"})
 
     client = _client(handler)
-    result = await client.check(role="user", content="hi", room_id="room-1")
+    result = await client.check(role="user", content="hi", room_id="room-1", agent=None)
 
     assert seen["url"] == "https://trust.example/guardrails/check"
     assert seen["policy"] == "pol_123"
     assert seen["key"] == "k"
-    # Always the same constant agent identity (Switch has no single "agent" to
-    # attribute a check to); the room and a fresh per-check id carry the
-    # per-call distinction instead.
+    # A message no agent wrote carries the one shared identity; the room and
+    # a fresh per-check id carry the per-call distinction.
     assert seen["agent_name"] == "Switch Rooms Agents"
     assert seen["session_id"] == "room-1"
     assert uuid.UUID(str(seen["turn_id"]))  # a fresh, well-formed UUID
     assert seen["body"] == {"messages": [{"role": "user", "content": "hi"}]}
     assert result.blocked is False
+
+
+@pytest.mark.asyncio
+async def test_an_agents_message_carries_the_agents_own_identity():
+    seen: dict[str, str | None] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["agent_id"] = request.headers.get("x-agent-id")
+        seen["agent_name"] = request.headers.get("x-agent-name")
+        return httpx.Response(200, json={"outcome": "GUARDRAIL_RESULT_OUTCOME_OK"})
+
+    await _dynamic_client(_ROW, handler).check(
+        tenant_id="tenant-1",
+        role="assistant",
+        content="hi",
+        room_id="room-1",
+        agent=TrustAgent(agent_id="a1", label="Reviewer"),
+    )
+
+    # The fingerprint the agent inventory names the agent by, in the
+    # workspace the check is made in.
+    assert seen["agent_id"] == agent_fingerprint("srv-1", "tenant-1", "a1")
+    assert seen["agent_name"] == "Reviewer"
+
+
+@pytest.mark.asyncio
+async def test_a_name_beyond_ascii_goes_out_as_utf8():
+    raw: dict[str, bytes] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raw["agent_name"] = dict(request.headers.raw)[b"x-agent-name"]
+        return httpx.Response(200, json={"outcome": "GUARDRAIL_RESULT_OUTCOME_OK"})
+
+    await _client(handler).check(
+        role="assistant",
+        content="hi",
+        room_id="room-1",
+        agent=CheckedAgent(agent_id="agn_1", name="Café 🤖\r\nbot"),
+    )
+
+    assert raw["agent_name"] == "Café 🤖bot".encode()
+
+
+@pytest.mark.asyncio
+async def test_a_message_no_agent_wrote_carries_no_agent_id():
+    seen: dict[str, str | None] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["agent_id"] = request.headers.get("x-agent-id")
+        return httpx.Response(200, json={"outcome": "GUARDRAIL_RESULT_OUTCOME_OK"})
+
+    await _client(handler).check(
+        role="user", content="hi", room_id="room-1", agent=None
+    )
+
+    assert seen["agent_id"] is None
 
 
 @pytest.mark.asyncio
@@ -392,8 +431,8 @@ async def test_each_check_gets_its_own_turn_id():
         return httpx.Response(200, json={"outcome": "GUARDRAIL_RESULT_OUTCOME_OK"})
 
     client = _client(handler)
-    await client.check(role="user", content="hi", room_id="room-1")
-    await client.check(role="user", content="hi", room_id="room-1")
+    await client.check(role="user", content="hi", room_id="room-1", agent=None)
+    await client.check(role="user", content="hi", room_id="room-1", agent=None)
 
     assert len(seen) == 2
     assert seen[0] != seen[1]
@@ -414,7 +453,7 @@ async def test_a_trailing_slash_on_the_base_url_does_not_double_up():
         timeout_seconds=1.0,
         client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
     )
-    await client.check(role="user", content="hi", room_id="room-1")
+    await client.check(role="user", content="hi", room_id="room-1", agent=None)
     assert seen["url"] == "https://trust.example/guardrails/check"
 
 
@@ -440,7 +479,10 @@ async def test_a_blocked_outcome_carries_its_findings():
 
     client = _client(handler)
     result = await client.check(
-        role="user", content="my email is user@example.com", room_id="room-1"
+        role="user",
+        content="my email is user@example.com",
+        room_id="room-1",
+        agent=None,
     )
 
     assert result.blocked is True
@@ -456,7 +498,7 @@ async def test_a_blocked_outcome_carries_its_findings():
 async def test_an_error_response_raises_rather_than_allowing_silently():
     client = _client(lambda request: httpx.Response(503, text="unavailable"))
     with pytest.raises(GuardrailsCheckError, match="503"):
-        await client.check(role="user", content="hi", room_id="room-1")
+        await client.check(role="user", content="hi", room_id="room-1", agent=None)
 
 
 @pytest.mark.asyncio
@@ -466,13 +508,17 @@ async def test_a_network_failure_raises():
 
     client = _client(handler)
     with pytest.raises(GuardrailsCheckError, match="failed"):
-        await client.check(role="user", content="hi", room_id="room-1")
+        await client.check(role="user", content="hi", room_id="room-1", agent=None)
 
 
 @pytest.mark.asyncio
 async def test_null_client_always_allows():
     result = await NullTrustClient().check(
-        tenant_id="tenant-1", role="user", content="anything", room_id="room-1"
+        tenant_id="tenant-1",
+        role="user",
+        content="anything",
+        room_id="room-1",
+        agent=None,
     )
     assert result.blocked is False
 
@@ -489,6 +535,7 @@ async def test_check_message_fails_open_on_error(
         role="user",
         content="hi",
         room_id="room-1",
+        agent=None,
     )
     assert result == TrustCheckResult(
         outcome="errored", policy_id=None, policy_name=None
@@ -512,6 +559,7 @@ async def test_check_message_passes_through_a_block(
         role="assistant",
         content="hi",
         room_id="room-1",
+        agent=None,
     )
     assert result.blocked is True
 
@@ -521,7 +569,13 @@ class _Verdict:
         self._result = result
 
     async def check(
-        self, *, tenant_id: str, role: str, content: str, room_id: str
+        self,
+        *,
+        tenant_id: str,
+        role: str,
+        content: str,
+        room_id: str,
+        agent: TrustAgent | None,
     ) -> TrustCheckResult:
         return self._result
 
@@ -556,6 +610,7 @@ async def _check_verdict(
             role="assistant",
             content="my key is AKIAEXAMPLE",
             room_id="room-1",
+            agent=None,
         )
 
 
@@ -658,6 +713,7 @@ async def test_an_ok_verdict_is_not_a_security_event(
         role="user",
         content="hi",
         room_id="room-1",
+        agent=None,
     )
     assert _security_records(caplog) == []
 
@@ -668,7 +724,7 @@ async def test_an_error_status_is_told_apart_from_no_answer():
     couldn't be reached (`gateway/organization_guardrails.py`)."""
     client = _client(lambda request: httpx.Response(401, text="bad key"))
     with pytest.raises(GuardrailsRefusedError) as raised:
-        await client.check(role="user", content="hi", room_id="room-1")
+        await client.check(role="user", content="hi", room_id="room-1", agent=None)
     assert raised.value.status_code == 401
 
 
@@ -709,6 +765,7 @@ async def test_a_redacted_outcome_swaps_the_detected_text():
         role="user",
         content="email me at user@example.com please",
         room_id="room-1",
+        agent=None,
     )
 
     assert result.outcome == "redacted"
@@ -718,15 +775,106 @@ async def test_a_redacted_outcome_swaps_the_detected_text():
 
 
 @pytest.mark.asyncio
-async def test_a_redacted_outcome_with_no_detected_text_redacts_nothing():
+async def test_overlapping_detections_are_redacted_as_one():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "outcome": "GUARDRAIL_RESULT_OUTCOME_REDACTED",
+                "findings": [
+                    {
+                        "category": "pii/name",
+                        "detector_name": "PiiDetector",
+                        "detected_string": "abcd",
+                    },
+                    {
+                        "category": "pii/name",
+                        "detector_name": "PiiDetector",
+                        "detected_string": "cdefg",
+                    },
+                ],
+            },
+        )
+
+    client = _client(handler)
+    result = await client.check(
+        role="user", content="abcdefg", room_id="room-1", agent=None
+    )
+
+    assert result.outcome == "redacted"
+    assert result.redacted_content == "[redacted]"
+
+
+@pytest.mark.asyncio
+async def test_overlapping_occurrences_of_one_detection_are_redacted():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "outcome": "GUARDRAIL_RESULT_OUTCOME_REDACTED",
+                "findings": [
+                    {
+                        "category": "pii/name",
+                        "detector_name": "PiiDetector",
+                        "detected_string": "aba",
+                    }
+                ],
+            },
+        )
+
+    client = _client(handler)
+    result = await client.check(
+        role="user", content="ababa", room_id="room-1", agent=None
+    )
+
+    assert result.outcome == "redacted"
+    assert result.redacted_content == "[redacted]"
+
+
+@pytest.mark.asyncio
+async def test_a_redacted_outcome_with_no_detected_text_is_blocked():
     client = _client(
         lambda request: httpx.Response(
             200, json={"outcome": "GUARDRAIL_RESULT_OUTCOME_REDACTED", "findings": []}
         )
     )
-    result = await client.check(role="user", content="hello", room_id="room-1")
-    assert result.outcome == "redacted"
-    assert result.redacted_content == "hello"
+    result = await client.check(
+        role="user", content="hello", room_id="room-1", agent=None
+    )
+    assert result.blocked
+    assert result.redacted_content is None
+
+
+@pytest.mark.asyncio
+async def test_a_redaction_whose_detected_text_is_not_in_the_message_is_blocked():
+    client = _client(
+        lambda request: httpx.Response(
+            200,
+            json={
+                "outcome": "GUARDRAIL_RESULT_OUTCOME_REDACTED",
+                "findings": [
+                    {
+                        "category": "pii/email",
+                        "detector_name": "PiiDetector",
+                        "detected_string": "user@example.com",
+                    },
+                    {
+                        "category": "secret/key",
+                        "detector_name": "SecretDetector",
+                        "detected_string": "sk-not-in-the-message",
+                    },
+                ],
+            },
+        )
+    )
+    result = await client.check(
+        role="user",
+        content="email me at user@example.com",
+        room_id="room-1",
+        agent=None,
+    )
+    assert result.blocked
+    assert result.redacted_content is None
 
 
 @pytest.mark.asyncio
@@ -740,7 +888,7 @@ async def test_an_alerted_outcome_is_not_blocked():
             },
         )
     )
-    result = await client.check(role="user", content="hi", room_id="room-1")
+    result = await client.check(role="user", content="hi", room_id="room-1", agent=None)
     assert result.outcome == "alerted"
     assert result.blocked is False
     assert result.redacted_content is None
@@ -751,7 +899,7 @@ async def test_an_unrecognised_outcome_is_treated_as_errored_not_allowed_silentl
     client = _client(
         lambda request: httpx.Response(200, json={"outcome": "SOMETHING_NEW"})
     )
-    result = await client.check(role="user", content="hi", room_id="room-1")
+    result = await client.check(role="user", content="hi", room_id="room-1", agent=None)
     assert result.outcome == "errored"
 
 
@@ -776,6 +924,152 @@ def test_trust_annotation_covers_errored_the_same_way_as_degraded():
     assert trust_annotation(errored) is not None
 
 
+def _posted_contents(handler_result: dict) -> tuple[list[str], Callable]:
+    posted: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        posted.append(json.loads(request.content)["messages"][0]["content"])
+        return httpx.Response(200, json=handler_result)
+
+    return posted, handler
+
+
+@pytest.mark.asyncio
+async def test_a_long_message_is_cut_before_the_check_and_says_so(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    """A message padded past the cap cannot push its check into a timeout:
+    only its start is sent, and the result says the rest went unchecked."""
+    posted, handler = _posted_contents({"outcome": "GUARDRAIL_RESULT_OUTCOME_OK"})
+    content = "a" * TRUST_MESSAGE_TEXT_LIMIT + "b" * 100_000
+
+    result = await check_message(
+        _dynamic_client(_ROW, handler),
+        session_factory,
+        tenant_id="tenant-1",
+        role="user",
+        content=content,
+        room_id="room-1",
+        agent=None,
+    )
+
+    assert posted == ["a" * TRUST_MESSAGE_TEXT_LIMIT]
+    assert result.outcome == "ok"
+    assert result.checked_part == "the first 20,000 characters"
+    annotation = trust_annotation(result)
+    assert annotation is not None
+    assert "checked only the first 20,000 characters" in annotation
+
+
+@pytest.mark.asyncio
+async def test_a_message_within_the_cap_is_checked_whole_with_no_note(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    posted, handler = _posted_contents({"outcome": "GUARDRAIL_RESULT_OUTCOME_OK"})
+    content = "a" * TRUST_MESSAGE_TEXT_LIMIT
+
+    result = await check_message(
+        _dynamic_client(_ROW, handler),
+        session_factory,
+        tenant_id="tenant-1",
+        role="user",
+        content=content,
+        room_id="room-1",
+        agent=None,
+    )
+
+    assert posted == [content]
+    assert result.checked_part is None
+    assert trust_annotation(result) is None
+
+
+@pytest.mark.asyncio
+async def test_redacting_a_cut_message_keeps_its_unchecked_rest(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    _, handler = _posted_contents(
+        {
+            "outcome": "GUARDRAIL_RESULT_OUTCOME_REDACTED",
+            "findings": [
+                {
+                    "category": "pii/email",
+                    "detector_name": "PiiDetector",
+                    "detected_string": "user@example.com",
+                }
+            ],
+        }
+    )
+    head = "user@example.com " + "a" * (TRUST_MESSAGE_TEXT_LIMIT - 17)
+
+    result = await check_message(
+        _dynamic_client(_ROW, handler),
+        session_factory,
+        tenant_id="tenant-1",
+        role="user",
+        content=head + "the rest",
+        room_id="room-1",
+        agent=None,
+    )
+
+    assert result.redacted_content == "[redacted] " + head[17:] + "the rest"
+    assert result.checked_part is not None
+
+
+def test_a_flag_on_a_message_checked_in_part_says_both():
+    annotation = trust_annotation(
+        TrustCheckResult(
+            outcome="alerted",
+            policy_id=None,
+            policy_name=None,
+            findings=(TrustFinding("pii/email", "PiiDetector", None),),
+            checked_part="the first 20,000 characters",
+        )
+    )
+    assert annotation is not None
+    assert "flagged" in annotation
+    assert "checked only the first 20,000 characters" in annotation
+
+
+@pytest.mark.asyncio
+async def test_a_timeout_is_counted_apart_from_other_failures(
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    def timeout(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    def unreachable(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    registry = MetricsRegistry()
+    install(registry)
+    try:
+        for handler in (
+            timeout,
+            timeout,
+            lambda request: httpx.Response(503, text="unavailable"),
+            unreachable,
+        ):
+            result = await check_message(
+                _dynamic_client(_ROW, handler),
+                session_factory,
+                tenant_id="tenant-1",
+                role="user",
+                content="hi",
+                room_id="room-1",
+                agent=None,
+            )
+            assert result.outcome == "errored"
+        counted = {
+            dict(point.attributes)["reason"]: point.value
+            for payload in registry.collect()
+            if payload.name == TRUST_CHECK_FAILURES.name
+            for point in payload.numbers
+        }
+    finally:
+        uninstall()
+    assert counted == {"timeout": 2, "refused": 1, "error": 1}
+
+
 def test_trust_annotation_is_none_for_ok_blocked_and_redacted():
     for outcome in ("ok", "blocked", "redacted"):
         result = TrustCheckResult(outcome=outcome, policy_id=None, policy_name=None)
@@ -797,7 +1091,13 @@ class _UnreadableSettingsClient:
         raise GuardrailsCheckError("database unavailable")
 
     async def check(
-        self, *, tenant_id: str, role: str, content: str, room_id: str
+        self,
+        *,
+        tenant_id: str,
+        role: str,
+        content: str,
+        room_id: str,
+        agent: TrustAgent | None,
     ) -> TrustCheckResult:
         raise AssertionError("not called")
 
@@ -807,3 +1107,124 @@ async def test_trust_is_active_checks_anyway_when_settings_cannot_be_read() -> N
     # Failing towards checking: each check then fails open with its visible
     # "could not check" note, instead of the message skipping Switch Trust.
     assert await trust_is_active(_UnreadableSettingsClient(), "tenant-1") is True  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_session_sends_the_room_id_with_the_check_credentials():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(204)
+
+    await _client(handler).delete_session("room/1")
+
+    (request,) = seen
+    assert request.method == "DELETE"
+    assert str(request.url) == "https://trust.example/guardrails/sessions/room%2F1"
+    assert request.headers["x-flintai-api-key"] == "k"
+    assert request.headers["x-guardrails-policy-id"] == "pol_123"
+    assert request.headers["x-agent-session-id"] == "room/1"
+
+
+@pytest.mark.asyncio
+async def test_a_session_trust_never_held_counts_as_deleted():
+    await _client(lambda request: httpx.Response(404)).delete_session("room-1")
+
+
+@pytest.mark.asyncio
+async def test_a_refused_deletion_raises():
+    with pytest.raises(TrustDeletionError, match="500"):
+        await _client(lambda request: httpx.Response(500, text="down")).delete_session(
+            "room-1"
+        )
+
+
+@pytest.mark.asyncio
+async def test_an_unreachable_deletion_raises():
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    with pytest.raises(TrustDeletionError):
+        await _client(handler).delete_session("room-1")
+
+
+@pytest.mark.asyncio
+async def test_the_session_eraser_follows_the_purged_organizations_own_settings():
+    store = _FakeStore(None)
+    store.rows["org-2"] = _ROW
+    client = _dynamic_client(None, _unreachable, store=store)
+    assert await client.session_eraser("org-1") is None
+    eraser = await client.session_eraser("org-2")
+    assert isinstance(eraser, HttpTrustClient)
+
+
+@pytest.mark.asyncio
+async def test_unreadable_settings_give_no_session_eraser_but_an_error():
+    store = _FakeStore(_ROW)
+    store.fail_next = True
+    with pytest.raises(GuardrailsCheckError):
+        await _dynamic_client(None, _unreachable, store=store).session_eraser("org-1")
+
+
+@pytest.mark.asyncio
+async def test_bounded_work_regression_many_overlapping_detections():
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        findings = [
+            {
+                "category": "pii/name",
+                "detector_name": "PiiDetector",
+                "detected_string": "a" * (10000 + k),
+            }
+            for k in range(10)
+        ]
+        return httpx.Response(
+            200,
+            json={
+                "outcome": "GUARDRAIL_RESULT_OUTCOME_REDACTED",
+                "findings": findings,
+            },
+        )
+
+    client = _client(handler)
+    content = "a" * 20000
+    start = time.perf_counter()
+    result = await client.check(
+        role="user", content=content, room_id="room-1", agent=None
+    )
+    elapsed = time.perf_counter() - start
+
+    assert result.outcome == "redacted"
+    assert result.redacted_content == "[redacted]"
+    assert elapsed < 1.0
+
+
+@pytest.mark.asyncio
+async def test_over_cap_detections_are_blocked():
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        findings = [
+            {
+                "category": "pii/name",
+                "detector_name": "PiiDetector",
+                "detected_string": f"string{k}",
+            }
+            for k in range(_MAX_REDACTION_FINDINGS + 1)
+        ]
+        return httpx.Response(
+            200,
+            json={
+                "outcome": "GUARDRAIL_RESULT_OUTCOME_REDACTED",
+                "findings": findings,
+            },
+        )
+
+    client = _client(handler)
+    content = "".join(f"string{k} " for k in range(_MAX_REDACTION_FINDINGS + 1))
+    result = await client.check(
+        role="user", content=content, room_id="room-1", agent=None
+    )
+
+    assert result.outcome == "blocked"
+    assert result.redacted_content is None

@@ -11,6 +11,7 @@ import { labelFromName } from "./RenameAgentDialog";
 vi.mock("react-router", () => ({
   useNavigate: () => vi.fn(),
   useParams: () => ({ agentId: "a1" }),
+  useSearchParams: () => [new URLSearchParams()],
 }));
 
 vi.mock("../../data/AuthContext", () => ({
@@ -27,9 +28,14 @@ vi.mock("../../data/api", async (importOriginal) => {
   return { ...actual, renameAgent: vi.fn() };
 });
 
+vi.mock("../../data/useManagedAgent", () => ({
+  useManagedAgent: () => ({ data: null, loading: false, error: null, refetch: vi.fn() }),
+}));
+
 // The page's other sections fetch on their own; they are not under test here.
-vi.mock("./AddressingPolicySection", () => ({ default: () => null }));
+vi.mock("./AgentAddressingSetting", () => ({ default: () => null }));
 vi.mock("./AgentManagementSection", () => ({ default: () => null }));
+vi.mock("./AgentSkillsSection", () => ({ default: () => null }));
 vi.mock("./ServiceAccessSection", () => ({ default: () => null }));
 
 describe("labelFromName", () => {
@@ -72,6 +78,7 @@ const agent: AgentDetail = {
   can_rename: true,
   can_edit_options: true,
   can_transfer: true,
+  can_delete: true,
   transfer_blocked_reason: null,
   suspension: null,
   can_change_manage_agents: true,

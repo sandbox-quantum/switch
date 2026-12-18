@@ -51,6 +51,7 @@ from switch_core.bridges.collaboration.teams.shared_app import (
     TeamsSharedApp,
     client_state_for,
 )
+from switch_core.outbound import OutboundPolicy
 
 ORG = "aaaaaaaa-0000-0000-0000-000000000001"
 OTHER_ORG = "bbbbbbbb-0000-0000-0000-000000000002"
@@ -174,7 +175,8 @@ async def test_a_shared_bridge_has_no_credentials_of_its_own_to_verify() -> None
     """Whether the organisation approved the app is proved by the install, not
     by a secret this bridge never carries."""
     await TeamsAdapter.verify_credentials(
-        {"event_delivery": "shared", "tenant_id": ORG}
+        {"event_delivery": "shared", "tenant_id": ORG},
+        outbound_policy=OutboundPolicy.parse(""),
     )
 
 
@@ -183,6 +185,11 @@ def test_only_the_default_team_is_editable_on_a_shared_bridge() -> None:
         frozenset({"team_id"})
     )
     assert TeamsAdapter.editable_config_keys({"event_delivery": "own_listener"}) is None
+
+
+def test_the_no_default_team_reason_names_where_to_fix_it() -> None:
+    # The dashboard puts a button of this name beside the reason.
+    assert "Manage Microsoft Teams…" in adapter_module._NO_DEFAULT_TEAM
 
 
 def test_a_connection_with_no_default_team_cannot_create_a_channel_yet() -> None:
@@ -592,6 +599,17 @@ async def test_a_deeplink_for_a_channel_with_no_known_team_is_none() -> None:
     adapter = _shared_adapter()
 
     assert await adapter.channel_deeplink(CHANNEL) is None
+
+
+async def test_a_group_chat_opens_with_no_default_team() -> None:
+    """A chat's link names no team, so a connection Switch has not put in one
+    yet still links its chat rooms."""
+    adapter = _shared_adapter()
+
+    link = await adapter.channel_deeplink("19:grp@thread.v2")
+
+    assert link is not None
+    assert link.startswith("https://teams.microsoft.com/l/chat/")
 
 
 async def test_adding_people_to_a_channel_with_no_known_team_fails_them_all() -> None:
@@ -1369,11 +1387,13 @@ async def test_rotating_the_secret_remakes_subscriptions_made_under_the_old_one(
                     "id": "OLD-KEY",
                     "resource": f"teams/t/channels/{CHANNEL}/messages",
                     "notificationUrl": stale,
+                    "changeType": "created,updated,deleted",
                 },
                 {
                     "id": "CURRENT",
                     "resource": "teams/t/channels/19:other@thread.tacv2/messages",
                     "notificationUrl": current,
+                    "changeType": "created,updated,deleted",
                 },
             ]
 
@@ -1517,6 +1537,7 @@ class _SubscribingGraph:
                 "id": sub_id,
                 "resource": kwargs["resource"],
                 "notificationUrl": kwargs["notification_url"],
+                "changeType": "created,updated,deleted",
             }
         )
         return {"id": sub_id}
@@ -1570,6 +1591,7 @@ async def test_a_subscription_seen_once_listing_works_is_adopted_not_remade() ->
                 "id": "LIVE",
                 "resource": f"teams/team-1/channels/{CHANNEL}/messages",
                 "notificationUrl": adapter._me.notification_url,
+                "changeType": "created,updated,deleted",
             }
         ],
     )
@@ -1644,6 +1666,7 @@ async def test_a_notification_before_the_subscriptions_could_be_read_reads_them(
                 "id": "LIVE",
                 "resource": f"teams/team-1/channels/{CHANNEL}/messages",
                 "notificationUrl": adapter._me.notification_url,
+                "changeType": "created,updated,deleted",
             }
         ],
     )
@@ -1754,6 +1777,7 @@ async def test_a_subscription_left_in_a_team_switch_is_out_of_is_deleted() -> No
                 "id": "LEFT",
                 "resource": f"teams/team-2/channels/{CHANNEL}/messages",
                 "notificationUrl": adapter._me.notification_url,
+                "changeType": "created,updated,deleted",
             }
         ],
     )
@@ -1832,6 +1856,7 @@ async def test_leaving_the_default_team_leaves_channels_known_to_be_elsewhere() 
                 "id": "ADOPTED",
                 "resource": f"teams/team-2/channels/{adopted}/messages",
                 "notificationUrl": adapter._me.notification_url,
+                "changeType": "created,updated,deleted",
             }
         ],
     )

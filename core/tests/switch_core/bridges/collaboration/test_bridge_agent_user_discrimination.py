@@ -9,6 +9,12 @@ from switch_core.bridges.collaboration.models import (
     InboundUserJoin,
 )
 
+
+async def _not_handed_in(_msg: object) -> bool:
+    """No post is in its room yet: these tests are not about second copies."""
+    return False
+
+
 # CHOO-551: a bridged Switch agent must map to a single agent participant and
 # never spawn a duplicate "user" identity. The discriminator is "is this a
 # registered Switch agent" (by name) — so third-party bots and humans keep
@@ -61,16 +67,17 @@ def _fake_bridge(*, agents: set[str]) -> SimpleNamespace:
     async def _handle_agent_joined_channel(join: InboundAgentJoin) -> None:
         agent_joins.append(join)
 
-    async def _maybe_guide_self_mention(msg: InboundMessage, room_id: str) -> None:
+    async def _self_mention_to_buddy(msg: InboundMessage, room_id: str) -> None:
         return None
 
     return SimpleNamespace(
         _handle_text_answer=_no_text_answer,
         _repair_placeholder_username=_noop_repair,
         _is_registered_agent=_is_registered_agent,
+        _already_handed_in=_not_handed_in,
         _ensure_human_in_room=_ensure_human_in_room,
         _handle_agent_joined_channel=_handle_agent_joined_channel,
-        _maybe_guide_self_mention=_maybe_guide_self_mention,
+        _self_mention_to_buddy=_self_mention_to_buddy,
         _channel_to_room={"chan-1": ("room-uuid", "!matrix:switch.local")},
         _channel_locks={},
         ensure_calls=ensure_calls,

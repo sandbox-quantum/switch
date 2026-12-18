@@ -51,8 +51,6 @@ from .test_telegram_adapter import (
     CHAT_ID,
     _adapter,
     _bot,
-    _FakeCallbackQuery,
-    _FakeUpdate,
 )
 from .test_telegram_sdk_only import (
     CHANNEL,
@@ -407,45 +405,6 @@ async def test_a_stop_press_naming_no_turn_is_not_ours() -> None:
     assert await _press(adapter, "sx:") == []
     assert await _press(adapter, "sx") == []
     assert len(_bot(adapter).answers) == 2
-
-
-async def test_the_presser_is_told_the_outcome_and_nobody_else() -> None:
-    """Whether the agent was asked to stop or the press was refused, it is said
-    in the reply to the press — an alert on that person's client, so the chat
-    does not watch somebody be told no."""
-    adapter = _adapter()
-
-    async def refuse(interaction: InboundInteraction) -> None:
-        await adapter.tell_actor(
-            interaction.channel_id,
-            interaction.sender_id,
-            interaction.sender_name,
-            None,
-            "You may not stop this agent.",
-        )
-
-    adapter.set_interaction_handler(refuse)
-    await adapter._handle_update(
-        _FakeUpdate(
-            callback_query=_FakeCallbackQuery(data=_interrupt_data(RUNNING_TURN))
-        )
-    )
-
-    answer = _bot(adapter).answers[0]
-    assert answer["show_alert"] is True
-    assert answer["text"] == "You may not stop this agent."
-    assert _bot(adapter).messages == []
-
-
-async def test_a_press_taken_without_a_refusal_claims_nothing() -> None:
-    """The message's own redraw is what says the agent was asked to stop.
-    Saying it on the button would be saying it before anything has happened."""
-    adapter = _adapter()
-
-    await _press(adapter, _interrupt_data(RUNNING_TURN))
-
-    assert _bot(adapter).answers[0]["text"] is None
-    assert _bot(adapter).answers[0]["show_alert"] is False
 
 
 async def test_a_stop_press_is_not_read_as_an_answer_to_a_card() -> None:

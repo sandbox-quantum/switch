@@ -16,10 +16,13 @@ auth:
   oauth:
     # Notion offers no client to configure: Core registers one itself.
     registration: dynamic
-    # Notion takes a loopback redirect on any port, so sign-ins come back to
-    # Switch Console and the server needs no public address. Its consent
-    # screen asks the person to confirm they trust that address first.
-    redirect: [loopback]
+    # Notion takes a loopback redirect on any port, so Console's sign-ins come
+    # back to it and the server needs no public address. Its consent screen
+    # asks the person to confirm they trust that address first. Sign-ins
+    # started on the web come back to Core's callback, which Notion registers
+    # beside the loopback one (measured 2026-12-07); Notion has no admin
+    # setting that limits where sign-ins return.
+    redirect: [loopback, core]
     # Notion advertises its token endpoint for revocation. Measured: a
     # revoked refresh token is refused (invalid_grant), and the access token
     # issued with it stops at once (introspection active: false, MCP 401).

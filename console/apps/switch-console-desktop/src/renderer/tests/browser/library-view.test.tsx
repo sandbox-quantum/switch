@@ -61,6 +61,9 @@ vi.mock('@renderer/lib/hooks/useTheme', () => ({
   useTheme: () => ({ effectiveTheme: 'emlight' }),
 }));
 vi.mock('@renderer/lib/hooks/use-toast', () => ({ toast: () => {} }));
+vi.mock('@renderer/lib/hooks/useFeatureFlags', () => ({
+  useFeatureFlags: () => ({ skills: false }),
+}));
 vi.mock('@renderer/features/switch-rooms/open-room', () => ({ openRoom: async () => {} }));
 vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
   workspacesStore: { idOnServerInScope: () => 'ws', serverIdFor: () => 'srv', activeId: 'ws' },
@@ -86,6 +89,7 @@ vi.mock('@renderer/features/switch-servers/switch-rooms-store', () => ({
   },
 }));
 
+import { Dialog, DialogContent } from '@switch-console/chat-ui/primitives/dialog';
 import { libraryItemView } from '@renderer/features/library/library-item-view';
 import {
   DeleteLibraryItemModal,
@@ -93,7 +97,6 @@ import {
 } from '@renderer/features/library/library-modals';
 import { libraryView } from '@renderer/features/library/library-view';
 import { ReferenceTypeModal } from '@renderer/features/library/reference-types';
-import { Dialog, DialogContent } from '@renderer/lib/ui/dialog';
 
 function item(over: Partial<LibraryItem>): LibraryItem {
   return {
@@ -104,6 +107,7 @@ function item(over: Partial<LibraryItem>): LibraryItem {
     instructions: 'Read the README',
     ownerId: 'me',
     ownerName: 'Me',
+    ownerInWorkspace: true,
     readVisibility: 'public',
     writeVisibility: 'private',
     type: 'github',
@@ -351,6 +355,13 @@ describe('the Library page', () => {
   it('calls the page Resources, as the gateway does', async () => {
     await render(libraryView.MainPanel);
     expect(container.querySelector('h1, h2')?.textContent).toBe('Resources');
+  });
+
+  it('does not mention skills where the server has them off', async () => {
+    await render(libraryView.MainPanel);
+    expect(container.textContent).toContain('References, documents, and collections');
+    expect(button('Skills')).toBeUndefined();
+    expect(container.querySelector('[aria-label*="skills"]')).toBeNull();
   });
 
   it('says so when there is nothing yet', async () => {

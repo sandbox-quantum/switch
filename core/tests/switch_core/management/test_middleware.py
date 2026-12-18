@@ -28,6 +28,8 @@ from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.keys import Keyring
 from switch_core.management import tokens
 from switch_core.management.auth import ManagementAuthenticator
+from switch_core.skill_limits import DEFAULT_SKILL_LIMITS
+from switch_core.skill_storage import SkillStorageSettings
 from switch_core.tenant_context import current_tenant_id
 from switch_core.trust.client import NullTrustClient
 from tests.db_buffer import QuietRooms
@@ -281,12 +283,31 @@ class TestWithoutManagementInstalled:
             agent_auth_cache_ttl_seconds = 1
             agent_auth_cache_max_entries = 16
             agent_open_limit = 8
+            request_max_bytes = 4 * 1024 * 1024
+            upload_max_bytes = 64 * 1024 * 1024
+            skill_limits = DEFAULT_SKILL_LIMITS
+            skill_storage_settings = SkillStorageSettings()
+            feature_flags: dict[str, bool] = {}
             keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
             oauth_issuer_url = None
             oauth_audience = None
+            quota_agents_per_user = 100
+            quota_agents_per_workspace = 500
+            quota_subagents_per_agent = 100
+            quota_rooms_per_workspace = 5000
+            quota_rooms_per_user_per_hour = 100
+            quota_api_keys_per_user = 50
+            quota_controllers_per_user = 20
+            quota_enrollment_codes_per_user = 10
             oauth_verify_issuer = True
             id_server_name = "test"
             service_connections_enabled = False
+            db_pool_size = 30
+            db_max_overflow = 10
+            agent_pool_share = 0.5
+            agent_requests_per_caller = 4
+            agent_unknown_token_lookups = 4
+            agent_open_caller_share = 0.5
 
         app, _ = create_agent_bridge_app(
             agent_store=object(),  # type: ignore[arg-type]

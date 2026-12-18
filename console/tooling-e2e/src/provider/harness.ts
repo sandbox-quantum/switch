@@ -62,13 +62,23 @@ export interface Harness {
  * `e2e-<runId><scope>-<role>` and becomes a Mattermost bot username, which caps
  * at 22 characters — so a role can be at most ten.
  */
-const ROLE_BY_AGENT_TYPE: Record<HarnessAgentType, string> = {
+export const ROLE_BY_AGENT_TYPE: Record<HarnessAgentType, string> = {
   opencode: 'opencode',
   antigravity: 'antigrav',
   cursor: 'cursor',
   'deepseek-harness': 'deepseek',
   'claude-code': 'claude',
   codex: 'codex',
+  copilot: 'copilot',
+  pi: 'pi',
+  droid: 'droid',
+  qwen: 'qwen',
+  cline: 'cline',
+  goose: 'goose',
+  junie: 'junie',
+  'mistral-vibe': 'vibe',
+  kiro: 'kiro',
+  hermes: 'hermes',
 };
 
 // "Do exactly what you are asked" is load-bearing, and so is the second
@@ -92,6 +102,16 @@ export const PROVIDER_BY_AGENT_TYPE: Record<HarnessAgentType, string> = {
   antigravity: 'antigravity',
   cursor: 'cursor',
   'deepseek-harness': 'deepseek-harness',
+  copilot: 'copilot',
+  pi: 'pi',
+  droid: 'droid',
+  qwen: 'qwen',
+  cline: 'cline',
+  goose: 'goose',
+  junie: 'junie',
+  'mistral-vibe': 'mistral-vibe',
+  kiro: 'kiro',
+  hermes: 'hermes',
 };
 
 /** How long to keep asking a controller to take the agent while it comes up. */
@@ -110,18 +130,19 @@ export const NOT_READY_CODES = new Set([
  * has not yet reported the provider installed and signed in. Any other refusal
  * is final. A refused create registers nothing, so repeating it is safe.
  */
-async function createOnController(
+export async function createOnController(
   switchClient: SwitchClient,
   env: HarnessEnv,
   name: string,
   runId: string,
-  controllerId: string
+  controllerId: string,
+  instructions: string
 ): Promise<AgentRef> {
   const provider = PROVIDER_BY_AGENT_TYPE[env.provider.agentType];
   const definition: ManagedAgentDefinition = {
     provider,
     model: provider === 'claude' ? CLAUDE_MODEL : null,
-    instructions: AGENT_INSTRUCTIONS,
+    instructions,
     // The `approval` and `interrupt` scenarios need the session to ask before
     // running a tool. Auto mode, on unless a definition says otherwise, lets
     // the provider run what it judges safe without asking.
@@ -244,7 +265,14 @@ async function buildHarness(
   let agent: AgentRef;
   let agentApiKey: string | null;
   if (controllerId !== null) {
-    agent = await createOnController(switchClient, env, agentName, runId, controllerId);
+    agent = await createOnController(
+      switchClient,
+      env,
+      agentName,
+      runId,
+      controllerId,
+      AGENT_INSTRUCTIONS
+    );
     agentApiKey = null;
   } else {
     const registered = await registerForConsole(switchClient, env, agentName, runId);

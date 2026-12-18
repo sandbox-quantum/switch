@@ -100,6 +100,9 @@ class Client:
         )
         if data is not None:
             request.add_header("Content-Type", "application/json")
+        # The gateway's Origin check passes a request with no Origin (a
+        # script's) only when it names its client.
+        request.add_header("X-Switch-Client", "seed")
         try:
             with self._opener.open(request) as response:
                 raw = response.read()

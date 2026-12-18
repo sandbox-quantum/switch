@@ -1,6 +1,4 @@
-import CloseOutlined from "@mui/icons-material/CloseOutlined";
-import FilterListOutlined from "@mui/icons-material/FilterListOutlined";
-import SearchOutlined from "@mui/icons-material/SearchOutlined";
+import { ListFilter, Search, X } from "lucide-react";
 import {
   DataGrid,
   type GridColDef,
@@ -307,7 +305,7 @@ function FilterMenuItem(props: GridColumnMenuItemProps) {
       }}
     >
       <ListItemIcon>
-        <FilterListOutlined fontSize="small" />
+        <ListFilter size={18} />
       </ListItemIcon>
       <ListItemText>Filter</ListItemText>
     </MenuItem>
@@ -350,7 +348,7 @@ export function TableEmptyState({ title, children }: { title: string; children?:
         {title}
       </Typography>
       {children && (
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           {children}
         </Typography>
       )}
@@ -451,7 +449,7 @@ export default function DataTable<T extends { id: string | number }>({
       emptyState
     ) : (
       <>
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           {noun
             ? `${yours ? "None of your" : "No"} ${noun.other} match the current filters.`
             : "Nothing matches the current filters."}
@@ -483,7 +481,7 @@ export default function DataTable<T extends { id: string | number }>({
           }
           onClick={remove}
           onDelete={remove}
-          deleteIcon={<CloseOutlined aria-hidden />}
+          deleteIcon={<X aria-hidden size="1em" />}
           sx={FILTER_CHIP_SX}
         />
       );
@@ -674,7 +672,7 @@ export default function DataTable<T extends { id: string | number }>({
                   input: {
                     startAdornment: (
                       <InputAdornment position="start">
-                        <SearchOutlined fontSize="small" />
+                        <Search size={18} />
                       </InputAdornment>
                     ),
                   },
@@ -716,12 +714,12 @@ export default function DataTable<T extends { id: string | number }>({
             },
           }}
         >
-          <Typography id={filterHeadingId} variant="overline" color="text.secondary" component="p" sx={{ px: 1 }}>
+          <Typography id={filterHeadingId} variant="overline" component="p" sx={{ color: "text.secondary", px: 1 }}>
             Filter by {pickerColumn.headerName ?? pickerColumn.field}
           </Typography>
           <Stack>
             {filterOptions(pickerColumn, rows).length === 0 && (
-              <Typography variant="body2" color="text.secondary" sx={{ px: 1, py: 0.5 }}>
+              <Typography variant="body2" sx={{ color: "text.secondary", px: 1, py: 0.5 }}>
                 Nothing to filter by yet.
               </Typography>
             )}

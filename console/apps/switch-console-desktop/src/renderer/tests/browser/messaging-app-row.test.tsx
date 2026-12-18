@@ -77,6 +77,7 @@ function bridge(patch: Partial<RemoteBridge> = {}): RemoteBridge {
     homeUrl: null,
     channelCreationSupported: true,
     canCreateChannels: true,
+    channelCreationBlocker: null,
     directorySearchSupported: true,
     directorySearchHint: 'Your name or handle',
     attention: null,
@@ -123,6 +124,7 @@ function row(
     olderLinks?: { count: number; onRequireConfirmation: () => void } | null;
     isAdmin?: boolean;
     onConnectChat?: (() => void) | null;
+    onRestart?: () => void;
     onDisconnect?: () => void;
   } = {}
 ) {
@@ -140,6 +142,7 @@ function row(
       onToggleChannelCreation={() => {}}
       onConnectChat={overrides.onConnectChat ?? null}
       onReplaceToken={() => {}}
+      onRestart={overrides.onRestart ?? (() => {})}
       onDisconnect={overrides.onDisconnect ?? (() => {})}
     />
   );
@@ -223,6 +226,7 @@ describe('a link that needs its code', () => {
     expect(showModal).toHaveBeenCalledWith('claimIdentityModal', {
       workspaceId: 'ws-1',
       bridgeId: 'b-slack',
+      offerBuddy: true,
       confirm: { identityId: 'eu-1', externalUsername: 'amaudruz.louis', kind: 'pending' },
     });
   });
@@ -293,6 +297,7 @@ describe('a link that needs its code', () => {
     expect(showModal).toHaveBeenCalledWith('claimIdentityModal', {
       workspaceId: 'ws-1',
       bridgeId: 'b-slack',
+      offerBuddy: true,
       confirm: { identityId: 'eu-1', externalUsername: 'amaudruz.louis', kind: 'unverified' },
     });
   });
@@ -458,6 +463,24 @@ describe('the row menu', () => {
     await act(async () => item!.click());
 
     expect(onDisconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets an admin restart the app', async () => {
+    const onRestart = vi.fn();
+    const el = await render(row({ isAdmin: true, onRestart }));
+    await openMenu(el);
+
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (i) => i.textContent?.trim() === 'Restart'
+    );
+    await act(async () => item!.click());
+
+    expect(onRestart).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers a member no restart', async () => {
+    const el = await render(row({ isAdmin: false }));
+    expect(await openMenu(el)).not.toContain('Restart');
   });
 
   it('offers connecting a chat, to a member too, where the card allows it', async () => {
@@ -795,5 +818,53 @@ describe('the Teams placement button', () => {
     await act(async () => item!.click());
 
     expect(showModal).not.toHaveBeenCalled();
+  });
+});
+
+describe('the no-team notice on a Teams connection', () => {
+  const NO_TEAM = 'No default team is set for this Teams messaging app.';
+  const teamless = (patch: Partial<RemoteBridge> = {}) =>
+    bridge({
+      id: 'b-teams',
+      type: 'teams',
+      displayName: 'Contoso Teams',
+      teamPlacementSupported: true,
+      channelCreationBlocker: NO_TEAM,
+      ...patch,
+    });
+
+  it('says why no channel can be made, and opens Manage Microsoft Teams for an admin', async () => {
+    const el = await render(row({ isAdmin: true, bridge: teamless() }));
+
+    expect(el.textContent).toContain(NO_TEAM);
+    const button = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Manage Microsoft Teams…'
+    );
+    await act(async () => button!.click());
+
+    expect(showModal).toHaveBeenCalledWith('teamsPlacementModal', {
+      workspaceId: 'ws-1',
+      bridgeId: 'b-teams',
+      bridgeDisplayName: 'Contoso Teams',
+    });
+  });
+
+  it('gives a member the reason alone', async () => {
+    const el = await render(row({ isAdmin: false, bridge: teamless() }));
+
+    expect(el.textContent).toContain(NO_TEAM);
+    expect(buttonLabels(el)).not.toContain('Manage Microsoft Teams…');
+  });
+
+  it('says nothing once there is a default team, or where channel creation is off', async () => {
+    const placed = await render(
+      row({ isAdmin: true, bridge: teamless({ channelCreationBlocker: null }) })
+    );
+    expect(placed.textContent).not.toContain(NO_TEAM);
+
+    const off = await render(
+      row({ isAdmin: true, bridge: teamless({ canCreateChannels: false }) })
+    );
+    expect(off.textContent).not.toContain(NO_TEAM);
   });
 });

@@ -17,6 +17,7 @@ const CONTEXT: TelemetryContext = {
   internal: 'false',
   timeMs: 1_700_000_000_000,
   sessionId: 1_699_999_000_000,
+  userId: null,
 };
 
 const CONFIG: TelemetryConfig = {
@@ -63,6 +64,7 @@ const SESSION_STARTED = {
   start_source: 'user',
   has_initial_prompt: false,
   connected_to_room: false,
+  server_kind: 'cloud',
 } as const;
 
 describe('the record that gets built', () => {
@@ -95,6 +97,23 @@ describe('the record that gets built', () => {
     });
   });
 
+  it('carries no person unless the event is about a server that reports one', () => {
+    const payload = buildOtlpPayload('session_started', SESSION_STARTED, CONTEXT);
+
+    expect(logAttributes(payload)).not.toHaveProperty('user_id');
+  });
+
+  it("carries the person a server reports, as the relay's user id", () => {
+    const payload = buildOtlpPayload('session_started', SESSION_STARTED, {
+      ...CONTEXT,
+      userId: '0123456789abcdef0123456789abcdef',
+    });
+
+    expect(logAttributes(payload).user_id).toBe('0123456789abcdef0123456789abcdef');
+    // On the record, never the resource: the install is still the device.
+    expect(resourceAttributes(payload)).not.toHaveProperty('user_id');
+  });
+
   it('names the event under this product, since one project holds them all', () => {
     const payload = buildOtlpPayload('session_started', SESSION_STARTED, CONTEXT);
 
@@ -117,7 +136,7 @@ describe('the record that gets built', () => {
   it('carries the catalogued properties, plus which build sent it', () => {
     const payload = buildOtlpPayload(
       'session_ended',
-      { agent_type: 'codex', location: 'remote', outcome: 'normal' },
+      { agent_type: 'codex', location: 'remote', outcome: 'normal', server_kind: 'external' },
       CONTEXT
     );
 
@@ -126,6 +145,7 @@ describe('the record that gets built', () => {
       agent_type: 'codex',
       location: 'remote',
       outcome: 'normal',
+      server_kind: 'external',
       build: 'stable',
       'flint.insert_id': expect.stringMatching(UUID),
     });
@@ -134,7 +154,7 @@ describe('the record that gets built', () => {
   it('carries the session as a number, for the relay to hand Amplitude as one', () => {
     const payload = buildOtlpPayload(
       'session_ended',
-      { agent_type: 'codex', location: 'remote', outcome: 'normal' },
+      { agent_type: 'codex', location: 'remote', outcome: 'normal', server_kind: 'external' },
       CONTEXT
     );
     const background = buildOtlpPayload(
@@ -157,7 +177,7 @@ describe('the record that gets built', () => {
       logAttributes(
         buildOtlpPayload(
           'session_ended',
-          { agent_type: 'codex', location: 'remote', outcome: 'normal' },
+          { agent_type: 'codex', location: 'remote', outcome: 'normal', server_kind: 'external' },
           CONTEXT
         )
       )['flint.insert_id'];
@@ -178,6 +198,7 @@ describe('the record that gets built', () => {
       agent_type: 'codex',
       location: 'remote',
       outcome: 'normal',
+      server_kind: 'external',
       working_dir: '/Users/someone/secret-project',
     } as never;
 

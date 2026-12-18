@@ -17,17 +17,12 @@ The finishing order is load-bearing and not the obvious one:
    outage burns the link — the customer starts a ten-second flow again, and
    the property we keep in exchange is that a captured state is worth nothing.
 3. **Exchange the code**, which is the only network call.
-4. **Ask the approver to confirm**, on a page naming the Switch organisation
-   and who started the install. Whoever approved on the platform need not be
-   whoever started the flow — the consent link can be sent to anyone — so
-   nothing is claimed until they choose Connect. The grant waits in the page,
-   sealed, and the choice is recorded once.
-5. **Claim the workspace**, which is where a workspace already held by another
+4. **Claim the workspace**, which is where a workspace already held by another
    tenant fails, in the database rather than in a check above it.
-6. **Register the bridge** from the rendered connection config, exactly as if
+5. **Register the bridge** from the rendered connection config, exactly as if
    an operator had typed the token in, and point the install row at it.
 
-Step 6 last is deliberate too: a bridge that exists with no install row behind
+Step 5 last is deliberate too: a bridge that exists with no install row behind
 it is an orphan nothing can revoke, whereas an install row with no bridge is a
 recorded credential waiting to be used, which is a state the schema already
 allows for.
@@ -62,6 +57,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any, Protocol
 
 from sqlalchemy import text
@@ -84,12 +80,6 @@ from switch_core.bridges.collaboration.install import (
     WebhookEndpoint,
     oauth_callback_path,
     public_url,
-)
-from switch_core.bridges.collaboration.install_confirmation import (
-    CONFIRM_TTL,
-    InstallTicket,
-    open_ticket,
-    seal,
 )
 from switch_core.bridges.collaboration.install_state import (
     InstallState,
@@ -179,6 +169,9 @@ _RECENT_DROPS_MAX = 1000
 _BRIDGE_START_WAIT = 2.0
 _BRIDGE_START_POLL = 0.05
 
+#: How long a chat's admins have to answer a claim's proposal.
+_PROPOSAL_TTL = timedelta(minutes=15)
+
 
 class WebhookWorkspaceArchived(WebhookWorkspaceUnknown):
     """The workspace resolves to a tenant that is archived, so its bridge does
@@ -232,22 +225,6 @@ class WebhookTarget:
     platform: str
     bridge_id: str
     adapter: PlatformAdapter
-
-
-@dataclass(frozen=True)
-class PendingInstall:
-    """A redeemed grant waiting for the approver's Connect or Cancel.
-
-    Everything the confirmation page shows, and the sealed `ticket` its forms
-    send back. `requested_by` is the email of whoever started the install.
-    """
-
-    platform: str
-    workspace_name: str
-    external_workspace_id: str
-    organisation: str
-    requested_by: str
-    ticket: str
 
 
 class InstallPlatformMismatch(RuntimeError):
@@ -411,12 +388,11 @@ class MessagingInstallService:
 
     async def complete(
         self, *, platform: str, code: str, state_token: str
-    ) -> PendingInstall:
-        """Redeem the platform's code and return what the approver must confirm.
+    ) -> MessagingInstall:
+        """Redeem the platform's code, claim the workspace and build its bridge.
 
         The caller is unauthenticated: everything trusted here comes out of the
         signature on `state_token` or out of the platform's own response.
-        Nothing is claimed yet — see `confirm`.
         """
         installer = self._installers.get(platform)
         state = verify(state_token, keyring=self._keyring)
@@ -433,74 +409,9 @@ class MessagingInstallService:
                 code=code, redirect_uri=self._redirect_uri(platform)
             )
 
-            # Refused here rather than after the approver has chosen Connect on
-            # a page offering a workspace that cannot be had. `confirm` checks
-            # again, since the workspace may be claimed in between. The
-            # tenant's own tokenless install is no rival: approving it again
-            # refreshes it (`_refresh_own_install`).
-            own = await self._own_tokenless_install(
-                tenant_id=state.tenant_id, platform=platform, grant=grant
-            )
-            try:
-                await self._lifecycle.reject_claim_conflict(
-                    platform,
-                    installer.connection_config(grant),
-                    exclude_bridge_id=own.bridge_id if own is not None else None,
-                )
-            except BridgeClaimConflict as exc:
-                raise MessagingInstallClaimedError(str(exc)) from exc
-
-            async with tenant_session(
-                self._session_factory, state.tenant_id
-            ) as session:
-                tenant = await session.get(Tenant, state.tenant_id)
-                requester = await session.get(User, burnt.created_by_user_id)
-                if tenant is None or requester is None:
-                    raise RuntimeError(
-                        f"install state {state.state_id} names a tenant or user "
-                        "that no longer exists"
-                    )
-                organisation = tenant.name
-                requested_by = requester.email
-
-        return PendingInstall(
-            platform=platform,
-            workspace_name=grant.workspace_name,
-            external_workspace_id=grant.external_workspace_id,
-            organisation=organisation,
-            requested_by=requested_by,
-            ticket=seal(
-                InstallTicket(
-                    tenant_id=state.tenant_id,
-                    state_id=state.state_id,
-                    platform=platform,
-                    grant=grant,
-                ),
-                keyring=self._keyring,
-            ),
-        )
-
-    async def confirm(self, *, platform: str, ticket: str) -> MessagingInstall:
-        """The approver chose Connect: claim the workspace and build its bridge."""
-        opened = self._open(platform, ticket)
-        installer = self._installers.get(platform)
-        grant = opened.grant
-
-        with tenant_scope(opened.tenant_id):
-            async with tenant_session(
-                self._session_factory, opened.tenant_id
-            ) as session:
-                decided = await self._store.decide_state(
-                    session,
-                    state_id=opened.state_id,
-                    platform=platform,
-                    window=CONFIRM_TTL,
-                )
-                await session.commit()
-
             if grant.bot_token is None:
                 refreshed = await self._refresh_own_install(
-                    tenant_id=opened.tenant_id, platform=platform, grant=grant
+                    tenant_id=state.tenant_id, platform=platform, grant=grant
                 )
                 if refreshed is not None:
                     return refreshed
@@ -516,7 +427,7 @@ class MessagingInstallService:
                 raise MessagingInstallClaimedError(str(exc)) from exc
 
             async with tenant_session(
-                self._session_factory, opened.tenant_id
+                self._session_factory, state.tenant_id
             ) as session:
                 install = await self._store.record_install(
                     session,
@@ -525,7 +436,7 @@ class MessagingInstallService:
                     encrypted_bot_token=self._encrypted_token(grant),
                     scopes=grant.scopes,
                     platform_data=grant.platform_data,
-                    user_id=decided.created_by_user_id,
+                    user_id=burnt.created_by_user_id,
                 )
                 install_id = install.id
                 await session.commit()
@@ -535,11 +446,12 @@ class MessagingInstallService:
                     bridge_type=platform,
                     display_name=grant.workspace_name,
                     connection_config=connection_config,
-                    # Off, though the granted scopes would allow it. Nobody was
-                    # asked: an install has no registration form, and letting
-                    # an app create channels in a customer's workspace is a
-                    # decision someone should make rather than inherit.
-                    channel_creation_enabled=False,
+                    # Installing Switch's own app is the admin choosing to let
+                    # Switch work in that workspace, and making a room's channel
+                    # is part of that work; an admin can turn it off afterwards.
+                    channel_creation_enabled=self._lifecycle.supports_channel_creation(
+                        platform
+                    ),
                     # A person installed the app: this is them connecting their
                     # platform, which is exactly what onboarding measures.
                     preconfigured=False,
@@ -550,7 +462,7 @@ class MessagingInstallService:
                 # hand — a platform blip during the credential check would be
                 # enough. Ending it releases the workspace for the retry.
                 async with tenant_session(
-                    self._session_factory, opened.tenant_id
+                    self._session_factory, state.tenant_id
                 ) as session:
                     await self._store.end(
                         session, install_id=install_id, status=INSTALL_DISCONNECTED
@@ -571,15 +483,15 @@ class MessagingInstallService:
                 raise
 
             async with tenant_session(
-                self._session_factory, opened.tenant_id
+                self._session_factory, state.tenant_id
             ) as session:
                 attached = await self._store.attach_bridge(
                     session, install_id=install_id, bridge_id=bridge.id
                 )
                 await record_audit_event(
                     session,
-                    tenant_id=opened.tenant_id,
-                    actor_user_id=decided.created_by_user_id,
+                    tenant_id=state.tenant_id,
+                    actor_user_id=burnt.created_by_user_id,
                     action=AuditAction.MESSAGING_INSTALL_CONNECTED,
                     target_type="messaging_install",
                     target_id=install_id,
@@ -597,84 +509,10 @@ class MessagingInstallService:
                 "Installed %s workspace %s for tenant %s as bridge %s",
                 platform,
                 grant.external_workspace_id,
-                opened.tenant_id,
+                state.tenant_id,
                 bridge.id,
             )
             return attached
-
-    async def cancel(self, *, platform: str, ticket: str) -> InstallGrant:
-        """The approver chose Cancel: give the credential back, then record it.
-
-        The token is revoked only when no active install holds the workspace.
-        A platform hands the same bot token to every install of one app into
-        one workspace, so revoking it while another install holds that
-        workspace would cut that install off.
-
-        The decision commits only once the revocation has succeeded. The token
-        is stored nowhere else, so a cancel recorded ahead of a failed
-        revocation would leave a live credential nothing could reach again.
-        Until the commit the state row stays locked, so a Connect submitted
-        meanwhile waits for this outcome rather than racing it.
-        """
-        opened = self._open(platform, ticket)
-        grant = opened.grant
-
-        with tenant_scope(opened.tenant_id):
-            async with tenant_session(
-                self._session_factory, opened.tenant_id
-            ) as session:
-                await self._store.decide_state(
-                    session,
-                    state_id=opened.state_id,
-                    platform=platform,
-                    window=CONFIRM_TTL,
-                )
-                if grant.bot_token is not None:
-                    with no_tenant():
-                        holder = await tenant_of_messaging_install(
-                            self._session_factory,
-                            platform,
-                            grant.external_workspace_id,
-                        )
-                    if holder is None:
-                        await self._installers.get(platform).revoke(
-                            bot_token=grant.bot_token
-                        )
-                await session.commit()
-
-        logger.info(
-            "Install of %s workspace %s for tenant %s was cancelled by its approver",
-            platform,
-            grant.external_workspace_id,
-            opened.tenant_id,
-        )
-        return grant
-
-    def _open(self, platform: str, ticket: str) -> InstallTicket:
-        opened = open_ticket(ticket, keyring=self._keyring)
-        if opened.platform != platform:
-            raise InstallPlatformMismatch(
-                f"an install confirmation for {opened.platform} was presented to "
-                f"the {platform} callback"
-            )
-        return opened
-
-    async def _own_tokenless_install(
-        self, *, tenant_id: str, platform: str, grant: InstallGrant
-    ) -> MessagingInstall | None:
-        """The tenant's live install of a tokenless grant's workspace, if any.
-
-        None for a grant with a token, which `_refresh_own_install` never
-        refreshes and the claim check should therefore see as it is.
-        """
-        if grant.bot_token is not None:
-            return None
-        async with tenant_session(self._session_factory, tenant_id) as session:
-            return await self._store.get_for_workspace(
-                session,
-                platform=platform,
-                external_workspace_id=grant.external_workspace_id,
-            )
 
     async def _refresh_own_install(
         self, *, tenant_id: str, platform: str, grant: InstallGrant
@@ -845,7 +683,7 @@ class MessagingInstallService:
     async def connect(self, *, platform: str, claim: InstallClaim) -> MessagingInstall:
         """An admin of the chat chose Connect: install the workspace it names.
 
-        The counterpart of `confirm`. There is no code to exchange — the event
+        The counterpart of `complete`. There is no code to exchange — the event
         is the grant — and what differs after that is the bridge.
 
         **A claim-based platform shares one bridge per tenant.** Identities are
@@ -904,7 +742,9 @@ class MessagingInstallService:
                         bridge_type=platform,
                         display_name=claim.grant.workspace_name,
                         connection_config=installer.connection_config(claim.grant),
-                        channel_creation_enabled=False,
+                        channel_creation_enabled=self._lifecycle.supports_channel_creation(
+                            platform
+                        ),
                         # Someone here connected a chat, as with an OAuth install.
                         preconfigured=False,
                     )
@@ -947,7 +787,7 @@ class MessagingInstallService:
                 session,
                 state_id=state.state_id,
                 platform=state.platform,
-                window=CONFIRM_TTL,
+                window=_PROPOSAL_TTL,
             )
 
     async def _decide(
@@ -975,7 +815,7 @@ class MessagingInstallService:
                 session,
                 state_id=state.state_id,
                 platform=state.platform,
-                window=CONFIRM_TTL,
+                window=_PROPOSAL_TTL,
                 proposed_in=chat_id,
             )
             await session.commit()

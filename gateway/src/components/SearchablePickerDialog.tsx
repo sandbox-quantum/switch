@@ -1,4 +1,4 @@
-import SearchIcon from "@mui/icons-material/Search";
+import { Search } from "lucide-react";
 import {
   Alert,
   Button,
@@ -146,7 +146,7 @@ export default function SearchablePickerDialog({
       <DialogTitle>
         {title}
         {subtitle && (
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             {subtitle}
           </Typography>
         )}
@@ -164,20 +164,20 @@ export default function SearchablePickerDialog({
               input: {
                 startAdornment: (
                   <InputAdornment position="start">
-                    <SearchIcon fontSize="small" />
+                    <Search size={18} />
                   </InputAdornment>
                 ),
               },
             }}
           />
           {loading ? (
-            <Stack alignItems="center" sx={{ py: 4 }}>
+            <Stack sx={{ alignItems: "center", py: 4 }}>
               <CircularProgress />
             </Stack>
           ) : loadError ? (
             <Alert severity="error">Couldn't load what to choose from: {loadError}</Alert>
           ) : filtered.length === 0 ? (
-            <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>
+            <Typography variant="body2" sx={{ color: "text.secondary", py: 2 }}>
               {options.length === 0 ? "Nothing to choose from." : "No matches."}
             </Typography>
           ) : (

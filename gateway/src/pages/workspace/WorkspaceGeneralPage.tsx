@@ -8,6 +8,7 @@ import DeleteWorkspaceSection from "./DeleteWorkspaceSection";
 import PeopleSection from "./PeopleSection";
 import PrivateChannelRoomsSection from "./PrivateChannelRoomsSection";
 import RetentionSection from "./RetentionSection";
+import SkillSharingSection from "./SkillSharingSection";
 
 /** Retention, for any admin, and erasing people's data, which like setting a
  * retention window takes an admin's own membership. */
@@ -31,6 +32,13 @@ function RoomsSections({ tenant }: { tenant: TenantMembership }) {
   const { capabilities } = useAuth();
   if (!capabilities.administersWorkspace) return null;
   return <PrivateChannelRoomsSection tenantId={tenant.id} />;
+}
+
+/** Whether members can share skills, for any admin where skills are on. */
+function SkillsSections() {
+  const { capabilities } = useAuth();
+  if (!capabilities.administersWorkspace || !capabilities.features.skills) return null;
+  return <SkillSharingSection />;
 }
 
 function DeleteSection({ tenant }: { tenant: TenantMembership }) {
@@ -57,8 +65,12 @@ function WorkspaceNameField({ tenant }: { tenant: TenantMembership }) {
       <EditableField
         label="Workspace name"
         value={tenant.name}
-        canEdit={capabilities.administersWorkspace}
-        readOnlyHelper="An org admin or a workspace admin can change this."
+        canEdit={capabilities.administersWorkspace && !capabilities.membersFromDirectory}
+        readOnlyHelper={
+          capabilities.membersFromDirectory
+            ? "This workspace follows the organization's directory, so its name can't be changed here."
+            : "An org admin or a workspace admin can change this."
+        }
         editLabel="Rename workspace"
         maxLength={WORKSPACE_NAME_MAX}
         width={420}
@@ -77,13 +89,14 @@ export default function WorkspaceGeneralPage() {
 
   return (
     <Box>
-      <Typography variant="h5" mb={3}>
+      <Typography variant="h5" sx={{ mb: 3 }}>
         General
       </Typography>
       <Stack spacing={4}>
         <WorkspaceNameField tenant={tenant} />
         <DataProtectionSections tenant={tenant} />
         <RoomsSections tenant={tenant} />
+        <SkillsSections />
         <DeleteSection tenant={tenant} />
       </Stack>
     </Box>

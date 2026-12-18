@@ -18,7 +18,6 @@ import {
   type InstalledApp,
   type KnownAgentType,
   type LinkedRoomDetail,
-  type RoomGraphData,
   type EcosystemGraphData,
   type PackageDetail,
   type PackageDocument,
@@ -51,7 +50,6 @@ import {
   fetchInstalledApps,
   fetchKnownAgentTypes,
   fetchLinkedRooms,
-  fetchRoomGraph,
   fetchEcosystemGraph,
   fetchPackage,
   fetchPackageDocuments,
@@ -283,10 +281,6 @@ export function useInboundLinkedRooms(
     [roomId],
   );
   return useQuery(fetcher);
-}
-
-export function useRoomGraph(): UseQueryResult<RoomGraphData> {
-  return useQuery(fetchRoomGraph);
 }
 
 export function useEcosystemGraph(): UseQueryResult<EcosystemGraphData> {

@@ -1,4 +1,4 @@
-import SwapHoriz from "@mui/icons-material/SwapHoriz";
+import { ArrowRightLeft } from "lucide-react";
 import {
   Alert,
   Button,
@@ -64,7 +64,7 @@ export default function TransferOwnershipSection({
       </Typography>
       <Button
         variant="outlined"
-        startIcon={<SwapHoriz />}
+        startIcon={<ArrowRightLeft size="1em" />}
         onClick={() => setOpen(true)}
         disabled={blockedReason !== null}
         sx={{ alignSelf: "flex-start" }}
@@ -171,7 +171,7 @@ export function TransferOwnershipDialog({
         {members === null && !error ? (
           <CircularProgress size={20} />
         ) : members !== null && candidates.length === 0 ? (
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             There is no one else in this workspace to give it to.
           </Typography>
         ) : (

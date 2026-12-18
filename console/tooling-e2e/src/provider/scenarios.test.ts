@@ -30,11 +30,15 @@ describe('turn status cards', () => {
     expect(turnStateOf(post('**Turn interrupted. Worked for 9s.**'))).toBe('interrupted');
     expect(turnStateOf(post('**Turn ended with an error.**\nsomething'))).toBe('error');
     expect(isRuntimeStatusPost(post('**Working… 0s**'))).toBe(true);
+    expect(turnStateOf(post('**e2e-agent:** **Working…**'))).toBe('running');
+    expect(turnStateOf(post('**e2e-agent:** **Worked for 4s. 2 tool calls.**'))).toBe('completed');
+    expect(isRuntimeStatusPost(post('**e2e-agent:** **Worked for 4s. 2 tool calls.**'))).toBe(true);
   });
 
   it("leaves the agent's own words alone, bold or not", () => {
     expect(turnStateOf(post('Working on the date bug now.'))).toBe(null);
     expect(turnStateOf(post('**Note:** the turn is complete.'))).toBe(null);
+    expect(turnStateOf(post('**e2e-agent:** Tuesday — looks good.'))).toBe(null);
     expect(isRuntimeStatusPost(post('Here is the plan.'))).toBe(false);
   });
 });

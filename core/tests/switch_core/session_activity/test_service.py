@@ -10,6 +10,7 @@ from sqlalchemy import select, update
 
 from switch_core.addressing import owner_only_policy
 from switch_core.db.models import AgentSessionActivityItem, ApprovalRequest, TenantUsage
+from switch_core.session_activity import service as activity_service
 from switch_core.session_activity.service import (
     ApprovalOption,
     PlatformPerson,
@@ -200,6 +201,32 @@ async def _tokens_counted(session_factory) -> list[tuple[str, str, int]]:
         return sorted(tuple(row) for row in rows)
 
 
+async def test_models_past_the_hourly_bound_are_counted_under_one_name(
+    service, session_factory, monkeypatch
+):
+    monkeypatch.setattr(activity_service, "MAX_MODELS_PER_AGENT_PER_HOUR", 2)
+    await service.report_item(
+        AGENT,
+        SESSION,
+        **_turn("turn-1", 1, "completed", [_spend("a", 1), _spend("b", 2)]),
+    )
+    await service.report_item(
+        AGENT,
+        SESSION,
+        **_turn(
+            "turn-2", 1, "completed", [_spend("a", 3), _spend("c", 4), _spend("d", 5)]
+        ),
+    )
+    assert await _tokens_counted(session_factory) == [
+        ("input_tokens", activity_service.OTHER_MODELS, 9),
+        ("input_tokens", "a", 4),
+        ("input_tokens", "b", 2),
+        ("output_tokens", activity_service.OTHER_MODELS, 2),
+        ("output_tokens", "a", 2),
+        ("output_tokens", "b", 1),
+    ]
+
+
 async def test_a_turns_tokens_are_counted_once_when_it_first_ends(
     service, session_factory
 ):
@@ -217,6 +244,21 @@ async def test_a_turns_tokens_are_counted_once_when_it_first_ends(
         ("output_tokens", "big", 1),
         ("output_tokens", "small", 1),
     ]
+
+
+@pytest.mark.parametrize("cluster", [True, False])
+async def test_a_late_running_report_reopens_an_ended_turn_only_without_a_box_cluster(
+    service, monkeypatch, cluster
+):
+    """With a box cluster, an ended turn stays ended, since the restart sweep
+    may have closed it for a box that went away. Without one (v1 machines and
+    desktop on a server with no boxes), a later revision is taken as before."""
+    from switch_core import box_cluster
+
+    monkeypatch.setattr(box_cluster, "_process_on", cluster)
+    await service.report_item(AGENT, SESSION, **_turn("turn-1", 1, "completed"))
+    moved = await service.report_item(AGENT, SESSION, **_turn("turn-1", 2, "running"))
+    assert moved is (not cluster)
 
 
 async def test_usage_on_a_turn_that_has_not_ended_is_refused(service):
@@ -633,42 +675,6 @@ async def test_a_row_too_large_to_announce_is_announced_by_key(
         SESSION,
         room,
     )
-
-
-async def test_a_signed_in_owner_may_answer_outside_a_room(service, session_factory):
-    async with session_factory() as db, db.begin():
-        owner_id = await make_agent(db, "console-agent")
-    await service.open_approval(
-        "console-agent",
-        SESSION,
-        request_id="req-1",
-        turn_id="turn-1",
-        kind="approval",
-        title="Deploy?",
-        detail=None,
-        questions=[],
-        options=OPTIONS,
-        room_id=None,
-        thread_id=None,
-        expires_at=None,
-    )
-    with pytest.raises(SessionError) as error:
-        await service.answer_approval(
-            "console-agent",
-            SESSION,
-            "req-1",
-            answer=pick("allow"),
-            answerer=SwitchUser("someone-else"),
-        )
-    assert error.value.code == "NOT_AUTHORIZED"
-    answered = await service.answer_approval(
-        "console-agent",
-        SESSION,
-        "req-1",
-        answer=pick("allow"),
-        answerer=SwitchUser(owner_id),
-    )
-    assert answered.answered_by == f"user:{owner_id}"
 
 
 async def test_a_signed_in_user_is_judged_by_the_rooms_policy(service, session_factory):

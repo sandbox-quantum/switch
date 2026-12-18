@@ -26,11 +26,11 @@ vi.mock('@renderer/lib/ipc', () => ({
   rpc: { sessions: { listCliConversations } },
 }));
 
+import { Dialog, DialogContent } from '@switch-console/chat-ui/primitives/dialog';
 import {
   CliConversationField,
   useCliConversations,
 } from '@renderer/features/sessions/create-session-modal/cli-conversation-field';
-import { Dialog, DialogContent } from '@renderer/lib/ui/dialog';
 import '@renderer/index.css';
 
 let container: HTMLDivElement | null = null;
@@ -165,6 +165,7 @@ it('lists again when the picker reopens after a listing failed, and keeps one th
   await mount();
   await page.getByText('New conversation').click();
   await expect.element(page.getByText('build-box does not answer.')).toBeVisible();
+  await expect.element(page.getByPlaceholder('Search conversations…')).toHaveFocus();
   await userEvent.keyboard('{Escape}');
   await expect.element(page.getByText('Could not list the conversations.')).not.toBeInTheDocument();
 
@@ -172,6 +173,7 @@ it('lists again when the picker reopens after a listing failed, and keeps one th
   await expect.element(page.getByRole('option', { name: /Fix the flaky build/ })).toBeVisible();
   expect(listCliConversations).toHaveBeenCalledTimes(2);
   await expect.element(page.getByText('build-box does not answer.')).not.toBeInTheDocument();
+  await expect.element(page.getByPlaceholder('Search conversations…')).toHaveFocus();
   await userEvent.keyboard('{Escape}');
   await expect
     .element(page.getByRole('option', { name: /Fix the flaky build/ }))

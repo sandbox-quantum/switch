@@ -1,3 +1,5 @@
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useQuery } from '@tanstack/react-query';
 import {
   Check,
@@ -15,9 +17,7 @@ import { BridgeIcon, hasBridgeIcon } from '@renderer/lib/components/bridge-icon'
 import { bridgePlatformLabel } from '@renderer/lib/components/bridge-platform';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
-import { Button } from '@renderer/lib/ui/button';
 import { ConfirmButton } from '@renderer/lib/ui/confirm-button';
-import { Spinner } from '@renderer/lib/ui/spinner';
 import { WizardFrame } from '@renderer/lib/ui/wizard-frame';
 import type {
   LinkCode,
@@ -105,7 +105,11 @@ export const LinkAccountsStep = observer(function LinkAccountsStep({
             bridgeDisplayName={bridge.displayName}
             target={waiting.target}
             initialCode={waiting.code}
-            onConfirmed={goBack}
+            doneLabel="Continue"
+            // The first run ends in switch-buddy's chat, which offers it.
+            offerBuddyOn={null}
+            onConfirmed={() => {}}
+            onDone={goBack}
             onCancelled={() => setLinking({ bridge, waiting: null })}
             onStartAgain={() => setLinking({ bridge, waiting: null })}
           />

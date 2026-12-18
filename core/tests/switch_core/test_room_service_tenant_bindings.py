@@ -62,10 +62,16 @@ from switch_core.db.models import (
     room_agents,
 )
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.tenant_store import TenantStore
-from switch_core.room_service import RoomService
+from switch_core.room_service import (
+    LinkedRoomSpec,
+    RoomCreateConfig,
+    RoomService,
+    _in_bound_tenant,
+)
 from switch_core.tenant_context import current_tenant_id, tenant_scope
 from tests.ownership import NeverOwned
 
@@ -103,6 +109,17 @@ class _TenantRecordingRoomStore(RoomStore):
         await self._note("get_all", session)
         return await super().get_all(session, include_archived=include_archived)
 
+    async def rooms_missing_clients(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        system_client_ids: Collection[str],
+    ) -> list[str]:
+        await self._note("rooms_missing_clients", session)
+        return await super().rooms_missing_clients(
+            session, tenant_id, system_client_ids
+        )
+
     async def get(self, session: AsyncSession, room_id: str) -> Room | None:
         await self._note("get", session)
         return await super().get(session, room_id)
@@ -130,9 +147,9 @@ class _TenantRecordingRoomStore(RoomStore):
         agent_ids: list[str],
         *,
         join_event_listeners: set[str] | None = None,
-    ) -> None:
+    ) -> list[str]:
         await self._note("add_agents", session)
-        await super().add_agents(
+        return await super().add_agents(
             session, room_id, agent_ids, join_event_listeners=join_event_listeners
         )
 
@@ -174,20 +191,26 @@ class _AgentRegistry:
 
     The *system*-client half is the real service (`_registry` below), because
     that lookup is where the cross-tenant bug lived and a stand-in would have
-    reimplemented the fix rather than exercised it. Resolving an agent to its
-    running client is not tenant-sensitive (an agent id is unique across the
-    deployment), and building real `AgentActor`s to say so would add a
-    transport to a test about bindings.
+    reimplemented the fix rather than exercised it. Building real
+    `AgentActor`s for the agent half would add a transport to a test about
+    bindings; the registry's own tenant filter is tested against the real
+    service in `clients/test_client_lifecycle_agent_lookup.py`. Each agent's
+    client is held under its tenant, and the tenants asked for are recorded.
     """
 
-    def __init__(self, agents: dict[str, _RunningClient]) -> None:
+    def __init__(self, agents: dict[str, tuple[str, _RunningClient]]) -> None:
         self._agents = agents
+        self.asked: list[tuple[str, str]] = []
 
     def get_by_type(self, client_type: str, tenant_id: str) -> list[_RunningClient]:
         return []
 
-    def get_by_agent_id(self, agent_id: str) -> _RunningClient | None:
-        return self._agents.get(agent_id)
+    def get_tenant_agent(self, agent_id: str, tenant_id: str) -> _RunningClient | None:
+        self.asked.append((agent_id, tenant_id))
+        found = self._agents.get(agent_id)
+        if found is None or found[0] != tenant_id:
+            return None
+        return found[1]
 
     def get(self, client_id: str) -> _RunningClient | None:
         return None
@@ -275,6 +298,7 @@ def _service(
     svc._client_lifecycle = clients  # type: ignore[assignment]
     svc._provisioning = matrix  # type: ignore[assignment]
     svc._collab_lifecycle = None  # type: ignore[assignment]
+    svc._agent_store = AgentStore()
     return svc
 
 
@@ -507,12 +531,15 @@ class TestReconcileRoomClients:
         finally:
             await registry.stop_all()
 
-        # One `get_all` per tenant `all_tenant_ids` named — tenant zero *and*
+        # One `rooms_missing_clients` per tenant `all_tenant_ids` named — tenant zero *and*
         # tenant B, in the order `all_tenant_ids` returns them (oldest first),
         # not tenant zero alone. Had the lookup inherited the ambient tenant
         # bound around the whole call, this would read `[TENANT_ZERO_ID]` and
         # tenant B's room would never be visited.
-        assert store.tenants_for("get_all") == [TENANT_ZERO_ID, TENANT_B], (
+        assert store.tenants_for("rooms_missing_clients") == [
+            TENANT_ZERO_ID,
+            TENANT_B,
+        ], (
             "the room enumeration inherited the caller's tenant; under the "
             "policies it would have returned none of tenant B's rooms"
         )
@@ -663,13 +690,28 @@ class TestBindingsOnTheRoomsOwnTenant:
             session_factory,
             store=store,
             clients=_AgentRegistry(
-                {"agent-b": _RunningClient("client-b", "@agent-b:switch.local")}
+                {
+                    "agent-b": (
+                        TENANT_B,
+                        _RunningClient("client-b", "@agent-b:switch.local"),
+                    )
+                }
             ),
             matrix=_FakeProvisioning(),
         )
 
-        assert current_tenant_id() is None
-        await svc.add_agents_to_room("room-b", agent_ids=["agent-b"])
+        with pytest.raises(TenantNotBoundError):
+            await svc.add_agents_to_room("room-b", agent_ids=["agent-b"])
+
+        with (
+            tenant_scope(TENANT_ZERO_ID),
+            pytest.raises(ValueError, match="Room not found: room-b"),
+        ):
+            await svc.add_agents_to_room("room-b", agent_ids=["agent-b"])
+        assert store.tenants_for("add_agents") == []
+
+        with tenant_scope(TENANT_B):
+            await svc.add_agents_to_room("room-b", agent_ids=["agent-b"])
 
         assert store.tenants_for("add_agents") == [TENANT_B]
         assert store.tenants_for("add_client") == [TENANT_B]
@@ -711,7 +753,18 @@ class TestBindingsOnTheRoomsOwnTenant:
             matrix=_FakeProvisioning(),
         )
 
-        await svc.set_room_archived("room-b", True)
+        with pytest.raises(TenantNotBoundError):
+            await svc.set_room_archived("room-b", True, acting_user_id=None)
+
+        with (
+            tenant_scope(TENANT_ZERO_ID),
+            pytest.raises(ValueError, match="Room not found: room-b"),
+        ):
+            await svc.set_room_archived("room-b", True, acting_user_id=None)
+        assert store.tenants_for("set_archived") == []
+
+        with tenant_scope(TENANT_B):
+            await svc.set_room_archived("room-b", True, acting_user_id=None)
 
         assert store.tenants_for("set_archived") == [TENANT_B]
         assert current_tenant_id() is None, (
@@ -752,6 +805,90 @@ class TestBindingsOnTheRoomsOwnTenant:
         assert isinstance(raised.value.orig, TenantNotBoundError)
 
 
+class TestAnotherTenantsAgent:
+    """An agent id from another tenant is answered as an unknown one.
+
+    The running registry holds every tenant's clients, so before the lookup
+    named the room's tenant, another tenant's agent got past it and failed
+    later, on the membership write's composite foreign key, as an error of a
+    different kind: enough to tell that the id exists elsewhere.
+    """
+
+    async def _arrange(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        async with session_factory() as session:
+            await _seed_room(
+                session,
+                tenant_id=TENANT_ZERO_ID,
+                room_id="room-zero",
+                transport_room_id="!zero:switch.local",
+            )
+            await session.commit()
+        async with tenant_session(session_factory, TENANT_B) as session:
+            await _seed_tenant_b(session)
+            await _seed_agent(
+                session, tenant_id=TENANT_B, agent_id="agent-b", client_id="client-b"
+            )
+            await session.commit()
+
+    def _registry(self) -> _AgentRegistry:
+        return _AgentRegistry(
+            {
+                "agent-b": (
+                    TENANT_B,
+                    _RunningClient("client-b", "@agent-b:switch.local"),
+                )
+            }
+        )
+
+    async def _refusal(self, svc: RoomService, agent_id: str) -> str:
+        with tenant_scope(TENANT_ZERO_ID), pytest.raises(ValueError) as raised:
+            await svc.add_agents_to_room("room-zero", agent_ids=[agent_id])
+        return str(raised.value).replace(agent_id, "<id>")
+
+    async def test_adding_it_fails_exactly_as_adding_an_unknown_agent(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        await self._arrange(session_factory)
+        store = _TenantRecordingRoomStore()
+        registry = self._registry()
+        provisioning = _FakeProvisioning()
+        svc = _service(
+            session_factory, store=store, clients=registry, matrix=provisioning
+        )
+
+        foreign = await self._refusal(svc, "agent-b")
+        unknown = await self._refusal(svc, "agent-nobody")
+
+        assert foreign == unknown
+        assert registry.asked == [
+            ("agent-b", TENANT_ZERO_ID),
+            ("agent-nobody", TENANT_ZERO_ID),
+        ]
+        assert store.tenants_for("add_agents") == []
+        assert provisioning.invited == []
+        async with session_factory() as session:
+            rows = (await session.execute(select(room_agents.c.agent_id))).all()
+        assert rows == []
+
+    async def test_removing_it_fails_exactly_as_removing_an_unknown_agent(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        await self._arrange(session_factory)
+        svc = _service(
+            session_factory,
+            store=_TenantRecordingRoomStore(),
+            clients=self._registry(),
+            matrix=_FakeProvisioning(),
+        )
+
+        messages = []
+        for agent_id in ("agent-b", "agent-nobody"):
+            with tenant_scope(TENANT_ZERO_ID), pytest.raises(ValueError) as raised:
+                await svc.remove_agents_from_room("room-zero", [agent_id])
+            messages.append(str(raised.value).replace(agent_id, "<id>"))
+        assert messages[0] == messages[1]
+
+
 class TestTheStandInMatchesTheRealSignature:
     """`_AgentRegistry` covers the half of `ClientLifecycleService` these
     tests do not use for real.
@@ -765,3 +902,436 @@ class TestTheStandInMatchesTheRealSignature:
         real = inspect.signature(ClientLifecycleService.get_by_type)
         stand_in = inspect.signature(_AgentRegistry.get_by_type)
         assert list(real.parameters) == list(stand_in.parameters)
+
+    def test_get_tenant_agent_takes_a_tenant(self) -> None:
+        real = inspect.signature(ClientLifecycleService.get_tenant_agent)
+        stand_in = inspect.signature(_AgentRegistry.get_tenant_agent)
+        assert list(real.parameters) == list(stand_in.parameters)
+
+
+class _ScopedFakeSession:
+    def __init__(self, seen_tenants: list[str | None]) -> None:
+        self._seen_tenants = seen_tenants
+
+    async def __aenter__(self) -> _ScopedFakeSession:
+        self._seen_tenants.append(current_tenant_id())
+        return self
+
+    async def __aexit__(self, *exc: object) -> bool:
+        return False
+
+    async def commit(self) -> None:
+        return None
+
+    async def scalar(self, *_: Any) -> int:
+        return 0
+
+
+class _InMemoryTenantRoomStore:
+    def __init__(self, rooms: dict[str, Any]) -> None:
+        self._rooms = rooms
+        self.mutations: list[tuple[str, str, str | None]] = []
+
+    async def get(self, session: Any, room_id: str) -> Any:
+        return self._rooms.get(room_id)
+
+    async def get_by_external_channel(
+        self, session: Any, bridge_id: str, external_channel_id: str
+    ) -> Any:
+        for room in self._rooms.values():
+            if (
+                getattr(room, "bridge_id", None) == bridge_id
+                and getattr(room, "external_channel_id", None) == external_channel_id
+            ):
+                return room
+        return None
+
+    async def clear_bridge(self, session: Any, room_id: str) -> None:
+        self.mutations.append(("clear_bridge", room_id, current_tenant_id()))
+
+    async def visible_room_ids(
+        self, session: Any, room_ids: Collection[str], *_: Any
+    ) -> set[str]:
+        return set(room_ids)
+
+    async def update_fields(self, session: Any, room_id: str, **kwargs: Any) -> None:
+        self.mutations.append(("update_fields", room_id, current_tenant_id()))
+
+    async def set_platform_name(
+        self, session: Any, room_id: str, name: str, channel_name: str
+    ) -> None:
+        self.mutations.append(("set_platform_name", room_id, current_tenant_id()))
+
+    async def follow_channel_name(
+        self, session: Any, room_id: str, **kwargs: Any
+    ) -> bool:
+        self.mutations.append(("follow_channel_name", room_id, current_tenant_id()))
+        return True
+
+    async def record_channel_name(
+        self, session: Any, room_id: str, channel_name: str
+    ) -> None:
+        self.mutations.append(("record_channel_name", room_id, current_tenant_id()))
+
+    async def set_receives_join_events(
+        self, session: Any, room_id: str, agent_id: str, value: bool
+    ) -> None:
+        self.mutations.append(
+            ("set_receives_join_events", room_id, current_tenant_id())
+        )
+
+    async def update_observe_config(
+        self, session: Any, room_id: str, config: dict[str, object]
+    ) -> None:
+        self.mutations.append(("update_observe_config", room_id, current_tenant_id()))
+
+    async def set_archived(self, session: Any, room_id: str, archived: bool) -> None:
+        self.mutations.append(("set_archived", room_id, current_tenant_id()))
+
+    async def get_client_ids(self, session: Any, room_id: str) -> list[str]:
+        return []
+
+    async def get_agent_ids(self, session: Any, room_id: str) -> list[str]:
+        return []
+
+    async def add_client(self, session: Any, client_id: str, room_id: str) -> None:
+        self.mutations.append(("add_client", room_id, current_tenant_id()))
+
+
+class TestLoadRoomCrossTenantIsolation:
+    """`_load_room` must read under the caller's bound tenant and refuse rows
+    belonging to another tenant before any `tenant_session(room.tenant_id)` can
+    elevate privileges."""
+
+    def _make_service(
+        self,
+    ) -> tuple[RoomService, _InMemoryTenantRoomStore, list[str | None]]:
+        seen_tenants: list[str | None] = []
+        rooms = {
+            "room-b": SimpleNamespace(
+                id="room-b",
+                tenant_id=TENANT_B,
+                name="Room B",
+                transport_room_id="!b:switch.local",
+                archived_at=None,
+                bridge_id="bridge-b",
+                external_channel_id="chan-b",
+            )
+        }
+        store = _InMemoryTenantRoomStore(rooms)
+        clients = SimpleNamespace(
+            get=lambda cid: SimpleNamespace(
+                client_id=cid, transport_user_id="@u:switch.local"
+            )
+        )
+        svc = _service(
+            lambda: _ScopedFakeSession(seen_tenants),  # type: ignore[arg-type]
+            store=store,  # type: ignore[arg-type]
+            clients=clients,
+            matrix=_FakeProvisioning(),
+        )
+
+        async def _no_audit(*_a: Any, **_kw: Any) -> None:
+            return None
+
+        svc._record_room_change = _no_audit  # type: ignore[method-assign]
+        return svc, store, seen_tenants
+
+    def test_in_bound_tenant_fails_closed(self) -> None:
+        room_b: Any = SimpleNamespace(id="room-b", tenant_id=TENANT_B)
+        tenantless: Any = SimpleNamespace(id="room-x")
+        with pytest.raises(TenantNotBoundError):
+            _in_bound_tenant(room_b)
+        with pytest.raises(TenantNotBoundError):
+            _in_bound_tenant(None)
+        with tenant_scope(TENANT_ZERO_ID):
+            assert _in_bound_tenant(room_b) is None
+            assert _in_bound_tenant(tenantless) is None
+            assert _in_bound_tenant(None) is None
+        with tenant_scope(TENANT_B):
+            assert _in_bound_tenant(room_b) is room_b
+            assert _in_bound_tenant(tenantless) is None
+
+    async def test_unbound_caller_is_refused(self) -> None:
+        svc, store, seen_tenants = self._make_service()
+        calls = [
+            lambda: svc.update_room("room-b", name="Hijacked"),
+            lambda: svc.take_platform_name("room-b", "Slack: gen", "gen"),
+            lambda: svc.follow_channel_name(
+                "room-b",
+                old_name="old",
+                new_name="new",
+                bridge_display_name="Slack",
+                channel_name_for=lambda s: s,
+            ),
+            lambda: svc.record_channel_name("room-b", "new"),
+            lambda: svc.set_join_event_listeners("room-b", {"agent-1": True}),
+            lambda: svc.update_observe_config("room-b", {"enabled": True}),
+            lambda: svc.set_room_archived("room-b", True, acting_user_id=None),
+            lambda: svc.ensure_client_in_room("room-b", "client-1"),
+            lambda: svc.delete_room("room-b", retire_channel=False),
+            lambda: svc.add_agents_to_room("room-b", agent_ids=["agent-1"]),
+            lambda: svc.remove_agents_from_room("room-b", ["agent-1"]),
+            lambda: svc.add_users_to_room("room-b", ["alice"]),
+            lambda: svc.remove_users_from_room("room-b", ["alice"], removed_by="bob"),
+            lambda: svc.remove_people_from_room("room-b", ["U1"]),
+            lambda: svc.link_bridge_to_room(
+                "room-b",
+                "bridge-1",
+                "channel_public",
+                acting_user_id=None,
+                acting_is_operator=True,
+            ),
+            lambda: svc.unlink_bridge_from_room("room-b"),
+            lambda: svc.unlink_bridge_channel("bridge-b", "chan-b"),
+            lambda: svc.change_bridge(
+                "room-b",
+                bridge_id="bridge-1",
+                acting_user_id=None,
+                acting_is_operator=True,
+            ),
+            lambda: svc._validate_attachments(
+                RoomCreateConfig(
+                    name="r",
+                    description="d",
+                    linked_rooms=[
+                        LinkedRoomSpec(target_room_id="room-b", label="link")
+                    ],
+                )
+            ),
+        ]
+        for call in calls:
+            with pytest.raises(TenantNotBoundError):
+                await call()
+        assert seen_tenants == []
+        assert store.mutations == []
+
+    async def test_cross_tenant_caller_cannot_mutate_or_elevate_to_other_tenant(
+        self,
+    ) -> None:
+        svc, store, seen_tenants = self._make_service()
+        calls = [
+            lambda: svc.update_room("room-b", name="Hijacked"),
+            lambda: svc.take_platform_name("room-b", "Slack: gen", "gen"),
+            lambda: svc.follow_channel_name(
+                "room-b",
+                old_name="old",
+                new_name="new",
+                bridge_display_name="Slack",
+                channel_name_for=lambda s: s,
+            ),
+            lambda: svc.record_channel_name("room-b", "new"),
+            lambda: svc.set_join_event_listeners("room-b", {"agent-1": True}),
+            lambda: svc.update_observe_config("room-b", {"enabled": True}),
+            lambda: svc.set_room_archived("room-b", True, acting_user_id=None),
+            lambda: svc.ensure_client_in_room("room-b", "client-1"),
+            lambda: svc.delete_room("room-b", retire_channel=False),
+            lambda: svc.add_agents_to_room("room-b", agent_ids=["agent-1"]),
+            lambda: svc.remove_agents_from_room("room-b", ["agent-1"]),
+            lambda: svc.add_users_to_room("room-b", ["alice"]),
+            lambda: svc.remove_users_from_room("room-b", ["alice"], removed_by="bob"),
+            lambda: svc.remove_people_from_room("room-b", ["U1"]),
+            lambda: svc.link_bridge_to_room(
+                "room-b",
+                "bridge-1",
+                "channel_public",
+                acting_user_id=None,
+                acting_is_operator=True,
+            ),
+            lambda: svc.unlink_bridge_from_room("room-b"),
+            lambda: svc.change_bridge(
+                "room-b",
+                bridge_id="bridge-1",
+                acting_user_id=None,
+                acting_is_operator=True,
+            ),
+            lambda: svc._validate_attachments(
+                RoomCreateConfig(
+                    name="r",
+                    description="d",
+                    linked_rooms=[
+                        LinkedRoomSpec(target_room_id="room-b", label="link")
+                    ],
+                )
+            ),
+        ]
+        with tenant_scope(TENANT_ZERO_ID):
+            for call in calls:
+                with pytest.raises(ValueError, match="room-b"):
+                    await call()
+            await svc.unlink_bridge_channel("bridge-b", "chan-b")
+        assert all(t == TENANT_ZERO_ID for t in seen_tenants)
+        assert store.mutations == []
+
+    async def test_same_tenant_caller_succeeds(self) -> None:
+        svc, store, seen_tenants = self._make_service()
+        with tenant_scope(TENANT_B):
+            await svc.update_room("room-b", name="Renamed")
+            await svc.set_room_archived("room-b", True, acting_user_id=None)
+        assert seen_tenants == [TENANT_B, TENANT_B, TENANT_B, TENANT_B]
+        assert store.mutations == [
+            ("update_fields", "room-b", TENANT_B),
+            ("set_archived", "room-b", TENANT_B),
+        ]
+
+
+class _InMemoryTenantBridgeStore:
+    def __init__(self, bridges: dict[str, Any], default: Any = None) -> None:
+        self._bridges = bridges
+        self._default = default
+
+    async def get(self, session: Any, bridge_id: str) -> Any:
+        return self._bridges.get(bridge_id)
+
+    async def get_default(self, session: Any) -> Any:
+        return self._default
+
+
+class TestRequireTenantBridgeCrossTenantIsolation:
+    """`_require_tenant_bridge` (and its siblings) must require a bound tenant,
+    open a scoped session with `tenant_session`, and verify `bridge.tenant_id`
+    matches the bound tenant before any collaboration bridge operation runs."""
+
+    def _make_service(
+        self,
+    ) -> tuple[
+        RoomService,
+        _InMemoryTenantRoomStore,
+        list[str | None],
+        list[str],
+    ]:
+        seen_tenants: list[str | None] = []
+        collab_calls: list[str] = []
+        rooms = {
+            "room-zero": SimpleNamespace(
+                id="room-zero",
+                tenant_id=TENANT_ZERO_ID,
+                name="Room 0",
+                description="d",
+                transport_room_id="!0:switch.local",
+                archived_at=None,
+                bridge_id=None,
+                external_channel_id=None,
+                channel_type=None,
+                read_visibility="public",
+                owner_id=None,
+            )
+        }
+        bridge_b = SimpleNamespace(
+            id="bridge-b",
+            tenant_id=TENANT_B,
+            type="mattermost",
+            display_name="MM B",
+            channel_creation_enabled=True,
+            connection_config={},
+        )
+        bridge_tenantless = SimpleNamespace(
+            id="bridge-tenantless",
+            type="mattermost",
+            display_name="MM X",
+            channel_creation_enabled=True,
+            connection_config={},
+        )
+        store = _InMemoryTenantRoomStore(rooms)
+        bridge_store = _InMemoryTenantBridgeStore(
+            {"bridge-b": bridge_b, "bridge-tenantless": bridge_tenantless},
+            default=bridge_b,
+        )
+
+        async def _resolve_users(names: list[str]) -> dict[str, str]:
+            collab_calls.append("resolve_external_user_id_map")
+            return {n: f"ext-{n}" for n in names}
+
+        core_b = SimpleNamespace(
+            resolve_external_user_id_map=_resolve_users,
+        )
+        lifecycle = SimpleNamespace(
+            get=lambda bid: (
+                core_b if bid in ("bridge-b", "bridge-tenantless") else None
+            ),
+            channel_creation_blocker=lambda *_: None,
+        )
+        svc = _service(
+            lambda: _ScopedFakeSession(seen_tenants),  # type: ignore[arg-type]
+            store=store,  # type: ignore[arg-type]
+            clients=SimpleNamespace(),
+            matrix=_FakeProvisioning(),
+        )
+        svc._collab_bridge_store = bridge_store  # type: ignore[assignment]
+        svc._collab_lifecycle = lifecycle  # type: ignore[assignment]
+        return svc, store, seen_tenants, collab_calls
+
+    async def test_unbound_caller_is_refused(self) -> None:
+        svc, store, seen_tenants, collab_calls = self._make_service()
+        calls = [
+            lambda: svc._require_tenant_bridge("bridge-b"),
+            lambda: svc._require_channel_creation("bridge-b"),
+            lambda: svc._resolve_bridge_id(RoomCreateConfig(name="r", description="d")),
+            lambda: svc.create_room(
+                RoomCreateConfig(name="r", description="d", bridge_id="bridge-b")
+            ),
+            lambda: svc.resolve_bridge_users("bridge-b", ["alice"]),
+        ]
+        for call in calls:
+            with pytest.raises(TenantNotBoundError):
+                await call()
+        assert seen_tenants == []
+        assert collab_calls == []
+        assert store.mutations == []
+
+    async def test_cross_tenant_bridge_is_refused_across_all_entry_points(
+        self,
+    ) -> None:
+        svc, store, seen_tenants, collab_calls = self._make_service()
+        calls = [
+            lambda: svc._require_tenant_bridge("bridge-b"),
+            lambda: svc._require_tenant_bridge("bridge-tenantless"),
+            lambda: svc._require_channel_creation("bridge-b"),
+            lambda: svc.create_room(
+                RoomCreateConfig(name="r", description="d", bridge_id="bridge-b")
+            ),
+            lambda: svc.link_bridge_to_room(
+                "room-zero",
+                "bridge-b",
+                "channel_public",
+                acting_user_id=None,
+                acting_is_operator=True,
+            ),
+            lambda: svc.change_bridge(
+                "room-zero",
+                bridge_id="bridge-b",
+                acting_user_id=None,
+                acting_is_operator=True,
+            ),
+            lambda: svc.resolve_bridge_users("bridge-b", ["alice"]),
+        ]
+        with tenant_scope(TENANT_ZERO_ID):
+            assert (
+                await svc._resolve_bridge_id(
+                    RoomCreateConfig(name="r", description="d")
+                )
+                is None
+            )
+            for call in calls:
+                with pytest.raises(ValueError, match="Bridge not found:"):
+                    await call()
+        assert seen_tenants
+        assert all(t == TENANT_ZERO_ID for t in seen_tenants)
+        assert collab_calls == []
+        assert store.mutations == []
+
+    async def test_same_tenant_bridge_succeeds(self) -> None:
+        svc, _store, seen_tenants, collab_calls = self._make_service()
+        with tenant_scope(TENANT_B):
+            await svc._require_tenant_bridge("bridge-b")
+            await svc._require_channel_creation("bridge-b")
+            assert (
+                await svc._resolve_bridge_id(
+                    RoomCreateConfig(name="r", description="d")
+                )
+                == "bridge-b"
+            )
+            resolved = await svc.resolve_bridge_users("bridge-b", ["alice"])
+        assert resolved == {"alice": "ext-alice"}
+        assert seen_tenants == [TENANT_B, TENANT_B, TENANT_B, TENANT_B]
+        assert collab_calls == ["resolve_external_user_id_map"]

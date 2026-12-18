@@ -167,6 +167,64 @@ def resolve_pressed_position(
     return resolve_pressed_option(form, option_id)
 
 
+def resolve_picked_positions(
+    form: dict[str, Any], positions: list[int]
+) -> RequestResult | Unanswerable:
+    """The answer several ticked options come to, against the record.
+
+    For a card that offered a list to tick: one question taking as many
+    options as apply. Anything else is refused, because the same payload
+    against a single-choice question would send several answers where the
+    question asked for one.
+    """
+    kind = form.get("kind")
+    if kind != "questions":
+        return Unanswerable("only a question takes several options at once")
+    questions = _entries(form, "questions")
+    if questions is None:
+        return _malformed(kind)
+    if len(questions) != 1:
+        return Unanswerable(
+            f"a list of options answers one question and that card asks "
+            f"{len(questions)}"
+        )
+    question = questions[0]
+    question_id = question.get("questionId")
+    if not isinstance(question_id, str):
+        return Unanswerable("the record for that card names no question")
+    if not question.get("multiSelect"):
+        return Unanswerable("that question takes one option, not several")
+    option_ids = list(question.get("optionIds") or [])
+    if not positions:
+        return Unanswerable("no option was picked")
+    for position in positions:
+        if not 1 <= position <= len(option_ids):
+            return Unanswerable(
+                f"that question offered {len(option_ids)} options, not {position}"
+            )
+    picked = set(positions)
+    selected = [
+        _option_id_of(option_id)
+        for index, option_id in enumerate(option_ids, start=1)
+        if index in picked
+    ]
+    for option_id in selected:
+        if isinstance(option_id, Unanswerable):
+            return option_id
+    return QuestionsResult(
+        kind="questions",
+        answers=[
+            Answer(
+                question_id=question_id,
+                selected_option_ids=[
+                    option_id for option_id in selected if isinstance(option_id, str)
+                ],
+                custom_text=None,
+            )
+        ],
+    )
+
+
 def _option_at(form: dict[str, Any], position: int) -> str | Unanswerable:
     """The option the `position`th control on the card was for.
 

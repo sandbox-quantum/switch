@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  CLIENT_HEADER,
   REQUEST_TIMEOUT_MS,
   type SessionSignal,
   WORKSPACE_HEADER,
@@ -61,6 +62,14 @@ describe("the workspace a write names", () => {
     });
     expect(sentHeaders(fetchMock).get("Content-Type")).toBe("application/json");
     expect(fetchMock.mock.calls[0][1]?.credentials).toBe("include");
+  });
+});
+
+describe("the dashboard names itself", () => {
+  it.each(["GET", "POST"])("on a %s, so the server knows the request came from the web", async (method) => {
+    const fetchMock = respond(200, {});
+    await gatewayFetch("/gateway/rooms", { method, headers: { "Content-Type": "application/json" } });
+    expect(sentHeaders(fetchMock).get(CLIENT_HEADER)).toBe("web");
   });
 });
 
@@ -156,5 +165,29 @@ describe("a server that doesn't answer", () => {
     await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS + 1000);
     await expect(pending).resolves.toBeInstanceOf(Response);
     expect(aborted).toBe(false);
+  });
+
+  it("forwards caller init.signal abort to the underlying fetch", async () => {
+    let fetchAborted = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              fetchAborted = true;
+              reject(new DOMException("aborted", "AbortError"));
+            });
+          }),
+      ),
+    );
+    const caller = new AbortController();
+    const pending = gatewayFetch("/gateway/skills/import", {
+      method: "POST",
+      signal: caller.signal,
+    });
+    caller.abort();
+    await expect(pending).rejects.toThrow(/aborted/i);
+    expect(fetchAborted).toBe(true);
   });
 });

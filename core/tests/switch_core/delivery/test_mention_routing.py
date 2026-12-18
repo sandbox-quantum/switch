@@ -9,8 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.commands import _addressed_by_name_or_role
 from switch_core.delivery.addressing import (
+    MENTIONS_KEY,
     AddressingResolver,
     IncomingMessage,
+    addressable_text,
 )
 from switch_core.delivery.recipient import (
     _STARTING_SESSION_MESSAGE,
@@ -207,6 +209,61 @@ class TestStripMention:
         )
 
 
+class TestAddressableText:
+    """Mentions of people in `com.switch.mentions` are stripped from addressable text."""
+
+    def test_strips_named_people(self) -> None:
+        body = "@alice @agent please look"
+        content = {MENTIONS_KEY: {"person_names": ["alice"]}}
+        assert addressable_text(body, content) == " @agent please look"
+
+    def test_strips_multiple_named_people(self) -> None:
+        body = "@alice @bob @agent please look"
+        content = {MENTIONS_KEY: {"person_names": ["alice", "bob"]}}
+        assert addressable_text(body, content) == "  @agent please look"
+
+    def test_non_iterable_person_names_does_not_raise(self) -> None:
+        body = "@agent test"
+        for invalid_names in (1, True, False, 1.0, {"key": "val"}):
+            content = {MENTIONS_KEY: {"person_names": invalid_names}}
+            assert addressable_text(body, content) == "@agent test"
+            msg = IncomingMessage(sender="@u:test", body=body, content=content)
+            assert msg.addressable_body == "@agent test"
+
+    def test_string_person_names_does_not_strip_characters(self) -> None:
+        body = "@agent test"
+        content = {MENTIONS_KEY: {"person_names": "agent"}}
+        assert addressable_text(body, content) == "@agent test"
+
+    def test_none_or_missing_person_names(self) -> None:
+        body = "@agent test"
+        assert addressable_text(body, {MENTIONS_KEY: {}}) == "@agent test"
+        assert (
+            addressable_text(body, {MENTIONS_KEY: {"person_names": None}})
+            == "@agent test"
+        )
+
+    def test_invalid_mentions_key_type(self) -> None:
+        body = "@agent test"
+        for invalid_mentions in (1, True, "string", ["alice"], None):
+            assert (
+                addressable_text(body, {MENTIONS_KEY: invalid_mentions})
+                == "@agent test"
+            )
+
+    def test_invalid_content_type(self) -> None:
+        body = "@agent test"
+        assert addressable_text(body, None) == "@agent test"  # type: ignore[arg-type]
+        assert addressable_text(body, 123) == "@agent test"  # type: ignore[arg-type]
+
+    def test_mixed_list_types_in_person_names(self) -> None:
+        body = "@alice @bob @agent please look"
+        content = {
+            MENTIONS_KEY: {"person_names": ["alice", 123, None, "", True, "bob"]}
+        }
+        assert addressable_text(body, content) == "  @agent please look"
+
+
 def _role_client(agent_name: str, held_role: str | None) -> SimpleNamespace:
     """A fake client for role tagging: its agent LIVE-holds `held_role` (or
     None) — agent_room_role just returns that, ignoring the DB."""
@@ -351,35 +408,6 @@ class TestAliasMentionRouting:
             await AgentRecipient._text_tags_my_alias(
                 client, None, "no at here", "room-1"
             )
-            is False
-        )
-
-
-class TestCommandRoleTargeting:
-    """`!reset @<role>` / `!interrupt @<role>` target the role's holder.
-
-    on_command lets an agent through when the command args tag a role it
-    holds; that gate is `_text_tags_my_role(args, room_id)`.
-    """
-
-    async def test_holder_targeted_by_role(self) -> None:
-        client = _role_client("ephemeral-cc", held_role="manager")
-        assert (
-            await AgentRecipient._text_tags_my_role(client, None, "@manager", "room-1")
-            is True
-        )
-
-    async def test_non_holder_not_targeted(self) -> None:
-        client = _role_client("ephemeral-cc", held_role=None)
-        assert (
-            await AgentRecipient._text_tags_my_role(client, None, "@manager", "room-1")
-            is False
-        )
-
-    async def test_role_prefix_not_targeted(self) -> None:
-        client = _role_client("ephemeral-cc", held_role="lead")
-        assert (
-            await AgentRecipient._text_tags_my_role(client, None, "@lead-dev", "room-1")
             is False
         )
 

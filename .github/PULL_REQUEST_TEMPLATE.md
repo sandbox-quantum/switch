@@ -6,6 +6,9 @@
 
 <!-- What you ran or tried, and what you saw. -->
 
+- **Properties / E2E scenarios updated (or why unit tests suffice):**
+- **Planted bug seen to fail (if adding or changing a checker):**
+
 ---
 
 ## Adding or changing an agent CLI
@@ -64,6 +67,7 @@ paste here
 
 **Checks:**
 
+- [ ] A bridge property (`bridge.<platform>-*` in `properties/catalog/bridge.yaml`) and Postgres property machine (`core/tests/switch_core/properties/`) cover round-trip delivery and retries, with planted bugs noted above
 - [ ] Nothing changed outside the platform's adapter folder, its line in `platforms.py` and its docs page (or the PR says why)
 - [ ] What the platform can't do is declared on the adapter (channel creation, user search, …)
 - [ ] The docs page `docs/messaging-platforms/<key>.md` is written

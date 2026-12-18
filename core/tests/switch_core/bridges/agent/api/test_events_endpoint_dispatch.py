@@ -9,6 +9,7 @@ request for the old Server-Sent Events stream is refused with what to do.
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -37,6 +38,7 @@ from switch_core.bridges.agent.protocol.positions import (
     room_source,
 )
 from switch_core.db.models import TENANT_ZERO_ID
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import TelemetryRecord
 from tests.db_buffer import seed_agent
@@ -62,6 +64,8 @@ class _Protocol:
         self.sessions = SessionReporter(None)
         self.polled = False
         self.recorded: list[tuple[str, str, ClientDeclaration]] = []
+        self.config = SimpleNamespace(agent_position_max_entries=8)
+        self.member_rooms = {"room"}
 
     async def record_client_declaration(
         self, agent_id: str, connection_id: str, declaration: ClientDeclaration
@@ -74,6 +78,9 @@ class _Protocol:
 
     async def require_room_member(self, agent_id: str, room_id: str) -> None:
         return None
+
+    async def member_room_ids(self, agent_id: str) -> set[str]:
+        return set(self.member_rooms)
 
     async def require_recorded_rooms_unmoved(
         self,
@@ -159,6 +166,7 @@ async def test_asking_for_the_old_stream_is_refused_with_a_remedy(
             agent_id=AGENT_ID,
             agent=_agent(),
             protocol=protocol,  # type: ignore[arg-type]
+            timeout=10,
             accept="text/event-stream",
         )
 
@@ -166,17 +174,6 @@ async def test_asking_for_the_old_stream_is_refused_with_a_remedy(
     assert excinfo.value.detail["code"] == "transport_removed"  # type: ignore[index]
     assert "connection/ws" in excinfo.value.detail["message"]  # type: ignore[index]
     assert not protocol.polled
-
-
-async def test_opening_registers_the_connection(db_buffer: EventBuffer) -> None:
-    protocol = _Protocol(db_buffer)
-    conn = await _call(
-        protocol, accept="text/event-stream", connection_id="c1", scope="all"
-    )
-
-    assert protocol.connections.get("c1") is conn
-    assert conn.scope == "all"
-    assert conn.stream_attached
 
 
 async def test_streaming_without_a_connection_id_is_refused(
@@ -223,27 +220,12 @@ async def test_bad_scope_or_filter_is_refused(
 async def test_an_incompatible_protocol_version_is_refused(
     db_buffer: EventBuffer,
 ) -> None:
-    protocol = _Protocol(db_buffer)
-    with pytest.raises(HTTPException) as excinfo:
-        await _call(
-            protocol,
-            accept="text/event-stream",
-            connection_id="c1",
-            protocol_version=PROTOCOL_VERSION + 1,
-        )
-
-    assert excinfo.value.status_code == 409
-    # A client ahead of the server means the server is what is behind. The
-    # original wording always blamed the runtime, which would have sent the
-    # user to downgrade the side that was already right.
-    assert excinfo.value.detail["remedy"] == "update switch-core"
-
-
-async def test_the_refusal_body_carries_both_ranges(db_buffer: EventBuffer) -> None:
     """The refused client never gets a connection_state frame.
 
     So the 409 is the only place it can learn what the server speaks, and it
-    is structured rather than a sentence to parse (CHOO-1865).
+    is structured rather than a sentence to parse (CHOO-1865). Recording
+    happens after the connection opens, so a client we refused is not one we
+    record as running.
     """
     protocol = _Protocol(db_buffer)
     with pytest.raises(HTTPException) as excinfo:
@@ -254,7 +236,12 @@ async def test_the_refusal_body_carries_both_ranges(db_buffer: EventBuffer) -> N
             protocol_version=PROTOCOL_VERSION + 1,
         )
 
+    assert excinfo.value.status_code == 409
     detail = excinfo.value.detail
+    # A client ahead of the server means the server is what is behind. The
+    # original wording always blamed the runtime, which would have sent the
+    # user to downgrade the side that was already right.
+    assert detail["remedy"] == "update switch-core"
     assert detail["contract"] == "agent-protocol"
     assert detail["server"]["speaks"] == PROTOCOL_VERSION
     assert detail["server"]["accepts"] == PROTOCOL_ACCEPTS
@@ -263,6 +250,8 @@ async def test_the_refusal_body_carries_both_ranges(db_buffer: EventBuffer) -> N
         "accepts": PROTOCOL_VERSION + 1,
     }
     assert detail["message"]
+    assert protocol.recorded == []
+    assert protocol.connections.get("c1") is None
 
 
 async def test_a_client_that_declares_nothing_connects_and_records_unknown(
@@ -313,24 +302,6 @@ async def test_a_declared_client_is_recorded_in_full(db_buffer: EventBuffer) -> 
     # Also persisted, since connections die with the process and an accepts
     # floor is raised offline against what is actually deployed.
     assert protocol.recorded == [(AGENT_ID, "c1", declared)]
-
-
-async def test_a_refused_client_is_not_recorded(db_buffer: EventBuffer) -> None:
-    """Recording happens after the connection opens.
-
-    A bookkeeping failure must never be why an agent could not connect, and a
-    client we refused is not one we are running.
-    """
-    protocol = _Protocol(db_buffer)
-    with pytest.raises(HTTPException):
-        await _call(
-            protocol,
-            accept="text/event-stream",
-            connection_id="c1",
-            protocol_version=PROTOCOL_VERSION + 1,
-        )
-
-    assert protocol.recorded == []
 
 
 async def test_an_older_client_inside_the_server_range_is_accepted(
@@ -415,6 +386,39 @@ async def test_a_client_that_keeps_a_position_starts_from_it(
         {OWN_EVENTS: seq, room_source("room"): 7},
         None,
     )
+
+
+async def test_a_room_the_agent_is_not_in_is_left_out_of_the_position(
+    db_buffer: EventBuffer, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A client keeps the rooms it left, or that were deleted, and sends them
+    again on every reconnect: they are left out rather than refused, so they
+    are never stored with the connection or copied into its tickets."""
+    protocol = _Protocol(db_buffer)
+    assert await _start(
+        protocol, start_at='{"s": 3, "r:room": 7, "r:left-long-ago": 5}'
+    ) == ({OWN_EVENTS: 3, room_source("room"): 7}, None)
+    assert "1 room(s) it is not a member of" in caplog.text
+
+
+async def test_a_position_with_too_many_sources_is_refused(
+    db_buffer: EventBuffer,
+) -> None:
+    protocol = _Protocol(db_buffer)
+    many = {f"r:room-{n}": n for n in range(protocol.config.agent_position_max_entries)}
+    with pytest.raises(HTTPException) as excinfo:
+        await _start(protocol, start_at=json.dumps({"s": 1, **many}))
+    assert excinfo.value.status_code == 400
+    assert "at most 8 sources" in str(excinfo.value.detail)
+
+
+async def test_a_position_naming_an_overlong_room_id_is_refused(
+    db_buffer: EventBuffer,
+) -> None:
+    protocol = _Protocol(db_buffer)
+    with pytest.raises(HTTPException) as excinfo:
+        await _start(protocol, start_at=json.dumps({"r:" + "x" * 201: 1}))
+    assert excinfo.value.status_code == 400
 
 
 async def test_a_position_that_cannot_be_read_is_refused(
@@ -588,6 +592,7 @@ class TestOpeningAStreamReportsASession:
             telemetry_environment="prod",
             telemetry_internal=False,
             deployment_kind="self_hosted",
+            pseudonyms=Pseudonyms(bytes(32)),
         )
         protocol = _Protocol(db_buffer)
         protocol.sessions = SessionReporter(service, protocol.connections)

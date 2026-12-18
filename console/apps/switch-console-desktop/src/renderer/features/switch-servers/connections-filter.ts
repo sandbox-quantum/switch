@@ -5,14 +5,25 @@ export function filterConnections(
   query: string
 ): ConnectionCatalogEntry[] {
   const needle = query.trim().toLocaleLowerCase();
+  // One others replace is listed only while the person still has a
+  // connection to it, working or not.
+  const offered = connections.filter(
+    (connection) =>
+      connection.replaced_by.length === 0 ||
+      (connection.status !== 'not_connected' && connection.status !== 'coming_soon')
+  );
   const matches = needle
-    ? connections.filter(
+    ? offered.filter(
         (connection) =>
           connection.name.toLocaleLowerCase().includes(needle) ||
-          connection.category.toLocaleLowerCase().includes(needle)
+          (connection.category ?? '').toLocaleLowerCase().includes(needle)
       )
-    : connections;
-  return [...matches].sort((a, b) => Number(b.enabled) - Number(a.enabled));
+    : offered;
+  // Custom connectors lead the built-in ones, as the web dashboard lists them.
+  return [...matches].sort(
+    (a, b) =>
+      Number(b.enabled) - Number(a.enabled) || Number(b.custom !== null) - Number(a.custom !== null)
+  );
 }
 
 export function connectionMonogram(name: string): string {

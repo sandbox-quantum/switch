@@ -1,5 +1,4 @@
-import ContentCopyOutlined from "@mui/icons-material/ContentCopyOutlined";
-import OpenInNewOutlined from "@mui/icons-material/OpenInNewOutlined";
+import { Copy, ExternalLink } from "lucide-react";
 import {
   Alert,
   Box,
@@ -15,7 +14,7 @@ import {
 } from "@mui/material";
 import { useState } from "react";
 import type { ChatClaim } from "../../data/api";
-import { MONO_SX, titleCase } from "../../theme/format";
+import { MONO_SX, platformLabel } from "../../theme/format";
 
 interface Props {
   platform: string;
@@ -38,7 +37,7 @@ export default function ClaimChatDialog({ platform, claim, onClose }: Props) {
   const [copied, setCopied] = useState<string | null>(null);
   const command = claim ? `/connect ${claim.code}` : "";
   const handle = claim?.bot_handle ?? "";
-  const name = titleCase(platform);
+  const name = platformLabel(platform);
 
   const copy = async (text: string) => {
     await navigator.clipboard.writeText(text);
@@ -55,17 +54,17 @@ export default function ClaimChatDialog({ platform, claim, onClose }: Props) {
       <DialogTitle>Add to {name}</DialogTitle>
       <DialogContent>
         <Stack spacing={2.5} sx={{ mt: 0.5 }}>
-          <Stack spacing={1} alignItems="flex-start">
+          <Stack spacing={1} sx={{ alignItems: "flex-start" }}>
             <Button
               variant="contained"
-              startIcon={<OpenInNewOutlined />}
+              startIcon={<ExternalLink size="1em" />}
               href={claim?.url ?? ""}
               target="_blank"
               rel="noreferrer noopener"
             >
               Add to a {name} group
             </Button>
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
               Pick a group and confirm. The bot joins and asks which Switch
               organisation the group is for; when a group admin chooses
               Connect, Switch creates the group&apos;s room.
@@ -93,7 +92,7 @@ export default function ClaimChatDialog({ platform, claim, onClose }: Props) {
               copied={copied}
               onCopy={copy}
             />
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
               Agents can always post to the channel. For posts in the channel to
               reach agents, turn on Sign Messages and Show Authors&apos;
               Profiles in its settings, and post as yourself rather than as the
@@ -127,7 +126,7 @@ function Copyable({
   onCopy: (text: string) => void;
 }) {
   return (
-    <Stack direction="row" alignItems="center" spacing={1}>
+    <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
       <Box
         component="code"
         sx={{
@@ -146,7 +145,7 @@ function Copyable({
           onClick={() => onCopy(text)}
           aria-label={label}
         >
-          <ContentCopyOutlined fontSize="small" />
+          <Copy size={18} />
         </IconButton>
       </Tooltip>
     </Stack>

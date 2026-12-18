@@ -15,6 +15,7 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.authz import Principal
 from switch_core.db.models import Reference, Room, User, room_references
 from switch_core.db.stores.reference_store import ReferenceStore
 
@@ -88,7 +89,7 @@ class TestListReadableFilters:
             await session.commit()
 
             found = await store.list_readable_with_owner_names(
-                session, alice.id, is_admin=False
+                session, Principal(alice.id, is_admin=False, is_operator=False)
             )
 
             assert {ref.id for ref, _ in found} == {mine.id, shared.id}
@@ -143,7 +144,9 @@ class TestListReadableFilters:
 
             for needle, expected in cases:
                 found = await store.list_readable_with_owner_names(
-                    session, alice.id, is_admin=False, name_contains=needle
+                    session,
+                    Principal(alice.id, is_admin=False, is_operator=False),
+                    name_contains=needle,
                 )
                 assert {ref.name for ref, _ in found} == expected, (
                     f"name_contains={needle!r}"
@@ -160,10 +163,14 @@ class TestListReadableFilters:
             await session.commit()
 
             found = await store.list_readable_with_owner_names(
-                session, alice.id, is_admin=False, type="github"
+                session,
+                Principal(alice.id, is_admin=False, is_operator=False),
+                type="github",
             )
             prefix = await store.list_readable_with_owner_names(
-                session, alice.id, is_admin=False, type="git"
+                session,
+                Principal(alice.id, is_admin=False, is_operator=False),
+                type="git",
             )
 
             assert [ref.id for ref, _ in found] == [gh.id]
@@ -182,13 +189,19 @@ class TestListReadableFilters:
             await session.commit()
 
             found = await store.list_readable_with_owner_names(
-                session, alice.id, is_admin=False, owner_name="bob"
+                session,
+                Principal(alice.id, is_admin=False, is_operator=False),
+                owner_name="bob",
             )
             prefix = await store.list_readable_with_owner_names(
-                session, alice.id, is_admin=False, owner_name="bo"
+                session,
+                Principal(alice.id, is_admin=False, is_operator=False),
+                owner_name="bo",
             )
             unknown = await store.list_readable_with_owner_names(
-                session, alice.id, is_admin=False, owner_name="nobody"
+                session,
+                Principal(alice.id, is_admin=False, is_operator=False),
+                owner_name="nobody",
             )
 
             assert found == [(bobs, "bob")]
@@ -216,8 +229,7 @@ class TestListReadableFilters:
 
             found = await store.list_readable_with_owner_names(
                 session,
-                alice.id,
-                is_admin=False,
+                Principal(alice.id, is_admin=False, is_operator=False),
                 name_contains="deploy",
                 type="github",
             )
@@ -238,10 +250,10 @@ class TestListReadableVisibility:
             await session.commit()
 
             mine = await store.list_readable_with_owner_names(
-                session, alice.id, is_admin=False
+                session, Principal(alice.id, is_admin=False, is_operator=False)
             )
             theirs = await store.list_readable_with_owner_names(
-                session, bob.id, is_admin=False
+                session, Principal(bob.id, is_admin=False, is_operator=False)
             )
 
             assert mine == [(secret, "alice")]
@@ -261,7 +273,7 @@ class TestListReadableVisibility:
 
             for viewer in (alice, bob):
                 found = await store.list_readable_with_owner_names(
-                    session, viewer.id, is_admin=False
+                    session, Principal(viewer.id, is_admin=False, is_operator=False)
                 )
                 assert found == [(shared, "bob")]
 
@@ -278,10 +290,10 @@ class TestListReadableVisibility:
             await session.commit()
 
             as_user = await store.list_readable_with_owner_names(
-                session, root.id, is_admin=False
+                session, Principal(root.id, is_admin=False, is_operator=False)
             )
             as_admin = await store.list_readable_with_owner_names(
-                session, root.id, is_admin=True
+                session, Principal(root.id, is_admin=True, is_operator=True)
             )
 
             assert as_user == []
@@ -301,8 +313,7 @@ class TestListReadableVisibility:
 
             found = await store.list_readable_with_owner_names(
                 session,
-                root.id,
-                is_admin=True,
+                Principal(root.id, is_admin=True, is_operator=True),
                 name_contains="prod",
                 type="github",
             )
@@ -329,7 +340,7 @@ class TestListReadableOrdering:
             await session.commit()
 
             found = await store.list_readable_with_owner_names(
-                session, alice.id, is_admin=False
+                session, Principal(alice.id, is_admin=False, is_operator=False)
             )
 
             assert [ref.id for ref, _ in found] == [new.id, mid.id, old.id]
@@ -377,7 +388,7 @@ class TestListReadableOrdering:
             await session.commit()
 
             found = await store.list_readable_with_owner_names(
-                session, alice.id, is_admin=False
+                session, Principal(alice.id, is_admin=False, is_operator=False)
             )
 
             assert [ref.id for ref, _ in found] == ["ref-z", "ref-a", "ref-b", "ref-c"]

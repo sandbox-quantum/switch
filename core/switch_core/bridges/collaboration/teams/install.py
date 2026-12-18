@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
 from collections import OrderedDict
@@ -58,6 +59,7 @@ from switch_core.bridges.collaboration.teams.auth import (
     TokenRequestRefused,
     token_endpoint,
 )
+from switch_core.bridges.collaboration.teams.graph import odata_string
 from switch_core.bridges.collaboration.teams.identity import REQUIRED_GRAPH_ROLES
 from switch_core.bridges.collaboration.teams.shared_app import PLATFORM, TeamsSharedApp
 
@@ -99,6 +101,11 @@ _APPROVAL_PROPAGATION_DELAY_SECONDS = 2.0
 #: their parse. Both happen within one request, so this only bounds what a
 #: request that failed between the two could leave behind.
 _VOUCHED_KEPT = 256
+# The most notifications one Graph batch may carry. Microsoft documents no
+# maximum for a `changeNotificationCollection`; what it sends in practice is
+# a handful, and a burst arrives as several requests rather than one large
+# batch. A batch past this is refused whole, before any of it is read.
+MAX_NOTIFICATIONS_PER_BATCH = 1000
 
 
 class TeamsAppInstaller(MessagingAppInstaller):
@@ -314,7 +321,7 @@ class TeamsAppInstaller(MessagingAppInstaller):
             existing = await http.get(
                 f"{_GRAPH}/appCatalogs/teamsApps",
                 params={
-                    "$filter": f"externalId eq '{self._package.manifest_id}'",
+                    "$filter": f"externalId eq {odata_string(self._package.manifest_id)}",
                     "$expand": "appDefinitions($select=id,version,authorization)",
                 },
                 headers=headers,
@@ -458,7 +465,13 @@ class TeamsAppInstaller(MessagingAppInstaller):
         await self._verify_notifications(payload)
 
     async def _verify_notifications(self, payload: Mapping[str, Any]) -> None:
-        """Check every validation token the batch carries.
+        """Check the batch's size, and every validation token it carries.
+
+        A batch of more than `MAX_NOTIFICATIONS_PER_BATCH`, or with more
+        tokens than notifications, is refused whole. Only a notification that
+        carries the `clientState` Switch gave its organisation (`_proven`)
+        counts: it is the one thing a caller cannot make up for an
+        organisation, and parsing drops the rest.
 
         A forged token refuses the whole request. The tokens vouch for the
         organisations their notifications belong to; parsing then drops any
@@ -467,21 +480,29 @@ class TeamsAppInstaller(MessagingAppInstaller):
         set "assignment required" on the Switch enterprise app, and Microsoft
         stops sending one) must not cost every other organisation in the same
         batch its messages. Lifecycle notifications carry no data and usually
-        no tokens; they reach the bridge they name, which checks that
-        organisation's own `clientState` and that the subscription is its own
-        before acting.
+        no tokens; they reach the bridge they name, which checks again that
+        the subscription is its own before acting.
         """
         items = payload.get("value")
         if not isinstance(items, list):
             raise WebhookAuthenticityError("not a Graph notification collection")
+        if len(items) > MAX_NOTIFICATIONS_PER_BATCH:
+            raise WebhookAuthenticityError(
+                f"a batch of {len(items)} notifications, over the "
+                f"{MAX_NOTIFICATIONS_PER_BATCH} Switch takes in one request"
+            )
+        tokens = payload.get("validationTokens") or []
+        if not isinstance(tokens, list) or len(tokens) > len(items):
+            raise WebhookAuthenticityError(
+                "a batch with more validation tokens than notifications"
+            )
         carrying_data = [
             item
             for item in items
-            if isinstance(item, dict) and not item.get("lifecycleEvent")
+            if self._proven(item) and not item.get("lifecycleEvent")
         ]
         if not carrying_data:
             return
-        tokens = payload.get("validationTokens") or []
         try:
             vouched = await self._app.notification_authenticator.vouched_tenants(
                 list(tokens)
@@ -508,8 +529,10 @@ class TeamsAppInstaller(MessagingAppInstaller):
             raise WebhookPayloadError("a Graph notification collection had no value")
         vouched = self._vouched.get(_digest(payload), frozenset())
         events: list[InboundWebhook] = []
+        unproven = 0
         for item in items:
-            if not isinstance(item, dict):
+            if not self._proven(item):
+                unproven += 1
                 continue
             tenant = str(item.get("tenantId") or "")
             if not item.get("lifecycleEvent") and tenant not in vouched:
@@ -522,7 +545,28 @@ class TeamsAppInstaller(MessagingAppInstaller):
                 )
                 continue
             events.append(_notification_event(item))
+        if unproven:
+            logger.warning(
+                "Dropped %d of %d Graph notifications in a batch: they did not "
+                "carry the clientState Switch gave their organisation, so "
+                "nothing ties them to a subscription Switch made",
+                unproven,
+                len(items),
+            )
         return events
+
+    def _proven(self, item: object) -> bool:
+        """Whether a notification carries the `clientState` Switch gave the
+        organisation it names. Derived, not looked up, so a made-up one costs
+        no read."""
+        if not isinstance(item, dict):
+            return False
+        tenant = item.get("tenantId")
+        if not isinstance(tenant, str) or not tenant:
+            return False
+        return hmac.compare_digest(
+            str(item.get("clientState") or ""), self._app.client_state_for(tenant)
+        )
 
     def _remember_vouched(self, digest: bytes, vouched: frozenset[str]) -> None:
         """Hand the organisations a batch's tokens vouched for to its parse.

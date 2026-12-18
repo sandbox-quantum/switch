@@ -462,6 +462,41 @@ async def test_the_hosted_sampler_starts_with_hosted_agents(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("box_cluster_off")
+async def test_the_hosted_sampler_starts_without_a_box_cluster(monkeypatch):
+    """The sampler covers v1 machines as well as boxes, so it starts with
+    hosted agents on and OTLP configured even on a server with no box
+    cluster."""
+    observability = start_observability(
+        config=_config(
+            monkeypatch,
+            OTLP_ENDPOINT="https://collector.example",
+            DEPLOYMENT_ID=DEPLOYMENT_ID,
+            OTLP_EXPORT_INTERVAL_SECONDS="3600",
+            FEATURE_FLAGS_ENABLED="hosted_agents",
+        ),
+        version="1.0.0",
+        session_factory=_session_factory(),
+        process_id="core-0-abcd1234",
+        probes=_probes(),
+        optional_checks=[],
+        db_server_engine=lambda: create_async_engine(
+            "postgresql+asyncpg://u:p@127.0.0.1:1/x", poolclass=NullPool
+        ),
+    )
+    try:
+        names = {task.get_name() for task in observability._tasks}
+        assert "db-server-sampler" in names
+        assert "hosted-sampler" in names
+        # The reconciler watch counts from boot.
+        from switch_core.observability.hosted import reconciler_watch
+
+        assert list(reconciler_watch().readings())
+    finally:
+        await observability.aclose()
+
+
+@pytest.mark.asyncio
 async def test_without_hosted_agents_no_hosted_sampler_starts(monkeypatch):
     observability = start_observability(
         config=_config(

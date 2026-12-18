@@ -1,4 +1,4 @@
-import ArrowBack from "@mui/icons-material/ArrowBack";
+import { ArrowLeft } from "lucide-react";
 import {
   Alert,
   Box,
@@ -59,20 +59,20 @@ export default function PackageDetailPage() {
   return (
     <Box>
       {refreshNotice}
-      <Stack direction="row" alignItems="center" spacing={1} mb={2}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 2 }}>
         <IconButton
           onClick={() => navigate(LIST_PATH)}
           size="small"
           aria-label="Back to resources"
         >
-          <ArrowBack />
+          <ArrowLeft size="1em" />
         </IconButton>
         <Typography variant="h5" sx={{ flexGrow: 1 }}>
           {pkg.name || "Package"}
         </Typography>
         <AccessChip pair={pkg} />
       </Stack>
-      {!pkg.can_edit && <ReadOnlyBanner whose={ownerCanChange("package", pkg.owner_id, pkg.owner_name)} />}
+      {!pkg.can_edit && <ReadOnlyBanner whose={ownerCanChange("package", pkg.owner_id, pkg.owner_name, pkg.owner_in_workspace)} />}
 
       <Stack spacing={4}>
         <InfoSection pkg={pkg} />

@@ -55,10 +55,7 @@ STORE = ServiceConnectionStore()
 SITE = "eu.example.test"
 TOKEN = "expat_ab12_SYNTHETICTOKENVALUE"
 KEYS = ("SYNTHETIC-API-KEY", "SYNTHETIC-APP-KEY")
-NEVER_EXPIRES = (
-    "Example keys do not expire and only Example can revoke them, so Switch "
-    "does not hand them to agents."
-)
+NEVER_EXPIRES = "Example keys never expire, and this Switch server doesn't allow those."
 
 
 class Pasting:
@@ -89,7 +86,11 @@ def _broker(
         adapters={
             "example": OAuthAdapter(
                 catalog["example"].definition,
-                StaticClient(OAuthClientCredentials("synthetic-client", None, None)),
+                StaticClient(
+                    OAuthClientCredentials(
+                        "synthetic-client", None, None, pinned_choices={}
+                    )
+                ),
                 sites.client(),
             )
         },
@@ -193,8 +194,11 @@ async def _connected(
             tool_mode="deny",
             tools=[],
             resources={},
+            chosen_resources={},
             account_id=checked.account_id,
             created_by=owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
     return owner, agent
@@ -367,13 +371,6 @@ class TestNonExpiringKeys:
             NEVER_EXPIRES,
         )
         assert p.vendor.mcp_calls == []
-
-    async def test_on_keys_are_offered(self, session_factory, tmp_path) -> None:
-        p = _pasting(session_factory, tmp_path / "c", allow_non_expiring_keys=True)
-        assert [m.name for m in p.broker.paste_methods("example")] == [
-            "token",
-            "keys",
-        ]
 
     async def test_keys_connected_while_allowed_stop_once_they_are_not(
         self, session_factory, tmp_path

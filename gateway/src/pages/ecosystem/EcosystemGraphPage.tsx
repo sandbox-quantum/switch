@@ -1,4 +1,4 @@
-import ArrowBack from "@mui/icons-material/ArrowBack";
+import { ArrowLeft } from "lucide-react";
 import {
   Alert,
   Box,
@@ -223,9 +223,9 @@ export default function EcosystemGraphPage() {
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", height: "100%" }}>
-      <Stack direction="row" alignItems="center" spacing={1} mb={2}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 2 }}>
         <IconButton onClick={() => navigate("/overview")} size="small" aria-label="Back to Home">
-          <ArrowBack />
+          <ArrowLeft size="1em" />
         </IconButton>
         <Typography variant="h5" sx={{ flexGrow: 1 }}>
           Ecosystem
@@ -243,7 +243,7 @@ export default function EcosystemGraphPage() {
             sx={{ mr: 1 }}
           />
         )}
-        <Typography variant="caption" color="text.secondary">
+        <Typography variant="caption" sx={{ color: "text.secondary" }}>
           {data
             ? [
                 counted(counts.agents, "agent"),
@@ -298,7 +298,7 @@ export default function EcosystemGraphPage() {
               zIndex: 1,
             }}
           >
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
               No agents or messaging apps yet.
             </Typography>
           </Box>

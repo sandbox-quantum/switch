@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { SealedLogin } from '@switch-console/agent-providers';
 import type { z } from 'zod';
 import { ConfigurationError } from './errors';
 import type { Logger } from './log';
@@ -18,9 +19,12 @@ import {
   errorEnvelopeSchema,
   type Operation,
   operationListSchema,
+  type OperationProgress,
+  operationProgressAnswerSchema,
   type OperationResult,
   operationSchema,
   type Provider,
+  keptLoginResponseSchema,
   type SealedLoginResponse,
   sealedLoginResponseSchema,
   PROTOCOL_VERSION,
@@ -436,6 +440,23 @@ export class ControllerClient {
     return parsed(response, sealedLoginResponseSchema);
   }
 
+  /**
+   * Keeps a login this machine renewed (a rotated Codex ChatGPT sign-in),
+   * sealed to its own key, in place of revision `replaces`; answers its new
+   * revision. Switch refuses (409) when it holds another revision by then.
+   */
+  async replaceSealedLogin(
+    provider: Provider,
+    replaces: number,
+    sealed: SealedLogin
+  ): Promise<number> {
+    const response = await this.request(
+      `${this.controllerPath}/provider-credentials/${encodeURIComponent(provider)}`,
+      { method: 'PUT', body: { sealed, replaces } }
+    );
+    return (await parsed(response, keptLoginResponseSchema)).revision;
+  }
+
   async rotateCredential(): Promise<string> {
     const response = await this.request(`${this.controllerPath}/credential/rotate`, {
       method: 'POST',
@@ -466,6 +487,109 @@ export class ControllerClient {
     return parsed(response, statusResponseSchema);
   }
 
+  /**
+   * Has Switch tell a room, as `agentId`, that a restart cut its turn off:
+   * Switch's own text, posted once per turn however often this is called.
+   * `unsupported` from a server that predates the route.
+   */
+  async restartNotice(
+    agentId: string,
+    notice: { roomId: string; threadId: string | null; turnId: string }
+  ): Promise<'posted' | 'unsupported'> {
+    try {
+      await this.request(
+        `${this.controllerPath}/agents/${encodeURIComponent(agentId)}/restart-notice`,
+        {
+          method: 'POST',
+          body: {
+            room_id: notice.roomId,
+            ...(notice.threadId ? { thread_id: notice.threadId } : {}),
+            turn_id: notice.turnId,
+          },
+        }
+      );
+      return 'posted';
+    } catch (error) {
+      // A server from before this route answers with the framework's own
+      // refusal, which carries no Switch error envelope.
+      if (
+        error instanceof ControllerApiError &&
+        (error.status === 404 || error.status === 405) &&
+        error.code === 'unexpected_response'
+      )
+        return 'unsupported';
+      throw error;
+    }
+  }
+
+  /**
+   * Has Switch tell a room, as `agentId`, that `stopped` of its background
+   * processes were stopped when it went to rest: Switch's own text,
+   * posted once per `key` however often this is called. `unsupported` from a
+   * server that predates the route.
+   */
+  async restNotice(
+    agentId: string,
+    notice: { roomId: string; threadId: string | null; key: string; stopped: number }
+  ): Promise<'posted' | 'unsupported'> {
+    try {
+      await this.request(
+        `${this.controllerPath}/agents/${encodeURIComponent(agentId)}/rest-notice`,
+        {
+          method: 'POST',
+          body: {
+            room_id: notice.roomId,
+            ...(notice.threadId ? { thread_id: notice.threadId } : {}),
+            key: notice.key,
+            stopped: notice.stopped,
+          },
+        }
+      );
+      return 'posted';
+    } catch (error) {
+      if (
+        error instanceof ControllerApiError &&
+        (error.status === 404 || error.status === 405) &&
+        error.code === 'unexpected_response'
+      )
+        return 'unsupported';
+      throw error;
+    }
+  }
+
+  /**
+   * Has Switch tell a room, as `agentId`, that its `!reset` could not be done:
+   * Switch's own text, posted once per command however often this is
+   * called. `unsupported` from a server that predates the route.
+   */
+  async resetRefused(
+    agentId: string,
+    notice: { roomId: string; threadId: string | null; commandId: string }
+  ): Promise<'posted' | 'unsupported'> {
+    try {
+      await this.request(
+        `${this.controllerPath}/agents/${encodeURIComponent(agentId)}/reset-refused`,
+        {
+          method: 'POST',
+          body: {
+            room_id: notice.roomId,
+            ...(notice.threadId ? { thread_id: notice.threadId } : {}),
+            command_id: notice.commandId,
+          },
+        }
+      );
+      return 'posted';
+    } catch (error) {
+      if (
+        error instanceof ControllerApiError &&
+        (error.status === 404 || error.status === 405) &&
+        error.code === 'unexpected_response'
+      )
+        return 'unsupported';
+      throw error;
+    }
+  }
+
   async pendingOperations(): Promise<Operation[]> {
     const response = await this.request(`${this.controllerPath}/operations?state=pending`, {
       method: 'GET',
@@ -481,11 +605,31 @@ export class ControllerClient {
     return parsed(response, operationSchema);
   }
 
-  async operationProgress(operationId: string, message: string): Promise<void> {
-    await this.request(`${this.base}/operations/${encodeURIComponent(operationId)}/progress`, {
-      method: 'POST',
-      body: { message },
-    });
+  /**
+   * Renews the operation's lease with a progress report. Answers the code its
+   * owner sent since the last one (a browser sign-in's), or null.
+   */
+  async operationProgress(
+    operationId: string,
+    progress: OperationProgress
+  ): Promise<{ code: string } | null> {
+    const response = await this.request(
+      `${this.base}/operations/${encodeURIComponent(operationId)}/progress`,
+      { method: 'POST', body: progress }
+    );
+    if (response.status === 204) return null;
+    return (await parsed(response, operationProgressAnswerSchema)).input;
+  }
+
+  /**
+   * Keeps the login a browser sign-in ended with, sealed to this machine's
+   * own key, as a login given to it: fetched and opened as any other.
+   */
+  async keepBrowserLogin(operationId: string, sealed: SealedLogin): Promise<void> {
+    await this.request(
+      `${this.base}/operations/${encodeURIComponent(operationId)}/provider-login`,
+      { method: 'PUT', body: { sealed } }
+    );
   }
 
   async operationResult(operationId: string, result: OperationResult): Promise<void> {

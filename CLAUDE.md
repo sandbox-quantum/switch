@@ -106,10 +106,9 @@ and wakes the subscribers for that room; each client then reads the rows after
 its own cursor, 200 at a time. The notification is a wake-up, never the
 payload. Membership changes reach every
 process through a `NOTIFY` trigger on `client_rooms` and the signal bus
-(`signals.py`, `transport/membership_signals.py`); presence still travels over
-an in-process bus (`transport/ephemeral.py`), so with more than one replica a
-presence update (an agent going busy, say) reaches only the clients on the
-replica that announced it. Names such as
+(`signals.py`, `transport/membership_signals.py`); presence (`transport/ephemeral.py`)
+fans out locally and across replicas over the same signal bus
+(`ephemeral.event`), drained in per-room order. Names such as
 the `matrix_room_id` / `matrix_user_id` columns and wire fields, the
 `@localpart:server` id shape and `m.room.message` content types are kept as
 stable identifiers and wire shapes, not as a sign that Matrix is in use. In
@@ -166,7 +165,39 @@ Concrete rules:
 
 ## Testing
 
-Tests live in `core/tests/switch_core/` mirroring the module structure. Uses pytest with pytest-asyncio. Store tests should run against a real PostgreSQL instance — not mocks, not SQLite.
+Prefer tests that check what Switch promises over tests that check how one
+function does it. In order of preference, when the behaviour is more than one
+function's:
+
+1. **A property**: a claim in `properties/catalog/`, checked by a Hypothesis
+   machine on real Postgres (`core/tests/switch_core/properties/`), a Quint
+   model (`properties/specs/`), or a pure property over many generated inputs.
+   Reach for one when the behaviour crosses processes, tenants, the bridge,
+   the message bus, leases or retries. The bugs there are orderings and
+   interleavings that no hand-written case thinks of.
+2. **An end-to-end scenario**: the fast lane in `console/tooling-e2e/src/fast/`
+   (`just e2e-fast`), against a real stack, for a user-visible flow across
+   the gateway, core and a platform.
+3. **A unit test**: for pure logic (parsing, mapping, formatting, error
+   classification), or as a quick regression pin beside one of the above.
+
+**Default-on rule for stateful and distributed paths:** When a change touches
+`delivery/`, `transport/`, `signals`, `ownership`/leases,
+`bridges/collaboration/`, `session_activity/`, `retention`, `authz`/tenancy, or
+`deploy/hosted/`, check `properties/catalog/` first and add or extend a
+property, state machine, or fast-lane scenario — or state explicitly in the PR
+why a unit test suffices. A fix for a race, a lost or duplicated message, a
+cross-tenant read, or a stale cache must come with a check that would have found
+it. Pure single-function logic (parsing, formatting, error mapping) can still
+use a unit test.
+
+A new checker counts only once it has been seen to fail: plant the bug it is
+meant to catch, see it fail, and revert. Say what you planted in the PR.
+
+Tests live in `core/tests/switch_core/`, mirroring the module structure, and
+use pytest with pytest-asyncio. Tests that touch the database run against a
+real PostgreSQL instance, not mocks and not SQLite. For how to write and run
+each kind, use the `testing` skill (`.claude/skills/testing/SKILL.md`).
 
 ## Reference Documentation
 
@@ -191,6 +222,18 @@ Tests live in `core/tests/switch_core/` mirroring the module structure. Uses pyt
   registering and publishing the Airtable OAuth integration, its redirect
   URL and scopes, saving it under Connector apps or in
   `AIRTABLE_CLIENT_CONFIG_PATH`, and switching it off
+- `docs/old/asana-setup.md` — offering Asana on a self-hosted server:
+  registering the Asana MCP app, its redirect URLs and distribution, saving
+  it under Connector apps or in `ASANA_CLIENT_CONFIG_PATH`, and switching it
+  off
+- `docs/old/bigquery-setup.md` — offering BigQuery on a self-hosted server:
+  registering the Google Cloud OAuth app, redirect URI, user IAM roles,
+  saving it under Connector apps or in `BIGQUERY_CLIENT_CONFIG_PATH`, and
+  switching it off
+- `docs/old/salesforce-setup.md` — offering Salesforce on a self-hosted
+  server: the SObject Mutations MCP server, the External Client App, its
+  callback URL and scopes, saving it under Connector apps or in
+  `SALESFORCE_CLIENT_CONFIG_PATH`, and switching it off
 - `docs/old/GATEWAY_OIDC_SETUP.md` — configuring the gateway's bring-your-own
   OIDC browser sign-in (variables, redirect URI, WorkOS Connect setup)
 - `docs/old/workos-directory.md` — keeping organizations in WorkOS
@@ -211,8 +254,9 @@ Tests live in `core/tests/switch_core/` mirroring the module structure. Uses pyt
   to turn it on: the metric catalogue and why attributes are declared, the
   split between the liveness and readiness routes and why only the database
   gates readiness, what the process reports in place of an infrastructure
-  agent, and what tracing still needs. Dashboards and alerts live in
-  `deploy/observability/`.
+  agent, and what tracing still needs. Monitors and dashboards are not in
+  this repository: they are maintained with the deployment's infrastructure.
+  Add a new metric to the catalogue here, and its monitors and panels there.
 - `docs/old/multi-tenancy.md` — why Switch is multi-tenant the way it is: the
   tenant model, sign-in and onboarding, one official messaging app per
   platform, and the phased plan the work follows. Phases 0 and 1 are built,
@@ -229,6 +273,13 @@ Tests live in `core/tests/switch_core/` mirroring the module structure. Uses pyt
   message-retention window, the orphaned-file sweep, the leftover records
   pruned after a grace period, how erasing a person works, and a GDPR design
   note for what is not built (export, audit-log horizon)
+- `docs/design/test-suite-consolidation.md` — cleaning up the existing core
+  test suite now that properties check the same behaviour: the gates a
+  deletion must pass (mutation parity, PR-gating checkers only), the phases
+  by area, and progress
+- `docs/design/property-testing-v1.md` — the plan for property-based testing:
+  the catalog of properties in `properties/`, the model, code, system and UI
+  checkers that hold Switch to them, and the first slice
 - `docs/old/rds-migration.md` — moving a deployment's Postgres to RDS: the
   proposal and the cutover runbook
 

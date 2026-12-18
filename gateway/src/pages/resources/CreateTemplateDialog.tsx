@@ -1,4 +1,4 @@
-import UploadFileIcon from "@mui/icons-material/UploadFile";
+import { FileUp } from "lucide-react";
 import {
   Alert,
   Button,
@@ -35,8 +35,8 @@ const EMPTY: TemplateDraft = {
   description: "",
   kind: "room",
   use_case: null,
-  // Read-only, the registry's own default: the workspace can use it, the
-  // owner or an admin changes it.
+  // Read-only, the registry's own default: the workspace can use it, only
+  // its owner changes it.
   access: "read_only",
   content: "",
 };
@@ -179,9 +179,9 @@ export default function CreateTemplateDialog({
             disabled={submitting}
             helpers={TEMPLATE_ACCESS_HELPERS}
           />
-          <Stack direction="row" spacing={1} alignItems="center">
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
             <Button
-              startIcon={<UploadFileIcon />}
+              startIcon={<FileUp size="1em" />}
               onClick={() => fileInput.current?.click()}
               disabled={submitting}
             >

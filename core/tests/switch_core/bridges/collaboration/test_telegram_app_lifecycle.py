@@ -42,6 +42,7 @@ from switch_core.bridges.collaboration.telegram.install import (
     ANSWERED,
     CLAIM_REFUSED,
     DIRECT_MESSAGE_REPLY,
+    DIRECT_MESSAGE_REPLY_WINDOW_S,
     NOT_AN_ADMIN_ALERT,
     UNCLAIMED_NOTICE,
     TelegramAppInstaller,
@@ -81,6 +82,7 @@ class _Bot:
     sent: list[dict[str, Any]] = field(default_factory=list)
     leave_error: Exception | None = None
     webhook_info: _WebhookInfo = field(default_factory=_WebhookInfo)
+    webhook_info_error: Exception | None = None
     member_status: str = "administrator"
     member_error: Exception | None = None
     members_asked: list[tuple[int, int]] = field(default_factory=list)
@@ -121,6 +123,8 @@ class _Bot:
         return _Member(status=self.member_status)
 
     async def get_webhook_info(self) -> _WebhookInfo:
+        if self.webhook_info_error is not None:
+            raise self.webhook_info_error
         return self.webhook_info
 
 
@@ -358,6 +362,56 @@ class TestUnclaimedChats:
         await _answer(installer, payload, owned=False)
         assert bot.sent == [{"chat_id": 42, "text": DIRECT_MESSAGE_REPLY}]
 
+    async def test_a_chat_writing_again_is_answered_once_a_window(self) -> None:
+        installer, bot = await _installer()
+        now = [1000.0]
+        installer._clock = lambda: now[0]
+
+        def direct(chat_id: int) -> dict[str, object]:
+            return {
+                "update_id": 1,
+                "message": {
+                    "message_id": 1,
+                    "chat": {"id": chat_id, "type": "private"},
+                    "text": "hi",
+                },
+            }
+
+        for _ in range(5):
+            await _answer(installer, direct(42), owned=False)
+        await _answer(installer, direct(43), owned=False)
+        now[0] += DIRECT_MESSAGE_REPLY_WINDOW_S
+        await _answer(installer, direct(42), owned=False)
+
+        assert bot.sent == [
+            {"chat_id": 42, "text": DIRECT_MESSAGE_REPLY},
+            {"chat_id": 43, "text": DIRECT_MESSAGE_REPLY},
+            {"chat_id": 42, "text": DIRECT_MESSAGE_REPLY},
+        ]
+
+    async def test_a_reply_that_did_not_go_is_not_counted(self) -> None:
+        installer, bot = await _installer()
+        direct = {
+            "update_id": 1,
+            "message": {
+                "message_id": 1,
+                "chat": {"id": 42, "type": "private"},
+                "text": "hi",
+            },
+        }
+        sent = bot.send_message
+
+        async def fails(**kwargs: Any) -> None:
+            raise RuntimeError("Telegram is unreachable")
+
+        bot.send_message = fails  # type: ignore[method-assign]
+        with pytest.raises(RuntimeError, match="unreachable"):
+            await _answer(installer, direct, owned=False)
+        bot.send_message = sent  # type: ignore[method-assign]
+        await _answer(installer, direct, owned=False)
+
+        assert bot.sent == [{"chat_id": 42, "text": DIRECT_MESSAGE_REPLY}]
+
     async def test_chatter_in_an_unclaimed_group_gets_no_answer(self) -> None:
         installer, bot = await _installer()
         await _answer(installer, _message(-1001, text="hello"), owned=False)
@@ -401,6 +455,26 @@ class TestDeliveryHealth:
         with caplog.at_level("WARNING"):
             await installer.shared_connection().check_delivery(None)
         assert caplog.text == ""
+
+    async def test_an_unanswered_check_is_an_error_only_on_the_fifth_in_a_row(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        installer, bot = await _installer()
+        client = installer.shared_connection()
+
+        async def levels(polls: int) -> list[str]:
+            caplog.clear()
+            for _ in range(polls):
+                await client.poll_delivery()
+            return [r.levelname for r in caplog.records]
+
+        with caplog.at_level("WARNING"):
+            bot.webhook_info_error = TimedOut()
+            assert await levels(5) == ["WARNING"] * 4 + ["ERROR"]
+            bot.webhook_info_error = None
+            assert await levels(1) == []
+            bot.webhook_info_error = TimedOut()
+            assert await levels(1) == ["WARNING"]
 
 
 def _lifecycle() -> CollaborationBridgeLifecycleService:

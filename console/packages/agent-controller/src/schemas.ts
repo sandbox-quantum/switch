@@ -1,6 +1,10 @@
 import { sealedLoginSchema } from '@switch-console/agent-providers';
+import { GROK_BUILD_FLAG } from '@switch-console/shared';
 import { z } from 'zod';
 import { PROVIDERS } from './providers';
+
+/** No box has a petabyte: a memory reading past this is not a reading. */
+export const MEMINFO_MAX_BYTES = 2 ** 50;
 
 /**
  * The wire messages between this controller and Management, as v1 uses them.
@@ -14,6 +18,47 @@ import { PROVIDERS } from './providers';
  */
 
 export const PROTOCOL_VERSION = 2;
+
+/**
+ * What this controller can do, listed in its status (`controller.features`)
+ * so Switch offers only what it accepts: every controller reports the same
+ * version. A controller older than the field lists nothing.
+ * `provider.login.browser`: it runs a `provider.login` with `method: "browser"`.
+ * `skills.isolated`: it delivers multi-file skills per session without writing into `<cwd>`.
+ */
+export const CONTROLLER_FEATURES = ['provider.login.browser', 'skills.isolated'] as const;
+/**
+ * Listed beside those only by a controller that delivers agent secrets: it
+ * keeps a sealing key and runs agents' sessions in its own process, as its
+ * own OS user, where the secrets it opens reach them.
+ */
+export const AGENT_SECRETS_FEATURE = 'agent.secrets';
+/**
+ * What a Switch Cloud box's controller can do besides (`controller.features`).
+ * `provider.model_logins`: it takes box model logins (`model:<model
+ * provider>`), and signs a provider with no login of its own in with one.
+ * `provider.antigravity_vertex`: it runs Antigravity on a Vertex AI login,
+ * its own or the box's, through the provider gateway.
+ */
+export const BOX_CONTROLLER_FEATURES = [
+  'provider.model_logins',
+  'provider.antigravity_vertex',
+] as const;
+/**
+ * Listed too by a supervised controller (run by Switch Console or as a
+ * service): it runs a `controller.restart`, since something starts it again
+ * once it ends.
+ */
+export const RESTART_FEATURE = 'controller.restart';
+/**
+ * Listed instead by a controller run by hand: it refuses a `controller.restart`
+ * (`not_supervised`). Releases older than both list neither, so Switch can't
+ * tell which they are.
+ */
+export const UNSUPERVISED_FEATURE = 'controller.unsupervised';
+/** How Switch bounds the list: at most 32 names, each of this form. */
+export const MAX_CONTROLLER_FEATURES = 32;
+export const CONTROLLER_FEATURE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 export { PROVIDERS };
 /** A provider id this controller has both a plugin and a runtime for. */
@@ -118,12 +163,22 @@ export const enrollResponseSchema = z.object({
   credential: id,
   /** Switch took over the device this install already was, with its agents. */
   adopted: z.boolean().optional(),
+  /**
+   * The workspace the enrollment code belonged to. A server from before it
+   * leaves it out.
+   */
+  workspace: z.object({ id, name: z.string() }).optional(),
 });
 export type EnrollResponse = z.infer<typeof enrollResponseSchema>;
 
 export const tokenRequestSchema = z.object({ credential: id });
 
-export const tokenResponseSchema = z.object({ access_token: id, expires_at: time });
+export const tokenResponseSchema = z.object({
+  access_token: id,
+  expires_at: time,
+  /** The controller's workspace. A server from before it leaves it out. */
+  workspace: z.object({ id, name: z.string() }).optional(),
+});
 export type TokenResponse = z.infer<typeof tokenResponseSchema>;
 
 export const credentialRotateResponseSchema = z.object({ credential: id });
@@ -150,8 +205,13 @@ export const sealedLoginResponseSchema = z.object({
   provider: z.string(),
   revision: z.number().int().positive(),
   sealed: sealedLoginSchema,
+  /** The user who gave it. Absent from servers older than it. */
+  sealed_by: z.string().min(1).optional(),
 });
 export type SealedLoginResponse = z.infer<typeof sealedLoginResponseSchema>;
+
+/** A sealed login Switch kept for this machine: its new revision. */
+export const keptLoginResponseSchema = z.object({ revision: z.number().int() });
 
 // §2 Assignment (v1 definition)
 
@@ -173,18 +233,54 @@ export const agentDefinitionSchema = z.object({
     z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])
   ),
   instructions: z.string(),
+  /** Switch-managed skills (system & attached Library skills) installed only for Switch sessions. */
+  skills: z
+    .array(
+      z.object({
+        name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
+        content: z.string(),
+        files: z
+          .record(z.string(), z.string())
+          .nullish()
+          .transform((v) => (v && Object.keys(v).length > 0 ? v : undefined)),
+      })
+    )
+    .optional(),
   auto_approve: z.boolean(),
   /** The provider's own automatic review. Absent from servers older than the setting. */
   auto_mode: z.boolean().default(false),
   directory: z.string().nullable(),
   /** `shared`: the agent host runs in this controller's process; `isolated`: in a process of its own. */
   isolation: receivedEnum(['shared', 'isolated']),
+  /**
+   * What the agent runs with in particular rooms in place of the above, by
+   * room id: a model, advanced configuration merged over the agent's, and
+   * instructions added to the agent's. Absent when it has none, and from
+   * servers older than it.
+   */
+  room_settings: z
+    .record(
+      z.string().min(1),
+      z.object({
+        model: z.string().optional(),
+        advanced_config: z
+          .record(
+            z.string().min(1),
+            z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])
+          )
+          .optional(),
+        instructions: z.string().optional(),
+      })
+    )
+    .optional(),
 });
 export type Isolation = 'shared' | 'isolated';
 export type AgentDefinition = z.infer<typeof agentDefinitionSchema>;
 
 export const agentAssignmentSchema = z.object({
   agent_id: id,
+  /** The agent's owner. Absent from servers older than it. */
+  owner_id: z.string().min(1).optional(),
   revision,
   desired_state: receivedEnum(['running', 'stopped']),
   definition: agentDefinitionSchema,
@@ -216,7 +312,8 @@ export const providerStatusSchema = z.object({
   provider: z.string().refine(isProvider, { message: 'Not a provider this controller runs.' }),
   installed: z.boolean(),
   version: z.string().nullable(),
-  auth: z.enum(['ok', 'expired', 'missing', 'unknown']),
+  /** `unconfirmed`: the CLI keeps a login where its check cannot read it (the OS keychain). */
+  auth: z.enum(['ok', 'expired', 'missing', 'unconfirmed', 'unknown']),
   auth_source: z.enum(['local', 'sealed']).nullable(),
   checked_at: time,
   reason: reasonCode.optional(),
@@ -226,6 +323,13 @@ export const providerStatusSchema = z.object({
   auth_problem: z.string().max(300).optional(),
   /** False when signing in with the provider's login command would not fix what `auth_problem` says. */
   login_helps: z.boolean().optional(),
+  /**
+   * Set where the login given to the machine (`auth_source` of `sealed`) is
+   * the box's model login rather than the provider's own: the model
+   * provider's id (`anthropic`, `amazon-bedrock`…), for "Uses the box's
+   * Anthropic login". Absent otherwise, and from older controllers.
+   */
+  box_model_login: z.string().max(64).optional(),
 });
 export type ProviderStatus = z.infer<typeof providerStatusSchema>;
 
@@ -245,6 +349,19 @@ export const agentStatusSchema = z
     process: z.enum(PROCESS_STATES),
     attached: z.boolean(),
     sessions: z.object({ active: z.number().int().nonnegative(), ids: z.array(z.string()) }),
+    /**
+     * Box only: the agent's sessions, `waking` while one is being started for
+     * a message, `active` if one's host runs, `parked` if all are saved and
+     * unloaded. Null when it has none, or nothing reported it.
+     */
+    session: z.enum(['active', 'waking', 'parked']).nullable().optional(),
+    /**
+     * Box only: room messages waiting for room in a full box, and since when
+     * the oldest. Absent when none wait, and always on desktop and self-installed machines.
+     */
+    waiting_for_room: z
+      .object({ count: z.number().int().positive(), oldest_since: time.nullable() })
+      .optional(),
     restarts_10m: z.number().int().nonnegative(),
     oom_kills: z.number().int().nonnegative(),
     /** The absolute working directory the agent runs in, or null before one was resolved. */
@@ -276,17 +393,57 @@ export const statusReportSchema = z.object({
     updated_by: updatedBySchema,
     /** When this controller process started; a new one tells Switch it restarted. */
     started_at: time.optional(),
+    /** What it can do (`CONTROLLER_FEATURES`). */
+    features: z
+      .array(z.string().regex(CONTROLLER_FEATURE_PATTERN))
+      .max(MAX_CONTROLLER_FEATURES)
+      .optional(),
   }),
   machine: z.object({
     platform: platformSchema,
     disk_free_bytes: z.number().nonnegative(),
     disk_total_bytes: z.number().nonnegative(),
+    /**
+     * Box only: which disk the figures are, `workspace` when they are the
+     * agents' own volume, `unknown` otherwise. Absent on desktop and self-installed machines.
+     */
+    disk_scope: z.enum(['workspace', 'unknown']).optional(),
     mem_free_bytes: z.number().nonnegative(),
     mem_total_bytes: z.number().nonnegative(),
     sessions_running: z.number().int().nonnegative(),
     sessions_max: z.number().int().nonnegative(),
     /** The absolute directory agents' workspaces are made in when nothing else names one. */
     workspaces_dir: z.string().min(1),
+    /**
+     * Box only: the box valve's isolated hosts connected to the hub, and how
+     * many were proved and joined it. Absent where the valve is off.
+     */
+    valve_hosts: z.number().int().nonnegative().optional(),
+    valve_hosts_joined: z.number().int().nonnegative().optional(),
+    /**
+     * Box only: the box valve's memory problem, `unprotected` when it has
+     * never read the box's memory, `failing` while readings fail after good
+     * ones. Absent when readings are fine or the valve is off.
+     */
+    valve_memory: z.enum(['unprotected', 'failing']).optional(),
+    /**
+     * Box only: the provider gateway's agents whose login it fronts, and calls
+     * it refused since the controller started. Absent where it is off.
+     */
+    gateway_agents: z.number().int().nonnegative().optional(),
+    gateway_refused: z.number().int().nonnegative().optional(),
+    /** Box only, split test boxes: an operator may exec into the agents container. */
+    operator_exec: z.boolean().optional(),
+    /** Box only, since the controller started: sessions the box valve parked. Capped. */
+    valve_parks: z.number().int().nonnegative().max(1_000_000).optional(),
+    /** Box only: `/proc/meminfo`'s `AnonPages` and `Cached`, in bytes. */
+    mem_anon_bytes: z.number().int().nonnegative().max(MEMINFO_MAX_BYTES).optional(),
+    mem_cached_bytes: z.number().int().nonnegative().max(MEMINFO_MAX_BYTES).optional(),
+    /**
+     * Box only: how busy the box's processors were since the last report, as
+     * a share (0-100) of those it sees, from `/proc/stat`. For charts only.
+     */
+    cpu_used_percent: z.number().min(0).max(100).optional(),
     /** Which machine, OS account and data folder this is (`readDeviceId`); left out when unknown. */
     device_id: deviceIdSchema.optional(),
   }),
@@ -313,8 +470,34 @@ export const statusResponseSchema = z.object({
    * `readControllerRelease` reads it.
    */
   controller_release: z.unknown().optional(),
+  /**
+   * The deployment's flags a controller acts on itself, each on or off; absent
+   * from older servers. Kept unread here, as `controller_release` is:
+   * `grokBuildFrom` reads it.
+   */
+  feature_flags: z.unknown().optional(),
+  /**
+   * The providers the server's feature flags offer: a box offers a flagged
+   * provider only once this names it (`offeredOnBox`). Absent from a server
+   * that predates it, and read as absent when malformed, so it cannot fail
+   * the whole response.
+   */
+  offered_providers: z.array(z.string().max(100)).max(200).optional().catch(undefined),
 });
 export type StatusResponse = z.infer<typeof statusResponseSchema>;
+
+/**
+ * Whether a status answer's `feature_flags` turns `grok_build` on, which makes
+ * the `cursor` provider Grok Build on this machine. Anything else, a server
+ * that does not send it among them, is off.
+ */
+export function grokBuildFrom(flags: unknown): boolean {
+  return (
+    typeof flags === 'object' &&
+    flags !== null &&
+    (flags as Record<string, unknown>)[GROK_BUILD_FLAG] === true
+  );
+}
 
 // §4 Operations
 
@@ -331,7 +514,23 @@ export type Operation = z.infer<typeof operationSchema>;
 
 export const operationListSchema = z.object({ operations: z.array(operationSchema) });
 
-export const operationProgressSchema = z.object({ message: z.string() });
+export const operationProgressSchema = z.object({
+  message: z.string(),
+  /** A browser sign-in's page, a code to type there, and whether one is pasted back. */
+  sign_in: z
+    .object({
+      url: z.string(),
+      user_code: z.string().optional(),
+      needs_code: z.boolean(),
+    })
+    .optional(),
+});
+export type OperationProgress = z.infer<typeof operationProgressSchema>;
+
+/** What the owner sent the operation since its last progress, answered once (200; else 204). */
+export const operationProgressAnswerSchema = z.object({
+  input: z.object({ code: z.string().min(1) }),
+});
 
 export const operationResultSchema = z.discriminatedUnion('outcome', [
   z.object({
@@ -387,6 +586,11 @@ export const connectionStateSchema = z.object({
   controller_id: id,
   assignment_revision: revision,
   report_within_s: z.number().int().positive(),
+  /**
+   * How often to report while this socket is attached and nothing changed, once a report
+   * taken `report_within_s` after it attached went out; absent from a server from before it.
+   */
+  attached_report_within_s: z.number().int().positive().optional(),
   connection_id: id,
   generation: z.number().int(),
   heartbeat_interval_s: z.number().positive(),

@@ -66,7 +66,7 @@ export default function OrganizationsWithoutWorkspace() {
         tone="destructive"
         onConfirm={async () => {
           if (leaving === null) return;
-          await leaveOrganization(leaving.id);
+          await leaveOrganization(leaving.id, false);
           setLeft(leaving.name);
           await load();
         }}

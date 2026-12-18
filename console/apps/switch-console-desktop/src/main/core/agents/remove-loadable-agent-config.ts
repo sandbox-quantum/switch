@@ -1,4 +1,5 @@
 import { log } from '@main/lib/logger';
+import { AGENT_NAME_PATTERN } from '@shared/core/agents/agent-slug';
 import { resolveWorkdirFsFor } from './agent-workdir-fs';
 import { agentSettingsRelativePath } from './switch-settings-paths';
 
@@ -26,6 +27,13 @@ export type RemoveLoadableAgentConfigResult =
 export async function removeLoadableAgentConfig(
   params: RemoveLoadableAgentConfigParams
 ): Promise<RemoveLoadableAgentConfigResult> {
+  if (
+    typeof params.name !== 'string' ||
+    !AGENT_NAME_PATTERN.test(params.name) ||
+    params.name.includes('..')
+  ) {
+    return { removed: false, reason: 'not-found' };
+  }
   const relPath = agentSettingsRelativePath(params.name);
   const ctx = await resolveWorkdirFsFor(params.sshHost, params.dir);
   try {

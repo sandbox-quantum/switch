@@ -20,6 +20,7 @@ import {
   unpostedReply,
   usageLimitReply,
 } from './session-host';
+import { explainTurnFailure } from './turn-failure';
 
 // Every step here is a journal write flushed to disk, and Windows runners take
 // many times longer over that. The waits have no deadline of their own (see
@@ -1769,14 +1770,14 @@ it('tells the room a turn failed after the agent acted, when no post landed', as
     type: 'turn.completed',
     turnId: 'acted',
     outcome: 'error',
-    message: 'Upgrade your plan to continue',
+    message: 'Tool runner crashed',
     usage: [],
   });
   await until(() => expect(reply).toHaveBeenCalledOnce());
   expect(reply).toHaveBeenCalledWith({
     roomId: 'room',
     threadId: 'thread',
-    body: 'I finished without replying. The turn failed: Upgrade your plan to continue',
+    body: 'I finished without replying. The turn failed:\n> Tool runner crashed',
   });
 });
 
@@ -1816,7 +1817,7 @@ it('tells the room once, in its thread, that a turn failed without posting', asy
     type: 'turn.completed',
     turnId: 'turn',
     outcome: 'error',
-    message: 'Upgrade your plan to continue',
+    message: 'Tool runner crashed',
     usage: [],
   });
   await until(() =>
@@ -1825,7 +1826,7 @@ it('tells the room once, in its thread, that a turn failed without posting', asy
   expect(reply).toHaveBeenCalledExactlyOnceWith({
     roomId: 'room',
     threadId: 'thread',
-    body: 'I finished without replying. The turn failed: Upgrade your plan to continue',
+    body: 'I finished without replying. The turn failed:\n> Tool runner crashed',
   });
   expect(await roomReplyRecords(root)).toEqual([{ type: 'room-reply', commandId: 'turn' }]);
 
@@ -1835,6 +1836,35 @@ it('tells the room once, in its thread, that a turn failed without posting', asy
   await recovered.host.barrier();
   expect(again).not.toHaveBeenCalled();
   expect(await roomReplyRecords(root)).toHaveLength(1);
+});
+
+it('says when the provider refused a turn for its sign-in, and only then', async () => {
+  const { host, emit, adapter } = await startReplying(vi.fn(async (_reply: RoomReply) => {}));
+  const refused = vi.fn();
+  host.onSignInRefused(refused);
+  await host.command(roomMessage('slow', null));
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledOnce());
+  emit({
+    type: 'turn.completed',
+    turnId: 'slow',
+    outcome: 'error',
+    message: 'Overloaded',
+    usage: [],
+  });
+  await host.command(roomMessage('refused', null));
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledTimes(2));
+  emit({
+    type: 'turn.completed',
+    turnId: 'refused',
+    outcome: 'error',
+    message: 'Google Cloud authentication failed',
+    usage: [],
+  });
+  await until(() =>
+    expect(host.snapshot().turns.map((turn) => turn.status)).toEqual(['error', 'error'])
+  );
+  await until(() => expect(refused).toHaveBeenCalledOnce());
+  await host.shutdown();
 });
 
 it('tells the room to !reset when the provider refused the turn for size', async () => {
@@ -1848,7 +1878,7 @@ it('tells the room to !reset when the provider refused the turn for size', async
   expect(reply).toHaveBeenCalledWith({
     roomId: 'room',
     threadId: 'thread',
-    body: `I finished without replying. The turn failed: Use !reset to start a fresh session, then send your message again. ${error}`,
+    body: `I finished without replying. The turn failed: The conversation is too long for the model. Use \`!reset\` to start a fresh session, then send your message again.\n\nCursor said:\n> ${error}`,
   });
   await host.shutdown();
 });
@@ -1872,7 +1902,7 @@ it('tells the room the agent stopped at its usage limit, and when it resets, tho
   expect(reply).toHaveBeenCalledWith({
     roomId: 'room',
     threadId: 'thread',
-    body: `I stopped before finishing: my provider's usage limit was reached. It resets at 2026-11-11 08:40 UTC. Address me again after it resets to continue.\n\nThe provider said: ${notice}`,
+    body: `I stopped before finishing: Cursor's usage limit for this account is used up. It resets at 2026-11-11 08:40 UTC; address me again after that, or raise the plan's limit.\n\nCursor said:\n> ${notice}`,
   });
   expect(host.snapshot().turns[0]?.status).toBe('error');
   expect(await roomReplyRecords(root)).toEqual([{ type: 'room-reply', commandId: 'limited' }]);
@@ -1901,7 +1931,7 @@ it('leaves a room turn alone when the agent posted to the room during it', async
   expect(reply).toHaveBeenCalledWith({
     roomId: 'room',
     threadId: null,
-    body: 'I finished without replying. The turn failed: boom',
+    body: 'I finished without replying. The turn failed:\n> boom',
   });
 });
 
@@ -1914,15 +1944,28 @@ it('tells the room a failed turn with nothing to show failed, and why', async ()
     type: 'turn.completed',
     turnId: 'failed',
     outcome: 'error',
-    message: 'Not signed in.',
+    message: 'Please sign in to continue',
     usage: [],
   });
   await until(() => expect(reply).toHaveBeenCalledOnce());
   expect(reply).toHaveBeenCalledWith({
     roomId: 'room',
     threadId: 'thread',
-    body: 'I finished without replying. The turn failed: Not signed in.',
+    body: "I finished without replying. The turn failed: Cursor rejected the agent's sign-in. The agent's owner needs to sign in again on its machine.\n\nCursor said:\n> Please sign in to continue",
   });
+});
+
+it('does not blame the provider for the host’s own failure', async () => {
+  const reply = vi.fn(async (_reply: RoomReply) => {});
+  const { host, adapter } = await startReplying(reply);
+  vi.mocked(adapter.sendTurn).mockRejectedValueOnce(
+    new Error('connect ECONNREFUSED 127.0.0.1:8000')
+  );
+  await host.command(roomMessage('local', null));
+  await until(() => expect(reply).toHaveBeenCalledOnce());
+  expect(reply.mock.calls[0]![0].body).toBe(
+    'I finished without replying. The turn failed:\n> Error: connect ECONNREFUSED 127.0.0.1:8000'
+  );
 });
 
 it('tells the room a turn that never reached the provider failed', async () => {
@@ -1932,7 +1975,7 @@ it('tells the room a turn that never reached the provider failed', async () => {
   await host.command(roomMessage('unsent', null));
   await until(() => expect(reply).toHaveBeenCalledOnce());
   expect(reply.mock.calls[0]![0].body).toBe(
-    'I finished without replying. The turn failed: Error: quota exhausted'
+    'I finished without replying. The turn failed:\n> Error: quota exhausted'
   );
 });
 
@@ -1984,34 +2027,52 @@ it('keeps the session working when the room reply cannot be posted', async () =>
 });
 
 it('says a turn failed, and why, or only that it finished; nothing for one stopped', () => {
-  expect(unpostedReply('completed', null)).toBe('I finished without replying.');
-  expect(unpostedReply('interrupted', 'Stopped by a person')).toBeNull();
-  expect(unpostedReply('error', null)).toBe('I finished without replying. The turn failed.');
-  expect(unpostedReply('error', 'Not signed in.')).toBe(
-    'I finished without replying. The turn failed: Not signed in.'
+  const reply = (outcome: 'completed' | 'interrupted' | 'error', detail: string | null) =>
+    unpostedReply(outcome, detail, explain('claude', detail), 'claude');
+  expect(reply('completed', null)).toBe('I finished without replying.');
+  expect(reply('interrupted', 'Stopped by a person')).toBeNull();
+  expect(reply('error', null)).toBe('I finished without replying. The turn failed.');
+  expect(reply('error', 'Other error')).toBe(
+    'I finished without replying. The turn failed:\n> Other error'
   );
 });
 
-it('leads with a !reset hint when the provider refuses the request for size', () => {
-  const hint = 'Use !reset to start a fresh session, then send your message again. ';
+it('leads a failure it recognises with what it means, the provider’s words under it', () => {
   const tooLarge = 'API Error: 400 The message size (30296644 bytes) exceeds 30.000MB limit.';
-  expect(unpostedReply('error', tooLarge)).toBe(
-    `I finished without replying. The turn failed: ${hint}${tooLarge}`
+  expect(unpostedReply('error', tooLarge, explain('claude', tooLarge), 'claude')).toBe(
+    'I finished without replying. The turn failed: The conversation is too long for the model. Use `!reset` to start a fresh session, then send your message again.' +
+      `\n\nClaude said:\n> ${tooLarge}`
   );
-  expect(unpostedReply('error', 'Prompt is too long')).toContain(hint);
-  expect(unpostedReply('error', 'Other error')).toBe(
-    'I finished without replying. The turn failed: Other error'
+  const throttled =
+    'API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"Number of requests has exceeded your rate limit."},"request_id":"req_1"}';
+  expect(unpostedReply('error', throttled, explain('claude', throttled), 'claude')).toBe(
+    "I finished without replying. The turn failed: Claude is rate-limiting this account. This usually clears within a minute; if it keeps happening, the subscription's usage limit has probably been reached." +
+      '\n\nClaude said:\n> Number of requests has exceeded your rate limit.'
   );
 });
 
 it('says the agent stopped at its usage limit, without a reset time the provider did not give', () => {
-  expect(usageLimitReply({ resetsAt: null }, null)).toBe(
-    "I stopped before finishing: my provider's usage limit was reached. Address me again after it resets to continue."
+  const limited = (detail: string | null) =>
+    usageLimitReply(
+      explainTurnFailure({
+        provider: 'claude',
+        message: detail,
+        errorKind: null,
+        usageLimit: { resetsAt: null },
+      }),
+      'claude'
+    );
+  expect(limited(null)).toBe(
+    "I stopped before finishing: Claude's usage limit for this account is used up. Address me again after it resets, or raise the plan's limit."
   );
-  expect(usageLimitReply({ resetsAt: null }, 'Try again at 8:40 AM.')).toBe(
-    "I stopped before finishing: my provider's usage limit was reached. Address me again after it resets to continue.\n\nThe provider said: Try again at 8:40 AM."
+  expect(limited('Try again at 8:40 AM.')).toBe(
+    "I stopped before finishing: Claude's usage limit for this account is used up. Address me again after it resets, or raise the plan's limit.\n\nClaude said:\n> Try again at 8:40 AM."
   );
 });
+
+function explain(provider: string, message: string | null) {
+  return explainTurnFailure({ provider, message, errorKind: null, usageLimit: null });
+}
 
 /**
  * One turn, as the provider reports it, with or without its reasoning; what

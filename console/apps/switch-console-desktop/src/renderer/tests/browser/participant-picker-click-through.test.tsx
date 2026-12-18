@@ -1,3 +1,4 @@
+import type { Participant } from '@switch-console/chat-ui/model/participant-search';
 /**
  * With the participant suggestions open, a real click on a button below them
  * does what it says the first time: the list closing must not move the button
@@ -9,7 +10,6 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { ParticipantPicker } from '@renderer/lib/components/participant-picker';
-import type { Participant } from '@renderer/lib/components/participant-search';
 
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
@@ -51,7 +51,6 @@ it.each(['Cancel', 'Create'])(
             autoFocus={false}
             busy={false}
             // As in the New room dialog: the list pushes the buttons down.
-            overlay={false}
           />
           <button type="button" onClick={onCancel}>
             Cancel
@@ -65,7 +64,7 @@ it.each(['Cancel', 'Create'])(
     const input = container.querySelector('input')!;
     await userEvent.click(input);
     await userEvent.type(input, 'helper');
-    expect(container.querySelector('[role="listbox"]')).not.toBeNull();
+    expect(document.querySelector('[role="listbox"]')).not.toBeNull();
 
     const button = [...container.querySelectorAll('button')].find((b) => b.textContent === label)!;
     await userEvent.click(button);
@@ -73,6 +72,6 @@ it.each(['Cancel', 'Create'])(
 
     expect((label === 'Cancel' ? onCancel : onCreate).mock.calls).toHaveLength(1);
     expect((label === 'Cancel' ? onCreate : onCancel).mock.calls).toHaveLength(0);
-    expect(container.querySelector('[role="listbox"]')).toBeNull();
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
   }
 );

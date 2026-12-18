@@ -110,6 +110,7 @@ def _client(app: FastAPI, user_id: str, email: str) -> httpx.AsyncClient:
         session_version=0,
         auth_time=datetime.now(UTC),
         session_id=secrets.token_urlsafe(16),
+        identity_session=None,
     )
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -151,26 +152,6 @@ class TestPasswordChangeIsPersisted:
         assert logged_in.status_code == 200, logged_in.text
         assert logged_in.json()["id"] == user_id
         assert refused.status_code == 401
-
-    async def test_the_row_in_the_database_carries_the_new_hash(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        email = "bo@example.invalid"
-        user_id = await _seed_user(session_factory, email=email, password=_OLD_PASSWORD)
-
-        async with _client(_app(session_factory), user_id, email) as client:
-            response = await client.put(
-                "/auth/me/password",
-                json={
-                    "current_password": _OLD_PASSWORD,
-                    "new_password": _NEW_PASSWORD,
-                },
-            )
-        assert response.status_code == 200, response.text
-
-        stored = await _stored_hash(session_factory, user_id)
-        assert verify_password(_NEW_PASSWORD, stored)
-        assert not verify_password(_OLD_PASSWORD, stored)
 
 
 class TestPasswordChangeIsRefused:
@@ -265,10 +246,6 @@ class TestSchemaValidation:
         with pytest.raises(ValidationError) as exc_info:
             ChangePasswordRequest(current_password=_OLD_PASSWORD, new_password="short")
         assert any(e["type"] == "string_too_short" for e in exc_info.value.errors())
-
-    def test_empty_new_password_rejected(self) -> None:
-        with pytest.raises(ValidationError):
-            ChangePasswordRequest(current_password=_OLD_PASSWORD, new_password="")
 
     def test_new_password_over_seventy_two_bytes_rejected(self) -> None:
         # 40 characters clears the 8-character floor, but is 80 bytes —

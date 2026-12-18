@@ -43,22 +43,39 @@ export function isLane(raw: string): raw is Lane {
  */
 export type Environment = 'ephemeral' | 'local' | 'dev' | 'staging' | 'prod';
 
-/** The Switch known-agent type the provider lane registers its throwaway agent as. */
-export type HarnessAgentType =
-  | 'opencode'
-  | 'claude-code'
-  | 'codex'
-  | 'antigravity'
-  | 'cursor'
-  | 'deepseek-harness';
+/**
+ * The Switch known-agent type the provider lane registers its throwaway agent
+ * as. Every provider but Claude Code (`claude`) shares its provider id.
+ */
+export const AGENT_TYPES = [
+  'opencode',
+  'claude-code',
+  'codex',
+  'antigravity',
+  'cursor',
+  'deepseek-harness',
+  'copilot',
+  'pi',
+  'droid',
+  'qwen',
+  'cline',
+  'goose',
+  'junie',
+  'mistral-vibe',
+  'kiro',
+  'hermes',
+] as const;
+
+export type HarnessAgentType = (typeof AGENT_TYPES)[number];
 
 /**
  * How the `question` scenario expects the agent to ask.
  *
  * `numbered` is the real thing: the provider offers a native ask-the-user tool,
  * the console relays it into the room as a numbered list, and the answer goes
- * back by number. It is the default for every agent type. `prose` is the
- * explicit fallback for a provider whose SDK sessions are offered no such tool:
+ * back by number. It is the default, except for the agent types in
+ * {@link PROSE_QUESTION_AGENT_TYPES}. `prose` is the fallback for a provider
+ * whose sessions are offered no such tool:
  * the agent asks in an ordinary message and is answered with the word. The
  * round trip being tested (the session is still alive and still connected when
  * the second message arrives) is the same; the relay path is not exercised.
@@ -136,7 +153,10 @@ export interface HarnessEnv {
   keepArtifacts: boolean;
   /** Where to record the credentials the server issues during the run; see `IssuedSecrets`. */
   secretsFile: string | null;
-  /** The server's JSON log, when the harness can read it; see `ServerLog`. */
+  /**
+   * The server's JSON log, when the harness can read it, or several separated
+   * by commas, one per replica; see `ServerLogWatch`.
+   */
   serverLog: string | null;
   /**
    * The gateway UI, served against `switch.apiUrl` (its `/gateway` requests
@@ -151,13 +171,36 @@ export interface HarnessEnv {
   switch: SwitchEnv;
   /** `null` when no Mattermost is configured; scenarios that need one then skip or fail. */
   mattermost: MattermostEnv | null;
+  /** `null` when no local Fake Slack simulator is configured (`SLACK_SIM_URL`). */
+  slackSimUrl: string | null;
   /**
    * The environment deploys no Mattermost, by design (`SWITCH_E2E_NO_MATTERMOST=1`).
    * Scenarios that need one skip even in strict mode, and say why.
    */
   noMattermost: boolean;
+  /**
+   * Two switch-core replicas behind HAProxy that the harness may stop, pause,
+   * start again and take out of rotation (`Replicas`); `null` otherwise.
+   */
+  replicas: ReplicasEnv | null;
+  /**
+   * The stack runs one server, by design (`SWITCH_E2E_NO_REPLICAS=1`), so the
+   * replica fault scenarios skip even in strict mode, and say why.
+   */
+  noReplicas: boolean;
   provider: ProviderEnv;
   agentic: AgenticEnv;
+}
+
+export interface ReplicasEnv {
+  /** Where each replica's current pid is, as `<n>.pid`. */
+  pidDir: string;
+  /** Where each replica's log is, as `switch-core-<n>.log`. */
+  logDir: string;
+  /** HAProxy's runtime API, as `host:port`. */
+  haproxyAdmin: string;
+  /** The script that starts replica n: `scripts/replica.sh`. */
+  startScript: string;
 }
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -311,7 +354,26 @@ export function loadEnv(
     .filter(([, value]) => value === undefined)
     .map(([key]) => key);
   if (missing.length > 0) throw new MissingConfigError(missing);
+  const replicas = {
+    SWITCH_E2E_HAPROXY_ADMIN: get('SWITCH_E2E_HAPROXY_ADMIN'),
+    SWITCH_E2E_REPLICAS_DIR: get('SWITCH_E2E_REPLICAS_DIR'),
+    SWITCH_E2E_REPLICA_LOGS: get('SWITCH_E2E_REPLICA_LOGS'),
+  };
+  const replicasGiven = replicas.SWITCH_E2E_HAPROXY_ADMIN !== undefined;
+  const replicasMissing = replicasGiven
+    ? Object.entries(replicas)
+        .filter(([, value]) => value === undefined)
+        .map(([key]) => key)
+    : [];
+  if (replicasMissing.length > 0) throw new MissingConfigError(replicasMissing);
+  const noReplicas = get('SWITCH_E2E_NO_REPLICAS') === '1';
+  if (noReplicas && replicasGiven) {
+    throw new Error(
+      'SWITCH_E2E_NO_REPLICAS=1 says this stack runs one server, but SWITCH_E2E_HAPROXY_ADMIN is set too. Unset one.'
+    );
+  }
   const noMattermost = get('SWITCH_E2E_NO_MATTERMOST') === '1';
+  const agentType = agentTypeFrom(get('SWITCH_E2E_AGENT_TYPE'));
   if (noMattermost && mattermostGiven) {
     throw new Error(
       'SWITCH_E2E_NO_MATTERMOST=1 says this environment has no Mattermost, but MATTERMOST_* is set too. Unset one.'
@@ -340,12 +402,22 @@ export function loadEnv(
           team: mattermost.MATTERMOST_TEAM as string,
         }
       : null,
+    slackSimUrl: optionalUrl(get('SLACK_SIM_URL')),
     noMattermost,
+    replicas: replicasGiven
+      ? {
+          pidDir: replicas.SWITCH_E2E_REPLICAS_DIR as string,
+          logDir: replicas.SWITCH_E2E_REPLICA_LOGS as string,
+          haproxyAdmin: replicas.SWITCH_E2E_HAPROXY_ADMIN as string,
+          startScript: path.join(PACKAGE_ROOT, 'scripts', 'replica.sh'),
+        }
+      : null,
+    noReplicas,
     provider: {
       agentRepoDir: get('SWITCH_E2E_AGENT_DIR') ?? null,
       manifestPath: get('SWITCH_E2E_MANIFEST') ?? null,
-      agentType: agentTypeFrom(get('SWITCH_E2E_AGENT_TYPE')),
-      questionMode: questionModeFrom(get('SWITCH_E2E_QUESTION_MODE')),
+      agentType,
+      questionMode: questionModeFrom(get('SWITCH_E2E_QUESTION_MODE'), agentType),
       controllerId: get('SWITCH_E2E_CONTROLLER_ID') ?? null,
     },
     agentic: {
@@ -369,15 +441,6 @@ function environmentFrom(raw: string): Environment {
   return found;
 }
 
-const AGENT_TYPES: readonly HarnessAgentType[] = [
-  'opencode',
-  'claude-code',
-  'codex',
-  'antigravity',
-  'cursor',
-  'deepseek-harness',
-];
-
 function agentTypeFrom(raw: string | undefined): HarnessAgentType {
   if (raw === undefined) return 'opencode';
   const found = AGENT_TYPES.find((type) => type === raw);
@@ -389,8 +452,26 @@ function agentTypeFrom(raw: string | undefined): HarnessAgentType {
   return found;
 }
 
-function questionModeFrom(raw: string | undefined): QuestionMode {
-  if (raw === undefined || raw === 'numbered') return 'numbered';
+/**
+ * The agent types whose sessions are offered no ask-the-user tool, as their
+ * conformance runs recorded (`user-input` skipped), so `question` asks in
+ * prose unless `SWITCH_E2E_QUESTION_MODE` says otherwise.
+ */
+export const PROSE_QUESTION_AGENT_TYPES: ReadonlySet<HarnessAgentType> = new Set([
+  'deepseek-harness',
+  'copilot',
+  'pi',
+  'droid',
+  'cline',
+  'goose',
+  'junie',
+  'kiro',
+  'hermes',
+]);
+
+function questionModeFrom(raw: string | undefined, agentType: HarnessAgentType): QuestionMode {
+  if (raw === undefined) return PROSE_QUESTION_AGENT_TYPES.has(agentType) ? 'prose' : 'numbered';
+  if (raw === 'numbered') return 'numbered';
   if (raw === 'prose') return 'prose';
   throw new Error(`SWITCH_E2E_QUESTION_MODE must be 'numbered' or 'prose' — got '${raw}'.`);
 }

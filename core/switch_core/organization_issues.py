@@ -8,7 +8,9 @@ once someone fixes it rather than once someone dismisses it:
 
 - `no_org_admin`: nobody administers the organization (only the platform
   operator, who may make someone its admin, can then read this).
-- `workspace_without_admin`: a workspace with no `admin`.
+- `workspace_without_admin`: a workspace with no `admin`. A linked
+  organization never has this issue, because its Org Admins administer its
+  workspace.
 - `agents_without_acting_owner`: agents whose owner is neither a member of
   their workspace, nor the organization's `org_admin`, nor the platform
   operator, so nobody can act for them as their owner.
@@ -85,17 +87,19 @@ async def workspace_issues(
     organization_id: str,
     admins: set[str],
     candidates: list[str],
+    linked: bool,
 ) -> list[OrganizationIssue]:
     """The issues in the workspaces of `organization_id` among `candidates`,
     sorted by workspace name. Each candidate is read on a short session of
-    its own, and those of other organizations skipped."""
+    its own, and those of other organizations skipped. A `linked`
+    organization's workspace needs no `admin`."""
     found: list[OrganizationIssue] = []
     for tenant_id in candidates:
         async with tenant_session(session_factory, tenant_id) as tenant_db:
             workspace = await tenant_db.get(Tenant, tenant_id)
             if workspace is None or workspace.organization_id != organization_id:
                 continue
-            without_admin = await user_store.count_admins(tenant_db) == 0
+            without_admin = not linked and await user_store.count_admins(tenant_db) == 0
             stranded = await _stranded_agents(tenant_db, tenant_id, admins)
         if without_admin:
             found.append(

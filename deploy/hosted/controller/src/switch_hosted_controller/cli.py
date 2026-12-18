@@ -6,8 +6,10 @@ import logging
 import os
 import signal
 import sys
+import tempfile
 import threading
 import uuid
+from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path
 from time import time
@@ -19,7 +21,7 @@ from .cloud import Ec2Cloud
 from .config import ConfigError, ControllerConfig
 from .error_report import ErrorReport
 from .gateway import Gateway, GatewayConfig
-from .health import check_health
+from .health import HEALTH_ENV, check_health, default_health_path, ensure_secure_dir
 from .lock import ControllerAlreadyRunning, ControllerLock
 from .model import DesiredState, Machine
 from .reconciler import Reconciler
@@ -67,11 +69,15 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
         config = ControllerConfig.load(args.config)
-        if args.command in {"serve", "reconcile-once"}:
-            return _reconcile_command(config, args.command, args.gateway_config)
-        if args.command == "health":
-            return _health(args.max_age)
-        return _state_command(config, args)
+        token = _CONFIG_HEALTH_PATH.set(config.lock_path.parent / "health")
+        try:
+            if args.command in {"serve", "reconcile-once"}:
+                return _reconcile_command(config, args.command, args.gateway_config)
+            if args.command == "health":
+                return _health(args.max_age)
+            return _state_command(config, args)
+        finally:
+            _CONFIG_HEALTH_PATH.reset(token)
     except (ConfigError, StoreError, ControllerAlreadyRunning) as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
         return 2
@@ -225,18 +231,60 @@ def _reconcile_command(config: ControllerConfig, command: str, gateway_path: Pat
             store.close()
 
 
-_HEALTH_PATH = Path("/tmp/switch-hosted-controller-health")
+_DEFAULT_HEALTH_PATH = default_health_path()
+_HEALTH_PATH = _DEFAULT_HEALTH_PATH
+_CONFIG_HEALTH_PATH: ContextVar[Path | None] = ContextVar("_CONFIG_HEALTH_PATH", default=None)
 
 
-def _touch_health() -> None:
-    temporary = _HEALTH_PATH.with_name(f"{_HEALTH_PATH.name}.{os.getpid()}")
-    temporary.write_text(f"{time()}\n")
-    temporary.replace(_HEALTH_PATH)
+def _health_path(path: Path | None = None) -> Path:
+    if path is not None:
+        return path
+    if _HEALTH_PATH != _DEFAULT_HEALTH_PATH:
+        return _HEALTH_PATH
+    if os.environ.get(HEALTH_ENV):
+        return default_health_path()
+    scoped = _CONFIG_HEALTH_PATH.get()
+    if scoped is not None:
+        return scoped
+    return default_health_path()
 
 
-def _health(max_age: float) -> int:
+def _touch_health(path: Path | None = None) -> None:
+    target = _health_path(path)
+    temp_path: Path | None = None
     try:
-        return check_health(_HEALTH_PATH, max_age)
+        ensure_secure_dir(target.parent)
+        temp_file = tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=target.parent,
+            prefix=f"{target.name}.",
+            delete=False,
+        )
+        temp_path = Path(temp_file.name)
+        with temp_file as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(f"{time()}\n")
+        temp_path.replace(target)
+    except OSError as error:
+        if temp_path is not None:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        logging.warning("Health file update failed: %s", type(error).__name__)
+    except BaseException:
+        if temp_path is not None:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+
+
+def _health(max_age: float, path: Path | None = None) -> int:
+    try:
+        return check_health(_health_path(path), max_age)
     except ValueError as error:
         raise ConfigError(str(error)) from error
 

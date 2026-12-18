@@ -28,8 +28,18 @@ export function codeFromHash(hash: string): string | null {
 /** `next` as a path on this dashboard, or `/` if it would leave it. The
  * server only hands out its own pages; this holds even if it did not. */
 export function pageToOpen(next: string): string {
-  const url = new URL(next, window.location.origin);
-  return url.origin === window.location.origin ? `${url.pathname}${url.search}${url.hash}` : "/";
+  try {
+    const url = new URL(next, window.location.origin);
+    return (url.protocol === "http:" || url.protocol === "https:") &&
+      url.origin === window.location.origin &&
+      url.pathname.startsWith("/") &&
+      !url.pathname.startsWith("//") &&
+      !url.pathname.startsWith("/\\")
+      ? `${url.pathname}${url.search}${url.hash}`
+      : "/";
+  } catch {
+    return "/";
+  }
 }
 
 function person(who: { name: string; email: string }): string {

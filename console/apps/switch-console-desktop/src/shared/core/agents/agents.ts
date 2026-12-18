@@ -69,12 +69,22 @@ export type CreateAgentParams = {
   providerConfig?: AgentProviderConfig | null;
 };
 
-/** Defaults for providers with automatic review. */
-export const NEW_AGENT_PERMISSIONS = { autoApprove: false, autoMode: true } as const;
-
-/** New agents use the provider's automatic review when available, otherwise bypass. */
-export function newAgentPermissions(providerId: AgentProviderId) {
-  return requireProvider(providerId).supportsAutoMode
-    ? NEW_AGENT_PERMISSIONS
-    : { autoApprove: true, autoMode: false };
+/**
+ * The permission settings a new agent on `providerId` starts with, wherever it
+ * runs. Auto mode is on where it is the provider's own review, and off where
+ * nothing would review an action in it (OpenCode, Factory Droid) or the
+ * provider has no auto mode (`supportsAutoMode`): the agent asks its owner
+ * instead. Bypass is off but on Cursor (`newAgentAutoApprove`), which has no
+ * auto mode. All three come from the provider's runtime in
+ * `@switch-console/agent-providers`.
+ */
+export function newAgentPermissions(providerId: AgentProviderId): {
+  autoApprove: boolean;
+  autoMode: boolean;
+} {
+  const provider = requireProvider(providerId);
+  return {
+    autoApprove: provider.newAgentAutoApprove,
+    autoMode: provider.supportsAutoMode && provider.newAgentAutoMode,
+  };
 }

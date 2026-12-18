@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import socket
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 
+import httpcore
 import httpx
 import pytest
 import pytest_asyncio
@@ -17,6 +20,7 @@ from switch_core.outbound import (
     OutboundHostUnresolved,
     OutboundPolicy,
     OutboundURLRefused,
+    _GuardedNetworkBackend,
     guarded_async_client,
     guarded_transport,
 )
@@ -118,12 +122,39 @@ class TestWhatMayBeReached:
             await _NOTHING_ALLOWED.resolve("mixed.example.com", 443)
 
     @pytest.mark.parametrize(
-        "address", ["169.254.169.254", "fd00:ec2::254", "100.100.100.200"]
+        "address",
+        [
+            "169.254.169.254",
+            "fd00:ec2::254",
+            "100.100.100.200",
+            "64:ff9b::169.254.169.254",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b:1::10.0.0.1",
+            "::ffff:0:169.254.169.254",
+        ],
     )
     async def test_metadata_is_refused_even_when_listed(self, address: str) -> None:
         policy = OutboundPolicy.parse("169.254.0.0/16,fd00::/8,100.64.0.0/10")
         with pytest.raises(OutboundURLRefused, match="metadata"):
             await policy.resolve(address, 80)
+
+    @pytest.mark.parametrize(
+        "address",
+        [
+            "192.88.99.1",
+            "2001::1",
+            "2001:2::1",
+            "2001:10::1",
+            "2001:20::1",
+            "2001:db8::1",
+            "2002:c0a8:101::1",
+        ],
+    )
+    async def test_special_purpose_non_public_addresses_are_refused(
+        self, address: str
+    ) -> None:
+        with pytest.raises(OutboundURLRefused):
+            await _NOTHING_ALLOWED.resolve(address, 443)
 
     async def test_a_name_that_does_not_resolve(
         self, monkeypatch: pytest.MonkeyPatch
@@ -275,3 +306,46 @@ class TestTheGuardedTransport:
         async with httpx.AsyncClient(transport=transport) as client:
             response = await client.get(f"http://127.0.0.1:{local_server}/ok")
         assert response.text == "ok"
+
+
+class _HangingConnects(httpcore.AsyncNetworkBackend):
+    """Each connect waits out the timeout it is given, then times out."""
+
+    def __init__(self) -> None:
+        self.given: list[float | None] = []
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Any = None,
+    ) -> httpcore.AsyncNetworkStream:
+        self.given.append(timeout)
+        await asyncio.sleep(timeout or 0)
+        raise httpcore.ConnectTimeout(f"{host} did not answer")
+
+
+class TestConnectingToANameWithSeveralAddresses:
+    async def test_the_timeout_bounds_the_whole_connect_not_each_address(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Three unreachable addresses and a 0.3 s timeout give up in about
+        0.3 s, not 0.9 s."""
+        policy = OutboundPolicy.parse("10.0.0.0/8")
+
+        async def three(self: OutboundPolicy, host: str, port: int) -> list[str]:
+            return ["10.0.0.1", "10.0.0.2", "10.0.0.3"]
+
+        monkeypatch.setattr(OutboundPolicy, "resolve", three)
+        backend = _GuardedNetworkBackend(policy)
+        hanging = _HangingConnects()
+        backend._inner = hanging  # type: ignore[assignment]
+
+        started = time.monotonic()
+        with pytest.raises(httpcore.ConnectTimeout):
+            await backend.connect_tcp("members.example.test", 443, timeout=0.3)
+
+        assert time.monotonic() - started < 0.6
+        assert sum(given or 0 for given in hanging.given) <= 0.3 + 0.05

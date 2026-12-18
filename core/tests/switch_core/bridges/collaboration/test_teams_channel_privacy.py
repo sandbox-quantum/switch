@@ -365,3 +365,39 @@ async def test_a_successful_read_lifts_the_retry_wait_for_every_path() -> None:
 
     assert not adapter._read_recently_failed(CHANNEL)
     assert adapter._channel_names[CHANNEL] == "Room"
+
+
+# ── Switch's own posts in a private channel it made ──────────────────────────
+
+
+async def test_a_private_channel_comes_with_a_note_to_add_the_app() -> None:
+    # Teams makes an app be added to each private channel on its own, and
+    # nothing Switch holds can add it, so whoever made the room is told what
+    # to do, and the connection lists the channel until it is done.
+    adapter, _graph = _adapter("private")
+
+    created = await adapter.create_channel(
+        "Launch plans",
+        "topic",
+        channel_type="channel_private",
+        owner_external_id="0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0",
+    )
+
+    assert created.setup_note is not None
+    assert "Launch plans" in created.setup_note
+    assert "Manage channel > Apps" in created.setup_note
+    note = await adapter.attention()
+    assert note is not None and "Launch plans" in note
+
+    await adapter._dispatch_activity(_bot_added())
+
+    assert await adapter.attention() is None
+
+
+async def test_a_standard_channel_needs_no_note() -> None:
+    adapter, _graph = _adapter("standard")
+
+    created = await adapter.create_channel("Room", "topic")
+
+    assert created.setup_note is None
+    assert await adapter.attention() is None

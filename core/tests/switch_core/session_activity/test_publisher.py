@@ -1,19 +1,22 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from switch_core.bridges.collaboration.adapter import (
     ActivityMarkRefused,
+    MessagePartlySent,
     RequestCard,
     RichContentFailed,
     RichContentThrottled,
@@ -22,6 +25,7 @@ from switch_core.bridges.collaboration.adapter import (
 from switch_core.db.models import (
     Agent,
     AgentSessionActivityItem,
+    ApprovalRequest,
     ApprovalRequestPost,
     BridgeMessageMap,
     Client,
@@ -31,8 +35,11 @@ from switch_core.db.models import (
     SteeredMessageMark,
     TurnStatusPost,
 )
+from switch_core.db.stores.room_store import RoomStore
 from switch_core.delivery.addressing import AddressingDecision
+from switch_core.logging_context import LogContextFilter
 from switch_core.session_activity import publisher as publisher_module
+from switch_core.session_activity.bridge_turns import status_state
 from switch_core.session_activity.listener import AgentSessionActivityListener
 from switch_core.session_activity.publisher import (
     AgentSessionActivityPublisher,
@@ -44,7 +51,7 @@ from switch_core.session_activity.service import (
     QuestionOption,
 )
 from switch_core.sessions.contract import Answer, QuestionsResult
-from switch_core.tenant_context import current_tenant_id
+from switch_core.tenant_context import current_tenant_id, no_tenant
 
 from .bridge_fixtures import (
     BridgedRoom,
@@ -52,6 +59,7 @@ from .bridge_fixtures import (
     RefusedForGood,
     RefusedForNow,
     make_bridged_room,
+    wait_until_not_none,
 )
 from .conftest import AGENT, make_room, pick
 
@@ -110,6 +118,10 @@ def online() -> Online:
     return Online()
 
 
+async def _never_gone(channel_id: str, error: BaseException) -> bool:
+    return False
+
+
 def _publisher(session_factory, bridged, listener, platform, online):
     tenant = current_tenant_id()
     assert tenant is not None
@@ -117,10 +129,12 @@ def _publisher(session_factory, bridged, listener, platform, online):
         adapter=platform,  # type: ignore[arg-type]
         bridge_id=bridged.bridge_id,
         bridge_type="slack",
+        bridge_name="Test workspace",
         tenant_id=tenant,
         listener=listener,
         session_factory=session_factory,
         agent_online=online,
+        channel_gone=_never_gone,
     )
 
 
@@ -454,10 +468,12 @@ def _bare_publisher() -> AgentSessionActivityPublisher:
         adapter=RecordingPlatform(),  # type: ignore[arg-type]
         bridge_id="bridge",
         bridge_type="slack",
+        bridge_name="Test workspace",
         tenant_id="tenant",
         listener=MagicMock(),
         session_factory=MagicMock(),
         agent_online=Online(),
+        channel_gone=_never_gone,
     )
 
 
@@ -791,6 +807,38 @@ async def test_a_steered_message_is_marked_working_until_its_turn_ends(
     assert [(mark.message_id, mark.marked) for mark in marks] == [(STEERED, False)]
 
 
+async def test_a_steered_message_refused_its_mark_is_asked_once(
+    service, publisher, platform, bridged, session_factory
+):
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: platform.marks == [(ASKED_POST, "working", True)])
+    asked: list[str] = []
+    real = platform.mark_activity
+
+    async def refused(channel_id, message_ref, **kwargs):
+        if message_ref == STEERED_POST:
+            asked.append(message_ref)
+            raise ActivityMarkRefused("Not a message that takes reactions.")
+        await real(channel_id, message_ref, **kwargs)
+
+    platform.mark_activity = refused  # type: ignore[method-assign]
+    await _steer(service, session_factory, bridged)
+    await platform.wait_until(lambda: asked == [STEERED_POST])
+    drawn = len(_turns(platform))
+    await _step(
+        service,
+        bridged.room_id,
+        item_id="tool-1",
+        kind="tool-activity",
+        status="in-progress",
+        revision=1,
+        title="Ran `pytest`",
+    )
+    await platform.wait_until(lambda: len(_turns(platform)) > drawn)
+
+    assert asked == [STEERED_POST]
+
+
 async def test_a_steered_message_not_yet_on_the_platform_is_marked_once_it_is(
     service, publisher, platform, bridged, session_factory
 ):
@@ -882,6 +930,204 @@ async def test_a_stuck_turn_gets_a_message_of_its_own_until_it_clears(
         )
     )
     assert platform.drawn[-1].content.error_summary is None
+
+
+async def test_a_cleared_attention_post_is_taken_down_where_the_platform_says_so(
+    service, publisher, platform, bridged, online, session_factory
+):
+    """Redrawn into the turn's plain state it would be a second status line;
+    a problem that comes back gets a post of its own that notifies again."""
+    platform.removes_cleared_attention = True
+    online.value = False
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(
+        lambda: any(
+            isinstance(d.content, TurnActivity) and d.content.status_only
+            for d in platform.drawn
+        )
+    )
+    [attention] = [
+        d
+        for d in platform.drawn
+        if isinstance(d.content, TurnActivity) and d.content.status_only
+    ]
+
+    online.value = True
+    await _turn(service, bridged.room_id, "completed", 2)
+    await platform.wait_until(lambda: platform.drawn[-1].call == "remove_publication")
+    assert platform.drawn[-1].ref == attention.ref
+    assert (await _turn_post(session_factory)).attention_post_id is None
+    assert not any(
+        d.call == "update_rich" and d.ref == attention.ref for d in platform.drawn
+    )
+
+
+@pytest.mark.parametrize(
+    ("message_id", "thread_ref"), [(ASKED, None), ("sw_reply", ASKED_POST)]
+)
+async def test_a_turn_asked_in_the_channel_stays_beside_its_message(
+    service, publisher, platform, bridged, message_id, thread_ref
+):
+    """Where a thread under the message would be a conversation of its own,
+    a turn asked in the channel is drawn in the channel. One asked inside a
+    thread stays in that thread."""
+    platform.threads_answers_to_root_messages = False
+    await _step(
+        service,
+        bridged.room_id,
+        item_id="turn",
+        kind="turn",
+        status="running",
+        revision=1,
+        message_id=message_id,
+    )
+    await platform.wait_until(lambda: len(_turns(platform)) == 1)
+    assert _turns(platform)[0].thread_ref == thread_ref
+    assert platform.marks[0][1:] == ("working", True)
+
+
+async def test_a_turn_waiting_on_a_request_says_so_until_it_settles(
+    service, publisher, platform, bridged
+):
+    """The host keeps the call it wants permission for marked in progress, so
+    the status has to be told the turn is held up rather than running it."""
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: len(_turns(platform)) == 1)
+    assert _turns(platform)[0].content.awaiting is None
+
+    await _open(service, bridged.room_id, thread_id=ASKED)
+    await platform.wait_until(
+        lambda: _turns(platform)[-1].content.awaiting == "approval"
+    )
+
+    await service.close_approval(AGENT, SESSION, "req-1")
+    await platform.wait_until(lambda: _turns(platform)[-1].content.awaiting is None)
+
+
+@pytest.mark.parametrize(
+    ("status", "mark", "keeps_stopped"),
+    [
+        ("completed", "done", False),
+        ("completed", "done", True),
+        ("interrupted", "stopped", False),
+    ],
+)
+async def test_a_finished_status_comes_down_and_the_question_says_how_it_ended(
+    service, publisher, platform, bridged, session_factory, status, mark, keeps_stopped
+):
+    """Where the status is a line in the conversation, a finished one is only
+    in the way: it comes down, and the asking message carries the ending."""
+    platform.removes_finished_status = True
+    platform.keeps_stopped_status = keeps_stopped
+    await _turn(service, bridged.room_id, "running", 1)
+    [first] = await platform.wait_for(1)
+
+    await _turn(service, bridged.room_id, status, 2)
+    await platform.wait_until(lambda: (ASKED_POST, mark, True) in platform.marks)
+    removals = [d for d in platform.drawn if d.call == "remove_publication"]
+    assert [d.ref for d in removals] == [first.ref]
+    assert platform.marks[-2:] == [
+        (ASKED_POST, "working", False),
+        (ASKED_POST, mark, True),
+    ]
+    assert (await _turn_post(session_factory)).removed_at is not None
+
+    # Nothing draws into the message again, whatever the turn reports later.
+    await _turn(service, bridged.room_id, status, 3)
+    await asyncio.sleep(0.3)
+    assert not any(
+        d.call == "update_rich" and d.ref == first.ref for d in platform.drawn
+    )
+
+
+async def test_a_failed_turn_keeps_its_status(service, publisher, platform, bridged):
+    platform.removes_finished_status = True
+    await _turn(service, bridged.room_id, "running", 1)
+    [first] = await platform.wait_for(1)
+
+    await _turn(service, bridged.room_id, "error", 2)
+    await platform.wait_until(
+        lambda: _turns(platform)[-1].content.turn.status == "error"
+    )
+    assert _turns(platform)[-1].ref == first.ref
+    assert not any(d.call == "remove_publication" for d in platform.drawn)
+    assert not any(m[1] in ("done", "stopped") for m in platform.marks)
+
+
+async def test_a_stopped_turn_keeps_its_status_where_the_platform_says_so(
+    service, publisher, platform, bridged
+):
+    """Where only the routine summary comes down (Slack), a stopped turn is
+    kept like a failed one: its status says it did not finish, so there is no
+    mark saying so as well."""
+    platform.removes_finished_status = True
+    platform.keeps_stopped_status = True
+    await _turn(service, bridged.room_id, "running", 1)
+    [first] = await platform.wait_for(1)
+
+    await _turn(service, bridged.room_id, "interrupted", 2)
+    await platform.wait_until(
+        lambda: _turns(platform)[-1].content.turn.status == "interrupted"
+    )
+    await platform.wait_until(lambda: (ASKED_POST, "working", False) in platform.marks)
+    assert _turns(platform)[-1].ref == first.ref
+    assert not any(d.call == "remove_publication" for d in platform.drawn)
+    assert not any(m[1] in ("done", "stopped") for m in platform.marks)
+
+
+async def test_a_turn_first_seen_finished_gets_no_status_only_its_mark(
+    service, publisher, platform, bridged
+):
+    """Where finished statuses come down, a turn that is already over when
+    the publisher first sees it is not posted just to be taken down."""
+    platform.removes_finished_status = True
+    await _turn(service, bridged.room_id, "completed", 1)
+
+    await platform.wait_until(lambda: (ASKED_POST, "done", True) in platform.marks)
+    assert _turns(platform) == []
+
+
+async def test_the_activity_is_found_from_the_asking_message(
+    service, publisher, platform, bridged
+):
+    """Once the status has come down, or where it never went up, the message
+    that asked is the way into the turn."""
+    await _turn(service, bridged.room_id, "running", 1)
+    await _step(
+        service,
+        bridged.room_id,
+        item_id="tool-1",
+        kind="tool-activity",
+        status="completed",
+        revision=1,
+        title="ls",
+    )
+    await platform.wait_for(1)
+
+    snapshot = await publisher.activity_shown_at(bridged.channel_id, ASKED_POST)
+
+    assert snapshot is not None
+    assert [item.title for item in snapshot.items] == ["ls"]
+    assert await publisher.activity_shown_at(bridged.channel_id, "elsewhere") is None
+
+
+def test_the_clock_stops_earning_redraws_where_the_platform_says_so():
+    """Discord limits edits to older messages, so past its horizon a running
+    turn is redrawn only when it changes."""
+    view = SimpleNamespace(turn=SimpleNamespace(status="running"), items=[])
+    state = partial(
+        status_state,
+        interrupt_turn_id=None,
+        clock_redraws=True,
+        clock_seconds=10.0,
+        clock_until=3600.0,
+        closed_by_platform=False,
+        awaiting=None,
+    )
+
+    assert state(view, elapsed_seconds=12) != state(view, elapsed_seconds=22)
+    assert state(view, elapsed_seconds=3599) != state(view, elapsed_seconds=3601)
+    assert state(view, elapsed_seconds=3601) == state(view, elapsed_seconds=7000)
 
 
 @pytest.mark.parametrize("restart", [False, True])
@@ -980,7 +1226,12 @@ async def test_a_press_on_a_turns_message_finds_its_turn(
 ):
     await _turn(service, bridged.room_id, "running", 1)
     [posted] = await platform.wait_for(1)
-    target = await publisher.stop_target(bridged.channel_id, posted.ref)
+    # The row `stop_target` looks up is written just after the message that
+    # shows it, not with it (`_begin_turn`), so a slow machine may still be
+    # catching up to it the instant after `wait_for` sees the message itself.
+    target = await wait_until_not_none(
+        lambda: publisher.stop_target(bridged.channel_id, posted.ref)
+    )
     assert target is not None
     assert (target.agent_id, target.session_id, target.room_id) == (
         AGENT,
@@ -1175,6 +1426,76 @@ async def test_an_ended_turn_refused_a_bounded_number_of_times_is_then_dropped(
     assert "refused it 5 times in a row; dropping it." in caplog.text
 
 
+class _GoneRefusal(RichContentFailed):
+    """What `_GonePlatform` reads as a channel gone for good."""
+
+
+class _GonePlatform(RecordingPlatform):
+    @classmethod
+    def refused_as_gone(cls, exc: BaseException) -> bool:
+        return isinstance(exc, _GoneRefusal)
+
+
+async def test_a_turn_refused_because_its_channel_is_gone_unlinks_the_room(
+    service, session_factory, bridged, listener, online, monkeypatch, caplog
+):
+    """The bridge unlinks the room, and the publisher stops sending there
+    rather than retrying the turn for as long as it runs."""
+    monkeypatch.setattr(publisher_module, "_RETRY_MIN_SECONDS", 0.05)
+    platform = _GonePlatform()
+    platform.turn_post_errors["turn-1"] = _GoneRefusal("channel_not_found", text="")
+    gone: list[str] = []
+
+    async def channel_gone(channel_id: str, error: BaseException) -> bool:
+        gone.append(channel_id)
+        async with session_factory() as db, db.begin():
+            await RoomStore().clear_bridge(db, bridged.room_id)
+        return True
+
+    tenant = current_tenant_id()
+    assert tenant is not None
+    publisher = AgentSessionActivityPublisher(
+        adapter=platform,  # type: ignore[arg-type]
+        bridge_id=bridged.bridge_id,
+        bridge_type="slack",
+        bridge_name="Test workspace",
+        tenant_id=tenant,
+        listener=listener,
+        session_factory=session_factory,
+        agent_online=online,
+        channel_gone=channel_gone,
+    )
+    publisher.start()
+    try:
+        await _turn(service, bridged.room_id, "running", 1)
+        await platform.wait_until(lambda: bool(gone))
+        await _turn(service, bridged.room_id, "completed", 2)
+        await asyncio.sleep(0.5)
+    finally:
+        await publisher.stop()
+
+    assert gone == [bridged.channel_id]
+    assert platform.post_attempts == 1
+    assert publisher._retries.waits == {}
+    assert "Could not post the activity" not in caplog.text
+
+
+async def test_a_turn_refused_as_gone_but_not_unlinked_is_reported_as_before(
+    service, session_factory, bridged, listener, online, caplog
+):
+    platform = _GonePlatform()
+    platform.turn_post_errors["turn-1"] = _GoneRefusal("channel_not_found", text="")
+    publisher = _publisher(session_factory, bridged, listener, platform, online)
+    publisher.start()
+    try:
+        await _turn(service, bridged.room_id, "running", 1)
+        await platform.wait_until(lambda: platform.post_attempts >= 1)
+    finally:
+        await publisher.stop()
+
+    assert "Could not post the activity" in caplog.text
+
+
 async def test_the_asking_message_is_marked_once_on_a_turns_first_draw(
     service, publisher, platform, bridged
 ):
@@ -1191,6 +1512,37 @@ async def test_the_asking_message_is_marked_once_on_a_turns_first_draw(
     platform.mark_activity = refused  # type: ignore[method-assign]
     await _turn(service, bridged.room_id, "running", 1)
     await platform.wait_until(lambda: len(_turns(platform)) == 1)
+
+    assert asked == 1
+
+
+async def test_a_refused_mark_is_not_asked_again_as_the_turn_goes_on(
+    service, publisher, platform, bridged
+):
+    """A refusal holds for the life of the turn, so each change to the turn
+    would otherwise ask again and log the same warning again."""
+    asked = 0
+    refuse = platform.mark_activity
+
+    async def refused(*args, **kwargs):
+        nonlocal asked
+        asked += 1
+        await refuse(*args, **kwargs)
+        raise ActivityMarkRefused("No permission to react here.")
+
+    platform.mark_activity = refused  # type: ignore[method-assign]
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: len(_turns(platform)) == 1)
+    await _step(
+        service,
+        bridged.room_id,
+        item_id="tool-1",
+        kind="tool-activity",
+        status="in-progress",
+        revision=1,
+        title="Ran `pytest`",
+    )
+    await platform.wait_until(lambda: len(_turns(platform)) == 2)
 
     assert asked == 1
 
@@ -1327,6 +1679,331 @@ async def test_a_turn_whose_rows_were_pruned_is_no_longer_watched(
     await platform.wait_until(lambda: _key("turn-1") not in publisher._live_turns)
 
 
+# ── A platform that cannot edit a sent message ───────────────────────────────
+
+
+def _attention_posts(platform: RecordingPlatform) -> list:
+    return [
+        drawn
+        for drawn in platform.drawn
+        if isinstance(drawn.content, TurnActivity) and drawn.content.status_only
+    ]
+
+
+def _edits(platform: RecordingPlatform) -> list:
+    return [
+        drawn
+        for drawn in platform.drawn
+        if drawn.call in ("update_rich", "remove_publication")
+    ]
+
+
+async def _attention_summary(session_factory) -> str | None:
+    return (await _turn_post(session_factory)).attention_summary
+
+
+async def test_a_turn_draws_no_message_where_none_can_be_edited(
+    service, publisher, platform, bridged, session_factory
+):
+    """Its first state would stand for the whole turn: the marks on the asking
+    message say it is being worked on, and the row keeps them counted."""
+    platform.edits_messages = False
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: platform.marks == [(ASKED_POST, "working", True)])
+    post = await _turn_post(session_factory)
+    assert post.external_post_id is None
+    assert post.mark == "working"
+
+    await _step(
+        service,
+        bridged.room_id,
+        item_id="tool-1",
+        kind="tool-activity",
+        status="completed",
+        revision=1,
+        title="Ran `pytest`",
+    )
+    await _turn(service, bridged.room_id, "completed", 3)
+    await platform.wait_until(lambda: len(platform.marks) == 2)
+
+    assert platform.marks[-1] == (ASKED_POST, "working", False)
+    assert platform.drawn == []
+    assert (await _turn_post(session_factory)).mark is None
+
+
+async def test_each_new_problem_gets_a_post_of_its_own_where_none_can_be_edited(
+    service, publisher, platform, bridged, online, session_factory
+):
+    platform.edits_messages = False
+    online.value = False
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: len(_attention_posts(platform)) == 1)
+    [offline] = _attention_posts(platform)
+    assert offline.call == "post_rich"
+    assert "offline" in offline.content.error_summary
+    post = await _turn_post(session_factory)
+    assert post.attention_post_id == offline.ref
+    assert post.attention_summary == offline.content.error_summary
+
+    # The same problem again is not news.
+    await _step(
+        service,
+        bridged.room_id,
+        item_id="tool-1",
+        kind="tool-activity",
+        status="in-progress",
+        revision=1,
+        title="Ran `pytest`",
+    )
+    await asyncio.sleep(0.3)
+    assert len(_attention_posts(platform)) == 1
+
+    await _turn(service, bridged.room_id, "error", 2)
+    await platform.wait_until(lambda: len(_attention_posts(platform)) == 2)
+    failed = _attention_posts(platform)[1]
+    assert failed.call == "post_rich"
+    assert "couldn't finish" in failed.content.error_summary
+    assert (await _turn_post(session_factory)).attention_post_id == failed.ref
+    assert _edits(platform) == []
+
+
+@pytest.mark.parametrize("stalled", ["ended", "offline"])
+async def test_a_problem_whose_post_failed_is_posted_after_a_wait_where_none_can_be_edited(
+    service, publisher, platform, bridged, online, session_factory, monkeypatch, stalled
+):
+    """No change to the turn is coming to try it again, and nothing else
+    would tell the channel."""
+    monkeypatch.setattr(publisher_module, "_RETRY_MIN_SECONDS", 0.05)
+    platform.edits_messages = False
+    platform.post_error = RichContentFailed("WhatsApp couldn't be reached", text="")
+    if stalled == "offline":
+        online.value = False
+        await _turn(service, bridged.room_id, "running", 1)
+    else:
+        await _turn(service, bridged.room_id, "error", 1)
+    await platform.wait_until(lambda: platform.post_attempts >= 1)
+
+    platform.post_error = None
+    await platform.wait_until(lambda: len(_attention_posts(platform)) == 1)
+
+    [posted] = _attention_posts(platform)
+    assert posted.content.error_summary == await _attention_summary(session_factory)
+
+
+async def test_a_cleared_problem_posts_nothing_and_one_that_returns_posts_again(
+    service, publisher, platform, bridged, online, session_factory
+):
+    platform.edits_messages = False
+    online.value = False
+    await _turn(service, bridged.room_id, "running", 1)
+    await platform.wait_until(lambda: len(_attention_posts(platform)) == 1)
+
+    online.value = True
+    await wait_until_not_none(lambda: _when_none(_attention_summary(session_factory)))
+    post = await _turn_post(session_factory)
+    assert post.attention_post_id is None
+    assert len(platform.drawn) == 1
+
+    online.value = False
+    await platform.wait_until(lambda: len(_attention_posts(platform)) == 2)
+    again = _attention_posts(platform)[1]
+    assert "offline" in again.content.error_summary
+    assert (await _turn_post(session_factory)).attention_post_id == again.ref
+    assert _edits(platform) == []
+
+
+async def _when_none(read) -> bool | None:
+    """True once `read` answers None, for `wait_until_not_none`."""
+    return True if await read is None else None
+
+
+async def test_an_attention_post_is_not_repeated_after_a_restart(
+    service, session_factory, bridged, listener, online
+):
+    online.value = False
+    platform = RecordingPlatform(edits_messages=False)
+    publisher = _publisher(session_factory, bridged, listener, platform, online)
+    publisher.start()
+    try:
+        await _turn(service, bridged.room_id, "running", 1)
+        await platform.wait_until(lambda: len(_attention_posts(platform)) == 1)
+    finally:
+        await publisher.stop()
+
+    restarted = RecordingPlatform(edits_messages=False)
+    publisher = _publisher(session_factory, bridged, listener, restarted, online)
+    publisher.start()
+    try:
+        # The resync hands the running turn to the new publisher.
+        await restarted.wait_until(lambda: _key("turn-1") in publisher._live_turns)
+        assert restarted.drawn == []
+    finally:
+        await publisher.stop()
+
+
+async def _backdate(session_factory, request_id: str = "req-1") -> None:
+    async with session_factory() as db, db.begin():
+        await db.execute(
+            update(ApprovalRequest)
+            .where(ApprovalRequest.request_id == request_id)
+            .values(expires_at=datetime.now(UTC) - timedelta(seconds=1))
+        )
+
+
+async def _settle(service, session_factory, people, how: str) -> None:
+    if how == "answered":
+        await service.answer_approval(
+            AGENT,
+            SESSION,
+            "req-1",
+            answer=pick("allow"),
+            answerer=PlatformPerson(people.owner),
+        )
+    elif how == "expired":
+        await _backdate(session_factory)
+        expired = await service.expire_due()
+        assert [row.request_id for row in expired] == ["req-1"]
+    else:
+        await service.close_approval(AGENT, SESSION, "req-1")
+
+
+def _outcomes(platform: RecordingPlatform) -> list:
+    return platform.of("post_request_outcome")
+
+
+@pytest.mark.parametrize(
+    ("how", "state"),
+    [("answered", "resolved"), ("expired", "resolved"), ("closed", "closed")],
+)
+async def test_a_settled_card_gets_one_reply_saying_so_where_it_cannot_be_redrawn(
+    service, publisher, platform, bridged, people, session_factory, how, state
+):
+    platform.edits_messages = False
+    await _open(
+        service,
+        bridged.room_id,
+        expires_at=datetime.now(UTC) + timedelta(minutes=5),
+    )
+    [card] = await platform.wait_for(1)
+
+    await _settle(service, session_factory, people, how)
+    await platform.wait_until(lambda: bool(_outcomes(platform)))
+
+    [outcome] = _outcomes(platform)
+    assert outcome.ref == card.ref
+    assert outcome.channel_id == bridged.channel_id
+    assert outcome.content.reference.handle == card.content.reference.handle
+    assert outcome.content.request.state == state
+    if how == "answered":
+        assert outcome.content.request.result.result.option_id == "allow"
+        assert outcome.content.request.decided_by.surface == "slack"
+    assert (await _card_post(session_factory)).outcome_posted_at is not None
+    assert _edits(platform) == []
+
+
+async def test_a_settled_cards_reply_is_not_repeated_after_a_restart(
+    service, session_factory, bridged, listener, online, people
+):
+    platform = RecordingPlatform(edits_messages=False)
+    publisher = _publisher(session_factory, bridged, listener, platform, online)
+    publisher.start()
+    try:
+        await _open(service, bridged.room_id)
+        await platform.wait_for(1)
+        await _settle(service, session_factory, people, "answered")
+        await platform.wait_until(lambda: bool(_outcomes(platform)))
+    finally:
+        await publisher.stop()
+
+    restarted = RecordingPlatform(edits_messages=False)
+    publisher = _publisher(session_factory, bridged, listener, restarted, online)
+    publisher.start()
+    try:
+        # The resync looks again at cards settled in the last few minutes.
+        await asyncio.sleep(0.5)
+        assert restarted.drawn == []
+    finally:
+        await publisher.stop()
+
+
+async def test_two_publishers_on_one_bridge_reply_once(
+    service, session_factory, bridged, listener, online, people
+):
+    platform = RecordingPlatform(edits_messages=False)
+    first = _publisher(session_factory, bridged, listener, platform, online)
+    second = _publisher(session_factory, bridged, listener, platform, online)
+    first.start()
+    second.start()
+    try:
+        await _open(service, bridged.room_id)
+        await platform.wait_until(lambda: len(platform.of("post_rich")) == 1)
+        await wait_until_not_none(lambda: _posted_ref(session_factory), within=10)
+        await _settle(service, session_factory, people, "answered")
+        await platform.wait_until(lambda: bool(_outcomes(platform)))
+        await asyncio.sleep(0.5)
+        assert len(_outcomes(platform)) == 1
+        assert platform.outcome_attempts == 1
+    finally:
+        await first.stop()
+        await second.stop()
+
+
+async def _posted_ref(session_factory) -> str | None:
+    return (await _card_post(session_factory)).external_post_id
+
+
+async def test_a_refused_reply_lets_its_claim_go_and_is_sent_once_on_retry(
+    service, publisher, platform, bridged, people, session_factory, monkeypatch
+):
+    monkeypatch.setattr(publisher_module, "_RETRY_MIN_SECONDS", 0.05)
+    platform.edits_messages = False
+    platform.outcome_errors = [RichContentFailed("refused", text="")]
+    await _open(service, bridged.room_id)
+    [card] = await platform.wait_for(1)
+
+    await _settle(service, session_factory, people, "answered")
+    await platform.wait_until(lambda: bool(_outcomes(platform)))
+    await asyncio.sleep(0.3)
+
+    assert platform.outcome_attempts == 2
+    [outcome] = _outcomes(platform)
+    assert outcome.ref == card.ref
+    assert (await _card_post(session_factory)).outcome_posted_at is not None
+
+
+async def test_a_reply_sent_in_part_keeps_its_claim(
+    service, publisher, platform, bridged, people, session_factory, monkeypatch
+):
+    """Sending it again would repeat the part already in the chat."""
+    monkeypatch.setattr(publisher_module, "_RETRY_MIN_SECONDS", 0.05)
+    platform.edits_messages = False
+    platform.outcome_errors = [
+        MessagePartlySent(platform="Test", first_ref="part-1", delivered=1, total=2)
+    ]
+    await _open(service, bridged.room_id)
+    await platform.wait_for(1)
+
+    await _settle(service, session_factory, people, "answered")
+    await platform.wait_until(lambda: platform.outcome_attempts >= 1)
+    await asyncio.sleep(0.5)
+
+    assert platform.outcome_attempts == 1
+    assert (await _card_post(session_factory)).outcome_posted_at is not None
+
+
+async def test_an_open_card_is_not_redrawn_when_its_host_goes_offline(
+    service, publisher, platform, bridged, online
+):
+    platform.edits_messages = False
+    await _open(service, bridged.room_id)
+    [card] = await platform.wait_for(1)
+
+    online.value = False
+    await platform.wait_until(lambda: publisher._online_seen.get(AGENT) is False)
+
+    assert platform.drawn == [card]
+
+
 # ── Stopping ─────────────────────────────────────────────────────────────────
 
 
@@ -1361,3 +2038,50 @@ async def test_a_task_that_died_is_logged_on_stopping_and_not_raised(
     died = [r for r in caplog.records if "stopped on an error" in r.getMessage()]
     assert len(died) == 1
     assert "tick" in died[0].getMessage()
+
+
+class _Captured(logging.Handler):
+    """Records with the context filter applied, as the real handler has it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.addFilter(LogContextFilter(default_tenant_id="default"))
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+async def test_a_failed_post_names_its_session_room_channel_bridge_and_tenant(
+    service, session_factory, bridged, listener, platform, online
+):
+    """Started with no tenant bound, as a bridge restarted from elsewhere is:
+    the line names what it is about as fields, not only in its text."""
+    tenant = current_tenant_id()
+    captured = _Captured()
+    logging.getLogger(publisher_module.__name__).addHandler(captured)
+    platform.turn_post_errors["turn-1"] = RefusedForGood("Content too large", text="")
+    publisher = _publisher(session_factory, bridged, listener, platform, online)
+    with no_tenant():
+        publisher.start()
+    try:
+        await _turn(service, bridged.room_id, "completed", 1)
+        await platform.wait_until(lambda: platform.post_attempts >= 1)
+        await asyncio.sleep(0.1)
+    finally:
+        await publisher.stop()
+        logging.getLogger(publisher_module.__name__).removeHandler(captured)
+
+    [failed] = [
+        r
+        for r in captured.records
+        if r.getMessage().startswith("Could not post the activity")
+    ]
+    assert failed.tenant_id == tenant  # type: ignore[attr-defined]
+    assert failed.session_id == SESSION  # type: ignore[attr-defined]
+    assert failed.agent_id == AGENT  # type: ignore[attr-defined]
+    assert failed.room_id == bridged.room_id  # type: ignore[attr-defined]
+    assert failed.channel_id == bridged.channel_id  # type: ignore[attr-defined]
+    assert failed.bridge_id == bridged.bridge_id  # type: ignore[attr-defined]
+    assert failed.bridge_name == "Test workspace"  # type: ignore[attr-defined]
+    assert failed.bridge == "collaboration"  # type: ignore[attr-defined]

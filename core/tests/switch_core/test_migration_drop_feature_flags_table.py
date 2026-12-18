@@ -17,6 +17,8 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import Connection, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from tests.migration_templates import database_at
+
 _CORE = Path(__file__).resolve().parents[2]
 _MIGRATION_DB = "migration_drop_feature_flags_table"
 
@@ -51,11 +53,9 @@ async def test_the_flags_that_were_on_are_logged_and_the_table_goes(
     postgres_url: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     admin = create_async_engine(postgres_url, isolation_level="AUTOCOMMIT")
-    async with admin.connect() as connection:
-        await connection.execute(text(f'DROP DATABASE IF EXISTS "{_MIGRATION_DB}"'))
-        await connection.execute(text(f'CREATE DATABASE "{_MIGRATION_DB}"'))
-    base, _, _ = postgres_url.rpartition("/")
-    engine = create_async_engine(f"{base}/{_MIGRATION_DB}")
+    engine = create_async_engine(
+        await database_at(postgres_url, _MIGRATION_DB, _PRE_MIGRATION_REVISION, ())
+    )
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_migrate(_PRE_MIGRATION_REVISION, down=False))

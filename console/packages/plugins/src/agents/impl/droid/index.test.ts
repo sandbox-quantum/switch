@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DROID_INSTALL_UNIX,
   DROID_INSTALL_WINDOWS,
+  DROID_VERSION,
   droidUpdateCommand,
   plugin,
   provider,
@@ -16,12 +17,40 @@ describe('Factory Droid host dependency', () => {
   });
 
   it.each([
+    ['macos', ''],
+    ['linux', '--prefix "$HOME/.local" '],
+    ['windows', ''],
+  ] as const)('installs the tested version from npm on %s', (platform, prefix) => {
+    const options = dependency.installCommands[platform] ?? [];
+    expect(options.find((option) => option.recommended)).toMatchObject({
+      method: 'npm',
+      command: `npm install -g ${prefix}--include=optional @factory/cli@${DROID_VERSION}`,
+      updateCommand: `npm install -g ${prefix}--include=optional @factory/cli@latest`,
+    });
+  });
+
+  it.each([
     ['macos', DROID_INSTALL_UNIX],
     ['linux', DROID_INSTALL_UNIX],
     ['windows', DROID_INSTALL_WINDOWS],
-  ] as const)('installs droid with official installer on %s', (platform, command) => {
-    const options = dependency.installCommands[platform] ?? [];
-    expect((options.find((option) => option.recommended) ?? options[0])?.command).toBe(command);
+  ] as const)("still offers Factory's installer on %s", (platform, command) => {
+    expect(dependency.installCommands[platform]?.some((option) => option.command === command)).toBe(
+      true
+    );
+  });
+
+  it('knows a Factory script install by where it puts droid', () => {
+    for (const platform of ['macos', 'linux'] as const)
+      expect(
+        dependency.installCommands[platform]?.find((option) => option.method === 'curl')
+      ).toMatchObject({ installedAt: ['.local/bin/droid'] });
+  });
+
+  it('checks for updates against the npm package and offers no uninstall', () => {
+    expect(dependency.updates).toMatchObject({
+      releaseSource: { kind: 'npm', package: '@factory/cli' },
+    });
+    expect(dependency.uninstall).toBeUndefined();
   });
 
   it('offers homebrew cask for macos', () => {

@@ -68,7 +68,7 @@ class BridgeSignals:
         bus.on_resync(lifecycle.reconcile_all)
         bus.on_recheck(lifecycle.reconcile_all)
         bus.on_resync(lifecycle.reload_all_rooms)
-        bus.on_recheck(lifecycle.reload_all_rooms)
+        bus.on_recheck(lifecycle.recheck_all_rooms)
         lifecycle.use_signals(self)
 
     def changed(self, bridge_id: str) -> None:
@@ -77,8 +77,8 @@ class BridgeSignals:
         self._bus.publish(BRIDGE_CHANGED_SIGNAL, bridge_id=bridge_id)
 
     def restarted(self, bridge_id: str) -> None:
-        """The bridge was restarted here: every other process tries its copy
-        again if it is not running, even one refused before."""
+        """The bridge was restarted here: every other process restarts its
+        copy too, and tries again one that was refused or crashed."""
         self._bus.publish(BRIDGE_RESTARTED_SIGNAL, bridge_id=bridge_id)
 
     def rooms_changed(self, bridge_id: str) -> None:

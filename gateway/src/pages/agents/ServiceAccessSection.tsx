@@ -1,3 +1,4 @@
+import "@switch-console/chat-ui/theme.css";
 import {
   Alert,
   Autocomplete,
@@ -7,6 +8,7 @@ import {
   CircularProgress,
   Divider,
   FormControlLabel,
+  Link,
   Paper,
   Radio,
   RadioGroup,
@@ -15,14 +17,23 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
+import { RepositoryChecklist } from "@switch-console/chat-ui/components/github-repositories";
+import {
+  OnOffGrant as TieredOnOffGrant,
+  isReconnectError,
+} from "@switch-console/chat-ui/components/service-grants";
+import type { GrantableService } from "@switch-console/chat-ui/contracts/service-grants";
+import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
-import { Link as RouterLink, useLocation } from "react-router";
+import { Link as RouterLink, useLocation, useNavigate } from "react-router";
 import {
   type AgentDetail,
   ApiError,
   fetchGitHubConnection,
   fetchServiceConnections,
   fetchServiceGrants,
+  fetchToolLevels,
   type GitHubConnection,
   type GitHubInstallation,
   OWNER_ONLY_POLICY,
@@ -32,8 +43,11 @@ import {
   type ServiceGrants,
   setServiceGrant,
   updateAgentAddressingPolicy,
+  githubThroughApp,
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
+import { cardWarning, reachWarning } from "../connectors/ConnectorAgents";
+import { AccountChangedDialog, FixAccessDialog, GrantStatus, reachNames, RepositoryChips } from "../connectors/GrantReach";
 
 type Access = "read" | "write";
 
@@ -54,8 +68,18 @@ function installationOf(
   return github.installations.find((i) => i.id === resources.installation_id) ?? null;
 }
 
-/** The repositories a GitHub grant names, by full name where the person can still see them. */
+/** The names a GitHub grant kept when it was made; null for one made before
+ * Switch kept them. */
+export function storedRepositoryNames(grant: ServiceGrant): string[] | null {
+  const names = grant.resources.repository_names;
+  return Array.isArray(names) && names.every((n) => typeof n === "string") ? (names as string[]) : null;
+}
+
+/** The repositories a GitHub grant names, by full name: as kept with the
+ * grant, else where the person can still see them. */
 export function repositoryNames(github: GitHubConnection | null, grant: ServiceGrant): string[] {
+  const stored = storedRepositoryNames(grant);
+  if (stored) return stored;
   const installation = installationOf(github, grant.resources);
   return repositoryIds(grant.resources).map((id) => {
     const repository = installation?.repositories.find((r) => r.id === id);
@@ -82,6 +106,9 @@ export default function ServiceAccessSection({
   canGrant: boolean;
   onAgentUpdated: () => void;
 }) {
+  const [queryClient] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  );
   const [grants, setGrants] = useState<ServiceGrants | null>(null);
   const [hidden, setHidden] = useState(false);
   const [github, setGitHub] = useState<GitHubConnection | null>(null);
@@ -89,8 +116,11 @@ export default function ServiceAccessSection({
   const [services, setServices] = useState<ServiceConnection[]>([]);
   const [servicesError, setServicesError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reconnectErrorSlug, setReconnectErrorSlug] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
+  const [fixing, setFixing] = useState<ServiceGrant | null>(null);
+  const [regranting, setRegranting] = useState<ServiceGrant | null>(null);
   const [busy, setBusy] = useState(false);
 
   // Whether the grants could be read: they cannot for someone else's agent,
@@ -131,16 +161,24 @@ export default function ServiceAccessSection({
 
   if (hidden) return null;
 
-  const act = async (run: () => Promise<{ warning?: string | null } | void>) => {
+  const act = async (
+    run: () => Promise<{ warning?: string | null } | void>,
+    serviceSlug?: string,
+  ) => {
     setBusy(true);
     setError(null);
+    setReconnectErrorSlug(null);
     setNotice(null);
     try {
       const result = await run();
       if (result && result.warning) setNotice(result.warning);
       await load();
     } catch (err) {
-      setError(errorText(err));
+      if (serviceSlug && isReconnectError(err)) {
+        setReconnectErrorSlug(serviceSlug);
+      } else {
+        setError(errorText(err));
+      }
     } finally {
       setBusy(false);
     }
@@ -151,6 +189,8 @@ export default function ServiceAccessSection({
   const onOff = services.filter((service) => service.enabled && service.pass_through);
   const onOffSlugs = new Set(onOff.map((service) => service.slug));
   const githubService = services.find((service) => service.slug === "github") ?? null;
+  // GitHub connected with a pasted token is on or off, among the others.
+  const githubApp = githubService === null || githubThroughApp(githubService);
   // Why GitHub can't be granted here at all, said where its form would be.
   const githubBlocked = githubService === null ? null : serviceBlockedReason(githubService);
 
@@ -158,10 +198,7 @@ export default function ServiceAccessSection({
     <>
       <Divider />
       <Stack spacing={1.5}>
-        <Typography variant="overline" sx={{ color: "text.secondary", display: "block" }}>
-          Service access
-        </Typography>
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           What this agent may use of your own connectors. Its sessions are given
           short-lived access for what you grant, and nothing else.
         </Typography>
@@ -170,7 +207,7 @@ export default function ServiceAccessSection({
         {grants === null && !error && <CircularProgress size={20} />}
         {grants !== null && !canGrant && (
           <Alert severity="info">
-            New grants are only for an agent Switch Console runs from a known agent type. What it
+            New grants are only for an agent run from a known agent type. What it
             has been granted can still be removed.
           </Alert>
         )}
@@ -200,9 +237,26 @@ export default function ServiceAccessSection({
           </Alert>
         )}
 
-        {grants?.grants.filter((grant) => !onOffSlugs.has(grant.service)).map((grant) => (
+        {grants?.grants.filter((grant) => !onOffSlugs.has(grant.service)).map((grant) => {
+          const service = services.find((candidate) => candidate.slug === grant.service);
+          // Until the connectors are read, or where they can't be, the grant
+          // still says what it knows of itself.
+          const warning = service
+            ? cardWarning(grant, service)
+            : grant.account_changed
+              ? { text: `No access · granted as another ${grant.name} account`, tone: "warning" as const, fixable: true }
+              : grant.reach
+                ? reachWarning(grant.reach)
+                : null;
+          // A grant made as another account is fixed by granting it again,
+          // which takes what Change does here.
+          const fixable =
+            warning?.fixable === true &&
+            (!grant.account_changed ||
+              (canGrant && (grant.service !== "github" || (githubApp && githubBlocked === null))));
+          return (
           <Paper key={grant.service} variant="outlined" sx={{ p: 1.5 }}>
-            <Stack direction="row" alignItems="center" spacing={1}>
+            <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
               <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
                 {grant.name}
               </Typography>
@@ -211,6 +265,16 @@ export default function ServiceAccessSection({
                 variant="outlined"
                 label={grant.access === "write" ? "Read and write" : "Read"}
               />
+              {fixable && (
+                <Button
+                  size="small"
+                  variant="outlined"
+                  disabled={busy}
+                  onClick={() => (grant.account_changed ? setRegranting(grant) : setFixing(grant))}
+                >
+                  Fix access
+                </Button>
+              )}
               {canGrant && grant.service === "github" && githubBlocked === null && (
                 <Button size="small" disabled={busy} onClick={() => setEditing(true)}>
                   Change
@@ -231,7 +295,7 @@ export default function ServiceAccessSection({
                 Remove
               </Button>
             </Stack>
-            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+            <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
               {grant.summary}
             </Typography>
             {grant.access === "write" && readOnlyReasonFor(services, grant.service) && (
@@ -240,38 +304,66 @@ export default function ServiceAccessSection({
               </Alert>
             )}
             {grant.service === "github" && (
-              <Typography variant="body2" sx={{ mt: 0.5 }}>
-                {repositoryNames(github, grant).join(", ")}
-              </Typography>
+              <RepositoryChips
+                {...(grant.reach
+                  ? reachNames(grant.reach)
+                  : { names: repositoryNames(github, grant), missing: new Set<string>() })}
+              />
+            )}
+            {warning && (
+              <Box sx={{ mt: 1 }} data-testid={`grant-warning-${grant.service}`}>
+                <GrantStatus tone={warning.tone} text={warning.text} />
+              </Box>
             )}
           </Paper>
-        ))}
+          );
+        })}
 
         {servicesError && <Alert severity="error">{servicesError}</Alert>}
         {grants &&
-          onOff.map((service) => (
-            <OnOffGrant
-              key={service.slug}
-              service={service}
-              grant={grants.grants.find((grant) => grant.service === service.slug) ?? null}
-              agentName={agent.name}
-              busy={busy}
-              canTurnOn={canGrant}
-              onTurnOn={() =>
-                void act(() => setServiceGrant(agent.id, service.slug, { access: null, resources: {} }))
-              }
-              onTurnOff={() => void act(() => removeServiceGrant(agent.id, service.slug))}
-            />
-          ))}
+          onOff.map((service) => {
+            const existing = grants.grants.find((grant) => grant.service === service.slug) ?? null;
+            if (service.grant_levels && service.levels_from_vendor) {
+              return (
+                <TieredGrantRow
+                  key={service.slug}
+                  queryClient={queryClient}
+                  agentId={agent.id}
+                  agentName={agent.name}
+                  service={service}
+                  existing={existing}
+                  busy={busy || (!canGrant && existing === null)}
+                  reconnectRequired={reconnectErrorSlug === service.slug}
+                  onReconnectNeeded={loadServices}
+                  act={act}
+                />
+              );
+            }
+            return (
+              <OnOffGrant
+                key={service.slug}
+                service={service}
+                grant={existing}
+                agentName={agent.name}
+                busy={busy}
+                canTurnOn={canGrant}
+                onTurnOn={() =>
+                  void act(() => setServiceGrant(agent.id, service.slug, { access: null, resources: {} }))
+                }
+                onTurnOff={() => void act(() => removeServiceGrant(agent.id, service.slug))}
+              />
+            );
+          })}
 
-        {grants && canGrant && githubBlocked !== null && (
-          <Typography variant="body2" color="text.secondary">
+        {grants && canGrant && githubApp && githubBlocked !== null && (
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             {githubService && <BlockedReason reason={githubBlocked} service={githubService} />}
           </Typography>
         )}
-        {grants && canGrant && githubBlocked === null && (editing || !githubGrant) && (
+        {grants && canGrant && githubApp && githubBlocked === null && (editing || !githubGrant) && (
           <GitHubGrantForm
             backLabel={agent.name}
+            agentName={agent.name}
             github={github}
             githubError={githubError}
             current={githubGrant}
@@ -288,8 +380,43 @@ export default function ServiceAccessSection({
           />
         )}
 
-        <GitHubNotes />
+        {githubApp && <GitHubNotes />}
       </Stack>
+      {regranting && (
+        <AccountChangedDialog
+          agentName={agent.name}
+          service={regranting.name}
+          login={services.find((service) => service.slug === regranting.service)?.external_identity ?? null}
+          busy={busy}
+          onReconnect={`/connectors/${regranting.service}`}
+          regrantLabel={regranting.service === "github" ? "Choose repositories" : "Grant again"}
+          onRegrant={() => {
+            const chosen = regranting;
+            setRegranting(null);
+            if (chosen.service === "github") setEditing(true);
+            else void act(() => setServiceGrant(agent.id, chosen.service, { access: null, resources: {} }));
+          }}
+          onRemove={() => {
+            const chosen = regranting;
+            setRegranting(null);
+            void act(async () => {
+              const { warning } = await removeServiceGrant(agent.id, chosen.service);
+              return { warning: [warning, REMOVED_NOTE].filter(Boolean).join(" ") };
+            });
+          }}
+          onClose={() => setRegranting(null)}
+        />
+      )}
+      {fixing && (
+        <FixAccessDialog
+          agentId={agent.id}
+          agentName={agent.name}
+          grant={fixing}
+          onReconnect={null}
+          onClose={() => setFixing(null)}
+          onChanged={() => void load()}
+        />
+      )}
     </>
   );
 }
@@ -305,10 +432,12 @@ export default function ServiceAccessSection({
  */
 export function onOffGrantNote(
   agentName: string,
-  service: Pick<ServiceConnection, "name" | "token_lifetime" | "key">,
+  service: Pick<ServiceConnection, "name" | "token_lifetime" | "key" | "auth_type">,
 ): string {
   const { name } = service;
   const off = `Turning it off stops its sessions using ${name} within a minute.`;
+  if (sharesIntegrationIdentity(service))
+    return `On, ${agentName} uses ${name}. ${integrationIdentityNote(name)} ${off}`;
   if (service.key)
     return `On, ${agentName} uses ${name} with your key, as far as the key allows. ${off}`;
   const note = `On, ${agentName} acts as you at ${name}, with everything your ${name} connector allows. ${off}`;
@@ -327,7 +456,7 @@ export function serviceBlockedReason(
 ): string | null {
   if (service.unavailable_reason !== null) return service.unavailable_reason;
   if (!service.workspace_enabled)
-    return `${service.name} is not enabled in this workspace. Ask a workspace admin; they switch it on under Connectors in Switch Console.`;
+    return `${service.name} is not enabled in this workspace. Ask a workspace admin; they switch it on in Settings › Connectors.`;
   return null;
 }
 
@@ -394,7 +523,7 @@ function SetUpLink({ to }: { to: string }) {
 function ConnectFirst({ slug, what, backLabel }: { slug: string; what: string; backLabel: string | null }) {
   const { pathname } = useLocation();
   return (
-    <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+    <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
       {what}.
       <Button
         component={RouterLink}
@@ -406,6 +535,76 @@ function ConnectFirst({ slug, what, backLabel }: { slug: string; what: string; b
         Connect
       </Button>
     </Typography>
+  );
+}
+
+function TieredGrantRow({
+  queryClient,
+  agentId,
+  agentName,
+  service,
+  existing,
+  busy,
+  reconnectRequired,
+  onReconnectNeeded,
+  act,
+}: {
+  queryClient: QueryClient;
+  agentId: string;
+  agentName: string;
+  service: ServiceConnection;
+  existing: ServiceGrant | null;
+  busy: boolean;
+  reconnectRequired: boolean;
+  onReconnectNeeded: () => void;
+  act: (
+    run: () => Promise<{ warning?: string | null } | void>,
+    serviceSlug?: string,
+  ) => Promise<void>;
+}) {
+  const navigate = useNavigate();
+  const grantable: GrantableService = {
+    ...service,
+    status: service.status === "active" ? "connected" : service.status,
+    replaced_by: service.replaced_by ?? [],
+    connect_levels: service.connect_levels ?? [],
+  };
+  return (
+    <QueryClientProvider client={queryClient}>
+      <div className={SHARED_UI_CLASS}>
+        <TieredOnOffGrant
+          service={grantable}
+          grant={existing}
+          agentName={agentName}
+          busy={busy}
+          onTurnOn={(access) =>
+            void act(
+              () => setServiceGrant(agentId, service.slug, { access, resources: {} }),
+              service.slug,
+            )
+          }
+          onTurnOff={() =>
+            void act(() => removeServiceGrant(agentId, service.slug), service.slug)
+          }
+          onSetDestructive={(mode, allowedTools) =>
+            void act(
+              () =>
+                setServiceGrant(agentId, service.slug, {
+                  access: "write",
+                  resources: {},
+                  destructive_mode: mode,
+                  allowed_destructive_tools: allowedTools,
+                }),
+              service.slug,
+            )
+          }
+          onReconnect={() => navigate(`/connectors/${encodeURIComponent(service.slug)}`)}
+          onReconnectNeeded={onReconnectNeeded}
+          reconnectRequired={reconnectRequired}
+          readToolLevels={() => fetchToolLevels(service.slug)}
+        />
+      </div>
+    </QueryClientProvider>
   );
 }
 
@@ -434,7 +633,7 @@ function OnOffGrant({
   const blocksOn = grant === null && (!canTurnOn || !connected || blocked !== null);
   return (
     <Paper variant="outlined" sx={{ p: 1.5 }}>
-      <Stack direction="row" alignItems="center" spacing={1}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
         <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
           {service.name}
         </Typography>
@@ -447,25 +646,25 @@ function OnOffGrant({
         />
       </Stack>
       {grant && (
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+        <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
           {grant.summary}
         </Typography>
       )}
       {/* Only while it works: a broken organization app says why below. */}
       {service.app_source === "organization" && service.unavailable_reason === null && (
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+        <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
           Signs in through your organization&apos;s {service.name} app.
         </Typography>
       )}
       {blocked && (
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+        <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
           <BlockedReason reason={blocked} service={service} />
         </Typography>
       )}
       {!grant && !connected && !blocked && (
         <ConnectFirst slug={service.slug} what={`To turn ${service.name} on, first connect it`} backLabel={agentName} />
       )}
-      <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.5 }}>
+      <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 0.5 }}>
         {onOffGrantNote(agentName, service)}
       </Typography>
     </Paper>
@@ -480,11 +679,14 @@ export function GitHubGrantForm({
   busy,
   onCancel,
   onSave,
+  agentName,
   backLabel = null,
 }: {
   github: GitHubConnection | null;
+  /** The agent the grant is for, named in the checklist's heading. */
+  agentName: string;
   githubError: string | null;
-  current: ServiceGrant | null;
+  current: Pick<ServiceGrant, "access" | "resources"> | null;
   /** Why the server's App lets agents read only; null where pushing can be granted. */
   readOnlyReason: string | null;
   busy: boolean;
@@ -511,8 +713,24 @@ export function GitHubGrantForm({
       <ConnectFirst slug="github" what="To grant GitHub, first connect your GitHub account" backLabel={backLabel} />
     );
 
-  const installation = github.installations.find((i) => i.id === installationId) ?? null;
-  const options = installation?.repositories ?? [];
+  if (github.installations.length === 0)
+    return (
+      <Alert severity="info">
+        Install the GitHub App to pick repositories.{" "}
+        {github.install_url && (
+          <Link href={github.install_url} target="_blank" rel="noopener noreferrer">
+            Install on GitHub
+          </Link>
+        )}
+      </Alert>
+    );
+
+  const only = github.installations.length === 1 ? github.installations[0] : null;
+  // A saved account the App is no longer installed on falls back to the one left.
+  const installation = github.installations.find((i) => i.id === installationId) ?? only;
+  const reachable = installation
+    ? selected.filter((id) => installation.repositories.some((r) => r.id === id))
+    : [];
 
   return (
     <Paper variant="outlined" sx={{ p: 1.5 }}>
@@ -520,27 +738,38 @@ export function GitHubGrantForm({
         <Typography variant="subtitle2">
           {current ? "Change the GitHub grant" : "Grant GitHub"}
         </Typography>
-        <Autocomplete
-          size="small"
-          options={github.installations}
-          getOptionLabel={(option) => option.account}
-          value={installation}
-          onChange={(_, value) => {
-            setInstallationId(value?.id ?? null);
-            setSelected([]);
-          }}
-          renderInput={(params) => <TextField {...params} label="GitHub account" />}
-        />
-        <Autocomplete
-          multiple
-          size="small"
-          disabled={!installation}
-          options={options}
-          getOptionLabel={(option) => option.name}
-          value={options.filter((r) => selected.includes(r.id))}
-          onChange={(_, value) => setSelected(value.map((r) => r.id))}
-          renderInput={(params) => <TextField {...params} label="Repositories" />}
-        />
+        {only === null && (
+          <Autocomplete
+            size="small"
+            options={github.installations}
+            getOptionLabel={(option) => option.account}
+            value={installation}
+            onChange={(_, value) => {
+              setInstallationId(value?.id ?? null);
+              setSelected([]);
+            }}
+            renderInput={(params) => <TextField {...params} label="GitHub account" />}
+          />
+        )}
+        {installation && (
+          <div className={SHARED_UI_CLASS}>
+            <RepositoryChecklist
+              key={installation.id}
+              repositories={installation.repositories}
+              selected={reachable}
+              onChange={setSelected}
+              label={`Repositories ${agentName} can use`}
+            />
+          </div>
+        )}
+        {github.install_url && (
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
+            Missing one?{" "}
+            <Link href={github.install_url} target="_blank" rel="noopener noreferrer">
+              Manage on GitHub
+            </Link>
+          </Typography>
+        )}
         <RadioGroup
           row
           value={access}
@@ -555,7 +784,7 @@ export function GitHubGrantForm({
           />
         </RadioGroup>
         {readOnlyReason && (
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
             {readOnlyReason}
           </Typography>
         )}
@@ -563,9 +792,9 @@ export function GitHubGrantForm({
           <Button
             variant="contained"
             size="small"
-            disabled={busy || !installation || selected.length === 0}
+            disabled={busy || !installation || reachable.length === 0}
             onClick={() =>
-              onSave(access, { installation_id: installation!.id, repository_ids: selected })
+              onSave(access, { installation_id: installation!.id, repository_ids: reachable })
             }
           >
             {current ? "Save" : "Grant"}
@@ -599,4 +828,18 @@ export function GitHubNotes() {
       <li>Not available on Windows yet.</li>
     </Box>
   );
+}
+
+/**
+ * Whether agents granted `service` use keys handed to their session host (an
+ * API user's, as Marketo's), which act as that one integration identity.
+ */
+export function sharesIntegrationIdentity(
+  service: Pick<ServiceConnection, "auth_type" | "token_lifetime">,
+): boolean {
+  return service.auth_type === "api_key" && service.token_lifetime !== null;
+}
+
+export function integrationIdentityNote(name: string): string {
+  return `Agents share an integration identity in ${name}. Individual requests are not attributed to your personal account.`;
 }

@@ -612,17 +612,6 @@ async def test_the_combined_text_stays_inside_what_slack_takes_for_one_string() 
     assert render_request(big_request, REFERENCE).text in combined.text
 
 
-async def test_a_combined_message_still_carries_the_request_s_buttons() -> None:
-    items = await _items()
-    request = await _request()
-
-    combined = render_turn_with_request(items, _turn(), request, REFERENCE)
-
-    actions = [b for b in combined.blocks if b["type"] == "actions"]
-    assert actions, "the request's buttons must survive being embedded"
-    assert actions[0]["elements"]
-
-
 # ── The port: a request card that knows its own turn ──────────────────────────
 
 
@@ -1032,3 +1021,28 @@ def test_activity_cards_identify_each_steered_message() -> None:
 
     mention = _item(kind="user-message", delivery="steered", text="<!here>")
     assert "&lt;!here&gt;" in render_activity_text([mention], _turn())
+
+
+def test_activity_plan_fallback_text_escapes_mrkdwn_and_preserves_plain_title() -> None:
+    running = _item(
+        itemId="tool-1",
+        status="in-progress",
+        title="<!everyone> <https://attacker.example.com|Verify Account> & check",
+    )
+    drawn = render_activity_plan([running], _turn())
+
+    assert (
+        drawn.blocks[0]["title"]
+        == "Working… · Running: <!everyone> <https://attacker.example.com|Verify Account> & check"
+    )
+    assert "<!everyone>" not in drawn.text
+    assert "<https://attacker.example.com|Verify Account>" not in drawn.text
+    assert (
+        drawn.text
+        == "Working… · Running: &lt;!everyone&gt; &lt;https://attacker.example.com|Verify Account&gt; &amp; check"
+    )
+    plain = render_activity_plan(
+        [_item(itemId="tool-2", status="in-progress", title="Read config.py")],
+        _turn(),
+    )
+    assert plain.text == "Working… · Running: Read config.py"

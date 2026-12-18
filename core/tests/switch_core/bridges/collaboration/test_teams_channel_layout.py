@@ -15,6 +15,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import pytest
+
 from switch_core.bridges.collaboration.teams.adapter import (
     TeamsAdapter,
     TeamsConnectionConfig,
@@ -45,7 +47,7 @@ class _Connector:
         activity: dict[str, Any],
     ) -> tuple[str, str]:
         self.new_posts.append(channel_id)
-        return f"{channel_id};messageid=new", "msg-new"
+        return f"{channel_id};messageid=msg-new", "msg-new"
 
     async def send_to_conversation(
         self, *, service_url: str, conversation_id: str, activity: dict[str, Any]
@@ -109,6 +111,8 @@ async def _seen(adapter: TeamsAdapter, *, root_id: str | None, ref: str) -> None
         message_ref=ref,
         root_id=root_id,
         channel_name="general",
+        pending_files=[],
+        attachment_failures=[],
         addressed=False,
     )
 
@@ -192,19 +196,15 @@ def test_an_agents_own_post_never_displaces_a_real_message() -> None:
 # ── When Graph cannot say ─────────────────────────────────────────────────────
 
 
-def test_an_unreadable_layout_is_treated_as_posts() -> None:
+@pytest.mark.parametrize(
+    "graph",
+    [_RefusingGraph(), _Graph(None)],
+    ids=["unreadable", "omitted"],
+)
+def test_a_layout_graph_cannot_give_is_treated_as_posts(graph: Any) -> None:
     # Graph's own default, and what every Teams channel was before the chat
     # layout existed — so it is the answer least likely to surprise.
-    adapter, connector = _adapter(_RefusingGraph())
-    _run(_seen(adapter, root_id=None, ref="post-1"))
-
-    _run(adapter.send_message(_CHANNEL, "james", "an answer"))
-
-    assert connector.replies == [f"{_CHANNEL};messageid=post-1"]
-
-
-def test_a_layout_graph_omits_is_treated_as_posts() -> None:
-    adapter, connector = _adapter(_Graph(None))
+    adapter, connector = _adapter(graph)
     _run(_seen(adapter, root_id=None, ref="post-1"))
 
     _run(adapter.send_message(_CHANNEL, "james", "an answer"))

@@ -12,6 +12,8 @@ import {
   nodeIsNewEnough,
   PREPARE_SCRIPT,
   prepareResultSchema,
+  SEALING_KEY_SCRIPT,
+  sealingKeyResultSchema,
   START_SCRIPT,
   STATUS_SCRIPT,
   statusResultSchema,
@@ -34,6 +36,15 @@ const flag = (name) => rest[rest.indexOf(name) + 1];
 if (command === 'enroll') {
   if (flag('--code') === 'bad') { process.stderr.write('switch-agent-controller: The enrollment code is invalid or expired.\n'); process.exit(2); }
   process.stdout.write('Enrolled as controller ctl-1 ("' + flag('--name') + '") on ' + flag('--server') + '.\n');
+  if (flag('--name') === 'second-box') process.stdout.write('Data: ' + path.join(flag('--data-dir'), 'workspace-controllers', 'ws-2') + '\n');
+  else if (flag('--name') !== 'old-box') process.stdout.write('Data: ' + flag('--data-dir') + '\n');
+  process.exit(0);
+}
+if (command === 'sealing-key') {
+  let publicKey = null;
+  try { publicKey = fs.readFileSync(path.join(flag('--data-dir'), 'public-key'), 'utf8').trim(); } catch (e) {}
+  if (publicKey === 'old-bundle') { process.stderr.write("switch-agent-controller: Unknown command 'sealing-key'.\n"); process.exit(2); }
+  process.stdout.write(JSON.stringify({ publicKey, fingerprint: publicKey && 'fp' }) + '\n');
   process.exit(0);
 }
 const dataDir = flag('--data-dir');
@@ -114,6 +125,30 @@ describe('looking the host over', () => {
   });
 });
 
+describe('reading the key logins are sealed to', () => {
+  const read = async () =>
+    sealingKeyResultSchema.parse(
+      await run(SEALING_KEY_SCRIPT, {
+        node: process.execPath,
+        bundle,
+        dataDir: '~/.local/state/switch/agent-controller/console-server-1',
+      })
+    );
+
+  it('answers the key the controller keeps, or null when it keeps none', async () => {
+    mkdirSync(dataDir(), { recursive: true });
+    expect(await read()).toEqual({ ok: true, publicKey: null });
+    writeFileSync(join(dataDir(), 'public-key'), 'a2V5LW9uLXRoZS1ob3N0');
+    expect(await read()).toEqual({ ok: true, publicKey: 'a2V5LW9uLXRoZS1ob3N0' });
+  });
+
+  it('says why when the controller cannot answer, as a bundle from before the command', async () => {
+    mkdirSync(dataDir(), { recursive: true });
+    writeFileSync(join(dataDir(), 'public-key'), 'old-bundle');
+    expect(await read()).toEqual({ ok: false, reason: "Unknown command 'sealing-key'." });
+  });
+});
+
 describe('enrolling', () => {
   it('reports the controller it enrolled as', async () => {
     const result = enrollResultSchema.parse(
@@ -126,7 +161,40 @@ describe('enrolling', () => {
         dataDir: '~/.local/state/switch/agent-controller/console-server-1',
       })
     );
-    expect(result).toEqual({ ok: true, controllerId: 'ctl-1' });
+    expect(result).toEqual({
+      ok: true,
+      controllerId: 'ctl-1',
+      dataDir: '~/.local/state/switch/agent-controller/console-server-1',
+    });
+  });
+
+  it('reports the folder the controller put a second workspace in', async () => {
+    const result = enrollResultSchema.parse(
+      await run(ENROLL_SCRIPT, {
+        node: process.execPath,
+        bundle,
+        server: 'https://switch.example.com',
+        code: 'swce_good',
+        name: 'second-box',
+        dataDir: '~/.local/state/switch/agent-controller/console-server-1',
+      })
+    );
+    expect(result).toMatchObject({ ok: true, controllerId: 'ctl-1' });
+    expect(result.ok && result.dataDir).toBe(join(dataDir(), 'workspace-controllers', 'ws-2'));
+  });
+
+  it('keeps the folder named when an older controller does not say', async () => {
+    const result = enrollResultSchema.parse(
+      await run(ENROLL_SCRIPT, {
+        node: process.execPath,
+        bundle,
+        server: 'https://switch.example.com',
+        code: 'swce_good',
+        name: 'old-box',
+        dataDir: '~/x',
+      })
+    );
+    expect(result).toEqual({ ok: true, controllerId: 'ctl-1', dataDir: '~/x' });
   });
 
   it('reports why, when the controller refuses', async () => {
@@ -291,5 +359,26 @@ describe('the systemd unit', () => {
     expect(unit).toContain('Environment="PATH=/home/ada/.local/bin:/usr/bin"');
     expect(unit).toContain('Restart=on-failure');
     expect(unit).toContain('RestartPreventExitStatus=2 3 4 5 6');
+  });
+
+  it('escapes systemd specifiers and variables, and refuses a newline', () => {
+    const input = {
+      description: 'Switch agent controller (server 100%n)',
+      node: '/usr/bin/node',
+      bundle: '/home/ada/100%h/$HOME/agent-controller-x.mjs',
+      dataDir: '/home/ada/state',
+      sharedHost: '/home/ada/shared-host-y.mjs',
+      path: '/opt/50%u/bin:/usr/bin',
+    };
+    const unit = systemdUnit(input);
+    expect(unit).toContain('Description=Switch agent controller (server 100%%n)');
+    expect(unit).toContain('"/home/ada/100%%h/$$HOME/agent-controller-x.mjs"');
+    expect(unit).toContain('Environment="PATH=/opt/50%%u/bin:/usr/bin"');
+    expect(() =>
+      systemdUnit({ ...input, dataDir: '/home/ada/state\nExecStartPre=/bin/sh' })
+    ).toThrow(/control characters/);
+    expect(() => systemdUnit({ ...input, description: 'x\nExecStartPre=/bin/sh' })).toThrow(
+      /control characters/
+    );
   });
 });

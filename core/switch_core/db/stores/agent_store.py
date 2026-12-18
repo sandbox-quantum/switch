@@ -1,18 +1,19 @@
 from collections.abc import Collection
 
-from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy import delete, func, literal, or_, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.models import (
     Agent,
+    LegacySkill,
     Model,
-    Skill,
     Tool,
     agent_skills,
     require_tenant_id,
     room_agents,
     room_skills,
 )
+from switch_core.db.stores.skill_store import SkillStore
 
 
 class AgentStore:
@@ -126,6 +127,22 @@ class AgentStore:
         result = await session.execute(select(Agent))
         return list(result.scalars().all())
 
+    async def page(
+        self, session: AsyncSession, *, after: tuple[str, str] | None, limit: int
+    ) -> list[Agent]:
+        """`get_all` by name, past `after` (an agent's name and id): `limit`
+        agents and one more, so the caller knows whether a page follows."""
+        stmt = select(Agent)
+        if after is not None:
+            stmt = stmt.where(
+                tuple_(Agent.name, Agent.id)
+                > tuple_(literal(after[0]), literal(after[1]))
+            )
+        result = await session.execute(
+            stmt.order_by(Agent.name, Agent.id).limit(limit + 1)
+        )
+        return list(result.scalars().all())
+
     async def count(self, session: AsyncSession) -> int:
         """How many agents the bound tenant has, children included, as
         `get_all` lists them."""
@@ -209,11 +226,14 @@ class AgentStore:
         `ClientStore.delete` owns both, and `delete_agent` calls it in this
         same transaction.
         """
-        agent = await session.get(Agent, agent_id)
+        # Locked first, for the reason `ClientStore.delete` locks the client:
+        # a room membership being added waits on it, so none lands between
+        # clearing `room_agents` and deleting the row.
+        agent = await session.get(Agent, agent_id, with_for_update=True)
         if not agent:
             return
-        owned_skills = select(Skill.id).where(
-            Skill.owner_agent_id == agent_id, Skill.visibility == "private"
+        owned_skills = select(LegacySkill.id).where(
+            LegacySkill.owner_agent_id == agent_id, LegacySkill.visibility == "private"
         )
         await session.execute(
             delete(agent_skills).where(
@@ -226,12 +246,15 @@ class AgentStore:
         await session.execute(
             delete(room_skills).where(room_skills.c.skill_id.in_(owned_skills))
         )
-        await session.execute(delete(Skill).where(Skill.id.in_(owned_skills)))
         await session.execute(
-            update(Skill)
-            .where(Skill.owner_agent_id == agent_id)
+            delete(LegacySkill).where(LegacySkill.id.in_(owned_skills))
+        )
+        await session.execute(
+            update(LegacySkill)
+            .where(LegacySkill.owner_agent_id == agent_id)
             .values(owner_agent_id=None)
         )
+        await SkillStore().detach_all_from_agent(session, agent_id)
         await session.execute(delete(Tool).where(Tool.agent_id == agent_id))
         await session.execute(delete(Model).where(Model.agent_id == agent_id))
         await session.execute(

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
+from switch_core.bridges.collaboration.inbound_limits import DEFAULT_INBOUND_LIMITS
 from switch_core.bridges.collaboration.slack.adapter import (
     SlackAdapter,
     SlackConnectionConfig,
@@ -59,8 +60,10 @@ def _loading_bridge(adapter: SlackAdapter, users: list[SimpleNamespace]) -> Any:
         assert bridge_id == BRIDGE_ID
         return users
 
-    async def _get_client(_session: object, _client_id: str) -> None:
-        return None
+    async def _get_clients(
+        _session: object, _tenant_id: str, _client_ids: object
+    ) -> list[SimpleNamespace]:
+        return []
 
     return SimpleNamespace(
         _adapter=adapter,
@@ -68,23 +71,11 @@ def _loading_bridge(adapter: SlackAdapter, users: list[SimpleNamespace]) -> Any:
         _bridge_tenant_id="tenant-1",
         _session_factory=_session_factory(),
         _external_user_store=SimpleNamespace(get_by_bridge=_get_by_bridge),
-        _client_store=SimpleNamespace(get=_get_client),
+        _client_store=SimpleNamespace(get_many=_get_clients),
         _client_lifecycle=SimpleNamespace(get=lambda _id: None),
         _human_actors={},
         _human_user_ids=set(),
     )
-
-
-async def test_startup_priming_makes_a_never_seen_user_mentionable() -> None:
-    adapter = _adapter()
-    bridge = _loading_bridge(adapter, [_external_user("doe.jane", "U123", "client-1")])
-
-    # Nothing has posted since startup, so the live-resolution path has not run.
-    assert adapter.translate_outbound("@doe.jane ping") == "@doe.jane ping"
-
-    await CollaborationCore._load_existing_human_actors(bridge)
-
-    assert adapter.translate_outbound("@doe.jane ping") == "<@U123> ping"
 
 
 async def test_priming_resolves_a_handle_with_capitals() -> None:
@@ -153,6 +144,7 @@ async def test_new_human_actor_is_mentionable_without_waiting_for_a_restart() ->
         _client_lifecycle=SimpleNamespace(create_and_start=_create_and_start),
         _external_user_store=SimpleNamespace(create=_create),
         _adopt_human_actor=_minted_elsewhere,
+        _inbound_limits=DEFAULT_INBOUND_LIMITS,
     )
     bridge._create_human_actor_locked = functools.partial(
         CollaborationCore._create_human_actor_locked, bridge

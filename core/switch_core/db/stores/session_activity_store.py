@@ -30,6 +30,7 @@ from switch_core.db.models import (
     AgentSessionPlacement,
     ApprovalRequest,
     SwitchCoreProcess,
+    require_tenant_id,
 )
 
 if TYPE_CHECKING:
@@ -91,6 +92,20 @@ class ApprovalRequestStore:
         )
         return list(result.scalars())
 
+    async def open_kinds_for_turn(
+        self, session: AsyncSession, agent_id: str, session_id: str, turn_id: str
+    ) -> set[str]:
+        """The kinds ("approval", "questions") of the turn's requests still open."""
+        result = await session.execute(
+            select(ApprovalRequest.kind).where(
+                ApprovalRequest.agent_id == agent_id,
+                ApprovalRequest.session_id == session_id,
+                ApprovalRequest.turn_id == turn_id,
+                ApprovalRequest.state == "open",
+            )
+        )
+        return set(result.scalars())
+
     async def open_for_owner(
         self, session: AsyncSession, owner_id: str
     ) -> list[ApprovalRequest]:
@@ -137,6 +152,47 @@ class ApprovalRequestStore:
 
 
 class AgentSessionActivityStore:
+    async def exists(
+        self,
+        session: AsyncSession,
+        agent_id: str,
+        session_id: str,
+        turn_id: str,
+        item_id: str,
+    ) -> bool:
+        """Whether the row is stored."""
+        return bool(
+            await session.scalar(
+                select(
+                    exists().where(
+                        AgentSessionActivityItem.tenant_id == require_tenant_id(),
+                        AgentSessionActivityItem.agent_id == agent_id,
+                        AgentSessionActivityItem.session_id == session_id,
+                        AgentSessionActivityItem.turn_id == turn_id,
+                        AgentSessionActivityItem.item_id == item_id,
+                    )
+                )
+            )
+        )
+
+    async def count_rows(
+        self,
+        session: AsyncSession,
+        agent_id: str,
+        session_id: str | None,
+        limit: int,
+    ) -> int:
+        """The agent's rows, or one session's, counted up to `limit` and no
+        further, so the read costs at most `limit` index entries."""
+        conditions = [
+            AgentSessionActivityItem.tenant_id == require_tenant_id(),
+            AgentSessionActivityItem.agent_id == agent_id,
+        ]
+        if session_id is not None:
+            conditions.append(AgentSessionActivityItem.session_id == session_id)
+        rows = select(literal(1)).where(*conditions).limit(limit).subquery()
+        return int(await session.scalar(select(func.count()).select_from(rows)) or 0)
+
     async def status_for_update(
         self,
         session: AsyncSession,

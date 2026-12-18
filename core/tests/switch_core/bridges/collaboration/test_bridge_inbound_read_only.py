@@ -36,6 +36,12 @@ class _HumanActor:
         self._transport = process.transport(client)
         self._name = client.display_name
 
+    async def admit_media(self, sizes: list[int]) -> None:
+        return None
+
+    def admit_message(self, authored: str | None, room_id: str) -> None:
+        self._transport.admit_message(authored, room_id)
+
     async def send_message(self, room_id: str, content: str, **kw: object) -> str:
         result = await self._transport.send_message(
             room_id,
@@ -96,6 +102,10 @@ class _Adapter:
     def unlinkable_account_reason(self, _external_user_id: str) -> str | None:
         return None
 
+    async def answer_thread(self, channel_id: str, root_ref: str) -> str | None:
+        # A platform that threads answers to a channel message, as Slack does.
+        return root_ref
+
     async def admin_message(
         self, channel_id: str, body: str, root_or_ref: str | None, *, message_type: str
     ) -> None:
@@ -124,6 +134,8 @@ def _bridge(
         _bridge_id="bridge-1",
         _repair_placeholder_username=nothing,
         _is_registered_agent=no,
+        # The duplicate-post check: never a copy here.
+        _already_handed_in=AsyncMock(return_value=False),
         _ensure_human_in_room=ensure_human_in_room,
         _record_message_map=nothing,
         _event_for_external_post=AsyncMock(return_value=None),
@@ -134,6 +146,9 @@ def _bridge(
         _trust_client=NullTrustClient(),
         _session_factory=session_factory,
         _room_tenant=AsyncMock(return_value=TENANT_ZERO_ID),
+    )
+    bridge._within_media_limits = lambda msg, human_actor: (
+        CollaborationCore._within_media_limits(bridge, msg, human_actor)
     )
     bridge._post_sender_notice = lambda msg, body, message_type: (
         CollaborationCore._post_sender_notice(bridge, msg, body, message_type)

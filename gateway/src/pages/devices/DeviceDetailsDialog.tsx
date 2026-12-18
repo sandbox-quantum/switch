@@ -14,6 +14,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
+import { CloudUpdateSection } from "@switch-console/chat-ui/components/cloud-update";
 import type { ReactNode } from "react";
 import type { WorkspaceDevice } from "../../data/management";
 import { EM_DASH, absoluteTitle, formatRelative } from "../../theme/format";
@@ -52,13 +53,26 @@ export default function DeviceDetailsDialog({
         <DialogContent>
           <Stack spacing={2.5}>
             {device.description && (
-              <Typography variant="body2" color="text.secondary">
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
                 {device.description}
               </Typography>
             )}
             <Section title="State">
               <Typography variant="body2">{connectionDetail(device)}</Typography>
             </Section>
+            {device.cloud_version && (
+              <Section title="Version">
+                {/* Seen here, never updated from here: only its owner may, from their own Devices page. */}
+                <CloudUpdateSection
+                  version={{ ...device.cloud_version, can_update: false }}
+                  sleeping={device.cloud_rest?.sleeping ?? false}
+                  layout="panel"
+                  start={async () => ({ kind: "refused", refusal: "not_owner" })}
+                  onChanged={() => {}}
+                  notify={() => {}}
+                />
+              </Section>
+            )}
             <Section title="Controller">
               <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
                 <Typography variant="body2">{controller.running ?? EM_DASH}</Typography>
@@ -66,13 +80,13 @@ export default function DeviceDetailsDialog({
                   <Chip size="small" variant="outlined" color={controller.problem.color} label={controller.problem.label} />
                 )}
               </Stack>
-              <Typography variant="body2" color="text.secondary">
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
                 {controller.detail}
               </Typography>
             </Section>
             <Section title="Agent providers">
               {device.provider_reports.length === 0 ? (
-                <Typography variant="body2" color="text.secondary">
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
                   Not reported yet.
                 </Typography>
               ) : (

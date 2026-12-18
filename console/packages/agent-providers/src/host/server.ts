@@ -12,6 +12,7 @@ import {
   type ProviderSessionStartInput,
 } from '../adapter';
 import { isProviderRuntime, providerRuntime, providerRuntimeIds } from '../providers/registry';
+import type { ManagedSkill } from './managed-skills';
 import { replaceFile } from './replace-file';
 import type { ServiceSkill } from './service-access';
 import { HostedSession } from './session-host';
@@ -75,19 +76,21 @@ const folder = (root: string, sessionId: string) =>
  * that loads skills from a directory it is given (OpenCode), or '' for none;
  * Codex takes it through its session home instead. `serviceSkills` are the
  * skills of the agent's service grants, which OpenCode loads the same way;
- * the other providers take them as system context (`prepareSharedConfig`).
+ * the other providers take them in `prepareSharedConfig`.
  */
 export function adapterFor(
   provider: Session['provider'],
   binaryPath: string | undefined,
   skill: string,
-  serviceSkills: ServiceSkill[]
+  serviceSkills: ServiceSkill[],
+  agentSkills: readonly ManagedSkill[] = []
 ): ProviderAdapter {
   return providerRuntime(provider).createAdapter({
     binaryPath,
     logger: undefined,
     skill,
     serviceSkills,
+    agentSkills,
   });
 }
 

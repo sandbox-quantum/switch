@@ -9,7 +9,7 @@ import type { RemoteRoomDetail } from '@shared/core/switch-servers/switch-server
 
 vi.mock('@renderer/lib/ipc', () => ({ events: { on: () => () => {} }, rpc: {} }));
 
-import { RoomInfoSection } from '@renderer/features/switch-rooms/room-settings-sections';
+import { RoomInfoSection } from '@switch-console/chat-ui/components/room-settings-sections';
 
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;

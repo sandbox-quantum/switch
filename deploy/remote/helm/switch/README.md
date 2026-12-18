@@ -130,6 +130,47 @@ public; a 404 means the path is missing or aimed at port 8000.
 Full walkthrough, including the Azure side:
 [`docs/old/bridges/TEAMS_SETUP.md`](../../../../docs/old/bridges/TEAMS_SETUP.md).
 
+### Network policies
+
+With `networkPolicy.enabled` (the default), the in-cluster Postgres admits only
+this release's switch-core and migration Jobs, on 5432. Nothing
+else in the namespace or the cluster can open a connection to it.
+
+switch-core and the gateway are reached from outside the cluster,
+through an ingress controller or load balancer the chart cannot name. They get
+a policy once you name it in `networkPolicy.ingressFrom` (NetworkPolicyPeer
+entries: your ingress controller's pods, a load balancer's address ranges, and
+wherever agents connect from). Each then admits those peers on the ports it
+serves, plus the release's own pods that call it, and nothing else. Without
+`ingressFrom` they get no policy. A policy admitting everyone would only widen a
+stricter policy of your own in the namespace.
+
+Policies need a CNI that enforces them. Without one they are accepted and
+ignored. The decision service has its own (`decision.networkPolicy`).
+
+---
+
+## Pods run unprivileged
+
+Every pod runs as a non-root user: the one its image runs as. switch-core runs
+as 10001, the gateway's nginx as 101 and Postgres as 70 (the Alpine image's
+`postgres`). Every pod also has privilege escalation off, every capability
+dropped, the runtime's default seccomp profile and a read-only root
+filesystem, with emptyDirs where the process writes. No pod mounts a
+ServiceAccount token: nothing in the chart calls the Kubernetes API. Workload
+identity and the Teams app's federated credential mount tokens of their own.
+
+The optional decision service's model server is the exception. It has
+privilege escalation off and every capability dropped, but its root
+filesystem stays writable, and llama.cpp's upstream image runs as root.
+
+Postgres needs no step on upgrade. A volume an earlier release started as
+root already belongs to the `postgres` user. If you point
+`postgresql.image` at the Debian image, set `postgresql.podSecurityContext`'s
+user, group and fsGroup to 999. Each component's `podSecurityContext` and
+`securityContext` can be overridden. On a platform that assigns its own user
+ids (OpenShift), remove `runAsUser`, `runAsGroup` and `fsGroup`.
+
 ---
 
 ## Ingress modes
@@ -214,6 +255,21 @@ cannot see your bridges, so it cannot infer that you need port 3978 published.
 switch-core restarts. If a bridge is missing after a configuration change,
 restart the deployment.
 
+## Upgrading a server with a long message history
+
+An upgrade's migrations run before the new pods serve: in the pre-upgrade Job
+(`switchCore.migrations.preUpgradeJob`), or in switch-core at boot. With more
+than one replica the old pods keep serving while they run, so a migration that
+locks a table pauses everything that writes to it.
+
+One migration an upgrade can still run locks `messages` that way, so every
+send waits until it finishes:
+
+- **From before Switch 0.31.0:** revision `d8b4f2a6c1e9` adds a column to
+  `messages` and a unique index on it, so the index can't be built ahead. The
+  column starts empty, so the pause is one read of the whole table, not a full
+  index build. Plan the upgrade for a quiet time.
+
 ---
 
 ## Secrets
@@ -251,25 +307,22 @@ icon an owner set on any other host is unaffected.
 
 ## Follow the conversation
 
-Off by default. With the `follow_the_conversation` feature flag on, a person's
-message that names nobody can still reach an agent: a reply in a thread the
-agent owns, their next channel message in an exchange with the agent that
-nobody else interrupted, or any message in a room whose assigned agent it is.
+A person's message that names nobody can still reach an agent: a reply in a
+thread the agent owns, their next channel message in an exchange with the agent
+that nobody else interrupted, or any message in a room whose assigned agent it
+is.
 People turn the follow-ups off per room with `!follow-ups off`.
 
 ```yaml
 switchCore:
-  featureFlags:
-    enabled: ["follow_the_conversation"]
   followTheConversation:
     windowSeconds: 300
 ```
 
 The chart sets `FOLLOW_THE_CONVERSATION_WINDOW_SECONDS` from `windowSeconds`
-only while the flag is on (1 to 3600 seconds). A channel exchange counts only
-while every gap in it, from a person's request to the agent's answer and from
-that answer to their next message, is within the window; after a break, people
-mention the agent again.
+(1 to 3600 seconds). A channel exchange counts only while every gap in it, from
+a person's request to the agent's answer and from that answer to their next
+message, is within the window; after a break, people mention the agent again.
 
 ## Service connections
 
@@ -310,16 +363,16 @@ switchCore:
   allowNonExpiringKeys: true
 ```
 
-- `serviceSignInRedirect`: for a connector that can come back either way
-  (Atlassian, Datadog, Linear). Unset, it comes back the first way the
-  service's entry lists: `loopback` for Atlassian and Datadog, `core` for
+- `serviceSignInRedirect`: where sign-ins from Switch Console come back, for
+  a connector that can come back either way. Unset, it comes back the first
+  way the service's entry lists: `loopback` for Atlassian, Datadog, Notion,
+  Sentry and the other connectors Console signed in alone before, `core` for
   Linear where `GATEWAY_PUBLIC_URL` is set. `loopback` is Switch Console on
   the person's computer. `core` is
   `<GATEWAY_PUBLIC_URL>/gateway/service-connections/<service>/flows/callback`,
-  which an Atlassian or Datadog admin must allow-list first. If you change it, Switch
-  registers a new client at the vendor, and everyone reconnects that service
-  once. A service or way the catalog does not list stops switch-core at
-  startup.
+  which an Atlassian, Pendo or Datadog admin must allow first. Sign-ins
+  started in the dashboard always come back to `core`. A service or way the
+  catalog does not list stops switch-core at startup.
 - Restart all replicas together to change `serviceSignInRedirect`. With more
   than one replica, a chart upgrade is a rolling update. Upgrade with
   `switchCore.replicaCount: 0`, then upgrade again with your count. Otherwise
@@ -337,7 +390,9 @@ place of the dashboard's Connectors page:
 switchCore:
   airtableClientSecret: switch-airtable-client         # AIRTABLE_CLIENT_CONFIG_PATH
   gitlabClientSecret: switch-gitlab-client             # GITLAB_CLIENT_CONFIG_PATH
+  asanaClientSecret: switch-asana-client               # ASANA_CLIENT_CONFIG_PATH
   googleWorkspaceClientSecret: switch-google-client    # GOOGLE_WORKSPACE_CLIENT_CONFIG_PATH
+  salesforceClientSecret: switch-salesforce-client     # SALESFORCE_CLIENT_CONFIG_PATH
 ```
 
 A value set here wins over an app saved in the dashboard. A Secret that is
@@ -345,15 +400,10 @@ named but missing stops switch-core from starting.
 
 ## Auto-route and the decision service
 
-Off by default. With the `decision_routing` feature flag on (it needs
-`follow_the_conversation` too), a room with auto-route on asks a decision
-service who should answer a message that names nobody and that no follow-up
-rule delivered. The chart can run that service itself:
+A room with auto-route on asks a decision service who should answer a message
+that names nobody and that no follow-up rule delivered. The chart can run that service itself:
 
 ```yaml
-switchCore:
-  featureFlags:
-    enabled: ["follow_the_conversation", "decision_routing"]
 decision:
   enabled: true
   nodeSelector:
@@ -463,15 +513,47 @@ no further setup.
   `decision.networkPolicy.enabled: false`.
 
 To use a decision service run elsewhere instead, leave `decision.enabled` off
-and set `switchCore.decision.endpointUrl`. Workspaces are offered the
-backends that service lists in its `/health`; `bedrockEnabled` matters only
-for a service too old to list them, to offer Haiku on Bedrock. If that service requires a token, put it in a Secret and
+and set `switchCore.decision.endpointUrl`. Every workspace uses the model
+that service is configured with. If that service requires a token, put it in a Secret and
 name it in `switchCore.decision.apiKey.existingSecret` (key
 `existingSecretKey`, default `token`); switch-core sends it as
 `DECISION_API_KEY`. Setting both `decision.enabled` and an endpoint is refused
 at render time. With neither,
 auto-route is unavailable until a workspace admin sets up a backend in Switch
-Console. `switchCore.decision.timeoutSeconds` sets `DECISION_TIMEOUT_SECONDS`.
+Console. `switchCore.decision.timeoutSeconds` sets `DECISION_TIMEOUT_SECONDS`
+(empty keeps switch-core's default of 7 s, which sits above the decision
+service's 6 s deadline; keep it there). `switchCore.decision.breakerFailures`
+and `breakerCooloffSeconds` set `DECISION_BREAKER_FAILURES` and
+`DECISION_BREAKER_COOLOFF_S`, the breaker each switch-core pod opens after
+that many decisions in a row fail (defaults 5 and 300 s). To turn auto-route
+off for the whole server during an incident, run `switch-auto-route off` in a
+switch-core pod; see `docs/old/decision-routing.md`.
+
+## Creation quotas
+
+switch-core limits how much one person and one workspace may create. Each
+limit has a default, and `switchCore.quotas` raises or lowers it for this
+server:
+
+```yaml
+switchCore:
+  quotas:
+    agentsPerUser: 200            # default 100
+    agentsPerWorkspace: 1000      # default 500
+    subagentsPerAgent: 200        # default 100
+    roomsPerWorkspace: 10000      # default 5000
+    roomsPerUserPerHour: 200      # default 100
+    apiKeysPerUser: 100           # default 50
+    controllersPerUser: 40        # default 20
+    enrollmentCodesPerUser: 20    # default 10
+```
+
+Set only the ones to change; an empty or missing one keeps the default. Each
+is a whole number of at least 1, and switch-core refuses to start on anything
+else. A request past a quota is refused with a sentence naming the setting
+(`QUOTA_AGENTS_PER_WORKSPACE`, and so on); lowering one below what already
+exists removes nothing. Operators are exempt. The chart refuses a key under
+`quotas` that is not one of these.
 
 ## Agent management
 
@@ -520,3 +602,259 @@ controllers too. Set all three or none (the chart refuses to render otherwise);
 with none, controllers are told nothing and keep their version. To roll
 controllers back, point the three values at the previous release's package and
 upgrade.
+
+## Hosted agents
+
+Hosted agents give each person a box on a shared cluster. switch-core runs
+them only when the hosted controller config (`hostedControllerSecret`) carries
+the box operator's `provisioner_token`: that is what says a box cluster is set
+up. Without it, hosted agents are off, whatever else is set, and switch-core
+starts as usual. `hostedBoxProvisioning` is no longer read; it is kept so
+values that set it still render.
+
+```yaml
+switchCore:
+  hostedControllerSecret: switch-hosted-controller   # with provisioner_token
+  hostedLaunchCapacity: 20
+  hostedProvisionsPerMinute: 5       # optional; switch-core's default is 5
+  hostedBoxCeiling: 50               # optional; switch-core's default is 50
+  hostedPoolSize: 10                 # optional; the warm pool, default 0 (none)
+  hostedLaunchCapacityPerWorkspace: 0  # optional; 0 (the default) is no limit
+  hostedBoxesPerPerson: 3            # optional; switch-core's default is 3
+  visibilityKeyedIdKeySecret: switch-visibility-key          # key: keyed-id.key
+  visibilityOperatorsSecret: switch-visibility-operators     # key: operators.json
+  featureFlags:
+    enabled: ["agent_management", "hosted_agents"]
+```
+
+- **A server with a box cluster also needs** `hostedLaunchCapacity` above 0,
+  `visibilityKeyedIdKeySecret`, and the `hosted_agents` and `agent_management`
+  feature flags (with `secrets.controllerTokenSecret`, as above): without the
+  others no box is ever made, and without the keyed-id key the Hosted area and
+  the box operator's restart and drain actions can't work.
+- **The warm pool** (`hostedPoolSize`, 0 by default) keeps that many boxes
+  made ahead, so a new person's first start takes one rather than waiting for
+  a box to be made. It's passed only with `hostedControllerSecret` set, and
+  switch-core makes pool boxes only with a box cluster. Spare boxes count towards `hostedLaunchCapacity` and
+  `hostedBoxCeiling` (50 when empty), and the chart refuses to render unless
+  each is at least the pool plus 2, which switch-core also checks at start-up.
+  Each spare is a running box, so the pool is a standing cost: set it to how
+  many new people you expect at once (0 for none, at most 50). Spares count
+  against no workspace's `hostedLaunchCapacityPerWorkspace` until one is bound
+  to a person, which is checked before the bind.
+- **A person has a box in each workspace** they use hosted agents in, up to
+  `hostedBoxesPerPerson` (3 when empty): a new box past it is refused at
+  once. Each box counts towards `hostedLaunchCapacity`, `hostedBoxCeiling`
+  and its own workspace's `hostedLaunchCapacityPerWorkspace`.
+- **The Hosted area** (for Switch operators) needs the keyed-id key and the
+  operator list. Each Secret is mounted as a single file with mode 0400
+  (`subPath`), because switch-core refuses either one if it's a link or anyone
+  else can read it. A `subPath` mount doesn't follow changes to the Secret, so
+  restart switch-core after changing either. Without the key, the Hosted area's
+  pages say they're unavailable; without the operator list, nobody is an
+  operator.
+- **The box side** runs in the cluster, outside this chart: gVisor nodes, the
+  box provisioner and controller, and their permissions and network rules
+  (in the deployment repository). It needs cluster-admin to set up once, and boxes must
+  reach switch-core over HTTPS.
+- **`hosted_awake_budgets`** is an optional feature flag for awake-time budgets.
+  Leave it off until every box runs the split layout.
+
+**Rolling back** to a release from before hosted agents v2: an older
+switch-core won't start on the upgraded database, so restore the database
+backup taken before the upgrade, then roll the release back.
+
+---
+
+## Skill file storage (optional S3)
+
+Skill files (`skill_blobs`) are stored inline in Postgres by default
+(`switchCore.skills.storage.mode: database`). Operators can move them to an
+S3-compatible bucket without downtime; the database stays the default.
+
+Use **one bucket and prefix per environment** (never share a bucket and prefix
+between staging and production, or `switch-skill-storage sweep` in one
+environment can delete another environment's objects).
+
+### Settings
+
+```yaml
+switchCore:
+  skills:
+    storage:
+      mode: s3                          # "database" (default) or "s3"
+      s3:
+        bucket: "<your-skills-bucket>"  # required when mode is "s3"
+        prefix: "<env>/skills"          # optional, strongly recommended
+        region: "<aws-region>"          # optional; falls back to AWS_REGION / AWS_DEFAULT_REGION
+        endpointUrl: ""                 # optional; for S3-compatible stores (MinIO, R2, Ceph)
+        addressingStyle: ""             # optional: "auto", "path", or "virtual"
+        allowInsecureEndpoint: false    # dev only; allows http:// on non-loopback endpoints
+        kmsKeyId: ""                    # optional; AWS KMS key ID/ARN for SSE-KMS
+        cacheMaxBytes: ""               # optional; in-process verified blob LRU cache bytes (0 disables)
+        credentialsSecret: ""           # optional Secret with AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY
+```
+
+Authentication uses the standard AWS SDK credential chain (for example IRSA via
+`switchCore.serviceAccount.annotations`). Setting `credentialsSecret` mounts
+static `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and optional
+`AWS_SESSION_TOKEN` via `secretKeyRef`; static keys override IRSA, and the chart
+refuses to render if both `credentialsSecret` and
+`eks.amazonaws.com/role-arn` are set.
+
+> **IRSA note (untested):** switch-core pods set `automountServiceAccountToken: false`
+> by default. While EKS Pod Identity / IRSA webhooks inject their own projected
+> token volume, **IRSA with `automountServiceAccountToken: false` is untested**
+> on this chart. Verify credential delivery on your cluster with
+> `switch-skill-storage check` before switching `mode` to `s3`.
+
+Keep `postgresql.idleInTransactionSessionTimeout`
+(`DB_IDLE_IN_TRANSACTION_SESSION_TIMEOUT`) **above 10 s** (the per-transaction
+S3 deadline) so regular skill saves are not aborted while an S3 write is in
+flight. (`switch-skill-storage verify` closes its DB session before calling S3,
+and `migrate`, `sweep`, and the background delete worker run
+`SET LOCAL idle_in_transaction_session_timeout = 0` inside their own
+transactions so an operator timeout cannot kill a delete, migration, or sweep
+mid-flight.) Organization export holds a `REPEATABLE READ` transaction across
+its S3 gets, so a short idle-in-transaction timeout can make an export fail; it
+fails safe (the export fails and the partial archive is removed).
+
+**Restricted DB role required:** `switch-skill-storage` requires the restricted
+database role (`postgresql.requireRestrictedRole: true` /
+`DB_REQUIRE_RESTRICTED_ROLE=true`). With `requireRestrictedRole: false`, the
+command cannot run, and `switch-skill-storage check` refuses plainly.
+
+**Availability note:** With S3 unreachable and a cold in-process blob cache,
+the whole assignment request fails (HTTP 503) for any controller that has an
+S3-backed skill attached.
+
+**Standalone Docker Compose:** `standalone-docker-compose.yml` forwards
+`SKILL_STORAGE` and `SKILL_S3_*` but intentionally omits `AWS_*`. When enabling
+S3 with static credentials on standalone Compose, layer the override file:
+`docker compose -f deploy/local/standalone-docker-compose.yml -f deploy/local/standalone-docker-compose.s3.yml up -d`.
+
+### IAM role policy
+
+Grant object read/write/delete under the configured prefix, plus `ListBucket`
+scoped to that prefix (needed by organization/workspace purge and
+`switch-skill-storage sweep`):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:GetObject",
+        "s3:DeleteObject"
+      ],
+      "Resource": "arn:aws:s3:::<your-skills-bucket>/<env>/skills/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::<your-skills-bucket>",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": [
+            "<env>/skills/*"
+          ]
+        }
+      }
+    }
+  ]
+}
+```
+
+If `kmsKeyId` (`SKILL_S3_KMS_KEY_ID`) is set for SSE-KMS, also grant the role
+KMS permissions on that key:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": [
+    "kms:GenerateDataKey",
+    "kms:Decrypt",
+    "kms:DescribeKey"
+  ],
+  "Resource": "arn:aws:kms:<aws-region>:<account-id>:key/<kms-key-id>"
+}
+```
+
+Run `switch-skill-storage check` after setting up the role to verify Put, Get,
+List, and Delete permissions before migrating any data:
+
+```bash
+kubectl exec deploy/<release>-switch-core -- switch-skill-storage check
+```
+
+### Turning S3 storage on
+
+1. Upgrade to a release with the `a4d8e2f19c3b` schema migration (expand-only;
+   existing rows remain `storage='db'`) and **wait until every pod is running
+   the new release** before continuing — older pods cannot read `storage='s3'`
+   rows.
+2. Attach the bucket and credentials with `mode: database` (so pods can read
+   migrated S3 objects while new saves still go to Postgres), roll out, and run
+   `switch-skill-storage check`.
+3. **Take a database backup** before migrating: `migrate --to s3 --execute`
+   clears the inline Postgres `data` column as soon as each object is written
+   and verified in S3.
+4. Copy existing blobs to S3 (dry-run first, then `--execute`):
+   ```bash
+   kubectl exec deploy/<release>-switch-core -- switch-skill-storage migrate --to s3
+   kubectl exec deploy/<release>-switch-core -- switch-skill-storage migrate --to s3 --execute
+   ```
+5. Verify every S3 blob against its SHA-256 digest:
+   ```bash
+   kubectl exec deploy/<release>-switch-core -- switch-skill-storage verify --deep
+   ```
+6. Switch `switchCore.skills.storage.mode` to `s3` and roll out.
+7. Run `switch-skill-storage migrate --to s3 --execute` once more to move any
+   blobs written while pods were rolling.
+
+### Rolling back to database storage
+
+1. Switch `switchCore.skills.storage.mode` back to `database` (keeping
+   `s3.bucket` and credentials attached so pods can still read S3 rows) and roll
+   out.
+2. Copy all S3 blobs back into Postgres (this **leaves the objects in S3**):
+   ```bash
+   kubectl exec deploy/<release>-switch-core -- switch-skill-storage migrate --to database --execute
+   ```
+   If any object is missing or corrupt in S3, `migrate` skips it, finishes
+   migrating all remaining blobs and workspaces, prints the affected workspace,
+   digest, and skills, and exits non-zero. To clear a row left at `s3`, either
+   restore the object version from bucket versioning and re-run
+   `migrate --to database --execute`, or delete the skills that `migrate` /
+   `verify` named.
+3. Confirm `switch-skill-storage status` reports `0` S3 files across all
+   workspaces.
+4. Clean up the leftover S3 objects: either run
+   `switch-skill-storage sweep --execute` **before** removing the bucket
+   settings, or remove the bucket settings and empty the bucket/prefix directly
+   afterwards.
+5. Remove `s3.bucket` and credentials and roll out.
+
+### Routine cleanup (`switch-skill-storage sweep`)
+
+Run `switch-skill-storage sweep` (dry-run by default; add `--execute` to delete)
+periodically (for example weekly or monthly) and after S3 outages, pod crashes,
+or rollbacks. It removes:
+- orphaned objects left by crashed uploads or failed/dropped single-skill
+  deletes (synchronized against in-flight saves via a rolled-back placeholder
+  row),
+- leftover S3 objects for rows now stored in Postgres (`storage='db'`),
+- objects belonging to deleted workspaces (confirmed via foreign-key check), and
+- stale `.probe/` objects older than 1 hour.
+
+`sweep` refuses an empty `SKILL_S3_PREFIX` unless `--whole-bucket` is passed.
+
+**Schema downgrade rule:** Alembic `downgrade` of revision `a4d8e2f19c3b`
+refuses to run while any `skill_blobs` row has `storage='s3'`. Always complete
+the rollback steps above before downgrading the schema.
+
+For bucket versioning, noncurrent expiry, and post-restore verification, see
+[`BACKUP.md`](BACKUP.md).

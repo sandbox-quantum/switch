@@ -43,8 +43,23 @@ export class ProviderPrecheck {
   start(): void {
     if (this.running) return;
     if (this.startedAt !== null && this.deps.now() - this.startedAt < FRESH_MS) return;
+    // Its failure is logged by `run`; the controller checks every provider itself, as it did before.
+    this.run().catch(() => {});
+  }
+
+  /**
+   * Checks every provider again now, however fresh the last checks are, as
+   * after the person signed in to one; the checks under way when there are
+   * some. Resolves once they have all come back, and rejects, saying why,
+   * when they could not be run.
+   */
+  again(): Promise<void> {
+    return this.running ?? this.run();
+  }
+
+  private run(): Promise<void> {
     this.startedAt = this.deps.now();
-    this.running = this.deps
+    const attempt: Promise<void> = this.deps
       .execute(
         this.deps.execPath,
         [
@@ -60,14 +75,16 @@ export class ProviderPrecheck {
         { ...this.deps.env(), ELECTRON_RUN_AS_NODE: '1', SWITCH_CONTROLLER_LOG_LEVEL: 'warn' }
       )
       .catch((error: unknown) => {
-        // The controller checks every provider itself, as it did before.
         this.deps.log.warn('Could not check the providers ahead of the controller', {
           error: error instanceof Error ? error.message : String(error),
         });
+        throw error;
       })
       .finally(() => {
-        this.running = null;
+        if (this.running === attempt) this.running = null;
       });
+    this.running = attempt;
+    return attempt;
   }
 
   /**

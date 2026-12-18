@@ -22,6 +22,8 @@ function controller(patch: Partial<ManagementController> & { id: string }): Mana
     sealingKey: null,
     platform: null,
     version: null,
+    browserSignIn: false,
+    deliversSecrets: false,
     connection: null,
     release: null,
     report: null,
@@ -49,6 +51,45 @@ describe('machineProvider', () => {
     });
   });
 
+  it('keeps the box model login the machine reported the provider runs on', () => {
+    expect(
+      machineProvider({
+        provider: 'goose',
+        installed: true,
+        auth: 'ok',
+        problem: null,
+        loginHelps: true,
+        boxModelLogin: 'amazon-bedrock',
+      }).boxModelLogin
+    ).toBe('amazon-bedrock');
+  });
+
+  it('keeps what the machine warns of a ready provider, still ready', () => {
+    const warning =
+      'Signed in to Kiro CLI with the login stored on this device, which Kiro uses instead of the KIRO_API_KEY it was given. Run kiro-cli logout on this device to use the key.';
+    expect(
+      machineProvider({
+        provider: 'kiro',
+        installed: true,
+        auth: 'ok',
+        problem: warning,
+        loginHelps: true,
+      })
+    ).toEqual({ provider: 'kiro', ready: true, problem: null, detail: warning, loginHelps: true });
+  });
+
+  it('says nothing more of a ready GA provider than that it is ready, as before', () => {
+    expect(
+      machineProvider({
+        provider: 'claude',
+        installed: true,
+        auth: 'ok',
+        problem: 'The claude login given to this machine is not used.',
+        loginHelps: true,
+      })
+    ).toEqual({ provider: 'claude', ready: true, problem: null, detail: null, loginHelps: true });
+  });
+
   it('says why a provider is not ready', () => {
     const problem = (installed: boolean, auth: 'ok' | 'expired' | 'missing' | 'unknown') =>
       machineProvider({ provider: 'codex', installed, auth, problem: null, loginHelps: true });
@@ -66,6 +107,24 @@ describe('machineProvider', () => {
       ready: false,
       problem: 'login not checked yet',
       detail: null,
+      loginHelps: true,
+    });
+  });
+
+  it('says a login the machine could not confirm is not confirmed, not ready, with its reason', () => {
+    expect(
+      machineProvider({
+        provider: 'copilot',
+        installed: true,
+        auth: 'unconfirmed',
+        problem: 'Its token is in the system keychain, which this check can’t read.',
+        loginHelps: true,
+      })
+    ).toEqual({
+      provider: 'copilot',
+      ready: false,
+      problem: 'login not confirmed',
+      detail: 'Its token is in the system keychain, which this check can’t read.',
       loginHelps: true,
     });
   });
@@ -115,7 +174,11 @@ describe('ownedMachines', () => {
           os: null,
         }),
         controller({ id: 'box', state: 'unknown' }),
-        controller({ id: 'cloud-vm', sealingKey: { key: 'a2V5', keyId: 'id' } }),
+        controller({
+          id: 'cloud-vm',
+          sealingKey: { key: 'a2V5', keyId: 'id' },
+          browserSignIn: true,
+        }),
         controller({ id: 'gone', state: 'revoked' }),
       ],
       { thisComputer: 'laptop', sshHosts: [{ controllerId: 'box', sshHost: 'devbox' }] }
@@ -134,6 +197,7 @@ describe('ownedMachines', () => {
         lastSeenAt: null,
         local: { kind: 'this-computer' },
         acceptsLogins: false,
+        browserSignIn: false,
         cloud: false,
       },
       {
@@ -147,6 +211,7 @@ describe('ownedMachines', () => {
         lastSeenAt: null,
         local: { kind: 'ssh-host', sshHost: 'devbox' },
         acceptsLogins: false,
+        browserSignIn: false,
         cloud: false,
       },
       {
@@ -160,9 +225,31 @@ describe('ownedMachines', () => {
         lastSeenAt: null,
         local: null,
         acceptsLogins: true,
+        browserSignIn: true,
         cloud: false,
       },
     ]);
+  });
+
+  it('offers this computer a login once its controller registered the key Console keeps for it', () => {
+    const [laptop] = ownedMachines(
+      [controller({ id: 'laptop', kind: 'console', sealingKey: { key: 'a2V5', keyId: 'id' } })],
+      { thisComputer: 'laptop', sshHosts: [], thisComputerKeyed: true }
+    );
+    expect(laptop?.acceptsLogins).toBe(true);
+    const [fresh] = ownedMachines([controller({ id: 'laptop', kind: 'console' })], {
+      thisComputer: 'laptop',
+      sshHosts: [],
+    });
+    expect(fresh?.acceptsLogins).toBe(false);
+  });
+
+  it('without a key Console keeps for this computer (additional_agent_providers off), offers it no login, whatever key Switch reports', () => {
+    const [laptop] = ownedMachines(
+      [controller({ id: 'laptop', kind: 'console', sealingKey: { key: 'a2V5', keyId: 'id' } })],
+      { thisComputer: 'laptop', sshHosts: [] }
+    );
+    expect(laptop?.acceptsLogins).toBe(false);
   });
 
   it('marks the owner’s Switch Cloud machine', () => {
@@ -171,6 +258,36 @@ describe('ownedMachines', () => {
       sshHosts: [],
     });
     expect(cloud?.cloud).toBe(true);
+  });
+
+  it('says a box takes model logins only where the server says so', () => {
+    const local = { thisComputer: null, sshHosts: [] };
+    const [box, other, older] = ownedMachines(
+      [
+        controller({ id: 'box', kind: 'ec2', modelLogins: true }),
+        controller({ id: 'other', kind: 'ec2', modelLogins: false }),
+        controller({ id: 'older', kind: 'ec2', modelLogins: null }),
+      ],
+      local
+    );
+    expect(box!.modelLogins).toBe(true);
+    expect(other!.modelLogins).toBe(false);
+    expect(older!.modelLogins).toBeUndefined();
+  });
+
+  it('says a box runs Antigravity on Vertex AI only where the server says so', () => {
+    const local = { thisComputer: null, sshHosts: [] };
+    const [box, other, older] = ownedMachines(
+      [
+        controller({ id: 'box', kind: 'ec2', antigravityVertex: true }),
+        controller({ id: 'other', kind: 'ec2', antigravityVertex: false }),
+        controller({ id: 'older', kind: 'ec2', antigravityVertex: null }),
+      ],
+      local
+    );
+    expect(box!.antigravityVertex).toBe(true);
+    expect(other!.antigravityVertex).toBe(false);
+    expect(older!.antigravityVertex).toBeUndefined();
   });
 
   it('shows the cloud machine as Switch Cloud, whatever an older server named it', () => {
@@ -192,6 +309,7 @@ describe('thisComputerReport', () => {
       state: 'online',
       providers: [claude],
       acceptsLogins: false,
+      browserSignIn: false,
       cloud: false,
       workspacesDir: null,
       os: null,

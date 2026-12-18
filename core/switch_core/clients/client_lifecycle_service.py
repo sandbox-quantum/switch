@@ -112,7 +112,7 @@ class ClientLifecycleService:
         # Every running row is an actor; the ones that read rooms also have a
         # consumer, keyed by the same client id.
         self._clients: dict[str, Actor[ClientConfig]] = {}
-        # Agent id to the id of its client, for `get_by_agent_id`; and the
+        # Agent id to the id of its client, for `get_tenant_agent`; and the
         # agents' clients whose agent this has not seen yet, the only ones a
         # lookup the index cannot answer has to look at.
         self._client_of_agent: dict[str, str] = {}
@@ -156,6 +156,11 @@ class ClientLifecycleService:
         # (`reconcile_tenant`), which the periodic re-check compares with the
         # table's before reading every client again (`recheck_all`).
         self._fingerprints: dict[str, Fingerprint] = {}
+        # One re-read of a tenant's clients at a time, from its read through
+        # what it applies, and a rename served here in turn with them: a
+        # re-read that read a row before a change and applied after it would
+        # put the old state back, and no signal would come to correct it.
+        self._tenant_locks: dict[str, asyncio.Lock] = {}
 
     def add_agents_changed_listener(self, listener: AgentsChangedListener) -> None:
         self._agents_changed_listeners.append(listener)
@@ -409,14 +414,15 @@ class ClientLifecycleService:
         (an agent's description edited elsewhere sends none), so whatever
         keeps per-agent state reads every agent again.
         """
-        running_before = self._running_in(tenant_id, scope=None)
-        async with tenant_session(self._session_factory, tenant_id) as session:
-            records, fingerprint = await self._client_store.get_running(
-                session, tenant_id, self._NOT_RUN_HERE
-            )
-        changed = await self._apply(tenant_id, records, running_before, scope=None)
-        last = self._fingerprints.get(tenant_id)
-        self._fingerprints[tenant_id] = fingerprint
+        async with self._rereading(tenant_id):
+            running_before = self._running_in(tenant_id, scope=None)
+            async with tenant_session(self._session_factory, tenant_id) as session:
+                records, fingerprint = await self._client_store.get_running(
+                    session, tenant_id, self._NOT_RUN_HERE
+                )
+            changed = await self._apply(tenant_id, records, running_before, scope=None)
+            last = self._fingerprints.get(tenant_id)
+            self._fingerprints[tenant_id] = fingerprint
         if last is not None and last != fingerprint:
             self._agents_changed(tenant_id, None)
         elif changed:
@@ -438,17 +444,37 @@ class ClientLifecycleService:
         scope = frozenset(client_ids)
         if not scope:
             return
-        running_before = self._running_in(tenant_id, scope=scope)
-        async with tenant_session(self._session_factory, tenant_id) as session:
-            records = [
-                record
-                for record in await self._client_store.get_many(
-                    session, tenant_id, scope
-                )
-                if record.type not in self._NOT_RUN_HERE
-            ]
-        await self._apply(tenant_id, records, running_before, scope=scope)
+        async with self._rereading(tenant_id):
+            running_before = self._running_in(tenant_id, scope=scope)
+            async with tenant_session(self._session_factory, tenant_id) as session:
+                records = [
+                    record
+                    for record in await self._client_store.get_many(
+                        session, tenant_id, scope
+                    )
+                    if record.type not in self._NOT_RUN_HERE
+                ]
+            await self._apply(tenant_id, records, running_before, scope=scope)
         self._agents_changed(tenant_id, scope)
+
+    def _rereading(self, tenant_id: str) -> asyncio.Lock:
+        return self._tenant_locks.setdefault(tenant_id, asyncio.Lock())
+
+    async def rename(
+        self, tenant_id: str, client_id: str, display_name: str
+    ) -> Actor[ClientConfig] | None:
+        """Give the copy here, if one runs, the name its row was just renamed
+        to, and return it.
+
+        In turn with the tenant's re-reads, so one that read the row before
+        the rename committed cannot put the old name back after it."""
+        async with self._rereading(tenant_id):
+            if self._client_tenants.get(client_id) != tenant_id:
+                return None
+            actor = self._clients.get(client_id)
+            if actor is not None:
+                await actor.set_display_name(display_name)
+            return actor
 
     def _running_in(self, tenant_id: str, *, scope: frozenset[str] | None) -> list[str]:
         """The clients of `tenant_id` running here that a read of `scope`
@@ -758,7 +784,7 @@ class ClientLifecycleService:
         """Whether this process holds the client's consumer lease."""
         return self._owned.fence(client_id) is not None
 
-    def get_by_agent_id(self, agent_id: str) -> AgentActor | None:
+    def _running_agent(self, agent_id: str) -> AgentActor | None:
         # Every process runs an actor for each client, so a scan of them all
         # on every send grows with the deployment. The client found for an
         # agent is kept, and checked again on each use, as the actor may have
@@ -782,6 +808,22 @@ class ClientLifecycleService:
             if seen == agent_id:
                 return actor
         return None
+
+    def get_tenant_agent(self, agent_id: str, tenant_id: str) -> AgentActor | None:
+        """`tenant_id`'s running client for `agent_id`, or None.
+
+        This registry holds every tenant's clients and is not behind the
+        database's row policies, so a lookup for a tenant has to say which. An
+        agent of another tenant is None, exactly as an unknown one is, so a
+        caller cannot tell the two apart.
+        """
+        actor = self._running_agent(agent_id)
+        if actor is None:
+            return None
+        client_id = self._client_of_agent.get(agent_id)
+        if client_id is None or self._client_tenants.get(client_id) != tenant_id:
+            return None
+        return actor
 
     def get_by_type(
         self, client_type: str, tenant_id: str

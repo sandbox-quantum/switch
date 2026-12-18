@@ -81,6 +81,29 @@ export interface ProviderSessionStartInput {
    * {@link mcpServers}, Switch's own above all, is auto-approved in every mode.
    */
   connectorMcpServers: string[];
+  /**
+   * The directory the session host stages a turn's attachments in, outside
+   * {@link cwd}. An adapter that checks where an attachment is read from
+   * allows this as well as the working directory.
+   */
+  attachmentRoot?: string;
+  /**
+   * Claude Code only: local plugin directories loaded for this session alone
+   * (e.g. Switch-managed skills), never installed into `~/.claude` or `cwd`.
+   */
+  pluginDirs?: string[];
+  /**
+   * The folder of Switch skills written for this session, outside {@link cwd},
+   * for a provider with no skills folder of its own (`prepareSessionSkillsDir`).
+   * The agent may read files in it without asking.
+   */
+  skillsDir?: string;
+  /**
+   * The provider loads {@link skillsDir} as skills of its own this session
+   * (`ProviderRuntime.nativeSkillsDir`, and `nativeSkillsDirUsable` agreed):
+   * only then does the adapter point the CLI at it.
+   */
+  nativeSkillsDir?: boolean;
   /** Extra system-level context appended to whatever the vendor loads itself. */
   systemContext?: string;
   /**

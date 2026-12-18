@@ -31,6 +31,16 @@ describe("EditableField", () => {
     expect(screen.queryByText("An org admin or a workspace admin can change this.")).toBeNull();
   });
 
+  it("keeps the read-only box out of the way: out of the tab order, with no caret or focus ring", () => {
+    render(field({ canEdit: false }));
+
+    expect(box().tabIndex).toBe(-1);
+    expect(getComputedStyle(box()).caretColor).toMatch(/^(transparent|rgba\(0, 0, 0, 0\))$/);
+    expect(getComputedStyle(box()).cursor).toBe("default");
+    act(() => box().focus());
+    expect(box().closest(".Mui-focused")).toBeNull();
+  });
+
   it("gives someone who may not change it no pencil, and says who can", () => {
     render(field({ canEdit: false }));
 
@@ -139,5 +149,24 @@ describe("EditableField", () => {
     const reason = screen.getByText("Workspace admin access required");
     expect(box().getAttribute("aria-describedby")).toBe(reason.id);
     expect(box().getAttribute("aria-invalid")).toBe("true");
+  });
+
+  it("shows a draft's problem as it is typed, in a live region, and does not send it", async () => {
+    const onSave = vi.fn(async () => {});
+    render(field({ onSave, validate: (draft) => (draft.includes("!") ? "No !." : null) }));
+    fireEvent.click(screen.getByRole("button", { name: "Rename workspace" }));
+
+    fireEvent.change(box(), { target: { value: "Acme!" } });
+    const problem = screen.getByText("No !.");
+    expect(box().getAttribute("aria-describedby")).toBe(problem.id);
+    expect(box().getAttribute("aria-invalid")).toBe("true");
+    expect(problem.closest("[aria-live='polite']")).not.toBeNull();
+    expect(update().disabled).toBe(true);
+    await act(async () => fireEvent.keyDown(box(), { key: "Enter" }));
+    expect(onSave).not.toHaveBeenCalled();
+
+    fireEvent.change(box(), { target: { value: "Acme Labs" } });
+    expect(screen.queryByText("No !.")).toBeNull();
+    expect(update().disabled).toBe(false);
   });
 });
