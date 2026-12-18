@@ -399,6 +399,7 @@ describe('each login', () => {
       SWITCH_PI_OPENCODE_GO_BASE_URL: ENDPOINT,
       OPENCODE_API_KEY: TOKEN,
       SWITCH_PI_LOGIN_PROVIDER: 'opencode-go',
+      SWITCH_PI_LOGIN_MODEL: 'opencode-go/kimi-k3.1-pro',
       SWITCH_PI_OPENAI_CODEX_BASE_URL: '',
     });
     expect(credentialsCrossing(env)).toEqual([]);

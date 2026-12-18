@@ -126,7 +126,8 @@ describe("each provider's capabilities", () => {
     expect(env).toMatchObject({
       OPENCODE_API_KEY: 'oc-key',
       SWITCH_PI_LOGIN_PROVIDER: 'opencode-go',
-      SWITCH_PI_LOGIN_MODEL: '',
+      // Selected once the extension has pointed the provider elsewhere.
+      SWITCH_PI_LOGIN_MODEL: 'opencode-go/kimi-k3.1-pro',
       SWITCH_PI_OPENCODE_GO_BASE_URL: '',
       SWITCH_PI_OPENAI_CODEX_BASE_URL: '',
       ANTHROPIC_API_KEY: '',

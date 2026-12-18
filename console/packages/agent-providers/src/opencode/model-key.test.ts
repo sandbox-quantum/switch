@@ -81,6 +81,18 @@ describe('OpenCode on a box, at the provider gateway', () => {
     }
   });
 
+  it('runs a Vertex AI login naming no model on a Gemini model of its own catalogue', () => {
+    const config = JSON.parse(gateway('vertex').OPENCODE_CONFIG_CONTENT!) as Record<
+      string,
+      unknown
+    >;
+    expect(config.model).toBe('google-vertex/gemini-3.1-pro-preview');
+    expect(
+      JSON.parse(gateway('vertex', { model: 'gemini-3-flash-preview' }).OPENCODE_CONFIG_CONTENT!)
+        .model
+    ).toBe('google-vertex/gemini-3-flash-preview');
+  });
+
   it('is pointed at nothing else', () => {
     expect(() => gateway('openai')).toThrow();
     expect(() => gateway('groq')).toThrow();

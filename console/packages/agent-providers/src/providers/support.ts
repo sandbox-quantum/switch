@@ -713,17 +713,26 @@ export const PI_SUPPORT: ProviderSupport = {
 };
 
 /**
+ * The model a Pi session on an OpenCode Go key starts on: Pi 1.8.0's own
+ * default for its `opencode-go` provider. Named, so the adapter selects it
+ * once the Switch extension has registered the provider's base URL: Pi picks
+ * its default model before it loads extensions, and that model would keep
+ * OpenCode Go's own address.
+ */
+export const PI_OPENCODE_GO_MODEL = 'opencode-go/kimi-k3.1-pro';
+
+/**
  * Pi on an OpenCode Go key: its `opencode-go` provider, with the key in
  * `OPENCODE_API_KEY` and every model provider's key blank, at `baseUrl` where
  * one is given (a Switch Cloud box's provider gateway, under which Pi calls
- * each model's path as OpenCode Go serves it). Pi picks the model itself.
+ * each model's path as OpenCode Go serves it).
  */
 export function piOpenCodeGoEnvironment(key: string, baseUrl?: string): Record<string, string> {
   return only(PI_KEYS, {
     ...only(PI_BASE_URL_ENV, baseUrl ? { [PI_BASE_URL_ENV['opencode-go']]: baseUrl } : {}),
     [PI_CHATGPT_BASE_URL_ENV]: '',
     OPENCODE_API_KEY: key,
-    [PI_LOGIN_MODEL]: '',
+    [PI_LOGIN_MODEL]: PI_OPENCODE_GO_MODEL,
     [PI_LOGIN_PROVIDER]: 'opencode-go',
   });
 }

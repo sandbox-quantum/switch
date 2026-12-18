@@ -48,6 +48,14 @@ export const OPENCODE_BOX_MODEL_PROVIDERS: readonly ModelProvider[] = [
   'vertex',
 ];
 
+/**
+ * The model OpenCode runs a Vertex AI login on when the login names none: one
+ * of its own catalogue's Gemini models on Vertex AI (OpenCode 1.19.6's has no
+ * `gemini-2.5-pro` there), which Vertex AI serves. Left to itself, OpenCode
+ * picked an image model.
+ */
+export const OPENCODE_VERTEX_DEFAULT_MODEL = 'gemini-3.1-pro-preview';
+
 function openCodeProvider(provider: ModelProvider): string {
   const id = OPENCODE_MODEL_PROVIDERS[provider];
   if (!id) throw new Error(`OpenCode takes no ${provider} key.`);
@@ -68,8 +76,8 @@ export function openCodeModelKeyProviderOf(id: string): ModelProvider | null {
 /**
  * OpenCode's configuration for a model provider's login: its model, where the
  * login names one or the model provider needs one (Bedrock's region's
- * inference profile), as `<provider>/<model>`, also for its session titles,
- * and the provider's own options.
+ * inference profile, `OPENCODE_VERTEX_DEFAULT_MODEL`), as `<provider>/<model>`,
+ * also for its session titles, and the provider's own options.
  */
 function openCodeModelKeyConfig(
   login: { provider: ModelProvider; model?: string | undefined; region?: string | undefined },
@@ -79,7 +87,11 @@ function openCodeModelKeyConfig(
   const id = openCodeProvider(login.provider);
   const model =
     login.model ??
-    (login.provider === 'amazon-bedrock' ? defaultModel(login.provider, login.region) : undefined);
+    (login.provider === 'amazon-bedrock'
+      ? defaultModel(login.provider, login.region)
+      : login.provider === 'vertex'
+        ? OPENCODE_VERTEX_DEFAULT_MODEL
+        : undefined);
   return JSON.stringify({
     ...(model ? { model: `${id}/${model}`, small_model: `${id}/${model}` } : {}),
     ...(Object.keys(options).length > 0 ? { provider: { [id]: { options } } } : {}),
