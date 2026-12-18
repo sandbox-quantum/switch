@@ -98,6 +98,13 @@ export type GatewayRoute = {
   vertex?: { project: string; region: string };
   /** Bedrock and Bedrock Mantle only: the one region this login may call. */
   bedrock?: { region: string };
+  /**
+   * Anthropic only: `anthropic-beta` flags the login needs, added to those
+   * the CLI sends. A Claude setup token is an OAuth token, which Anthropic
+   * takes only with `oauth-2025-04-20`, and Claude Code sends that flag for
+   * its own OAuth variable but not for `ANTHROPIC_AUTH_TOKEN`.
+   */
+  anthropicBetas?: readonly string[];
 };
 
 export type GatewayLimits = {
@@ -450,6 +457,8 @@ function checkRoute(route: GatewayRoute): void {
   const bedrock = route.provider === 'bedrock' || route.provider === 'bedrock-mantle';
   if ((route.vertex && route.provider !== 'vertex') || (route.bedrock && !bedrock))
     throw new Error(`A ${route.provider} route is bound to no project or region.`);
+  if (route.anthropicBetas && route.provider !== 'anthropic')
+    throw new Error(`A ${route.provider} route takes no Anthropic beta flags.`);
   const where = bedrock ? route.bedrock : route.vertex;
   if (route.upstream !== upstreamFor(route.provider, where))
     throw new Error(`The provider gateway sends ${route.provider} calls only to its own API host.`);
@@ -882,7 +891,10 @@ export class ProviderGateway {
         ),
         method,
         headers: {
-          ...requestHeaders(route.provider, req.headers, keyAsRouteSends(allowed, credential)),
+          ...withBetas(
+            requestHeaders(route.provider, req.headers, keyAsRouteSends(allowed, credential)),
+            route.anthropicBetas ?? []
+          ),
           ...(keepAlive ? { 'accept-encoding': 'identity' } : {}),
         },
       });
@@ -1201,6 +1213,20 @@ function requestHeaders(
     headers[name.toLowerCase()] = value;
   headers[credential.header.toLowerCase()] = credential.value;
   return headers;
+}
+
+/** `headers` with each of `betas` in `anthropic-beta`, after the flags already there. */
+function withBetas(headers: OutgoingHttpHeaders, betas: readonly string[]): OutgoingHttpHeaders {
+  if (betas.length === 0) return headers;
+  const sent = headers['anthropic-beta'];
+  const flags = (Array.isArray(sent) ? sent.join(',') : String(sent ?? ''))
+    .split(',')
+    .map((flag) => flag.trim())
+    .filter(Boolean);
+  return {
+    ...headers,
+    'anthropic-beta': [...new Set([...flags, ...betas])].join(','),
+  };
 }
 
 /** The credential as `allowed` sends it: its key in the route's own header, where it has one. */

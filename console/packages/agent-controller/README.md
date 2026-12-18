@@ -500,7 +500,9 @@ starts cannot keep the login, so it refuses.
 In box mode (Switch Cloud) only Claude Code signs in through a browser
 (`BOX_BROWSER_SIGN_IN` in `box/gateway-logins.ts`): its setup token is kept as
 above and then goes through the provider gateway like a pasted one, so the
-agents' CLI never holds it. The others are refused: the gateway can't front
+agents' CLI never holds it. The gateway adds the beta flag Anthropic takes a
+setup token with (`oauth-2025-04-20`), which Claude Code doesn't send for a
+token in `ANTHROPIC_AUTH_TOKEN`. The others are refused: the gateway can't front
 Codex's or OpenCode's ChatGPT tokens, which refresh and rotate, and Cursor and
 Antigravity keep their login inside the CLI.
 
