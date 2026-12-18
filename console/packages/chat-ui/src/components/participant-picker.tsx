@@ -91,25 +91,22 @@ export type FixedParticipant = {
   warning: boolean;
 };
 
-/** Close a picker's dropdown on clicks outside `containerRef` (and optional `popupRef`), using `composedPath` so removed option rows still count as inside. */
+/** Close a picker's dropdown on clicks outside `containerRef`, using `composedPath` so removed option rows still count as inside. */
 export function usePickerOutsideClick(
   containerRef: RefObject<HTMLElement | null>,
   open: boolean,
-  onClose: () => void,
-  popupRef?: RefObject<HTMLElement | null>
+  onClose: () => void
 ) {
   useEffect(() => {
     if (!open) return;
     const handleOutsideClick = (event: MouseEvent) => {
-      const path = event.composedPath();
       const container = containerRef.current;
-      const popup = popupRef?.current;
-      if ((container && path.includes(container)) || (popup && path.includes(popup))) return;
+      if (container && event.composedPath().includes(container)) return;
       onClose();
     };
     document.addEventListener('click', handleOutsideClick);
     return () => document.removeEventListener('click', handleOutsideClick);
-  }, [containerRef, popupRef, open, onClose]);
+  }, [containerRef, open, onClose]);
 }
 
 /** Shared row styling for a pickable option in a participant/agent picker listbox. */
@@ -177,6 +174,7 @@ export function PickerFieldBox({
   onQueryChange,
   open,
   onFocus,
+  onBlur,
   onKeyDown,
   autoFocus,
   disabled = false,
@@ -193,6 +191,7 @@ export function PickerFieldBox({
   onQueryChange: (next: string) => void;
   open: boolean;
   onFocus: () => void;
+  onBlur?: () => void;
   onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
   autoFocus: boolean;
   disabled?: boolean;
@@ -241,6 +240,7 @@ export function PickerFieldBox({
         value={query}
         onChange={(event) => onQueryChange(event.target.value)}
         onFocus={onFocus}
+        onBlur={onBlur}
         onKeyDown={onKeyDown}
       />
       {busy && (
@@ -320,12 +320,9 @@ export function ParticipantPicker({
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
-  const container = useRef<HTMLDivElement>(null);
-  const popup = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const close = () => setOpen(false);
-  usePickerOutsideClick(container, open, close, popup);
   const results = searchParticipants(candidates, picked, query);
   const current = Math.min(active, Math.max(results.length - 1, 0));
 
@@ -337,7 +334,7 @@ export function ParticipantPicker({
   };
 
   return (
-    <div ref={container}>
+    <div>
       <PickerFieldBox
         boxRef={box}
         fieldRef={field}
@@ -352,6 +349,7 @@ export function ParticipantPicker({
         }}
         open={open}
         onFocus={() => setOpen(true)}
+        onBlur={close}
         autoFocus={autoFocus}
         busy={busy}
         busyLabel={busyLabel}
@@ -422,7 +420,6 @@ export function ParticipantPicker({
             className="isolate z-50"
           >
             <PopoverPrimitive.Popup
-              ref={popup}
               id={`${inputId}-results`}
               role="listbox"
               initialFocus={false}

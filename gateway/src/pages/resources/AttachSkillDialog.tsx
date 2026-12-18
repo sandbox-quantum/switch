@@ -22,6 +22,7 @@ import { useState } from "react";
 import { Link as RouterLink } from "react-router";
 import { type SkillSummary, attachAgentSkill } from "../../data/api";
 import { type ManagedAgent, fetchProviders, providerLabel } from "../../data/management";
+import { PROVIDERS_KEY } from "../ai-providers/DeviceProviders";
 import { WEB_PARTICIPANT_MARKS } from "../chats/WebChatHost";
 import { WEB_SERVER_ID } from "../chats/webServer";
 import { formatSkillApiError } from "./skillFiles";
@@ -67,8 +68,8 @@ export default function AttachSkillDialog({ skill, onClose, onDone }: Props) {
   const targets = useAttachTargets(skill);
   const { agents, loadError } = targets;
   const providersQuery = useQuery({
-    queryKey: ["management", "providers", "catalogue"],
-    queryFn: () => fetchProviders().catch(() => []),
+    queryKey: [...PROVIDERS_KEY, "catalogue"],
+    queryFn: fetchProviders,
     staleTime: 5 * 60_000,
   });
   const providers = providersQuery.data ?? [];
