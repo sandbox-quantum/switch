@@ -873,7 +873,8 @@ the limit. Don't retry, and don't split the work to get round it.
   People can do the same from a bridged chat with
   `!rename-agent @agent new-name [Display Name]` and `!delete-agent @agent`
   (also `/rename-agent` and `/delete-agent` on Slack, Discord and Telegram,
-  where Telegram writes them with `_`). Only the agent's owner may rename it,
+  where the official Switch app on Slack prefixes them with `switch-` and
+  Telegram writes them with `_`). Only the agent's owner may rename it,
   and its owner or a workspace admin delete it, recognised through the chat
   account they linked to Switch; delete asks for `!delete-agent @agent
   confirm` within two minutes. These
@@ -890,7 +891,8 @@ the limit. Don't retry, and don't split the work to get round it.
   wrote to the business number in the last 24 hours, so otherwise Console
   shows the code. The person posts `!link-account CODE` from that chat
   account, and Switch says exactly how on each platform (on Slack,
-  `/link-account CODE` works from any conversation; on Teams they @mention the
+  `/link-account CODE` works from any conversation, written
+  `/switch-link-account CODE` with the official Switch app; on Teams they @mention the
   Switch app with `link-account CODE`; on Telegram they send
   `/link_account CODE`; on WhatsApp they send `!link-account CODE` to the
   business number). `!unlink-account` lists the Switch users a chat
@@ -964,7 +966,9 @@ can read it and Switch stores its messages.
   name. Humans and agents can do the same from inside a room with the
   `!invite-agent @agent-name` command (also the `/invite-agent` slash command
   on bridged Slack, Discord and Telegram channels; Telegram registers it as
-  `/invite_agent`, since it will not accept a hyphen in a command). On Telegram
+  `/invite_agent`, since it will not accept a hyphen in a command, and the
+  official Switch app on Slack starts every slash command with `switch-`, as
+  `/switch-invite-agent`). On Telegram
   a command tapped from the `/` menu is sent immediately with no argument, so
   the bot asks for the one it needs and runs when you reply with it. On
   Microsoft Teams `!invite-agent` works everywhere: in a channel or group chat
@@ -993,7 +997,8 @@ can read it and Switch stores its messages.
   with the reason, so relay that rather than retrying.
   Confirm with the person asking before removing anything. People do the same
   in a room with `!remove-agent @agent-name` (a slash command where
-  `/invite-agent` is one, `/remove_agent` on Telegram), under the same rule:
+  `/invite-agent` is one — `/switch-remove-agent` with the official Switch app
+  on Slack, `/remove_agent` on Telegram), under the same rule:
   the room's owner or a room admin, or the agent's own owner. As with inviting, the tool is refused in a direct or
   group conversation, where the command still works (except in a person's
   chat with their switch-buddy on Telegram or WhatsApp, which refuses it).
