@@ -105,6 +105,7 @@ jobs:
           - ownership_machine
           - refresh
           - revocation
+          - session_activity_machine
           - takeover_machine
     steps:
       - name: Checkout

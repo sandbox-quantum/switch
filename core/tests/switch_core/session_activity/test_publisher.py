@@ -246,38 +246,6 @@ def _turns(platform: RecordingPlatform) -> list:
 # ── Request cards ────────────────────────────────────────────────────────────
 
 
-async def test_an_open_request_is_posted_and_redrawn_once_answered(
-    service, publisher, platform, bridged, people, session_factory
-):
-    await _open(service, bridged.room_id)
-    [posted] = await platform.wait_for(1)
-    assert posted.call == "post_rich"
-    assert posted.channel_id == bridged.channel_id
-    request = posted.content.request
-    assert request.state == "open"
-    assert request.content.detail == "In the repository root."
-    assert posted.content.reference.handle == "A1"
-    assert [o.decision for o in request.content.options] == ["accept", "decline"]
-    post = await _card_post(session_factory)
-    assert post.external_post_id == posted.ref
-    assert post.token == posted.content.reference.token
-
-    await service.answer_approval(
-        AGENT,
-        SESSION,
-        "req-1",
-        answer=pick("allow"),
-        answerer=PlatformPerson(people.owner),
-    )
-    _, redrawn = await platform.wait_for(2)
-    assert redrawn.call == "update_rich"
-    assert redrawn.ref == posted.ref
-    request = redrawn.content.request
-    assert request.state == "resolved"
-    assert request.result.result.option_id == "allow"
-    assert request.decided_by.surface == "slack"
-
-
 async def test_a_questions_card_is_drawn_and_shows_its_answers(
     service, publisher, platform, bridged, people
 ):
@@ -736,26 +704,6 @@ async def test_a_turn_is_drawn_step_by_step_in_one_message(
     assert post.external_post_id == first.ref
 
 
-async def test_the_asking_message_is_marked_working_while_the_turn_runs(
-    service, publisher, platform, bridged, session_factory
-):
-    # Queued with nothing ahead of it, the turn is about to start: no queued
-    # mark flashes on the message first.
-    await _turn(service, bridged.room_id, "queued", 1)
-    await platform.wait_until(lambda: platform.marks == [(ASKED_POST, "working", True)])
-    post = await _turn_post(session_factory)
-    assert (post.reaction_message_ref, post.mark) == (ASKED_POST, "working")
-
-    await _turn(service, bridged.room_id, "running", 2)
-    await asyncio.sleep(0.3)
-    assert platform.marks == [(ASKED_POST, "working", True)]
-
-    await _turn(service, bridged.room_id, "completed", 3)
-    await platform.wait_until(lambda: len(platform.marks) == 2)
-    assert platform.marks[-1] == (ASKED_POST, "working", False)
-    assert (await _turn_post(session_factory)).mark is None
-
-
 STEERED = "sw_correction"
 STEERED_POST = "1700000000.0002"
 
@@ -885,20 +833,6 @@ async def test_a_steered_marker_is_taken_off_again_after_a_failed_try(
         lambda: (STEERED_POST, "working", False) in platform.marks
     )
     assert failed
-
-
-async def test_a_marker_two_turns_share_comes_off_with_the_last(
-    service, publisher, platform, bridged
-):
-    await _turn(service, bridged.room_id, "running", 1, turn_id="turn-1")
-    await _turn(service, bridged.room_id, "running", 1, turn_id="turn-2")
-    await platform.wait_until(lambda: len(platform.marks) == 2)
-    await _turn(service, bridged.room_id, "completed", 2, turn_id="turn-1")
-    await asyncio.sleep(0.5)
-    assert all(on for _, _, on in platform.marks)
-    await _turn(service, bridged.room_id, "completed", 2, turn_id="turn-2")
-    await platform.wait_until(lambda: platform.marks[-1][2] is False)
-    assert [on for _, _, on in platform.marks].count(False) == 1
 
 
 async def test_a_stuck_turn_gets_a_message_of_its_own_until_it_clears(
@@ -1197,16 +1131,6 @@ async def test_a_subagent_that_outlives_its_turn_redraws_the_turn_when_it_ends(
         await publisher.stop()
 
 
-async def test_a_turn_that_failed_says_so(service, publisher, platform, bridged):
-    await _turn(service, bridged.room_id, "error", 1)
-    await platform.wait_until(
-        lambda: any(
-            isinstance(d.content, TurnActivity) and d.content.error_summary
-            for d in platform.drawn
-        )
-    )
-
-
 async def test_a_queued_turns_stop_control_follows_the_running_turn(
     service, publisher, platform, bridged
 ):
@@ -1249,44 +1173,6 @@ async def test_a_press_on_a_turns_message_finds_its_turn(
     assert shown is not None and shown.turn.turn_id == "turn-1"
     assert await publisher.stop_target(bridged.channel_id, "elsewhere") is None
     assert await publisher.stop_target("another-channel", posted.ref) is None
-
-
-async def test_a_restart_redraws_running_turns_but_not_ones_already_shown_ended(
-    service, session_factory, bridged, listener, online
-):
-    platform = RecordingPlatform()
-    publisher = _publisher(session_factory, bridged, listener, platform, online)
-    publisher.start()
-    try:
-        await _turn(service, bridged.room_id, "running", 1, turn_id="turn-1")
-        await _turn(service, bridged.room_id, "running", 1, turn_id="turn-2")
-        # Turns, not draws: turn-1 drawn before turn-2 started is redrawn to
-        # name turn-2 in its stop control, a third draw that can land in the
-        # same poll as the second.
-        await platform.wait_until(
-            lambda: (
-                {d.content.turn.turn_id for d in _turns(platform)}
-                == {"turn-1", "turn-2"}
-            )
-        )
-        await _turn(service, bridged.room_id, "completed", 2, turn_id="turn-1")
-        await platform.wait_until(
-            lambda: any(d.content.turn.status == "completed" for d in _turns(platform))
-        )
-    finally:
-        await publisher.stop()
-
-    restarted = RecordingPlatform()
-    publisher = _publisher(session_factory, bridged, listener, restarted, online)
-    publisher.start()
-    try:
-        await restarted.wait_until(lambda: len(_turns(restarted)) >= 1)
-        await asyncio.sleep(0.3)
-        assert [(d.call, d.content.turn.turn_id) for d in _turns(restarted)] == [
-            ("update_rich", "turn-2")
-        ]
-    finally:
-        await publisher.stop()
 
 
 # ── Under a rate limit ───────────────────────────────────────────────────────
