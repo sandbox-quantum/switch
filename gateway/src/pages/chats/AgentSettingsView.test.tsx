@@ -224,8 +224,15 @@ describe("AgentSettingsView", () => {
     );
     expect(api.updateAgentDescription).toHaveBeenCalledWith("agent-1", "Writes specs");
     expect(api.updateAgentDisplayName).not.toHaveBeenCalled();
-    expect(onManagedChanged).toHaveBeenCalled();
+    // Once on opening, and again after the save.
+    expect(onManagedChanged.mock.calls.length).toBeGreaterThanOrEqual(2);
     await waitFor(() => expect(screen.queryByText("Unsaved changes")).toBeNull());
+  });
+
+  it("asks again for what the machine reported when opened, so a link from a can't-start message shows why", async () => {
+    renderSettings(detail(), managed());
+    await screen.findByRole("button", { name: "Edit description" });
+    expect(onManagedChanged).toHaveBeenCalledTimes(1);
   });
 
   it("changes the agent's icon from its picture, saved from the bar", async () => {

@@ -24,6 +24,9 @@ export function useManagedAgent(agentId: string | null) {
       (await agentsClient.listManagedAgents()).find((managed) => managed.agent_id === agentId) ?? null,
     enabled: agentId !== null,
     staleTime: 5000,
+    // Its machine's report changes on its own (it can't start, then it does),
+    // so a page left open keeps up with it.
+    refetchInterval: 15_000,
   });
 }
 

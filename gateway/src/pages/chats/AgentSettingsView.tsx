@@ -229,6 +229,13 @@ export function AgentSettingsView({
     },
   });
   const agent = agentQuery.data;
+  // What the agent's machine last reported (why it can't start, say) may have
+  // changed since the page holding it loaded: a link from the agent's own
+  // "can't start" message lands here without reloading it.
+  useEffect(() => {
+    void onManagedChanged();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per agent opened
+  }, [agentId]);
 
   if (agentQuery.isPending) return <PageMessage>Loading…</PageMessage>;
   if (!agent)
