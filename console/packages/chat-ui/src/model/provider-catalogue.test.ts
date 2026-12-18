@@ -162,6 +162,10 @@ describe('a flagged provider given only its own API key', () => {
     );
     expect(loginHint('droid', 'Factory Droid', 'api-key', 'key')).toContain('Factory API key');
     expect(loginHint('cline', 'Cline CLI', 'api-key', 'key')).toContain('Cline API key');
+    // A blank model on Bedrock runs the region's Claude model, as the form's hint says, not Cline's default.
+    expect(loginHint('cline', 'Cline CLI', 'model-key', 'key')).toContain(
+      'Amazon Bedrock then uses its region’s Claude model'
+    );
     expect(loginHint('cline', 'Cline CLI', 'model-key', 'key')).toContain(
       'Cline runs a model it does not list on its default instead'
     );
