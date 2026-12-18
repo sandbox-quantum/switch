@@ -360,11 +360,66 @@ quiet spell: no turn running on its agents and none for 5 minutes, sessions
 open or not, and awake for 5 minutes. Once the operator has moved it, Core
 wakes it again on the new image; a box that slept on its own isn't woken. A
 box that never goes quiet is made to take the update by its deadline, set
-per update by its urgency in `HOSTED_BOX_UPDATE`: `critical` at once (a turn
-still running 15 minutes on is cut off), `high` within 4 hours, `low` (the
-default, for a target the operator reports with no setting) within 2 days.
-For `high` and `low` the owner is emailed an hour before. Nothing is stopped
-while the operator holds its rollout.
+per update by its urgency in `HOSTED_BOX_UPDATE`: `critical` at once,
+`high` within 4 hours, `low` (the default, for a target the operator reports
+with no setting) within 2 days.
+
+- `high` and `low`: the owner is emailed an hour before, once per box and
+  update, and the deadline counts from when the operator first named the box
+  movable (its turn), if that is after publication. The stop never comes
+  sooner than an hour after the notice.
+- `critical`: nobody is emailed. A box with no reply running stops straight
+  away; a running reply is cut 15 minutes after Core first finds the box due.
+
+A box behind on a critical update never starts on its old image. A message
+to one that's asleep and not yet moved holds its wake: Core asks the operator
+to move it first (the operator asks Core every 5 seconds while it knows of
+boxes behind on critical or a held wake, and at least every 25 seconds
+otherwise), and wakes it as soon as it runs the new image. If it isn't moved within
+2 minutes (the operator down, say), Core wakes it on the old image anyway and
+raises an alert, so nobody is left without their agents. Only a box known to
+be behind (it runs an update Core kept, older than a critical one up to the
+current target) is held; one whose image Core doesn't know wakes as usual.
+
+When an update is published on top of another, every box goes to the newest
+image, at the highest urgency among the updates it hasn't received yet: a box
+still behind a critical update is handled exactly as for a critical update
+(no move cap, no email, a running reply cut 15 minutes after it's due,
+the same limits), while a box already
+past it takes the newest update at its own urgency. A box's deadline is never
+later than any of those updates' own. Core keeps the last 20 targets it has
+seen, with their urgency (`HOSTED_BOX_UPDATE`'s, else the operator's
+`rollout.urgency`), and a box on an image it doesn't know counts as behind on
+all of them.
+
+Each time the rollout is stopped or paused and then goes on, every box's
+clock starts again (its turn and its notice time), whether or not Core saw
+the hold, and a notice time over about two hours old no longer counts: the
+notice above runs again before any deadline stop. No second email is sent. Nothing is stopped while the operator holds its
+rollout, nor while an operator that has named its movable boxes before is
+quiet or reports without them (for up to 2 hours of the latter). One sweep
+stops at most `HOSTED_BOX_UPDATE_STOPS_PER_SWEEP` quiet boxes and
+`HOSTED_BOX_UPDATE_DEADLINE_STOPS_PER_SWEEP` at a deadline; the rest wait for
+the next sweep. A box stopped for an update a newer one replaced is woken
+once it runs either image.
+
+The operator checks every wake of a box on the new image: it must come ready
+within `rollout.ready_within_s` (15 minutes) and stay ready for
+`rollout.soak_s` (5 minutes) without a break, with Core reporting its
+controllers connected and no container restart. Failed wakes count towards
+`rollout.stop_after_failures` (3) or `rollout.stop_failure_share` (2%) of the
+wakes checked, whichever is more, at most one per owner; reaching it stops the
+rollout. To carry on after a stop, set `rollout.resume` to a new word.
+There are no canary boxes: a low or high update moves every asleep
+box from its first pass on the new target, and each owner can press Update in
+Settings › Devices as soon as the target is published (not while the rollout
+is paused or stopped). An older configuration's `rollout.canary` and
+`rollout.canary_needs_core` are accepted and ignored, with one warning.
+Only boxes that ran well before their move count towards the stop. One pass
+moves at most `rollout.max_moves_per_pass` boxes (150) for a low or high
+update. The operator's progress is saved in the `box-rollout` ConfigMap:
+`state` (the moves, in the shape older operators read) and `progress` beside
+it (the counts and the wakes being checked).
 
 A v1 machine installs security updates every day and reboots itself
 within 7 days of one that needs a reboot, a new kernel say, even while sessions
@@ -377,6 +432,9 @@ its controllers stop reporting for the minute or two the reboot takes.
 | `HOSTED_IDLE_STOP_MINUTES` | 120 | Idle minutes before a machine sleeps. 0 disables. At most 1440. |
 | `HOSTED_DISK_RETENTION_DAYS` | 7 | Days a disk is kept after its last agent leaves. 1–90. |
 | `HOSTED_BOX_UPDATE` | unset | JSON `{image, urgency, published_at}` for one box image update (`critical`, `high` or `low`), ignored once the operator's target is another image. Unset: the operator's target, as `low`. |
+| `HOSTED_BOX_UPDATE_STOPS_PER_SWEEP` | 20 | Boxes one sweep (every 15 seconds) puts to sleep for an update at a quiet spell. 1–10000. |
+| `HOSTED_BOX_UPDATE_DEADLINE_STOPS_PER_SWEEP` | 50 | Boxes one sweep puts to sleep at an update's deadline, a budget of its own. 1–10000. |
+| `HOSTED_BOX_UPDATE_CRITICAL_STOPS_PER_SWEEP` | unset | Boxes behind on a critical update one sweep puts to sleep. Unset: no limit, because a critical update puts speed first. The trade-off is that every node may pull the new image at once. Set it only as a safety valve. |
 
 A machine that does not start, or whose controller does not report, within 10
 minutes goes to error. Use Retry in Switch Console. A box in error whose

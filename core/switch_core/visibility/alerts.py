@@ -124,6 +124,11 @@ class Condition(StrEnum):
     # An owner's update whose move didn't happen (`update_failed`) or can't be
     # confirmed (`move_unconfirmed`): the device is fine, so a warning.
     BOX_UPDATE_NOT_MOVED = "box_update_not_moved"  # A19
+    # A box behind on a critical box image update was woken on its old image:
+    # its wake was held for the box operator to move it first, and it wasn't
+    # moved in time. Raised and cleared by the box update sweep only
+    # (`critical_wake`); its target is the box's keyed id.
+    BOX_WOKEN_ON_OLD_IMAGE = "box_woken_on_old_image"  # A20
 
 
 class TargetType(StrEnum):
@@ -157,6 +162,7 @@ SEVERITY: Mapping[Condition, str] = {
     Condition.BOX_UPDATE_MOVED_BACK: "critical",
     Condition.BOX_UPDATE_STUCK: "critical",
     Condition.BOX_UPDATE_NOT_MOVED: "warning",
+    Condition.BOX_WOKEN_ON_OLD_IMAGE: "critical",
 }
 
 TARGET_OF: Mapping[Condition, TargetType] = {
@@ -179,6 +185,7 @@ TARGET_OF: Mapping[Condition, TargetType] = {
     Condition.BOX_UPDATE_MOVED_BACK: TargetType.BOX,
     Condition.BOX_UPDATE_STUCK: TargetType.BOX,
     Condition.BOX_UPDATE_NOT_MOVED: TargetType.BOX,
+    Condition.BOX_WOKEN_ON_OLD_IMAGE: TargetType.BOX,
 }
 
 BOX_CONDITIONS = frozenset(
@@ -639,6 +646,8 @@ def alert_title(condition: Condition, target_id: str, figure: float | None) -> s
             return f"Box {t} wasn't moved to its new version at its owner's update"
         case Condition.BOX_UPDATE_STUCK:
             return f"Box {t} didn't start on its new version or its old one after its owner's update"
+        case Condition.BOX_WOKEN_ON_OLD_IMAGE:
+            return f"Box {t} woke on its old image: a critical update didn't reach it in time"
         case Condition.TURN_OFF_FAILED:
             user, _, workspace = target_id.partition(":")
             return (
@@ -668,6 +677,7 @@ DETAIL: Mapping[Condition, str] = {
     Condition.BOX_UPDATE_MOVED_BACK: "Its agents run on the old version again. The new version may not start for others either: check the box's logs before more owners update.",
     Condition.BOX_UPDATE_NOT_MOVED: "It runs where it was. Check the box operator's logs for why the move was refused or not answered; the owner can try again.",
     Condition.BOX_UPDATE_STUCK: "The owner's agents are down and they were told we're looking at it. Check the box's StatefulSet and logs, and move it to a version that starts.",
+    Condition.BOX_WOKEN_ON_OLD_IMAGE: "Its wake was held 2 minutes for the box operator to move it, and it wasn't moved. Check the operator's logs; the box moves at its next sleep, and the alert clears then.",
 }
 
 

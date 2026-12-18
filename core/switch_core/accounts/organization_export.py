@@ -296,6 +296,10 @@ EXCLUDED_TABLES: dict[str, str] = {
         "When a person pressed Update on their hosted box and how it went: "
         "global, as cloud_machines is, and operational."
     ),
+    "box_update_targets": (
+        "The box image updates Core has seen (a digest, an urgency, two "
+        "times): global and operational, nothing of a person or workspace."
+    ),
     "hosted_operator_reports": "The hosted box operator's report about itself.",
     "hosted_pool_boxes": "Warm-pool boxes that belong to no one yet.",
     "identity_sessions": (

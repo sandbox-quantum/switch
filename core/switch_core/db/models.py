@@ -826,6 +826,17 @@ class HostedOperatorReport(Base):
     rollout_target_since: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
+    # When a report last carried the boxes its rollout would move now
+    # (`rollout["movable"]`): Core holds update stops while an operator that
+    # has named them before goes quiet or reports without them.
+    rollout_movable_seen_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    # The operator's hold-and-resume count for its target (by short digest,
+    # `rollout_generation_image`): each resume of a stopped or paused
+    # rollout makes every box's turn and notice start again.
+    rollout_generation: Mapped[int | None] = mapped_column(Integer)
+    rollout_generation_image: Mapped[str | None] = mapped_column(Text)
 
 
 class CloudMachine(Base):
@@ -873,6 +884,12 @@ class CloudMachine(Base):
             "owner_id",
             unique=True,
             postgresql_where=text("state <> 'deleted' AND backend = 'box'"),
+        ),
+        # The few boxes whose wake is held for a critical update's move.
+        Index(
+            "ix_cloud_machines_wake_held_at",
+            "wake_held_at",
+            postgresql_where=text("wake_held_at IS NOT NULL"),
         ),
     )
 
@@ -922,6 +939,14 @@ class CloudMachine(Base):
     #: When the machine first became ready, at any revision. Telemetry tells a
     #: new machine from one starting again by it.
     first_ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When Core held a wake of this box, asleep and behind on a critical box
+    #: image update, so it's moved first and never starts on the old image
+    #: (`visibility.box_updates.hold_for_critical`). Null: no wake held.
+    wake_held_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When a held wake ran out and the box was woken on its old image anyway:
+    #: the update sweep leaves it awake for `CUT_IN` from then, so the message
+    #: that woke it gets its reply before the box is stopped for the update.
+    woken_old_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # When its owner last claimed it, new or brought back (`claim`): the
     # onboarding grace runs from here while it has no agents yet.
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -1024,6 +1049,47 @@ class BoxUpdateRecord(Base):
     stop_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     woken_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When Core first saw the box awake behind the target with the operator
+    # naming it movable: a `low` or `high` deadline counts from then.
+    movable_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The generation of the rollout (`hosted_operator_reports.
+    # rollout_generation`) `movable_at` and the notice belong to: a hold and
+    # resume since makes both count for nothing. Null: generation 0.
+    generation: Mapped[int | None] = mapped_column(Integer)
+    # When its owner was emailed about this update: at most once per box and
+    # image, however often its notice time (`notified_at`) is set again.
+    emailed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class BoxUpdateTarget(Base):
+    """One box image update target Core has seen, from `HOSTED_BOX_UPDATE`
+    or the operator's reported target: its short digest (`digest`, `sha256:`
+    and 12 hex characters), the image as first named, its urgency, when it
+    was published, and when Core first saw it (the order updates came in).
+    A box behind on several is handled with the highest urgency among those
+    it hasn't received (`visibility.box_updates`). Global, as the boxes it
+    is about are. Only the latest `MAX_TARGETS` are kept."""
+
+    __tablename__ = "box_update_targets"
+    __table_args__ = (
+        CheckConstraint(
+            "severity IN ('critical', 'high', 'low')",
+            name="ck_box_update_target_severity",
+        ),
+    )
+
+    digest: Mapped[str] = mapped_column(Text, primary_key=True)
+    image: Mapped[str] = mapped_column(Text, nullable=False)
+    severity: Mapped[str] = mapped_column(Text, nullable=False)
+    published_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    # Who named its urgency: `config` (`HOSTED_BOX_UPDATE`, which wins),
+    # `operator` (its `rollout.urgency`), or `seen` (low, by default).
+    named_by: Mapped[str] = mapped_column(Text, nullable=False)
 
 
 class BoxUpdateRequest(Base):
@@ -1109,7 +1175,7 @@ class BoxUpdateRequest(Base):
     # starts later was never warned of, and is waited for.
     forced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Since when the rollout has been reported closed to presses for no
-    # explicit reason (canaries not yet proven again, say): it ends the
+    # explicit reason (no pass yet on a new target, say): it ends the
     # request only once that has lasted, never on one report.
     closed_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # The team's alert its end owes (`raise` or `clear`), until raised:

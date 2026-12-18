@@ -48,12 +48,6 @@
   {
     "pages": true,
     "service": "switch-hosted-provisioner",
-    "source": "box_image_rollout.py",
-    "words": "Box operator ALERT: no canary box has proven the update target for a day"
-  },
-  {
-    "pages": true,
-    "service": "switch-hosted-provisioner",
     "source": "box_operator.py",
     "words": "Box operator ALERT: more release names than Core takes"
   },
@@ -62,6 +56,18 @@
     "service": "switch-hosted-provisioner",
     "source": "box_image_rollout.py",
     "words": "Box operator ALERT: the box image rollout stage is stalled"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_operator.py",
+    "words": "Box operator ALERT: the box image update pass keeps failing"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_operator.py",
+    "words": "Box operator ALERT: Core keeps refusing the movable boxes"
   },
   {
     "pages": true,

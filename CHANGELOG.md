@@ -292,19 +292,41 @@ version of their own to them without also giving them a release of their own.
 - **A critical box update reaches every box straight away.** The box operator
   now knows the update's urgency (`rollout.urgency`, the same word Core gets in
   `HOSTED_BOX_UPDATE`; `low` when unset). A critical update moves every asleep
-  box on each pass, canaries or not, without waiting for the boxes moved before
-  it. A box that doesn't come ready still stops the rollout. High and low
-  updates drop the 10% step: boxes on a dropped image, then the canaries, then
-  everyone else.
+  box on each pass, without waiting for the boxes moved before it. A box that
+  doesn't come ready still stops the rollout. High and low updates drop the
+  10% step.
+- **Box updates no longer wait between stages, or for canary boxes.** There are
+  no canary boxes any more: a low or high box update moves each box as soon as
+  it is asleep, from the first pass on the new target, without waiting for the
+  boxes moved before it to wake. The operator tells Core every box behind, so
+  Core puts any box to sleep at its first quiet spell and no box sits asleep
+  on its old image waiting for its turn. An owner's Update button is offered
+  as soon as the target is published (never while the rollout is paused or
+  stopped), with no canary boxes needed. A box that doesn't come ready still
+  stops the rollout, and critical updates are unchanged. An older
+  configuration's `rollout.canary` is accepted and ignored with one warning,
+  and progress saved by an older operator carries on the same way.
+- **Box updates check real health, and one slow box no longer stops them.**
+  Every wake of a box on the new image is checked, late wakes and boxes Core
+  gave up on included, and counts as good only after it has stayed ready for
+  a soak (`rollout.soak_s`, 5 minutes) with its controllers connected and no
+  restart (asked of Core, which the operator falls back from when Core is
+  older). The rollout stops once 3 wakes or 2% of those checked have failed;
+  `rollout.resume` lifts a stop. The operator pages when its pass keeps
+  failing, and its progress (the counts, the wakes being checked) survives a
+  restart. Core stops nothing while an operator that named its movable boxes
+  goes quiet, counts a high or low deadline from each box's turn, stops at most
+  20 quiet boxes and 50 at a deadline per sweep, and wakes boxes stopped for
+  an update a newer one replaced.
 - **Boxes waiting their turn are left alone.** The operator tells Core which
   boxes it would move now (`rollout_movable` in its claim), and Core only puts
-  those to sleep for an update. A box waiting behind the canaries is no longer
-  stopped, then woken again on its old image, at every quiet spell. An operator
-  that doesn't say keeps today's behaviour.
+  those to sleep for an update. A box waiting its turn is no longer stopped,
+  then woken again on its old image, at every quiet spell. An operator that
+  doesn't say keeps today's behaviour.
 - **Rollout metric stages.** `switch.hosted.rollout_stage` and
-  `switch.hosted.rollout_boxes` now use `dropped`, `canary`, `rest` and
-  `critical`. Core still takes an older operator's `ten_percent` and counts it
-  as `rest`, and a new operator falls back to the older words (and drops
+  `switch.hosted.rollout_boxes` now use `dropped`, `rest` and `critical` (an
+  older operator may still send `canary`). Core still takes an older
+  operator's `ten_percent` and counts it as `rest`, and a new operator falls back to the older words (and drops
   `rollout_movable`) at once when an older Core refuses them, keeping its box
   report. So Core and the operator can be deployed in either order. Dashboards
   or monitors reading `ten_percent` need updating.

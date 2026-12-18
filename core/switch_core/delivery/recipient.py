@@ -508,7 +508,8 @@ class CloudMachineState:
     revision: int
     owner_stopped: bool
     admin_stopped: bool
-    #: Whether the machine is meant to run now: woken by this message, or already up.
+    #: Whether the machine is meant to run now: woken by this message, already up, or
+    #: its wake held for a critical update's move (it starts once moved).
     starting: bool = False
     #: A box (`backend` "box"), not a v1 machine.
     box: bool = False
@@ -519,7 +520,9 @@ class CloudMachineState:
             state=machine.state,
             revision=machine.revision,
             owner_stopped=owner_stopped(machine),
-            starting=machine.desired_state == "running",
+            # Its wake held for a critical update's move: it starts once moved.
+            starting=machine.desired_state == "running"
+            or machine.wake_held_at is not None,
             box=machine.backend == "box",
             admin_stopped=admin_stopped(machine),
         )

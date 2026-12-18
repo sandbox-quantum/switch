@@ -46,6 +46,7 @@ from switch_core.box_cluster import box_cluster_on
 from switch_core.config import SwitchConfig
 from switch_core.db.models import CloudMachine
 from switch_core.db.stores import hosted_pool_store
+from switch_core.db.stores.box_update_store import record_target
 from switch_core.gateway.dependencies import get_config, get_session_factory
 from switch_core.gateway.hosted_controller import _refuse, revoke_owned_box_controllers
 from switch_core.gateway.hosted_machines import controller_settings
@@ -77,6 +78,11 @@ from switch_core.visibility.box_update_now import (
     is_update_action,
     record_update_result,
 )
+from switch_core.visibility.box_updates import (
+    box_health,
+    box_namespaces,
+)
+from switch_core.visibility.critical_wake import held_namespaces
 from switch_core.visibility.dependencies import process_keyed_id_key
 
 logger = logging.getLogger(__name__)
@@ -138,6 +144,8 @@ class ProvisionClaim(BaseModel):
                 dumped.pop(name, None)
         return dumped
 
+
+_NAMESPACE_RE = r"^agents-(user|box)-k[0-9]{1,3}-[0-9a-f]{16}$"
 
 # The rollout summary's fixed words: `observability.hosted.ROLLOUT_*`.
 # `ten_percent` is an older operator's batch between the canaries and the
@@ -230,14 +238,13 @@ class ClaimRequest(BaseModel):
     rollout_movable: list[Annotated[str, Field(max_length=63)]] | None = Field(
         default=None, max_length=20_000
     )
-    # Whether its rollout's canaries have run the target (or it has none):
-    # an owner's Update is offered only then (`box_update_now`). Optional:
-    # an operator from before doesn't say, and then Update is never offered.
+    # Whether it takes an owner's press now (a name from when canaries had to
+    # prove the target first): an owner's Update is offered only then
+    # (`box_update_now`). Optional: an operator from before doesn't say, and
+    # then Update is never offered.
     rollout_canaries_passed: bool | None = None
-    # Whether its rollout has canary boxes configured at all. Update is never
-    # offered without them, even when the rollout itself goes ahead without
-    # canaries. Optional: an operator from before doesn't say, and then
-    # Update is never offered.
+    # Whether its rollout has canary boxes configured: taken from an operator
+    # from before, kept, and no longer read (Update needs no canary boxes).
     rollout_canaries_configured: bool | None = None
     # How many boxes a press moved back the operator holds off its target
     # (they didn't start on it), for the dashboards. Optional, as the others.
@@ -271,6 +278,59 @@ def _stored_rollout(report: ClaimRequest) -> dict | None:
     if report.image_names is not None:
         stored["image_names"] = dict(sorted(report.image_names.items()))
     return stored
+
+
+class RolloutHealthRequest(BaseModel):
+    """The operator's question with each update pass: how are these boxes,
+    whose wake on its target it is checking, doing on it? Box namespaces
+    and a short digest only."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    image: str = Field(pattern=r"^[0-9a-f]{12}$")
+    check: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
+        default_factory=list, max_length=20_000
+    )
+    # Canaries to wake, from an operator that still had them: taken and
+    # ignored (there are no canary boxes now).
+    wake: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
+        default_factory=list, max_length=50
+    )
+    # How many times its rollout to this target has been held and resumed:
+    # Core keeps it, and a new one starts every box's turn and notice again.
+    generation: int | None = Field(default=None, ge=0, le=1_000_000)
+    # Its target's urgency (`rollout.urgency`): Core keeps it with the target,
+    # unless `HOSTED_BOX_UPDATE` names that target's urgency itself.
+    urgency: Literal["critical", "high", "low"] | None = None
+    # Its configured canaries, from an operator that still had them: taken
+    # and ignored.
+    canaries: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
+        default_factory=list, max_length=50
+    )
+
+
+class RolloutHealthAnswer(BaseModel):
+    image: str
+    # The generation Core now holds for this target, echoed.
+    generation: int | None = None
+    # Ready on the image, its controllers connected since its last start,
+    # and no container restart since (`box_updates.runs_healthy`).
+    healthy: list[str]
+    # Boxes Core knows that aren't. One in neither list Core can't say for.
+    not_healthy: list[str]
+    # Those whose last run before the move went well (Core stopped them for
+    # this update while healthy). None when Core can't say (no keyed-id
+    # key): then every failure counts, as with a Core from before.
+    ran_before: list[str] | None = None
+    # Those that never came up before this start: their failed wakes don't
+    # count. A box in neither list is unknown, and its failure counts.
+    never_ran: list[str] | None = None
+    # Each known box asked about's owner, by keyed id: at most one failed
+    # wake per owner counts towards a stop. None when Core can't say.
+    owners: dict[str, str] | None = None
+    # Boxes whose wake Core holds because they're behind on a critical
+    # update: the operator moves these first, then Core wakes them.
+    move_first: list[str] = []
 
 
 class StepReport(BaseModel):
@@ -343,6 +403,50 @@ async def claim(
         if found is not None or time.monotonic() >= deadline:
             return found if found is not None else Response(status_code=204)
         await asyncio.sleep(_POLL_S)
+
+
+@router.post("/rollout/health")
+async def rollout_health(
+    session: Annotated[AsyncSession, Depends(provisioner_session)],
+    body: RolloutHealthRequest,
+) -> RolloutHealthAnswer:
+    """How the boxes the operator's update pass is checking are doing on its
+    target (`box_updates.box_health`). Without the keyed-id key Core can't
+    name a box's namespace, and says nothing of any (the operator then goes
+    on the boxes' readiness alone, as with a Core from before)."""
+    key = process_keyed_id_key()
+    if key is None:
+        return RolloutHealthAnswer(image=body.image, healthy=[], not_healthy=[])
+    now = datetime.now(UTC)
+    kept: int | None = body.generation
+    if body.generation is not None:
+        kept = await hosted_pool_store.record_rollout_generation(
+            session, body.image, body.generation
+        )
+    if body.urgency is not None:
+        await record_target(
+            session,
+            image=f"sha256:{body.image}",
+            severity=body.urgency,
+            published_at=now,
+            source="operator",
+            now=now,
+        )
+    # One read of the fleet for every namespace asked about.
+    machines = await box_namespaces(session, key, frozenset(body.check))
+    health = await box_health(session, key, body.image, machines, now)
+    first = await held_namespaces(session, key)
+    await session.commit()
+    return RolloutHealthAnswer(
+        image=body.image,
+        healthy=health.healthy,
+        not_healthy=health.not_healthy,
+        ran_before=health.ran_before,
+        never_ran=health.never_ran,
+        owners=health.owners,
+        generation=kept if kept is not None else body.generation,
+        move_first=first,
+    )
 
 
 # The near-ceiling alert's two levels, as a share of the operator's ceiling.
@@ -656,7 +760,7 @@ async def pool_gone(
 
 _MACHINE_ID = PathParam(pattern=r"^[0-9a-f-]{36}$")
 # A box namespace of either shape: person-keyed or box-keyed, each a keyed id.
-_NAMESPACE = r"^agents-(user|box)-k[0-9]{1,3}-[0-9a-f]{16}$"
+_NAMESPACE = _NAMESPACE_RE
 
 
 class RemovalClaim(BaseModel):

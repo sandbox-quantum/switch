@@ -1820,6 +1820,13 @@
       ]
     },
     {
+      "route": "POST /gateway/hosted-provisioner/rollout/health",
+      "auth": "none",
+      "flags": [
+        "box_cluster"
+      ]
+    },
+    {
       "route": "POST /gateway/invitations/accept",
       "auth": "session",
       "flags": []

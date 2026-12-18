@@ -157,6 +157,11 @@ _AFTER_SEVENTEENTH = (
     "a4d8e2f19c3b",  # skill_blobs storage column for optional S3
     "e7a41c9d2b63",  # the index for clearing a deleted client from messages
     "b5d2e8f1c7a4",  # session activity description, tool, tokens and background
+    "0aeb97186e99",  # hosted_operator_reports.rollout_movable_seen_at
+    "100f586ab197",  # box_update_records.movable_at
+    "5c1e7a9d2b40",  # box update rollout generation
+    "8d3f6b2a1c57",  # box_update_targets
+    "fd59538d63a9",  # cloud_machines.wake_held_at
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

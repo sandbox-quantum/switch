@@ -2583,6 +2583,16 @@
         ]
       }
     },
+    "/hosted-provisioner/rollout/health": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
     "/invitations/accept": {
       "POST": {
         "has_request_body": true,
@@ -6734,5 +6744,5 @@
       }
     }
   },
-  "route_count": 459
+  "route_count": 460
 }

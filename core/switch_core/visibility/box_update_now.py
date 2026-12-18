@@ -5,14 +5,16 @@ target when the box is behind it, and an Update button for its owner
 (`POST /gateway/hosted-machines/{id}/update`). Only the box's owner may
 press it: decided here from the box's owner and the caller's session.
 
-**When it's offered.** Only once the operator's automatic rollout has passed
-its canaries, and never while it is paused, stopped or holding on its
-canaries, whatever the update's urgency: the operator says so in its claim
-report (`canaries_passed`, `blocked`) and only an operator that can carry out
-the move (`update` capability) offers it at all. Never where no canaries are
-configured (`canaries_configured`), even when the rollout itself goes ahead
-without them. Never for a box that is paused, suspended, stopped by an
-administrator, turned off or being moved.
+**When it's offered.** Whenever the operator's rollout has a target the box
+isn't on, from publication, whatever the update's urgency, and never while
+the rollout is paused or stopped: the operator says so in its claim report
+(`canaries_passed`, its word that it takes a press now, a name from when
+canary boxes had to prove the target first, and `blocked`), and only an
+operator that can carry out the move (`update` capability) offers it at all.
+No canary boxes are needed. An operator from before still says
+`canaries_passed` only once its canaries have proven the target, and Update
+waits for that with one of those. Never for a box that is paused,
+suspended, stopped by an administrator, turned off or being moved.
 
 **Two modes.** `when_idle` waits for the box's running turns to end, up to
 `WAIT_FOR_IDLE`; past it the request is `still_busy` until the person
@@ -27,7 +29,8 @@ starts later either. A reply nobody was warned about is never cut off.
 
 **A newer version meanwhile.** While a request waits, a newer target the
 rollout has opened to presses moves the request to it, keeping its mode; one
-still on its canaries ends it (`newer_testing`). Once the box is restarting
+an operator from before still holds on its canaries ends it
+(`newer_testing`). Once the box is restarting
 it finishes on the version it was pressed for (the operator is told which),
 and the newer one is offered after as usual.
 
@@ -186,7 +189,8 @@ IN_FLIGHT: tuple[State, ...] = ("restarting", "starting")
 #: and was moved back, `rollback_failed` it didn't start on the new version
 #: and couldn't be moved back, `stayed_busy` its agents were still replying
 #: `WAIT_AT_MOST` after the press, `newer_testing` a newer version came out
-#: while it waited and is still on its canaries, `move_unconfirmed` an asleep
+#: while it waited and an operator from before still holds it on its
+#: canaries, `move_unconfirmed` an asleep
 #: box the operator never answered for: it wakes on whichever allowed image
 #: it was left on.
 ERRORS = frozenset(
@@ -240,7 +244,7 @@ class Rollout:
     None when it hasn't reported one lately; whether a press is taken now;
     the release names it gave its images, by full digest; whether it is on
     hold (paused, or stopped on a box that didn't come ready); and whether
-    its target is still on its canaries."""
+    an operator from before still holds its target on its canaries."""
 
     target: str | None
     open: bool
@@ -262,10 +266,13 @@ async def read_rollout(session: AsyncSession, now: datetime) -> Rollout:
     names = rollout.get("image_names")
     blocked = set(rollout.get("blocked") or [])
     on_hold = bool(blocked & ROLLOUT_HELD)
-    # Canaries configured, said in so many words: an operator that doesn't
-    # say (one from before) never has Update offered.
-    canaries = rollout.get("canaries_configured") is True
-    passed = canaries and rollout.get("canaries_passed") is True
+    # The operator's word that it takes a press now. Canary boxes are no longer
+    # needed: `canaries_configured` is no longer read. An operator from before
+    # says it only once its canaries have proven the target, and doesn't say
+    # at all if older still (then Update is never offered).
+    passed = rollout.get("canaries_passed") is True
+    # Still on its canaries: only an operator from before has that stage.
+    testing = rollout.get("stage") == "canary" or "waiting_on_canaries" in blocked
     is_open = (
         "update" in (report.capabilities or [])
         and passed
@@ -280,7 +287,7 @@ async def read_rollout(session: AsyncSession, now: datetime) -> Rollout:
             if isinstance(digest, str) and isinstance(name, str)
         },
         on_hold,
-        canaries and not on_hold and not is_open,
+        testing and not on_hold and not is_open,
         report.seen_at,
     )
 
@@ -315,6 +322,20 @@ def running_image(machine: CloudMachine) -> str | None:
 def _runs(machine: CloudMachine, target: str) -> bool:
     image = running_image(machine)
     return image is not None and image.startswith(target)
+
+
+async def _moved_by_the_rollout(
+    session: AsyncSession,
+    machine: CloudMachine,
+    request: BoxUpdateRequest,
+    now: datetime,
+) -> bool:
+    """Whether a box pressed forward already runs the version pressed for, or
+    the rollout's newer target: the automatic rollout moved it meanwhile."""
+    if _runs(machine, request.target_image):
+        return True
+    newer = (await read_rollout(session, now)).target
+    return newer is not None and _runs(machine, newer)
 
 
 async def _migrating(session: AsyncSession, machine_id: str) -> bool:
@@ -1226,6 +1247,19 @@ async def _step(
         held_too_long = (
             request.wake_held_at is not None and now - request.wake_held_at > WAKE_HOLD
         )
+        if (
+            request.action_id is None
+            and woken
+            and request.phase == "forward"
+            and await _moved_by_the_rollout(session, machine, request, now)
+        ):
+            # The automatic rollout moved it while it slept for the press (and
+            # Core woke it on the new version): the same start check as a box
+            # moved for the press, never a failed update.
+            request.state = "starting"
+            request.woken_at = now
+            request.updated_at = now
+            return False
         if request.action_id is None:
             if held_too_long:
                 # A message has waited its longest: the box wakes where it was.
