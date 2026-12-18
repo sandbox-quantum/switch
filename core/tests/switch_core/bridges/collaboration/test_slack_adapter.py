@@ -779,9 +779,11 @@ class _RefusingWebClient(_FakeWebClient):
 )
 def test_a_card_or_system_message_slack_refuses_raises_for_the_caller(
     send: Any,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Cards and system messages go through the same retry as an agent's
     message, which only sees a refusal that is raised."""
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
     adapter = _adapter()
     adapter._web_client = _RefusingWebClient("ratelimited")  # type: ignore[assignment]
 

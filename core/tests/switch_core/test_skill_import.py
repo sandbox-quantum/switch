@@ -472,7 +472,7 @@ async def test_queued_import_cancellation_does_not_leak_slots() -> None:
 
     loop = asyncio.get_running_loop()
     blocker = threading.Event()
-    started = threading.Event()
+    started = asyncio.Event()
     max_slots = DEFAULT_SKILL_LIMITS.max_concurrent_imports
 
     # Single-worker executor so all 4 tasks queue behind one running blocker.
@@ -482,11 +482,11 @@ async def test_queued_import_cancellation_does_not_leak_slots() -> None:
     try:
 
         def _hold() -> None:
-            started.set()
+            loop.call_soon_threadsafe(started.set)
             blocker.wait(timeout=5)
 
         hold_fut = loop.run_in_executor(None, _hold)
-        await asyncio.to_thread(started.wait, 5.0)
+        await asyncio.wait_for(started.wait(), timeout=5.0)
 
         tasks = []
         for i in range(max_slots):
