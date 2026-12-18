@@ -30,6 +30,7 @@ import {
   type AgentProviderId,
   providerDisplayName,
   providerSupportOn,
+  providerSupportOnMachine,
 } from '@shared/core/providers/agent-provider-registry';
 import { autoSelectedAgentType } from './agent-type-auto-selection';
 import { GiveMachineLogin, machineLoginKinds } from './give-machine-login';
@@ -90,12 +91,12 @@ export function MachineProviderPicker({
     (provider: AgentProviderId): readonly ModelProvider[] => {
       if (!modelLogins || !listed.data) return [];
       return fittingBoxLogins(
-        providerSupportOn(provider, flags),
+        providerSupportOnMachine(machine, provider, flags),
         boxModelLogins(listed.data),
         ownLogins(listed.data).includes(provider)
       );
     },
-    [modelLogins, listed.data, flags]
+    [modelLogins, listed.data, flags, machine]
   );
   // What the machine reported of a provider: the box model login it runs on, past one refused.
   const reportFor = (provider: AgentProviderId): BoxLoginReport | null => {

@@ -379,12 +379,16 @@ export const ANTIGRAVITY_SUPPORT: ProviderSupport = {
   modelKey: null,
   localSignIn: true,
   browserSignIn: { account: 'Google' },
+  // On a box its Google sign-in is kept in the agents' home, while a Vertex
+  // AI login (its own, or the box's model login) is fronted by the gateway:
+  // agy runs in its enterprise gateway mode (`antigravity/gateway.ts`).
   box: {
     login: 'kept',
+    loginModes: { vertex: 'gateway' },
     browserSignIn: true,
-    loginKinds: [],
+    loginKinds: ['vertex'],
     signInProxyHost: 'oauth2.googleapis.com',
-    modelProviders: [],
+    modelProviders: ['vertex'],
   },
 };
 

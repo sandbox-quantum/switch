@@ -15,6 +15,7 @@ import { ChosenBoxLoginRefused, ProviderStatuses } from '../status';
 import { FakeLocator, FakeRuntime } from '../testing/fake-runtime';
 import { BoxModelLogins, givenLoginFromBoxModelLogin } from './box-model-logins';
 import { ChatgptTokenCache } from './chatgpt-tokens';
+import { frontable } from './controller-box';
 import { resolveGateway } from './gateway-agents';
 import { gatewayPlanFor, VertexTokenCache } from './gateway-logins';
 import { ProviderGateway } from './provider-gateway';
@@ -56,6 +57,7 @@ describe('which box model logins a provider can use', () => {
     expect(boxModelProvidersFor('goose')).not.toContain('vertex');
     expect(boxModelProvidersFor('junie')).toContain('vertex');
     expect(boxModelProvidersFor('cline')).not.toContain('vertex');
+    expect(boxModelProvidersFor('antigravity')).toEqual(['vertex']);
     // A provider whose login the box keeps itself, or that takes no model key there.
     expect(boxModelProvidersFor('cursor')).toEqual([]);
     expect(boxModelProvidersFor('codex')).toEqual([]);
@@ -114,6 +116,23 @@ describe('a box model login as a provider signs in with it', () => {
       region: 'eu-central-1',
       model: 'eu.anthropic.claude-sonnet-5',
     });
+  });
+
+  it('is Antigravity’s own Vertex AI login, and none for another model provider', () => {
+    const vertex = givenLoginFromBoxModelLogin('antigravity', boxLogin('vertex', {}, '2'))!;
+    expect(vertex).toMatchObject({
+      provider: 'antigravity',
+      kind: 'vertex',
+      revision: 'model:vertex#2',
+      boxModelLogin: 'vertex',
+    });
+    expect(parseVertexLogin(vertex.credential)).toMatchObject({
+      project: 'example-project',
+      region: 'europe-west1',
+      credentials: JSON.parse(SERVICE_ACCOUNT),
+    });
+    expect(givenLoginFromBoxModelLogin('antigravity', boxLogin('anthropic'))).toBeNull();
+    expect(givenLoginFromBoxModelLogin('antigravity', boxLogin('google'))).toBeNull();
   });
 
   it('is none for a model provider the provider can’t use', () => {
@@ -520,6 +539,108 @@ describe('a provider signing in with the box’s model login', () => {
     expect(signedOut.auth).not.toBe('ok');
     expect(signedOut.box_model_login).toBeUndefined();
     expect(await providers.givenLogin('goose')).toBeNull();
+  });
+});
+
+describe('Antigravity on the box’s Vertex AI login', () => {
+  const keys = generateSealingKeyPair();
+  let answers: Map<string, SealedLoginResponse>;
+
+  function giveBoxVertex(region: string) {
+    answers.set('model:vertex', {
+      provider: 'model:vertex',
+      revision: 1,
+      sealed: sealProviderLogin({
+        publicKey: keys.publicKey,
+        controllerId: 'controller-1',
+        provider: 'model:vertex',
+        login: {
+          kind: 'model-key',
+          credential: modelKeyLoginCredential({
+            provider: 'vertex',
+            key: SERVICE_ACCOUNT,
+            project: 'example-project',
+            region,
+          }),
+        },
+      }),
+    });
+  }
+
+  /** The box's statuses, Antigravity's own check (its kept Google sign-in) answering `own`. */
+  function statuses(own: 'authenticated' | 'unauthenticated') {
+    const runtime = new FakeRuntime();
+    runtime.readiness =
+      own === 'authenticated'
+        ? { status: 'authenticated', message: 'Signed in to Antigravity.', models: [] }
+        : { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+    const sealed = new SealedLogins({
+      client: { sealedLogin: async (id) => answers.get(id) ?? null },
+      keys,
+      controllerId: 'controller-1',
+    });
+    const caches = {
+      vertex: new VertexTokenCache(),
+      chatgpt: new ChatgptTokenCache(() => {
+        throw new Error('no ChatGPT sign-in here');
+      }),
+    };
+    return new ProviderStatuses({
+      providers: ['antigravity'],
+      box: true,
+      locator: new FakeLocator(),
+      runtime,
+      sealed,
+      boxModelLogins: new BoxModelLogins({
+        fetch: (id) => sealed.fetchModelLogin(id),
+        enabled: () => true,
+        now: () => NOW,
+        ttlMs: 0,
+      }),
+      usable: (login) => frontable(login, caches),
+      probeCwd: '/tmp',
+      now: () => NOW,
+      log: silentLogger,
+      onChange: () => {},
+    });
+  }
+
+  beforeEach(() => {
+    answers = new Map();
+  });
+
+  it('signs Antigravity in with no login of its own, at global', async () => {
+    giveBoxVertex('global');
+    const providers = statuses('unauthenticated');
+    expect(await providers.check('antigravity', { verify: true })).toMatchObject({
+      auth: 'ok',
+      auth_source: 'sealed',
+      box_model_login: 'vertex',
+    });
+    expect(await providers.givenLogin('antigravity')).toMatchObject({
+      kind: 'vertex',
+      boxModelLogin: 'vertex',
+    });
+  });
+
+  it('never takes a Google-signed-in Antigravity off its sign-in', async () => {
+    giveBoxVertex('global');
+    const providers = statuses('authenticated');
+    const status = await providers.check('antigravity', { verify: true });
+    expect(status).toMatchObject({ auth: 'ok', auth_source: 'local' });
+    expect(status.box_model_login).toBeUndefined();
+    expect(await providers.givenLogin('antigravity')).toBeNull();
+  });
+
+  it('says why a login outside global does not sign it in', async () => {
+    giveBoxVertex('us-east5');
+    const providers = statuses('unauthenticated');
+    const status = await providers.check('antigravity', { verify: true });
+    expect(status).toMatchObject({ auth: 'missing', box_model_login: 'vertex' });
+    expect(status.auth_problem).toBe(
+      "The box's Vertex AI login didn't work: Antigravity on Switch Cloud runs on Vertex AI only at location global. Give it a Vertex AI login at global, or sign it in with Google."
+    );
+    expect(await providers.givenLogin('antigravity')).toBeNull();
   });
 });
 

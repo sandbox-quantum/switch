@@ -2,6 +2,7 @@ import type { SetupStageState } from '../components/setup-checklist';
 import type { BrowserSignInState } from '../contracts/machine-logins';
 import type { ModelKeySupport } from './model-key-login';
 import {
+  fixedVertexRegion,
   type LoginKindOption,
   keptOffCloud,
   type MachineProviderOption,
@@ -59,6 +60,8 @@ export type ProviderChoice = {
   account: string;
   /** How it takes a model provider key on the machine (`modelKeyOn`), where `logins` offers one; else null. */
   modelKey: ModelKeySupport | null;
+  /** The one region its Vertex AI login may name on the machine, and why (`fixedVertexRegion`); else null. */
+  vertexRegion: { region: string; why: string } | null;
 };
 
 /**
@@ -94,6 +97,7 @@ export function providerChoices(input: {
       browserNote,
       account: browserSignInAccount(support, name),
       modelKey: modelKeyOn(support, cloud),
+      vertexRegion: fixedVertexRegion(id, cloud),
     };
     if (ready)
       return {

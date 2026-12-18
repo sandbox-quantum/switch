@@ -12,12 +12,17 @@ export type AgentMachineRowsProps = {
   cloud: boolean;
   onDirectoryChange?: (value: string) => void;
   onIsolationChange?: (value: 'shared' | 'isolated') => void;
-  onChangeDevice?: () => void;
+  /** Opens the wizard that changes the device and the AI provider together. */
+  onChangePlacement?: () => void;
+  /** The AI provider it runs with, by name; absent where the page shows none. */
+  providerName?: string;
+  /** The provider's icon, shown before its name. */
+  providerIcon?: ReactNode;
   directorySelector?: ReactNode;
 };
 
 /**
- * Device, directory, and isolation rows for a managed agent's settings.
+ * Device and AI provider, directory, and isolation rows for a managed agent's settings.
  * When editing, provide onChange handlers; in read-only mode, omit them.
  */
 export function AgentMachineRows({
@@ -28,22 +33,48 @@ export function AgentMachineRows({
   cloud,
   onDirectoryChange,
   onIsolationChange,
-  onChangeDevice,
+  onChangePlacement,
+  providerName,
+  providerIcon,
   directorySelector,
   machineWord,
 }: AgentMachineRowsProps & { machineWord: 'machine' | 'device' }) {
-  const deviceName = machineName ?? 'no device';
-  const deviceLabel = thisComputer ? `${machineName} (this computer)` : deviceName;
+  const where = machineName ? (thisComputer ? 'this computer' : machineName) : null;
 
   return (
     <>
       <SettingRow
-        title="Device"
-        info={null}
-        description={machineName ? `Runs on ${deviceLabel}.` : 'Runs on no device.'}
+        title="Device and AI provider"
+        info={{
+          label: 'More info about the device and AI provider',
+          content:
+            `The ${machineWord} the agent runs on, and the agent CLI it runs with there. ` +
+            'Changing the provider restarts the agent with the new one and starts its ' +
+            "conversations afresh; its model and the old provider's settings go back to the " +
+            "new provider's defaults.",
+        }}
+        description={
+          providerName !== undefined ? (
+            <span className="inline-flex flex-wrap items-center gap-1.5">
+              {providerIcon}
+              <span>
+                {providerName} {where ? `running on ${where}` : 'on no device'}
+              </span>
+            </span>
+          ) : where ? (
+            `Runs on ${where}.`
+          ) : (
+            'Runs on no device.'
+          )
+        }
         control={
-          onChangeDevice ? (
-            <Button variant="outline" size="sm" onClick={onChangeDevice}>
+          onChangePlacement ? (
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label="Change device or AI provider…"
+              onClick={onChangePlacement}
+            >
               Change…
             </Button>
           ) : null

@@ -305,7 +305,9 @@ class TestANewProvider:
         self, new_provider: AgentProvider
     ) -> None:
         spec, options, metadata = _known_agent_registration(
-            DefinitionV1(provider="newcli", directory="/w"), None
+            DefinitionV1(provider="newcli", directory="/w"),
+            None,
+            provider_changed=False,
         )
         assert spec.provider is new_provider
         assert metadata == {

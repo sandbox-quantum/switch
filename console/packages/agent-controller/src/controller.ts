@@ -3,9 +3,11 @@ import {
   type AgentStreamDeps,
   isSafeId,
   type DeviceConsentNeed,
+  modelProviderLabel,
   type OpenAgentStream,
   openAgentSecret,
   type ProviderReadiness,
+  providerName,
   type SealedLogin,
   type SecretScope,
 } from '@switch-console/agent-providers';
@@ -996,6 +998,16 @@ export async function runController(
           ...(boxed
             ? {
                 signOut: async (provider: Provider) => {
+                  // On the box's model login it keeps no sign-in, so a sign-out
+                  // (an older Console's Remove on its row) would change nothing.
+                  const using = await providers.givenLogin(provider);
+                  if (using?.boxModelLogin)
+                    return {
+                      problem: {
+                        code: 'provider_login_missing',
+                        message: `${providerName(provider)} keeps no sign-in on this box: it runs on the box's ${modelProviderLabel(using.boxModelLogin)} login, which is removed under Model logins.`,
+                      },
+                    };
                   const problem = await boxed.forgetKeptLogin(provider);
                   if (problem) return { problem };
                   // The CLI has no login now: checked for real, and agents move off it.

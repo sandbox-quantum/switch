@@ -7,6 +7,7 @@ import {
   boxLoginRemoval,
   boxLoginRemovalDescription,
   boxLoginTakeover,
+  boxModelLoginNote,
   boxModelLogins,
   boxModelLoginsOffered,
   boxModelLoginSupport,
@@ -20,6 +21,7 @@ import {
 } from './box-model-logins';
 import type { ModelProvider } from './model-key-login';
 import { noProviderSupport, type ProviderSupport } from './provider-catalogue';
+import { registeredSupport } from './registered-provider-support.testing';
 
 function onCloud(id: string, modelProviders: ModelProvider[]): ProviderSupport {
   return {
@@ -213,5 +215,17 @@ describe('box model logins', () => {
       signedOut: ['Claude Code'],
       moved: [{ name: 'Cline', to: 'amazon-bedrock' }],
     });
+  });
+});
+
+describe('the box model login form’s note', () => {
+  it('says Antigravity uses a box Vertex AI login only at global, where it uses one', () => {
+    const antigravity = registeredSupport('antigravity');
+    expect(boxModelLoginNote([goose, antigravity])).toBe(
+      "Antigravity on Switch Cloud runs on Vertex AI at location global only, where Google serves its Gemini models. It doesn't use a Vertex AI login in any other region."
+    );
+    const notOnVertex = { ...antigravity, cloud: { ...antigravity.cloud!, modelProviders: [] } };
+    expect(boxModelLoginNote([goose, notOnVertex])).toBeNull();
+    expect(boxModelLoginNote([onCloud('claude', ['vertex'])])).toBeNull();
   });
 });

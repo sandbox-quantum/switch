@@ -1,4 +1,5 @@
 import {
+  cloudSupportOn,
   noProviderSupport,
   type ProviderSupport,
   supportWithFlag,
@@ -178,6 +179,21 @@ export function providerSupportOn(id: string, flags: FeatureFlags): ProviderSupp
   return isValidProviderId(id) && !providerOffered(id, flags)
     ? noProviderSupport(id)
     : supportWithFlag(providerSupport(id), flags.additional_agent_providers);
+}
+
+/**
+ * What Switch can do for `id` on `machine`: as on its server
+ * (`providerSupportOn`), less what the machine's controller cannot run yet
+ * (`cloudSupportOn`).
+ */
+export function providerSupportOnMachine(
+  machine: { antigravityVertex?: boolean | null },
+  id: string,
+  flags: FeatureFlags
+): ProviderSupport {
+  return cloudSupportOn(providerSupportOn(id, flags), {
+    antigravityVertex: machine.antigravityVertex,
+  });
 }
 
 export function providerSupportsAutoMode(id: string): boolean {

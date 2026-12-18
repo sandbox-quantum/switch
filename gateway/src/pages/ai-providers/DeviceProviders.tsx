@@ -18,6 +18,7 @@ import {
   boxLoginTakeover,
   boxModelLogins,
   boxModelLoginsOffered,
+  boxModelLoginNote,
   boxModelProviders,
   fittingBoxLogins,
   modelLoginId,
@@ -27,6 +28,8 @@ import { browserSignInAccount } from "@switch-console/chat-ui/model/buddy-setup"
 import {
   browserSignInKind,
   browserSignInOffer,
+  cloudSupportOn,
+  fixedVertexRegion,
   keptOnCloudDevice,
   modelKeyOn,
   type ProviderSupport,
@@ -143,7 +146,8 @@ export function providerRows(
   return (device.status?.providers ?? []).map((report) => {
     const can = support(report.provider);
     // Cursor's or Antigravity's sign-in a cloud device keeps itself: removed by signing it out there.
-    const keptOnDevice = cloud && keptOnCloudDevice(can) && report.auth === "ok";
+    // Not a box model login it runs on, which signing out there leaves in place.
+    const keptOnDevice = cloud && keptOnCloudDevice(can) && report.auth === "ok" && report.auth_source === "local";
     // The box login the device reported it runs on, past one it refused; the first that fits until it has.
     const boxLogin = cloud
       ? boxLoginInUse(fittingBoxLogins(can, boxLogins, given.includes(report.provider)), null, boxLoginReport(report))
@@ -181,11 +185,13 @@ export function providerRows(
         Boolean(device.public_key) &&
         (browserSignInOffer(can, cloud, device.browser_sign_in).kind !== null ||
           providerLoginKinds(can, false, cloud).length > 0),
+      givesOwnLogin: onBoxLogin,
       // Not installed too: a CLI installed since is found at once rather than at the next check.
       canRecheck: true,
       canRemove: given.includes(report.provider) || (report.installed && keptOnDevice),
       // Its own login removed, a box login that fits takes over.
       takeover: cloud ? boxLoginTakeover(can, boxLogins) : null,
+      removesGivenOnly: given.includes(report.provider) && keptOnDevice,
     };
   });
 }
@@ -277,9 +283,10 @@ export function DeviceLoginForm({
   /** Awaited before anything is sent to the device: Switch Cloud stopped is started first, after asking. */
   ready: () => Promise<void>;
 }) {
-  const { kind: browser, note: browserNote } = browserSignInOffer(support, device.kind === "ec2", device.browser_sign_in);
+  const here = cloudSupportOn(support, { antigravityVertex: device.antigravity_vertex });
+  const { kind: browser, note: browserNote } = browserSignInOffer(here, device.kind === "ec2", device.browser_sign_in);
   // A cloud box takes only the pasted logins its provider gateway fronts (Codex: an OpenAI API key).
-  const pasted = providerLoginKinds(support, false, device.kind === "ec2");
+  const pasted = providerLoginKinds(here, false, device.kind === "ec2");
   if (!browser && pasted.length === 0) return null;
   const name = deviceName(device);
   return (
@@ -287,9 +294,10 @@ export function DeviceLoginForm({
       machineName={name}
       provider={provider}
       providerName={providerName}
-      account={browserSignInAccount(support, providerName)}
+      account={browserSignInAccount(here, providerName)}
       kinds={browser ? [browser, ...pasted] : pasted}
-      modelKey={modelKeyOn(support, device.kind === "ec2")}
+      modelKey={modelKeyOn(here, device.kind === "ec2")}
+      vertexRegion={fixedVertexRegion(provider, device.kind === "ec2")}
       thisComputer={false}
       browser={browser ? readyFirst(browserSignInHost(device, provider), ready) : null}
       browserNote={browserNote}
@@ -337,6 +345,9 @@ export function DeviceProviders({
   offered?: readonly string[];
 }) {
   const name = deviceName(device);
+  // What this device can do for each provider, as its controller reported.
+  const supportHere = (provider: string) =>
+    cloudSupportOn(support(provider), { antigravityVertex: device.antigravity_vertex });
   // Read with the devices, so a login given or removed shows here at the next read.
   const listed = useQuery({
     queryKey: [...PROVIDERS_KEY, "given-logins", device.id],
@@ -385,7 +396,7 @@ export function DeviceProviders({
     <div className={SHARED_UI_CLASS}>
       <MachineProvidersTable
         machineName={name}
-        rows={providerRows(device, label, support, given, signedInWarnings, boxLogins)}
+        rows={providerRows(device, label, supportHere, given, signedInWarnings, boxLogins)}
         host={host}
         access={access}
       />
@@ -395,7 +406,7 @@ export function DeviceProviders({
           logins={listed.data && boxLogins}
           error={listed.error}
           label={label}
-          support={support}
+          support={supportHere}
           given={given}
           offered={offered}
           access={access}
@@ -462,6 +473,7 @@ function DeviceModelLogins({
         <GiveBoxModelLogin
           machineName={name}
           modelProviders={modelProviders}
+          note={boxModelLoginNote(candidates.map((candidate) => candidate.support))}
           queryKey={PROVIDERS_KEY}
           give={async (login) => {
             await ready();

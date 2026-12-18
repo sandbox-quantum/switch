@@ -69,10 +69,12 @@
     },
     "cloud": {
       "login": "kept",
-      "login_modes": {},
+      "login_modes": {
+        "vertex": "gateway"
+      },
       "browser_sign_in": true,
-      "login_kinds": [],
-      "model_providers": [],
+      "login_kinds": ["vertex"],
+      "model_providers": ["vertex"],
       "sign_in_proxy_host": "oauth2.googleapis.com"
     },
     "local_sign_in": true,

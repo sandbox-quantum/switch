@@ -5,7 +5,7 @@ import {
   type ModelProvider,
   modelProviderLabel,
 } from './model-key-login';
-import type { ProviderSupport } from './provider-catalogue';
+import { fixedVertexRegion, type ProviderSupport } from './provider-catalogue';
 
 /**
  * Box model logins: a model provider's login given once to a Switch Cloud
@@ -86,6 +86,20 @@ export function boxModelLoginsOffered(machine: {
 export function boxModelProviders(supports: readonly ProviderSupport[]): ModelProvider[] {
   const used = new Set(supports.flatMap((support) => support.cloud?.modelProviders ?? []));
   return MODEL_PROVIDERS.filter((provider) => used.has(provider));
+}
+
+/**
+ * What the box model login form adds to its hint for the providers on a box
+ * (`supports`): that one using a Vertex AI login only in one region
+ * (`fixedVertexRegion`) won't use the box's in another. Null where none does.
+ */
+export function boxModelLoginNote(supports: readonly ProviderSupport[]): string | null {
+  for (const support of supports) {
+    if (!support.cloud?.modelProviders.includes('vertex')) continue;
+    const fixed = fixedVertexRegion(support.id, true);
+    if (fixed) return `${fixed.why} It doesn't use a Vertex AI login in any other region.`;
+  }
+  return null;
 }
 
 /**

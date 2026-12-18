@@ -117,6 +117,21 @@ describe('the providers to pick for switch-buddy on a cloud box', () => {
     expect(tags(list)).toEqual(['kiro: Not installed on Mac mini (disabled)']);
   });
 
+  it('holds Antigravity’s Vertex AI login to global on a cloud box alone', () => {
+    const antigravity = (cloud: boolean) =>
+      providerChoices({
+        options: machineProviderOptions([{ id: 'antigravity', name: 'Antigravity' }], [], true),
+        deviceName: 'Switch Cloud',
+        cloud,
+        started: true,
+        logins: () => ({ kinds: [{ value: 'vertex', label: 'Vertex AI' }], browserNote: null }),
+        support: registeredSupport,
+      })[0]!.vertexRegion;
+    expect(antigravity(true)?.region).toBe('global');
+    expect(antigravity(false)).toBeNull();
+    expect(choices([], { settled: false, started: false })[0]!.vertexRegion).toBeNull();
+  });
+
   it('cannot pick one with no login to give from here', () => {
     expect(tags(choices([], { settled: false, started: false, logins: [] }))[0]).toBe(
       'claude: Sign in to it on Switch Cloud itself (disabled)'

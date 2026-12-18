@@ -716,7 +716,7 @@ class TestManagedAgents:
         assert refreshed.metadata_["known_agent_type"] == "claude-code"
         assert refreshed.integration_profile["connection_model"] == "auto_session"
 
-    async def test_adopting_an_agent_of_another_known_type_is_refused(
+    async def test_changing_provider_registers_the_new_known_type(
         self, harness: Harness
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
@@ -730,8 +730,13 @@ class TestManagedAgents:
                 json={"definition": definition("codex")},
                 cookies=cookies_for(owner),
             )
-        assert response.status_code == 409
-        assert response.json()["error"]["code"] == "validation_error"
+        assert response.status_code == 200, response.text
+        async with harness.session_factory() as session:
+            agent = await AgentStore().get(session, agent_id)
+        assert agent is not None
+        assert agent.metadata_["known_agent_type"] == (
+            agent_provider("codex").known_agent_type
+        )
 
     async def test_unmanaging_keeps_the_agent(self, harness: Harness) -> None:
         owner = await add_member(harness.session_factory, "ada")

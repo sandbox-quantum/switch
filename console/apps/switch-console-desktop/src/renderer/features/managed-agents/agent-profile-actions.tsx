@@ -10,7 +10,7 @@ import { useManagedAgentActions } from './use-managed-agent-actions';
  */
 export function AgentProfileActions({ agent }: { agent: ManagedAgentView }) {
   const { busy, setDesiredState } = useManagedAgentActions(agent);
-  const showMoveModal = useShowModal('moveAgentModal');
+  const showPlacement = useShowModal('agentPlacementModal');
   return (
     <SharedAgentProfileActions
       desiredState={agent.desiredState}
@@ -18,7 +18,7 @@ export function AgentProfileActions({ agent }: { agent: ManagedAgentView }) {
       onToggleState={() =>
         void setDesiredState(agent.desiredState === 'running' ? 'stopped' : 'running')
       }
-      onMove={() => showMoveModal({ agent })}
+      onMove={() => showPlacement({ agent })}
     />
   );
 }

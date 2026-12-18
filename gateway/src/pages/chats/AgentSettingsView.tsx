@@ -55,6 +55,7 @@ import { agentsClient } from "../../data/useManagedAgent";
 import AgentAddressingSetting from "../agents/AgentAddressingSetting";
 import AgentConnectorsTab from "../agents/AgentConnectorsTab";
 import { providerReport, useOwnDevices } from "../ai-providers/DeviceProviders";
+import { ProviderIcon } from "../get-started/ProviderIcon";
 
 const serverId = "web";
 
@@ -208,7 +209,7 @@ export function AgentSettingsView({
   managedAgent,
   runForOwner,
   onManagedChanged,
-  onMove,
+  onChangePlacement,
 }: {
   agentId: string;
   /** The definition Switch runs it with, when the person owns it and Switch runs it; null otherwise. */
@@ -217,8 +218,8 @@ export function AgentSettingsView({
    * admin sees it among the workspace's managed agents; null otherwise. */
   runForOwner: WorkspaceManagedAgent | null;
   onManagedChanged: () => Promise<unknown>;
-  /** Opens the move dialog; null where the agent cannot be moved from here. */
-  onMove: (() => void) | null;
+  /** Opens the device and AI provider wizard; null where neither can be changed from here. */
+  onChangePlacement: (() => void) | null;
 }) {
   const agentQuery = useQuery({
     queryKey: ["agent-settings", agentId],
@@ -252,7 +253,7 @@ export function AgentSettingsView({
       runForOwner={runForOwner}
       refetchAgent={agentQuery.refetch}
       onManagedChanged={onManagedChanged}
-      onMove={onMove}
+      onChangePlacement={onChangePlacement}
     />
   );
 }
@@ -263,14 +264,14 @@ function AgentSettings({
   runForOwner,
   refetchAgent,
   onManagedChanged,
-  onMove,
+  onChangePlacement,
 }: {
   agent: AgentDetail;
   managed: ManagedAgentView | null;
   runForOwner: WorkspaceManagedAgent | null;
   refetchAgent: () => Promise<unknown>;
   onManagedChanged: () => Promise<unknown>;
-  onMove: (() => void) | null;
+  onChangePlacement: (() => void) | null;
 }) {
   const navigate = useNavigate();
   const { capabilities, user } = useAuth();
@@ -506,7 +507,9 @@ function AgentSettings({
             cloud: onCloud,
             onDirectoryChange: (value) => setValue("directory", value),
             onIsolationChange: (value) => setValue("isolation", value),
-            onChangeDevice: onMove ?? undefined,
+            onChangePlacement: onChangePlacement ?? undefined,
+            providerName: providerName ?? undefined,
+            providerIcon: providerId ? <ProviderIcon provider={providerId} size={16} /> : undefined,
           }
         }
         advanced={

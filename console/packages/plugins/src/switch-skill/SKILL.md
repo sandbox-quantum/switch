@@ -1451,8 +1451,11 @@ machines are invisible to you.
 its own list: a key the provider does not have, a value of the wrong type, or
 a select value not among its options is refused, naming the setting. Leave a
 setting out to leave it unset; never send `null`, `""` or `[]`. Changing
-`provider` with settings the new one does not take is refused too: pass its
-own `advanced_config` (or `{}`) with it.
+`provider` resets what belonged to the old one, unless you set it in the same
+call: the model goes back to the new provider's default, its advanced settings
+are cleared, auto mode takes the new provider's default, and the model and
+advanced settings it had in each room are cleared (room instructions stay).
+The agent restarts and starts its conversations afresh; room history stays.
 
 **It takes a capability your owner grants.** All four tools need "can manage
 agents", which is off for every agent until its owner turns it on, on the

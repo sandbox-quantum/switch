@@ -1,4 +1,6 @@
 import type * as fs from 'node:fs/promises';
+import { createServer, type IncomingHttpHeaders, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { elicitationAnswer, elicitationQuestions } from '../acp/elicitation';
 import { FakeAppServer } from '../codex/fake-app-server';
@@ -76,8 +78,13 @@ vi.mock('node:child_process', () => ({
     return server;
   },
 }));
-const { ANTIGRAVITY_VERTEX_NO_MODELS, antigravityAcp, createAntigravityAdapter } =
-  await import('./antigravity-adapter');
+const {
+  ANTIGRAVITY_GATEWAY_MODEL_GONE,
+  ANTIGRAVITY_VERTEX_NO_MODELS,
+  antigravityAcp,
+  createAntigravityAdapter,
+} = await import('./antigravity-adapter');
+const { antigravityGatewayEnvironment } = await import('./gateway');
 beforeEach(() => {
   servers.length = 0;
   spawned.length = 0;
@@ -916,14 +923,172 @@ it('starts a session agy offered no models when no model was asked for', async (
 it('explains agy’s own words for a model list Google refused', () => {
   expect(
     antigravityAcp.explainFailure!(
-      'Failed to send user message: fetching BAIC default config: PERMISSION_DENIED (code 403)'
+      'Failed to send user message: fetching BAIC default config: PERMISSION_DENIED (code 403)',
+      {}
     )
   ).toBe(ANTIGRAVITY_VERTEX_NO_MODELS);
   // agy says this for any sign-in that could not list models, so it is not taken for Vertex AI.
   expect(
-    antigravityAcp.explainFailure!('Error: timed out waiting for available models')
+    antigravityAcp.explainFailure!('Error: timed out waiting for available models', {})
   ).toBeUndefined();
-  expect(antigravityAcp.explainFailure!('Quota exceeded')).toBeUndefined();
+  expect(antigravityAcp.explainFailure!('Quota exceeded', {})).toBeUndefined();
+});
+
+it('gives no Google role as the reason a session on a gateway has no models', () => {
+  const said = 'Antigravity offered no models for this session, so it cannot run gemini-4-neon.';
+  expect(antigravityAcp.explainFailure!(said, {})).toBe(ANTIGRAVITY_VERTEX_NO_MODELS);
+  expect(
+    antigravityAcp.explainFailure!(
+      said,
+      antigravityGatewayEnvironment('http://127.0.0.1:8091', 'agent-token')
+    )
+  ).toBeUndefined();
+});
+
+describe('a model chosen before Antigravity ran on a box’s gateway', () => {
+  const gateway = () => antigravityGatewayEnvironment('http://127.0.0.1:8091', 'agent-token');
+
+  it('fails the session start saying the gateway offers other models', async () => {
+    const start = createAntigravityAdapter().startSession({
+      sessionId: 'gone',
+      cwd: '/work',
+      runtimeMode: 'approval-required',
+      env: gateway(),
+      mcpServers: {},
+      connectorMcpServers: [],
+      model: { id: 'gemini-4-neon-high' },
+    });
+    await expect(start).rejects.toThrow('Unavailable model: gemini-4-neon-high');
+    await expect(start).rejects.toThrow(ANTIGRAVITY_GATEWAY_MODEL_GONE);
+  });
+
+  it('fails a turn that asks for it, saying the same', async () => {
+    const { adapter, events } = await setup(false, false, { env: gateway() });
+    await adapter.sendTurn({
+      sessionId: 's',
+      turnId: 't',
+      text: 'hello',
+      model: { id: 'gemini-4-neon-high' },
+    });
+    await flush();
+    const completed = events.find((e) => e.type === 'turn.completed');
+    expect(completed).toMatchObject({ outcome: 'error' });
+    expect(JSON.stringify(completed)).toContain('gemini-3.1-flash-lite. Choose the model again.');
+  });
+
+  it('is not explained that way off the gateway, where agy names its own models', () => {
+    expect(
+      antigravityAcp.explainFailure!('Unavailable model: gemini-4-neon-high', {})
+    ).toBeUndefined();
+  });
+});
+
+describe('trying a Vertex AI login on a box’s gateway', () => {
+  /** A stand-in gateway: answers each call with `answer`, recording what came. */
+  async function gatewayAnswering(answer: (res: ServerResponse) => void) {
+    const seen: { url: string; headers: IncomingHttpHeaders; body: string }[] = [];
+    const server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk: Buffer) => {
+        body += chunk.toString('utf8');
+      });
+      req.on('end', () => {
+        seen.push({ url: req.url ?? '', headers: req.headers, body });
+        answer(res);
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    return {
+      seen,
+      env: antigravityGatewayEnvironment(endpoint, 'swpg_probe-token'),
+      close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    };
+  }
+  const json = (status: number, body: unknown) => (res: ServerResponse) => {
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(body));
+  };
+  const check = (env: Record<string, string>) => ({ binaryPath: 'agy', cwd: '/work', env });
+
+  it('sends one small prompt through the gateway, as agy would, and is signed in when Vertex answers', async () => {
+    const gateway = await gatewayAnswering(json(200, { candidates: [] }));
+    try {
+      expect(await antigravityAcp.verifySignIn!(check(gateway.env))).toEqual(
+        readiness(
+          'authenticated',
+          "Signed in to Antigravity through Vertex AI, on Switch's gateway: gemini-3.1-flash-lite answered."
+        )
+      );
+      expect(gateway.seen).toHaveLength(1);
+      expect(gateway.seen[0]!.url).toBe('/v1beta/models/gemini-3.1-flash-lite:generateContent');
+      expect(gateway.seen[0]!.headers.authorization).toBe('Bearer swpg_probe-token');
+      expect(JSON.parse(gateway.seen[0]!.body)).toMatchObject({
+        generationConfig: { maxOutputTokens: 1 },
+      });
+    } finally {
+      await gateway.close();
+    }
+  });
+
+  it('is signed out when Vertex AI refuses the login, saying what it said', async () => {
+    const gateway = await gatewayAnswering(
+      json(403, {
+        error: {
+          code: 403,
+          message: "Permission 'aiplatform.endpoints.predict' denied on resource.",
+          status: 'PERMISSION_DENIED',
+        },
+      })
+    );
+    try {
+      expect(await antigravityAcp.verifySignIn!(check(gateway.env))).toEqual(
+        readiness(
+          'unauthenticated',
+          "Antigravity's login was refused on a test prompt (HTTP 403: Permission 'aiplatform.endpoints.predict' denied on resource.)."
+        )
+      );
+    } finally {
+      await gateway.close();
+    }
+  });
+
+  it('cannot tell from any other answer, and says a new login would not help', async () => {
+    const gateway = await gatewayAnswering(
+      json(404, [{ error: { code: 404, message: 'Publisher model not found.' } }])
+    );
+    try {
+      expect(await antigravityAcp.verifySignIn!(check(gateway.env))).toEqual(
+        loginWontHelp(
+          readiness(
+            'unknown',
+            'Vertex AI answered HTTP 404 to a test prompt to gemini-3.1-flash-lite (Publisher model not found.).'
+          )
+        )
+      );
+    } finally {
+      await gateway.close();
+    }
+  });
+
+  it('fails loud on a gateway environment with no token to call it with', async () => {
+    const env = antigravityGatewayEnvironment('http://127.0.0.1:1', 'unused');
+    delete env.AGY_LLM_GATEWAY_API_KEY;
+    await expect(antigravityAcp.verifySignIn!(check(env))).rejects.toThrow(
+      'no AGY_LLM_GATEWAY_API_KEY'
+    );
+  });
+
+  it('runs no agy for it: it needs no model list', async () => {
+    const exec = vi.spyOn(providerProcess, 'execProvider');
+    const gateway = await gatewayAnswering(json(200, {}));
+    try {
+      await antigravityAcp.verifySignIn!(check(gateway.env));
+      expect(exec).not.toHaveBeenCalled();
+    } finally {
+      await gateway.close();
+    }
+  });
 });
 
 describe('trying a Vertex AI login', () => {

@@ -107,6 +107,18 @@ export function removeLoginDescription(
   );
 }
 
+/**
+ * What Remove does when Switch gave `providerName` a login beside a sign-in
+ * `machineName` keeps for it and uses (Antigravity's Google sign-in on Switch
+ * Cloud): it takes back only the login Switch gave, which nothing is using.
+ */
+export function removeGivenLoginDescription(providerName: string, machineName: string): string {
+  return (
+    `This takes back the login Switch gave ${providerName}, which it isn’t using. ` +
+    `${providerName} keeps its own sign-in on ${machineName}, so its agents keep working; Remove again to sign that out.`
+  );
+}
+
 /** Why a sign-in made on the machine itself can't be removed through Switch, and how to sign out of it. */
 export function localSignInDetail(machineName: string): string {
   return `Signed in on ${machineName} itself, so Switch can’t remove it. Sign out with the provider’s own CLI there.`;

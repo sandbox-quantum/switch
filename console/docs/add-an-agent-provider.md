@@ -559,6 +559,12 @@ of these are needed:
        `keepLoginFiles`. The controller refuses to start if a provider a box
        signs in that way has no files there. Removing the login signs the
        provider out on the box.
+   - Both: a `kept` provider can still have login kinds the gateway fronts
+     (Muse Code's Meta API key, Antigravity's Vertex AI login). Name each in
+     `box.loginModes` (`{ vertex: 'gateway' }`, core: `login_modes`) and give
+     it a plan in `gatewayPlanFor`, as for a `gateway` provider. The
+     provider's own check runs first, so a sign-in kept on the box wins over a
+     login the gateway fronts.
 3. **What a box offers:** `box.browserSignIn`, and `box.loginKinds` for the
    logins a box may be given. For a `gateway` provider, those are only the
    kinds the gateway fronts. `box.signInProxyHost` is a host its browser
