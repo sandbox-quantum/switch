@@ -363,9 +363,43 @@ def test_a_command_addressed_to_the_bot_drops_the_bot_name() -> None:
             _FakeInbound(text=f"/invite-agent@{BOT_USERNAME} @scout")
         )
     )
+    _run(
+        adapter._handle_message(
+            _FakeInbound(
+                message_id=12, text=f"/invite-agent@{BOT_USERNAME.upper()} @scout"
+            )
+        )
+    )
 
-    assert commands[0].command == "invite-agent"
-    assert commands[0].args == "@scout"
+    assert [(c.command, c.args) for c in commands] == [
+        ("invite-agent", "@scout"),
+        ("invite-agent", "@scout"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/invite-agent@other_bot @scout",
+        "/invite_agent@other_bot",
+        "/start@other_bot switch",
+        "/start@other_bot invite-switch-buddy",
+    ],
+)
+def test_a_command_addressed_to_another_bot_is_bridged_as_a_message(
+    text: str,
+) -> None:
+    adapter = _adapter()
+    commands: list[InboundCommand] = []
+    messages: list[InboundMessage] = []
+    adapter._on_command = lambda c: _collect(commands, c)
+    adapter._on_message = lambda m: _collect(messages, m)
+
+    _run(adapter._handle_message(_FakeInbound(text=text)))
+
+    assert commands == []
+    assert _bot(adapter).messages == []
+    assert [m.content for m in messages] == [text]
 
 
 def test_a_bare_command_has_no_arguments() -> None:

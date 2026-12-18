@@ -240,6 +240,33 @@ class TestDelivery:
 
         assert [(j.channel_id, j.channel_name) for j in joined] == [("-1001", "Acme")]
 
+    async def test_a_claim_addressed_to_another_bot_is_not_absorbed(self) -> None:
+        adapter = _shared_adapter()
+        adapter.attach_shared_connection(await _client())
+        joined = _joins(adapter)
+        seen: list[InboundMessage] = []
+
+        async def on_message(message: InboundMessage) -> None:
+            seen.append(message)
+
+        adapter._on_message = on_message
+
+        await adapter.dispatch_event(
+            envelope_type="events",
+            payload=_update(
+                message={
+                    "message_id": 5,
+                    "date": 0,
+                    "chat": {"id": -1001, "type": "supergroup", "title": "Acme"},
+                    "from": {"id": 42, "is_bot": False, "first_name": "Ada"},
+                    "text": "/start@other_bot c1token",
+                }
+            ),
+        )
+
+        assert joined == []
+        assert [m.content for m in seen] == ["/start@other_bot c1token"]
+
     async def test_an_admins_connect_is_its_join(self) -> None:
         """The press that connected the chat is the first update its tenant
         receives. The install route closes the press, so the bridge does not."""
