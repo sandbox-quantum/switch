@@ -472,14 +472,7 @@ export function setupInstructions(
     const setup = salesforceSetupBase(salesforceAddress);
     return [
       {
-        text: 'This needs a Developer Edition or paid org: a trial has no SObject Mutations. In Setup, type MCP in Quick Find, open the MCP page it finds, and activate SObject Mutations. Leave SObject All and SObject Deletes off: they delete records.',
-        copy: [],
-        link: salesforceLink(setup, 'Open the MCP page', 'McpServer/home'),
-        items: [],
-        fields: [],
-      },
-      {
-        text: "In Setup, type external client in Quick Find, open External Client App Manager, and choose New External Client App. Connected Apps don't work with Salesforce's hosted MCP.",
+        text: 'In Setup, type external client in Quick Find, open External Client App Manager, and choose New External Client App.',
         copy: [],
         link: salesforceLink(
           setup,
@@ -505,14 +498,7 @@ export function setupInstructions(
         fields: [],
       },
       {
-        text: 'Under Security, tick Require Secret for Web Server Flow and Issue JSON Web Token (JWT)-based access tokens for named users. PKCE is already on. Fill in Contact Email and create the app.',
-        copy: [],
-        link: null,
-        items: [],
-        fields: [],
-      },
-      {
-        text: "On the app's Policies tab, choose Edit. Under OAuth Policies, App Authorization, Named User JWT-Based Access Token Settings, choose Set app-specific token timeout and pick 2 Hours. Switch never hands an agent a Salesforce token that lasts longer, so a longer org default would stop agents from reaching Salesforce.",
+        text: "Under Security, tick Require Secret for Web Server Flow, and leave Issue JSON Web Token (JWT)-based access tokens for named users unticked: Salesforce's command-line tool, which agents use, takes only the other kind. PKCE is already on. Fill in Contact Email and create the app.",
         copy: [],
         link: null,
         items: [],
