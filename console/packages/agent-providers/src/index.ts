@@ -175,6 +175,7 @@ export {
   openSwitchStream,
   runAgentHost,
 } from './host/agent-host';
+export { type SecretOpener, secretScopeSchema } from './host/agent-secrets';
 export {
   HUB_CLOSE,
   HUB_PATH,

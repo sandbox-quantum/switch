@@ -28,6 +28,7 @@ import { webChatsClient, webFailures } from "./webChatClient";
 import { type WebChats, createWebChats } from "./webChats";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RenameChatDialog } from "./RenameChatDialog";
+import { WebSecretRequest } from "./WebSecretRequest";
 
 configureFailures(webFailures);
 
@@ -201,9 +202,10 @@ type RenameRequest = {
 };
 
 export default function WebChatHost({ children }: { children: ReactNode }) {
-  const { user, session } = useAuth();
+  const { user, session, capabilities } = useAuth();
   const userId = user?.id ?? null;
   const tenantId = session?.tenant?.id ?? null;
+  const secretsOn = capabilities.features.agent_secrets;
   // Group chats are always on.
   const groupChats = true;
   const navigate = useNavigate();
@@ -290,6 +292,7 @@ export default function WebChatHost({ children }: { children: ReactNode }) {
         useAgentAccent,
         AgentAvatar,
         BridgeIcon: bridgeIcons.BridgeIcon,
+        AnswerSecretRequest: secretsOn ? WebSecretRequest : undefined,
         confirm: (opts) =>
           new Promise<boolean>((resolve) => {
             setConfirmRequest({ ...opts, resolve });
@@ -326,7 +329,7 @@ export default function WebChatHost({ children }: { children: ReactNode }) {
           }
         },
       },
-    [web, userId, tenantId, groupChats, navigate, location, setConfirmRequest, setRenameRequest, bridgeIcons, ownBuddyId],
+    [web, userId, tenantId, secretsOn, groupChats, navigate, location, setConfirmRequest, setRenameRequest, bridgeIcons, ownBuddyId],
   );
 
   if (!host || !web) return <>{children}</>;

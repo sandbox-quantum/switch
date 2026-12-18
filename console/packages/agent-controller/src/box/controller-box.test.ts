@@ -10,6 +10,7 @@ import {
   HUB_PROTOCOL,
   modelKeyLoginCredential,
   providerRuntimeIds,
+  sealAgentSecret,
   sealProviderLogin,
 } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -111,7 +112,6 @@ function deps(server = core.url): ControllerDeps {
     version: '0.1.0',
     deviceId: 'd'.repeat(64),
     updatedBy: 'self',
-    agentsInProcess: true,
     selfUpdate: null,
     supervised: false,
     box: true,
@@ -277,6 +277,31 @@ describe('runController in box mode', () => {
       rmSync(liveDir, { recursive: true, force: true });
     }
   }, 20_000);
+
+  it('reports it delivers secrets, and hands its in-process hosts the agent’s opener', async () => {
+    core.setAssignment({ revision: 1, agents: [agent(1)] });
+    running = runController(boxDeps(), stop.signal);
+    await waitFor(() => runtime.launches('agent-1').length === 1, 'the agent started');
+    await waitFor(() => core.statusReports.length > 0, 'a status report');
+    expect(core.statusReports.at(-1)!.controller.features).toContain('agent.secrets');
+    const { publicKey } = JSON.parse((await secrets.get(SEALING_KEY))!) as { publicKey: string };
+    const scope = {
+      controllerId: core.controllerId,
+      agentId: 'agent-1',
+      secretId: 'secret-1',
+      name: 'EXAMPLE_API_KEY',
+      delivery: 'env' as const,
+      expiresAt: null,
+    };
+    const value = 'example-secret-value';
+    const openSecret = runtime.openStream!('agent-1').openSecret!;
+    expect(openSecret.controllerId).toBe(core.controllerId);
+    expect(await openSecret({ scope, sealed: sealAgentSecret({ publicKey, scope, value }) })).toBe(
+      value
+    );
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
 
   it('after a restart, starts its agent on the given login once a sign-in check that could not run at first succeeds', async () => {
     // The box wakes: its key is already saved, Switch already holds a login
@@ -873,7 +898,7 @@ describe('ensureRelayCredentials in box mode', () => {
   it('says the relay changed, with a new token, when the relay moves to another port', async () => {
     const runtime = new FakeRuntime();
     const { relay, registered } = fakeRelay();
-    const deps = { runtime, relay, log: silentLogger, box: {} };
+    const deps = { runtime, relay, log: silentLogger, controllerId: 'controller-1', box: {} };
     await ensureRelayCredentials('agent-1', null, deps);
     (relay as unknown as { endpoint: string }).endpoint = 'http://127.0.0.1:50000';
     expect(await ensureRelayCredentials('agent-1', null, deps)).toBe('relay');

@@ -78,7 +78,7 @@ from tests.switch_core.management.harness import (
 NAME = "EXAMPLE_API_KEY"
 PURPOSE = "to call the example API for the weekly report"
 VALUE = "example-secret-value"
-ASKED = "asked its owner for a secret. Only ada can answer, in Switch Console."
+ASKED = "asked its owner for a secret. Only ada can answer, in Switch Console or the dashboard."
 
 
 @dataclass
@@ -494,7 +494,7 @@ class TestOwnerBinding:
 
         assert again != first
         assert world.notices[-1].body.endswith(
-            "asked its owner for a secret. Only bob can answer, in Switch Console."
+            "asked its owner for a secret. Only bob can answer, in Switch Console or the dashboard."
         )
         [listed] = await world.requests(bob)
         assert listed["request_id"] == again

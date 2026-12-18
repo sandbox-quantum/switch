@@ -58,6 +58,8 @@ export const launcherOrderSchema = z.discriminatedUnion('kind', [
           endpoint: z.string().max(512),
           token: z.string().max(512),
           hub: z.string().max(512),
+          /** The controller that opens the agent's secrets over the hub: its id, never a key. */
+          controllerId: z.string().min(1).max(512).optional(),
         })
         .strict(),
       /** The working directory to make before starting, when it is inside the workspaces folder. */
