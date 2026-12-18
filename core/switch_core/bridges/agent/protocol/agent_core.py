@@ -4968,16 +4968,33 @@ class AgentCore:
         # A room setting (`room_policy`), so the room admin tier, and not for
         # an agent others may address: a schedule carries its owner's authority.
         where = await room_admins.standing(session, self.room_store, room_id, owner_id)
+        owner_rights = not await others_can_address(session, agent)
         if not room_policy.allows(
             RoomCaller(
                 acting,
                 in_room=where.in_room,
-                owner_rights=not await others_can_address(session, agent),
+                owner_rights=owner_rights,
                 room_admin=where.room_admin,
             ),
             room,
             "configure",
         ):
+            if not owner_rights and room_policy.allows(
+                RoomCaller(
+                    acting,
+                    in_room=where.in_room,
+                    owner_rights=True,
+                    room_admin=where.room_admin,
+                ),
+                room,
+                "configure",
+            ):
+                raise PermissionError(
+                    "Your owner may manage this room, but you take requests from "
+                    "people other than your owner, so you cannot change its "
+                    "schedules. Ask your owner to narrow who can talk to you, or "
+                    "have someone who manages the room set the schedule up."
+                )
             raise PermissionError(
                 "Changing a room's schedules takes the right to manage the room "
                 "(its owner or a room admin), and your owner "
