@@ -247,6 +247,26 @@ def test_antigravitys_box_vertex_login_and_gemini_key_are_offered_only_with_the_
     assert on["cloud"]["model_providers"] == ["vertex"]
 
 
+def test_pi_and_cline_sign_in_to_chatgpt_through_a_browser_on_a_box_alone() -> None:
+    for provider in ("pi", "cline"):
+        assert browser_sign_in_offered(provider, cloud=True)
+        assert not browser_sign_in_offered(provider, cloud=False)
+        served = next(
+            p
+            for p in providers_schema({ADDITIONAL_AGENT_PROVIDERS: True})["providers"]
+            if p["id"] == provider
+        )
+        assert served["browser_sign_in"] == {"account": "ChatGPT", "cloud_only": True}
+        assert served["cloud"]["browser_sign_in"] is True
+    codex = next(
+        p
+        for p in providers_schema({ADDITIONAL_AGENT_PROVIDERS: True})["providers"]
+        if p["id"] == "codex"
+    )
+    assert codex["browser_sign_in"] == {"account": "ChatGPT"}
+    assert agent_provider("pi").login_kinds == ("model-key", "api-key")
+
+
 def test_opencodes_model_keys_are_offered_only_with_the_flag() -> None:
     def opencode(on: bool) -> dict[str, Any]:
         served = providers_schema({ADDITIONAL_AGENT_PROVIDERS: on})["providers"]
@@ -344,7 +364,12 @@ def test_each_cli_takes_on_cloud_the_model_providers_the_matrix_verified(
     assert cloud is not None
     assert cloud.model_providers == model_providers
     assert "model-key" in cloud.login_kinds
-    if provider in ("cline", "junie"):
-        # Their vendor's own key stays kept; the model key goes through the gateway.
+    if provider == "junie":
+        # Its vendor's own key stays kept; the model key goes through the gateway.
         assert cloud.login == "kept"
         assert dict(cloud.login_modes) == {"model-key": "gateway"}
+    if provider == "cline":
+        # Its vendor's own key stays kept; the model key and its ChatGPT
+        # sign-in go through the gateway.
+        assert cloud.login == "gateway"
+        assert dict(cloud.login_modes) == {"api-key": "kept"}

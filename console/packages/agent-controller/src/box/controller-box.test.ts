@@ -766,16 +766,17 @@ describe('runController in box mode', () => {
 
   it('refuses a browser sign-in for a provider the box does not carry', async () => {
     core.setAssignment({ revision: 1, agents: [] });
-    // Pi offered (its server's flag on), but signed in on a box only with a key.
+    // Goose offered (its server's flag on), but signed in on a box only with a key.
     core.offeredProviders = providerRuntimeIds();
     running = runController(boxDeps(), stop.signal);
     // Until a status answer names the flagged providers, the box runs none of
-    // them and would refuse Pi for that instead.
+    // them and would refuse Goose for that instead.
     await waitFor(
-      () => core.statusReports.some((report) => report.providers.some((p) => p.provider === 'pi')),
-      'Pi offered'
+      () =>
+        core.statusReports.some((report) => report.providers.some((p) => p.provider === 'goose')),
+      'Goose offered'
     );
-    const refused = ['pi'];
+    const refused = ['goose'];
     for (const provider of refused) {
       core.addOperation({
         id: `op-${provider}`,

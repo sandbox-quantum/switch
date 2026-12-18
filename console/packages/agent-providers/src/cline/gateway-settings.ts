@@ -92,3 +92,26 @@ export async function writeClineGatewaySettings(
   });
   return { CLINE_PROVIDER_SETTINGS_PATH: path };
 }
+
+/**
+ * Cline on a ChatGPT sign-in a Switch Cloud box's provider gateway holds: its
+ * `openai-codex` provider at the gateway's ChatGPT backend, with the agent's
+ * gateway token as its key (`CLINE_API_KEY`, sent as a bearer token). Its
+ * settings hold no sign-in of Cline's own (`auth`), so Cline never renews
+ * one: the gateway renews the real one. Cline picks the model. Checked with
+ * Cline 3.0.76.
+ */
+export function clineChatgptGatewayEnvironment(
+  endpoint: string,
+  token: string
+): Record<string, string> {
+  return {
+    CLINE_API_KEY: token,
+    CLINE_PROVIDER: 'openai-codex',
+    CLINE_MODEL: '',
+    [CLINE_GATEWAY_SETTINGS]: JSON.stringify({
+      provider: 'openai-codex',
+      baseUrl: `${endpoint}/backend-api/codex`,
+    }),
+  };
+}

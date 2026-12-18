@@ -260,6 +260,14 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
       to: () => `${OPENCODE_GO}/anthropic/v1/messages`,
       keyIn: 'x-api-key',
     },
+    // Pi's Anthropic SDK adds `/v1` to the base URL it is given.
+    {
+      method: 'POST',
+      path: /^\/v1\/messages$/,
+      name: 'messages',
+      to: () => `${OPENCODE_GO}/anthropic/v1/messages`,
+      keyIn: 'x-api-key',
+    },
     {
       method: 'POST',
       path: /^\/models\/([A-Za-z0-9._-]+):(streamGenerateContent|generateContent)$/,
@@ -485,9 +493,11 @@ const REQUEST_HEADERS: Record<GatewayProvider, ReadonlySet<string>> = {
     'x-goog-api-client',
   ]),
   // What Codex sends its backend about the session and the request's shape;
-  // the account (`chatgpt-account-id`) is the login's, added upstream.
+  // the account (`chatgpt-account-id`) is the login's, added upstream. Pi
+  // compresses its request body with zstd, which the backend takes.
   chatgpt: new Set([
     ...COMMON_REQUEST,
+    'content-encoding',
     'openai-beta',
     'originator',
     'session_id',

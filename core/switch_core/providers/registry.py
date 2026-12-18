@@ -100,6 +100,11 @@ class BrowserSignIn:
     """Whose account the person signs in with, as the forms name it:
     "ChatGPT" for Codex, "Google" for Antigravity."""
 
+    cloud_only: bool = False
+    """Whether only a Switch Cloud box signs it in this way (with
+    `CloudSupport.browser_sign_in`), as only its provider gateway can use the
+    login the sign-in ends with: Pi's and Cline's ChatGPT sign-in."""
+
 
 @dataclass(frozen=True)
 class CloudSupport:
@@ -555,17 +560,21 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         # too much on a Switch Cloud box, where it works in the box's own
         # workspace; on a person's own computer it keeps asking.
         new_agent_auto_approve_on_cloud=True,
-        # A model provider's key only: never a Claude Free, Pro or Max login.
-        login_kinds=("model-key",),
+        # A model provider's key, or an OpenCode Go key (`api-key`): never a
+        # Claude Free, Pro or Max login.
+        login_kinds=("model-key", "api-key"),
         model_key=ModelKeySupport(
             providers=("anthropic", "openai", "google", "openrouter", "amazon-bedrock"),
             model="optional",
             base_url=True,
         ),
+        # On a box also a ChatGPT subscription, signed in with Codex's sign-in
+        # and renewed by the gateway as Codex's is.
+        browser_sign_in=BrowserSignIn(account="ChatGPT", cloud_only=True),
         cloud=CloudSupport(
             login="gateway",
-            browser_sign_in=False,
-            login_kinds=("model-key",),
+            browser_sign_in=True,
+            login_kinds=("model-key", "api-key"),
             # The gateway holds the person's model provider key, and Pi gets
             # the gateway as that provider's base URL (through the Switch
             # extension its sessions load) and an opaque token. Bedrock's and
@@ -579,6 +588,9 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
                 "api.x.ai",
                 "openrouter.ai",
                 "api.groq.com",
+                "opencode.ai",
+                "chatgpt.com",
+                "auth.openai.com",
             ),
             model_providers=(
                 "anthropic",
@@ -818,15 +830,19 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
             model="optional",
             base_url=False,
         ),
+        # On a box also a ChatGPT subscription, signed in with Codex's sign-in
+        # and renewed by the gateway as Codex's is.
+        browser_sign_in=BrowserSignIn(account="ChatGPT", cloud_only=True),
         # On a box its Cline API key is kept in its agents' environment, and
-        # a model provider's key is fronted by the gateway, Cline pointed at
-        # it by a provider settings file. Not Vertex AI: Claude on Vertex
-        # would need the gateway to answer a token exchange.
+        # a model provider's key and a ChatGPT sign-in are fronted by the
+        # gateway, Cline pointed at it by a provider settings file. Not
+        # Vertex AI: Claude on Vertex would need the gateway to answer a
+        # token exchange.
         cloud=CloudSupport(
-            login="kept",
-            browser_sign_in=False,
+            login="gateway",
+            browser_sign_in=True,
             login_kinds=("api-key", "model-key"),
-            login_modes=(("model-key", "gateway"),),
+            login_modes=(("api-key", "kept"),),
             # Cline's API and app, as cline 3.0.76 names them, and the model
             # providers the gateway calls for it.
             egress_hosts=(
@@ -838,6 +854,8 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
                 "api.x.ai",
                 "openrouter.ai",
                 "api.groq.com",
+                "chatgpt.com",
+                "auth.openai.com",
             ),
             model_providers=(
                 "anthropic",
@@ -1001,7 +1019,7 @@ def provider_with_flags(
         label=variant.label,
         sign_in_command=variant.sign_in_command,
         browser_sign_in=(
-            BrowserSignIn(account=variant.browser_sign_in_account)
+            replace(provider.browser_sign_in, account=variant.browser_sign_in_account)
             if provider.browser_sign_in is not None
             else None
         ),
@@ -1105,7 +1123,9 @@ def browser_sign_in_offered(provider_id: str, cloud: bool) -> bool:
     provider = agent_provider(provider_id)
     if cloud:
         return provider.cloud is not None and provider.cloud.browser_sign_in
-    return provider.browser_sign_in is not None
+    return (
+        provider.browser_sign_in is not None and not provider.browser_sign_in.cloud_only
+    )
 
 
 def kept_on_box(provider_id: str) -> bool:

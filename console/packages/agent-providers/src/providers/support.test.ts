@@ -116,6 +116,52 @@ describe("each provider's capabilities", () => {
     expect(flaggedLogin({ provider: 'cline', kind: 'api-key' })).toBe(false);
   });
 
+  it("give Pi an OpenCode Go key in its opencode-go provider's variable, every other login blank", () => {
+    const pi = PROVIDER_RUNTIMES.find((runtime) => runtime.id === 'pi')!;
+    const env = pi.loginEnvironment!('/root', {
+      provider: 'pi',
+      kind: 'api-key',
+      credential: 'oc-key',
+    });
+    expect(env).toMatchObject({
+      OPENCODE_API_KEY: 'oc-key',
+      SWITCH_PI_LOGIN_PROVIDER: 'opencode-go',
+      SWITCH_PI_LOGIN_MODEL: '',
+      SWITCH_PI_OPENCODE_GO_BASE_URL: '',
+      SWITCH_PI_OPENAI_CODEX_BASE_URL: '',
+      ANTHROPIC_API_KEY: '',
+      AWS_BEARER_TOKEN_BEDROCK: '',
+    });
+    // A model provider's key blanks the OpenCode Go key and the ChatGPT base URL in turn.
+    const keyed = pi.loginEnvironment!('/root', {
+      provider: 'pi',
+      kind: 'model-key',
+      credential: modelKeyLoginCredential({ provider: 'anthropic', key: 'k' }),
+    });
+    expect(keyed).toMatchObject({
+      ANTHROPIC_API_KEY: 'k',
+      OPENCODE_API_KEY: '',
+      SWITCH_PI_OPENAI_CODEX_BASE_URL: '',
+    });
+  });
+
+  it('offer a ChatGPT sign-in through a browser for Pi and Cline on a box alone', () => {
+    for (const id of ['pi', 'cline']) {
+      const runtime = PROVIDER_RUNTIMES.find((each) => each.id === id)!;
+      expect(runtime.browserSignIn, id).toEqual({ account: 'ChatGPT', cloudOnly: true });
+      expect(runtime.box?.browserSignIn, id).toBe(true);
+      expect(runtime.box?.signInProxyHost, id).toBe('auth.openai.com');
+      // A ChatGPT sign-in is never given on a machine of the person's own.
+      expect(runtime.loginKinds, id).not.toContain('auth-json');
+    }
+    expect(
+      supportWire(PROVIDER_RUNTIMES.find((each) => each.id === 'pi')!).browser_sign_in
+    ).toEqual({ account: 'ChatGPT', cloud_only: true });
+    expect(
+      supportWire(PROVIDER_RUNTIMES.find((each) => each.id === 'codex')!).browser_sign_in
+    ).toEqual({ account: 'ChatGPT' });
+  });
+
   it('keep sign-in files on a box only for a kept browser sign-in', () => {
     expect(
       PROVIDER_RUNTIMES.filter((runtime) => keepsSignInFiles(runtime.box)).map(({ id }) => id)

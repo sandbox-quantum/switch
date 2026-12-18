@@ -30,7 +30,8 @@ describe('providerLoginKinds', () => {
     expect(browser('cursor')).toEqual(['api-key']);
     expect(browser('opencode')).toEqual(['api-key', 'auth-json', 'model-key']);
     expect(browser('antigravity')).toEqual(['auth-json', 'vertex', 'api-key']);
-    expect(browser('pi')).toEqual(['model-key']);
+    // A model provider's key, or an OpenCode Go key.
+    expect(browser('pi')).toEqual(['model-key', 'api-key']);
     expect(browser('droid')).toEqual(['api-key']);
     expect(browser('kiro')).toEqual(['api-key']);
     expect(browser('hermes')).toEqual([]);
@@ -244,8 +245,10 @@ describe('a flagged provider given only its own API key', () => {
         'api-key',
         'model-key',
       ]);
-      for (const provider of ['droid', 'cline', 'junie'])
+      for (const provider of ['droid', 'junie'])
         expect(browserSignInKind(s(provider), cloud), provider).toBeNull();
+      // Cline signs in to ChatGPT through a browser on a box alone.
+      expect(browserSignInKind(s('cline'), cloud)?.value ?? null).toBe(cloud ? 'browser' : null);
       // Copilot signs in through GitHub's device flow on a machine of your own, not on a box.
       expect(browserSignInKind(s('copilot'), cloud)?.value ?? null).toBe(cloud ? null : 'browser');
     }
@@ -316,8 +319,9 @@ describe('modelKeyOn', () => {
     expect(providerLoginKinds(s('goose'), false, true).map((kind) => kind.value)).toEqual([
       'model-key',
     ]);
-    expect(providerLoginKinds(s('pi'), false, true).map((kind) => kind.value)).toEqual([
-      'model-key',
+    expect(providerLoginKinds(s('pi'), false, true)).toEqual([
+      { value: 'model-key', label: 'Model provider key' },
+      { value: 'api-key', label: 'OpenCode Go API key' },
     ]);
   });
 });
@@ -494,8 +498,12 @@ describe('browserSignInKind', () => {
       expect(browserSignInKind(s(provider), true)?.value).toBe('browser');
     // OpenCode signs in with an OpenCode Go key there.
     expect(browserSignInKind(s('opencode'), true)).toBeNull();
+    // Pi's ChatGPT sign-in only on a cloud device, whose gateway keeps it.
     expect(browserSignInKind(s('pi'), false)).toBeNull();
-    expect(browserSignInKind(s('pi'), true)).toBeNull();
+    expect(browserSignInKind(s('pi'), true)?.value).toBe('browser');
+    expect(s('pi').browserSignIn).toEqual({ account: 'ChatGPT', cloudOnly: true });
+    expect(loginHint('pi', 'Pi', 'browser', 'key')).toContain('ChatGPT subscription');
+    expect(loginHint('pi', 'Pi', 'api-key', 'key')).toContain('OpenCode Go');
   });
 
   it('signs Kiro in by device flow on a machine of your own, never on Switch Cloud', () => {

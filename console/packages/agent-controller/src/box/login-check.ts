@@ -101,7 +101,8 @@ export function givenLoginCheck(
   return async (login) => {
     if (login.provider === 'codex' && login.kind === 'api-key')
       return keyVerdict(login.credential, openAiModels, 'rejected');
-    if (login.provider === 'opencode' && login.kind === 'api-key')
+    // An OpenCode Go key, OpenCode's or Pi's.
+    if ((login.provider === 'opencode' || login.provider === 'pi') && login.kind === 'api-key')
       return keyVerdict(login.credential, openCodeGoUsage, 'unsubscribed');
     if (login.provider === 'muse' && login.kind === 'api-key')
       return museKeyVerdict(login.credential, ask);

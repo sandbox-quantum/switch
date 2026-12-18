@@ -1,6 +1,7 @@
 import {
   antigravityGatewayEnvironment,
   boxLoginMode,
+  clineChatgptGatewayEnvironment,
   defaultModel,
   type GoogleCredentials,
   MUSE_BASE_URL_ENV,
@@ -11,6 +12,8 @@ import {
   parseBedrockLogin,
   parseModelKeyLogin,
   parseVertexLogin,
+  piChatgptGatewayEnvironment,
+  piOpenCodeGoEnvironment,
 } from '@switch-console/agent-providers';
 import type { GivenLogin } from '../sealed-logins';
 import { type ChatgptTokenCache, parseChatgptSignIn } from './chatgpt-tokens';
@@ -534,27 +537,41 @@ export function gatewayPlanFor(login: GivenLogin, caches: LoginCaches): GatewayP
     login.provider === 'codex' &&
     login.kind === 'auth-json' &&
     parseChatgptSignIn(login.credential)
-  ) {
-    const tokens = caches.chatgpt.for(login);
+  )
     return {
-      route: {
-        provider: 'chatgpt',
-        upstream: upstreamFor('chatgpt'),
-        credential: () => tokens.credential(),
-        rejected: (value) => tokens.rejected(value),
-      },
+      route: chatgptRoute(login, caches),
       env: (_endpoint, token) => codexEnv(token),
       codexConfig: (endpoint) => codexGatewayConfig(`${endpoint}/backend-api/codex`),
     };
-  }
+  // Pi's and Cline's ChatGPT sign-in, made with Codex's on the box: the same
+  // tokens, backend and renewal. Pi sends a placeholder token of its own, so
+  // its gateway token travels in its base URL.
+  if (login.provider === 'pi' && login.kind === 'auth-json' && parseChatgptSignIn(login.credential))
+    return {
+      route: chatgptRoute(login, caches),
+      env: (endpoint, token) =>
+        piChatgptGatewayEnvironment(`${baseUrlWithToken(endpoint, token)}/backend-api`),
+    };
+  if (
+    login.provider === 'cline' &&
+    login.kind === 'auth-json' &&
+    parseChatgptSignIn(login.credential)
+  )
+    return {
+      route: chatgptRoute(login, caches),
+      env: (endpoint, token) => clineChatgptGatewayEnvironment(endpoint, token),
+    };
+  // Pi on an OpenCode Go key: OpenCode Go's routes, under which Pi calls each
+  // model's path at its one base URL, the gateway.
+  if (login.provider === 'pi' && login.kind === 'api-key')
+    return {
+      route: openCodeGoRoute(login.credential),
+      env: (endpoint, token) => piOpenCodeGoEnvironment(token, endpoint),
+    };
   // An OpenCode Go key, sent in the header each route's SDK uses.
   if (login.provider === 'opencode' && login.kind === 'api-key')
     return {
-      route: {
-        provider: 'opencode-go',
-        upstream: upstreamFor('opencode-go'),
-        credential: async () => ({ header: 'authorization', value: login.credential }),
-      },
+      route: openCodeGoRoute(login.credential),
       env: (endpoint, token) => openCodeGoGatewayEnv(endpoint, token),
     };
   // Meta's Muse Code API key: the gateway holds META_API_KEY and calls
@@ -579,17 +596,30 @@ export function gatewayPlanFor(login: GivenLogin, caches: LoginCaches): GatewayP
     login.provider === 'opencode' &&
     login.kind === 'auth-json' &&
     parseChatgptSignIn(login.credential)
-  ) {
-    const tokens = caches.chatgpt.for(login);
+  )
     return {
-      route: {
-        provider: 'chatgpt',
-        upstream: upstreamFor('chatgpt'),
-        credential: () => tokens.credential(),
-        rejected: (value) => tokens.rejected(value),
-      },
+      route: chatgptRoute(login, caches),
       env: (endpoint, token) => openCodeGatewayEnv(`${endpoint}/backend-api/codex`, token),
     };
-  }
   return null;
+}
+
+/** The gateway route for a ChatGPT sign-in: its backend, with the access token the gateway renews. */
+function chatgptRoute(login: GivenLogin, caches: LoginCaches): GatewayRoute {
+  const tokens = caches.chatgpt.for(login);
+  return {
+    provider: 'chatgpt',
+    upstream: upstreamFor('chatgpt'),
+    credential: () => tokens.credential(),
+    rejected: (value) => tokens.rejected(value),
+  };
+}
+
+/** The gateway route for an OpenCode Go key: each route sends it in its SDK's own header. */
+function openCodeGoRoute(key: string): GatewayRoute {
+  return {
+    provider: 'opencode-go',
+    upstream: upstreamFor('opencode-go'),
+    credential: async () => ({ header: 'authorization', value: key }),
+  };
 }

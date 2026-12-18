@@ -24,11 +24,25 @@ export const BROWSER_SIGN_IN_PROVIDERS = [
   'kiro',
   'copilot',
   'muse',
+  'pi',
+  'cline',
 ] as const;
 export type BrowserSignInProvider = (typeof BROWSER_SIGN_IN_PROVIDERS)[number];
 
 export function isBrowserSignInProvider(provider: string): provider is BrowserSignInProvider {
   return (BROWSER_SIGN_IN_PROVIDERS as readonly string[]).includes(provider);
+}
+
+/**
+ * The CLI whose own sign-in a provider's browser sign-in runs: its own, but
+ * for Pi and Cline, whose ChatGPT sign-in has no flow without a browser on
+ * the machine. Theirs is Codex's (`codex login --device-auth`), whose
+ * ChatGPT sign-in their own ChatGPT providers take, as they sign in with
+ * Codex's OAuth client: a Switch Cloud box carries Codex, and its provider
+ * gateway fronts the sign-in for them.
+ */
+export function browserSignInCli(provider: BrowserSignInProvider): BrowserSignInProvider {
+  return provider === 'pi' || provider === 'cline' ? 'codex' : provider;
 }
 
 /**
@@ -205,6 +219,8 @@ function underTerminal(file: string, args: string[]): { file: string; args: stri
  * - Codex: `codex login --device-auth` prints a page and a one-time code to
  *   type there, and writes `auth.json` once the person signs in. It runs with
  *   a `CODEX_HOME` of its own, whose `auth.json` is read and then removed.
+ * - Pi and Cline: Codex's sign-in (`browserSignInCli`), run with the Codex
+ *   CLI as `binaryPath`, ending in a ChatGPT sign-in the same as Codex's.
  * - OpenCode: `opencode auth login` with ChatGPT's device-code method, the
  *   same page and code as Codex, writes its `auth.json` under an
  *   `XDG_DATA_HOME` of its own, read and then removed.
@@ -310,7 +326,7 @@ export function startBrowserSignIn(input: {
       env.SHELL = '/bin/sh';
       ({ file, args } = underTerminal(input.binaryPath, ['setup-token']));
       what = 'claude setup-token';
-    } else if (provider === 'codex') {
+    } else if (browserSignInCli(provider) === 'codex') {
       env.CODEX_HOME = home;
       args = ['login', '--device-auth', '-c', 'cli_auth_credentials_store="file"'];
       what = 'codex login --device-auth';
@@ -376,7 +392,7 @@ export function startBrowserSignIn(input: {
     }
     /** Whether it shows a one-time code to type on its page, which is how its page is known. */
     const deviceCode =
-      provider === 'codex' ||
+      browserSignInCli(provider) === 'codex' ||
       provider === 'opencode' ||
       (provider === 'cursor' && isGrokBuild(input.binaryPath)) ||
       provider === 'kiro' ||

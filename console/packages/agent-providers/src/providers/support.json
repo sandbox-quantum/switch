@@ -128,13 +128,16 @@
     "steers_mid_turn": false
   },
   "pi": {
-    "login_kinds": ["model-key"],
-    "browser_sign_in": null,
+    "login_kinds": ["model-key", "api-key"],
+    "browser_sign_in": {
+      "account": "ChatGPT",
+      "cloud_only": true
+    },
     "cloud": {
       "login": "gateway",
       "login_modes": {},
-      "browser_sign_in": false,
-      "login_kinds": ["model-key"],
+      "browser_sign_in": true,
+      "login_kinds": ["model-key", "api-key"],
       "model_providers": [
         "anthropic",
         "openai",
@@ -145,7 +148,7 @@
         "openrouter",
         "groq"
       ],
-      "sign_in_proxy_host": null
+      "sign_in_proxy_host": "auth.openai.com"
     },
     "local_sign_in": false,
     "supports_auto_mode": false,
@@ -289,13 +292,16 @@
   },
   "cline": {
     "login_kinds": ["api-key", "model-key"],
-    "browser_sign_in": null,
+    "browser_sign_in": {
+      "account": "ChatGPT",
+      "cloud_only": true
+    },
     "cloud": {
-      "login": "kept",
+      "login": "gateway",
       "login_modes": {
-        "model-key": "gateway"
+        "api-key": "kept"
       },
-      "browser_sign_in": false,
+      "browser_sign_in": true,
       "login_kinds": ["api-key", "model-key"],
       "model_providers": [
         "anthropic",
@@ -306,7 +312,7 @@
         "openrouter",
         "groq"
       ],
-      "sign_in_proxy_host": null
+      "sign_in_proxy_host": "auth.openai.com"
     },
     "local_sign_in": false,
     "supports_auto_mode": false,

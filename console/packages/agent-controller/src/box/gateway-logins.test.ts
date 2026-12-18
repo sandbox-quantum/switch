@@ -110,6 +110,15 @@ describe('the CLI never gets the login', () => {
     ],
     ['a Muse API key', login({ provider: 'muse', kind: 'api-key', credential: 'LLM-REAL-MUSE' })],
     [
+      'a Pi ChatGPT sign-in',
+      login({ provider: 'pi', kind: 'auth-json', credential: CODEX_SIGN_IN }),
+    ],
+    [
+      'a Cline ChatGPT sign-in',
+      login({ provider: 'cline', kind: 'auth-json', credential: CODEX_SIGN_IN }),
+    ],
+    ['a Pi OpenCode Go key', login({ provider: 'pi', kind: 'api-key', credential: 'oc-REAL' })],
+    [
       'an Antigravity Gemini API key',
       login({ provider: 'antigravity', kind: 'api-key', credential: 'AIza-REAL' }),
     ],
@@ -131,15 +140,25 @@ describe('the CLI never gets the login', () => {
 });
 
 describe('a browser sign-in on a box', () => {
-  it('is offered for every provider the box carries but OpenCode; the gateway fronts the logins two of them end with', () => {
+  it('is offered for the providers whose box says so; the gateway fronts the logins four of them end with', () => {
     // OpenCode is given an OpenCode Go key on a box instead.
     expect([...BOX_BROWSER_SIGN_IN].sort()).toEqual([
       'antigravity',
       'claude',
+      'cline',
       'codex',
       'cursor',
       'muse',
+      'pi',
     ]);
+    // What Pi's and Cline's sign-in ends with: Codex's ChatGPT sign-in.
+    for (const provider of ['pi', 'cline'])
+      expect(
+        gatewayPlanFor(
+          login({ provider, kind: 'auth-json', credential: CODEX_SIGN_IN }),
+          quietCache()
+        )
+      ).not.toBeNull();
     // What `claude setup-token` and `codex login --device-auth` end with.
     expect(
       gatewayPlanFor(login({ kind: 'setup-token', credential: 'sk-ant-oat01-x' }), quietCache())
@@ -312,6 +331,76 @@ describe('each login', () => {
     expect(env).toEqual(vertex.env(ENDPOINT, TOKEN));
     expect(env.AGY_LLM_GATEWAY_API_KEY).toBe(TOKEN);
     expect(env.GEMINI_API_KEY).toBe('');
+    expect(credentialsCrossing(env)).toEqual([]);
+  });
+
+  it('a Pi ChatGPT sign-in: the ChatGPT backend as Codex’s, Pi’s ChatGPT provider at the gateway with the token in its base URL', async () => {
+    const plan = gatewayPlanFor(
+      login({ provider: 'pi', kind: 'auth-json', credential: CODEX_SIGN_IN }),
+      quietCache()
+    )!;
+    expect(plan.route).toMatchObject({ provider: 'chatgpt', upstream: 'https://chatgpt.com' });
+    expect(plan.route.rejected).toBeTypeOf('function');
+    const env = plan.env(ENDPOINT, TOKEN);
+    expect(env).toMatchObject({
+      SWITCH_PI_OPENAI_CODEX_BASE_URL: `${ENDPOINT}/t/${TOKEN}/backend-api`,
+      SWITCH_PI_LOGIN_PROVIDER: 'openai-codex',
+      SWITCH_PI_LOGIN_MODEL: '',
+      OPENCODE_API_KEY: '',
+      ANTHROPIC_API_KEY: '',
+      OPENAI_API_KEY: '',
+    });
+    // Every other provider's base URL blank, so none of them takes the call.
+    expect(env.SWITCH_PI_OPENAI_BASE_URL).toBe('');
+    expect(credentialsCrossing(env)).toEqual([]);
+  });
+
+  it('a Cline ChatGPT sign-in: the ChatGPT backend as Codex’s, Cline’s openai-codex provider at the gateway, the token as its key', async () => {
+    const plan = gatewayPlanFor(
+      login({ provider: 'cline', kind: 'auth-json', credential: CODEX_SIGN_IN }),
+      quietCache()
+    )!;
+    expect(plan.route).toMatchObject({ provider: 'chatgpt', upstream: 'https://chatgpt.com' });
+    const env = plan.env(ENDPOINT, TOKEN);
+    expect(env).toMatchObject({
+      CLINE_API_KEY: TOKEN,
+      CLINE_PROVIDER: 'openai-codex',
+      CLINE_MODEL: '',
+    });
+    // Its settings name no sign-in of Cline's own, so Cline never renews one.
+    expect(JSON.parse(env.SWITCH_CLINE_PROVIDER_SETTINGS!)).toEqual({
+      provider: 'openai-codex',
+      baseUrl: `${ENDPOINT}/backend-api/codex`,
+    });
+    expect(credentialsCrossing(env)).toEqual([]);
+  });
+
+  it('a ChatGPT sign-in file holding anything else is not fronted for Pi or Cline', () => {
+    const notChatgpt = JSON.stringify({ OPENAI_API_KEY: 'sk-REAL' });
+    for (const provider of ['pi', 'cline'])
+      expect(
+        gatewayPlanFor(
+          login({ provider, kind: 'auth-json', credential: notChatgpt }),
+          quietCache()
+        ),
+        provider
+      ).toBeNull();
+  });
+
+  it('a Pi OpenCode Go key: opencode.ai, with Pi’s opencode-go provider at the gateway and the token as its key', async () => {
+    const plan = gatewayPlanFor(
+      login({ provider: 'pi', kind: 'api-key', credential: 'oc-given' }),
+      quietCache()
+    )!;
+    expect(plan.route).toMatchObject({ provider: 'opencode-go', upstream: 'https://opencode.ai' });
+    expect(await plan.route.credential()).toEqual({ header: 'authorization', value: 'oc-given' });
+    const env = plan.env(ENDPOINT, TOKEN);
+    expect(env).toMatchObject({
+      SWITCH_PI_OPENCODE_GO_BASE_URL: ENDPOINT,
+      OPENCODE_API_KEY: TOKEN,
+      SWITCH_PI_LOGIN_PROVIDER: 'opencode-go',
+      SWITCH_PI_OPENAI_CODEX_BASE_URL: '',
+    });
     expect(credentialsCrossing(env)).toEqual([]);
   });
 

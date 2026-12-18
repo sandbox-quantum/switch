@@ -47,8 +47,12 @@ export type ProviderSupport = {
   localSignIn: boolean;
   /** How it takes a model provider's key (`model-key` in `loginKinds`); null where it takes none. */
   modelKey: ModelKeySupport | null;
-  /** Its browser sign-in on a machine, with whose account it is; null where it has none. */
-  browserSignIn: { account: string } | null;
+  /**
+   * Its browser sign-in on a machine, with whose account it is; null where it
+   * has none. `cloudOnly`: offered on a Switch Cloud box alone (Pi's and
+   * Cline's ChatGPT sign-in, which only the box's gateway can use).
+   */
+  browserSignIn: { account: string; cloudOnly?: boolean } | null;
   /**
    * How it runs on a Switch Cloud box; null where a box does not run it.
    * `login`: `gateway` where the box's provider gateway holds its login,
@@ -77,7 +81,7 @@ export type ServedProviderSupport = {
     model: 'required' | 'optional' | 'none';
     base_url: boolean;
   } | null;
-  browser_sign_in: { account: string } | null;
+  browser_sign_in: { account: string; cloud_only?: boolean } | null;
   cloud: {
     login: 'gateway' | 'kept';
     browser_sign_in: boolean;
@@ -97,7 +101,10 @@ export function providerSupportFromServer(served: ServedProviderSupport): Provid
       model: served.model_key.model,
       baseUrl: served.model_key.base_url,
     },
-    browserSignIn: served.browser_sign_in,
+    browserSignIn: served.browser_sign_in && {
+      account: served.browser_sign_in.account,
+      ...(served.browser_sign_in.cloud_only ? { cloudOnly: true } : {}),
+    },
     cloud: served.cloud && {
       login: served.cloud.login,
       browserSignIn: served.cloud.browser_sign_in,
@@ -191,6 +198,7 @@ const SIGN_IN_FILES: Record<string, string> = {
 /** What a provider's own API key is called, where "API key" alone would not say whose. */
 const API_KEY_LABELS: Record<string, string> = {
   opencode: 'OpenCode Go API key',
+  pi: 'OpenCode Go API key',
   antigravity: 'Gemini API key',
   droid: 'Factory API key',
   'mistral-vibe': 'Mistral API key',
@@ -204,6 +212,7 @@ const API_KEY_LABELS: Record<string, string> = {
 /** Where a provider's own API key comes from, where a person would not guess. */
 const API_KEY_HINTS: Record<string, string> = {
   codex: 'Paste an OpenAI API key.',
+  pi: 'Paste an OpenCode Go API key, made in your OpenCode account at opencode.ai. Pi then uses your OpenCode Go subscription.',
   antigravity:
     'Paste a Gemini API key, made in Google AI Studio at aistudio.google.com/apikey. Antigravity then runs on the Gemini API, billed to that key. A Google sign-in Antigravity already has on the machine is used instead of the key.',
   droid:
@@ -338,6 +347,9 @@ const BROWSER_HINTS: Record<string, string> = {
     'Sign in with your ChatGPT account on a page that opens in a new tab, and type in the code shown here.',
   opencode:
     'Sign in with your ChatGPT account on a page that opens in a new tab, and type in the code shown here. OpenCode then uses your ChatGPT subscription.',
+  pi: 'Sign in with your ChatGPT account on a page that opens in a new tab, and type in the code shown here. Pi then uses your ChatGPT subscription, through Switch Cloud, which keeps the sign-in.',
+  cline:
+    'Sign in with your ChatGPT account on a page that opens in a new tab, and type in the code shown here. Cline then uses your ChatGPT subscription, through Switch Cloud, which keeps the sign-in.',
   cursor:
     'Sign in with your Cursor account on a page that opens in a new tab; the machine notices by itself. The sign-in stays on the machine, where its agents use it.',
   antigravity:
@@ -397,7 +409,9 @@ export function browserSignInKind(
   provider: ProviderSupport,
   cloud: boolean
 ): LoginKindOption | null {
-  const offered = cloud ? provider.cloud?.browserSignIn === true : provider.browserSignIn !== null;
+  const offered = cloud
+    ? provider.cloud?.browserSignIn === true
+    : provider.browserSignIn !== null && provider.browserSignIn.cloudOnly !== true;
   return offered ? { value: 'browser', label: 'Sign in with browser' } : null;
 }
 

@@ -4,7 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setGrokBuildEnabled } from '@switch-console/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { type BrowserSignInProvider, type SignInPage, startBrowserSignIn } from './browser-sign-in';
+import {
+  browserSignInCli,
+  type BrowserSignInProvider,
+  type SignInPage,
+  startBrowserSignIn,
+} from './browser-sign-in';
 
 const TOKEN = `sk-ant-oat01-${'a'.repeat(40)}AA`;
 
@@ -214,6 +219,21 @@ describe.runIf(unix)('startBrowserSignIn', { timeout: 30_000 }, () => {
     expect(pages).toEqual([
       { url: 'https://auth.openai.com/codex/device', userCode: 'ABCD-EFGHI', needsCode: false },
     ]);
+  });
+
+  it("signs Pi and Cline in to ChatGPT with Codex's sign-in, ending with its auth.json", async () => {
+    for (const provider of ['pi', 'cline'] as const) {
+      expect(browserSignInCli(provider)).toBe('codex');
+      const { signIn, pages } = start(provider, await fake('codex', FAKE_CODEX));
+      await expect(signIn.done).resolves.toEqual({
+        kind: 'auth-json',
+        credential: '{"tokens":{"id_token":"x"}}',
+      });
+      expect(pages).toEqual([
+        { url: 'https://auth.openai.com/codex/device', userCode: 'ABCD-EFGHI', needsCode: false },
+      ]);
+    }
+    expect(browserSignInCli('claude')).toBe('claude');
   });
 
   it('fails when Codex ends without signing in', async () => {
