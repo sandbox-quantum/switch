@@ -132,6 +132,7 @@ PROVIDERS = (
     "droid",
     "cline",
     "junie",
+    "mistral-vibe",
     "goose",
     "qwen",
     "pi",

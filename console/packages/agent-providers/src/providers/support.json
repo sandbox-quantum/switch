@@ -190,15 +190,28 @@
     "steers_mid_turn": false
   },
   "mistral-vibe": {
-    "login_kinds": ["api-key"],
+    "login_kinds": ["api-key", "model-key"],
     "browser_sign_in": null,
-    "cloud": null,
+    "cloud": {
+      "login": "kept",
+      "login_modes": {
+        "model-key": "gateway"
+      },
+      "browser_sign_in": false,
+      "login_kinds": ["api-key", "model-key"],
+      "model_providers": ["anthropic", "openai", "amazon-bedrock"],
+      "sign_in_proxy_host": null
+    },
     "local_sign_in": false,
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
     "new_agent_auto_approve_on_cloud": false,
-    "model_key": null,
+    "model_key": {
+      "providers": ["anthropic", "openai", "amazon-bedrock"],
+      "model": "optional",
+      "base_url": true
+    },
     "steers_mid_turn": false
   },
   "goose": {

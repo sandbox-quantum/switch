@@ -361,9 +361,10 @@ describe('loginHint', () => {
 
 describe('keptOffCloud', () => {
   it('names the providers no cloud box runs, and none a box does', () => {
-    for (const id of ['kiro', 'deepseek-harness', 'hermes', 'mistral-vibe'])
+    for (const id of ['kiro', 'deepseek-harness', 'hermes'])
       expect(keptOffCloud(s(id)), id).toBe(true);
-    for (const id of ['pi', 'claude', 'codex']) expect(keptOffCloud(s(id)), id).toBe(false);
+    for (const id of ['pi', 'claude', 'codex', 'mistral-vibe'])
+      expect(keptOffCloud(s(id)), id).toBe(false);
   });
 });
 

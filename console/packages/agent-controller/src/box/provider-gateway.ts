@@ -360,6 +360,14 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
       },
       keyIn: 'authorization',
     },
+    // Claude's Messages API, which the runtime host serves under `/anthropic`:
+    // Mistral Vibe's Bedrock provider, the model named in the body.
+    {
+      method: 'POST',
+      path: /^\/anthropic\/v1\/messages$/,
+      name: 'bedrock_messages',
+      keyIn: 'authorization',
+    },
   ],
   // Bedrock's Mantle API, Anthropic-shaped, on its region's host: for Qwen,
   // which has no Bedrock client of its own.
@@ -512,8 +520,11 @@ const REQUEST_HEADERS: Record<GatewayProvider, ReadonlySet<string>> = {
   gemini: new Set([...COMMON_REQUEST, 'x-goog-api-client']),
   // How the answer is streamed and served, and the AWS SDKs' own request ids;
   // never a SigV4 header, a session token or a guardrail of the agent's choosing.
+  // The Anthropic SDK's version and features, for the Messages route.
   bedrock: new Set([
     ...COMMON_REQUEST,
+    'anthropic-version',
+    'anthropic-beta',
     'x-amzn-bedrock-accept',
     'x-amzn-bedrock-trace',
     'x-amzn-bedrock-performanceconfig-latency',

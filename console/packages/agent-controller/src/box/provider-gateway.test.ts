@@ -1001,6 +1001,33 @@ describe('Amazon Bedrock on a Bedrock API key', () => {
     expect(upstream.seen[0]!.headers.accept).toBe('application/vnd.amazon.eventstream');
   });
 
+  it('forwards Mistral Vibe’s Messages call to the runtime’s `/anthropic` route, the key as a bearer token', async () => {
+    const token = gateway.mint('agent-b', bedrockRoute());
+    const answer = await call(gateway.endpoint, '/anthropic/v1/messages', {
+      headers: {
+        'x-api-key': token,
+        'anthropic-version': '2023-06-01',
+        'x-vibe-session-id': 'session-1',
+      },
+      body: JSON.stringify({ model: PROFILE, max_tokens: 10, messages: [] }),
+    });
+    expect(answer.status).toBe(200);
+    expect(chosen.map(String)).toEqual([`${EU}/anthropic/v1/messages`]);
+    const seen = upstream.seen[0]!;
+    expect(seen.headers.authorization).toBe(`Bearer ${KEY}`);
+    expect(seen.headers['anthropic-version']).toBe('2023-06-01');
+    expect(seen.headers['x-api-key']).toBeUndefined();
+    expect(seen.headers['x-vibe-session-id']).toBeUndefined();
+    for (const path of [
+      '/anthropic/v1/messages/count_tokens',
+      '/anthropic/v1/models',
+      '/v1/messages',
+    ])
+      expect((await call(gateway.endpoint, path, { headers: { 'x-api-key': token } })).status).toBe(
+        403
+      );
+  });
+
   it('passes on how the answer is served, never a signature, session token or guardrail', async () => {
     const token = gateway.mint('agent-b', bedrockRoute());
     await call(gateway.endpoint, `/model/${SENT}/invoke`, {

@@ -307,6 +307,7 @@ def test_antigravitys_box_vertex_login_is_offered_only_with_the_flag() -> None:
                 "groq",
             ),
         ),
+        ("mistral-vibe", ("anthropic", "openai", "amazon-bedrock")),
     ],
 )
 def test_each_cli_takes_on_cloud_the_model_providers_the_matrix_verified(
@@ -316,7 +317,7 @@ def test_each_cli_takes_on_cloud_the_model_providers_the_matrix_verified(
     assert cloud is not None
     assert cloud.model_providers == model_providers
     assert "model-key" in cloud.login_kinds
-    if provider in ("cline", "junie"):
+    if provider in ("cline", "junie", "mistral-vibe"):
         # Their vendor's own key stays kept; the model key goes through the gateway.
         assert cloud.login == "kept"
         assert dict(cloud.login_modes) == {"model-key": "gateway"}

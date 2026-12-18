@@ -224,6 +224,13 @@ PARTS: dict[str, tuple[str, ...]] = {
         "auth.meta.com",
         "dev.meta.ai",
     ),
+    # Mistral Vibe with a Mistral API key: Mistral's API, and the chat, console and sign-in hosts Vibe 3.2.2 reaches.
+    "provider-mistral-vibe": (
+        "api.mistral.ai",
+        "chat.mistral.ai",
+        "console.mistral.ai",
+        "auth.mistral.ai",
+    ),
 }
 # The `ai-providers` part, written once beside the boxes' files rather than into each box's list, which would put
 # every regional Bedrock and Vertex host into `squid-boxes` once per box. A box that may reach the part names this
@@ -238,6 +245,7 @@ PROVIDER_PARTS = (
     "provider-cline",
     "provider-junie",
     "provider-muse",
+    "provider-mistral-vibe",
 )
 # switch-core's flag for the providers `PROVIDER_PARTS` serve, read from the same list it reads (`ENV_FEATURE_FLAGS`).
 FLAGGED_PROVIDERS_FLAG = "additional_agent_providers"
@@ -252,6 +260,7 @@ OPTIONAL_PARTS = (
         "provider-cline",
         "provider-junie",
         "provider-muse",
+        "provider-mistral-vibe",
     }
 )  # ai-providers follows the split rule, provider-clis is on for every box, and each provider's part for every box
 # where the flagged providers are on (`flagged_providers`): none is an operator's choice

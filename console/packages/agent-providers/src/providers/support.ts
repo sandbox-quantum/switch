@@ -17,6 +17,15 @@ import {
   junieGatewayEnvironment,
 } from '../junie/gateway-profile';
 import {
+  isVibeModelProvider,
+  NO_VIBE_ROUTE,
+  VIBE_MODEL_PROVIDERS,
+  VIBE_ROUTE_VARIABLES,
+  type VibeModelProvider,
+  vibeModelEnvironment,
+  vibeVendorApiBase,
+} from '../mistral-vibe/model-route';
+import {
   type ModelKeyLogin,
   type ModelKeySupport,
   type ModelProvider,
@@ -975,11 +984,50 @@ export const CLINE_SUPPORT: ProviderSupport = {
   },
 };
 
-/** Mistral Vibe signs in with a Mistral API key. */
+/** Where Vibe reaches each model provider on the gateway, as its `api_base` takes it. */
+const VIBE_GATEWAY_PATHS: Readonly<Record<VibeModelProvider, string>> = {
+  anthropic: '',
+  openai: '/v1',
+  'amazon-bedrock': '/anthropic',
+};
+
+/**
+ * Mistral Vibe signs in with a Mistral API key, or runs on a model provider's
+ * key of one's own: Anthropic's, OpenAI's, or an Amazon Bedrock API key for
+ * Claude on Bedrock, as a provider of Vibe's config pointed at that model
+ * provider (`vibeModelEnvironment`). On a Switch Cloud box the Mistral key is
+ * kept in its agents' environment, and a model provider's key is fronted by
+ * the gateway, which is that provider's `api_base`.
+ */
 export const MISTRAL_VIBE_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,
-  loginKinds: ['api-key'],
-  loginEnvironment: (_root, login) => ({ MISTRAL_API_KEY: login.credential }),
+  loginKinds: ['api-key', 'model-key'],
+  modelKey: { providers: VIBE_MODEL_PROVIDERS, model: 'optional', baseUrl: true },
+  box: keptKeyAndGatewayModelKeyBox(VIBE_MODEL_PROVIDERS),
+  loginEnvironment: (_root, given) => {
+    if (given.kind === 'api-key') return { MISTRAL_API_KEY: given.credential, ...NO_VIBE_ROUTE };
+    const login = modelKeyOf(given);
+    if (login.provider === 'vertex' || !isVibeModelProvider(login.provider))
+      throw new Error(noLogin('Mistral Vibe', login.provider));
+    return vibeModelEnvironment({
+      provider: login.provider,
+      key: login.key,
+      model: login.model ?? defaultModel(login.provider, login.region),
+      apiBase: login.baseUrl ?? vibeVendorApiBase(login.provider, login.region),
+      region: login.region,
+    });
+  },
+  gatewayModelKeyEnvironment: (login) => {
+    if (!isVibeModelProvider(login.provider))
+      throw new Error(noLogin('Mistral Vibe', login.provider));
+    return vibeModelEnvironment({
+      provider: login.provider,
+      key: login.token,
+      model: login.model ?? defaultModel(login.provider, login.region),
+      apiBase: `${login.endpoint}${VIBE_GATEWAY_PATHS[login.provider]}`,
+      region: login.region,
+    });
+  },
 };
 
 /**
@@ -1115,6 +1163,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'META_API_KEY',
   MUSE_BASE_URL_ENV,
   'MISTRAL_API_KEY',
+  ...VIBE_ROUTE_VARIABLES,
   'OPENAI_API_KEY',
   'OPENAI_BASE_PATH',
   'OPENAI_BASE_URL',

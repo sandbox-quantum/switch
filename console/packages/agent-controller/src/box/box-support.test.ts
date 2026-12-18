@@ -59,6 +59,11 @@ const IMAGE: Record<string, { binary: string; arg?: string; pin?: [string, strin
   // its environment, so the gateway can't front its key yet.
   pi: { binary: 'pi', arg: 'PI_VERSION', pin: ['pi', 'PI_VERSION'] },
   muse: { binary: 'muse', arg: 'MUSE_VERSION', pin: ['muse', 'MUSE_VERSION'] },
+  'mistral-vibe': {
+    binary: 'vibe-acp',
+    arg: 'MISTRAL_VIBE_VERSION',
+    pin: ['mistral-vibe', 'MISTRAL_VIBE_VERSION'],
+  },
 };
 
 describe('the box image', () => {
@@ -94,11 +99,15 @@ describe('the box image', () => {
     expect(env).toMatch(/\bQWEN_USAGE_STATISTICS_ENABLED=false\b/);
   });
 
-  it('leaves off Kiro and Mistral Vibe, until their terms allow it, and DeepSeek Harness, a 0.x preview', () => {
-    for (const id of ['kiro', 'mistral-vibe', 'deepseek-harness']) {
+  it("keeps Mistral Vibe's telemetry off, and with it the crash reports it sends Mistral", () => {
+    expect(env).toMatch(/\bVIBE_ENABLE_TELEMETRY=false\b/);
+  });
+
+  it('leaves off Kiro and DeepSeek Harness', () => {
+    for (const id of ['kiro', 'deepseek-harness']) {
       expect(BOX_PROVIDERS, id).not.toContain(id);
       expect(IMAGE[id], id).toBeUndefined();
     }
-    expect(dockerfile).not.toMatch(/kiro-cli|vibe-acp|@deepseek-ai\/dsh/);
+    expect(dockerfile).not.toMatch(/kiro-cli|@deepseek-ai\/dsh/);
   });
 });

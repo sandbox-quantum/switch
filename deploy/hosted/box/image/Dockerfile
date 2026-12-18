@@ -17,9 +17,9 @@ ARG AGY_SHA512_AMD64=bc704c0539f15dcf6f9b0661a68a2a5c18d63ef5e87061b677200e0c2f4
 ARG AGY_SHA512_ARM64=1a8bba2c2a1397b614be1df2101c5dad3f238a56332831ff464079ddafa1e893f6b5a68fb05a0f316e50ae4b5297acba93c1ddef230bcfe1192d23c14c49623d
 # The flagged providers Switch Cloud runs, each at the version Switch Console's Install puts on a device (the plugin's
 # pin, which a test holds these to): Copilot, Droid, Cline, Qwen Code and Pi from npm, Goose and Junie as release
-# archives pinned by version and checksum. Kiro and Mistral Vibe stay off Switch Cloud until their terms allow it, and
-# DeepSeek Harness while it is a 0.x preview. A box offers each only where its server turns `additional_agent_providers`
-# on (the controller's `offeredOnBox`); otherwise the CLI is carried but never checked or run.
+# archives pinned by version and checksum, and Mistral Vibe from PyPI with uv, itself pinned by version and checksum.
+# Kiro stays off Switch Cloud. A box offers each only where its server turns `additional_agent_providers` on (the
+# controller's `offeredOnBox`); otherwise the CLI is carried but never checked or run.
 ARG COPILOT_VERSION=1.0.124
 ARG DROID_VERSION=1.30.0
 ARG CLINE_VERSION=3.0.76
@@ -36,6 +36,12 @@ ARG JUNIE_SHA256_ARM64=426253c1d47211c4ba35ec63e45a19de62114c0111a33a911250fcf82
 ARG MUSE_VERSION=1.4.28-R10562.1
 ARG MUSE_SHA256_AMD64=987080744b3928c3dd9b6ad1165632991b089c044609af7daec1efcd303d4202
 ARG MUSE_SHA256_ARM64=393b3b966506ea0d6576ac3e7dc0327873d1c1fb2845561033061a631b708246
+# Mistral Vibe from PyPI, installed with the uv release Switch Console's Install uses (its pinned install script's),
+# taken from uv's GitHub release and checked against the checksums published beside it.
+ARG MISTRAL_VIBE_VERSION=3.2.2
+ARG UV_VERSION=0.11.26
+ARG UV_SHA256_AMD64=6426a73c3837e6e2483ee344cbc00f36394d179afcba6183cb77437e67db4af0
+ARG UV_SHA256_ARM64=befa1a59c91e96eb601b0fd9a97c03dd666f17baba644b2b4db9c59a767e387e
 ARG CONTROLLER_TGZ
 
 # Tools agents expect on a dev box, plus tini as PID 1 to reap the detached
@@ -156,6 +162,26 @@ RUN set -eu; \
     HOME=/tmp/check MUSE_NO_AUTO_UPDATE=1 "$p/bin/muse" --version; \
     rm -rf /tmp/check
 
+# Mistral Vibe (`vibe-acp`, with `vibe` beside it for its sign-in check), as `uv tool install` puts it on a device, but
+# under /opt and on the image's own Python 3 (Vibe needs 3.12 or later). uv is used for the install only and not kept.
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) uv_arch=x86_64; uv_sha=${UV_SHA256_AMD64} ;; \
+      arm64) uv_arch=aarch64; uv_sha=${UV_SHA256_ARM64} ;; \
+      *) echo "no uv build for $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac; \
+    p=/opt/switch/providers; \
+    curl -fsSL -o /tmp/uv.tgz "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${uv_arch}-unknown-linux-gnu.tar.gz"; \
+    echo "${uv_sha}  /tmp/uv.tgz" | sha256sum -c -; \
+    mkdir -p /tmp/uv; tar -xzf /tmp/uv.tgz --strip-components=1 --no-same-owner -C /tmp/uv; \
+    UV_NO_CONFIG=1 UV_PYTHON_DOWNLOADS=never UV_CACHE_DIR=/tmp/uv-cache UV_TOOL_DIR=$p/uv-tools UV_TOOL_BIN_DIR=$p/bin \
+      /tmp/uv/uv tool install --python /usr/bin/python3 "mistral-vibe==${MISTRAL_VIBE_VERSION}"; \
+    rm -rf /tmp/uv /tmp/uv.tgz /tmp/uv-cache; \
+    chmod -R go-w "$p/uv-tools"; \
+    HOME=/tmp/check VIBE_ENABLE_UPDATE_CHECKS=false VIBE_ENABLE_AUTO_UPDATE=false VIBE_ENABLE_TELEMETRY=false \
+      "$p/bin/vibe-acp" --version; \
+    rm -rf /tmp/check
+
 # No setuid or setgid file anywhere in the image: agents run as uid 2000 with privilege escalation off, so nothing
 # needs one, and this keeps that true if a pod setting ever changes. The list is printed before the bits are removed.
 # `find` runs with its errors visible and its exit code checked, so an unreadable tree fails the build rather than
@@ -186,7 +212,8 @@ RUN mkdir -p /etc/switch && printf 'hosted agents box\n' > /etc/switch/box \
  && chown 0:0 /etc/switch/box && chmod 0444 /etc/switch/box
 
 # Each flagged provider's own update check is off, as its runtime's `selfUpdateOffEnv` turns it off for sessions too,
-# and Goose keeps its keys out of an OS keyring, which a box has none of.
+# and Goose keeps its keys out of an OS keyring, which a box has none of. Mistral Vibe's telemetry, and with it the
+# crash reports it sends Mistral's Sentry, is off, as its sessions have it.
 # OpenCode's own free backend (OpenCode Zen) is off: a box's egress doesn't reach it, and OpenCode's sign-in check would
 # read signed in with no login at all, so the box would never take up the ChatGPT sign-in Switch gives it.
 ENV PATH=/opt/switch/controller/bin:/opt/switch/providers/bin:/usr/local/bin:/usr/bin:/bin \
@@ -206,7 +233,10 @@ ENV PATH=/opt/switch/controller/bin:/opt/switch/providers/bin:/usr/local/bin:/us
     PI_SKIP_VERSION_CHECK=1 \
     JUNIE_SKIP_UPDATE_CHECK=1 \
     GOOSE_DISABLE_KEYRING=1 \
-    MUSE_NO_AUTO_UPDATE=1
+    MUSE_NO_AUTO_UPDATE=1 \
+    VIBE_ENABLE_UPDATE_CHECKS=false \
+    VIBE_ENABLE_AUTO_UPDATE=false \
+    VIBE_ENABLE_TELEMETRY=false
 
 USER 2000:2000
 # Not /data/home: the runtime would create it as root inside the user's

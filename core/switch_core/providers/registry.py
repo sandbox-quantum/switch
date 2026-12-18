@@ -650,7 +650,35 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="Mistral Vibe",
         sign_in_command="vibe-acp --setup",
         flag=ADDITIONAL_AGENT_PROVIDERS,
-        login_kinds=("api-key",),
+        # A Mistral API key, or a model provider's key of one's own, as a
+        # provider of Vibe's config pointed at that model provider.
+        login_kinds=("api-key", "model-key"),
+        model_key=ModelKeySupport(
+            providers=("anthropic", "openai", "amazon-bedrock"),
+            model="optional",
+            base_url=True,
+        ),
+        # On a box its Mistral API key is kept in its agents' environment, and
+        # a model provider's key is fronted by the gateway, which Vibe's
+        # provider is pointed at.
+        cloud=CloudSupport(
+            login="kept",
+            browser_sign_in=False,
+            login_kinds=("api-key", "model-key"),
+            login_modes=(("model-key", "gateway"),),
+            # Mistral's API and the hosts Vibe 3.2.2 reaches with a Mistral
+            # key and its sign-in, and the model providers the gateway calls
+            # for it. Bedrock's regional hosts are on the `ai-providers` part.
+            egress_hosts=(
+                "api.mistral.ai",
+                "chat.mistral.ai",
+                "console.mistral.ai",
+                "auth.mistral.ai",
+                "api.anthropic.com",
+                "api.openai.com",
+            ),
+            model_providers=("anthropic", "openai", "amazon-bedrock"),
+        ),
         tools=(
             ToolSpec(name="bash", description="Executes shell commands"),
             ToolSpec(name="read_file", description="Reads file contents"),
