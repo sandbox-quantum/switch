@@ -131,6 +131,9 @@ export const MachineConsentPrompt = observer(function MachineConsentPrompt({
     enabled: sshHost !== null && workspaceId !== null,
     // Asked afresh each time: the server's flag or release may have changed.
     staleTime: 0,
+    // Not asked again and again: a server that can't be asked offers no
+    // release here, so the prompt shows no choice and Turn on works.
+    retry: false,
   });
   // Unset until the person changes it, for this host and workspace only.
   const target = `${sshHost ?? ''}|${workspaceId ?? ''}`;

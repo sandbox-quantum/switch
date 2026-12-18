@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { z } from 'zod';
-import { HOST_CONTROLLER_REASONS } from '@shared/core/host-controllers/host-controllers';
 import type {
   ConsoleHostRecord,
   HostControllerRecord,
@@ -24,8 +23,10 @@ const consoleRecordSchema = z.object({
   path: z.string(),
   enrolledAt: z.string(),
   // Optional: a Console from before the standard install neither writes nor
-  // needs it, and drops it on read.
-  reason: z.enum(HOST_CONTROLLER_REASONS).optional(),
+  // needs it, and drops it on read. Any string: a newer Console may record a
+  // reason this one doesn't know, and that must not make the whole file
+  // unreadable here; it is kept as it is and shown as an unknown reason.
+  reason: z.string().optional(),
   reasonDetail: z.string().optional(),
 });
 
@@ -46,6 +47,7 @@ const standardRecordSchema = z.object({
       reason: z.string(),
       revoked: z.boolean(),
       hostCleaned: z.boolean().optional(),
+      hostGone: z.boolean().optional(),
       at: z.string(),
     })
     .optional(),

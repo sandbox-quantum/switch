@@ -166,7 +166,14 @@ export function workspaceDeviceDetail(device: WorkspaceDevice, rest: MachineRest
       : null,
     release: device.release,
     releaseWithheld: device.release_withheld ?? null,
-    updatedBy: device.updated_by_console ? "console" : null,
+    // The workspace list says only whether Console updates it. One Switch
+    // names a release to (or withholds one from) follows the release itself:
+    // Switch names none to a controller Console updates.
+    updatedBy: device.updated_by_console
+      ? "console"
+      : device.release || device.release_withheld
+        ? "self"
+        : null,
     update: device.update
       ? { target: device.update.target, state: device.update.state, problem: device.update.problem ?? null }
       : null,

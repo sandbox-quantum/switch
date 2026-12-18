@@ -196,6 +196,22 @@ describe("DevicePage", () => {
     expect(screen.getByText(/runs a development build \(0\.33\.4-dev\.997\.g84b768d\)/)).toBeTruthy();
   });
 
+  it("shows an admin whether someone else's self-updating device is up to date or behind", async () => {
+    signedInAs("admin");
+    serve([
+      {
+        ...THEIRS,
+        updated_by_console: false,
+        version: "0.33.4-dev.998.gd043cf2",
+        release: { wanted: "0.33.4-dev.1002.ga99bd0c", running: "0.33.4-dev.998.gd043cf2", current: false, behind: true },
+      },
+    ]);
+    renderAt("grace-laptop");
+    expect(await screen.findByText("Controller updates")).toBeTruthy();
+    expect(screen.getByText("Behind")).toBeTruthy();
+    expect(screen.getByText("Updates itself")).toBeTruthy();
+  });
+
   it("stops your cloud device from its page", async () => {
     signedInAs("member");
     const calls = serve(

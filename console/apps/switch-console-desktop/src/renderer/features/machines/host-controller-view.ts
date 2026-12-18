@@ -4,7 +4,9 @@ import type {
 } from '@shared/core/host-controllers/host-controllers';
 import type { MachineDetail } from '@shared/core/managed-agents/managed-agents';
 
-const REASONS: Record<HostControllerReason, string> = {
+const REASONS: Record<HostControllerReason | 'unknown', string> = {
+  unknown:
+    'A newer Switch Console set this host up with its own controller, for a reason this version can’t name.',
   chosen: 'You chose this Console’s controller when setting up this host.',
   dev_build: 'This is a development build of Switch Console, so it used its own controller.',
   no_release: 'This server does not name a controller release.',

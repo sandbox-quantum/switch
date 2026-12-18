@@ -1057,6 +1057,34 @@ describe('a leftover controller beside a standard one', () => {
   });
 });
 
+describe('enrolling again a host with a leftover controller', () => {
+  it('refuses up front, touching nothing, and says to turn the leftover off first', async () => {
+    release = RELEASE;
+    host.enroll = { ok: true, controllerId: 'controller-7', dataDir: PLACED };
+    const service = new HostControllerService(deps());
+    await service.enable(HOST, SERVER, WORKSPACE);
+    shadowed = {
+      kind: 'console',
+      sshHost: HOST,
+      serverId: SERVER,
+      controllerId: 'controller-old',
+      workspaceId: WORKSPACE,
+      name: 'build-box.internal',
+      supervision: 'systemd',
+      dataDir: DATA_DIR,
+      bundle: `/home/ada/.local/state/switch/sdk-host/agent-controller-${HASH}.mjs`,
+      sharedHost: '/home/ada/.local/state/switch/sdk-host/shared-host-b.mjs',
+      node: '/usr/bin/node',
+      path: '/usr/bin',
+      enrolledAt: '2026-10-02T00:00:00.000Z',
+    };
+    calls = [];
+    await expect(service.enrollAgain(HOST, SERVER)).rejects.toThrow(/Turn that one off/);
+    expect(calls).toEqual([]);
+    expect(records.get(`${HOST}|${SERVER}`)).toMatchObject({ kind: 'standard' });
+  });
+});
+
 describe('the standard install, when a step fails or races another', () => {
   beforeEach(() => {
     release = RELEASE;
@@ -1250,7 +1278,11 @@ describe('a controller that enrolls without naming an absolute folder', () => {
 describe('a standard install that fails after enrolling, and whose clean-up fails too', () => {
   /** The standard install enrolls into its workspace folder, the fallback into Console's own. */
   function failingInstall(
-    hooks: { stop?: () => void; checkReachable?: () => Promise<boolean> } = {}
+    hooks: {
+      stop?: () => void;
+      checkReachable?: () => Promise<boolean>;
+      revoke?: (workspaceId: string, controllerId: string) => Promise<'revoked' | 'already_gone'>;
+    } = {}
   ): HostControllerService {
     release = RELEASE;
     host.enroll = { ok: true, controllerId: 'controller-7', dataDir: PLACED };
@@ -1259,6 +1291,7 @@ describe('a standard install that fails after enrolling, and whose clean-up fail
     return new HostControllerService({
       ...inner,
       checkReachable: hooks.checkReachable ?? inner.checkReachable,
+      management: { ...inner.management, revoke: hooks.revoke ?? inner.management.revoke },
       shell: async (h) => {
         const shell = await inner.shell(h);
         return {
@@ -1415,5 +1448,85 @@ describe('a standard install that fails after enrolling, and whose clean-up fail
     expect(calls.filter((call) => call === 'check reachable')).toHaveLength(1);
     expect(calls.filter((call) => call === 'standard-stop')).toHaveLength(1);
     expect(pending()).toBeUndefined();
+  });
+
+  it('lets a set-up started during a retry wait for it, so the retry never wipes the new controller', async () => {
+    let revokes: 'fail' | 'hold' | 'ok' = 'fail';
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const service = failingInstall({
+      // The failed install's revoke fails, then the retry's is held; any
+      // other goes through at once.
+      revoke: async (_workspaceId, controllerId) => {
+        calls.push('revoke');
+        if (controllerId !== 'controller-7' || revokes === 'ok') return 'revoked';
+        if (revokes === 'fail') throw new Error('Switch is unreachable');
+        revokes = 'ok';
+        await held;
+        return 'revoked';
+      },
+    });
+    await service.enable(HOST, SERVER, WORKSPACE); // falls back to this Console's controller
+    await service.disable(HOST, SERVER, { force: false }); // the fallback goes; the failed install stays
+    expect(pending()?.controllerId).toBe('controller-7');
+
+    revokes = 'hold';
+    calls = [];
+    const retry = service.hostReachable(HOST);
+    await settle();
+    expect(calls).toEqual(['check reachable', 'revoke']); // the retry, held at its revoke
+    host.enroll = { ok: true, controllerId: 'controller-9', dataDir: PLACED };
+    host.installService = { ok: true, unit: UNIT };
+    const setUp = service.enable(HOST, SERVER, WORKSPACE);
+    await settle();
+    expect(calls).not.toContain('install-release'); // waiting for the retry
+    release();
+    await Promise.all([retry, setUp]);
+    expect(pending()).toBeUndefined();
+    expect(records.get(`${HOST}|${SERVER}`)).toMatchObject({
+      kind: 'standard',
+      controllerId: 'controller-9',
+    });
+  });
+
+  it('once the host is removed from Console, retries only the revoke, then lets the record go', async () => {
+    revokeOutcome = new Error('Switch is unreachable');
+    const service = failingInstall();
+    await service.enable(HOST, SERVER, WORKSPACE);
+    await service.forgetHost(HOST);
+    expect(pending()?.cleanup).toMatchObject({ hostGone: true, revoked: false });
+
+    revokeOutcome = 'revoked';
+    host.unreachable = true; // nothing asks the host any more
+    calls = [];
+    await service.retryCleanups();
+    expect(calls).toEqual(['check reachable', 'revoke', 'forget standard']);
+    expect(pending()).toBeUndefined();
+  });
+});
+
+describe('a reason this Console doesn’t know', () => {
+  it('shows on the card as a reason it can’t name', async () => {
+    records.set(`${HOST}|${SERVER}`, {
+      kind: 'console',
+      sshHost: HOST,
+      serverId: SERVER,
+      controllerId: 'controller-old',
+      workspaceId: WORKSPACE,
+      name: 'build-box.internal',
+      supervision: 'systemd',
+      dataDir: DATA_DIR,
+      bundle: `/home/ada/.local/state/switch/sdk-host/agent-controller-${HASH}.mjs`,
+      sharedHost: '/home/ada/.local/state/switch/sdk-host/shared-host-b.mjs',
+      node: '/usr/bin/node',
+      path: '/usr/bin',
+      enrolledAt: '2026-10-02T00:00:00.000Z',
+      reason: 'arm_host',
+    });
+    const service = new HostControllerService(deps());
+    expect((await service.overview(HOST, SERVER, WORKSPACE)).runs).toEqual({
+      kind: 'console',
+      reason: 'unknown',
+    });
   });
 });

@@ -93,4 +93,27 @@ describe('the host controller records', () => {
     expect(await records.pending()).toEqual([]);
     expect(await records.get('build-box', 'server-1')).toEqual(carried);
   });
+
+  it('reads a reason a newer Console recorded, keeping it as written, rather than refusing the file', async () => {
+    const { kind: _kind, ...stored } = carried;
+    writeFileSync(
+      carriedPath(),
+      JSON.stringify({
+        version: 1,
+        hosts: [
+          { ...stored, reason: 'arm_host' },
+          { ...stored, sshHost: 'other-box', reason: 'no_npm' },
+        ],
+      })
+    );
+    const records = new HostControllerFile({ carried: carriedPath, standard: standardPath });
+    expect(await records.get('build-box', 'server-1')).toMatchObject({ reason: 'arm_host' });
+    await records.set({ ...carried, sshHost: 'third-box' });
+    const state = JSON.parse(readFileSync(carriedPath(), 'utf8'));
+    expect(state.hosts.map((host: { reason?: string }) => host.reason)).toEqual([
+      'arm_host',
+      'no_npm',
+      undefined,
+    ]);
+  });
 });

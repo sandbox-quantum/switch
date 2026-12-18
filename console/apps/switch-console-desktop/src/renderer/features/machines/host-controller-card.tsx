@@ -78,14 +78,16 @@ export function HostControllerCard({
           </p>
         ))}
         <p className="text-xs text-foreground-muted">
-          To change this, remove the host under Settings → Remote hosts, then add it and set it up again.
+          To change this, remove the host under Settings → Remote hosts, then add it and set it up
+          again.
         </p>
         {cleanup && (
           <div className="mt-2 flex flex-col gap-1 rounded-md border border-border p-2 text-xs">
             <p className="font-medium">A failed install is still being cleaned up</p>
             <p className="[overflow-wrap:anywhere]">{cleanup.reason}</p>
             <p className="text-foreground-muted">
-              Console keeps trying by itself, and again when this host is set up or removed, and when Console starts.
+              Console keeps trying by itself, and again when this host is set up or removed, and
+              when Console starts.
             </p>
           </div>
         )}

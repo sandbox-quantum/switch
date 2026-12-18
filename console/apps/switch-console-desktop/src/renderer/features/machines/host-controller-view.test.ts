@@ -45,4 +45,10 @@ describe('the Agent controller card', () => {
       badge: null,
     });
   });
+
+  it('names a reason a newer Console recorded as one it can’t name', () => {
+    expect(hostControllerView({ kind: 'console', reason: 'unknown' }, null).lines[0]).toContain(
+      'a reason this version can’t name'
+    );
+  });
 });

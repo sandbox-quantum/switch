@@ -13,6 +13,7 @@ import type {
   HostControllerStateEvent,
   HostSupervision,
 } from '@shared/core/host-controllers/host-controllers';
+import { isHostControllerReason } from '@shared/core/host-controllers/host-controllers';
 import {
   ENROLL_SCRIPT,
   enrollResultSchema,
@@ -60,8 +61,12 @@ export type ConsoleHostRecord = {
   node: string;
   path: string;
   enrolledAt: string;
-  /** Why the host runs this Console's controller; absent on one set up before the standard install existed. */
-  reason?: HostControllerReason;
+  /**
+   * Why the host runs this Console's controller (a `HostControllerReason`, or
+   * one a newer Console recorded); absent on one set up before the standard
+   * install existed.
+   */
+  reason?: string;
   /** What went wrong, for `install_failed`: the error the standard install ended with. */
   reasonDetail?: string;
 };
@@ -94,7 +99,14 @@ export type StandardHostRecord = {
    * or on the host. Such a record is not the host's controller (`get` and
    * `all` leave it out) and is kept only to finish the clean-up from.
    */
-  cleanup?: { reason: string; revoked: boolean; hostCleaned?: boolean; at: string };
+  cleanup?: {
+    reason: string;
+    revoked: boolean;
+    hostCleaned?: boolean;
+    /** The host was removed from Console: only the revoke is retried, and then the record goes. */
+    hostGone?: boolean;
+    at: string;
+  };
 };
 
 /** The release a server names for the standard install. */
@@ -252,8 +264,14 @@ export class HostControllerService {
   private readonly phases = new Map<string, HostControllerPhase>();
   /** Standard hosts whose spare packages were tidied since Console started. */
   private readonly tidied = new Set<string>();
-  /** Failed installs whose clean-up is being retried now: one retry at a time each. */
-  private readonly cleaning = new Set<string>();
+  /**
+   * Background clean-up retries running now, one per host and server. Set-up
+   * and removal wait for one to end (`exclusive`), and a retry doesn't start
+   * while either runs (`busy`).
+   */
+  private readonly retrying = new Map<string, Promise<void>>();
+  /** Hosts and servers a set-up, removal or restart holds now. */
+  private readonly busy = new Set<string>();
   /** The next timed retry of each failed install's clean-up, and how many have failed. */
   private readonly cleanupRetries = new Map<
     string,
@@ -859,6 +877,12 @@ export class HostControllerService {
   async enrollAgain(sshHost: string, serverId: string): Promise<void> {
     const record = await this.deps.records.get(sshHost, serverId);
     if (!record) throw new Error(`${sshHost} is not a machine for this server.`);
+    // Once the standard record goes, the leftover would stand for the host and
+    // the set-up below would refuse, leaving the host with nothing installed.
+    if (await this.deps.records.leftover(sshHost, serverId))
+      throw new Error(
+        `${sshHost} also has this Console’s own controller from before. Turn that one off on the host’s device page first, then enroll it again.`
+      );
     const remote = await this.deps.management.read(record.workspaceId, record.controllerId);
     if (remote.kind !== 'ok')
       throw new Error(
@@ -891,7 +915,13 @@ export class HostControllerService {
       serverId,
       record.workspaceId,
       record.kind === 'console'
-        ? { useConsoleController: true, reason: record.reason ?? 'installed_before' }
+        ? {
+            useConsoleController: true,
+            reason:
+              record.reason && isHostControllerReason(record.reason)
+                ? record.reason
+                : 'installed_before',
+          }
         : { useConsoleController: false }
     );
   }
@@ -931,6 +961,11 @@ export class HostControllerService {
     }
     const remaining = await left();
     if (remaining.length === 0) return;
+    // Failed installs whose revoke still fails: the host is going, so only the
+    // revoke is retried from now on, and the record goes once it is done.
+    for (const record of await this.deps.records.pending(sshHost))
+      if (record.cleanup && !record.cleanup.hostGone)
+        await this.deps.records.set({ ...record, cleanup: { ...record.cleanup, hostGone: true } });
     this.deps.log.warn('Gave up removing the controllers on an SSH host being removed', {
       sshHost,
       left: remaining.map((record) => `${record.kind} ${record.serverId}`),
@@ -976,16 +1011,23 @@ export class HostControllerService {
    */
   private async retryCleanup(sshHost: string, serverId: string): Promise<void> {
     const id = key(sshHost, serverId);
-    if (this.cleaning.has(id)) return;
-    this.cleaning.add(id);
-    try {
+    const phase = this.phases.get(id);
+    if (this.retrying.has(id)) return;
+    if (this.busy.has(id) || (phase && phase.kind !== 'error')) {
+      // Being set up or removed now: that finishes or keeps the clean-up.
+      await this.scheduleCleanupRetry(sshHost, serverId, false);
+      return;
+    }
+    const run = (async () => {
       // Checked afresh first: what Console knew of the host when it quit
       // would otherwise refuse SSH to it until its next background check.
       // Unreachable, the revoke is still retried; the host part waits.
       await this.deps.checkReachable(sshHost).catch(() => false);
-      await this.exclusive(sshHost, serverId, async () => {
-        await this.finishCleanup(sshHost, serverId, null, { force: false });
-      });
+      await this.finishCleanup(sshHost, serverId, null, { force: false });
+    })();
+    this.retrying.set(id, run);
+    try {
+      await run;
     } catch (error) {
       this.deps.log.warn('Could not retry cleaning up a failed install on an SSH host', {
         sshHost,
@@ -993,7 +1035,8 @@ export class HostControllerService {
         error: message(error),
       });
     } finally {
-      this.cleaning.delete(id);
+      this.retrying.delete(id);
+      this.deps.emit({ sshHost, serverId });
     }
     await this.scheduleCleanupRetry(sshHost, serverId, true);
   }
@@ -1062,6 +1105,14 @@ export class HostControllerService {
       (other) => other.serverId === serverId
     );
     if (!record?.cleanup) return true;
+    // The same failed install still, read again before each step that
+    // touches the host or the record: never another controller's.
+    const same = async () =>
+      (await this.deps.records.pending(sshHost)).some(
+        (other) => other.serverId === serverId && other.controllerId === record.controllerId
+      );
+    const hostGone = record.cleanup.hostGone === true;
+    const force = options.force || hostGone;
     const problems: string[] = [];
     let revoked = record.cleanup.revoked;
     if (!revoked) {
@@ -1073,18 +1124,22 @@ export class HostControllerService {
       }
     }
     let hostClean = false;
-    try {
-      const target = shell ?? (await this.deps.shell(sshHost));
+    if (!(await same())) return true;
+    if (hostGone) problems.push('Console no longer knows the host, so only Switch is asked.');
+    else
       try {
-        await this.stopOn(target, record, { turnOff: true, wipe: true });
-        hostClean = true;
-      } finally {
-        if (target !== shell) target.close();
+        const target = shell ?? (await this.deps.shell(sshHost));
+        try {
+          await this.stopOn(target, record, { turnOff: true, wipe: true });
+          hostClean = true;
+        } finally {
+          if (target !== shell) target.close();
+        }
+      } catch (error) {
+        problems.push(`The host could not be cleaned up: ${message(error)}`);
       }
-    } catch (error) {
-      problems.push(`The host could not be cleaned up: ${message(error)}`);
-    }
-    if (revoked && (hostClean || options.force)) {
+    if (!(await same())) return true;
+    if (revoked && (hostClean || force)) {
       await this.deps.records.delete(sshHost, serverId, 'standard');
       this.deps.log.info('Cleaned up a failed install on an SSH host', {
         sshHost,
@@ -1100,6 +1155,7 @@ export class HostControllerService {
         reason: problems.join(' '),
         revoked,
         hostCleaned: hostClean,
+        ...(hostGone ? { hostGone } : {}),
         at: new Date(this.deps.now()).toISOString(),
       },
     });
@@ -1271,9 +1327,14 @@ export class HostControllerService {
 
   private async exclusive(sshHost: string, serverId: string, task: () => Promise<void>) {
     const id = key(sshHost, serverId);
+    // A background clean-up retry ends first: it would otherwise stop and
+    // wipe what a set-up just installed in the same folder.
+    for (let running = this.retrying.get(id); running; running = this.retrying.get(id))
+      await running.catch(() => {});
     const current = this.phases.get(id);
-    if (current && current.kind !== 'error')
+    if (this.busy.has(id) || (current && current.kind !== 'error'))
       throw new Error(`${sshHost} is already being set up or removed for this server.`);
+    this.busy.add(id);
     try {
       await task();
       this.phases.delete(id);
@@ -1281,6 +1342,7 @@ export class HostControllerService {
       this.phases.set(id, { kind: 'error', message: message(error) });
       throw error;
     } finally {
+      this.busy.delete(id);
       this.deps.emit({ sshHost, serverId });
     }
   }
@@ -1345,7 +1407,11 @@ function runsOf(record: HostControllerRecord): HostControllerRuns {
     ? { kind: 'standard', installedVersion: record.installedVersion }
     : {
         kind: 'console',
-        reason: record.reason ?? 'installed_before',
+        reason: !record.reason
+          ? 'installed_before'
+          : isHostControllerReason(record.reason)
+            ? record.reason
+            : 'unknown',
         ...(record.reasonDetail ? { detail: record.reasonDetail } : {}),
       };
 }

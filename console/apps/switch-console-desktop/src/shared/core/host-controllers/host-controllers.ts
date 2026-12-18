@@ -28,6 +28,11 @@ export const HOST_CONTROLLER_REASONS = [
 ] as const;
 export type HostControllerReason = (typeof HOST_CONTROLLER_REASONS)[number];
 
+/** Whether a reason read from Console's records is one this Console knows: a newer one may have written another. */
+export function isHostControllerReason(value: string): value is HostControllerReason {
+  return (HOST_CONTROLLER_REASONS as readonly string[]).includes(value);
+}
+
 /**
  * Which controller runs on the host: the standard one, installed at the
  * release the server named and updating itself from it, or this Console's
@@ -35,7 +40,8 @@ export type HostControllerReason = (typeof HOST_CONTROLLER_REASONS)[number];
  */
 export type HostControllerRuns =
   | { kind: 'standard'; installedVersion: string }
-  | { kind: 'console'; reason: HostControllerReason; detail?: string | null };
+  /** `unknown`: a reason a newer Console recorded, which this one can't name. */
+  | { kind: 'console'; reason: HostControllerReason | 'unknown'; detail?: string | null };
 
 /** What the server offers to install on an SSH host, and whether this Console is a development build. */
 export type HostControllerSetupOffer = {
