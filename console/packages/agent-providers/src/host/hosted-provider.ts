@@ -4,7 +4,7 @@ import { lstat, open, readdir, readFile, rm, rmdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { grokBuildEnabled } from '@switch-console/shared';
 import { AGY_LOGIN, isLegacyAntigravityRuntime } from '../antigravity/runtime';
-import { refreshCodexAuthentication } from '../codex/home';
+import { shareCodexLogin } from '../codex/home';
 import { providerRuntime } from '../providers/registry';
 import { claudeBedrockEnvironment, grokBuildKeyVariable } from '../providers/support';
 import {
@@ -201,7 +201,7 @@ export async function materializeHostedProvider(
         ? JSON.stringify({ OPENAI_API_KEY: credential.credential })
         : credential.credential;
     await writeAuthentication(sourceHome, CODEX_LOGIN, content);
-    if (env.CODEX_HOME !== sourceHome) await refreshCodexAuthentication(env.CODEX_HOME, sourceHome);
+    if (env.CODEX_HOME !== sourceHome) await shareCodexLogin(env.CODEX_HOME, sourceHome);
   } else if (credential.provider === 'opencode') {
     env.XDG_DATA_HOME = join(root, OPENCODE_DATA_HOME);
     if (credential.kind === 'api-key') {
@@ -276,8 +276,9 @@ export async function clearHostedProvider(
     );
   const removed: string[] = [];
   const failures: string[] = [];
-  // Each Codex session copies the login into a home of its own; only copies
-  // of a login Switch wrote, as the agent may run on the machine's own.
+  // Each Codex session links the login into a home of its own (copies, from
+  // earlier builds); only those of a login Switch wrote, as the agent may run
+  // on the machine's own. A link is removed, never followed.
   if (sessionsBase !== null && (await exists(join(root, `${CODEX_LOGIN_FILE}.switch-credential`))))
     candidates.push(...(await codexSessionLogins(sessionsBase, failures)));
   const consoleDirectory = join(root, OPENCODE_CONSOLE_DIRECTORY);
@@ -315,10 +316,10 @@ export async function clearHostedProvider(
 }
 
 /**
- * The login copies in the Codex homes of the agent's sessions under
- * `sessionsBase` (`sharedSessionRoot`, then `prepareCodexSessionHome`):
- * `<session>/provider-home/<home>/auth.json`, never through a link. A folder
- * that cannot be read is added to `failures`.
+ * The login links (copies, from earlier builds) in the Codex homes of the
+ * agent's sessions under `sessionsBase` (`sharedSessionRoot`, then
+ * `prepareCodexSessionHome`): `<session>/provider-home/<home>/auth.json`,
+ * never through a link. A folder that cannot be read is added to `failures`.
  */
 async function codexSessionLogins(sessionsBase: string, failures: string[]): Promise<string[]> {
   const found: string[] = [];

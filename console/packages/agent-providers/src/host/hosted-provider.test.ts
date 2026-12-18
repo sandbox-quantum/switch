@@ -2,6 +2,7 @@ import {
   chmod,
   mkdir,
   mkdtemp,
+  open,
   readdir,
   readFile,
   rm,
@@ -206,7 +207,7 @@ it('refuses an Antigravity ACP token for agy, which would never read it', async 
   await expect(stat(join(root, 'provider-home'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
-it('keeps the prepared Codex home and refreshes its auth before provider startup', async () => {
+it('keeps a renewal sessions wrote through to a given Codex login until another login is given', async () => {
   const env: Record<string, string> = {};
   const original = credential('{"fixture":"original"}');
   await materializeHostedProvider(root, env, original, 'fixture-cli');
@@ -221,10 +222,15 @@ it('keeps the prepared Codex home and refreshes its auth before provider startup
   });
   expect(keyringLogin).toBe(false);
   env.CODEX_HOME = home;
-  await writeFile(join(home, 'auth.json'), '{"fixture":"native-refresh"}');
+  // Codex renews the login in place, through the session's link.
+  const file = await open(join(home, 'auth.json'), 'w');
+  await file.writeFile('{"fixture":"native-refresh"}');
+  await file.close();
+  expect(await readFile(join(sourceHome, 'auth.json'), 'utf8')).toContain('native-refresh');
   await materializeHostedProvider(root, env, original, 'fixture-cli');
   expect(env.CODEX_HOME).toBe(home);
   expect(await readFile(join(home, 'auth.json'), 'utf8')).toContain('native-refresh');
+  expect(await readFile(join(sourceHome, 'auth.json'), 'utf8')).toContain('native-refresh');
   await materializeHostedProvider(
     root,
     env,
@@ -410,7 +416,7 @@ it.skipIf(process.platform === 'win32')(
   }
 );
 
-it('removes the copies the agent’s Codex sessions made of a login it wrote, and only then', async () => {
+it('removes the links and copies the agent’s Codex sessions made of a login it wrote, and only then', async () => {
   const sessions = join(root, 'sessions-base');
   const copy = join(sessions, 'session-a', 'provider-home', 'home-a', 'auth.json');
   await mkdir(dirname(copy), { recursive: true });
@@ -425,7 +431,15 @@ it('removes the copies the agent’s Codex sessions made of a login it wrote, an
     'fixture-cli'
   );
   await writeFile(copy, 'a copy of the given login');
+  const link = join(sessions, 'session-b', 'provider-home', 'home-b', 'auth.json');
+  await mkdir(dirname(link), { recursive: true });
+  const elsewhere = join(root, 'elsewhere.json');
+  await writeFile(elsewhere, 'not a login Switch gave');
+  await symlink(elsewhere, link);
   const removed = await clearHostedProvider(root, sessions);
   expect(removed).toContain(copy);
+  expect(removed).toContain(link);
   expect(await readdir(dirname(copy))).toEqual([]);
+  expect(await readdir(dirname(link))).toEqual([]);
+  expect(await readFile(elsewhere, 'utf8')).toBe('not a login Switch gave');
 });

@@ -7476,6 +7476,16 @@ version of their own to them without also giving them a release of their own.
   slightly differently.
 
 #### Fixed
+- **Codex agents on a ChatGPT sign-in keep working after it renews.** Each
+  Codex session used to take its own copy of the computer's `auth.json`. A
+  ChatGPT sign-in renews with a token that works once, so after the first
+  renewal the other sessions, and the person's own `codex` in a terminal,
+  were told their refresh token was already used and had to sign in again.
+  Sessions now link the computer's `auth.json` instead of copying it. Codex
+  writes a renewal back into that one file and rereads it before renewing,
+  so one renewal serves them all. A copy an earlier version left in a
+  session is replaced with the link as the session starts. If the computer's
+  own Codex was already signed out by this, run `codex login` once.
 - **Antigravity runs again when it signs in through Vertex AI.** agy 1.5.30
   asks Google for its model list before it runs a model, billed to the Vertex
   project, and Google refuses unless the account may use the project
