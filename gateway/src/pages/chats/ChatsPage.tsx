@@ -1113,6 +1113,22 @@ const Chats = observer(function Chats() {
   }, [tab]);
   const agent = agents.data?.find((each) => each.id === agentId) ?? null;
   const queryClient = useQueryClient();
+  // An agent whose cloud device is asleep or waking is listed offline until
+  // the list is read again. Once its device is back, it's read again at once,
+  // rather than up to a minute later, so the agent doesn't read offline
+  // beside the reply it has just sent.
+  const restOf = useCloudRests();
+  const restingIds = (agents.data ?? [])
+    .filter((each) => agentRest(each, restOf) !== null)
+    .map((each) => each.id)
+    .sort()
+    .join("\n");
+  const wasResting = useRef(restingIds);
+  useEffect(() => {
+    const before = wasResting.current;
+    wasResting.current = restingIds;
+    if (before !== "" && before !== restingIds) void queryClient.invalidateQueries({ queryKey: ["chat-agents"] });
+  }, [restingIds, queryClient]);
   const presence = useBuddyPending();
   useFreshOwnManagedAgents(KEEP_FRESH, agents.data?.map((each) => each.id));
   // An agent the list has not read yet but a chat names (switch-buddy's

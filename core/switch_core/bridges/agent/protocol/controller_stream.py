@@ -86,6 +86,15 @@ IDLE: ControllerFrame = {"event": "idle", "data": {}}
 CREDENTIAL_REVOKED = "credential.revoked"
 
 
+class HeldMessages(Protocol):
+    """Messages held for an agent while its cloud device woke
+    (`delivery/wake_deliveries.WakeDeliveries`)."""
+
+    async def deliver_on_attach(
+        self, tenant_id: str, agent_id: str, cursor: int
+    ) -> None: ...
+
+
 class ControllerNudges(Protocol):
     """Management's pending signals for one open stream, opaque to Core."""
 
@@ -142,6 +151,7 @@ def controller_event_stream(
     nudges: ControllerNudges,
     opening: dict[str, Any],
     rooms_of: Callable[[str], Awaitable[set[str]]],
+    held: HeldMessages,
     idle_seconds: float,
 ) -> AsyncGenerator[ControllerFrame]:
     """The stream for an open controller connection whose stream was just
@@ -154,6 +164,7 @@ def controller_event_stream(
         approvals=approvals,
         nudges=nudges,
         rooms_of=rooms_of,
+        held=held,
         idle_seconds=idle_seconds,
     ).run(opening)
 
@@ -169,9 +180,11 @@ class _ControllerStream:
         approvals: ApprovalOutcomes | None,
         nudges: ControllerNudges,
         rooms_of: Callable[[str], Awaitable[set[str]]],
+        held: HeldMessages,
         idle_seconds: float,
     ) -> None:
         self._conn = conn
+        self._held = held
         self._token = stream_token
         self._presence = presence
         self._buffer = buffer
@@ -419,6 +432,22 @@ class _ControllerStream:
             await self._buffer.ensure_counting_rooms(
                 self._tenant, agent_id, reader_id, rooms
             )
+            # Messages held while its cloud device woke, sent by this stream
+            # from `cursor` or moved past it first: before anything is sent.
+            try:
+                await self._held.deliver_on_attach(self._tenant, agent_id, cursor)
+            except Exception as exc:
+                if transient_failure(exc):
+                    raise
+                # The agent is attached all the same: what it is owed stays
+                # owed, and the sweep tells the room if it never arrives.
+                logger.error(
+                    "[CONTROLLER] controller=%s agent=%s: could not deliver the "
+                    "messages held while its device woke",
+                    conn.controller_id,
+                    agent_id,
+                    exc_info=True,
+                )
             conn.resume_cursors[agent_id] = cursor
             conn.sent_cursors[agent_id] = cursor
             attached = _Attached(

@@ -152,6 +152,7 @@ _ADDED_SINCE = {
     "tenants_with_agent_changes_lapsed": "b8d3f1a6c2e4",
     "tenants_with_login_checks_to_sweep": "038de743f2c5",
     "tenants_with_custom_connectors": "82b2eb7cd84f",
+    "tenants_with_wake_deliveries_open": "e9a4c7d21b58",
 }
 
 # A third kind of change, and the quietest: a lookup whose body a later

@@ -105,6 +105,7 @@ jobs:
           - refresh
           - revocation
           - takeover_machine
+          - wake_deliveries_property
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4

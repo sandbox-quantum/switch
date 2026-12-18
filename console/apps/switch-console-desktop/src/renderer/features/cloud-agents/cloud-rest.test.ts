@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
 import {
+  agentCloudRest,
   cloudRest,
   WAKE_EVERY_MS,
   WAKE_NONE_MS,
@@ -30,6 +31,23 @@ const asleep: CloudMachine = {
 };
 
 const NOW = Date.parse('2026-01-15T00:00:00Z');
+
+describe('agentCloudRest', () => {
+  it("never says waking up once the agent's device is connected again", () => {
+    const waking = {
+      ...asleep,
+      state: 'provisioning',
+      desired_state: 'running',
+      stop_reason: null,
+      sleeping: false,
+      start: { kind: 'wake', since: null, waiting_for_room: false },
+    } as CloudMachine;
+    expect(agentCloudRest('offline', waking, NOW)).toBe('waking');
+    expect(agentCloudRest(undefined, waking, NOW)).toBe('waking');
+    expect(agentCloudRest('online', waking, NOW)).toBeNull();
+    expect(agentCloudRest('offline', asleep, NOW)).toBe('asleep');
+  });
+});
 
 describe('cloudRest', () => {
   it('tells a sleeping machine, one waking up, and one at work apart', () => {

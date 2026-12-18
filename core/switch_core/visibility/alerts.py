@@ -9,7 +9,12 @@ an owner's update, A17 and A18, are described with `Condition`):
 - A4 a machine's used memory above 85% of allocatable, or unreadable;
 - A5 a box whose memory can't be read;
 - A6 a shared service with fewer ready copies than it wants for 2 minutes;
-- A7 the operator's cluster report arriving late.
+- A7 the operator's cluster report arriving late;
+- A21 a message held while a box woke that its agent never took, and A22 an
+  agent placed on a box whose connected controller it isn't bound to
+  (`delivery/wake_deliveries.py`). Besides their own clears (a later held
+  message taken, the agent bound), the evaluator clears both after 24 hours
+  and when the box is gone.
 
 **Where alerts are kept.** Each raise and each clear is one row in
 `server_audit_events` (`alert.raised`, `alert.cleared`), with no actor, the
@@ -124,6 +129,17 @@ class Condition(StrEnum):
     # An owner's update whose move didn't happen (`update_failed`) or can't be
     # confirmed (`move_unconfirmed`): the device is fine, so a warning.
     BOX_UPDATE_NOT_MOVED = "box_update_not_moved"  # A19
+    # A message held while a box woke wasn't taken by its agent in time, so
+    # the person was told to send it again (`wake_deliveries`). Raised by
+    # that sweep, and cleared when a later held message on the box is taken.
+    # Its target is the box's keyed id. (A20 is spoken for by the box
+    # rollout's own alert.)
+    WAKE_DELIVERY_TIMEOUT = "wake_delivery_timeout"  # A21
+    # An agent placed on a box whose controller has been connected for a
+    # minute isn't bound to it, so nothing reaches it (`wake_deliveries`).
+    # Raised and cleared by that check, in the process holding the
+    # controller. Its target is the box's keyed id.
+    AGENT_NOT_BOUND = "agent_not_bound"  # A22
 
 
 class TargetType(StrEnum):
@@ -157,6 +173,8 @@ SEVERITY: Mapping[Condition, str] = {
     Condition.BOX_UPDATE_MOVED_BACK: "critical",
     Condition.BOX_UPDATE_STUCK: "critical",
     Condition.BOX_UPDATE_NOT_MOVED: "warning",
+    Condition.WAKE_DELIVERY_TIMEOUT: "warning",
+    Condition.AGENT_NOT_BOUND: "critical",
 }
 
 TARGET_OF: Mapping[Condition, TargetType] = {
@@ -179,6 +197,8 @@ TARGET_OF: Mapping[Condition, TargetType] = {
     Condition.BOX_UPDATE_MOVED_BACK: TargetType.BOX,
     Condition.BOX_UPDATE_STUCK: TargetType.BOX,
     Condition.BOX_UPDATE_NOT_MOVED: TargetType.BOX,
+    Condition.WAKE_DELIVERY_TIMEOUT: TargetType.BOX,
+    Condition.AGENT_NOT_BOUND: TargetType.BOX,
 }
 
 BOX_CONDITIONS = frozenset(
@@ -351,6 +371,38 @@ def box_verdicts(
                 running and _valve_problem(row.heartbeat, now),
             )
         )
+    return out
+
+
+# A21 and A22 are raised by what happens (a held message expiring, an agent
+# left unbound), not decided from a box's facts; the evaluator only makes
+# sure one can't stay open for ever.
+EVENT_BOX_CONDITIONS = frozenset(
+    {Condition.WAKE_DELIVERY_TIMEOUT, Condition.AGENT_NOT_BOUND}
+)
+EVENT_ALERT_LIFETIME = timedelta(hours=24)
+
+
+def event_alert_verdicts(
+    rows: Iterable[MachineRow],
+    open_now: Iterable[OpenAlert],
+    key: KeyedIdKey,
+    now: datetime,
+) -> list[Verdict]:
+    """Each open A21 and A22 kept, or cleared after 24 hours, or when its box
+    is gone (no verdict, so `apply_verdicts` clears it). Otherwise only what
+    raised one clears it: A21 a later held message on the box taken, A22 the
+    agent bound."""
+    by_box = {box_keyed_id(key, row): row for row in rows}
+    out: list[Verdict] = []
+    for alert in open_now:
+        if alert.condition not in EVENT_BOX_CONDITIONS:
+            continue
+        row = by_box.get(alert.target_id)
+        if row is None:
+            continue
+        stale = now - alert.raised_at >= EVENT_ALERT_LIFETIME
+        out.append(Verdict(alert.condition, alert.target_id, not stale, alert.figure))
     return out
 
 
@@ -639,6 +691,10 @@ def alert_title(condition: Condition, target_id: str, figure: float | None) -> s
             return f"Box {t} wasn't moved to its new version at its owner's update"
         case Condition.BOX_UPDATE_STUCK:
             return f"Box {t} didn't start on its new version or its old one after its owner's update"
+        case Condition.WAKE_DELIVERY_TIMEOUT:
+            return f"A message that woke box {t} wasn't picked up by its agent"
+        case Condition.AGENT_NOT_BOUND:
+            return f"An agent placed on box {t} isn't bound to its connected controller"
         case Condition.TURN_OFF_FAILED:
             user, _, workspace = target_id.partition(":")
             return (
@@ -668,6 +724,8 @@ DETAIL: Mapping[Condition, str] = {
     Condition.BOX_UPDATE_MOVED_BACK: "Its agents run on the old version again. The new version may not start for others either: check the box's logs before more owners update.",
     Condition.BOX_UPDATE_NOT_MOVED: "It runs where it was. Check the box operator's logs for why the move was refused or not answered; the owner can try again.",
     Condition.BOX_UPDATE_STUCK: "The owner's agents are down and they were told we're looking at it. Check the box's StatefulSet and logs, and move it to a version that starts.",
+    Condition.WAKE_DELIVERY_TIMEOUT: "The person was told to send it again. Check whether the box started and its controller connected, then the agent's host logs for why it didn't start a turn.",
+    Condition.AGENT_NOT_BOUND: "Messages to the agent aren't reaching it. Check Core's controller bindings (the 30 s re-check) and the signal bus; a Core restart reloads them.",
 }
 
 
@@ -866,10 +924,14 @@ class AlertEvaluator:
         verdicts.append(
             cluster_report_verdict(self._latest_report(), now, self._waiting_since)
         )
+        with no_tenant():
+            async with self._session_factory() as session:
+                event_open = await open_alerts(session, EVENT_BOX_CONDITIONS)
+        verdicts.extend(event_alert_verdicts(rows, event_open, self._key, now))
         written = await apply_verdicts(
             self._session_factory,
             verdicts,
-            BOX_CONDITIONS | {Condition.CLUSTER_REPORT_LATE},
+            BOX_CONDITIONS | EVENT_BOX_CONDITIONS | {Condition.CLUSTER_REPORT_LATE},
             now,
         )
         with no_tenant():
