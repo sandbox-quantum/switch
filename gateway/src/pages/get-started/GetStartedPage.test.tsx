@@ -526,6 +526,39 @@ describe("GetStartedPage", () => {
     });
   });
 
+  it("gives Claude an Amazon Bedrock login with its region, and a model only when one is named", async () => {
+    onboarding.giveMachineLogin.mockResolvedValue("op1");
+    onboarding.loginOutcome.mockResolvedValue({ state: "pending" });
+    renderPage();
+    await screen.findByText(PROVIDER_ASK);
+    fireEvent.click(screen.getByRole("button", { name: /Claude/, pressed: false }));
+    fireEvent.click(screen.getByRole("button", { name: "Amazon Bedrock" }));
+    fireEvent.change(screen.getByLabelText("Bedrock API key"), { target: { value: " bedrock-key-placeholder " } });
+    const start = screen.getByRole("button", { name: "Start with Claude Code" });
+    expect((start as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("AWS region"), { target: { value: "eu-west-1" } });
+    expect(screen.getByText("Left empty, eu.anthropic.claude-opus-5-5 is used.")).toBeTruthy();
+    expect(screen.getByLabelText("Model").getAttribute("placeholder")).toBe("eu.anthropic.claude-opus-5-5");
+    fireEvent.click(start);
+    await waitFor(() => expect(onboarding.giveMachineLogin).toHaveBeenCalled());
+    const login = onboarding.giveMachineLogin.mock.calls[0]![2] as { kind: string; credential: string };
+    expect(login.kind).toBe("bedrock");
+    expect(JSON.parse(login.credential)).toEqual({ v: 1, key: "bedrock-key-placeholder", region: "eu-west-1" });
+  });
+
+  it("refuses a Bedrock login for Claude with a region that isn't an AWS region, before sending it", async () => {
+    renderPage();
+    await screen.findByText(PROVIDER_ASK);
+    fireEvent.click(screen.getByRole("button", { name: /Claude/, pressed: false }));
+    fireEvent.click(screen.getByRole("button", { name: "Amazon Bedrock" }));
+    fireEvent.change(screen.getByLabelText("Bedrock API key"), { target: { value: "bedrock-key-placeholder" } });
+    fireEvent.change(screen.getByLabelText("AWS region"), { target: { value: "europe" } });
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "eu.anthropic.claude-opus-5-5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start with Claude Code" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(onboarding.giveMachineLogin).not.toHaveBeenCalled();
+  });
+
   it("gives Claude a Vertex AI login from the person's own Google sign-in, picked, and says what it gives", async () => {
     onboarding.giveMachineLogin.mockResolvedValue("op1");
     onboarding.loginOutcome.mockResolvedValue({ state: "pending" });
