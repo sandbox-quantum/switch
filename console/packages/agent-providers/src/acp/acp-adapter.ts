@@ -567,22 +567,28 @@ export class AcpAdapter implements ProviderAdapter {
         throw new SteerNotSentError(`Not steered into the running turn: ${blocked}`);
       if (running && !blocked) {
         const context = state.context;
-        const answer = await state.client.request<{ outcome?: unknown }>(steerMethod, {
-          sessionId: state.nativeId,
-          prompt: await this.promptContent(state, input, context),
-        });
-        if (answer.outcome === 'injected') {
+        const prompt = await this.promptContent(state, input, context);
+        // An agent that refuses the request (a build without it) has taken
+        // nothing: the message queues, or the host queues it.
+        const answer = await state.client
+          .request<{ outcome?: unknown }>(steerMethod, { sessionId: state.nativeId, prompt })
+          .catch((cause: unknown) => ({ refused: errorText(cause) }));
+        if ('refused' in answer) {
+          if (input.expectedTurnId)
+            throw new SteerNotSentError(`${this.hooks.label} refused the steer: ${answer.refused}`);
+        } else if (answer.outcome === 'injected') {
           if (state.context === context) state.context = '';
           return { turnId: input.turnId, steeredInto: running };
+        } else {
+          if (answer.outcome !== 'promptRequired')
+            throw new ProviderSessionError(
+              this.hooks.provider,
+              state.id,
+              `${this.hooks.label} answered a steer with ${JSON.stringify(answer)}.`
+            );
+          if (input.expectedTurnId)
+            throw new SteerNotSentError(`${this.hooks.label} had no running turn to steer.`);
         }
-        if (answer.outcome !== 'promptRequired')
-          throw new ProviderSessionError(
-            this.hooks.provider,
-            state.id,
-            `${this.hooks.label} answered a steer with ${JSON.stringify(answer)}.`
-          );
-        if (input.expectedTurnId)
-          throw new SteerNotSentError(`${this.hooks.label} had no running turn to steer.`);
       }
     } else if (state.steering) {
       const turnId = state.turn;

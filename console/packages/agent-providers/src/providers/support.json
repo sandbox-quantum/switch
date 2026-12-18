@@ -347,7 +347,7 @@
       "model": "optional",
       "base_url": false
     },
-    "steers_mid_turn": false
+    "steers_mid_turn": true
   },
   "hermes": {
     "login_kinds": [],
