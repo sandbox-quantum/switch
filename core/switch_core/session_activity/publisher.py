@@ -116,6 +116,7 @@ from switch_core.session_activity.cards import (
 )
 from switch_core.session_activity.listener import AgentSessionActivityListener, Change
 from switch_core.session_activity.reply_status import (
+    LEFT_FOR,
     Reply,
     asked_at_root,
     latest_reply,
@@ -1927,6 +1928,11 @@ class AgentSessionActivityPublisher:
         back when that is due."""
         if not drawing.left or drawing.handing_over is not None:
             return
+        if reply is not None:
+            wait = (reply.sent_at + LEFT_FOR - now).total_seconds()
+            if wait > 0:
+                self._enqueue_later(key, wait + 0.2, _SOON)
+                return
         for ref in drawing.left:
             try:
                 await self._adapter.show_status_on_post(drawing.channel_id, ref, None)
