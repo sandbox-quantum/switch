@@ -16,11 +16,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@switch-console/chat-ui/primitives/dialog";
+import { useQuery } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { useState } from "react";
 import { Link as RouterLink } from "react-router";
 import { type SkillSummary, attachAgentSkill } from "../../data/api";
-import type { ManagedAgent } from "../../data/management";
+import { type ManagedAgent, fetchProviders, providerLabel } from "../../data/management";
 import { WEB_PARTICIPANT_MARKS } from "../chats/WebChatHost";
 import { WEB_SERVER_ID } from "../chats/webServer";
 import { formatSkillApiError } from "./skillFiles";
@@ -39,35 +40,10 @@ export type AttachSkillResult = "attached" | "gone";
 
 const ATTACH_PICKER_INPUT = "skill-attach-agents";
 
-const PROVIDER_LABELS: Readonly<Record<string, string>> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  opencode: "OpenCode",
-  antigravity: "Antigravity",
-  cursor: "Cursor",
-  copilot: "GitHub Copilot",
-  kiro: "Kiro CLI",
-  goose: "Goose",
-  qwen: "Qwen Code",
-  droid: "Factory Droid",
-  cline: "Cline",
-  junie: "Junie",
-  hermes: "Hermes",
-  pi: "Pi",
-  "mistral-vibe": "Mistral Vibe",
-  "deepseek-harness": "DeepSeek Harness",
-};
-
 function placeKindFor(agent: ManagedAgent): SkillAttachPlaceKind {
   if (agent.controller_kind === "ec2") return "cloud";
   if (agent.controller_kind === "console") return "console";
   return "controller";
-}
-
-function providerLabelFor(agent: ManagedAgent): string {
-  const provider = agent.definition?.provider;
-  if (!provider) return "";
-  return PROVIDER_LABELS[provider] ?? provider;
 }
 
 interface Props {
@@ -90,6 +66,12 @@ export default function AttachSkillDialog({ skill, onClose, onDone }: Props) {
   const own = canEdit(skill);
   const targets = useAttachTargets(skill);
   const { agents, loadError } = targets;
+  const providersQuery = useQuery({
+    queryKey: ["management", "providers", "catalogue"],
+    queryFn: () => fetchProviders().catch(() => []),
+    staleTime: 5 * 60_000,
+  });
+  const providers = providersQuery.data ?? [];
   const [pickedIds, setPickedIds] = useState<string[]>([]);
   // What each attempt came to: true once attached here, else why it failed.
   const [outcome, setOutcome] = useState<Readonly<Record<string, true | string>>>({});
@@ -125,7 +107,9 @@ export default function AttachSkillDialog({ skill, onClose, onDone }: Props) {
       name: row.label,
       uniqueName: row.agent.name !== row.label ? row.agent.name : null,
       iconUrl: row.agent.icon_url ?? null,
-      provider: providerLabelFor(row.agent),
+      provider: row.agent.definition?.provider
+        ? providerLabel(providers, row.agent.definition.provider)
+        : "",
       placeName: row.agent.controller_name ?? null,
       placeKind: placeKindFor(row.agent),
       oldController: row.agent.controller_supports_skills === false,
@@ -300,7 +284,7 @@ export default function AttachSkillDialog({ skill, onClose, onDone }: Props) {
                 loading={loading}
                 disabled={allAlreadyAttached}
                 busy={busy}
-                autoFocus={!allAlreadyAttached && !loading}
+                autoFocus={!allAlreadyAttached}
                 vocabulary="device"
                 marks={WEB_PARTICIPANT_MARKS}
               />

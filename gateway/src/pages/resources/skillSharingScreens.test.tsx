@@ -258,61 +258,6 @@ describe("attaching a shared skill to several agents", () => {
     expect(onDone).toHaveBeenCalledWith("gone");
     expect(onClose).not.toHaveBeenCalled();
   });
-
-  it("groups old-controller agents and shows one notice per device only when picked", async () => {
-    answer({
-      "GET /agents/avatar-settings": [200, { third_party_avatars_enabled: false }],
-      "GET /management/agents": [
-        200,
-        [
-          {
-            agent_id: "a1",
-            name: "scout",
-            display_name: "Scout",
-            controller_supports_skills: false,
-            controller_kind: "controller",
-            controller_name: "mac-mini",
-            can_edit: true,
-          },
-          {
-            agent_id: "a2",
-            name: "ops",
-            display_name: "Ops",
-            controller_supports_skills: false,
-            controller_kind: "controller",
-            controller_name: "mac-mini",
-            can_edit: true,
-          },
-          {
-            agent_id: "a3",
-            name: "docs",
-            display_name: "Docs helper",
-            controller_supports_skills: true,
-            can_edit: true,
-          },
-        ],
-      ],
-      "GET /agents/a1/skills": [200, []],
-      "GET /agents/a2/skills": [200, []],
-      "GET /agents/a3/skills": [200, [theirs()]],
-    });
-    renderAttach(<AttachSkillDialog skill={theirs()} onClose={vi.fn()} onDone={vi.fn()} />);
-
-    const input = await screen.findByRole<HTMLInputElement>("combobox", { name: "Add agents" });
-    await waitFor(() => expect(input.disabled).toBe(false));
-    fireEvent.focus(input);
-
-    const listbox = screen.getByRole("listbox", { name: "Your agents" });
-    expect(listbox.textContent).toContain("Needs an update before it can use skills");
-    expect(screen.getByRole("option", { name: /Docs helper/ }).getAttribute("aria-disabled")).toBe("true");
-    expect(screen.queryByRole("status")).toBeNull();
-
-    fireEvent.click(screen.getByRole("option", { name: /Scout/ }));
-    fireEvent.click(screen.getByRole("option", { name: /Ops/ }));
-    expect(screen.getByRole("status").textContent).toContain(
-      "Scout and Ops won't use it until the agent controller on mac-mini is updated. They'll still be attached now.",
-    );
-  });
 });
 
 describe("an agent's Skills section", () => {

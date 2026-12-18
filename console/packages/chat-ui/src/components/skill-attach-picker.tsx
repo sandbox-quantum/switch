@@ -1,5 +1,4 @@
-import { Loader2, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { cn } from '../model/cn';
 import { MENU_SURFACE_CLASS } from '../model/menu-surface';
 import { pickerKey } from '../model/participant-search';
@@ -11,66 +10,13 @@ import {
   skillAttachCandidateDetail,
   type SkillAttachVocabulary,
 } from '../model/skill-attach-picker';
-import type { ParticipantMarks } from './participant-picker';
-
-/** One picked agent chip, tinted with its avatar's colour, with an amber dot if its controller needs an update. */
-function PickedAgentChip({
-  candidate,
-  serverId,
-  onRemove,
-  disabled,
-  marks,
-}: {
-  candidate: SkillAttachCandidate;
-  serverId: string | null;
-  onRemove: () => void;
-  disabled: boolean;
-  marks: ParticipantMarks;
-}) {
-  const accent = marks.useAgentAccent(
-    { id: candidate.id, name: candidate.name, iconUrl: candidate.iconUrl },
-    serverId
-  );
-  return (
-    <span
-      title={candidate.oldController ? 'Needs an update before it can use skills' : undefined}
-      className={cn(
-        'flex h-6 max-w-full items-center gap-1.5 rounded-full py-0.5 pr-0.5 pl-0.5 text-sm text-foreground',
-        !accent && 'bg-[var(--fill-2)]'
-      )}
-      style={
-        accent ? { backgroundColor: `color-mix(in srgb, ${accent} 20%, transparent)` } : undefined
-      }
-    >
-      <marks.AgentAvatar
-        agentId={candidate.id}
-        name={candidate.name}
-        iconUrl={candidate.iconUrl}
-        serverId={serverId}
-        size={18}
-      />
-      <span className="truncate">{candidate.name}</span>
-      {candidate.oldController && (
-        <span
-          aria-label="needs an update"
-          className="-ml-0.5 size-1.5 shrink-0 rounded-full bg-amber-500"
-        />
-      )}
-      <button
-        type="button"
-        aria-label={`Remove ${candidate.name}`}
-        disabled={disabled}
-        onClick={(event) => {
-          event.stopPropagation();
-          onRemove();
-        }}
-        className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-foreground-muted hover:bg-[var(--sel-soft)] hover:text-foreground disabled:cursor-wait disabled:opacity-50"
-      >
-        <X className="size-3" />
-      </button>
-    </span>
-  );
-}
+import {
+  ParticipantChip,
+  type ParticipantMarks,
+  PICKER_OPTION_CLASS,
+  PickerFieldBox,
+  usePickerOutsideClick,
+} from './participant-picker';
 
 /** One grouped amber notice for picked agents whose controller needs an update. */
 export function SkillAttachOldControllerNotice({ notice }: { notice: OldControllerNotice }) {
@@ -111,9 +57,9 @@ export type SkillAttachPickerProps = {
 };
 
 /**
- * Chip-field picker for attaching a skill to agents, matching `ParticipantPicker`.
- * The dropdown renders inline inside the dialog so it never overflows the dialog's
- * bottom edge, scrolling within itself instead.
+ * Chip-field picker for attaching a skill to agents, reusing `ParticipantPicker`'s
+ * field, chips, and outside-click behaviour with grouped old-controller and
+ * greyed-out blocked rows rendered inline inside the dialog.
  */
 export function SkillAttachPicker({
   candidates,
@@ -145,23 +91,9 @@ export function SkillAttachPicker({
   const fieldDisabled = loading || disabled;
   const menuOpen = open && !fieldDisabled && !busy;
   const notice = groupOldControllerNotice(picked, vocabulary);
+  const close = useCallback(() => setOpen(false), []);
 
-  useEffect(() => {
-    if (!menuOpen) return;
-    // Close on outside click (not mousedown/blur) so buttons below the inline
-    // dropdown stay under the pointer and trigger on the first click.
-    const handleOutsideClick = (event: MouseEvent) => {
-      const container = containerRef.current;
-      if (!container) return;
-      // Clicking an option removes that row from the DOM before the click
-      // reaches `document`; `composedPath()` still includes the picker.
-      if (event.composedPath().includes(container)) return;
-      if (event.target instanceof Node && container.contains(event.target)) return;
-      setOpen(false);
-    };
-    document.addEventListener('click', handleOutsideClick);
-    return () => document.removeEventListener('click', handleOutsideClick);
-  }, [menuOpen]);
+  usePickerOutsideClick(containerRef, menuOpen, close);
 
   useEffect(() => {
     if (menuOpen) {
@@ -170,8 +102,7 @@ export function SkillAttachPicker({
   }, [menuOpen, current]);
 
   const add = (id: string) => {
-    if (busy || fieldDisabled) return;
-    if (pickedIds.includes(id)) return;
+    if (busy || fieldDisabled || pickedIds.includes(id)) return;
     onChange([...pickedIds, id]);
     setQuery('');
     setActive(0);
@@ -196,10 +127,7 @@ export function SkillAttachPicker({
         onMouseDown={(event) => event.preventDefault()}
         onMouseEnter={() => setActive(index)}
         onClick={() => add(candidate.id)}
-        className={cn(
-          'flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm aria-disabled:cursor-wait aria-disabled:opacity-50',
-          isCurrent && 'bg-[var(--sel-soft)]'
-        )}
+        className={cn(PICKER_OPTION_CLASS, isCurrent && 'bg-[var(--sel-soft)]')}
       >
         <marks.AgentAvatar
           agentId={candidate.id}
@@ -230,93 +158,84 @@ export function SkillAttachPicker({
       </div>
 
       <div>
-        <div
-          className={cn(
-            'focus-within:ring-primary/30 dark:bg-input/30 flex min-h-8 w-full flex-wrap items-center gap-1 rounded-md border border-border bg-transparent px-1 py-0.5 transition-[color,box-shadow]',
-            !fieldDisabled &&
-              'cursor-text focus-within:border-border-primary focus-within:ring-2 hover:border-border-1',
-            fieldDisabled && 'cursor-default opacity-55'
-          )}
-          onClick={() => {
-            if (!fieldDisabled) fieldRef.current?.focus();
+        <PickerFieldBox
+          fieldRef={fieldRef}
+          inputId={inputId}
+          ariaLabel="Add agents"
+          placeholder={
+            picked.length > 0 ? '' : loading ? 'Loading your agents…' : 'Search your agents…'
+          }
+          query={query}
+          onQueryChange={(next) => {
+            setQuery(next);
+            setActive(0);
+            setOpen(true);
           }}
-        >
-          {picked.map((candidate) => (
-            <PickedAgentChip
+          open={menuOpen}
+          onFocus={() => {
+            if (!fieldDisabled && !busy) setOpen(true);
+          }}
+          autoFocus={autoFocus}
+          disabled={fieldDisabled}
+          busy={busy}
+          busyLabel="Attaching…"
+          chips={picked.map((candidate) => (
+            <ParticipantChip
               key={candidate.id}
-              candidate={candidate}
+              participant={{
+                kind: 'agent',
+                id: candidate.id,
+                name: candidate.name,
+                iconUrl: candidate.iconUrl,
+                detail: '',
+              }}
               serverId={serverId}
               onRemove={() => remove(candidate.id)}
               disabled={busy || fieldDisabled}
               marks={marks}
+              title={
+                candidate.oldController ? 'Needs an update before it can use skills' : undefined
+              }
+              badge={
+                candidate.oldController ? (
+                  <span
+                    aria-label="needs an update"
+                    className="-ml-0.5 size-1.5 shrink-0 rounded-full bg-amber-500"
+                  />
+                ) : undefined
+              }
             />
           ))}
-          <input
-            ref={fieldRef}
-            id={inputId}
-            autoFocus={autoFocus && !fieldDisabled}
-            role="combobox"
-            aria-expanded={menuOpen}
-            aria-controls={`${inputId}-results`}
-            aria-label="Add agents"
-            placeholder={
-              picked.length > 0 ? '' : loading ? 'Loading your agents…' : 'Search your agents…'
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (event.key === 'Tab') {
+              setOpen(false);
+              return;
             }
-            className="h-6 min-w-32 flex-1 bg-transparent px-1.5 text-sm outline-none placeholder:text-foreground-passive disabled:cursor-default aria-disabled:opacity-50"
-            disabled={fieldDisabled}
-            readOnly={busy}
-            aria-disabled={busy || fieldDisabled}
-            value={query}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setActive(0);
+            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) return;
+            const action = pickerKey(event.key, {
+              query,
+              open: menuOpen,
+              active: current,
+              results: grouped.pickable.length,
+              picked: picked.length,
+            });
+            if (!action) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (action.type === 'move') {
               setOpen(true);
-            }}
-            onFocus={() => {
-              if (!fieldDisabled && !busy) setOpen(true);
-            }}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-              if (event.key === 'Tab') {
-                setOpen(false);
-                return;
-              }
-              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) return;
-              const action = pickerKey(event.key, {
-                query,
-                open: menuOpen,
-                active: current,
-                results: grouped.pickable.length,
-                picked: picked.length,
-              });
-              if (!action) return;
-              event.preventDefault();
-              event.stopPropagation();
-              if (action.type === 'move') {
-                setOpen(true);
-                setActive(action.active);
-              } else if (action.type === 'add') {
-                const target = grouped.pickable[current];
-                if (target) add(target.id);
-              } else if (action.type === 'removeLast') {
-                if (!busy && pickedIds.length > 0) {
-                  onChange(pickedIds.slice(0, -1));
-                }
-              } else {
-                setOpen(false);
-              }
-            }}
-          />
-          {busy && (
-            <span
-              role="status"
-              className="flex items-center gap-1 px-1.5 text-xs text-foreground-muted"
-            >
-              <Loader2 className="size-3 animate-spin" />
-              Attaching…
-            </span>
-          )}
-        </div>
+              setActive(action.active);
+            } else if (action.type === 'add') {
+              const target = grouped.pickable[current];
+              if (target) add(target.id);
+            } else if (action.type === 'removeLast') {
+              if (!busy && pickedIds.length > 0) onChange(pickedIds.slice(0, -1));
+            } else {
+              setOpen(false);
+            }
+          }}
+        />
 
         {/* Rendered inline so the list stays inside the dialog and scrolls within it. */}
         {menuOpen && (

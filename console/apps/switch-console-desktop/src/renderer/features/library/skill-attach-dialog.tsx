@@ -49,13 +49,7 @@ function placeKindFor(agent: ManagedAgentView): SkillAttachPlaceKind {
 }
 
 function providerLabelFor(agent: ManagedAgentView): string {
-  const provider = agent.definition?.provider;
-  if (!provider) return '';
-  try {
-    return providerDisplayName(provider) ?? provider;
-  } catch {
-    return provider;
-  }
+  return providerDisplayName(agent.definition?.provider) ?? '';
 }
 
 type Props = BaseModalProps<AttachSkillResult> & {
@@ -337,7 +331,7 @@ export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onCl
               loading={loading}
               disabled={allAlreadyAttached}
               busy={busy}
-              autoFocus={!allAlreadyAttached && !loading}
+              autoFocus={!allAlreadyAttached}
               vocabulary="machine"
               marks={CONSOLE_PARTICIPANT_MARKS}
             />
