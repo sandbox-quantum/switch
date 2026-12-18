@@ -962,6 +962,34 @@ async def test_a_wake_held_past_its_limit_goes_through_and_the_update_fails(
     assert (request.state, request.error) == ("failed", "update_failed")
 
 
+async def test_a_box_the_rollout_moves_while_it_sleeps_for_the_press_is_done(
+    app,
+) -> None:  # type: ignore[no-untyped-def]
+    """Found on a local cluster: pressed as the update came out, the box was
+    put to sleep, and the automatic rollout moved it and Core woke it on the
+    new version before the press's own move was handed out. That's the
+    version pressed for: checked as it starts, never a failed update."""
+    await _press(app)
+    await _sweep(app)
+    assert (await _request(app)).state == "restarting"
+    assert (await _machine(app)).desired_state == "stopped"
+    # Moved by the rollout and woken, before it was seen asleep for the press.
+    await _box(
+        app, image=NEW, desired_state="running", stop_reason=None, state="provisioning"
+    )
+    await _sweep(app)
+    assert (await _request(app)).state == "starting"
+    await _box(
+        app,
+        image=NEW,
+        state="ready",
+        reported_at=datetime.now(UTC) + timedelta(seconds=1),
+    )
+    await _sweep(app)
+    request = await _request(app)
+    assert (request.state, request.error) == ("done", None)
+
+
 # ── failure ─────────────────────────────────────────────────────────────────
 
 

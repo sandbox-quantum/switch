@@ -324,6 +324,20 @@ def _runs(machine: CloudMachine, target: str) -> bool:
     return image is not None and image.startswith(target)
 
 
+async def _moved_by_the_rollout(
+    session: AsyncSession,
+    machine: CloudMachine,
+    request: BoxUpdateRequest,
+    now: datetime,
+) -> bool:
+    """Whether a box pressed forward already runs the version pressed for, or
+    the rollout's newer target: the automatic rollout moved it meanwhile."""
+    if _runs(machine, request.target_image):
+        return True
+    newer = (await read_rollout(session, now)).target
+    return newer is not None and _runs(machine, newer)
+
+
 async def _migrating(session: AsyncSession, machine_id: str) -> bool:
     found = await session.scalar(
         select(func.count())
@@ -1233,6 +1247,19 @@ async def _step(
         held_too_long = (
             request.wake_held_at is not None and now - request.wake_held_at > WAKE_HOLD
         )
+        if (
+            request.action_id is None
+            and woken
+            and request.phase == "forward"
+            and await _moved_by_the_rollout(session, machine, request, now)
+        ):
+            # The automatic rollout moved it while it slept for the press (and
+            # Core woke it on the new version): the same start check as a box
+            # moved for the press, never a failed update.
+            request.state = "starting"
+            request.woken_at = now
+            request.updated_at = now
+            return False
         if request.action_id is None:
             if held_too_long:
                 # A message has waited its longest: the box wakes where it was.
