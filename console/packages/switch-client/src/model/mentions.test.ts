@@ -17,7 +17,7 @@ import {
   mentionSegments,
   mentionTokens,
   tokenToRemove,
-} from '../model/mentions';
+} from './mentions';
 
 const agents = [
   { id: 'a1', name: 'agent-one', alias: null },

@@ -4,6 +4,23 @@ import {
   type ChatMessage,
   requestIdOfClientTxn,
 } from '@switch-console/switch-client/contracts/chats';
+import {
+  agentTargets,
+  composeMentions,
+  editMentions,
+  filterMentionAgents,
+  filterMentionPeople,
+  type MentionPerson,
+  mentionPayload,
+  mentionQuery,
+  mentionSegments,
+  type MentionToken,
+  type RememberedMention,
+  withoutGroupMentions,
+  personTargets,
+  shiftMentions,
+  tokenToRemove,
+} from '@switch-console/switch-client/model/mentions';
 import { isInterruptAck } from '@switch-console/switch-client/model/stop-rows';
 import type {
   AgentActivity,
@@ -23,23 +40,6 @@ import { chatAgentNameText, chatAgentNaming } from '../model/agent-naming';
 import { snippetOf } from '../model/chat-threads';
 import { cn } from '../model/cn';
 import { commandQuery, filterCommands } from '../model/command-query';
-import {
-  agentTargets,
-  composeMentions,
-  editMentions,
-  filterMentionAgents,
-  filterMentionPeople,
-  type MentionPerson,
-  mentionPayload,
-  mentionQuery,
-  mentionSegments,
-  type MentionToken,
-  type RememberedMention,
-  withoutGroupMentions,
-  personTargets,
-  shiftMentions,
-  tokenToRemove,
-} from '../model/mentions';
 import { MENU_SURFACE_CLASS } from '../model/menu-surface';
 import { personColour } from '../model/person-colour';
 import { Button } from '../primitives/button';

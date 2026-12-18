@@ -127,10 +127,6 @@ export function mentionSegments(
   return segments;
 }
 
-/** A mention's badge; a ring rather than padding, so it never moves the text it sits behind. */
-export const MENTION_BADGE =
-  'rounded-sm bg-background-tertiary-1 ring-2 ring-background-tertiary-1';
-
 /** A picked mention an edit removed, with the text it read, for undo to bring back. */
 export type RememberedMention = MentionToken & { text: string };
 

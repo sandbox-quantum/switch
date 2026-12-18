@@ -15,6 +15,14 @@ import {
 } from '@switch-console/switch-client/contracts/chats';
 import type { ChatCardAnswer } from '@switch-console/switch-client/contracts/ui-spec';
 import { placeActivity } from '@switch-console/switch-client/model/activity-placement';
+import {
+  agentTargets,
+  type MentionPerson,
+  mentionSegments,
+  mentionTokens,
+  personTargets,
+  tokensFromSpans,
+} from '@switch-console/switch-client/model/mentions';
 import { hiddenStopRows } from '@switch-console/switch-client/model/stop-rows';
 import type { AgentActivity } from '@switch-console/switch-client/stores/chat-activity-store';
 import type {
@@ -31,14 +39,6 @@ import { chatAgentNaming } from '../model/agent-naming';
 import { buddyPresetChatForName } from '../model/buddy-welcome-message';
 import { messageAnchorId, threadChip } from '../model/chat-threads';
 import { cn } from '../model/cn';
-import {
-  agentTargets,
-  type MentionPerson,
-  mentionSegments,
-  mentionTokens,
-  personTargets,
-  tokensFromSpans,
-} from '../model/mentions';
 import { messageText } from '../model/message-text';
 import { personColour } from '../model/person-colour';
 import { readsAsSwitchBuddy } from '../model/switch-buddy';
