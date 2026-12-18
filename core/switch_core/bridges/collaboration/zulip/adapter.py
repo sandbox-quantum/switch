@@ -486,6 +486,8 @@ class ZulipAdapter(PlatformAdapter):
     # Zulip links only web addresses, so a Console deeplink would arrive as text.
     renders_custom_url_schemes: ClassVar[bool] = False
     draws_session_activity: ClassVar[bool] = True
+    # People read a channel's topics as one conversation.
+    threads_share_context: ClassVar[bool] = True
     supports_activity_reactions: ClassVar[bool] = True
     supports_queue_reaction: ClassVar[bool] = False
     # A reply in a topic is in the channel too: a topic is all there is.

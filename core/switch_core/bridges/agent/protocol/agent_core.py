@@ -37,7 +37,6 @@ from switch_core.agent_icon import (
 )
 from switch_core.agent_replies import agent_replied
 from switch_core.aliases import check_alias_collisions, validate_alias_format
-from switch_core.attachments import parse_attachment_group
 from switch_core.authz import (
     Principal,
     require_group_filing,
@@ -58,9 +57,13 @@ from switch_core.bridges.agent.protocol.agent_detail import (
     shown_to,
 )
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
-from switch_core.bridges.agent.protocol.message_events import removed_by
 from switch_core.bridges.agent.protocol.presence import rooms_occupied
 from switch_core.bridges.agent.protocol.statuses import compute_agent_statuses
+from switch_core.bridges.agent.protocol.timeline import (
+    coalesce_attachment_groups,
+    thread_of,
+    timeline_entry,
+)
 from switch_core.bridges.agent.protocol.types import (
     AgentEvent,
     AgentStatus,
@@ -93,12 +96,9 @@ from switch_core.channel_links import channel_web_url
 from switch_core.chats import is_console_chat, people_are_members
 from switch_core.chats.service import ChatError
 from switch_core.clients.actor import AgentActor, SystemActor
-from switch_core.clients.admin_messages import PLATFORM_MARKER as _PLATFORM_MARKER
 from switch_core.clients.admin_messages import (
     SAID_FOR_AGENT_FLAG,
     AdminMessageType,
-    platform_on_behalf_of,
-    platform_replies_in_channel,
 )
 from switch_core.clients.agent_admin import AgentRequests
 from switch_core.db.audit import AuditAction, record_audit_event, request_actor
@@ -108,8 +108,6 @@ from switch_core.db.models import (
     ApiKey,
     Client,
     CollaborationBridge,
-    Message,
-    MessageAttachment,
     Model,
     Reference,
     RoleLease,
@@ -141,17 +139,11 @@ from switch_core.db.tenant_lookup import tenants_with_active_runtime_states
 from switch_core.deeplinks import deeplink_for_platform
 from switch_core.delivery.addressing import MENTIONS_KEY
 from switch_core.events import (
-    COMMAND_EVENT_TYPE,
-    CommandEvent,
-    typed_command,
-)
-from switch_core.events import (
     LlmCallReport as RoomLlmCallReport,
 )
 from switch_core.events import (
     ToolCallReport as RoomToolCallReport,
 )
-from switch_core.messages.recorded_types import MEMBERSHIP_EVENT_TYPE
 from switch_core.platform_access import administers_on_record
 from switch_core.quotas import UNLIMITED, CreationQuotas, require_agent_room
 from switch_core.room_invites import (
@@ -300,53 +292,10 @@ VALID_AGENT_NAME_RE = _VALID_NAME_RE
 HISTORY_MAX_LIMIT = 500
 
 
-def _epoch_ms(when: Any) -> int | None:
-    """A stored timestamp as epoch milliseconds, which is what agents read."""
-    if not isinstance(when, datetime):
-        return None
-    return int(when.timestamp() * 1000)
-
-
 def _from_epoch_ms(when: int | None) -> datetime | None:
     if when is None:
         return None
     return datetime.fromtimestamp(when / 1000, tz=UTC)
-
-
-def _coalesce_attachment_groups(
-    rows: list[Message], attachments: dict[str, list[MessageAttachment]]
-) -> tuple[list[Message], dict[str, list[MessageAttachment]]]:
-    """Put a multi-file message back together.
-
-    A message carrying several files is sent as one event per file sharing a
-    group marker, because the bus has no event that holds more than one. Each
-    of those events is recorded on its own row, so history has to reassemble
-    them the same way a live receiver does — otherwise a two-file post reads
-    back as two posts, the second captioned with a filename.
-
-    The lowest index present leads: it carries the caption and the id the
-    sender was handed, and it stays the lead when a later part is missing. A
-    group split by the window edge is coalesced from the parts inside it, so a
-    page can return fewer entries than rows it read.
-    """
-    members: dict[str, list[tuple[int, Message]]] = {}
-    for row in rows:
-        group = parse_attachment_group(row.content or {})
-        if group is not None:
-            members.setdefault(group[0], []).append((group[1], row))
-    if not members:
-        return rows, attachments
-
-    merged = dict(attachments)
-    absorbed: set[str] = set()
-    for parts in members.values():
-        parts.sort(key=lambda part: part[0])
-        lead = parts[0][1]
-        merged[lead.id] = [
-            attachment for _, row in parts for attachment in attachments.get(row.id, [])
-        ]
-        absorbed.update(row.id for _, row in parts[1:])
-    return [row for row in rows if row.id not in absorbed], merged
 
 
 def _trust_feedback(
@@ -3270,95 +3219,6 @@ class AgentCore:
         here = sorted(u.external_username for u in claimed if u.bridge_id == bridge_id)
         return here[0] if here else None
 
-    @staticmethod
-    def _timeline_entry(
-        message: Message,
-        attachments: list[MessageAttachment],
-        sender_kinds: dict[str, str] | None = None,
-    ) -> dict[str, Any]:
-        """Build the agent-facing entry for a recorded row.
-
-        An arrival is stored with no body — how it reads is this function's to
-        decide, not the writer's — so the sentence is composed here and can be
-        changed without rewriting history. A command is stored with no body
-        too, and reads as what was typed.
-
-        ``sender_kinds`` is an optional pre-resolved map of sender mxid to
-        kind ("user", "agent", "platform"). When absent, ``sender_kind`` is
-        read from the message content: "platform" for a PLATFORM_MARKER, else
-        None.
-        """
-        name = message.sender_name or message.sender_id
-        sender_kind = (sender_kinds or {}).get(message.sender_id)
-        if sender_kind is None and _PLATFORM_MARKER in (message.content or {}):
-            sender_kind = "platform"
-        if message.event_type == MEMBERSHIP_EVENT_TYPE:
-            content = message.content or {}
-            if content.get("membership") == "leave":
-                remover = removed_by(content)
-                return {
-                    "id": message.transport_event_id,
-                    "kind": "room_leave",
-                    "sender": message.sender_id,
-                    "sender_name": name,
-                    "body": (
-                        f"{name} was removed from the room by {remover}"
-                        if remover
-                        else f"{name} left the room"
-                    ),
-                    "timestamp": _epoch_ms(message.sent_at),
-                    "attachments": [],
-                }
-            return {
-                "id": message.transport_event_id,
-                "kind": "room_join",
-                "sender": message.sender_id,
-                "sender_name": name,
-                "body": f"{name} joined the room",
-                "timestamp": _epoch_ms(message.sent_at),
-                "attachments": [],
-            }
-        entry: dict[str, Any] = {
-            "id": message.transport_event_id,
-            "kind": "message",
-            "sender": message.sender_id,
-            "sender_name": name,
-            "body": message.body,
-            "timestamp": _epoch_ms(message.sent_at),
-            "attachments": [
-                {
-                    "filename": attachment.filename,
-                    "mimetype": attachment.mimetype or "",
-                    "size": attachment.size or 0,
-                    "mxc": attachment.uri,
-                    "msgtype": message.msgtype,
-                }
-                for attachment in attachments
-            ],
-        }
-        if message.event_type == COMMAND_EVENT_TYPE:
-            command = CommandEvent.model_validate(message.content)
-            entry["body"] = typed_command(command.command, command.args)
-        if sender_kind is not None:
-            entry["sender_kind"] = sender_kind
-        person = platform_on_behalf_of(message.content or {})
-        if person is not None:
-            entry["on_behalf_of"] = person.name
-        return entry
-
-    @staticmethod
-    def _thread_root_id(message: Message) -> str:
-        """A threaded reply belongs to its root; anything else is its own root.
-
-        A platform message flagged reply_in_channel (a template's kickoff
-        text, threaded under its headline only to keep the channel tidy) is
-        read as its own root, so an agent catching up sees the work it starts
-        at the top level and answers there.
-        """
-        if platform_replies_in_channel(message.content or {}):
-            return message.transport_event_id
-        return message.thread_root_event_id or message.transport_event_id
-
     async def read_context(
         self,
         agent_id: str,
@@ -3426,12 +3286,10 @@ class AgentCore:
                 session, [row.id for row in rows + roots]
             )
 
-        rows, attachments = _coalesce_attachment_groups(rows, attachments)
+        rows, attachments = coalesce_attachment_groups(rows, attachments)
 
         entries = {
-            row.transport_event_id: self._timeline_entry(
-                row, attachments.get(row.id, [])
-            )
+            row.transport_event_id: timeline_entry(row, attachments.get(row.id, []))
             for row in rows + roots
         }
 
@@ -3439,7 +3297,7 @@ class AgentCore:
         oldest_ts: int | None = None
         for row in rows:
             entry = entries[row.transport_event_id]
-            root_id = self._thread_root_id(row)
+            root_id = thread_of(row)
             group = groups.setdefault(
                 root_id, {"root": None, "replies": [], "latest": 0}
             )

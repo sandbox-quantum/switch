@@ -18,6 +18,11 @@ class RoomMeta(BaseModel):
     # "Microsoft Teams"), told to agents with each message; None for a room
     # on none, and where the meta was built without it.
     platform: str | None = None
+    # Whether people on that app read a channel's threads as one
+    # conversation (`messaging_platforms.threads_share_context`), so an agent
+    # is handed the room's other messages; False where the meta was built
+    # without it.
+    threads_share_context: bool = False
     # How many agents the room holds, read with the room so a direct room's
     # "is this for its one agent?" needs no read per message. None where the
     # meta was built without it; addressing then reads the count itself.

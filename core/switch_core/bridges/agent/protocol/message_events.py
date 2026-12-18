@@ -58,6 +58,7 @@ def message_event(
     switch_notice: str | None = None,
     routed_reason: Literal["decided", "fallback"] | None = None,
     follow_up: FollowUp | None = None,
+    context: bool = False,
 ) -> AgentEvent:
     """Build the `message` event the agent receives, with any attached files.
 
@@ -98,6 +99,7 @@ def message_event(
             routed=routed_reason is not None,
             routed_reason=routed_reason,
             follow_up=follow_up,
+            context=context,
         ),
     )
 

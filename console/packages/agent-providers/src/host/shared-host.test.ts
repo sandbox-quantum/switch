@@ -660,6 +660,82 @@ it('steers a command typed in the session itself from Console into the running t
   }
 });
 
+it('passes a room message into the running turn as context, once, and leaves it out of the next handover', async () => {
+  const host = await start({ rooms: true, steering: true });
+  const context = (messageId: string, body: string) => ({
+    type: 'context' as const,
+    roomId: 'room',
+    event: {
+      type: 'message',
+      payload: {
+        addressed: false,
+        context: true,
+        sender: '@bob:test',
+        sender_name: 'Bob',
+        message_id: messageId,
+        body,
+        timestamp: 0,
+        thread_id: null,
+        platform: 'Zulip',
+      },
+    },
+  });
+  try {
+    expect(await host.parent.ask(context('$early', 'before any turn'))).toMatchObject({
+      ok: true,
+      value: { taken: false },
+    });
+    await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'Update the README') });
+    await until(() => expect(host.turns).toHaveLength(1));
+    const asked = host.turns[0]!.turnId;
+
+    const passed = context('$said', 'the README moved to docs/');
+    expect(await host.parent.ask(passed)).toMatchObject({ ok: true, value: { taken: true } });
+    expect(await host.parent.ask(passed)).toMatchObject({ ok: true, value: { taken: true } });
+    expect(host.steered).toHaveLength(1);
+    expect(host.steered[0]!.into).toBe(asked);
+    expect(host.steered[0]!.text).toContain(
+      '[Switch] While you work, Bob posted in room room on Zulip'
+    );
+    expect(host.steered[0]!.text).toContain('the README moved to docs/');
+
+    host.emit({ type: 'turn.completed', turnId: asked, outcome: 'completed', usage: [] });
+    const next = roomMessage(2, 'Anything else?');
+    const said = (id: string, body: string) => ({
+      id,
+      thread_id: null,
+      sender_name: 'Bob',
+      body,
+      timestamp: 0,
+      attachments: [],
+    });
+    await host.parent.ask({
+      type: 'room',
+      handoff: {
+        ...next,
+        event: {
+          ...next.event,
+          room_context: {
+            messages: [
+              said('$said', 'the README moved to docs/'),
+              said('$after', 'and CI is green'),
+            ],
+            earlier: 0,
+            reason: null,
+          },
+        },
+      },
+    });
+    await until(() => expect(host.turns).toHaveLength(2));
+    const text = host.turns[1]!.text;
+    expect(text).toContain('(message_id $after, thread_id none):\nand CI is green');
+    expect(text).not.toContain('(message_id $said,');
+    expect(text).not.toContain('unaddressed room messages arrived');
+  } finally {
+    expect(await host.stop()).toBeNull();
+  }
+});
+
 it('runs a command its controller relayed from Console, once', async () => {
   const host = await start();
   try {

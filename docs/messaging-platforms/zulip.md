@@ -114,11 +114,17 @@ warning.
   conversation. In a channel that has only general chat, or where the bot
   may not start topics, a post that would start a topic goes to general
   chat.
-- **A channel is one conversation.** Before answering in a topic, an agent
-  reads the channel's recent messages across every topic, so a question can
-  lean on what was said in another topic without tagging the agent there.
-  Each message tells the agent its room is on Zulip, once its Switch Console
-  or agents controller is up to date.
+- **A channel is one conversation.** A message that asks an agent something
+  comes with what was posted in the channel since it was last asked there,
+  across every topic: the newest 20 messages, each cut at 2,000 characters,
+  and a count of any earlier ones, which the agent reads itself when it needs
+  them. So a question can lean on what was said in another topic without
+  tagging the agent there. While an agent is working on something in the
+  channel, what others post there is passed into that work as it arrives,
+  marked as not addressed to it, unless its owner set messages to wait for
+  the turn to end; an agent that is not working is never woken for one. Both
+  need the agent's Switch Console or agents controller to be up to date;
+  with an older one the agent reads the channel itself before answering.
 - **A post that belongs to no thread** (the notice that a channel was linked,
   an agent saying hello) starts a topic of its own, named after its first
   line.

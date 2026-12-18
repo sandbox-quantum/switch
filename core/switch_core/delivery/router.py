@@ -68,7 +68,17 @@ from datetime import UTC, datetime, timedelta
 from itertools import batched
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
-from sqlalchemy import Row, and_, bindparam, delete, func, literal, select, update
+from sqlalchemy import (
+    Row,
+    and_,
+    bindparam,
+    delete,
+    func,
+    literal,
+    literal_column,
+    select,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
@@ -90,6 +100,7 @@ from switch_core.db.agent_event_notify_ddl import (
 from switch_core.db.models import (
     Agent,
     AgentConnectionRecord,
+    AgentSessionActivityItem,
     Client,
     ClientRoom,
     CollaborationBridge,
@@ -106,6 +117,7 @@ from switch_core.db.raw import RawStatement
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.pending_decision_store import Pending, PendingDecisionStore
 from switch_core.db.stores.room_store import auto_route_fallback_in
+from switch_core.db.stores.session_activity_store import TURN_ITEM_ID
 from switch_core.db.stores.template_install_store import TemplateInstallStore
 from switch_core.decision.client import Decided, Failed, Unavailable
 from switch_core.decision.routing import (
@@ -146,6 +158,7 @@ from switch_core.delivery.recipient import (
     RoomMember,
     caption_of,
     command_event,
+    context_own_event,
     file_index,
     post_anchor,
 )
@@ -153,6 +166,7 @@ from switch_core.delivery.send_ceilings import SendCeilings
 from switch_core.delivery.send_limits import SendLimits
 from switch_core.logging_context import STRUCTURED_FIELDS, StructuredValue, log_context
 from switch_core.messaging_platforms import display_name as platform_name
+from switch_core.messaging_platforms import threads_share_context
 from switch_core.observability.catalogue import (
     DECISION_NOTICES,
     DECISION_SETTLED,
@@ -405,6 +419,7 @@ class RoomReads:
         members: list[RoomMember],
         read_only: ReadOnlyState | None,
         agent_turns: int,
+        working: frozenset[str],
     ) -> None:
         self.tenant_id = tenant_id
         self.room_id = room_id
@@ -416,6 +431,10 @@ class RoomReads:
         self.read_only = read_only
         # Messages in a row in which an agent named an agent (`Room.agent_turns`).
         self.agent_turns = agent_turns
+        # The agents with a turn running in the room, read only in a room
+        # whose people read its threads as one conversation: each is passed
+        # what the room says while it works (`_context_deliveries`).
+        self.working = working
         self._services = services
         self._client_store = client_store
         self._budget_store = budget_store
@@ -474,6 +493,7 @@ class RoomReads:
         if found is None:
             return None
         room, greetings, bridge_type, agent_count, workspace_default_routing = found
+        shares_context = bridge_type is not None and threads_share_context(bridge_type)
         rows = (
             await session.execute(
                 select(
@@ -518,6 +538,25 @@ class RoomReads:
                 joined_at,
             ) in rows
         ]
+        working: frozenset[str] = frozenset()
+        if shares_context and members:
+            # Matched by the partial index on running turns, so the turn's
+            # kind and status are written into the statement, not bound.
+            working = frozenset(
+                (
+                    await session.scalars(
+                        select(AgentSessionActivityItem.agent_id)
+                        .distinct()
+                        .where(
+                            AgentSessionActivityItem.room_id == room_id,
+                            AgentSessionActivityItem.item_id
+                            == literal_column(f"'{TURN_ITEM_ID}'"),
+                            AgentSessionActivityItem.status
+                            == literal_column("'running'"),
+                        )
+                    )
+                ).all()
+            )
         return cls(
             services=services,
             client_store=client_store,
@@ -532,6 +571,7 @@ class RoomReads:
                 agent_greetings_enabled=True if greetings is None else greetings,
                 channel_type=room.channel_type,
                 platform=None if bridge_type is None else platform_name(bridge_type),
+                threads_share_context=shares_context,
                 agent_count=agent_count,
                 routing_choice=room_routing_in(room.metadata_),
                 workspace_default_routing=parse_default(workspace_default_routing),
@@ -543,6 +583,7 @@ class RoomReads:
             members=sorted(members, key=lambda member: member.agent.id),
             read_only=read_only_state(room),
             agent_turns=room.agent_turns,
+            working=working,
         )
 
     def member(self, client_id: str | None) -> RoomMember | None:
@@ -1343,7 +1384,17 @@ class MessageRouter:
                     ),
                 )
             await self._count_agent_turns(session, reads, message, plan)
-            stored = await self._store_own_events(session, reads, plan.deliveries, row)
+            stored = await self._store_own_events(
+                session,
+                reads,
+                [
+                    *plan.deliveries,
+                    *self._context_deliveries(
+                        reads, plan, row, sender_client_id=message.sender_client_id
+                    ),
+                ],
+                row,
+            )
         return Routed(
             self,
             reads,
@@ -2806,6 +2857,54 @@ class MessageRouter:
         return self._transports(actor)
 
     # ── Writing the decisions ─────────────────────────────────────────────────
+
+    def _context_deliveries(
+        self,
+        reads: RoomReads,
+        plan: _Plan,
+        row: InboundEvent,
+        *,
+        sender_client_id: str | None,
+    ) -> list[tuple[AgentRecipient, Delivery]]:
+        """A text message nobody asked an agent, passed to each agent running
+        a turn in a room whose people read its threads as one conversation,
+        for the work in hand (`MessagePayload.context`). It wakes nothing: a
+        host gives it to the running turn, and drops it once the turn is over,
+        since the next message the agent is asked brings the room's messages
+        with it (`room_context.py`).
+
+        None goes to the agent that wrote it, to an agent whose owner set
+        messages to wait for the turn to end, for a message the decision
+        service has yet to decide (it may still give it to an agent), or for
+        what Switch says itself (its notices and the replies it posts for an
+        agent)."""
+        if not reads.meta.threads_share_context or not reads.working:
+            return []
+        if (
+            not isinstance(row, InboundMessage)
+            or plan.undecided
+            or plan.group is not None
+            or ADMIN_MARKER in row.content
+            or row.content.get(AUTO_REPLY_FLAG)
+        ):
+            return []
+        given = {
+            recipient.agent.id
+            for recipient, delivery in plan.deliveries
+            if delivery.own_event is not None
+        }
+        build = context_own_event(reads.meta)
+        return [
+            (
+                self._recipient(reads, member),
+                Delivery(own_event=build, after=None),
+            )
+            for member in reads.members
+            if member.agent.id in reads.working
+            and member.agent.id not in given
+            and member.client_id != sender_client_id
+            and member.agent.mid_turn_delivery != "queue"
+        ]
 
     async def _store_own_events(
         self,

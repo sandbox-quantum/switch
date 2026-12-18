@@ -2503,6 +2503,36 @@ def _message_own_event(
     return own_event
 
 
+def context_own_event(meta: RoomMeta) -> Callable[[InboundEvent], OwnEvent]:
+    """How the own event that passes a message to an agent as context, while
+    it works in the room (`MessagePayload.context`), is built once the
+    message is written.
+
+    It stores no message key. The key names a message the agent was given,
+    which an unread count and a reader of the room's conversation leave out;
+    this one still counts as unread, and a reader of the conversation is
+    handed it from there (`event_buffer._without_context`).
+    """
+
+    def own_event(row: InboundEvent) -> OwnEvent:
+        assert isinstance(row, InboundMessage)
+        agent_event = message_event(
+            room_id=meta.room_id,
+            bridge_id=meta.bridge_id,
+            channel_type=meta.channel_type,
+            event=row,
+            addressed=False,
+            sender_name=row.sender_name or row.sender,
+            body=row.body,
+            thread_id=row.thread_root_id,
+            platform=meta.platform,
+            context=True,
+        )
+        return OwnEvent(agent_event, room_seq=row.seq, message_key=None)
+
+    return own_event
+
+
 def file_index(part: InboundMedia) -> int:
     """A file's place in its post: its group index, or 0 for a lone file."""
     group = parse_attachment_group(part.content)

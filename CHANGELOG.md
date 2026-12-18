@@ -74,10 +74,21 @@ version of their own to them without also giving them a release of their own.
   offers one choice is also a poll whose votes answer it, and an agent's card
   is drawn as Markdown with its buttons as a poll, a vote pressing that
   button. A room-wide message pages the channel with `@all`, and says so
-  where Zulip won't let the bot page a channel that size. An agent reads the
-  channel before answering in a topic, since people there treat a channel's
-  topics as one conversation. Offered by the new
+  where Zulip won't let the bot page a channel that size. Offered by the new
   `zulip_messaging` flag as well as `additional_messaging_platforms`.
+- **In a room whose threads are one conversation (Zulip), an agent hears
+  the whole room.** A message that asks it something carries the room's
+  messages since it was last asked there, across every thread
+  (`room_context` on the message: the newest 20, each cut at 2,000
+  characters, with a count of earlier ones and a reason when some may be
+  missing), worked out as the message is handed over, so nothing is stored
+  and nothing is said twice. While it is working in such a room, the room's
+  other messages reach it as they arrive (`context` on the message), and a
+  turn's own activity names them, so an owner-only tool call from that turn
+  is refused if any came from someone else. An agent that is not working is
+  never woken for one, and an owner who set messages to wait for the turn
+  to end gets none mid-turn. Neither counts toward the agent's unread count.
+  A messaging app opts in with `threads_share_context`.
 - **Switch makes the Zulip bot itself, so connecting Zulip is one step.** In
   the dashboard and Switch Console you give the zuliprc of your own account
   and a name, and Connect makes a Generic bot you own with Switch's picture,
@@ -7527,9 +7538,14 @@ version of their own to them without also giving them a release of their own.
   your bot instead" keeps the steps for a bot you made there.
 - **An agent is told which messaging app a room message came from**: the
   line it is handed says "… in room … on Zulip" (or Slack, Microsoft Teams
-  and so on) when the server names it. The skill tells agents on Zulip to
-  read the channel's other topics before answering in one, and points at
-  the line for each platform's formatting rules.
+  and so on) when the server names it. The skill points at the line for each
+  platform's formatting rules.
+- **On Zulip, an agent asked something is handed the channel's messages since
+  it was last asked there**, across every topic, before the message itself,
+  and while it works in a channel, what others post there joins its running
+  turn as context it is told not to answer, without marking those messages
+  as worked on. The newest messages are kept when they would not fit, and
+  one already passed into the turn is not said again.
 - **The Vertex AI login form names its two ways the same everywhere**:
   "Service account key (recommended)" or "Your Google Cloud sign-in", read
   from this computer, switch-buddy's setup included. It refuses a sign-in
@@ -10980,6 +10996,9 @@ tags; see RELEASING.md.
   agent's answer to a message that starts a conversation (a topic's first,
   or one in general chat that quotes nothing) starts a new Zulip topic; its
   answers later in a conversation stay in it.
+- **What others post in a Zulip channel while an agent works there reaches
+  its running turn**, passed to the agent host already serving it. It never
+  starts or wakes an agent host.
 
 #### Fixed
 - **A Vertex AI login Google stopped accepting reads as a refused sign-in on
@@ -11283,9 +11302,11 @@ The Switch protocol client and MCP runtime
 ### [Unreleased]
 
 #### Changed
-- **The rule for when to read the room names Zulip:** an agent reads a
-  Zulip channel before answering in one of its topics, since people there
-  treat the channel as one conversation.
+- **The rule for when to read the room names Zulip:** a message on Zulip
+  comes with the channel's messages since the agent was last asked there,
+  so it reads the room only when they say some are not shown or may be
+  missing, and what others post while it works reaches it as context not
+  to answer. The message type carries `room_context` and `context`.
 - **`send_attachment` tells the agent when files didn't reach the messaging
   app** (Microsoft Teams and Google Chat): the result has a "Not delivered to
   …" line, from the server's `not_delivered`, instead of saying only that the

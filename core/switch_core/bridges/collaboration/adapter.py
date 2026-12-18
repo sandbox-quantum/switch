@@ -688,6 +688,13 @@ class PlatformAdapter(ABC):
     #: step, and the approval and question cards a session waits on.
     draws_session_activity: ClassVar[bool] = False
 
+    #: Whether people on this platform treat a channel's threads as one
+    #: conversation, so an agent answering in one thread needs what was said
+    #: in the others. Where they do, a message an agent is asked comes with
+    #: the room's messages since it was last asked there, and while it works
+    #: in the room the rest of the room's messages reach its running turn.
+    threads_share_context: ClassVar[bool] = False
+
     #: Whether `show_status_on_post` can draw a turn's status on an agent's own
     #: post rather than in a status message of its own
     #: (`session_activity/reply_status.py`).
@@ -1308,6 +1315,7 @@ class PlatformAdapter(ABC):
             display_name=display_name,
             docs_slug=cls.docs_slug,
             icon_svg=cls.icon_svg(),
+            threads_share_context=cls.threads_share_context,
         )
 
     @classmethod
