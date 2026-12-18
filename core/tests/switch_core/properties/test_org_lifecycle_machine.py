@@ -38,9 +38,11 @@ def test_last_admin_guards_and_member_offboarding_sequence(postgres_schema: str)
     machine = machine_on(postgres_schema)()
     try:
         machine.db_and_listings_match_model()
-        # Last org_admin cannot be demoted, removed, or leave.
+        # Last org_admin cannot be demoted, removed, or leave; someone still in a
+        # workspace of the organization cannot be removed from the org first.
         machine.change_org_role(actor="alice", org="org_a", subject="alice", new_role="member")
         machine.remove_org_member(actor="alice", org="org_a", subject="alice")
+        machine.remove_org_member(actor="alice", org="org_a", subject="bob")
         machine.leave_org(actor="alice", org="org_a")
         machine.db_and_listings_match_model()
 
