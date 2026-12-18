@@ -831,6 +831,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
     ),
     AgentProvider(
         id="junie",
+        steers_mid_turn=True,
         label="Junie",
         sign_in_command="junie",
         flag=ADDITIONAL_AGENT_PROVIDERS,
