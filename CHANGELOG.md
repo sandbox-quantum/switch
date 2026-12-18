@@ -397,6 +397,23 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **Slack suggests each agent once after you delete an old connection.**
+  Slack's `@` menu shows user groups from every workspace in an Enterprise
+  org, and deleting a connection left its agent groups on, so each agent
+  showed up again for every Switch app that had made groups. The Slack
+  connection that stays now turns those leftovers off in the background, in
+  every workspace it's in, at Slack's pace (about 20 a minute): as soon as
+  another connection is deleted, and every hour. It only turns off a group
+  whose agent keeps its own and whose connection is gone, and its own groups
+  for deleted agents. Groups it can't trace to your agents and connections
+  are counted in the log and left alone.
+- **A bot joining a Slack channel is no longer added to its room as a
+  person.** Switch already left bots out when lining a room up with its
+  channel, but not when one joined live, so adding an app to a channel added
+  it to the room. When a channel moved to another Switch app of the same
+  org, the old app added the new one's bot this way, and a room of one
+  person and one agent stopped counting as one. A move also takes out every
+  account of the old app still in the room when it ends.
 - **One stuck box removal no longer holds up every other.** The box operator
   lets go of a removal that hasn't moved on for 15 minutes and logs
   `Box operator ALERT: removal of <namespace> stuck: <reason>`, naming the

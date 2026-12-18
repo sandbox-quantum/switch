@@ -155,3 +155,36 @@ properties:
       `bridge.slack-markup-roundtrip`; extending generative markup tests to
       Mattermost, Discord, Teams, and Telegram will promote this property to
       `checked`.
+  - id: bridge.slack-one-suggestion-per-agent
+    title: Slack suggests each agent once, and only leftovers are switched off
+    statement: >
+      Once a Slack connection has synced its agents and cleared up after
+      connections and agents that were deleted, each of the workspace's agents
+      has exactly one Switch user group carrying its id in the Slack org,
+      apart from groups other connections that still exist keep and groups
+      naming no connection, and that group is in the workspace the connection
+      keeps its groups in. No group the connection made for an agent the
+      workspace no longer has is left on. Clearing up never switches off a
+      workspace's own group, a group without an agent id or connection, a
+      group a connection that still exists made, or another connection's
+      group of an agent that is not the workspace's.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      `bridges/collaboration/slack/adapter.py` (`_sweep_agent_groups` and
+      `_sweep_verdict`, run after the first `sync_agent_identities`, hourly,
+      and on `tenant_bridge_removed`, which `lifecycle_service.py` calls on
+      the tenant's other bridges once one's row is gone). Slack's `@` menu
+      shows the groups of every workspace in an Enterprise org, so a group a
+      deleted connection left is the agent shown twice. Checked by
+      `test_slack_group_sweep.py` on generated orgs (one workspace, or three
+      with a Home workspace) holding groups of every kind above, before and
+      after connections are deleted. Seen to fail with these planted: a live
+      connection's groups switched off, the agent's own group switched off,
+      groups naming no connection switched off, other agents' or untagged
+      groups switched off, this connection's groups of deleted agents left on
+      outside Home workspace, only Home workspace cleared, and a deletion not
+      clearing up after itself.
