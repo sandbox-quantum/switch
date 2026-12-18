@@ -297,9 +297,9 @@ export function SkillAttachPicker({
                         />
                         <span className="flex min-w-0 flex-1 flex-col">
                           <span className="truncate text-foreground">{candidate.name}</span>
-                          {candidate.blockReason !== null && (
+                          {(candidate.loading || candidate.blockReason !== null) && (
                             <span className="truncate text-xs text-foreground-muted">
-                              {candidate.blockReason}
+                              {candidate.loading ? 'Checking…' : candidate.blockReason}
                             </span>
                           )}
                         </span>

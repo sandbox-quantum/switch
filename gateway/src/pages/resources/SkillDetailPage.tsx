@@ -140,7 +140,10 @@ export default function SkillDetailPage() {
   const [attachOpen, setAttachOpen] = useState(false);
   const [removingAgentId, setRemovingAgentId] = useState<string | null>(null);
   const [removeAgentError, setRemoveAgentError] = useState<string | null>(null);
+  const [discardOpen, setDiscardOpen] = useState(false);
   const panelRef = useRef<HTMLElement>(null);
+  const currentIdRef = useRef(id);
+  currentIdRef.current = id;
   const { agents: panelAgents, detailsError } = useSkillPanelAgents(skill?.attached_agents ?? []);
   const removeFromWorkspace = useRemoveFromWorkspace({
     skillId: id ?? "",
@@ -198,18 +201,23 @@ export default function SkillDetailPage() {
     setDeleting(false);
     setReimportOpen(false);
     setReimportUnsavedOpen(false);
+    setDiscardOpen(false);
+    setRemoveAgentError(null);
+    setRemovingAgentId(null);
     void fetchDetail();
   }, [fetchDetail]);
 
-  /** Refresh skill detail and attached agents after an attach without clobbering
-   * a concurrent save, an unsaved draft, or a newer refresh. */
-  const refreshAgents = async () => {
-    if (!id) return;
+  /** Refresh skill detail and attached agents after an attach/detach without clobbering
+   * a concurrent save, an unsaved draft, a route change to another skill, or a newer refresh. */
+  const refreshAgents = async (targetId: string | undefined = id) => {
+    if (!targetId || targetId !== currentIdRef.current) return;
     const seq = ++requestSeqRef.current;
     const saveSeq = saveSeqRef.current;
     try {
-      const data = await loadSkill(id);
-      if (seq !== requestSeqRef.current) return;
+      const data = await loadSkill(targetId);
+      if (seq !== requestSeqRef.current || targetId !== currentIdRef.current || data.id !== currentIdRef.current) {
+        return;
+      }
       setRefreshError(null);
       if (saveSeq !== saveSeqRef.current || dirtyRef.current) {
         setSkill((prev) =>
@@ -230,7 +238,7 @@ export default function SkillDetailPage() {
         setFileRows(webRowsFromFilesMap(data.files ?? {}));
       }
     } catch (err) {
-      if (seq !== requestSeqRef.current) return;
+      if (seq !== requestSeqRef.current || targetId !== currentIdRef.current) return;
       if (isSkillGone(err)) setGone(true);
       else setRefreshError(err instanceof Error ? err.message : "Could not read the skill again.");
     }
@@ -326,7 +334,7 @@ export default function SkillDetailPage() {
     navigate(SKILLS_PATH);
   };
 
-  const handleDiscard = () => {
+  const resetEdits = () => {
     if (!skill) return;
     setTitle(skill.title);
     setSlug(skill.slug);
@@ -336,6 +344,11 @@ export default function SkillDetailPage() {
     setDirty(false);
     setSaveError(null);
     setSaved(false);
+  };
+
+  const handleDiscard = () => {
+    if (!skill) return;
+    setDiscardOpen(true);
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -371,6 +384,7 @@ export default function SkillDetailPage() {
       setFileRows(webRowsFromFilesMap(updated.files ?? {}));
       setDirty(false);
       setSaved(true);
+      setRemoveAgentError(null);
     } catch (err) {
       setSaveError(formatSkillApiError(err, "Could not save skill."));
     } finally {
@@ -408,6 +422,7 @@ export default function SkillDetailPage() {
   const reachChanged = (updated: SkillDetail) => {
     setSkill(updated);
     setAccessError(null);
+    setRemoveAgentError(null);
     // Unlocked again, the short name follows the SKILL.md header as it does for any private skill.
     if (!isShared(updated)) setSlug(parseSkillFrontmatter(content).name ?? updated.slug);
   };
@@ -439,15 +454,20 @@ export default function SkillDetailPage() {
 
   const handleDetachAgent = async (agent: SkillPanelAgent) => {
     if (!skill) return;
+    const targetSkillId = skill.id;
     setRemoveAgentError(null);
     setRemovingAgentId(agent.id);
     try {
-      await detachAgentSkill(agent.id, skill.id);
-      await refreshAgents();
+      await detachAgentSkill(agent.id, targetSkillId);
+      await refreshAgents(targetSkillId);
     } catch (err) {
-      setRemoveAgentError(formatSkillApiError(err, `Could not remove from ${agent.name}.`));
+      if (targetSkillId === currentIdRef.current) {
+        setRemoveAgentError(formatSkillApiError(err, `Could not remove from ${agent.name}.`));
+      }
     } finally {
-      setRemovingAgentId(null);
+      if (targetSkillId === currentIdRef.current) {
+        setRemovingAgentId(null);
+      }
     }
   };
 
@@ -506,7 +526,7 @@ export default function SkillDetailPage() {
         fromAgent={pageState?.fromAgent}
         admin={admin}
         onGone={() => setGone(true)}
-        onChanged={() => void refreshAgents()}
+        onChanged={() => refreshAgents(skill.id)}
         refreshError={refreshError}
       />
     );
@@ -772,6 +792,33 @@ export default function SkillDetailPage() {
       )}
 
       <Dialog
+        open={discardOpen}
+        onClose={() => setDiscardOpen(false)}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle>Discard unsaved changes?</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2">
+            Your unsaved changes to this skill will be lost.
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDiscardOpen(false)}>Stay</Button>
+          <Button
+            color="error"
+            variant="contained"
+            onClick={() => {
+              setDiscardOpen(false);
+              resetEdits();
+            }}
+          >
+            Discard
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog
         open={reimportUnsavedOpen}
         onClose={() => setReimportUnsavedOpen(false)}
         maxWidth="xs"
@@ -813,7 +860,8 @@ export default function SkillDetailPage() {
               return;
             }
             if (message) setNotice(message);
-            void refreshAgents();
+            setRemoveAgentError(null);
+            void refreshAgents(skill.id);
           }}
         />
       )}

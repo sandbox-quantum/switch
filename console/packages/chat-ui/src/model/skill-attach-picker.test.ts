@@ -213,4 +213,12 @@ describe('detail & block formatting', () => {
     ).toBe('Claude Code · Switch Cloud');
     expect(formatAttachBlockReason('already attached')).toBe('Already attached');
   });
+
+  it('keeps loading rows non-pickable while ready rows stay pickable', () => {
+    const ready = agent({ id: 'r1', name: 'Ready' });
+    const checking = agent({ id: 'r2', name: 'Checking', loading: true });
+    const grouped = groupAttachCandidates([ready, checking], [], '');
+    expect(grouped.pickable.map((c) => c.id)).toEqual(['r1']);
+    expect(grouped.blocked.map((c) => c.id)).toEqual(['r2']);
+  });
 });

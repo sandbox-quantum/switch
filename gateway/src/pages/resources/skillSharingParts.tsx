@@ -3,10 +3,8 @@ import { Alert, Box, Button, Chip, Stack, useMediaQuery } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Link as RouterLink } from "react-router";
-import { agentPath } from "../../data/agentPaths";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import {
-  type SkillAttachedAgent,
   type SkillRemovalNotice,
   type SkillSummary,
   dismissSkillRemovalNotice,
@@ -123,65 +121,6 @@ export function SkillCallout({
         <Icon size={16} />
       </Box>
       <Box sx={{ minWidth: 0 }}>{children}</Box>
-    </Stack>
-  );
-}
-
-/** The viewer's agents that have a skill, as chips that open each agent. */
-export function SkillAgentChips({
-  agents,
-  onDetach,
-  trailing,
-}: {
-  agents: readonly SkillAttachedAgent[];
-  /** Offer Detach on each agent: a kept copy's page, where that is all there is to do. */
-  onDetach?: (agent: SkillAttachedAgent) => void;
-  /** Optional trailing chip (e.g. "+ Attach") rendered at the end of the chip row. */
-  trailing?: ReactNode;
-}) {
-  if (onDetach) {
-    return (
-      <Stack spacing={1}>
-        {agents.map((agent) => (
-          <Stack key={agent.id} direction="row" spacing={1} sx={{ alignItems: "center" }}>
-            <Chip
-              component={RouterLink}
-              to={agentPath(agent.id)}
-              clickable
-              label={agent.display_name || agent.name}
-              variant="outlined"
-            />
-            <Button
-              size="small"
-              color="error"
-              aria-label={`Detach from ${agent.display_name || agent.name}`}
-              onClick={() => onDetach(agent)}
-            >
-              Detach
-            </Button>
-          </Stack>
-        ))}
-      </Stack>
-    );
-  }
-  return (
-    <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap", alignItems: "center" }}>
-      {agents.map((agent) => (
-        <Chip
-          key={agent.id}
-          component={RouterLink}
-          to={agentPath(agent.id)}
-          clickable
-          label={
-            agent.controller_supports_skills === false
-              ? `${agent.display_name || agent.name} · not active yet`
-              : agent.display_name || agent.name
-          }
-          color={agent.controller_supports_skills === false ? "warning" : "default"}
-          variant="outlined"
-        />
-      ))}
-      {trailing}
     </Stack>
   );
 }

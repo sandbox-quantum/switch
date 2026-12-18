@@ -80,7 +80,8 @@ export default function AttachSkillDialog({ skill, onClose, onDone }: Props) {
   // The agents that got the skill before it stopped being shared, once it has.
   const [goneAfter, setGoneAfter] = useState<readonly string[] | null>(null);
 
-  const loading = targets.isPending || targets.rows.some((row) => row.isPending);
+  const loading = targets.isPending;
+  const anyRowPending = targets.rows.some((row) => row.isPending);
   const agentList = agents ?? [];
   const succeededLabels = agentList
     .filter((agent) => outcome[agent.agent_id] === true)
@@ -115,11 +116,13 @@ export default function AttachSkillDialog({ skill, onClose, onDone }: Props) {
       placeKind: placeKindFor(row.agent),
       oldController: row.agent.controller_supports_skills === false,
       blockReason,
+      loading: row.isPending,
     };
   });
 
   const allAlreadyAttached =
     !loading &&
+    !anyRowPending &&
     targets.rows.length > 0 &&
     !attachedAny &&
     !failedAny &&
@@ -222,7 +225,7 @@ export default function AttachSkillDialog({ skill, onClose, onDone }: Props) {
           showCloseButton={!busy && goneAfter === null}
           className="flex-col items-start gap-1 text-left"
         >
-          <DialogTitle>Attach &quot;{skill.title}&quot;</DialogTitle>
+          <DialogTitle>Attach &ldquo;{skill.title}&rdquo;</DialogTitle>
           <DialogDescription>
             {own ? (
               <>

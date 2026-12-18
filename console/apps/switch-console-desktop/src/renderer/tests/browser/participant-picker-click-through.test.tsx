@@ -109,3 +109,35 @@ it('closes the suggestions when focus moves away programmatically (not via click
   expect(document.activeElement).toBe(other);
   expect(document.querySelector('[role="listbox"]')).toBeNull();
 });
+
+it('restores focus to the input when removing a picked chip', async () => {
+  container = document.createElement('div');
+  container.style.width = '400px';
+  document.body.appendChild(container);
+  root = createRoot(container);
+  const picked = [candidates[0]];
+  const onChange = vi.fn();
+  await act(async () =>
+    root!.render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ParticipantPicker
+          candidates={candidates}
+          picked={picked}
+          onChange={onChange}
+          serverId={null}
+          loading={false}
+          inputId="participants"
+          autoFocus={false}
+          busy={false}
+        />
+      </QueryClientProvider>
+    )
+  );
+  const input = container.querySelector('input')!;
+  const removeBtn = container.querySelector<HTMLButtonElement>(
+    `button[aria-label="Remove ${candidates[0].name}"]`
+  )!;
+  await userEvent.click(removeBtn);
+  expect(onChange).toHaveBeenCalledWith([]);
+  expect(document.activeElement).toBe(input);
+});

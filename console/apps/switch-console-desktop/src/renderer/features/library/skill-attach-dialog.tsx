@@ -88,7 +88,8 @@ export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onCl
   // Only "Done" closes it then, so the page behind always learns the skill is gone.
   useCloseGuard(busy || goneAfter !== null);
 
-  const loading = targets.isPending || targets.rows.some((row) => row.isPending);
+  const loading = targets.isPending;
+  const anyRowPending = targets.rows.some((row) => row.isPending);
   const succeededLabels = agents
     .filter((agent) => outcome[agent.agentId] === true)
     .map(managedAgentLabel);
@@ -120,11 +121,13 @@ export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onCl
       placeKind: placeKindFor(row.agent),
       oldController: row.agent.controllerSupportsSkills === false,
       blockReason,
+      loading: row.isPending,
     };
   });
 
   const allAlreadyAttached =
     !loading &&
+    !anyRowPending &&
     targets.rows.length > 0 &&
     !attachedAny &&
     !failedAny &&
@@ -229,7 +232,7 @@ export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onCl
           showCloseButton={!busy && goneAfter === null}
           className="flex-col items-start gap-1 text-left"
         >
-          <DialogTitle>Attach &quot;{skill.title}&quot;</DialogTitle>
+          <DialogTitle>Attach &ldquo;{skill.title}&rdquo;</DialogTitle>
           <DialogDescription>
             {skill.canEdit ? (
               <>

@@ -28,6 +28,8 @@ export type SkillAttachCandidate = OldControllerAgent & {
   provider: string;
   /** Non-null when the agent cannot take the skill (e.g. "Already attached"). */
   blockReason: string | null;
+  /** True while this agent's own skill list is still loading (row disabled, other rows stay pickable). */
+  loading?: boolean;
 };
 
 export type GroupedAttachCandidates = {
@@ -101,7 +103,7 @@ export function groupAttachCandidates(
   for (const candidate of candidates) {
     if (pickedSet.has(candidate.id)) continue;
     if (!matchesQuery(candidate, needle)) continue;
-    if (candidate.blockReason !== null) {
+    if (candidate.loading || candidate.blockReason !== null) {
       blocked.push(candidate);
     } else if (candidate.oldController) {
       waiting.push(candidate);

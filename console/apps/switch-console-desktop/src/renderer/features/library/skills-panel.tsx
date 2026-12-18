@@ -76,8 +76,9 @@ import { SkillImportDialog } from './skill-import-dialog';
 import {
   invalidateSkills,
   isSkillNotFound,
-  skillDetailKey,
   librarySkillsKey,
+  skillDetailKey,
+  skillDetailQueryOptions,
   skillsListKey,
   skillsScopeKey,
 } from './skill-queries';
@@ -149,6 +150,8 @@ export function SkillsPanel({
   sharing = false,
   mineOnly = false,
   onMineOnlyChange,
+  query: controlledQuery,
+  onQueryChange,
   fromAgent,
 }: {
   serverId: string;
@@ -167,12 +170,17 @@ export function SkillsPanel({
   /** Whose skills the list shows. The page holds it, so it survives leaving the tab. */
   mineOnly?: boolean;
   onMineOnlyChange?: (mineOnly: boolean) => void;
+  /** Optional controlled search query so it survives navigating into a skill and back. */
+  query?: string;
+  onQueryChange?: (query: string) => void;
   fromAgent?: SkillPageOrigin;
 }) {
   const queryClient = useQueryClient();
   const { navigate } = useNavigate();
   const confirm = useShowModal('confirmActionModal');
-  const [query, setQuery] = useState('');
+  const [uncontrolledQuery, setUncontrolledQuery] = useState('');
+  const query = controlledQuery ?? uncontrolledQuery;
+  const setQuery = onQueryChange ?? setUncontrolledQuery;
   const [actionError, setActionError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
@@ -797,15 +805,7 @@ function SkillDetailView({
 }) {
   const queryClient = useQueryClient();
   const { notices } = useSharingState(workspaceId, sharing);
-  const detail = useQuery({
-    queryKey: skillDetailKey(workspaceId, skillId),
-    queryFn: () => rpc.workspaces.getSkill({ workspaceId, skillId }),
-    // A skill that stopped being shared answers "not found", and asking again
-    // won't change that: say so at once.
-    ...(sharing
-      ? { retry: (failures: number, err: unknown) => !isSkillNotFound(err) && failures < 3 }
-      : {}),
-  });
+  const detail = useQuery(skillDetailQueryOptions(workspaceId, skillId));
   const limitsQuery = useQuery({
     queryKey: ['skill-limits', workspaceId],
     queryFn: () => rpc.workspaces.getSkillLimits({ workspaceId: workspaceId as string }),
@@ -1162,6 +1162,7 @@ function SkillDetailView({
                   if (filesChanged) changes.files = values.files;
                 }
                 await rpc.workspaces.updateSkill({ workspaceId, skillId, changes });
+                setRemoveAgentError(null);
                 await onChanged();
               }}
             />
@@ -1176,6 +1177,7 @@ function SkillDetailView({
             onRemoveAgent={(agent) => void handleDetachAgent(agent)}
             removingAgentId={removingAgentId}
             removeError={removeAgentError}
+            detailsError={managed.isError ? 'Could not load machine details.' : null}
             emptyText="None of your agents have this skill yet."
             othersFooter={
               shared ? (
@@ -1325,7 +1327,10 @@ function ReadOnlySkillPage({
       skill,
       onSuccess: (result) => {
         if (result === 'gone') onGone();
-        else void onChanged();
+        else {
+          setRemoveAgentError(null);
+          void onChanged();
+        }
       },
     });
 
@@ -1448,6 +1453,7 @@ function ReadOnlySkillPage({
           onRemoveAgent={kept ? askDetachKept : (agent) => void handleDetachAgent(agent)}
           removingAgentId={removingAgentId}
           removeError={removeAgentError}
+          detailsError={managed.isError ? 'Could not load machine details.' : null}
           emptyText={
             kept || hidden
               ? 'None of your agents have this skill.'
@@ -1479,7 +1485,6 @@ function filesMapsEqual(a: Record<string, string>, b: Record<string, string>): b
 
 function SkillEditor({
   heading,
-  subheading,
   hideHeader = false,
   notice,
   backLabel = 'Back to skills',
@@ -1487,7 +1492,6 @@ function SkillEditor({
   supportsFiles = true,
   limits = DEFAULT_SKILL_LIMITS,
   deliveryWarning,
-  headerRight,
   initial,
   lockedSlug,
   readOnly = false,
@@ -1495,11 +1499,8 @@ function SkillEditor({
   onDirtyChange,
   onBack,
   onSubmit,
-  footerLeft,
 }: {
   heading: string;
-  /** Under the heading: whose the skill is and when it changed. */
-  subheading?: ReactNode;
   /** Omit the editor's own back/title bar when `SkillPageHeader` renders it above. */
   hideHeader?: boolean;
   /** Between the heading and the fields: what sharing means for this skill. */
@@ -1509,7 +1510,6 @@ function SkillEditor({
   supportsFiles?: boolean;
   limits?: SkillLimits;
   deliveryWarning?: string | null;
-  headerRight?: ReactNode;
   initial?: SkillValues;
   /**
    * The short name while the skill is shared. It is the skill's name on other
@@ -1524,7 +1524,6 @@ function SkillEditor({
   onDirtyChange?: (dirty: boolean) => void;
   onBack: () => void;
   onSubmit?: (values: SkillValues) => Promise<void>;
-  footerLeft?: ReactNode;
 }) {
   const [baseline, setBaseline] = useState<SkillValues | undefined>(initial);
   const [title, setTitle] = useState(initial?.title ?? '');
@@ -1558,7 +1557,7 @@ function SkillEditor({
     if (!dirty) setError(null);
   }, [dirty]);
 
-  const handleDiscard = () => {
+  const resetToBaseline = () => {
     if (!baseline) return;
     setTitle(baseline.title);
     setSlug(baseline.slug);
@@ -1569,6 +1568,19 @@ function SkillEditor({
     setDirty(false);
     setError(null);
     setSaved(false);
+  };
+
+  const handleDiscard = () => {
+    if (!baseline) return;
+    confirm({
+      title: 'Discard unsaved changes?',
+      description: 'Your unsaved changes to this skill will be lost.',
+      cancelLabel: 'Stay',
+      confirmLabel: 'Discard',
+      onSuccess: () => {
+        resetToBaseline();
+      },
+    });
   };
 
   useEffect(() => {
@@ -1748,13 +1760,7 @@ function SkillEditor({
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
               <h2 className="text-base font-semibold text-foreground">{heading}</h2>
-              {subheading && (
-                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-foreground-muted">
-                  {subheading}
-                </div>
-              )}
             </div>
-            {headerRight}
           </div>
         </div>
       )}
@@ -1899,14 +1905,11 @@ function SkillEditor({
 
       {!readOnly &&
         (isNew ? (
-          <div className="flex items-center justify-between gap-3">
-            <div>{footerLeft}</div>
-            <div className="flex items-center gap-2">
-              {saved && <span className="text-muted-foreground text-xs">Saved</span>}
-              <Button type="submit" size="sm" disabled={saving || !formValid}>
-                {saving ? 'Saving…' : submitLabel}
-              </Button>
-            </div>
+          <div className="flex items-center justify-end gap-2">
+            {saved && <span className="text-muted-foreground text-xs">Saved</span>}
+            <Button type="submit" size="sm" disabled={saving || !formValid}>
+              {saving ? 'Saving…' : submitLabel}
+            </Button>
           </div>
         ) : (
           <SkillSaveBar

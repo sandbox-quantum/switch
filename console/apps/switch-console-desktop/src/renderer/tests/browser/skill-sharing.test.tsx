@@ -741,6 +741,12 @@ describe('sticky save bar on own skill', () => {
     expect(button('Save changes')).toBeDefined();
 
     await act(async () => button('Discard')?.click());
+    // Discard asks for confirmation first; Stay keeps edits.
+    expect(asked().title).toBe('Discard unsaved changes?');
+    expect(field('Title').value).toBe('Temporary title');
+    await act(async () =>
+      (showModal.mock.lastCall?.[1] as { onSuccess?: () => void } | undefined)?.onSuccess?.()
+    );
     expect(field('Title').value).toBe('Release notes');
     expect(button('Save changes')).toBeUndefined();
     // Re-open the companion file to verify its content was restored too.
@@ -821,5 +827,75 @@ describe('sticky save bar on own skill', () => {
     expect(field('Title').disabled).toBe(false);
     expect(field('Short name').disabled).toBe(false);
     expect(field('When should an agent use this skill?').disabled).toBe(false);
+  });
+
+  it('shows not-found at once after a single getSkill call when titlebar and panel share skillDetailQueryOptions', async () => {
+    const { skillDetailQueryOptions } = await import('@renderer/features/library/skill-queries');
+    const { useQuery } = await import('@tanstack/react-query');
+    rpcMock.getSkill.mockRejectedValue(
+      new RpcError({
+        __switchConsoleRpcError: true,
+        code: 'GatewayError',
+        message: 'Skill not found',
+        data: { status: 404, detail: 'Skill not found' },
+      })
+    );
+    function TitlebarAndPanel() {
+      // Mirrors LibraryTitlebar + SkillDetailView sharing the same query options.
+      useQuery(skillDetailQueryOptions('ws', 'sk-gone', true));
+      return page('sk-gone');
+    }
+    const qc = new QueryClient();
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <TitlebarAndPanel />
+        </QueryClientProvider>
+      );
+    });
+    await act(async () => {});
+    expect(rpcMock.getSkill).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain(
+      "This skill isn't available. Its owner may have stopped sharing it."
+    );
+  });
+
+  it('preserves skills list search text when controlled across opening a skill and returning', async () => {
+    const { useState } = await import('react');
+    rpcMock.listSkills.mockResolvedValue([skill({ id: 'sk-1', title: 'Release notes' })]);
+    rpcMock.getSkill.mockResolvedValue(skill({ id: 'sk-1', title: 'Release notes' }));
+    function Host() {
+      const [openId, setOpenId] = useState<string | null>(null);
+      const [query, setQuery] = useState('');
+      return (
+        <div>
+          <button type="button" onClick={() => setOpenId(openId ? null : 'sk-1')}>
+            Toggle skill
+          </button>
+          <SkillsPanel
+            serverId="srv"
+            workspaceId="ws"
+            skillId={openId}
+            createNonce={0}
+            sharing
+            query={query}
+            onQueryChange={setQuery}
+          />
+        </div>
+      );
+    }
+    await mount(<Host />);
+    const search = container.querySelector<HTMLInputElement>(
+      'input[placeholder="Search skills…"]'
+    )!;
+    await setInputValue(search, 'Release');
+    expect(search.value).toBe('Release');
+    await act(async () => button('Toggle skill')?.click());
+    await act(async () => {});
+    await act(async () => button('Toggle skill')?.click());
+    await act(async () => {});
+    expect(
+      container.querySelector<HTMLInputElement>('input[placeholder="Search skills…"]')?.value
+    ).toBe('Release');
   });
 });

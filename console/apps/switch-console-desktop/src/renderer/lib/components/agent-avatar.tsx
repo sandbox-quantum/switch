@@ -93,6 +93,7 @@ export const AgentAvatar = observer(function AgentAvatar({
 }) {
   const avatarSettings = useAvatarSettings(serverId);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   const src = agentAvatarSrc(
     iconUrl,
     name,
@@ -134,15 +135,28 @@ export const AgentAvatar = observer(function AgentAvatar({
     );
   }
 
+  const ready = loadedSrc === src;
   return (
-    <span className={shape} style={{ width: size, height: size }}>
+    <span
+      className={cn(
+        shape,
+        'relative overflow-hidden',
+        !ready && 'bg-background-tertiary font-medium text-foreground-muted emdark:bg-background-3'
+      )}
+      style={{ width: size, height: size, fontSize: Math.max(8, Math.round(size * 0.4)) }}
+    >
+      {!ready && agentInitials(name)}
       <img
         key={tries}
         src={src}
         alt=""
         width={size}
         height={size}
-        className="size-full rounded-full object-cover"
+        className={cn(
+          'absolute inset-0 size-full rounded-full object-cover',
+          !ready && 'opacity-0'
+        )}
+        onLoad={() => setLoadedSrc(src)}
         onError={() => setFailedSrc(src)}
       />
     </span>

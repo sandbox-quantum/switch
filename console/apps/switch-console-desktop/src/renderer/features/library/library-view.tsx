@@ -59,7 +59,7 @@ import {
 } from './library-model';
 import { libraryItemsKey } from './library-queries';
 import { ReferenceTypesPanel } from './reference-types';
-import { skillDetailKey } from './skill-queries';
+import { skillDetailQueryOptions } from './skill-queries';
 import { type SkillPageOrigin, SkillsPanel } from './skills-panel';
 
 function useViewParams() {
@@ -70,16 +70,11 @@ const LibraryTitlebar = observer(function LibraryTitlebar() {
   const { serverId, kind, skillId } = useViewParams();
   const { navigate } = useNavigate();
   const workspaceId = workspacesStore.idOnServerInScope(serverId);
-  const onSkillDetail = kind === 'skills' && Boolean(skillId);
-  const skillQuery = useQuery({
-    queryKey: skillDetailKey(workspaceId ?? '', skillId ?? ''),
-    queryFn: () =>
-      rpc.workspaces.getSkill({
-        workspaceId: workspaceId as string,
-        skillId: skillId as string,
-      }),
-    enabled: onSkillDetail && workspaceId !== null,
-  });
+  const serverDeclaration = switchServersStore.statusFor(serverId)?.user?.server;
+  const skillsSupported =
+    useFeatureFlags(serverId).skills === true && serverSupportsSkills(serverDeclaration);
+  const onSkillDetail = skillsSupported && kind === 'skills' && Boolean(skillId);
+  const skillQuery = useQuery(skillDetailQueryOptions(workspaceId, skillId, onSkillDetail));
 
   if (!onSkillDetail) {
     return <ServerSectionTitlebar serverId={serverId} icon={Library} label="Resources" />;
@@ -177,6 +172,7 @@ const LibraryPanel = observer(function LibraryPanel() {
   const [skillCreateNonce, setSkillCreateNonce] = useState(0);
   const [skillImportNonce, setSkillImportNonce] = useState(0);
   const [skillResetNonce, setSkillResetNonce] = useState(0);
+  const [skillQuery, setSkillQuery] = useState('');
   // Coming back from an item's page lands on that item's kind.
   useEffect(() => {
     if (initialKind) {
@@ -238,6 +234,8 @@ const LibraryPanel = observer(function LibraryPanel() {
             sharing={skillsSharingSupported}
             mineOnly={filter.mineOnly}
             onMineOnlyChange={(mineOnly) => setFilter({ ...filter, mineOnly })}
+            query={skillQuery}
+            onQueryChange={setSkillQuery}
             fromAgent={fromAgent}
           />
         </div>

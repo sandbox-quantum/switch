@@ -6,14 +6,13 @@ import {
   TooltipTrigger,
 } from '@switch-console/chat-ui/primitives/tooltip';
 import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, type LucideIcon, Snowflake, Users } from 'lucide-react';
+import { type LucideIcon, Snowflake, Users } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { ConfirmActionDialogArgs } from '@renderer/lib/components/confirm-action-dialog';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';
 import type {
-  LibrarySkillAttachedAgent,
   LibrarySkillDetail,
   LibrarySkillSummary,
   SkillRemovalNotice,
@@ -104,49 +103,6 @@ export function SkillCallout({
       <Icon className="mt-0.5 size-3.5 shrink-0" />
       <p className="min-w-0">{children}</p>
     </div>
-  );
-}
-
-/** The caller's agents that have a skill, as chips. */
-export function SkillAgentChips({
-  agents,
-  onDetach,
-  trailing,
-}: {
-  agents: readonly LibrarySkillAttachedAgent[];
-  /** Offer Detach on each agent: a kept copy's page, where that is all there is to do. */
-  onDetach?: (agent: LibrarySkillAttachedAgent) => void;
-  /** Optional trailing chip (e.g. "+ Attach") rendered at the end of the chip row. */
-  trailing?: ReactNode;
-}) {
-  return (
-    <ul className="flex flex-wrap items-center gap-2">
-      {agents.map((agent) => (
-        <li
-          key={agent.id}
-          className="bg-muted/40 inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs text-foreground"
-        >
-          <Bot className="text-muted-foreground size-3.5" />
-          {agent.displayName || agent.name}
-          {agent.controllerSupportsSkills === false && (
-            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-900 emdark:text-amber-200">
-              not active yet
-            </span>
-          )}
-          {onDetach && (
-            <button
-              type="button"
-              className="ml-1 text-foreground-muted hover:text-destructive"
-              aria-label={`Detach from ${agent.displayName || agent.name}`}
-              onClick={() => onDetach(agent)}
-            >
-              Detach
-            </button>
-          )}
-        </li>
-      ))}
-      {trailing && <li className="inline-flex">{trailing}</li>}
-    </ul>
   );
 }
 

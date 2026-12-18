@@ -8,7 +8,7 @@ import type { SkillPanelAgent } from "@switch-console/chat-ui/model/skill-page";
 import { Button as ChatButton } from "@switch-console/chat-ui/primitives/button";
 import { Copy, Lock, Snowflake, Trash2 } from "lucide-react";
 import { Alert, Stack, TextField, Typography } from "@mui/material";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
@@ -53,7 +53,7 @@ interface Props {
   /** The skill turned out to be deleted or no longer shared. */
   onGone: () => void;
   /** The viewer's agents that have it changed. */
-  onChanged: () => void;
+  onChanged: () => void | Promise<void>;
   /** Why reading the skill again after such a change failed. */
   refreshError?: string | null;
 }
@@ -86,6 +86,11 @@ export default function SkillReadOnlyView({
   const [detaching, setDetaching] = useState<SkillPanelAgent | null>(null);
   const [removingAgentId, setRemovingAgentId] = useState<string | null>(null);
   const [removeAgentError, setRemoveAgentError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setRemoveAgentError(null);
+    setRemovingAgentId(null);
+  }, [skill.id]);
   const kept = skill.kept ?? null;
   // Seen only because the viewer is an admin and sharing is off: Remove is all.
   const hidden = skill.hidden_by_sharing_off === true;
@@ -122,7 +127,7 @@ export default function SkillReadOnlyView({
     setRemovingAgentId(agent.id);
     try {
       await detachAgentSkill(agent.id, skill.id);
-      onChanged();
+      await onChanged();
     } catch (err) {
       setRemoveAgentError(formatSkillApiError(err, `Could not remove from ${agent.name}.`));
     } finally {
@@ -299,8 +304,9 @@ export default function SkillReadOnlyView({
               onGone();
               return;
             }
+            setRemoveAgentError(null);
             if (message) setNotice(message);
-            onChanged();
+            void onChanged();
           }}
         />
       )}

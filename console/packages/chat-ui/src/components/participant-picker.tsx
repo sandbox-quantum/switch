@@ -366,7 +366,10 @@ export function ParticipantPicker({
                 key={`${participant.kind}:${participant.id}`}
                 participant={participant}
                 serverId={serverId}
-                onRemove={() => onChange(picked.filter((each) => each !== participant))}
+                onRemove={() => {
+                  onChange(picked.filter((each) => each !== participant));
+                  field.current?.focus();
+                }}
                 // The picks are being applied as they stand; changing them now would change nothing.
                 disabled={busy}
                 marks={marks}

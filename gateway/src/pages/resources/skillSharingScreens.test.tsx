@@ -759,10 +759,18 @@ describe("sticky save bar on own skill", () => {
     const titleInput = await screen.findByRole<HTMLInputElement>("textbox", { name: /^Title/ });
     expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
 
-    // Editing reveals the bar; Discard restores the original value and hides it.
+    // Editing reveals the bar; Discard asks first, Stay keeps edits, confirming restores and hides bar.
     fireEvent.change(titleInput, { target: { value: "Temporary title" } });
     expect(save()).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    const confirmDialog = await screen.findByRole("dialog", { name: "Discard unsaved changes?" });
+    fireEvent.click(within(confirmDialog).getByRole("button", { name: "Stay" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(titleInput.value).toBe("Temporary title");
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    const confirmDialog2 = await screen.findByRole("dialog", { name: "Discard unsaved changes?" });
+    fireEvent.click(within(confirmDialog2).getByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(titleInput.value).toBe("Release notes");
     expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
 
@@ -829,5 +837,59 @@ describe("sticky save bar on own skill", () => {
     await waitFor(() => expect(titleInput.disabled).toBe(false));
     expect(shortName().disabled).toBe(false);
     expect(descInput.disabled).toBe(false);
+  });
+
+  it("drops a stale detach refresh when navigating from skill A to skill B before detach completes", async () => {
+    let releaseDetach!: () => void;
+    const detachDone = new Promise<Response>((resolve) => {
+      releaseDetach = () => resolve(new Response(null, { status: 204 }));
+    });
+    let getS1Calls = 0;
+    const skillA = skill({
+      id: "s1",
+      slug: "alpha-skill",
+      title: "Alpha skill",
+      attached_agents: [{ id: "a1", name: "scout", display_name: "Scout" }],
+      attached_agents_count: 1,
+    });
+    const skillB = skill({
+      id: "s2",
+      slug: "beta-skill",
+      title: "Beta skill",
+      attached_agents: [],
+      attached_agents_count: 0,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (init?.method === "DELETE" && url.includes("/agents/a1/skills/s1")) {
+          return detachDone;
+        }
+        if (url.includes("/skills/s1")) {
+          getS1Calls += 1;
+          return new Response(JSON.stringify(skillA), { status: 200 });
+        }
+        if (url.includes("/skills/s2")) {
+          return new Response(JSON.stringify(skillB), { status: 200 });
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      }),
+    );
+
+    const router = openSkill("s1");
+    await screen.findByText("Scout");
+    fireEvent.click(screen.getByRole("button", { name: "Remove from Scout" }));
+
+    // Navigate to skill B while skill A's detach is still in flight.
+    await router.navigate("/resources/skills/s2");
+    await waitFor(() => expect(shortName().value).toBe("beta-skill"));
+
+    // Now skill A's detach resolves; it must NOT re-fetch s1 or overwrite skill B.
+    releaseDetach();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(getS1Calls).toBe(1);
+    expect(shortName().value).toBe("beta-skill");
+    expect(screen.getByRole("heading", { name: "Beta skill" })).toBeTruthy();
   });
 });
