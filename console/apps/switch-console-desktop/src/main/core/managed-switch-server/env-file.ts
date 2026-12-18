@@ -55,14 +55,19 @@ export const STABLE_MANAGED_SERVER_FLAGS: readonly string[] = [
  * stable set; a flag moves into `STABLE_MANAGED_SERVER_FLAGS` in the change
  * that moves the stable pin to a release that has it. Canary-only flags (for a
  * feature only the pre-release switch-core knows) go here, on top of the stable
- * ones — there are none right now.
+ * ones: `additional_agent_providers`, so a canary or checkout server offers
+ * the experimental agent providers a stable server does not — Muse among
+ * them, on a core that has it.
  *
  * switch-core refuses to start when `FEATURE_FLAGS_ENABLED` names a flag it
  * does not know, so a flag only belongs here or in the stable list once the
  * matching pin has it. A dev build pointed at an older release with
  * `SWITCH_CONSOLE_SERVER_VERSION` still gets this list.
  */
-export const CANARY_MANAGED_SERVER_FLAGS: readonly string[] = [...STABLE_MANAGED_SERVER_FLAGS];
+export const CANARY_MANAGED_SERVER_FLAGS: readonly string[] = [
+  ...STABLE_MANAGED_SERVER_FLAGS,
+  'additional_agent_providers',
+];
 
 /** Flags this repo's switch-core has always on, so a stack run from a checkout is not sent them. */
 const ALWAYS_ON_IN_CHECKOUT: readonly string[] = [
