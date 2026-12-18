@@ -94,7 +94,7 @@
       "login": "kept",
       "login_modes": {},
       "browser_sign_in": true,
-      "login_kinds": [],
+      "login_kinds": ["api-key"],
       "model_providers": [],
       "sign_in_proxy_host": "api2.cursor.sh"
     },

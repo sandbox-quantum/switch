@@ -107,6 +107,16 @@ Each item below is gated on box mode, with a test for box on and one showing box
   agent on the box can read the key, so a prompt-injected agent could take it. Accepted because a box is one person's
   and the key is that person's own. Unlike those two, the key is a login Switch gave: withdrawing it restarts the
   agents without it, and Switch can take it back.
+  - Junie's API key login can hold a JetBrains service account instead (AI Seats from JetBrains Console: a client
+    id and secret, and a workspace other than the account's default), as JSON (`junie/service-account.ts` in
+    agent-providers; the form's "JetBrains service account"). Its agents get `JUNIE_SERVICE_ACCOUNT_ID`,
+    `JUNIE_SERVICE_ACCOUNT_SECRET` and `JUNIE_WORKSPACE_ID` with `JUNIE_API_KEY` blank, and those are the variables
+    it crosses into a split box's agents container in (`loginVariableProbes`, which `keptLoginVariables` reads).
+  - Cursor also takes an API key on a box, a person's own or a team service account's (Cursor reads both from
+    `CURSOR_API_KEY`), kept the same way beside its browser sign-in, but only where the server's
+    `additional_agent_providers` flag is on (`box.flaggedLoginKinds`, `usableOnBox`): it is new on Switch Cloud for
+    a provider every server offers. The given key wins over a kept browser sign-in, as `CURSOR_API_KEY` does for
+    Cursor's CLI; Remove takes the key back first, and a second Remove signs the box out.
 - A browser sign-in (`provider.login` with `method: "browser"`) runs for every provider the box carries but
   OpenCode (`BOX_BROWSER_SIGN_IN` in `gateway-logins.ts`). The sign-in CLI runs in the controller; on a split box it gets the
   controller's own proxy login (`SWITCH_CONTROLLER_GATEWAY_PROXY`) in every proxy variable (`HTTPS_PROXY`,

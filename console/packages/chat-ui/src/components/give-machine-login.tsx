@@ -6,6 +6,11 @@ import type {
   BrowserSignInState,
   MachineLoginInput,
 } from '../contracts/machine-logins';
+import {
+  EMPTY_JUNIE_SERVICE_ACCOUNT,
+  junieServiceAccountCredential,
+  junieServiceAccountReady,
+} from '../model/junie-service-account';
 import type { ModelKeySupport } from '../model/model-key-login';
 import {
   browserAlternative,
@@ -129,6 +134,8 @@ export function GiveMachineLogin({
     modelKey ? modelKeyDraft(modelKey) : null
   );
   const [bedrock, setBedrock] = useState({ region: '', model: '' });
+  // Junie's API key login can hold a JetBrains service account instead.
+  const [junieAccount, setJunieAccount] = useState<typeof EMPTY_JUNIE_SERVICE_ACCOUNT | null>(null);
   const [pickedFile, setPickedFile] = useState<string | null>(null);
   const [pickError, setPickError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -166,7 +173,13 @@ export function GiveMachineLogin({
               ? { source: 'model-key', key: credential, ...modelLogin! }
               : kind === 'bedrock'
                 ? { source: 'bedrock', key: credential, ...bedrock }
-                : { source: 'typed', kind, credential };
+                : junieAccount && kind === 'api-key'
+                  ? {
+                      source: 'typed',
+                      kind,
+                      credential: junieServiceAccountCredential(junieAccount),
+                    }
+                  : { source: 'typed', kind, credential };
       return give(login);
     },
     // The login stays in its field while the machine checks it, to correct if it is refused.
@@ -216,6 +229,7 @@ export function GiveMachineLogin({
     if (!signedInWithLogin) return;
     setCredential('');
     setPickedFile(null);
+    setJunieAccount((draft) => draft && EMPTY_JUNIE_SERVICE_ACCOUNT);
   }, [signedInWithLogin]);
   // The machine now reports the provider ready: show it without waiting for the next poll.
   useEffect(() => {
@@ -225,8 +239,11 @@ export function GiveMachineLogin({
   }, [succeeded, settledId, queryClient, queryKey]);
   const waiting =
     giving.isPending || (operationId !== null && (!result || result.state === 'pending'));
+  const junieServiceAccount = junieAccount !== null && kind === 'api-key';
   const needsCredential =
-    kind === 'vertex' ? googleJson : kind !== 'this-computer' && kind !== 'browser';
+    kind === 'vertex'
+      ? googleJson
+      : kind !== 'this-computer' && kind !== 'browser' && !junieServiceAccount;
   // Pasted or picked as JSON: a Vertex AI login's Google credential, or a box model login's service account key.
   const serviceAccountKey =
     googleJson ||
@@ -238,7 +255,8 @@ export function GiveMachineLogin({
     (!needsCredential || credential.trim() !== '') &&
     (kind !== 'vertex' || (project.trim() !== '' && region.trim() !== '')) &&
     (kind !== 'model-key' || (modelKey !== null && modelKeyDraftReady(modelKey, modelLogin!))) &&
-    (kind !== 'bedrock' || bedrock.region.trim() !== '');
+    (kind !== 'bedrock' || bedrock.region.trim() !== '') &&
+    (!junieServiceAccount || junieServiceAccountReady(junieAccount));
 
   const chooseKind = (next: LoginKind) => {
     setKind(next);
@@ -247,6 +265,7 @@ export function GiveMachineLogin({
     setPickError(null);
     setModelLogin(modelKey ? modelKeyDraft(modelKey) : null);
     setBedrock({ region: '', model: '' });
+    setJunieAccount(null);
     giving.reset();
     setOperationId(null);
     resetTakeBack();
@@ -486,10 +505,66 @@ export function GiveMachineLogin({
               {failureText(starting.error, `The sign-in could not be started on ${machineName}.`)}
             </p>
           )}
+          {provider === 'junie' && kind === 'api-key' && (
+            <SegmentedControl
+              value={junieServiceAccount ? 'service-account' : 'key'}
+              onChange={(next) =>
+                setJunieAccount(next === 'service-account' ? EMPTY_JUNIE_SERVICE_ACCOUNT : null)
+              }
+              options={[
+                { value: 'key', label: 'Junie API key' },
+                { value: 'service-account', label: 'JetBrains service account' },
+              ]}
+              ariaLabel="Junie API key or service account"
+            />
+          )}
+          {junieServiceAccount && (
+            <div className="flex flex-wrap gap-2">
+              <label className="min-w-40 flex-1 space-y-1 text-xs text-foreground-muted">
+                <span>Client ID</span>
+                <Input
+                  aria-label="Client ID"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={junieAccount.id}
+                  onChange={(event) => setJunieAccount({ ...junieAccount, id: event.target.value })}
+                  disabled={waiting}
+                />
+              </label>
+              <label className="min-w-40 flex-1 space-y-1 text-xs text-foreground-muted">
+                <span>Client secret</span>
+                <Input
+                  type="password"
+                  aria-label="Client secret"
+                  autoComplete="off"
+                  value={junieAccount.secret}
+                  onChange={(event) =>
+                    setJunieAccount({ ...junieAccount, secret: event.target.value })
+                  }
+                  disabled={waiting}
+                />
+              </label>
+              <label className="min-w-40 flex-1 space-y-1 text-xs text-foreground-muted">
+                <span>Workspace ID (optional)</span>
+                <Input
+                  aria-label="Workspace ID"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="The account's default"
+                  value={junieAccount.workspace}
+                  onChange={(event) =>
+                    setJunieAccount({ ...junieAccount, workspace: event.target.value })
+                  }
+                  disabled={waiting}
+                />
+              </label>
+            </div>
+          )}
           {kind !== 'this-computer' &&
             kind !== 'vertex' &&
             kind !== 'auth-json' &&
             kind !== 'browser' &&
+            !junieServiceAccount &&
             !serviceAccountKey && (
               <Input
                 type="password"

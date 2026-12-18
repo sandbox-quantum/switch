@@ -359,6 +359,11 @@ export {
 export { defaultModel } from './providers/default-models';
 export { CLINE_GATEWAY_SETTINGS, writeClineGatewaySettings } from './cline/gateway-settings';
 export { prepareJunieGatewayHome } from './junie/gateway-profile';
+export {
+  JUNIE_SERVICE_ACCOUNT_VARIABLES,
+  junieServiceAccountCredential,
+  parseJunieServiceAccount,
+} from './junie/service-account';
 export { CONTROL_FILE, ControlClient, SidecarConnectionClosedError } from './host/control';
 export { hostSessions, hostSessionsByAgent, LIST_SCRIPT } from './host/session-list';
 export { JournalUnavailableError, replayJournal } from './host/journal-snapshot';

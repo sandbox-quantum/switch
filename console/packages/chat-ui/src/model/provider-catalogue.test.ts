@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { PROVIDER_RUNTIMES } from '../../../agent-providers/src/providers/registry';
 import {
   browserCodePrompt,
   BROWSER_SIGN_IN_UPDATE_NOTE,
   browserSignInKind,
   browserSignInOffer,
   cloudSupportOn,
+  FLAGGED_CLOUD_LOGIN_KINDS,
   fixedVertexRegion,
   keptOffCloud,
   keptOnCloudDevice,
@@ -15,6 +17,7 @@ import {
   providerReportSettled,
   providerSupportFromServer,
   supportOf,
+  supportWithFlag,
 } from './provider-catalogue';
 import { registeredSupport as s } from './registered-provider-support.testing';
 
@@ -106,9 +109,11 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
       ]);
   });
 
-  it('offers Cursor only its browser sign-in, which the box keeps', () => {
+  it('offers Cursor, beside the browser sign-in the box keeps, an API key its agents hold', () => {
     for (const thisComputer of [true, false])
-      expect(providerLoginKinds(s('cursor'), thisComputer, true)).toEqual([]);
+      expect(providerLoginKinds(s('cursor'), thisComputer, true)).toEqual([
+        { value: 'api-key', label: 'API key' },
+      ]);
   });
 
   it('offers Antigravity, beside the sign-in the box keeps, a Vertex AI login its gateway fronts', () => {
@@ -221,6 +226,7 @@ describe('a flagged provider given only its own API key', () => {
       'Cline runs a model it does not list on its default instead'
     );
     expect(loginHint('junie', 'Junie', 'api-key', 'key')).toContain('junie.jetbrains.com/cli');
+    expect(loginHint('junie', 'Junie', 'api-key', 'key')).toContain('JetBrains service account');
   });
 
   it('is removed from a Switch Cloud device like any given login, not signed out there', () => {
@@ -291,7 +297,8 @@ describe('loginHint', () => {
 
   it("asks Codex for an OpenAI API key, by OpenAI's name", () => {
     expect(loginHint('codex', 'Codex', 'api-key', 'key')).toBe('Paste an OpenAI API key.');
-    expect(loginHint('cursor', 'Cursor CLI', 'api-key', 'key')).toBe('Paste a Cursor CLI API key.');
+    // A person's own key or a team service account's, which Cursor reads the same way.
+    expect(loginHint('cursor', 'Cursor CLI', 'api-key', 'key')).toContain('service account');
   });
 
   it('asks Grok Build for an xAI API key, or a Cursor one for the older CLI', () => {
@@ -467,5 +474,23 @@ describe('browserSignInKind', () => {
     expect(loginHint('copilot', 'GitHub Copilot', 'browser', 'key')).toContain('GitHub account');
     expect(browserCodePrompt('antigravity')).toContain('full address');
     expect(browserCodePrompt('claude')).not.toContain('address');
+  });
+});
+
+describe('a login new on Switch Cloud for a provider every server offers', () => {
+  it("is offered on a box only with additional_agent_providers on: Cursor's API key", () => {
+    expect(supportWithFlag(s('cursor'), true).cloud?.loginKinds).toEqual(['api-key']);
+    expect(supportWithFlag(s('cursor'), false).cloud?.loginKinds).toEqual([]);
+    // On a machine of the person's own, a Cursor API key is offered either way.
+    expect(supportWithFlag(s('cursor'), false).loginKinds).toEqual(['api-key']);
+  });
+
+  it("is the box's own flagged kinds, as agent-providers names them", () => {
+    const flagged = Object.fromEntries(
+      PROVIDER_RUNTIMES.flatMap((runtime) =>
+        runtime.box?.flaggedLoginKinds ? [[runtime.id, [...runtime.box.flaggedLoginKinds]]] : []
+      )
+    );
+    expect(FLAGGED_CLOUD_LOGIN_KINDS).toEqual(flagged);
   });
 });

@@ -242,6 +242,23 @@ def test_antigravitys_box_vertex_login_is_offered_only_with_the_flag() -> None:
     assert on["cloud"]["model_providers"] == ["vertex"]
 
 
+def test_cursors_box_api_key_is_offered_only_with_the_flag() -> None:
+    def cursor(on: bool) -> dict[str, Any]:
+        served = providers_schema({ADDITIONAL_AGENT_PROVIDERS: on})["providers"]
+        return next(p for p in served if p["id"] == "cursor")
+
+    # A Cursor API key on a machine of the person's own is offered on every
+    # server; on a box (a person's own or a service account's) only with the
+    # flag on, beside the browser sign-in the box keeps.
+    off = cursor(False)
+    assert off["login_kinds"] == ["api-key"]
+    assert off["cloud"]["login_kinds"] == []
+    assert off["cloud"]["browser_sign_in"] is True
+    on = cursor(True)
+    assert on["login_kinds"] == ["api-key"]
+    assert on["cloud"]["login_kinds"] == ["api-key"]
+
+
 @pytest.mark.parametrize(
     ("provider", "model_providers"),
     [

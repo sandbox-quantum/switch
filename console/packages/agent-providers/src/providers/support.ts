@@ -17,6 +17,11 @@ import {
   junieGatewayEnvironment,
 } from '../junie/gateway-profile';
 import {
+  JUNIE_SERVICE_ACCOUNT_VARIABLES,
+  junieApiKeyEnvironment,
+  junieServiceAccountCredential,
+} from '../junie/service-account';
+import {
   type ModelKeyLogin,
   type ModelKeySupport,
   type ModelProvider,
@@ -104,6 +109,12 @@ export type ProviderBox = {
    * (`modelKey.providers`): the gateway path is its own.
    */
   modelProviders: readonly ModelProvider[];
+  /**
+   * Kinds of `loginKinds` a box takes only where the server's
+   * `additional_agent_providers` flag is on: a login new on Switch Cloud for
+   * a provider every server offers (Cursor's API key). Absent: none.
+   */
+  flaggedLoginKinds?: readonly GivenLoginKind[];
 };
 
 /** Where `box` holds a login of `kind`: its own mode for that kind (`loginModes`), else `login`. */
@@ -205,9 +216,11 @@ export function loginVariables(support: ProviderSupport, kinds = support.loginKi
       kinds
         .filter((kind) => kind === 'api-key' || kind === 'setup-token')
         .flatMap((kind) =>
-          Object.entries(environment('', { provider: '', kind, credential: marker }))
-            .filter(([, value]) => value === marker)
-            .map(([name]) => name)
+          [marker, ...(support.loginVariableProbes?.(kind, marker) ?? [])].flatMap((credential) =>
+            Object.entries(environment('', { provider: '', kind, credential }))
+              .filter(([, value]) => value === marker)
+              .map(([name]) => name)
+          )
         )
     ),
   ];
@@ -252,6 +265,13 @@ export interface ProviderSupport {
    * key would go, never the key. Absent where a box fronts no model key for it.
    */
   gatewayModelKeyEnvironment?: (login: GatewayModelKey) => Record<string, string>;
+  /**
+   * For a kind whose credential can take another shape than a bare key
+   * (Junie's `api-key`, which can hold a JetBrains service account), a
+   * credential of each such shape with `marker` in every secret part, so
+   * `loginVariables` finds the variables that shape puts them in too.
+   */
+  loginVariableProbes?: (kind: GivenLoginKind, marker: string) => readonly string[];
 }
 
 /** A provider Switch only runs: every login is its owner's, made on the machine itself. */
@@ -416,12 +436,15 @@ export const CURSOR_SUPPORT: ProviderSupport = {
   get browserSignIn() {
     return { account: grokBuildEnabled() ? 'Grok or Cursor' : 'Cursor' };
   },
+  // On a box its browser sign-in is kept in the agents' home, and an API key
+  // (a person's own, or a team's service account's) in their environment.
   box: {
     login: 'kept',
     browserSignIn: true,
-    loginKinds: [],
+    loginKinds: ['api-key'],
     signInProxyHost: 'api2.cursor.sh',
     modelProviders: [],
+    flaggedLoginKinds: ['api-key'],
   },
 };
 
@@ -843,7 +866,8 @@ const JUNIE_KEYS: Readonly<Partial<Record<ModelProvider, { key: string; provider
 };
 
 /**
- * Junie signs in with a Junie API key, or runs on a model provider's key of
+ * Junie signs in with a Junie API key or a JetBrains service account (its
+ * `api-key` login holding one, `junie/service-account.ts`), or runs on a model provider's key of
  * one's own (`JUNIE_<PROVIDER>_API_KEY`), named with `JUNIE_LLM_PROVIDER` so
  * it does not prefer its own. Always in the environment, never `--auth`,
  * which older builds wrote to their logs. A model named `custom:<profile>` is
@@ -873,7 +897,7 @@ export const JUNIE_SUPPORT: ProviderSupport = {
     'groq',
   ]),
   loginEnvironment: (_root, given) => {
-    if (given.kind === 'api-key') return { JUNIE_API_KEY: given.credential };
+    if (given.kind === 'api-key') return junieApiKeyEnvironment(given.credential);
     const login = modelKeyOf(given);
     const names = JUNIE_KEYS[login.provider];
     if (!names || login.provider === 'vertex')
@@ -886,6 +910,10 @@ export const JUNIE_SUPPORT: ProviderSupport = {
     };
   },
   gatewayModelKeyEnvironment: junieGatewayEnvironment,
+  loginVariableProbes: (kind, marker) =>
+    kind === 'api-key'
+      ? [junieServiceAccountCredential({ id: marker, secret: marker, workspace: marker })]
+      : [],
 };
 
 /**
@@ -1111,6 +1139,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'JUNIE_MODEL',
   'JUNIE_OPENAI_API_KEY',
   'JUNIE_OPENROUTER_API_KEY',
+  ...Object.values(JUNIE_SERVICE_ACCOUNT_VARIABLES),
   'KIRO_API_KEY',
   'META_API_KEY',
   MUSE_BASE_URL_ENV,

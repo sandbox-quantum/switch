@@ -95,7 +95,13 @@ describe("each provider's capabilities", () => {
     expect(variables('copilot')).toEqual(['COPILOT_GITHUB_TOKEN']);
     expect(variables('droid')).toEqual(['FACTORY_API_KEY']);
     expect(variables('cline')).toEqual(['CLINE_API_KEY']);
-    expect(variables('junie')).toEqual(['JUNIE_API_KEY']);
+    // A Junie API key, or a JetBrains service account given in its place.
+    expect(variables('junie')).toEqual([
+      'JUNIE_API_KEY',
+      'JUNIE_SERVICE_ACCOUNT_ID',
+      'JUNIE_SERVICE_ACCOUNT_SECRET',
+      'JUNIE_WORKSPACE_ID',
+    ]);
     expect(variables('kiro')).toEqual(['KIRO_API_KEY']);
     // A sign-in file goes in a folder, not a variable.
     expect(variables('codex')).toEqual([]);

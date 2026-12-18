@@ -33,7 +33,7 @@ import { fakeChatgptSignIn } from '../testing/chatgpt-sign-in';
 import { FakeCore } from '../testing/fake-core';
 import { FakeLocator, FakeRuntime } from '../testing/fake-runtime';
 import { ChatgptTokenCache, ChatgptTokens } from './chatgpt-tokens';
-import { type BoxControllerDeps, frontable } from './controller-box';
+import { type BoxControllerDeps, frontable, usableOnBox } from './controller-box';
 import { VertexTokenCache } from './gateway-logins';
 import { LauncherLink } from './launcher-link';
 import { LauncherMeasure } from './launcher-measure';
@@ -1428,7 +1428,9 @@ describe('frontable', () => {
     expect(frontable(given('claude', 'api-key', 'sk-ant-api'), gateway)).toBe(true);
     // Unreadable: left to the usual sign-in check, which says what is wrong.
     expect(frontable(given('claude', 'vertex', 'not json'), gateway)).toBe(true);
-    // A key its provider's agents hold on the box; but no key for a provider a box signs in by browser.
+    // A key its provider's agents hold on the box, Cursor's among them (its
+    // server's flag is asked separately, in `providerDeps`); but no key for a
+    // provider a box doesn't take one for.
     const other = (provider: string) =>
       ({
         status: 'connected',
@@ -1438,6 +1440,11 @@ describe('frontable', () => {
         credential: 'k',
       }) as GivenLogin;
     expect(frontable(other('copilot'), gateway)).toBe(true);
-    expect(frontable(other('cursor'), gateway)).toBe(false);
+    expect(frontable(other('cursor'), gateway)).toBe(true);
+    expect(frontable(other('kiro'), gateway)).toBe(false);
+    // Cursor's key, new on a box, only where the server's flag offers it; Copilot's either way.
+    expect(usableOnBox(other('cursor'), gateway, true)).toBe(true);
+    expect(usableOnBox(other('cursor'), gateway, false)).toBe(false);
+    expect(usableOnBox(other('copilot'), gateway, false)).toBe(true);
   });
 });

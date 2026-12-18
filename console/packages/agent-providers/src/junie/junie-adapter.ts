@@ -23,6 +23,7 @@ import {
 } from '../readiness';
 import { JsonRpcError } from '../transport/stdio-json-rpc';
 import { junieOnGateway, prepareJunieGatewayHome } from './gateway-profile';
+import { junieServiceAccountIn } from './service-account';
 
 /**
  * Junie has no sign-in subcommand: the CLI's own Account screen signs it in,
@@ -305,7 +306,7 @@ async function junieSessionModel(input: SignInCheckInput): Promise<string | unde
 
 /**
  * Sends Junie one short task with the key in the environment (JUNIE_API_KEY,
- * or a model provider's own), in an empty folder of its own, and reads
+ * a JetBrains service account's, or a model provider's own), in an empty folder of its own, and reads
  * whether it answered: Junie takes a key as given until a model call, and
  * `list-models` lists the same catalogue for any key. A JetBrains account
  * needs no prompt: its check already asks Junie which account it runs under
@@ -315,8 +316,9 @@ async function junieSessionModel(input: SignInCheckInput): Promise<string | unde
 export async function verifyJunieSignIn(
   input: SignInCheckInput
 ): Promise<ProviderReadiness | null> {
-  const ownProvider = !input.env.JUNIE_API_KEY?.trim() && junieOwnProvider(input.env);
-  if (!input.env.JUNIE_API_KEY?.trim() && !ownProvider) return null;
+  const junieLogin = Boolean(input.env.JUNIE_API_KEY?.trim()) || junieServiceAccountIn(input.env);
+  const ownProvider = !junieLogin && junieOwnProvider(input.env);
+  if (!junieLogin && !ownProvider) return null;
   const dir = await mkdtemp(join(tmpdir(), 'junie-test-prompt-'));
   try {
     // A task, unlike a session, picks no model for a provider key of one's
@@ -489,6 +491,11 @@ export const junieAcp: AcpProviderHooks = {
     // Junie reads the key itself; a bad one fails the first turn.
     if (env.JUNIE_API_KEY?.trim())
       return readiness('authenticated', 'Signs in with the Junie API key it was given.');
+    if (junieServiceAccountIn(env))
+      return readiness(
+        'authenticated',
+        'Signs in with the JetBrains service account it was given; Recheck tries it with one request.'
+      );
     // The box checks the model provider's key itself, through its gateway.
     if (junieOnGateway(env))
       return readiness(

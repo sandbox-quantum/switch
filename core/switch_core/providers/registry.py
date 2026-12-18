@@ -147,6 +147,13 @@ class CloudSupport:
     and Junie's model provider key is fronted by the gateway, while their
     vendor's own key is kept in their agents' environment."""
 
+    flagged_login_kinds: tuple[LoginKind, ...] = ()
+    """Kinds of `login_kinds` a box takes only where the provider's
+    `flagged_logins` flag is on: a login new on Switch Cloud for a provider
+    every deployment offers (Cursor's API key), which a machine of the
+    person's own takes either way. Switch Console's
+    `box.flaggedLoginKinds` is the same."""
+
 
 @dataclass(frozen=True)
 class ProviderVariant:
@@ -269,7 +276,8 @@ class AgentProvider:
 
     flagged_logins: str | None = None
     """For a provider every deployment offers, the flag that offers what is
-    marked flagged on it: `flagged_login_kinds` and its box model logins
+    marked flagged on it: `flagged_login_kinds`, its box's
+    `cloud.flagged_login_kinds` and its box model logins
     (`cloud.model_providers`). Off, `provider_with_flags` leaves them out, so
     the provider is offered exactly as before them."""
 
@@ -465,7 +473,11 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         cloud=CloudSupport(
             login="kept",
             browser_sign_in=True,
-            login_kinds=(),
+            # Its browser sign-in is kept in the agents' home; an API key (a
+            # person's own, or a team's service account's) in their
+            # environment, new on Switch Cloud and so only with the flag on.
+            login_kinds=("api-key",),
+            flagged_login_kinds=("api-key",),
             egress_hosts=(
                 "api2.cursor.sh",
                 "api5.cursor.sh",
@@ -477,6 +489,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
                 "agentn.global.api5.cursor.sh",
             ),
         ),
+        flagged_logins=ADDITIONAL_AGENT_PROVIDERS,
         tools=(
             ToolSpec(name="shell", description="Executes shell commands"),
             ToolSpec(name="read_file", description="Reads file contents"),
@@ -1003,7 +1016,11 @@ def _with_flagged_logins(
             if cloud is None
             else replace(
                 cloud,
-                login_kinds=tuple(k for k in cloud.login_kinds if k not in kinds),
+                login_kinds=tuple(
+                    k
+                    for k in cloud.login_kinds
+                    if k not in kinds and k not in cloud.flagged_login_kinds
+                ),
                 model_providers=(),
             )
         ),
