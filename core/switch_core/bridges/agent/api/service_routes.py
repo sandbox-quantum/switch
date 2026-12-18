@@ -103,6 +103,7 @@ async def service_token(
     broker: Annotated[ServiceBroker, Depends(get_service_broker)],
     tool_levels: Annotated[bool, Query()] = False,
     destructive_tiers: Annotated[bool, Query()] = False,
+    cli_commands: Annotated[bool, Query()] = False,
 ) -> dict[str, Any]:
     """A token for `service`, to use until `use_until`, at most an hour away.
     Each call issues one.
@@ -114,7 +115,9 @@ async def service_token(
     not told: it is used until `use_until`, and asked for again.
 
     A host that does not send `tool_levels=true` is refused a token for a
-    service whose levels follow the vendor's own tool labels (Stripe's).
+    service whose levels follow the vendor's own tool labels (Stripe's). One
+    that does not send `cli_commands=true` is refused a token for a service
+    whose command-line tool runs only listed commands (Salesforce's).
 
     `missing_repositories` names, with why, each repository the grant chose
     that the token does not reach now (GitHub's, where the App doesn't).
@@ -128,6 +131,7 @@ async def service_token(
         enforces=tool_levels,
         enforces_destructive=destructive_tiers,
     )
+    broker.require_command_enforcement(service, enforces=cli_commands)
     token = await broker.issue(session, agent_id, _principal(request), service)
     now = datetime.now(UTC)
     return {
