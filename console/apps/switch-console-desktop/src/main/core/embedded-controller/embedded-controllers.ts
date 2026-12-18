@@ -201,7 +201,8 @@ export const embeddedControllerService = new EmbeddedControllerService({
   sealsGivenLogins: async (serverId) => {
     const server = await getServer(serverId);
     if (!server) return false;
-    if ((await featureFlagsService.current(server)).flags.additional_agent_providers) return true;
-    return servesAgentSecrets(server);
+    const { flags } = await featureFlagsService.current(server);
+    if (flags.additional_agent_providers) return true;
+    return flags.agent_secrets && servesAgentSecrets(server);
   },
 });
