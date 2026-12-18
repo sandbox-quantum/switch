@@ -306,8 +306,23 @@ it('counts only what a session is given, and keeps GH_TOKEN and GITHUB_TOKEN on 
     { COPILOT_GITHUB_TOKEN: 'token-placeholder' },
     { COPILOT_HOME: elsewhere },
     { GH_TOKEN: 'token-placeholder', GITHUB_TOKEN: 'token-placeholder' },
+    { COPILOT_PROVIDERS_CONFIG: join(home, 'missing-providers.json') },
+    {
+      COPILOT_OFFLINE: 'true',
+      COPILOT_PROVIDER_GHES_HOST: 'ghes.example.com',
+      COPILOT_PROVIDER_GHES_TOKEN: 'token-placeholder',
+    },
   ];
   for (const env of environments) expect(await signIn(given(env))).toEqual(await signIn(env));
+  // Its own-model settings, for the providers file and for an environment provider, reach sessions.
+  for (const name of [
+    'COPILOT_PROVIDERS_CONFIG',
+    'COPILOT_PROVIDER_VISION',
+    'COPILOT_PROVIDER_GHES_HOST',
+    'COPILOT_PROVIDER_GHES_TOKEN',
+    'COPILOT_PROVIDER_HEADERS',
+  ])
+    expect(EXECUTION_INHERIT_ENV).toContain(name);
   expect(EXECUTION_INHERIT_ENV).toContain('GH_HOST');
   expect(EXECUTION_INHERIT_ENV).not.toContain('GH_TOKEN');
   expect(EXECUTION_INHERIT_ENV).not.toContain('GITHUB_TOKEN');
