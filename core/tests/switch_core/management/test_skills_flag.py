@@ -21,7 +21,13 @@ from tests.switch_core.management.harness import (
     status_report,
 )
 
-_TEMPLATE_SKILL = {"name": "buddy-playbook", "content": "# Playbook\n"}
+_TEMPLATE_SKILL = {
+    "name": "buddy-playbook",
+    "content": (
+        "# Playbook\n"
+        "<!-- if agent_secrets -->\nCall `request_secret`.\n<!-- end agent_secrets -->\n"
+    ),
+}
 
 
 @pytest.mark.parametrize("skills_on", [False, True])
@@ -78,6 +84,11 @@ async def test_flag_gates_attached_library_skills_but_not_template_skills(
         ["buddy-playbook", "release-checklist"] if skills_on else ["buddy-playbook"]
     )
     assert delivered == expected
+    # The agent_secrets flag is off, so the template skill's block on them is not sent.
+    [playbook] = [
+        s for s in entry["definition"]["skills"] if s["name"] == "buddy-playbook"
+    ]
+    assert playbook["content"] == "# Playbook\n"
     # Nothing is deleted while the flag is off.
     async with harness.session_factory() as session:
         assert [

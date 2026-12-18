@@ -76,6 +76,7 @@ from switch_core.skills_service import (
     notify_agent_skills_changed,
     nudge_after_commit,
 )
+from switch_core.system_skills import served_template_skills
 
 #: Registry group for the Library skill tools (`list_skills`, `save_skill`,
 #: `attach_skill`, `detach_skill`). Enabled only when the `skills` feature flag
@@ -356,10 +357,11 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
                 )
             )
         ).scalar_one_or_none()
-        base_skills = (
+        base_skills = served_template_skills(
             [s for s in (def_row.definition.get("skills") or []) if isinstance(s, dict)]
             if def_row is not None and isinstance(def_row.definition, dict)
-            else []
+            else [],
+            protocol.config.feature_flags,
         )
         # Library skills only when the deployment has skills on; a template's
         # own skills (switch-buddy's) are read either way.

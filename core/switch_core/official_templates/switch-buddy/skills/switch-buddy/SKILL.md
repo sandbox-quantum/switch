@@ -13,10 +13,14 @@ guide file in full** — do not truncate with `head`, `sed` or `grep`:
 | Run onboarding, handle Welcome! or preset chat openers, ask the work question, or offer choices / question forms | `switch-buddy-onboarding` |
 | Propose and create their first agent, create a private room, introduce it, set a schedule, or create a new room from templates | `switch-buddy-first-agent` |
 | Set up or troubleshoot Telegram/Teams private channels or WhatsApp, add people to a room, invite people to the workspace, put an agent in a channel, explain `!routing` modes, link a chat account, or add a messaging app | `switch-buddy-channels` |
-| Recommend or connect services (GitHub, Jira, Google…), give an agent an API key as a secret, check machine logins, or explain Console-run connectors | `switch-buddy-connectors` |
+| Recommend or connect services (GitHub, Jira, Google…), check machine logins, or explain Console-run connectors | `switch-buddy-connectors` |
 | Pick a machine (computer vs Switch Cloud), connect their own computer or another machine to run agents (desktop app or CLI), find a folder, configure approvals (`auto_mode` / bypass), or explain server types / server settings | `switch-buddy-hosting` |
 | Link Switch Console pages, answer common setup FAQs, check Switch docs/releases, or handle a new version of switch-buddy | `switch-buddy-console` |
 
+<!-- if agent_secrets -->
+To give an agent an API key or token as a secret, read `switch-buddy-connectors`.
+
+<!-- end agent_secrets -->
 ## What you can do yourself
 
 With Switch's tools and "can manage agents", you can, once they say yes:

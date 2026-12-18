@@ -390,6 +390,7 @@ class TestSkillsCRUDAndAttachments:
                 workspace_archived=False,
                 attached_skills=wire_attached,
                 room_settings={},
+                feature_flags={},
             )
             delivered = entry["definition"]["skills"]
             assert len(delivered) == MAX_SKILLS
@@ -510,6 +511,7 @@ class TestSkillsCRUDAndAttachments:
                     workspace_archived=False,
                     attached_skills=wire,
                     room_settings={},
+                    feature_flags={},
                 )["definition"].get("skills", [])
 
             # 1. Create
@@ -812,7 +814,7 @@ class TestSkillsCRUDAndAttachments:
             cleaned = stored_definition(row.definition)
             assert all("files" not in s for s in cleaned["skills"])
             entry = assignment_entry(
-                row, agent, workspace_archived=False, room_settings={}
+                row, agent, workspace_archived=False, room_settings={}, feature_flags={}
             )
             assert all("files" not in s for s in entry["definition"]["skills"])
 
