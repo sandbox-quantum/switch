@@ -14,6 +14,7 @@ import { dirname, join } from 'node:path';
 import { setGrokBuildEnabled } from '@switch-console/shared';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { prepareCodexSessionHome } from '../codex/home';
+import { modelKeyLoginCredential } from '../model-key-login';
 import {
   AUTHORIZED_USER_FIXTURE,
   SERVICE_ACCOUNT_KEY_FIXTURE,
@@ -176,6 +177,27 @@ it('refuses a given key for a provider Switch gives none to', async () => {
       'fixture-cli'
     )
   ).rejects.toThrow(/native authentication file/);
+});
+
+it("gives OpenCode a model provider's key inline, writing no sign-in file", async () => {
+  const env: Record<string, string> = {};
+  await materializeHostedProvider(
+    root,
+    env,
+    {
+      ...credential(modelKeyLoginCredential({ provider: 'anthropic', key: 'fixture-key' })),
+      provider: 'opencode',
+      kind: 'model-key',
+    },
+    'opencode'
+  );
+  expect(JSON.parse(env.OPENCODE_AUTH_CONTENT!)).toEqual({
+    anthropic: { type: 'api', key: 'fixture-key' },
+  });
+  expect(env.XDG_DATA_HOME).toBe(join(root, 'provider-data'));
+  await expect(stat(join(root, 'provider-data', 'opencode', 'auth.json'))).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
 });
 
 it('gives Antigravity a Gemini API key in GEMINI_API_KEY, writing no file', async () => {

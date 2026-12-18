@@ -28,7 +28,7 @@ describe('providerLoginKinds', () => {
     expect(browser('claude')).toEqual(['setup-token', 'api-key', 'vertex', 'bedrock']);
     expect(browser('codex')).toEqual(['api-key', 'auth-json']);
     expect(browser('cursor')).toEqual(['api-key']);
-    expect(browser('opencode')).toEqual(['api-key', 'auth-json']);
+    expect(browser('opencode')).toEqual(['api-key', 'auth-json', 'model-key']);
     expect(browser('antigravity')).toEqual(['auth-json', 'vertex', 'api-key']);
     expect(browser('pi')).toEqual(['model-key']);
     expect(browser('droid')).toEqual(['api-key']);
@@ -47,6 +47,7 @@ describe('providerLoginKinds', () => {
     expect(providerLoginKinds(s('opencode'), true)).toEqual([
       { value: 'api-key', label: 'OpenCode Go API key' },
       { value: 'this-computer', label: "This computer's sign-in" },
+      { value: 'model-key', label: 'Model provider key' },
     ]);
   });
 });
@@ -142,11 +143,30 @@ describe('providerLoginKinds on a Switch Cloud box', () => {
       ]);
   });
 
-  it('offers OpenCode only an OpenCode Go API key', () => {
+  it('offers OpenCode an OpenCode Go API key, and a model provider key its gateway fronts', () => {
     for (const thisComputer of [true, false])
       expect(providerLoginKinds(s('opencode'), thisComputer, true)).toEqual([
         { value: 'api-key', label: 'OpenCode Go API key' },
+        { value: 'model-key', label: 'Model provider key' },
       ]);
+    // Its Vertex AI login only on a box, and only flagged with the rest.
+    expect(modelKeyOn(s('opencode'), true)?.providers).toEqual([
+      'anthropic',
+      'openrouter',
+      'amazon-bedrock',
+      'vertex',
+    ]);
+    expect(modelKeyOn(s('opencode'), false)?.providers).toEqual([
+      'anthropic',
+      'openrouter',
+      'amazon-bedrock',
+    ]);
+    const off = supportWithFlag(s('opencode'), false);
+    expect(providerLoginKinds(off, false, true)).toEqual([
+      { value: 'api-key', label: 'OpenCode Go API key' },
+    ]);
+    expect(off.modelKey).toBeNull();
+    expect(off.cloud?.modelProviders).toEqual([]);
   });
 
   it('offers a provider kept off Switch Cloud nothing there', () => {

@@ -138,12 +138,13 @@ export function noProviderSupport(id: string): ProviderSupport {
 /**
  * The logins a server offers only with its `additional_agent_providers`
  * flag on, of a provider that is offered without it: Claude Code's Amazon
- * Bedrock API key and Antigravity's Gemini API key (switch-core's
- * `flagged_login_kinds`).
+ * Bedrock API key, Antigravity's Gemini API key and OpenCode's model
+ * provider keys (switch-core's `flagged_login_kinds`).
  */
 export const FLAGGED_LOGIN_KINDS: Readonly<Record<string, readonly GivenLoginKind[]>> = {
   claude: ['bedrock'],
   antigravity: ['api-key'],
+  opencode: ['model-key'],
 };
 
 /**
@@ -221,6 +222,8 @@ const API_KEY_HINTS: Record<string, string> = {
 const MODEL_KEY_HINTS: Record<string, string> = {
   pi: 'Pi signs in to the model provider you pick with that provider’s own API key, billed by them. Claude Free, Pro and Max subscriptions cannot be used.',
   goose: 'Goose runs on the model provider and model you pick, with that provider’s own API key.',
+  opencode:
+    'OpenCode runs on the model provider you pick, with that provider’s own API key. On Switch Cloud, Vertex AI runs OpenCode’s Gemini models only.',
   qwen: 'Qwen Code runs on the model provider you pick, with that provider’s own API key. Qwen OAuth cannot be used: its free tier has ended.',
   'deepseek-harness':
     'DeepSeek Harness runs on the model provider and model you pick instead of DeepSeek’s own, with that provider’s own API key.',

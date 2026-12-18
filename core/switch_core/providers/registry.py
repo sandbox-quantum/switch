@@ -369,16 +369,37 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="OpenCode",
         sign_in_command="opencode auth login",
         flag=None,
-        login_kinds=("api-key", "auth-json"),
+        login_kinds=("api-key", "auth-json", "model-key"),
         browser_sign_in=BrowserSignIn(account="ChatGPT"),
-        # On a box it signs in with an OpenCode Go API key only; a ChatGPT
-        # sign-in given before is still fronted, hence its OpenAI hosts.
+        # On a box it signs in with an OpenCode Go API key, or a model
+        # provider's key the gateway fronts; a ChatGPT sign-in given before is
+        # still fronted, hence its OpenAI hosts. Bedrock's and Vertex AI's
+        # regional hosts are on the same `ai-providers` part.
         cloud=CloudSupport(
             login="gateway",
             browser_sign_in=False,
-            login_kinds=("api-key",),
-            egress_hosts=("opencode.ai", "chatgpt.com", "auth.openai.com"),
+            login_kinds=("api-key", "model-key"),
+            egress_hosts=(
+                "opencode.ai",
+                "chatgpt.com",
+                "auth.openai.com",
+                "api.anthropic.com",
+                "openrouter.ai",
+                "aiplatform.googleapis.com",
+                "oauth2.googleapis.com",
+            ),
+            # Vertex AI: OpenCode's Gemini models, through its express mode.
+            model_providers=("anthropic", "openrouter", "amazon-bedrock", "vertex"),
         ),
+        model_key=ModelKeySupport(
+            providers=("anthropic", "openrouter", "amazon-bedrock"),
+            model="optional",
+            base_url=False,
+        ),
+        # Its model provider keys and box model logins are new on a GA
+        # provider: only where `additional_agent_providers` is on.
+        flagged_logins=ADDITIONAL_AGENT_PROVIDERS,
+        flagged_login_kinds=("model-key",),
         local_sign_in=True,
         connector_type="OpenCode CLI",
         advanced_fields=OPENCODE_FIELDS,
@@ -1001,6 +1022,7 @@ def _with_flagged_logins(
     return replace(
         provider,
         login_kinds=tuple(k for k in provider.login_kinds if k not in kinds),
+        model_key=None if "model-key" in kinds else provider.model_key,
         cloud=(
             None
             if cloud is None

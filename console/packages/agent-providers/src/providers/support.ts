@@ -25,6 +25,12 @@ import {
   parseModelKeyLogin,
 } from '../model-key-login';
 import { MUSE_BASE_URL_ENV } from '../muse/muse-adapter';
+import {
+  OPENCODE_BOX_MODEL_PROVIDERS,
+  OPENCODE_LOCAL_MODEL_PROVIDERS,
+  openCodeGatewayModelKeyEnvironment,
+  openCodeModelKeyEnvironment,
+} from '../opencode/model-key';
 import { PI_BASE_URL_ENV } from '../pi/extension';
 import { PI_LOGIN_MODEL, PI_LOGIN_PROVIDER } from '../pi/sign-in';
 import {
@@ -126,6 +132,7 @@ export function boxLoginMode(box: ProviderBox, kind: GivenLoginKind): 'gateway' 
 export const FLAGGED_LOGIN_KINDS: Readonly<Record<string, readonly GivenLoginKind[]>> = {
   claude: ['bedrock'],
   antigravity: ['api-key'],
+  opencode: ['model-key'],
 };
 
 /** Whether `login` is one a server offers only with `additional_agent_providers` on (`FLAGGED_LOGIN_KINDS`). */
@@ -369,19 +376,28 @@ export const CODEX_SUPPORT: ProviderSupport = {
 };
 
 export const OPENCODE_SUPPORT: ProviderSupport = {
-  loginKinds: ['api-key', 'auth-json'],
-  loginEnvironment: (root) => ({ XDG_DATA_HOME: join(root, 'provider-data') }),
-  modelKey: null,
+  // `model-key` is offered only where `additional_agent_providers` is on
+  // (`FLAGGED_LOGIN_KINDS`).
+  loginKinds: ['api-key', 'auth-json', 'model-key'],
+  loginEnvironment: (root, login) => ({
+    XDG_DATA_HOME: join(root, 'provider-data'),
+    ...(login.kind === 'model-key'
+      ? openCodeModelKeyEnvironment(parseModelKeyLogin(login.credential))
+      : {}),
+  }),
+  modelKey: { providers: OPENCODE_LOCAL_MODEL_PROVIDERS, model: 'optional', baseUrl: false },
   localSignIn: true,
   browserSignIn: { account: 'ChatGPT' },
-  // On a box it signs in with an OpenCode Go API key only.
+  // On a box it signs in with an OpenCode Go API key, or a model provider's
+  // key the gateway fronts (`opencode/model-key.ts`).
   box: {
     login: 'gateway',
     browserSignIn: false,
-    loginKinds: ['api-key'],
+    loginKinds: ['api-key', 'model-key'],
     signInProxyHost: 'auth.openai.com',
-    modelProviders: [],
+    modelProviders: OPENCODE_BOX_MODEL_PROVIDERS,
   },
+  gatewayModelKeyEnvironment: openCodeGatewayModelKeyEnvironment,
 };
 
 /**
@@ -1165,6 +1181,8 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'OPENAI_HOST',
   'OPENAI_MODEL',
   'OPENROUTER_API_KEY',
+  'OPENCODE_AUTH_CONTENT',
+  'OPENCODE_CONFIG_CONTENT',
   PI_LOGIN_MODEL,
   PI_LOGIN_PROVIDER,
   ...Object.values(PI_BASE_URL_ENV),

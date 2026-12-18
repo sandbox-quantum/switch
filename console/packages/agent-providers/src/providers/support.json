@@ -42,7 +42,7 @@
     "steers_mid_turn": true
   },
   "opencode": {
-    "login_kinds": ["api-key", "auth-json"],
+    "login_kinds": ["api-key", "auth-json", "model-key"],
     "browser_sign_in": {
       "account": "ChatGPT"
     },
@@ -50,8 +50,8 @@
       "login": "gateway",
       "login_modes": {},
       "browser_sign_in": false,
-      "login_kinds": ["api-key"],
-      "model_providers": [],
+      "login_kinds": ["api-key", "model-key"],
+      "model_providers": ["anthropic", "openrouter", "amazon-bedrock", "vertex"],
       "sign_in_proxy_host": "auth.openai.com"
     },
     "local_sign_in": true,
@@ -59,7 +59,11 @@
     "new_agent_auto_mode": false,
     "new_agent_auto_approve": false,
     "new_agent_auto_approve_on_cloud": false,
-    "model_key": null,
+    "model_key": {
+      "providers": ["anthropic", "openrouter", "amazon-bedrock"],
+      "model": "optional",
+      "base_url": false
+    },
     "steers_mid_turn": true
   },
   "antigravity": {

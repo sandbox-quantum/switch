@@ -204,6 +204,8 @@ export async function materializeHostedProvider(
     if (env.CODEX_HOME !== sourceHome) await refreshCodexAuthentication(env.CODEX_HOME, sourceHome);
   } else if (credential.provider === 'opencode') {
     env.XDG_DATA_HOME = join(root, OPENCODE_DATA_HOME);
+    // A model provider's key goes in OpenCode's inline sign-in (`loginEnvironment`), never a file.
+    if (credential.kind === 'model-key') return;
     if (credential.kind === 'api-key') {
       await writeAuthentication(
         env.XDG_DATA_HOME,

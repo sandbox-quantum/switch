@@ -359,6 +359,7 @@ export {
   type ProviderSupport,
 } from './providers/support';
 export { defaultModel } from './providers/default-models';
+export { openCodeModelKeyAuth, openCodeModelKeyProviderOf } from './opencode/model-key';
 export { CLINE_GATEWAY_SETTINGS, writeClineGatewaySettings } from './cline/gateway-settings';
 export { prepareJunieGatewayHome } from './junie/gateway-profile';
 export { CONTROL_FILE, ControlClient, SidecarConnectionClosedError } from './host/control';

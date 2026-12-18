@@ -714,6 +714,9 @@ describe('a model provider key on a box, for every CLI and model provider it fro
           'openrouter',
           'groq',
         ].flatMap((provider) => ['pi', 'junie'].map((cli) => `${cli}:${provider}`)),
+        ...['anthropic', 'openrouter', 'amazon-bedrock', 'vertex'].map(
+          (provider) => `opencode:${provider}`
+        ),
       ].sort()
     );
   });
@@ -764,6 +767,18 @@ describe('a model provider key on a box, for every CLI and model provider it fro
       provider: 'bedrock-mantle',
       upstream: 'https://bedrock-mantle.eu-west-1.api.aws',
       bedrock: { region: 'eu-west-1' },
+    });
+    expect(route('opencode', 'amazon-bedrock')).toMatchObject({
+      provider: 'bedrock',
+      upstream: 'https://bedrock-runtime.eu-west-1.amazonaws.com',
+    });
+    expect(route('opencode', 'anthropic')).toMatchObject({
+      provider: 'anthropic',
+      upstream: 'https://api.anthropic.com',
+    });
+    expect(route('opencode', 'vertex')).toMatchObject({
+      provider: 'vertex',
+      vertex: { project: 'example-project', region: 'europe-west1' },
     });
     expect(route('junie', 'vertex')).toMatchObject({
       provider: 'vertex',
@@ -873,6 +888,54 @@ describe('a model provider key on a box, for every CLI and model provider it fro
       'api-url': ENDPOINT,
       headers: [`Authorization: Bearer ${TOKEN}`],
     });
+  });
+
+  it('points OpenCode at the gateway through its own provider, signed in with the token inline', () => {
+    const env = (provider: string) =>
+      gatewayPlanFor(modelKeyFor('opencode', provider), quietCache())!.env(ENDPOINT, TOKEN, ROOT);
+    const config = (provider: string) =>
+      JSON.parse(env(provider).OPENCODE_CONFIG_CONTENT!) as Record<string, unknown>;
+    const auth = (provider: string) => JSON.parse(env(provider).OPENCODE_AUTH_CONTENT!) as unknown;
+    expect(auth('anthropic')).toEqual({ anthropic: { type: 'api', key: TOKEN } });
+    expect(config('anthropic')).toEqual({
+      model: 'anthropic/some-model',
+      small_model: 'anthropic/some-model',
+      provider: { anthropic: { options: { baseURL: `${ENDPOINT}/v1` } } },
+      disabled_providers: ['opencode'],
+    });
+    expect(config('openrouter')).toMatchObject({
+      provider: { openrouter: { options: { baseURL: `${ENDPOINT}/api/v1` } } },
+    });
+    expect(auth('amazon-bedrock')).toEqual({ 'amazon-bedrock': { type: 'api', key: TOKEN } });
+    expect(config('amazon-bedrock')).toMatchObject({
+      model: 'amazon-bedrock/eu.anthropic.claude-sonnet-5',
+      provider: { 'amazon-bedrock': { options: { region: 'eu-west-1', endpoint: ENDPOINT } } },
+    });
+    expect(env('amazon-bedrock').AWS_EC2_METADATA_DISABLED).toBe('true');
+    // Vertex AI: Gemini through its express mode, which the gateway sends to the login's project.
+    expect(auth('vertex')).toEqual({ 'google-vertex': { type: 'api', key: TOKEN } });
+    expect(config('vertex')).toMatchObject({
+      model: 'google-vertex/gemini-2.5-pro',
+      provider: { 'google-vertex': { options: { baseURL: `${ENDPOINT}/v1/publishers/google` } } },
+    });
+  });
+
+  it('lets OpenCode’s inline sign-in cross only as the gateway gives it', () => {
+    const env = gatewayPlanFor(modelKeyFor('opencode', 'anthropic'), quietCache())!.env(
+      ENDPOINT,
+      TOKEN,
+      ROOT
+    );
+    const crossing = (value: unknown) =>
+      credentialsCrossing({ ...env, OPENCODE_AUTH_CONTENT: JSON.stringify(value) });
+    expect(credentialsCrossing(env)).toEqual([]);
+    for (const refused of [
+      { anthropic: { type: 'api', key: 'sk-ant-api03-REAL' } },
+      { anthropic: { type: 'api', key: TOKEN }, openrouter: { type: 'api', key: TOKEN } },
+      { 'google-vertex-anthropic': { type: 'api', key: TOKEN } },
+      { anthropic: { type: 'api', key: TOKEN, extra: 'x' } },
+    ])
+      expect(crossing(refused), JSON.stringify(refused)).toEqual(['OPENCODE_AUTH_CONTENT']);
   });
 
   it('keeps each CLI’s vendor key kept on the box, and fronts its model key', () => {

@@ -247,6 +247,29 @@ def test_antigravitys_box_vertex_login_and_gemini_key_are_offered_only_with_the_
     assert on["cloud"]["model_providers"] == ["vertex"]
 
 
+def test_opencodes_model_keys_are_offered_only_with_the_flag() -> None:
+    def opencode(on: bool) -> dict[str, Any]:
+        served = providers_schema({ADDITIONAL_AGENT_PROVIDERS: on})["providers"]
+        return next(p for p in served if p["id"] == "opencode")
+
+    # As before them with the flag off: an OpenCode Go key, or a sign-in file.
+    off = opencode(False)
+    assert off["login_kinds"] == ["api-key", "auth-json"]
+    assert off["model_key"] is None
+    assert off["cloud"]["login_kinds"] == ["api-key"]
+    assert off["cloud"]["model_providers"] == []
+    on = opencode(True)
+    assert on["login_kinds"] == ["api-key", "auth-json", "model-key"]
+    assert on["model_key"]["providers"] == ["anthropic", "openrouter", "amazon-bedrock"]
+    assert on["cloud"]["login_kinds"] == ["api-key", "model-key"]
+    assert on["cloud"]["model_providers"] == [
+        "anthropic",
+        "openrouter",
+        "amazon-bedrock",
+        "vertex",
+    ]
+
+
 @pytest.mark.parametrize(
     ("provider", "model_providers"),
     [

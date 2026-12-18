@@ -23,10 +23,19 @@ describe('providerSupportOn', () => {
   });
 
   it('gives the GA providers their support whatever the flag', () => {
-    for (const id of ['codex', 'opencode', 'cursor']) {
+    for (const id of ['codex', 'cursor']) {
       expect(providerSupportOn(id, off), id).toEqual(providerSupport(id));
       expect(providerSupportOn(id, on), id).toEqual(providerSupport(id));
     }
+  });
+
+  it('gives OpenCode its model provider keys and box model logins only with the flag on', () => {
+    expect(providerSupportOn('opencode', on)).toEqual(providerSupport('opencode'));
+    const before = providerSupportOn('opencode', off);
+    expect(before.loginKinds).toEqual(['api-key', 'auth-json']);
+    expect(before.modelKey).toBeNull();
+    expect(before.cloud?.loginKinds).toEqual(['api-key']);
+    expect(before.cloud?.modelProviders).toEqual([]);
   });
 
   it('gives Claude Code its Bedrock login and box model logins only with the flag on', () => {

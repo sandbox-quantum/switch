@@ -5,6 +5,8 @@ import {
   type GoogleCredentials,
   MUSE_BASE_URL_ENV,
   type ModelKeyLogin,
+  openCodeModelKeyAuth,
+  openCodeModelKeyProviderOf,
   PROVIDER_RUNTIMES,
   parseBedrockLogin,
   parseModelKeyLogin,
@@ -214,21 +216,31 @@ function openCodeGoGatewayAuth(token: string): string {
   return JSON.stringify({ 'opencode-go': { type: 'api', key: token } });
 }
 
-/** Whether `value` is exactly an OpenCode sign-in this module gives, for some gateway token. */
+/**
+ * Whether `value` is exactly an OpenCode sign-in the gateway gives, for some
+ * gateway token: this module's ChatGPT or OpenCode Go one, or a model
+ * provider key's (`openCodeModelKeyAuth`).
+ */
 export function isOpenCodeGatewayAuth(
   value: string,
   isGatewayToken: (token: string) => boolean
 ): boolean {
   try {
-    const parsed = JSON.parse(value) as {
-      openai?: { access?: unknown };
-      'opencode-go'?: { key?: unknown };
-    };
+    const parsed = JSON.parse(value) as Record<string, { access?: unknown; key?: unknown }>;
     const token = parsed.openai?.access ?? parsed['opencode-go']?.key;
+    if (typeof token === 'string')
+      return (
+        isGatewayToken(token) &&
+        (value === openCodeGatewayAuth(token) || value === openCodeGoGatewayAuth(token))
+      );
+    const ids = Object.keys(parsed);
+    const modelProvider = ids.length === 1 ? openCodeModelKeyProviderOf(ids[0]!) : null;
+    const key = modelProvider ? parsed[ids[0]!]?.key : undefined;
     return (
-      typeof token === 'string' &&
-      isGatewayToken(token) &&
-      (value === openCodeGatewayAuth(token) || value === openCodeGoGatewayAuth(token))
+      modelProvider !== null &&
+      typeof key === 'string' &&
+      isGatewayToken(key) &&
+      value === openCodeModelKeyAuth(modelProvider, key)
     );
   } catch {
     return false;
