@@ -1,5 +1,7 @@
 import {
+  antigravityGatewayEnvironment,
   boxLoginMode,
+  defaultModel,
   type GoogleCredentials,
   MUSE_BASE_URL_ENV,
   type ModelKeyLogin,
@@ -10,6 +12,7 @@ import {
 } from '@switch-console/agent-providers';
 import type { GivenLogin } from '../sealed-logins';
 import { type ChatgptTokenCache, parseChatgptSignIn } from './chatgpt-tokens';
+import { VERTEX_GLOBAL } from './cloud-regions';
 import { baseUrlWithToken, type GatewayRoute, upstreamFor } from './provider-gateway';
 import { VertexTokens } from './vertex-tokens';
 
@@ -247,6 +250,28 @@ export function vertexUpstream(project: string, region: string): string | null {
 }
 
 /**
+ * The gateway route for a Vertex AI login, a provider's own or a model key's:
+ * the region's host, bound to the login's project and region, with the
+ * access tokens minted from its credentials (one `VertexTokens` per login
+ * revision). Null for a region with no Vertex host of its own.
+ */
+function vertexRoute(
+  login: GivenLogin,
+  where: { project: string; region: string },
+  caches: LoginCaches
+): GatewayRoute | null {
+  const upstream = vertexUpstream(where.project, where.region);
+  if (!upstream) return null;
+  const tokens = caches.vertex.for(login);
+  return {
+    provider: 'vertex',
+    upstream,
+    credential: () => tokens.credential(),
+    vertex: { project: where.project, region: where.region },
+  };
+}
+
+/**
  * The providers whose CLI reaches Amazon Bedrock only through Bedrock's
  * Anthropic-shaped Mantle API, having no Bedrock client of its own (Qwen
  * Code): the gateway calls Mantle in the login's region, which must be one
@@ -317,17 +342,8 @@ function modelKeyRoute(
         ? { provider, upstream: host, credential: () => bareKey(key.key), bedrock: { region } }
         : null;
     }
-    case 'vertex': {
-      const host = vertexUpstream(key.project, key.region);
-      if (!host) return null;
-      const tokens = caches.vertex.for(login);
-      return {
-        provider: 'vertex',
-        upstream: host,
-        credential: () => tokens.credential(),
-        vertex: { project: key.project, region: key.region },
-      };
-    }
+    case 'vertex':
+      return vertexRoute(login, key, caches);
   }
 }
 
@@ -407,7 +423,8 @@ function claudeBedrockPlan(login: GivenLogin): GatewayPlan | null {
       CLAUDE_CODE_SKIP_BEDROCK_AUTH: '1',
       AWS_REGION: parsed.region,
       ANTHROPIC_BEDROCK_BASE_URL: baseUrlWithToken(endpoint, token),
-      ...(parsed.model ? { ANTHROPIC_MODEL: parsed.model } : {}),
+      // Left to itself, Claude Code's Bedrock default is a US-only model.
+      ANTHROPIC_MODEL: parsed.model ?? defaultModel('amazon-bedrock', parsed.region),
     }),
     shape: JSON.stringify(['bedrock', parsed.region, parsed.model ?? '']),
   };
@@ -445,16 +462,10 @@ export function gatewayPlanFor(login: GivenLogin, caches: LoginCaches): GatewayP
   if (login.provider === 'claude' && login.kind === 'vertex') {
     const parsed = parseVertexLogin(login.credential);
     // A region with no Vertex host of its own isn't fronted, so isn't offered.
-    const upstream = vertexUpstream(parsed.project, parsed.region);
-    if (!upstream) return null;
-    const tokens = caches.vertex.for(login);
+    const route = vertexRoute(login, parsed, caches);
+    if (!route) return null;
     return {
-      route: {
-        provider: 'vertex',
-        upstream,
-        credential: () => tokens.credential(),
-        vertex: { project: parsed.project, region: parsed.region },
-      },
+      route,
       // Claude Code sends no Google credential of its own here, so its
       // token travels in the base URL.
       env: (endpoint, token) => ({
@@ -466,6 +477,22 @@ export function gatewayPlanFor(login: GivenLogin, caches: LoginCaches): GatewayP
         ANTHROPIC_VERTEX_BASE_URL: `${baseUrlWithToken(endpoint, token)}/v1`,
       }),
       shape: JSON.stringify(['vertex', parsed.project, parsed.region]),
+    };
+  }
+  // Antigravity on Vertex AI: agy in its enterprise gateway mode, whose
+  // Gemini API calls the gateway sends to the login's project at `global`,
+  // the only location serving the models agy is given. A login in any other
+  // region isn't fronted, so isn't offered.
+  if (login.provider === 'antigravity' && login.kind === 'vertex') {
+    const parsed = parseVertexLogin(login.credential);
+    if (parsed.region !== VERTEX_GLOBAL) return null;
+    const route = vertexRoute(login, parsed, caches);
+    if (!route) return null;
+    // Its environment names no project, so another project is the same
+    // shape: the route is swapped under the same token, mid-turn calls and all.
+    return {
+      route,
+      env: (endpoint, token) => antigravityGatewayEnvironment(endpoint, token),
     };
   }
   if (login.provider === 'codex' && login.kind === 'api-key')

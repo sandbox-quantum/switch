@@ -138,6 +138,7 @@ export function BuddyProviderChoice({
                 account={selected.account}
                 kinds={selected.logins}
                 modelKey={selected.modelKey}
+                vertexRegion={selected.vertexRegion}
                 thisComputer={thisComputer}
                 sealedNote={sealedNote}
                 onStart={(login) => onStart(selected.id, login)}

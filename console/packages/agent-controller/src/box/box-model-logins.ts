@@ -52,8 +52,9 @@ export function boxModelLoginRefusal(key: ModelKeyLogin): string | null {
  * `model` as `provider` signs in with it: a model provider key for a CLI
  * that takes one, with the model provider's usual model where the CLI must
  * name one and the login names none (Goose); Claude Code's API key, Vertex AI
- * or Bedrock login. Its revision names the box login's, so a new one is a new
- * login for the provider. Null for a model provider the provider can't use.
+ * or Bedrock login; Antigravity's Vertex AI login. Its revision names the box
+ * login's, so a new one is a new login for the provider. Null for a model
+ * provider the provider can't use.
  */
 export function givenLoginFromBoxModelLogin(
   provider: string,
@@ -68,6 +69,15 @@ export function givenLoginFromBoxModelLogin(
     ...(model.owner ? { owner: model.owner } : {}),
   };
   const { key } = model;
+  const vertex = (project: string, region: string, credentials: unknown) =>
+    ({
+      ...base,
+      kind: 'vertex',
+      credential: JSON.stringify({ v: 1, project, region, credentials }),
+    }) as GivenLogin;
+  // Antigravity takes no model key: Vertex AI is its own Vertex AI login.
+  if (provider === 'antigravity')
+    return key.provider === 'vertex' ? vertex(key.project, key.region, key.serviceAccount) : null;
   if (provider !== 'claude') {
     const runtime = PROVIDER_RUNTIMES.find((each) => each.id === provider);
     const needsModel = runtime?.modelKey?.model === 'required' && !key.model;
@@ -80,16 +90,7 @@ export function givenLoginFromBoxModelLogin(
     case 'anthropic':
       return { ...base, kind: 'api-key', credential: key.key } as GivenLogin;
     case 'vertex':
-      return {
-        ...base,
-        kind: 'vertex',
-        credential: JSON.stringify({
-          v: 1,
-          project: key.project,
-          region: key.region,
-          credentials: key.serviceAccount,
-        }),
-      } as GivenLogin;
+      return vertex(key.project, key.region, key.serviceAccount);
     case 'amazon-bedrock':
       return {
         ...base,

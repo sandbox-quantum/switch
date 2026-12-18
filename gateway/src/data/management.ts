@@ -55,6 +55,12 @@ export interface ProviderInfo extends ServedProviderSupport {
   new_agent_auto_mode: boolean;
   /** Whether a new agent of it starts with bypass permissions on: only Cursor, which has no auto mode. */
   new_agent_auto_approve: boolean;
+  /**
+   * Whether a new agent of it placed on a Switch Cloud machine starts with
+   * bypass permissions on: only Pi, which has no review of its own. Absent
+   * from a server older than it.
+   */
+  new_agent_auto_approve_on_cloud?: boolean;
 }
 
 export type DesiredState = "running" | "stopped";
@@ -122,6 +128,8 @@ export interface StatusReport {
     assignment_revision: number;
     /** Who moves it onto another release; absent from older controllers. */
     updated_by?: "self" | "console";
+    /** What it can do (`agent.secrets`, …); absent from older controllers. */
+    features?: string[];
   };
   machine: {
     platform: Platform;
@@ -188,6 +196,11 @@ export interface Controller {
    * Cloud box that says so. Absent from servers older than box model logins.
    */
   model_logins?: boolean;
+  /**
+   * Its controller runs Antigravity on a Vertex AI login through its provider
+   * gateway: a Switch Cloud box that says so. Absent from older servers.
+   */
+  antigravity_vertex?: boolean;
   /**
    * Its controller restarts itself when asked (run by Switch Console or as a
    * service): false for one that says it runs by hand, null for one too old to
@@ -378,11 +391,16 @@ export function providerAutoModeUnreviewed(provider: ProviderInfo | null | undef
 
 /**
  * Whether a new agent of the provider starts with bypass permissions on, as
- * the server's providers list says (`new_agent_auto_approve`: Cursor alone).
- * False for one the list does not name.
+ * the server's providers list says (`new_agent_auto_approve`: Cursor alone),
+ * or, placed on a Switch Cloud machine (`cloud`),
+ * `new_agent_auto_approve_on_cloud` (Pi). False for one the list does not name.
  */
-export function providerNewAgentAutoApprove(provider: ProviderInfo | null | undefined): boolean {
-  return provider?.new_agent_auto_approve ?? false;
+export function providerNewAgentAutoApprove(
+  provider: ProviderInfo | null | undefined,
+  cloud = false,
+): boolean {
+  if (!provider) return false;
+  return provider.new_agent_auto_approve || (cloud && (provider.new_agent_auto_approve_on_cloud ?? false));
 }
 
 export function fetchManagedAgents(): Promise<ManagedAgent[]> {

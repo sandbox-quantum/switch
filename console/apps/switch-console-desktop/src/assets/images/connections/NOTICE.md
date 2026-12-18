@@ -83,6 +83,12 @@ written out as the equivalent `fill` attributes and its ids removed.
   logos. Fetched 2026-12-09. Vendor permission has not been verified;
   trademarks of their owner. Terms: Google's brand guidelines
   (https://about.google/brand-resource-center/brand-elements/).
+- **Gmail** (`gmail.svg`): Gmail's full-colour icon, the 192px SVG Google
+  serves from the same product logo store (`gmail` v11), reduced to its
+  drawing paths and colours, with the `viewBox` cropped from `0 0 192 192` to
+  the artwork. Fetched 2026-12-18. Vendor permission has not been verified;
+  trademark of its owner. Terms: Google's brand guidelines
+  (https://about.google/brand-resource-center/brand-elements/).
 - **Microsoft 365** (`microsoft-365.svg`): the Microsoft 365 app icon,
   `m365_48x1.svg` from Microsoft's Fluent UI brand-icon CDN,
   https://res.cdn.office.net/files/fabric-cdn-prod_20240129.001/assets/brand-icons/product/svg/m365_48x1.svg

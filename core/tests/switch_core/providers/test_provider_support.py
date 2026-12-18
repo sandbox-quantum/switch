@@ -10,6 +10,7 @@ from typing import Any, get_args
 
 import pytest
 
+from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS
 from switch_core.providers.registry import (
     ModelProvider,
     agent_provider,
@@ -17,7 +18,11 @@ from switch_core.providers.registry import (
     browser_sign_in_offered,
     provider_ids,
 )
-from switch_core.providers.schema import auto_mode_wire, capabilities_wire
+from switch_core.providers.schema import (
+    auto_mode_wire,
+    capabilities_wire,
+    providers_schema,
+)
 
 _REPO = Path(__file__).resolve().parents[4]
 
@@ -201,9 +206,6 @@ def test_deepseek_harness_takes_its_own_key_or_a_model_key_and_stays_flagged_off
 def test_claude_codes_bedrock_login_and_box_model_logins_are_offered_only_with_the_flag() -> (
     None
 ):
-    from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS
-    from switch_core.providers.schema import providers_schema
-
     def claude(on: bool) -> dict[str, Any]:
         served = providers_schema({ADDITIONAL_AGENT_PROVIDERS: on})["providers"]
         return next(p for p in served if p["id"] == "claude")
@@ -223,6 +225,21 @@ def test_claude_codes_bedrock_login_and_box_model_logins_are_offered_only_with_t
         for p in providers_schema({ADDITIONAL_AGENT_PROVIDERS: False})["providers"]
     }
     assert not ids & {"goose", "pi", "qwen", "cline", "junie"}
+
+
+def test_antigravitys_box_vertex_login_is_offered_only_with_the_flag() -> None:
+    def antigravity(on: bool) -> dict[str, Any]:
+        served = providers_schema({ADDITIONAL_AGENT_PROVIDERS: on})["providers"]
+        return next(p for p in served if p["id"] == "antigravity")
+
+    # Its own Vertex AI login is offered on every server, on a machine and on a box.
+    off = antigravity(False)
+    assert off["login_kinds"] == ["auth-json", "vertex"]
+    assert off["cloud"]["login_kinds"] == ["vertex"]
+    assert off["cloud"]["model_providers"] == []
+    on = antigravity(True)
+    assert on["cloud"]["login_kinds"] == ["vertex"]
+    assert on["cloud"]["model_providers"] == ["vertex"]
 
 
 @pytest.mark.parametrize(

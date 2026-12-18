@@ -34,6 +34,19 @@ from .subagents import is_tool_call
 # redraws and read as a card that had stopped.
 RUNNING_CLOCK_SECONDS = 60
 
+
+def format_clock(seconds: float) -> str:
+    """A clock reading as a reader says it: `45s`, `2m 15s`, `12m`, `1h 5m`."""
+    total = max(int(seconds), 0)
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}h {minutes}m" if minutes else f"{hours}h"
+    if minutes:
+        return f"{minutes}m {secs}s" if secs else f"{minutes}m"
+    return f"{secs}s"
+
+
 # Where the turn itself has got to. One message per turn is edited in place, so
 # without this a turn that finished and a turn that stalled read identically:
 # the same tool log, the last line still marked in progress, and nothing to say

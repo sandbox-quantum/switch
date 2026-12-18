@@ -221,9 +221,13 @@ server really needs it:
   (`sessionMode` or `sessionConfigOptions`). Where the CLI's auto mode can
   run a risky command unasked, set `new_agent_auto_mode=False` (OpenCode,
   Droid, Copilot); where it has no review to turn on, set `supports_auto_mode=False`
-  (Pi, Kiro, Cline). Set the runtime to match: `acpProviderRuntime(<id>Acp,
-  …, OPT_IN_AUTO_MODE)` or `NO_AUTO_MODE`, and the provider's three auto
-  mode values in `support.json`, which holds the two to each other.
+  (Pi, Kiro, Cline). A provider with no review whose agents would otherwise
+  ask before every action can start them with bypass on, everywhere
+  (`new_agent_auto_approve`, Cursor) or only on a Switch Cloud machine
+  (`new_agent_auto_approve_on_cloud`, Pi). Set the runtime to match:
+  `acpProviderRuntime(<id>Acp, …, OPT_IN_AUTO_MODE)` or `NO_AUTO_MODE`, and
+  the provider's four auto mode values in `support.json`, which holds the two
+  to each other.
 
 The server validates agent definitions, the gateway's provider list and
 `get_advanced_config` from this table, and no migration is needed.
@@ -432,6 +436,11 @@ and DeepSeek Harness). The login is JSON, sealed like any other:
   a Bedrock API key (the bearer token), never IAM access keys. A Vertex AI
   login has no `key`: it carries `project` and `serviceAccount` (a service
   account key's JSON) instead.
+- A Bedrock login that names no model runs on its region's Claude inference
+  profile (`eu.`, `us.`, `apac.` or `global.`, from `defaultModel` in
+  `agent-providers/src/providers/default-models.ts`), for every CLI that takes
+  one: left to its own Bedrock default, a CLI picks a US-only model, which a
+  key made in another region is refused. The forms say which model that is.
 - On Switch Cloud the box's provider gateway holds the key, and a CLI is
   offered only the model providers it can be pointed at the gateway for, with
   no `baseUrl`. Which those are, per CLI, and box model logins (one model
@@ -550,6 +559,12 @@ of these are needed:
        `keepLoginFiles`. The controller refuses to start if a provider a box
        signs in that way has no files there. Removing the login signs the
        provider out on the box.
+   - Both: a `kept` provider can still have login kinds the gateway fronts
+     (Muse Code's Meta API key, Antigravity's Vertex AI login). Name each in
+     `box.loginModes` (`{ vertex: 'gateway' }`, core: `login_modes`) and give
+     it a plan in `gatewayPlanFor`, as for a `gateway` provider. The
+     provider's own check runs first, so a sign-in kept on the box wins over a
+     login the gateway fronts.
 3. **What a box offers:** `box.browserSignIn`, and `box.loginKinds` for the
    logins a box may be given. For a `gateway` provider, those are only the
    kinds the gateway fronts. `box.signInProxyHost` is a host its browser

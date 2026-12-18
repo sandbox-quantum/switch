@@ -5,7 +5,12 @@ import type { ManagedAgentView } from '@shared/core/managed-agents/managed-agent
 import type { ServiceGrants } from '@shared/core/switch-servers/service-grants';
 import type { RemoteAgentRoom } from '@shared/core/switch-servers/switch-servers';
 
-const flags = vi.hoisted(() => ({ agent_chats: true, service_connections: true }));
+const flags = vi.hoisted(() => ({
+  agent_chats: true,
+  service_connections: true,
+  agent_secrets: false,
+}));
+const secrets = vi.hoisted(() => ({ data: null as unknown[] | null }));
 const grants = vi.hoisted(() => ({ data: undefined as ServiceGrants | null | undefined }));
 const rooms = vi.hoisted(() => ({
   list: [] as RemoteAgentRoom[],
@@ -94,7 +99,7 @@ vi.mock('@renderer/features/managed-agents/agent-connections-tab', () => ({
   ),
 }));
 vi.mock('@renderer/features/managed-agents/agent-secrets-tab', () => ({
-  useAgentSecrets: () => ({ data: null }),
+  useAgentSecrets: () => secrets,
   AgentSecretsTab: () => null,
 }));
 vi.mock('@renderer/features/managed-agents/managed-agent-page', () => ({
@@ -165,6 +170,8 @@ let root: Root;
 
 beforeEach(() => {
   flags.service_connections = true;
+  flags.agent_secrets = false;
+  secrets.data = null;
   grants.data = { grants: [], addressing_open: false };
   rooms.list = [];
   rooms.bridges = {};
@@ -200,7 +207,7 @@ it("puts Connectors under the agent's profile, before Agent settings, and opens 
     [...container.querySelectorAll('[role="toolbar"][aria-label="Agent"] button')].map((b) =>
       b.getAttribute('aria-label')
     )
-  ).toEqual(['Connectors', 'Agent settings', 'Turn off agent', 'Move to another device…']);
+  ).toEqual(['Connectors', 'Agent settings', 'Turn off agent', 'Change device or AI provider…']);
   expect(navItem('Connectors').getAttribute('aria-pressed')).toBe('false');
 
   await act(async () => navItem('Connectors').click());
@@ -280,6 +287,16 @@ it('leaves Connections out when the server has service connections off', async (
   flags.service_connections = false;
   await act(async () => root.render(<AgentChats agent={AGENT} />));
   expect(navLabels()).toEqual(['Agent settings']);
+});
+
+it('offers Secrets only when the server keeps secrets and has agent_secrets on', async () => {
+  secrets.data = [];
+  await act(async () => root.render(<AgentChats agent={AGENT} />));
+  expect(navLabels()).toEqual(['Connectors', 'Agent settings']);
+
+  flags.agent_secrets = true;
+  await act(async () => root.render(<AgentChats agent={{ ...AGENT }} />));
+  expect(navLabels()).toEqual(['Connectors', 'Secrets', 'Agent settings']);
 });
 
 const room = (roomId: string, roomName: string): RemoteAgentRoom => ({

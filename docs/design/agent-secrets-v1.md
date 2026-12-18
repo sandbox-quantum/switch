@@ -170,7 +170,16 @@ Trust assumptions:
 - **Agents that share one OS account can read each other's secrets.**
   Per-agent grants control delivery, not isolation. A controller that runs
   each agent as its own Linux user (`--agent-runtime separate-user`) gives
-  real separation between agents.
+  real separation between agents. On a Switch Cloud box, all of its owner's
+  agents run as one OS user, so a grant there controls which agent is given
+  a secret, not which of that owner's agents can read it. A box belongs to
+  one person.
+- **The machine key never leaves the controller's process.** An agent host
+  in that process opens a secret directly. One that runs outside it (a split
+  box's agents container, or an agent run as its own Linux user) asks the
+  controller to open it over the hub connection it already holds. The
+  controller opens it only for the agent that connection is signed for. An
+  isolated agent the controller runs detached does not get secrets yet.
 
 ## Revocation: what it can stop
 
@@ -298,6 +307,7 @@ From the implementation review:
 
 1. **Shared secrets.** Who confirms a shared grant, and how is the value
    sealed for each machine that needs it (one sealed copy per machine)?
-2. **Cloud machines.** Who holds each cloud machine's key, and how does the
-   owner check its fingerprint?
+2. **Cloud machines.** A box's controller holds its key, on the controller's
+   own volume, and Console pins it on first use as for any machine it does
+   not run. How does the owner check that fingerprint?
 3. **Phase 2 handles.** What is a handle bound to, beyond the session?

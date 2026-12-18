@@ -65,7 +65,7 @@ afterEach(() => {
 /** The opener the controller binds: its own controller and agent, never what Switch names. */
 function opener(expected = { controllerId: 'controller-1', agentId: 'agent-1' }): SecretOpener {
   return Object.assign(
-    ({ scope, sealed }: Parameters<SecretOpener>[0]) =>
+    async ({ scope, sealed }: Parameters<SecretOpener>[0]) =>
       openAgentSecret({ keys, expected, scope, sealed, now: NOW }),
     { controllerId: expected.controllerId }
   );
@@ -254,6 +254,49 @@ describe('delivering an agent’s secrets at launch', () => {
     }
     expect(JSON.stringify(answer.notices)).not.toContain(VALUE);
     expect(JSON.stringify(warn.mock.calls)).not.toContain(VALUE);
+  });
+
+  it('waits for an opener that answers later, as one over the hub does, before recording', async () => {
+    const redactions = new Redactions();
+    const inner = opener();
+    const slow: SecretOpener = Object.assign(
+      async (grant: Parameters<SecretOpener>[0]) => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return inner(grant);
+      },
+      { controllerId: inner.controllerId }
+    );
+    const { fetchImpl, deliveries } = core([grant('grant-env', ENV)], () => {
+      expect(redactions.text(VALUE)).toBe('[REDACTED]');
+      return Response.json({ recorded: 1 });
+    });
+    const answer = await deliver(fetchImpl, slow, redactions);
+    expect(answer.secrets).toEqual([{ grantId: 'grant-env', scope: ENV, value: VALUE }]);
+    expect(deliveries).toHaveLength(1);
+  });
+
+  it('leaves out a secret its opener rejects, saying why, and delivers the rest', async () => {
+    const inner = opener();
+    const refusing: SecretOpener = Object.assign(
+      async (grant: Parameters<SecretOpener>[0]) => {
+        if (grant.scope.name === ENV.name)
+          throw new Error('the agent controller hub closed before it opened it');
+        return inner(grant);
+      },
+      { controllerId: inner.controllerId }
+    );
+    const { fetchImpl, deliveries } = core([
+      grant('grant-env', ENV),
+      grant('grant-file', FILE, OTHER_VALUE),
+    ]);
+    const answer = await deliver(fetchImpl, refusing);
+    expect(answer.notices).toEqual([
+      'The secret EXAMPLE_API_KEY was not delivered to this session: the agent controller hub closed before it opened it.',
+    ]);
+    expect(answer.secrets.map((secret) => secret.grantId)).toEqual(['grant-file']);
+    expect(deliveries).toEqual([
+      { session_id: 'session-1', deliveries: [{ grant_id: 'grant-file', revision: 1 }] },
+    ]);
   });
 });
 

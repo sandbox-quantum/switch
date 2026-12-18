@@ -28,6 +28,7 @@ export function stubChatHost(overrides: Partial<ChatHost> = {}): ChatHost {
     hasBridgeIcon: () => false,
     useChatPeople: () => ({ members: [], known: [] }),
     useGroupChats: () => true,
+    useConnectorName: () => null,
     useDarkMode: () => false,
     useAgentAccent: () => null,
     AgentAvatar: ({ name, iconUrl, size }) =>

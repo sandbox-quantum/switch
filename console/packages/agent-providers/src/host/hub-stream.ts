@@ -13,7 +13,10 @@ import {
 } from '@sandboxaq/switch-agent-runtime';
 import { WebSocket } from 'ws';
 import { z } from 'zod';
+import type { SealedLogin } from '../sealed-login';
+import type { SecretScope } from '../sealed-secret';
 import type { AgentEventStream, AgentStreamDeps, OpenAgentStream } from './agent-host';
+import type { SecretOpener } from './agent-secrets';
 import type { HubValveChannel } from './box/box-valve-client';
 import type { ControllerValveMessage } from './box/box-valve-wire';
 
@@ -26,8 +29,8 @@ import type { ControllerValveMessage } from './box/box-valve-wire';
  * for an agent host in the controller's own process.
  *
  * Every request the hub makes carries an `id` and is answered with `done`;
- * `placements` from this side is answered with `result`. The agent is the one
- * the upgrade's signature names.
+ * `placements` from this side is answered with `result`, and `open_secret`
+ * with `secret`. The agent is the one the upgrade's signature names.
  */
 export const HUB_PATH = '/hub';
 export const HUB_PROTOCOL = 1;
@@ -48,6 +51,8 @@ export const HUB_CLOSE = {
 
 /** How long an agent host waits, once its socket is open, for the relay's proof. */
 const PROOF_TIMEOUT_MS = 10_000;
+/** How long an agent host waits for the controller to open a secret it asked for. */
+export const SECRET_TIMEOUT_MS = 10_000;
 /**
  * How long an agent host waits for the close it asked for on a server it did
  * not believe, before it cuts the socket: one that never answers the close
@@ -74,6 +79,16 @@ export const hubClientMessageSchema = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('done'), id: z.number().int(), error: z.string().optional() }),
   z.object({ type: z.literal('placements'), id: z.number().int(), placements: placementsSchema }),
+  /**
+   * A secret for the controller to open with its key, for the agent the
+   * upgrade names; the hub checks the scope and the sealed value itself.
+   */
+  z.object({
+    type: z.literal('open_secret'),
+    id: z.number().int(),
+    scope: z.unknown(),
+    sealed: z.unknown(),
+  }),
 ]);
 export type HubClientMessage = z.infer<typeof hubClientMessageSchema>;
 
@@ -100,6 +115,9 @@ export type HubServerMessage =
   | { type: 'approval_outcome'; id: number; outcome: ApprovalOutcome }
   | { type: 'room_gone'; id: number; roomId: string; sessionId: string }
   | { type: 'result'; id: number; error?: string; refusedRooms?: string[] }
+  /** The answer to `open_secret`: the value, or why it did not open. */
+  | { type: 'secret'; id: number; value: string }
+  | { type: 'secret'; id: number; error: string }
   /** Box mode: the box valve, handled beside the events, never queued behind them. */
   | ControllerValveMessage;
 
@@ -127,10 +145,30 @@ export type HubStreamBox = {
   ticket?: () => Promise<string | undefined>;
 };
 
-export function openHubStream(url: string, box?: HubStreamBox): OpenAgentStream {
-  if (!box) return (deps) => new HubEventStream(url, deps, undefined);
-  return Object.assign((deps: AgentStreamDeps) => new HubEventStream(url, deps, box), {
-    valveChannel: box.valveChannel,
+/**
+ * `secrets`, given when the controller names itself in the agent's
+ * credentials: its sessions' secrets are opened by that controller over the
+ * hub, and their files kept under its id.
+ */
+export function openHubStream(
+  url: string,
+  box?: HubStreamBox,
+  secrets?: { controllerId: string }
+): OpenAgentStream {
+  let current: HubEventStream | null = null;
+  const open = (deps: AgentStreamDeps) => (current = new HubEventStream(url, deps, box));
+  const openSecret: SecretOpener | undefined = secrets
+    ? Object.assign(
+        async (grant: { scope: SecretScope; sealed: SealedLogin }) => {
+          if (!current) throw new Error('the agent controller hub is not open yet');
+          return current.openSecret(grant);
+        },
+        { controllerId: secrets.controllerId }
+      )
+    : undefined;
+  return Object.assign(open, {
+    ...(box ? { valveChannel: box.valveChannel } : {}),
+    ...(openSecret ? { openSecret } : {}),
   });
 }
 
@@ -148,6 +186,10 @@ class HubEventStream implements AgentEventStream {
   private readonly placementCalls = new Map<
     number,
     (answer: { error?: string; refusedRooms?: string[] }) => void
+  >();
+  private readonly secretCalls = new Map<
+    number,
+    (answer: { value: string } | { error: string }) => void
   >();
   /** Requests are handled one at a time, in the order they came. */
   private handling: Promise<void> = Promise.resolve();
@@ -186,6 +228,35 @@ class HubEventStream implements AgentEventStream {
     });
     if (answer.error !== undefined) throw new Error(answer.error);
     return { refusedRooms: answer.refusedRooms ?? [] };
+  }
+
+  /** Asks the controller to open one of the agent's secrets with its key. */
+  openSecret(grant: { scope: SecretScope; sealed: SealedLogin }): Promise<string> {
+    const socket = this.socket;
+    if (!socket || socket.readyState !== WebSocket.OPEN)
+      return Promise.reject(
+        new Error('the agent controller hub is not connected, so it could not open it')
+      );
+    const id = ++this.nextId;
+    return new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.secretCalls.delete(id);
+        reject(
+          new Error(`the agent controller did not open it within ${SECRET_TIMEOUT_MS / 1000} s`)
+        );
+      }, SECRET_TIMEOUT_MS);
+      this.secretCalls.set(id, (answer) => {
+        clearTimeout(timer);
+        if ('value' in answer && typeof answer.value === 'string') resolve(answer.value);
+        else
+          reject(
+            new Error(
+              'error' in answer ? String(answer.error) : 'the agent controller sent no value'
+            )
+          );
+      });
+      socket.send(JSON.stringify({ type: 'open_secret', id, ...grant }));
+    });
   }
 
   private async run(): Promise<void> {
@@ -292,6 +363,9 @@ class HubEventStream implements AgentEventStream {
               'the agent controller hub closed before it took the placements; they are stated again when it reconnects',
           });
         this.placementCalls.clear();
+        for (const call of this.secretCalls.values())
+          call({ error: 'the agent controller hub closed before it opened it' });
+        this.secretCalls.clear();
         if (refusal) resolve({ code: HUB_CLOSE.notProven, reason: refusal, helloed: false });
         else resolve({ ...result, helloed, ...(refused ? { refused } : {}) });
       };
@@ -376,6 +450,12 @@ class HubEventStream implements AgentEventStream {
           call?.({ error: parsed.error, refusedRooms: parsed.refusedRooms });
           return;
         }
+        if (parsed.type === 'secret') {
+          const call = this.secretCalls.get(parsed.id);
+          this.secretCalls.delete(parsed.id);
+          call?.(parsed);
+          return;
+        }
         this.handling = this.handling.then(() => this.handle(socket, parsed));
       });
       socket.addEventListener('close', (event) =>
@@ -392,6 +472,7 @@ class HubEventStream implements AgentEventStream {
     if (message.type === 'disconnected') return deps.onDisconnected?.({ error: message.error });
     if (
       message.type === 'result' ||
+      message.type === 'secret' ||
       message.type === 'valve' ||
       message.type === 'relay_proof' ||
       message.type === 'relay_refused'

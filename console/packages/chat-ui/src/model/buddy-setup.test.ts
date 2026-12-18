@@ -42,7 +42,6 @@ describe('the providers to pick for switch-buddy on a cloud box', () => {
       'claude: Not signed in',
       'codex: Not signed in',
       'cursor: Not signed in',
-      'hermes: Available once Switch Cloud has started (disabled)',
     ]);
   });
 
@@ -60,65 +59,77 @@ describe('the providers to pick for switch-buddy on a cloud box', () => {
     ]);
   });
 
-  it('says which are signed in there, and which the box does not run, once it reports', () => {
+  it('says which are signed in there, and which the box lacks, once it reports', () => {
     const list = choices(
       [
         { provider: 'claude', ready: true, problem: null },
-        { provider: 'codex', ready: false, problem: 'not signed in' },
+        { provider: 'codex', ready: false, problem: 'not installed' },
         { provider: 'hermes', ready: false, problem: 'not installed' },
       ],
       { settled: false, started: true }
     );
     expect(tags(list)).toEqual([
       'claude: Signed in on Switch Cloud',
-      'codex: Not signed in',
+      'codex: Coming soon (disabled)',
       'cursor: Not signed in',
-      'hermes: Coming soon (disabled)',
     ]);
     expect(list[0]!.tone).toBe('ready');
   });
 
-  it('checks one no cloud box installs once the box is up, and calls it coming soon once settled', () => {
-    expect(tags(choices([], { settled: false, started: true })).at(-1)).toBe(
-      'hermes: Checking Switch Cloud… (disabled)'
-    );
-    expect(tags(choices([], { settled: true, started: true })).at(-1)).toBe(
-      'hermes: Coming soon (disabled)'
-    );
-  });
-
-  it('says Kiro, kept off Switch Cloud, runs on your own computer, before and after the box reports', () => {
-    const kiro = (settled: boolean, started: boolean) =>
-      providerChoices({
-        options: machineProviderOptions([{ id: 'kiro', name: 'Kiro' }], [], settled),
-        deviceName: 'Switch Cloud',
-        cloud: true,
-        started,
-        logins: () => ({ kinds: [], browserNote: null }),
-        support: registeredSupport,
-      });
+  it('leaves out the providers no cloud box runs, before and after the box reports', () => {
+    const offCloud = [
+      { id: 'hermes', name: 'Hermes Agent' },
+      { id: 'kiro', name: 'Kiro' },
+      { id: 'mistral-vibe', name: 'Mistral Vibe' },
+      { id: 'deepseek-harness', name: 'DeepSeek Harness' },
+    ];
     for (const [settled, started] of [
       [false, false],
       [false, true],
       [true, true],
-    ] as const)
-      expect(tags(kiro(settled, started))).toEqual(['kiro: Runs on your own computer (disabled)']);
+    ] as const) {
+      const list = providerChoices({
+        options: machineProviderOptions([...OFFERED, ...offCloud], [], settled),
+        deviceName: 'Switch Cloud',
+        cloud: true,
+        started,
+        logins: () => ({ kinds: [BROWSER], browserNote: null }),
+        support: registeredSupport,
+      });
+      expect(list.map((choice) => choice.id)).toEqual(['claude', 'codex', 'cursor']);
+      expect(tags(list).join('\n')).not.toMatch(/Checking|own computer/);
+    }
   });
 
-  it('says DeepSeek Harness, kept off Switch Cloud while it is a preview, runs on your own computer', () => {
-    const dsh = providerChoices({
+  it("still offers them on a machine of the person's own", () => {
+    const list = providerChoices({
       options: machineProviderOptions(
-        [{ id: 'deepseek-harness', name: 'DeepSeek Harness' }],
-        [],
+        [{ id: 'kiro', name: 'Kiro' }],
+        [{ provider: 'kiro', ready: false, problem: 'not installed' }],
         true
       ),
-      deviceName: 'Switch Cloud',
-      cloud: true,
+      deviceName: 'Mac mini',
+      cloud: false,
       started: true,
       logins: () => ({ kinds: [], browserNote: null }),
       support: registeredSupport,
     });
-    expect(tags(dsh)).toEqual(['deepseek-harness: Runs on your own computer (disabled)']);
+    expect(tags(list)).toEqual(['kiro: Not installed on Mac mini (disabled)']);
+  });
+
+  it('holds Antigravity’s Vertex AI login to global on a cloud box alone', () => {
+    const antigravity = (cloud: boolean) =>
+      providerChoices({
+        options: machineProviderOptions([{ id: 'antigravity', name: 'Antigravity' }], [], true),
+        deviceName: 'Switch Cloud',
+        cloud,
+        started: true,
+        logins: () => ({ kinds: [{ value: 'vertex', label: 'Vertex AI' }], browserNote: null }),
+        support: registeredSupport,
+      })[0]!.vertexRegion;
+    expect(antigravity(true)?.region).toBe('global');
+    expect(antigravity(false)).toBeNull();
+    expect(choices([], { settled: false, started: false })[0]!.vertexRegion).toBeNull();
   });
 
   it('cannot pick one with no login to give from here', () => {

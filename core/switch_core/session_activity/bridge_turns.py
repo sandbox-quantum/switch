@@ -16,9 +16,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
+from switch_core.bridges.collaboration.session.renderers.subagents import (
+    background_work,
+)
 from switch_core.db.models import AgentSessionActivityItem
 from switch_core.db.stores.session_activity_store import TURN_ITEM_ID
-from switch_core.sessions.contract import TURN_ENDED, Item, TurnUpsert
+from switch_core.sessions.contract import (
+    TURN_ENDED,
+    BackgroundTask,
+    Item,
+    TurnUpsert,
+)
 
 _ITEM_KINDS = frozenset({"user-message", "assistant-message", "tool-activity"})
 
@@ -35,10 +43,53 @@ class TurnView:
     # The Switch messages people steered into this turn while it ran, in the
     # order they arrived: each carries the work marker until the turn ends.
     steered_messages: list[str]
+    # The turn's settled calls in the order they finished: when their row last
+    # moved, which for a call that left work in the background is when that
+    # work ended.
+    finished_order: tuple[str, ...]
+    # Each tool call's start, and its finish once it has settled (as in
+    # `finished_order`), by item id.
+    step_times: dict[str, tuple[datetime, datetime | None]]
 
     @property
     def ended(self) -> bool:
         return self.turn.status in TURN_ENDED
+
+    @property
+    def settled(self) -> bool:
+        """Ended, with nothing it started still at work in the background:
+        until then the turn is still at work as far as a reader can tell."""
+        return self.ended and not self.in_background
+
+    @property
+    def in_background(self) -> bool:
+        """Finished well, with subagents it started still at work."""
+        return bool(background_work(self.items, self.turn))
+
+    def step_seconds(self, now: datetime) -> dict[str, float]:
+        """How long each tool call has run, or ran, by item id. One still open
+        measures to now, or to the turn's end once the turn has ended, and so
+        does one that started background work still running."""
+        until = self.row.updated_at if self.ended else now
+        running = set(background_work(self.items, self.turn)) | {
+            " ".join(task.description.split()) for task in self.turn.background or []
+        }
+        starters = {
+            item.item_id
+            for item in self.items
+            if item.kind == "tool-activity"
+            and item.status == "completed"
+            and " ".join((item.description or "").split()) in running
+        }
+        return {
+            item_id: max(
+                0.0,
+                (
+                    (now if item_id in starters else finished or until) - started
+                ).total_seconds(),
+            )
+            for item_id, (started, finished) in self.step_times.items()
+        }
 
     def elapsed_seconds(self, now: datetime) -> float | None:
         """How long the turn has run, or ran; None where nothing measures it.
@@ -46,15 +97,31 @@ class TurnView:
         A queued turn has not started. An ended turn measures to when its end
         was recorded, and one whose end was recorded before its first step
         (reports arriving out of order) reports no measurement rather than a
-        negative one.
+        negative one. A turn still at work in the background measures to now,
+        as a running one does: its clock is still counting.
         """
         if self.turn.status == "queued":
             return None
+        if self.in_background:
+            return max(0.0, (now - self.started_at).total_seconds())
         until = self.row.updated_at if self.ended else now
         elapsed = (until - self.started_at).total_seconds()
         if self.ended:
             return elapsed if elapsed >= 0 else None
         return max(0.0, elapsed)
+
+
+def shown_turn(view: TurnView) -> TurnUpsert:
+    """The turn as a platform that draws only how the turn stands shows it.
+
+    One that finished but is still waiting on background work it started is
+    still at work as far as a reader can tell, so it shows as running until
+    the last of that work ends. Slack's renderer reads the background work
+    itself, and is given the turn as it is.
+    """
+    if not view.in_background:
+        return view.turn
+    return view.turn.model_copy(update={"status": "running"})
 
 
 def turn_view(rows: list[AgentSessionActivityItem]) -> TurnView | None:
@@ -76,6 +143,8 @@ def turn_view(rows: list[AgentSessionActivityItem]) -> TurnView | None:
             attachments=[],
             origin=None,
             delivery=step.delivery,  # type: ignore[arg-type]
+            description=step.description,
+            tool=step.tool,
         )
         for step in steps
     ]
@@ -86,6 +155,12 @@ def turn_view(rows: list[AgentSessionActivityItem]) -> TurnView | None:
             turn_id=row.turn_id,
             status=row.status,  # type: ignore[arg-type]
             command_id=row.command_id,
+            output_tokens=row.output_tokens,
+            background=(
+                [BackgroundTask.model_validate(task) for task in row.background]
+                if row.background is not None
+                else None
+            ),
         ),
         items=items,
         row=row,
@@ -97,6 +172,25 @@ def turn_view(rows: list[AgentSessionActivityItem]) -> TurnView | None:
             and step.delivery == "steered"
             and step.message_id is not None
         ],
+        step_times={
+            step.item_id: (
+                step.created_at,
+                step.updated_at if step.status != "in-progress" else None,
+            )
+            for step in steps
+            if step.kind == "tool-activity"
+        },
+        finished_order=tuple(
+            step.item_id
+            for step in sorted(
+                (
+                    step
+                    for step in steps
+                    if step.kind == "tool-activity" and step.status != "in-progress"
+                ),
+                key=lambda step: step.updated_at,
+            )
+        ),
     )
 
 
@@ -113,8 +207,9 @@ def status_state(
 ) -> str:
     """What the turn's message is showing, so an unchanged redraw can be skipped.
 
-    The turn's state and its tools count. The clock counts only where the
-    platform redraws for it, and then in steps of `clock_seconds`, until
+    The turn's state, its tools and its background work count. The clock
+    counts only where the platform redraws for it, and then in steps of
+    `clock_seconds`, until
     `clock_until` (if any): past that the clock is one value for the rest of
     the turn, so it no longer earns a redraw of its own. What the agent is saying does not: prose is
     revised on every token, and it goes out with the next change to either,
@@ -138,4 +233,17 @@ def status_state(
     )
     closed = ":closed" if closed_by_platform else ""
     held = f":awaiting-{awaiting}" if awaiting else ""
-    return f"{view.turn.status}:{interrupt_turn_id or ''}:{clock}/{tools}{closed}{held}"
+    background = _background_state(view.turn)
+    return (
+        f"{view.turn.status}:{interrupt_turn_id or ''}:{clock}/{tools}"
+        f"{closed}{held}{background}"
+    )
+
+
+def _background_state(turn: TurnUpsert) -> str:
+    """The background work, which changes what the status says without any
+    item moving: the last job ending is what lets a finished turn's status
+    come down."""
+    if turn.background is None:
+        return ""
+    return "/background:" + ",".join(task.task_id for task in turn.background)

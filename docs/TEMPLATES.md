@@ -398,7 +398,9 @@ for them.
 
 **`auto_approve`**. Bypass: the agent runs every tool without any permission
 check. It overrides `auto_mode`, and is unsafe. Default `false`, except
-`true` for `cursor`, which has no auto mode.
+`true` for `cursor`, which has no auto mode, and for `pi` on a Switch Cloud
+machine, which has no review of its own either (on a person's own computer
+`pi` defaults to `false`).
 
 **`icon_url`**. The agent's picture: an absolute `https://` URL, checked as
 an icon set on the agent's page is. Without one it gets the picture drawn

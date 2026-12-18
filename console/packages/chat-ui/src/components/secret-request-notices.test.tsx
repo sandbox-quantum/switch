@@ -11,7 +11,7 @@ import { ChatTimelineView } from './chat-timeline';
 
 afterEach(cleanup);
 
-const ASKED = 'helper asked its owner for a secret. Only Ada can answer, in Switch Console.';
+const ASKED = 'helper asked its owner for a secret. Only Ada can answer, in Switch Console or the dashboard.';
 const TOLD = 'Your secret request r_1 was granted; call list_my_secrets.';
 
 const api: TimelineApi = {

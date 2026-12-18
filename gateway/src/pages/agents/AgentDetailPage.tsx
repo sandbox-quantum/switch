@@ -25,6 +25,7 @@ import {
 } from "../../data/api";
 import { useAgent, useKnownAgentTypes } from "../../data/hooks";
 import { useManagedAgent } from "../../data/useManagedAgent";
+import { cantStartLine } from "@switch-console/chat-ui/model/agent-start-failure";
 import {
   EM_DASH,
   MONO_SX,
@@ -171,6 +172,12 @@ export default function AgentDetailPage() {
             You can see this agent, but only its owner can change it.
           </PageBanner>
         </Box>
+      )}
+
+      {managedAgent && cantStartLine(managedAgent.desired_state, managedAgent.status) && (
+        <Alert severity="warning" sx={{ mb: 2, overflowWrap: "anywhere" }}>
+          {cantStartLine(managedAgent.desired_state, managedAgent.status)}
+        </Alert>
       )}
 
       {renameNotice && (

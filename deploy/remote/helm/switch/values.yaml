@@ -259,7 +259,7 @@ switchCore:
   gitlabClientSecret: ""
   # Existing Secret with client.json ({"client_id", "client_secret"}): the
   # External Client App for the Salesforce connection (its consumer key and
-  # secret), with the scopes mcp_api, refresh_token and openid, and the
+  # secret), with the scopes api, refresh_token and openid, and the
   # callback URL
   # https://<public URL>/gateway/service-connections/salesforce/flows/callback.
   # Without it or one saved under Connectors, Salesforce shows as not set up.
@@ -724,7 +724,8 @@ switchCore:
   # Droid, Cline, Junie, Hermes Agent), grok_build (the cursor provider as
   # Grok Build, which Cursor became), skills (the skills Library and attaching
   # skills to agents), custom_connectors (people add their own remote MCP
-  # servers as connectors) and hosted_awake_budgets (hosted agents v2).
+  # servers as connectors), agent_secrets (people give their agents secrets
+  # sealed in Switch Console) and hosted_awake_budgets (hosted agents v2).
   # agent_chats, group_chats, agent_management, service_connections,
   # follow_the_conversation, decision_routing, switch_buddy,
   # buddy_slack_handoff, organization_connector_apps and gateway_chats are

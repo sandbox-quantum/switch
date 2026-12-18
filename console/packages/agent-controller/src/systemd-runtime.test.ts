@@ -151,6 +151,13 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
       `/run/credentials/switch-agent-${config.uid}@01.service/relay`
     );
     expect(await runtime.readCredentials('agent-1')).toEqual(RELAY);
+    // Its unit ends its sessions with it: the controller opens their secrets over the hub.
+    expect(runtime.hubSecrets).toBe(true);
+    await runtime.writeCredentials('agent-1', { ...RELAY, controllerId: 'controller-1' });
+    expect(await runtime.readCredentials('agent-1')).toEqual({
+      ...RELAY,
+      controllerId: 'controller-1',
+    });
     expect(readFileSync(join(root, '.switch-agent-id'), 'utf8').trim()).toBe('agent-1');
     const saved = JSON.parse(readFileSync(join(root, 'watcher', 'config.json'), 'utf8'));
     expect(saved.session.agentId).toBe('agent-1');

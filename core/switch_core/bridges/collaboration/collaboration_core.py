@@ -46,6 +46,7 @@ from switch_core.agent_secrets.forms import (
     waiting_request,
 )
 from switch_core.agent_secrets.requests import with_answer_button
+from switch_core.agent_secrets.schemas import SECRETS_OFF
 from switch_core.attachments import parse_attachment_group
 from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.agent_change_requests import (
@@ -175,6 +176,7 @@ from switch_core.db.tenant_lookup import tenant_of_room
 from switch_core.delivery.addressing import AddressingResolver
 from switch_core.delivery.send_limits import MessageRefused, SendRateLimited
 from switch_core.events import typed_command
+from switch_core.feature_flags import agent_secrets_enabled
 from switch_core.invite_offers import (
     INVITE_OFFERS_KEY,
     InviteOffer,
@@ -5762,6 +5764,9 @@ class CollaborationCore:
                 text,
             )
 
+        if not agent_secrets_enabled(self._adapter.feature_flags):
+            await tell(SECRETS_OFF)
+            return
         async with tenant_session(
             self._session_factory, self._bridge_tenant_id
         ) as session:
@@ -5830,6 +5835,8 @@ class CollaborationCore:
         """What to tell the submitter, having given the secret or not. The
         press's checks are made again: the form's fields are the platform's
         word for what was submitted, not that the submitter may."""
+        if not agent_secrets_enabled(self._adapter.feature_flags):
+            return f"{SECRETS_OFF} Nothing was kept."
         async with tenant_session(
             self._session_factory, self._bridge_tenant_id
         ) as session:

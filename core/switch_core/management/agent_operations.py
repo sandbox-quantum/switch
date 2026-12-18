@@ -51,6 +51,7 @@ from switch_core.management.schemas import (
 )
 from switch_core.management.service import ManagementService
 from switch_core.process_lease import ProcessLeases
+from switch_core.providers.registry import UnknownProvider, new_agent_auto_mode
 from switch_core.telemetry import emit_safely
 from switch_core.telemetry.origins import is_buddy
 
@@ -345,6 +346,7 @@ class ManagementAgentOperations:
             machine_id=controller.id,
             machine_name=controller.name,
             workspaces_dir=workspaces_dir_of(controller),
+            cloud=controller.kind == "ec2",
         )
 
     async def create_agent(
@@ -520,6 +522,7 @@ class ManagementAgentOperations:
         if definition_changes:
             body["definition"] = {
                 **stored_definition(row.definition),
+                **_provider_defaults(row.definition, definition_changes),
                 **definition_changes,
             }
         if changes.desired_state is not None:
@@ -765,3 +768,20 @@ async def report_create_refused(
     emit_create_refused(
         refused.code, from_template=spec.from_template, by_buddy=by_buddy
     )
+
+
+def _provider_defaults(
+    stored: Mapping[str, Any], changes: Mapping[str, Any]
+) -> dict[str, Any]:
+    """What a provider change resets when the change does not set it: the
+    model and advanced settings belong to the old provider, and auto mode
+    starts as the new provider's default. Nothing for a change that keeps the
+    provider, or names one Switch does not run (validation refuses it)."""
+    provider = changes.get("provider")
+    if provider is None or provider == stored.get("provider"):
+        return {}
+    try:
+        auto_mode = new_agent_auto_mode(provider)
+    except UnknownProvider:
+        return {}
+    return {"model": None, "advanced_config": {}, "auto_mode": auto_mode}

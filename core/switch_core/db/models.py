@@ -4109,6 +4109,17 @@ class Message(TenantScoped, Base):
             postgresql_where=text("thread_root_event_id IS NOT NULL"),
         ),
         UniqueConstraint("id", "tenant_id", name="uq_messages_id_tenant"),
+        # Deleting a client clears `sender_client_id` on what it sent
+        # (`fk_messages_sender_client`), which finds those rows by this pair.
+        # Without it each deleted client scanned the whole table: seconds a
+        # client once messages are in the millions. The unique index below
+        # covers only rows with a `client_txn_id`, so it cannot serve that.
+        Index(
+            "ix_messages_tenant_sender_client",
+            "tenant_id",
+            "sender_client_id",
+            postgresql_where=text("sender_client_id IS NOT NULL"),
+        ),
         # A sender's retry of the same part is the same row, never a second one.
         Index(
             "uq_messages_sender_client_txn",
@@ -5368,6 +5379,18 @@ class AgentSessionActivityItem(TenantScoped, Base):
     # On a user message sent while another turn ran: "steered" into that turn,
     # or "queued" behind it. Null on every other row.
     delivery: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # On a tool call: what it is for, in the agent's own words. Null where the
+    # agent did not say, and on every other row.
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # On a tool call: the name of the tool the agent called.
+    tool: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # On the turn's own row: tokens the agent has written so far, where its
+    # host counts them. Null where it does not, and on every other row.
+    output_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # On the turn's own row: the agent's live background work, `[{task_id,
+    # description, kind}]`, as it stands now. Null where its host does not
+    # report it.
+    background: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )

@@ -340,3 +340,51 @@ resources:
     )
     (agent,) = plan.new_agents
     assert (agent.auto_mode, agent.auto_approve) == expected
+
+
+@pytest.mark.parametrize(
+    ("kind", "written", "expected", "by_default"),
+    [
+        # On a Switch Cloud machine Pi has no review either, and starts with
+        # bypass on; an agent's run asks instead (`bypass_by_default`).
+        ("ec2", "", (False, True), True),
+        ("ec2", "    auto_approve: false\n", (False, False), False),
+        ("ec2", "    auto_mode: false\n", (False, False), False),
+        # On a person's own computer it keeps asking.
+        ("console", "", (False, False), False),
+    ],
+)
+def test_pi_defaults_to_bypass_only_on_a_switch_cloud_machine(
+    kind, written, expected, by_default
+):
+    template = (
+        """version: 2
+resources:
+  helper:
+    type: agent
+    name: helper
+    instructions: Help.
+    provider: pi
+    machine: laptop
+    directory: /srv/helper
+"""
+        + written
+    )
+    machines = [
+        {
+            **MACHINES[0],
+            "kind": kind,
+            "providers": [{"provider": "pi", "installed": True, "auth": "ok"}],
+        }
+    ]
+    plan = plan_template(
+        template,
+        {},
+        {},
+        builtins={},
+        machines=machines,
+        providers=frozenset(provider_ids()),
+    )
+    (agent,) = plan.new_agents
+    assert (agent.auto_mode, agent.auto_approve) == expected
+    assert agent.bypass_by_default is by_default

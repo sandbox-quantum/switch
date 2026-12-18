@@ -933,10 +933,10 @@ class OAuthAdapter:
             )
         )
         if response.status_code == 200:
-            return TokenAnswer(
-                self._json(response, "token response", MAX_METADATA_BYTES),
-                client.client_id,
-            )
+            body = self._json(response, "token response", MAX_METADATA_BYTES)
+            if self._oauth.token_expiry == "introspection":
+                body = await self._dated(body, endpoints, client)
+            return TokenAnswer(body, client.client_id)
         try:
             error = response.json().get("error")
         except (ValueError, AttributeError):
@@ -949,6 +949,54 @@ class OAuthAdapter:
             f"{self._name} refused Switch's token request "
             f"(HTTP {response.status_code}{f', {error}' if isinstance(error, str) else ''})."
         )
+
+    async def _dated(
+        self,
+        body: dict[str, Any],
+        endpoints: AuthorizationEndpoints,
+        client: OAuthClientCredentials,
+    ) -> dict[str, Any]:
+        """A token answer that names no expiry, with the one the vendor's
+        introspection endpoint gives for its access token (RFC 7662 `exp`)."""
+        if "expires_in" in body:
+            raise ServiceAdapterError(
+                f"{self._name}'s token answer says when its access token expires, "
+                f"which is not the kind of token Switch takes from {self._name}. "
+                "Whoever set up its app must check the app's token settings."
+            )
+        access_token = body.get("access_token")
+        url = self._oauth.introspection_url
+        if not isinstance(access_token, str) or not access_token or url is None:
+            raise ServiceAdapterError(f"{self._name} returned no access token.")
+        identifying, headers = client_fields(endpoints, client)
+        response = await self._send(
+            self._http.build_request(
+                "POST",
+                url,
+                data={
+                    "token": access_token,
+                    "token_type_hint": "access_token",
+                    **identifying,
+                },
+                headers={"Accept": "application/json", **headers},
+            )
+        )
+        if response.status_code != 200:
+            raise ServiceAdapterError(
+                f"{self._name} would not say when its access token expires "
+                f"(HTTP {response.status_code})."
+            )
+        answer = self._json(response, "token introspection", MAX_METADATA_BYTES)
+        if answer.get("active") is not True:
+            raise ReauthorizationRequiredError(
+                f"{self._name} says the token it just issued is not active."
+            )
+        expires = answer.get("exp")
+        if type(expires) is not int:
+            raise ServiceAdapterError(
+                f"{self._name} did not say when its access token expires."
+            )
+        return {**body, "expires_in": expires - int(time.time())}
 
     def _credentials(
         self, body: dict[str, Any], previous: dict[str, Any]

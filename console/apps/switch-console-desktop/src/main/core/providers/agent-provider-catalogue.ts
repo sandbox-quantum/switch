@@ -23,6 +23,7 @@ export function buildAgentProviderCatalogue(
     | 'newAgentAutoMode'
     | 'supportsAutoMode'
     | 'newAgentAutoApprove'
+    | 'newAgentAutoApproveOnCloud'
     | 'loginKinds'
     | 'modelKey'
     | 'localSignIn'
@@ -57,6 +58,7 @@ export function buildAgentProviderCatalogue(
     supportsAutoMode: runtimeById.get(metadata.id)!.supportsAutoMode,
     newAgentAutoMode: runtimeById.get(metadata.id)!.newAgentAutoMode,
     newAgentAutoApprove: runtimeById.get(metadata.id)!.newAgentAutoApprove,
+    newAgentAutoApproveOnCloud: runtimeById.get(metadata.id)!.newAgentAutoApproveOnCloud,
     support: providerSupportOf(metadata.id, runtimeById.get(metadata.id)!),
   }));
 }

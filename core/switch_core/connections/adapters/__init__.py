@@ -63,10 +63,16 @@ class ConnectionSecret:
 class AccessToken:
     """The owner's access token for a connection, fresh, and when it expires:
     None for a credential the owner pasted, which its vendor ends on a date
-    Switch is not told."""
+    Switch is not told.
+
+    `fields` are the connection's own values an oauth entry's tool names
+    beside the token (`ConnectionDefinition.oauth_tool_fields`), none for any
+    other entry: the session host is then handed the token with them, as
+    fields."""
 
     token: str = field(repr=False)
     expires_at: datetime | None
+    fields: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

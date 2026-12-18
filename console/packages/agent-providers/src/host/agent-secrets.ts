@@ -26,9 +26,10 @@ import {
  * the machine's key through `SecretOpener`, records the delivery with Switch
  * and only then hands the values to the session host over its pipe. Switch
  * unreachable, or the delivery not recorded, starts the session without its
- * secrets, and the session says so. A machine with no opener (its sessions
- * run outside the agent controller's process) cannot open a secret yet, and
- * a session of an agent given some says that instead.
+ * secrets, and the session says so. A host with no opener (one the agent
+ * controller runs detached, or one whose controller is too old to open
+ * secrets over its hub) cannot open a secret, and a session of an agent
+ * given some says that instead.
  *
  * A secret given while a session runs reaches it at the watcher's next
  * grants check (`SecretLeases.recheck`, or at once when the agent lists its
@@ -39,11 +40,15 @@ import {
 
 /**
  * Opens one sealed secret with this machine's key, for the controller and
- * agent the controller itself runs, never for ones Switch names. Throws,
- * saying why without the value, when it does not open. `controllerId` is
- * that controller's own id, which its secret files are kept under.
+ * agent the controller itself runs, never for ones Switch names: in the
+ * controller's process, or by the controller over its hub. Rejects, saying
+ * why without the value, when it does not open. `controllerId` is that
+ * controller's own id, which its secret files are kept under.
  */
-export type SecretOpener = ((grant: { scope: SecretScope; sealed: SealedLogin }) => string) & {
+export type SecretOpener = ((grant: {
+  scope: SecretScope;
+  sealed: SealedLogin;
+}) => Promise<string>) & {
   readonly controllerId: string;
 };
 
@@ -398,12 +403,12 @@ type OpenedSecret = DeliveredSecret & { revision: number; lease: SecretLease };
  * before anything else uses it. One that does not open, or may no longer be
  * used, is left out and a notice says why.
  */
-function openGrants(
+async function openGrants(
   grants: RawGrant[],
   readAt: SecretInstant,
   openSecret: SecretOpener,
   redact: (value: string) => void
-): { opened: OpenedSecret[]; notices: string[] } {
+): Promise<{ opened: OpenedSecret[]; notices: string[] }> {
   const opened: OpenedSecret[] = [];
   const notices: string[] = [];
   for (const grant of grants) {
@@ -416,7 +421,7 @@ function openGrants(
       const ended = leaseEndedWhy(lease, scope, readAt);
       if (ended !== null) throw new Error(ended);
       const sealed = sealedLoginSchema.parse(grant.sealed);
-      const value = openSecret({ scope, sealed });
+      const value = await openSecret({ scope, sealed });
       redact(value);
       opened.push({ grantId: grant.grant_id, revision: grant.revision, scope, value, lease });
     } catch (error) {
@@ -491,7 +496,7 @@ export async function deliverAgentSecrets(input: {
     const scope = secretScopeSchema.safeParse(grant.scope);
     return scope.success ? scope.data.name : null;
   });
-  const { opened, notices } = openGrants(distinct.kept, readAt, input.openSecret, (value) =>
+  const { opened, notices } = await openGrants(distinct.kept, readAt, input.openSecret, (value) =>
     input.redactions.add(value)
   );
   notices.unshift(...distinct.notices);
@@ -564,7 +569,7 @@ export async function deliverLiveSecrets(
   });
   const distinctIds = new Set(distinct.kept.map((grant) => grant.grant_id));
   const kept = offer.added.filter((grant) => distinctIds.has(grant.grant_id));
-  const { opened, notices } = openGrants(kept, offer.readAt, input.openSecret, input.redact);
+  const { opened, notices } = await openGrants(kept, offer.readAt, input.openSecret, input.redact);
   for (const grant of offer.added)
     if (!kept.includes(grant))
       notices.push(

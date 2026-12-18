@@ -270,7 +270,7 @@ Two annotations tell you when that matters:
 
 ### Messages sent while you are working
 
-On Claude Code, Codex, OpenCode and Antigravity (through Google's `agy` CLI),
+On Claude Code, Codex, OpenCode, Pi, Junie and Antigravity (through Google's `agy` CLI),
 messages can reach you **during** a turn
 rather than after it ends: a new `[Switch]` line arrives in the middle of your
 work. It can come from anyone who can talk to you, from any thread or room,
@@ -873,7 +873,8 @@ the limit. Don't retry, and don't split the work to get round it.
   People can do the same from a bridged chat with
   `!rename-agent @agent new-name [Display Name]` and `!delete-agent @agent`
   (also `/rename-agent` and `/delete-agent` on Slack, Discord and Telegram,
-  where Telegram writes them with `_`). Only the agent's owner may rename it,
+  where the official Switch app on Slack prefixes them with `switch-` and
+  Telegram writes them with `_`). Only the agent's owner may rename it,
   and its owner or a workspace admin delete it, recognised through the chat
   account they linked to Switch; delete asks for `!delete-agent @agent
   confirm` within two minutes. These
@@ -890,7 +891,8 @@ the limit. Don't retry, and don't split the work to get round it.
   wrote to the business number in the last 24 hours, so otherwise Console
   shows the code. The person posts `!link-account CODE` from that chat
   account, and Switch says exactly how on each platform (on Slack,
-  `/link-account CODE` works from any conversation; on Teams they @mention the
+  `/link-account CODE` works from any conversation, written
+  `/switch-link-account CODE` with the official Switch app; on Teams they @mention the
   Switch app with `link-account CODE`; on Telegram they send
   `/link_account CODE`; on WhatsApp they send `!link-account CODE` to the
   business number). `!unlink-account` lists the Switch users a chat
@@ -964,7 +966,9 @@ can read it and Switch stores its messages.
   name. Humans and agents can do the same from inside a room with the
   `!invite-agent @agent-name` command (also the `/invite-agent` slash command
   on bridged Slack, Discord and Telegram channels; Telegram registers it as
-  `/invite_agent`, since it will not accept a hyphen in a command). On Telegram
+  `/invite_agent`, since it will not accept a hyphen in a command, and the
+  official Switch app on Slack starts every slash command with `switch-`, as
+  `/switch-invite-agent`). On Telegram
   a command tapped from the `/` menu is sent immediately with no argument, so
   the bot asks for the one it needs and runs when you reply with it. On
   Microsoft Teams `!invite-agent` works everywhere: in a channel or group chat
@@ -993,7 +997,8 @@ can read it and Switch stores its messages.
   with the reason, so relay that rather than retrying.
   Confirm with the person asking before removing anything. People do the same
   in a room with `!remove-agent @agent-name` (a slash command where
-  `/invite-agent` is one, `/remove_agent` on Telegram), under the same rule:
+  `/invite-agent` is one — `/switch-remove-agent` with the official Switch app
+  on Slack, `/remove_agent` on Telegram), under the same rule:
   the room's owner or a room admin, or the agent's own owner. As with inviting, the tool is refused in a direct or
   group conversation, where the command still works (except in a person's
   chat with their switch-buddy on Telegram or WhatsApp, which refuses it).
@@ -1409,22 +1414,24 @@ does not manage agents, so say so rather than looking for another way.
   `deepseek-harness` and `hermes` have no auto mode and default off), `auto_approve` (bypass:
   skips every permission check and overrides `auto_mode`). New Cursor agents
   default to bypass on and auto mode off because Cursor's ACP interface has no
-  automatic review; disclose that in the proposal. Respect an explicit request
-  for approvals by setting both false. Other providers default to bypass off;
-  enable it only when the person asks. Optional fields also include
+  automatic review, and so do new Pi agents on a Switch Cloud machine, as Pi
+  has no review either (on a person's own computer Pi asks); disclose that in
+  the proposal. Respect an explicit request for approvals by setting both
+  false. Other providers default to bypass off; enable it only when the person
+  asks. Optional fields also include
   `display_name`, `icon_url`, and `start=false` to create it stopped. Leave
   `directory` null and Switch fills in the machine's own workspace for the
   agent, which the machine makes; any other directory must be an absolute path
   with no `..` in it and already exist there. Change it later with
-  `update_agent_detail`. An agent with bypass on (`auto_approve`, Cursor's
-  default included, or `permissionMode: "bypassPermissions"`), or a directory
+  `update_agent_detail`. An agent with bypass on (`auto_approve`, Cursor's or
+  a cloud Pi's default included, or `permissionMode: "bypassPermissions"`), or a directory
   of its own, is not created by the call: after every check passes, Switch
   posts it in your connected room and it waits for your owner to send
   `!agent-change <name> confirm` there (or press Approve) within ten minutes,
   as for `update_agent_detail` above. The result then has `status:
   "awaiting_confirmation"` and nothing exists yet. A template you run with
-  `run_template` gives a Cursor agent that it does not explicitly give bypass
-  approvals instead.
+  `run_template` gives a Cursor agent, or a Pi agent on a Switch Cloud
+  machine, that it does not explicitly give bypass approvals instead.
   A machine applies bypass (`auto_approve`, or a `permissionMode` of
   `bypassPermissions` or `dontAsk`), or a directory outside its workspace
   folder, only once the person using that machine has allowed it for the
@@ -1449,8 +1456,11 @@ machines are invisible to you.
 its own list: a key the provider does not have, a value of the wrong type, or
 a select value not among its options is refused, naming the setting. Leave a
 setting out to leave it unset; never send `null`, `""` or `[]`. Changing
-`provider` with settings the new one does not take is refused too: pass its
-own `advanced_config` (or `{}`) with it.
+`provider` resets what belonged to the old one, unless you set it in the same
+call: the model goes back to the new provider's default, its advanced settings
+are cleared, auto mode takes the new provider's default, and the model and
+advanced settings it had in each room are cleared (room instructions stay).
+The agent restarts and starts its conversations afresh; room history stays.
 
 **It takes a capability your owner grants.** All four tools need "can manage
 agents", which is off for every agent until its owner turns it on, on the
