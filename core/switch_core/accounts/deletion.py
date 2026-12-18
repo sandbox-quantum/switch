@@ -190,6 +190,9 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     # machine, torn down above); each press's audit row (`hosted.box_update_now`)
     # names the box by keyed id and stays, as every audit row does.
     ("box_update_requests", "requested_by"): "database cascades",
+    # A message they sent that was held while an agent's cloud device woke:
+    # nothing is delivered, or said to them, once they are gone.
+    ("wake_deliveries", "sender_user_id"): "database cascades",
     ("machine_workspaces", "owner_id"): "deleted",
     ("invitations", "created_by"): "handed over",
     ("tenant_join_domains", "created_by"): "handed over",

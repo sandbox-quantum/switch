@@ -105,3 +105,31 @@ properties:
     notes: >
       `EventBuffer.forget_room` locks the agent's head row before deleting, and
       `store` reads membership after taking that lock.
+  - id: delivery.held-for-wake-answered-or-told
+    title: A message held while a cloud device wakes is delivered once, or the room is told
+    statement: >
+      A message held for an agent while its cloud device wakes reaches the
+      agent's controller once, oldest first, whichever Core process the
+      controller connects to and across a Core restart. If the agent hasn't
+      taken it by the timeout, the room is told once, and it is never
+      delivered after that.
+    kind: safety
+    formality: semi-formal
+    levels: [code, system]
+    owner: platform
+    status: proposed
+    supports: [delivery.no-silent-loss]
+    gaps:
+      system: >
+        the kind lane's stub boxes run no agents and open no stream, so a held
+        message can't be followed to a reply there yet
+    notes: >
+      `delivery/wake_deliveries.py`. The checker generates holds, controller
+      connects (from the relay's own position or from Core's head, which is
+      what lost the message on dev), Core restarts, answers and sweeps on time
+      or late, against Postgres, with the controller's relay modelled as
+      `agent-hub.ts` keeps it (it drops anything numbered at or below what it
+      has seen). Seen to fail with each of these planted: the stream's attach
+      not moving a skipped message to the head; the attach ignoring the row's
+      state (a second process moves it again); the sweep not deleting an
+      expired message's own event (delivered after the room was told).

@@ -1,5 +1,25 @@
+import {
+  type CloudRest,
+  cloudRest,
+  type MachineAtRest,
+} from '@switch-console/chat-ui/model/cloud-machine-state';
+
 // Asleep or waking is told by one rule, shared with the dashboard.
-export { type CloudRest, cloudRest } from '@switch-console/chat-ui/model/cloud-machine-state';
+export { type CloudRest, cloudRest };
+
+/**
+ * `cloudRest` for the machine an agent runs on, from the state of the agent's
+ * device too: a device that is connected again is awake, whatever the
+ * machine's own row says yet, so it never reads as waking up once it is back.
+ */
+export function agentCloudRest(
+  deviceState: string | undefined,
+  machine: MachineAtRest | undefined,
+  now: number
+): CloudRest {
+  if (deviceState === 'online') return null;
+  return cloudRest(machine, now);
+}
 
 /** What the sidebar says about Switch Cloud at rest, and over its agents. */
 export const CLOUD_REST_TEXT: Record<'asleep' | 'waking', { title: string; detail: string }> = {

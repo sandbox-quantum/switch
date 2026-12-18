@@ -1348,6 +1348,22 @@ HOSTED_BOX_REMOVALS = _spec(
     "claim). The last two should always be 0. Never which box.",
     "outcome",
 )
+WAKE_DELIVERIES = _spec(
+    "switch.delivery.wake_held",
+    "sum",
+    "{message}",
+    "Messages held for an agent whose cloud device was waking, starting or "
+    "reconnecting (`delivery/wake_deliveries.py`), by `outcome`: `held`, then "
+    "`delivered` (sent as it was), `requeued` (moved past what the controller "
+    "had already seen, which it had skipped), `done` (the agent started on it "
+    "or replied), `expired` (not taken in time, so the room was told to send "
+    "it again) or `cancelled` (the agent left the room, the message was "
+    "deleted, or the person lost access). `cause` is why it was held: "
+    "`waking` or `reconnecting`. A rising `expired` is people told their "
+    "message wasn't answered.",
+    "outcome",
+    "cause",
+)
 HOSTED_UPDATE_NOW = _spec(
     "switch.hosted.update_now",
     "sum",
@@ -1827,6 +1843,7 @@ CATALOGUE: dict[str, MetricSpec] = {
         HOSTED_POOL_REAP_REFUSED,
         HOSTED_BOX_REMOVALS,
         HOSTED_UPDATE_NOW,
+        WAKE_DELIVERIES,
         HOSTED_UPDATE_NOW_SECONDS,
         HOSTED_OPERATOR_BOXES_LIVE,
         HOSTED_OPERATOR_CEILING,

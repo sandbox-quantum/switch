@@ -9,7 +9,9 @@ an owner's update, A17 and A18, are described with `Condition`):
 - A4 a machine's used memory above 85% of allocatable, or unreadable;
 - A5 a box whose memory can't be read;
 - A6 a shared service with fewer ready copies than it wants for 2 minutes;
-- A7 the operator's cluster report arriving late.
+- A7 the operator's cluster report arriving late;
+- A21 a message held while a box woke that its agent never took
+  (`delivery/wake_deliveries.py`).
 
 **Where alerts are kept.** Each raise and each clear is one row in
 `server_audit_events` (`alert.raised`, `alert.cleared`), with no actor, the
@@ -144,6 +146,11 @@ class Condition(StrEnum):
     ROLLOUT_CAPACITY_PAUSE = "rollout_capacity_pause"  # A25
     BOX_NO_ROOM_GAVE_UP = "box_no_room_gave_up"  # A26
     BOX_STUCK_LEFT_FOR_A_PERSON = "box_stuck_left_for_a_person"  # A27
+    # A message held while a box woke wasn't taken by its agent in time, so
+    # the person was told to send it again (`wake_deliveries`). Raised by
+    # that sweep, and cleared when a later held message on the box is taken.
+    # Its target is the box's keyed id.
+    WAKE_DELIVERY_TIMEOUT = "wake_delivery_timeout"  # A21
 
 
 class TargetType(StrEnum):
@@ -184,6 +191,7 @@ SEVERITY: Mapping[Condition, str] = {
     Condition.ROLLOUT_CAPACITY_PAUSE: "critical",
     Condition.BOX_NO_ROOM_GAVE_UP: "warning",
     Condition.BOX_STUCK_LEFT_FOR_A_PERSON: "warning",
+    Condition.WAKE_DELIVERY_TIMEOUT: "warning",
 }
 
 TARGET_OF: Mapping[Condition, TargetType] = {
@@ -212,6 +220,7 @@ TARGET_OF: Mapping[Condition, TargetType] = {
     Condition.ROLLOUT_CAPACITY_PAUSE: TargetType.IMAGE,
     Condition.BOX_NO_ROOM_GAVE_UP: TargetType.BOX,
     Condition.BOX_STUCK_LEFT_FOR_A_PERSON: TargetType.BOX,
+    Condition.WAKE_DELIVERY_TIMEOUT: TargetType.BOX,
 }
 
 BOX_CONDITIONS = frozenset(
@@ -689,6 +698,8 @@ def alert_title(condition: Condition, target_id: str, figure: float | None) -> s
             return f"Box {t} found no room to start for a day; Switch stopped retrying"
         case Condition.BOX_STUCK_LEFT_FOR_A_PERSON:
             return f"Box {t} is stuck on its new version and wasn't moved back automatically"
+        case Condition.WAKE_DELIVERY_TIMEOUT:
+            return f"A message that woke box {t} wasn't picked up by its agent"
         case Condition.TURN_OFF_FAILED:
             user, _, workspace = target_id.partition(":")
             return (
@@ -724,6 +735,7 @@ DETAIL: Mapping[Condition, str] = {
     Condition.ROLLOUT_CAPACITY_PAUSE: "The cluster has no room to start boxes the update moved, so it moves no more. Core retries those starts on the new version (after 10, 30 and 60 minutes, then hourly). Add nodes; the pause ends by itself once the starts go through.",
     Condition.BOX_NO_ROOM_GAVE_UP: "Core retried its start for a day and the cluster never had room. Its owner sees plain words and Retry. Add room, then retry it.",
     Condition.BOX_STUCK_LEFT_FOR_A_PERSON: "It came ready on the new version before failing, so the new version may have changed its disk, or there was no previous version to go back to. It isn't moved back automatically: check its logs, then move it with the operator's tools.",
+    Condition.WAKE_DELIVERY_TIMEOUT: "The person was told to send it again. Check whether the box started and its controller connected, then the agent's host logs for why it didn't start a turn.",
 }
 
 

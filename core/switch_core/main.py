@@ -237,6 +237,10 @@ from switch_core.delivery.router import (
 )
 from switch_core.delivery.send_ceilings import SendCeilings
 from switch_core.delivery.send_limits import SendLimits
+from switch_core.delivery.wake_deliveries import (
+    SWEEP_INTERVAL_SECONDS as WAKE_SWEEP_INTERVAL_SECONDS,
+)
+from switch_core.delivery.wake_deliveries import WakeDeliverySweeper
 from switch_core.feature_flags import CUSTOM_CONNECTORS, plugins_enabled
 from switch_core.gateway.app import create_gateway_app
 from switch_core.gateway.auth import hash_password
@@ -2048,6 +2052,24 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 if management is not None and box_cluster
                 else None
             )
+            # Messages held while a cloud device woke: settled in every
+            # process, each row under its own lock. Only where boxes run.
+            wake_deliveries_task = (
+                asyncio.create_task(
+                    WakeDeliverySweeper(
+                        session_factory=session_factory,
+                        presence=protocol.connections.controllers,
+                        post_as_agent=router.post_as_agent,
+                        keyed_id_key=lambda: getattr(
+                            gateway_app.state, "keyed_id_key", None
+                        ),
+                        interval_seconds=WAKE_SWEEP_INTERVAL_SECONDS,
+                    ).run_forever(),
+                    name="wake-deliveries",
+                )
+                if management is not None and box_cluster
+                else None
+            )
             sweeps = SweepHealth(time.monotonic)
             metrics().register_observer(sweeps.readings)
             # Owned work: one process runs it, and the ownership stops it.
@@ -2093,6 +2115,8 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 await killswitch.stop()
                 if hosted_actions_task is not None:
                     hosted_actions_task.cancel()
+                if wake_deliveries_task is not None:
+                    wake_deliveries_task.cancel()
                 router.close()
                 connection_sweep_task.cancel()
                 service_token_task.cancel()

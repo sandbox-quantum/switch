@@ -151,6 +151,7 @@ WORKSPACE_TABLES: dict[str, Handling] = {
     "template_install_resources": "deleted",
     "tools": "deleted",
     "turn_status_posts": "deleted",
+    "wake_deliveries": "deleted",
     # The workspace's own setup, and what the person deleting it holds in it.
     "api_keys": "deleted",
     "clients": "deleted",
