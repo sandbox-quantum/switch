@@ -1,6 +1,7 @@
 import type { ChatActivityItem } from "@switch-console/switch-client/contracts/activity";
 import type { ChatMessage, ChatSummary } from "@switch-console/switch-client/contracts/chats";
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
+import Markdown from "react-markdown";
 import { useDesigns, useDesignsStore } from "../state/designs-context";
 import { describe, designs } from "../switch";
 
@@ -19,6 +20,43 @@ function working(items: ReadonlyMap<string, ChatActivityItem> | undefined): { ag
   });
 }
 
+const FINISHED = new Set(["completed", "failed", "interrupted", "error"]);
+
+/**
+ * Each agent's latest turn that ended without the agent posting anything in
+ * the room since it began: the person would otherwise wait for an answer that
+ * only the agent's own session saw.
+ */
+function unposted(
+  items: ReadonlyMap<string, ChatActivityItem> | undefined,
+  messages: ChatMessage[],
+): { agentId: string; failed: boolean; text: string }[] {
+  if (items === undefined) return [];
+  const latest = new Map<string, ChatActivityItem>();
+  for (const item of items.values()) {
+    if (item.kind !== "turn" || item.subagent) continue;
+    const held = latest.get(item.agentId);
+    if (held === undefined || Date.parse(held.createdAt) < Date.parse(item.createdAt))
+      latest.set(item.agentId, item);
+  }
+  return [...latest.values()]
+    .filter((turn) => FINISHED.has(turn.status))
+    .filter(
+      (turn) =>
+        !messages.some(
+          (message) =>
+            message.sender.agentId === turn.agentId && Date.parse(message.sentAt) >= Date.parse(turn.createdAt),
+        ),
+    )
+    .map((turn) => {
+      const said = [...items.values()]
+        .filter((item) => item.turnId === turn.turnId && item.kind === "assistant-message")
+        .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt))
+        .at(-1);
+      return { agentId: turn.agentId, failed: turn.status !== "completed", text: said?.text || turn.text };
+    });
+}
+
 function Message({ message, senderName }: { message: ChatMessage; senderName: string }) {
   return (
     <li className={`message message-${message.sender.kind}`}>
@@ -26,7 +64,19 @@ function Message({ message, senderName }: { message: ChatMessage; senderName: st
         <span className="sender">{senderName}</span>
         <span className="muted">{new Date(message.sentAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
       </div>
-      <div className="body">{message.body}</div>
+      <div className="body">
+        <Markdown
+          components={{
+            a: ({ href, children }) => (
+              <a href={href} target="_blank" rel="noreferrer noopener">
+                {children}
+              </a>
+            ),
+          }}
+        >
+          {message.body}
+        </Markdown>
+      </div>
       {message.attachments.length > 0 && (
         <div className="muted">{message.attachments.map((attachment) => attachment.filename).join(", ")}</div>
       )}
@@ -80,6 +130,9 @@ export function ChatColumn({ chat }: { chat: ChatSummary }) {
   };
 
   const busy = working(activity.get(chat.roomId));
+  const silent = unposted(activity.get(chat.roomId), room?.messages ?? []).filter(
+    ({ agentId }) => !busy.some((each) => each.agentId === agentId),
+  );
   const agentName = (agentId: string) => {
     const agent = chat.agents.find((candidate) => candidate.id === agentId);
     return agent ? (agent.displayName ?? agent.name) : "An agent";
@@ -114,6 +167,19 @@ export function ChatColumn({ chat }: { chat: ChatSummary }) {
             ))}
           </ul>
         )}
+        {silent.map(({ agentId, failed, text }) => (
+          <div key={agentId} className="notice">
+            {failed
+              ? `${agentName(agentId)}'s last turn ended without an answer in the room.`
+              : `${agentName(agentId)} finished without posting an answer to the room.`}
+            {text && (
+              <details>
+                <summary>What it said only to itself</summary>
+                <div className="body">{text}</div>
+              </details>
+            )}
+          </div>
+        ))}
         {room?.error && <p className="error">Could not load messages: {room.error}</p>}
         <div ref={bottom} />
       </div>
