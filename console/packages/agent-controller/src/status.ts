@@ -389,6 +389,8 @@ export function unusableLoginMessage(
     return `Switch Cloud can't run ${login.provider} on this model provider login: on Switch Cloud it takes only the model providers its Sign in lists, with no endpoint of its own, and Bedrock only in a region the gateway calls. Give it one of those instead.`;
   if (login.provider === 'claude' && login.kind === 'bedrock')
     return "Switch Cloud can't use Amazon Bedrock for Claude Code here: its region isn't one the box's gateway calls, or this server doesn't offer it. Give it a Claude setup token or API key instead.";
+  if (login.provider === 'cursor' && login.kind === 'api-key')
+    return "This server doesn't offer Cursor API keys on Switch Cloud. Sign Cursor in with the browser instead.";
   return `Switch Cloud can't use this ${login.provider} login. Give it an API key instead.`;
 }
 

@@ -127,14 +127,17 @@ describe('the CLI never gets the login', () => {
 });
 
 describe('a browser sign-in on a box', () => {
-  it('is offered for every provider the box carries but OpenCode; the gateway fronts the logins two of them end with', () => {
-    // OpenCode is given an OpenCode Go key on a box instead.
+  it('is offered for the providers whose sign-in a box can run; the gateway fronts the logins two of them end with', () => {
+    // OpenCode is given an OpenCode Go key on a box instead; Copilot's device
+    // sign-in ends in a token its agents hold (`kept-logins.ts`).
     expect([...BOX_BROWSER_SIGN_IN].sort()).toEqual([
       'antigravity',
       'claude',
       'codex',
+      'copilot',
       'cursor',
       'muse',
+      'qwen',
     ]);
     // What `claude setup-token` and `codex login --device-auth` end with.
     expect(

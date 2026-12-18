@@ -85,7 +85,7 @@ export {
 export { droidAcp, createDroidAdapter } from './droid/droid-adapter';
 export { gooseAcp, createGooseAdapter } from './goose/goose-adapter';
 export { kiroAcp, createKiroAdapter } from './kiro/kiro-acp';
-export { qwenAcp, createQwenAdapter } from './qwen/qwen-acp';
+export { QWEN_KEPT_SUBSCRIPTION_ENV, qwenAcp, createQwenAdapter } from './qwen/qwen-acp';
 export { clineAcp, createClineAdapter } from './cline/cline-adapter';
 export { createJunieAdapter, junieAcp } from './junie/junie-adapter';
 export { createHermesAdapter, hermesAcp } from './hermes/hermes-acp';
@@ -363,6 +363,11 @@ export {
 export { bedrockGeography, defaultModel } from './providers/default-models';
 export { CLINE_GATEWAY_SETTINGS, writeClineGatewaySettings } from './cline/gateway-settings';
 export { prepareJunieGatewayHome } from './junie/gateway-profile';
+export {
+  JUNIE_SERVICE_ACCOUNT_VARIABLES,
+  junieServiceAccountCredential,
+  parseJunieServiceAccount,
+} from './junie/service-account';
 export { CONTROL_FILE, ControlClient, SidecarConnectionClosedError } from './host/control';
 export { hostSessions, hostSessionsByAgent, LIST_SCRIPT } from './host/session-list';
 export { JournalUnavailableError, replayJournal } from './host/journal-snapshot';

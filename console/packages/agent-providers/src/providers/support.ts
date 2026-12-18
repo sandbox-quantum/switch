@@ -18,6 +18,11 @@ import {
   junieGatewayEnvironment,
 } from '../junie/gateway-profile';
 import {
+  JUNIE_SERVICE_ACCOUNT_VARIABLES,
+  junieApiKeyEnvironment,
+  junieServiceAccountCredential,
+} from '../junie/service-account';
+import {
   type ModelKeyLogin,
   type ModelKeySupport,
   type ModelProvider,
@@ -84,8 +89,20 @@ export type ProviderBox = {
    * it through `boxLoginMode`. Absent: every kind is held as `login` says.
    */
   loginModes?: Partial<Record<GivenLoginKind, 'gateway' | 'kept'>>;
-  /** Whether a box signs it in through a browser. Needs `browserSignIn`. */
+  /**
+   * Whether a box signs it in through a browser. Needs `browserSignIn`, but
+   * for a sign-in only a box keeps (Qwen Code's: on a machine of the person's
+   * own it is made in the CLI itself), whose box keeps its files.
+   */
   browserSignIn: boolean;
+  /**
+   * For a `kept` provider whose browser sign-in ends in a login given
+   * through Switch, as a pasted one is, rather than in files the box keeps
+   * (`KEPT_LOGIN_FILES`): that login's kind (Copilot's device sign-in ends
+   * in its token, kept as its `api-key`). Absent: a kept provider's browser
+   * sign-in keeps files.
+   */
+  browserSignInLogin?: GivenLoginKind;
   /** The logins a box may be given for it, in the order offered: for `gateway`, those the gateway fronts. */
   loginKinds: readonly GivenLoginKind[];
   /**
@@ -113,6 +130,12 @@ export type ProviderBox = {
    * can't be put in front of. Absent: every model of `modelProviders` runs.
    */
   modelRefusal?: (provider: ModelProvider, model: string) => string | null;
+  /**
+   * Kinds of `loginKinds` a box takes only where the server's
+   * `additional_agent_providers` flag is on: a login new on Switch Cloud for
+   * a provider every server offers (Cursor's API key). Absent: none.
+   */
+  flaggedLoginKinds?: readonly GivenLoginKind[];
 };
 
 /** Where `box` holds a login of `kind`: its own mode for that kind (`loginModes`), else `login`. */
@@ -151,7 +174,7 @@ export type GatewayModelKey = {
  * there. A `kept` provider signed in only with a given key has none.
  */
 export function keepsSignInFiles(box: ProviderBox | null): boolean {
-  return box?.login === 'kept' && box.browserSignIn;
+  return box?.login === 'kept' && box.browserSignIn && box.browserSignInLogin === undefined;
 }
 
 /**
@@ -214,9 +237,11 @@ export function loginVariables(support: ProviderSupport, kinds = support.loginKi
       kinds
         .filter((kind) => kind === 'api-key' || kind === 'setup-token')
         .flatMap((kind) =>
-          Object.entries(environment('', { provider: '', kind, credential: marker }))
-            .filter(([, value]) => value === marker)
-            .map(([name]) => name)
+          [marker, ...(support.loginVariableProbes?.(kind, marker) ?? [])].flatMap((credential) =>
+            Object.entries(environment('', { provider: '', kind, credential }))
+              .filter(([, value]) => value === marker)
+              .map(([name]) => name)
+          )
         )
     ),
   ];
@@ -261,6 +286,13 @@ export interface ProviderSupport {
    * key would go, never the key. Absent where a box fronts no model key for it.
    */
   gatewayModelKeyEnvironment?: (login: GatewayModelKey) => Record<string, string>;
+  /**
+   * For a kind whose credential can take another shape than a bare key
+   * (Junie's `api-key`, which can hold a JetBrains service account), a
+   * credential of each such shape with `marker` in every secret part, so
+   * `loginVariables` finds the variables that shape puts them in too.
+   */
+  loginVariableProbes?: (kind: GivenLoginKind, marker: string) => readonly string[];
 }
 
 /** A provider Switch only runs: every login is its owner's, made on the machine itself. */
@@ -467,12 +499,15 @@ export const CURSOR_SUPPORT: ProviderSupport = {
   get browserSignIn() {
     return { account: grokBuildEnabled() ? 'Grok or Cursor' : 'Cursor' };
   },
+  // On a box its browser sign-in is kept in the agents' home, and an API key
+  // (a person's own, or a team's service account's) in their environment.
   box: {
     login: 'kept',
     browserSignIn: true,
-    loginKinds: [],
+    loginKinds: ['api-key'],
     signInProxyHost: 'api2.cursor.sh',
     modelProviders: [],
+    flaggedLoginKinds: ['api-key'],
   },
 };
 
@@ -906,15 +941,27 @@ export const QWEN_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,
   loginKinds: ['model-key'],
   modelKey: { providers: ['openai', 'anthropic'], model: 'optional', baseUrl: true },
-  box: modelKeyGatewayBox([
-    'anthropic',
-    'openai',
-    'google',
-    'amazon-bedrock',
-    'xai',
-    'openrouter',
-    'groq',
-  ]),
+  // On a box, a model provider's key is fronted by the gateway, and its
+  // subscription sign-in (Qwen OAuth for a Plus or Pro plan) is kept in the
+  // agents' home, run through `qwen serve` by the controller
+  // (`qwen-sign-in.ts` in plugins). Its sessions use that sign-in only where
+  // given no model provider key (`qwenAuthTypeArgs`). Box only: on a machine
+  // of the person's own the sign-in is made in Qwen itself.
+  box: {
+    ...modelKeyGatewayBox([
+      'anthropic',
+      'openai',
+      'google',
+      'amazon-bedrock',
+      'xai',
+      'openrouter',
+      'groq',
+    ]),
+    login: 'kept',
+    loginModes: { 'model-key': 'gateway' },
+    browserSignIn: true,
+    signInProxyHost: 'auth.qwen.ai',
+  },
   loginEnvironment: (_root, given) => {
     const login = modelKeyOf(given);
     if (login.provider !== 'anthropic' && login.provider !== 'openai')
@@ -976,7 +1023,8 @@ const JUNIE_KEYS: Readonly<Partial<Record<ModelProvider, { key: string; provider
 };
 
 /**
- * Junie signs in with a Junie API key, or runs on a model provider's key of
+ * Junie signs in with a Junie API key or a JetBrains service account (its
+ * `api-key` login holding one, `junie/service-account.ts`), or runs on a model provider's key of
  * one's own (`JUNIE_<PROVIDER>_API_KEY`), named with `JUNIE_LLM_PROVIDER` so
  * it does not prefer its own. Always in the environment, never `--auth`,
  * which older builds wrote to their logs. A model named `custom:<profile>` is
@@ -1006,7 +1054,7 @@ export const JUNIE_SUPPORT: ProviderSupport = {
     'groq',
   ]),
   loginEnvironment: (_root, given) => {
-    if (given.kind === 'api-key') return { JUNIE_API_KEY: given.credential };
+    if (given.kind === 'api-key') return junieApiKeyEnvironment(given.credential);
     const login = modelKeyOf(given);
     const names = JUNIE_KEYS[login.provider];
     if (!names || login.provider === 'vertex')
@@ -1019,6 +1067,10 @@ export const JUNIE_SUPPORT: ProviderSupport = {
     };
   },
   gatewayModelKeyEnvironment: junieGatewayEnvironment,
+  loginVariableProbes: (kind, marker) =>
+    kind === 'api-key'
+      ? [junieServiceAccountCredential({ id: marker, secret: marker, workspace: marker })]
+      : [],
 };
 
 /**
@@ -1038,15 +1090,21 @@ export const DROID_SUPPORT: ProviderSupport = {
  * Requests permission (`COPILOT_GITHUB_TOKEN`), its documented headless
  * sign-in. A machine nobody sits at signs in through a browser with GitHub's
  * device flow, which ends with the same: the OAuth token it kept, given as
- * that variable (`browser-sign-in.ts`). On a box, the token is kept in its
- * agents' environment, and only a pasted one is offered there.
+ * that variable (`browser-sign-in.ts`). On a box, the token, pasted or from
+ * that device sign-in (which the controller runs, reaching github.com), is
+ * kept in its agents' environment.
  */
 export const COPILOT_SUPPORT: ProviderSupport = {
   ...NO_SUPPORT,
   loginKinds: ['api-key'],
   loginEnvironment: (_root, login) => ({ COPILOT_GITHUB_TOKEN: login.credential }),
   browserSignIn: { account: 'GitHub' },
-  box: KEPT_KEY_BOX,
+  box: {
+    ...KEPT_KEY_BOX,
+    browserSignIn: true,
+    browserSignInLogin: 'api-key',
+    signInProxyHost: 'github.com',
+  },
 };
 
 /**
@@ -1252,6 +1310,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'JUNIE_MODEL',
   'JUNIE_OPENAI_API_KEY',
   'JUNIE_OPENROUTER_API_KEY',
+  ...Object.values(JUNIE_SERVICE_ACCOUNT_VARIABLES),
   'KIRO_API_KEY',
   'META_API_KEY',
   MUSE_BASE_URL_ENV,

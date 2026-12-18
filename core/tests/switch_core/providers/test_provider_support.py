@@ -16,6 +16,7 @@ from switch_core.providers.registry import (
     agent_provider,
     agent_providers,
     browser_sign_in_offered,
+    kept_on_box,
     provider_ids,
 )
 from switch_core.providers.schema import (
@@ -51,28 +52,34 @@ def _assigned(module: ast.Module, name: str) -> ast.expr:
     raise AssertionError(f"{name} is not assigned in {_EGRESS_LISTS}")
 
 
+def _flagged_part_names(module: ast.Module) -> set[str]:
+    """The flagged providers' parts: those on the agents' login
+    (`PROVIDER_PARTS`) and those on a split box's controller login alone
+    (`CONTROLLER_PROVIDER_PARTS`, for a sign-in the controller runs)."""
+    agents: tuple[str, ...] = ast.literal_eval(_assigned(module, "PROVIDER_PARTS"))
+    controller: tuple[str, ...] = ast.literal_eval(
+        _assigned(module, "CONTROLLER_PROVIDER_PARTS")
+    )
+    return set(agents) | set(controller)
+
+
 def _every_box_egress_hosts(flagged: bool) -> frozenset[str]:
     """The hosts on the egress parts every box has: `PARTS` but the optional
-    ones a box switches on, and but the flagged providers' own parts
-    (`PROVIDER_PARTS`) unless `flagged`, as a deployment with
-    `additional_agent_providers` on has them."""
+    ones a box switches on, and but the flagged providers' own parts unless
+    `flagged`, as a deployment with `additional_agent_providers` on has them."""
     module = ast.parse(_EGRESS_LISTS.read_text())
     parts: dict[str, tuple[str, ...]] = ast.literal_eval(_assigned(module, "PARTS"))
     optional = _assigned(module, "OPTIONAL_PARTS")
     assert isinstance(optional, ast.BinOp) and isinstance(optional.op, ast.Sub)
     not_optional: set[str] = ast.literal_eval(optional.right)
-    flagged_parts: tuple[str, ...] = ast.literal_eval(
-        _assigned(module, "PROVIDER_PARTS")
-    )
-    names = not_optional if flagged else not_optional - set(flagged_parts)
+    names = not_optional if flagged else not_optional - _flagged_part_names(module)
     return frozenset(host for name in names for host in parts[name])
 
 
 def _flagged_provider_parts() -> dict[str, tuple[str, ...]]:
     module = ast.parse(_EGRESS_LISTS.read_text())
     parts: dict[str, tuple[str, ...]] = ast.literal_eval(_assigned(module, "PARTS"))
-    names: tuple[str, ...] = ast.literal_eval(_assigned(module, "PROVIDER_PARTS"))
-    return {name: parts[name] for name in names}
+    return {name: parts[name] for name in _flagged_part_names(module)}
 
 
 def test_switch_console_names_the_same_providers() -> None:
@@ -135,7 +142,10 @@ def test_each_providers_support_agrees_with_itself(provider: Any) -> None:
         # This computer's sign-in is given as its sign-in file.
         assert "auth-json" in provider.login_kinds
     if provider.cloud is not None:
-        if provider.cloud.browser_sign_in:
+        # A browser sign-in a box offers is one a machine has, but one only a
+        # box keeps (Qwen Code's: a machine of the person's own signs in in
+        # Qwen itself).
+        if provider.cloud.browser_sign_in and not kept_on_box(provider.id):
             assert provider.browser_sign_in is not None
         assert set(provider.cloud.login_kinds) <= set(provider.login_kinds)
         assert provider.cloud.egress_hosts
@@ -240,6 +250,23 @@ def test_antigravitys_box_vertex_login_is_offered_only_with_the_flag() -> None:
     on = antigravity(True)
     assert on["cloud"]["login_kinds"] == ["vertex"]
     assert on["cloud"]["model_providers"] == ["vertex"]
+
+
+def test_cursors_box_api_key_is_offered_only_with_the_flag() -> None:
+    def cursor(on: bool) -> dict[str, Any]:
+        served = providers_schema({ADDITIONAL_AGENT_PROVIDERS: on})["providers"]
+        return next(p for p in served if p["id"] == "cursor")
+
+    # A Cursor API key on a machine of the person's own is offered on every
+    # server; on a box (a person's own or a service account's) only with the
+    # flag on, beside the browser sign-in the box keeps.
+    off = cursor(False)
+    assert off["login_kinds"] == ["api-key"]
+    assert off["cloud"]["login_kinds"] == []
+    assert off["cloud"]["browser_sign_in"] is True
+    on = cursor(True)
+    assert on["login_kinds"] == ["api-key"]
+    assert on["cloud"]["login_kinds"] == ["api-key"]
 
 
 @pytest.mark.parametrize(

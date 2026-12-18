@@ -4,6 +4,7 @@ import {
   ANTIGRAVITY_GATEWAY_CHECKED_WITH,
   keepsSignInFiles,
   PROVIDER_RUNTIMES,
+  QWEN_KEPT_SUBSCRIPTION_ENV,
 } from '@switch-console/agent-providers';
 import {
   BROWSER_SIGN_IN_PROVIDERS,
@@ -20,7 +21,9 @@ import { BOX_PROVIDERS } from '../providers';
 describe("each runtime's sign-ins", () => {
   it('a browser sign-in is offered where browser-sign-in.ts can run it, and only there', () => {
     expect(
-      PROVIDER_RUNTIMES.filter((runtime) => runtime.browserSignIn !== null)
+      PROVIDER_RUNTIMES.filter(
+        (runtime) => runtime.browserSignIn !== null || runtime.box?.browserSignIn === true
+      )
         .map((runtime) => runtime.id)
         .sort()
     ).toEqual([...BROWSER_SIGN_IN_PROVIDERS].sort());
@@ -92,6 +95,10 @@ describe('the box image', () => {
     // Qwen 0.29.7 otherwise calls Alibaba's RUM host and models.dev beside its
     // model endpoint; with this set it calls only the endpoint.
     expect(env).toMatch(/\bQWEN_USAGE_STATISTICS_ENABLED=false\b/);
+  });
+
+  it('lets Qwen Code run on the subscription sign-in the box keeps, where it is given no key', () => {
+    expect(env).toMatch(new RegExp(`\\b${QWEN_KEPT_SUBSCRIPTION_ENV}=1\\b`));
   });
 
   it('leaves off Kiro and Mistral Vibe, until their terms allow it, and DeepSeek Harness, a 0.x preview', () => {

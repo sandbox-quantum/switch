@@ -23,10 +23,18 @@ describe('providerSupportOn', () => {
   });
 
   it('gives the GA providers their support whatever the flag', () => {
-    for (const id of ['codex', 'opencode', 'cursor']) {
+    for (const id of ['codex', 'opencode']) {
       expect(providerSupportOn(id, off), id).toEqual(providerSupport(id));
       expect(providerSupportOn(id, on), id).toEqual(providerSupport(id));
     }
+  });
+
+  it('gives Cursor an API key on a box only with the flag on, and on a machine either way', () => {
+    expect(providerSupportOn('cursor', on)).toEqual(providerSupport('cursor'));
+    const before = providerSupportOn('cursor', off);
+    expect(before.loginKinds).toEqual(['api-key']);
+    expect(before.cloud?.loginKinds).toEqual([]);
+    expect(before.cloud?.browserSignIn).toBe(true);
   });
 
   it('gives Claude Code its Bedrock login and box model logins only with the flag on', () => {

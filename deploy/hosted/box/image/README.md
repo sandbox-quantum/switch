@@ -28,7 +28,9 @@ checked against pinned checksums (Goose's from its GitHub release; Junie's from 
 `https://raw.githubusercontent.com/jetbrains-junie/junie/main/update-info.jsonl`). Their own update checks are off in
 the image's `ENV`, as each runtime's `selfUpdateOffEnv`, which the same test holds, and so are Qwen Code's usage
 statistics (`QWEN_USAGE_STATISTICS_ENABLED=false`), which also stops its models.dev catalogue refresh: the egress would
-refuse both, and with it off Qwen calls only its model endpoint. `junie` is a small wrapper that
+refuse both, and with it off Qwen calls only its model endpoint. `SWITCH_QWEN_KEPT_SUBSCRIPTION=1` lets Qwen's
+sessions run on the Qwen subscription sign-in the box keeps in the agents' home, where they are given no model provider
+key (`agent-controller/src/box/BOX-MODE.md`). `junie` is a small wrapper that
 keeps Junie's state in the agents' home (`JUNIE_HOME`): Junie otherwise follows the home `/etc/passwd` names, not
 `$HOME`. Pi is installed without its packages' install scripts, as Switch Console installs it. Kiro and Mistral Vibe stay out until their terms allow running them for people on Switch Cloud, and DeepSeek
 Harness while it is a 0.x preview. These add about 780 MB to the image (arm64: 806 MB before, 1.59 GB after, as

@@ -63,6 +63,7 @@ import {
 import { heldGatewayProxy, signInProxyEnv } from './gateway-proxy';
 import { boxHubValve } from './hub-valve';
 import {
+  flaggedOnBox,
   forgetKeptLogin,
   isKeptLoginProvider,
   keptGivenLogin,
@@ -207,6 +208,16 @@ export function frontable(login: GivenLogin, gateway: LoginCaches): boolean {
   } catch {
     return true;
   }
+}
+
+/**
+ * Whether the box takes `login` up: one the gateway fronts or the agents
+ * hold (`frontable`), and one only the server's `additional_agent_providers`
+ * flag offers (Claude Code's Bedrock login, Cursor's API key) only with it on.
+ */
+export function usableOnBox(login: GivenLogin, gateway: LoginCaches, flagOn: boolean): boolean {
+  if (!flagOn && (login.kind === 'bedrock' || flaggedOnBox(login))) return false;
+  return frontable(login, gateway);
 }
 
 function sameGivenLogin(a: GivenLogin, b: GivenLogin): boolean {
@@ -656,8 +667,7 @@ export class BoxController {
     return {
       ...(gateway
         ? {
-            usable: (login: GivenLogin) =>
-              (login.kind !== 'bedrock' || offered()) && frontable(login, gateway),
+            usable: (login: GivenLogin) => usableOnBox(login, gateway, offered()),
           }
         : {}),
       ...(this.deps.checkGivenLogin ? { checkLogin: this.deps.checkGivenLogin } : {}),

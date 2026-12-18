@@ -143,10 +143,20 @@ export function noProviderSupport(id: string): ProviderSupport {
 export const FLAGGED_LOGIN_KINDS: readonly GivenLoginKind[] = ['bedrock'];
 
 /**
+ * The logins a Switch Cloud box takes only with `additional_agent_providers`
+ * on, by provider, of a provider every server offers, which a machine of the
+ * person's own takes either way: Cursor's API key (agent-providers'
+ * `box.flaggedLoginKinds`, which a test holds this to).
+ */
+export const FLAGGED_CLOUD_LOGIN_KINDS: Readonly<Record<string, readonly GivenLoginKind[]>> = {
+  cursor: ['api-key'],
+};
+
+/**
  * `provider`'s support on a server whose `additional_agent_providers` flag is
  * `on`: with it off, without the logins only that flag offers
- * (`FLAGGED_LOGIN_KINDS`), here and on Switch Cloud, so everything else
- * reads as before them.
+ * (`FLAGGED_LOGIN_KINDS`, here and on Switch Cloud, and
+ * `FLAGGED_CLOUD_LOGIN_KINDS` there), so everything else reads as before them.
  */
 export function supportWithFlag(provider: ProviderSupport, on: boolean): ProviderSupport {
   if (on) return provider;
@@ -158,7 +168,9 @@ export function supportWithFlag(provider: ProviderSupport, on: boolean): Provide
     // Nor the box model logins it would sign in with (Claude Code's).
     cloud: provider.cloud && {
       ...provider.cloud,
-      loginKinds: kept(provider.cloud.loginKinds),
+      loginKinds: kept(provider.cloud.loginKinds).filter(
+        (kind) => !FLAGGED_CLOUD_LOGIN_KINDS[provider.id]?.includes(kind)
+      ),
       modelProviders: provider.cloud.loginKinds.includes('model-key')
         ? provider.cloud.modelProviders
         : [],
@@ -204,7 +216,8 @@ const API_KEY_HINTS: Record<string, string> = {
   droid:
     'Paste a Factory API key (fk-…), made in your Factory account under Settings → API keys. Droid needs one even to use a model key of your own.',
   'mistral-vibe': 'Paste a Mistral API key, made in Mistral’s console under API keys.',
-  junie: 'Paste a Junie API key, made at junie.jetbrains.com/cli. Its use is billed to that key.',
+  junie:
+    'Paste a Junie API key, made at junie.jetbrains.com/cli, or give your organisation’s JetBrains service account (AI Seats, from JetBrains Console): its client ID and secret, and a workspace ID if it is not the account’s default. Its use is billed to that key or account.',
   copilot:
     'Paste a fine-grained GitHub personal access token with the Copilot Requests permission, made at github.com/settings/personal-access-tokens. Copilot then uses your own Copilot plan.',
   cline: 'Paste a Cline API key, made in your Cline account at app.cline.bot.',
@@ -311,14 +324,26 @@ export function fixedVertexRegion(
 }
 
 /**
+ * The `kept` providers whose browser sign-in on a Switch Cloud box ends in a
+ * login given through Switch, as a pasted one is, rather than in files the box
+ * keeps: Copilot's device sign-in, which ends in its token (agent-providers'
+ * `box.browserSignInLogin`, which a test holds this to).
+ */
+export const CLOUD_SIGN_IN_GIVES_LOGIN: readonly string[] = ['copilot'];
+
+/**
  * Whether a Switch Cloud device keeps the provider's browser sign-in itself
  * (Cursor's and Antigravity's, in its agents' home) rather than being given it
  * through Switch: removing it signs the provider out on the device. A key a
- * device keeps for its agents (Copilot's, Droid's…) is given through Switch,
- * and removed like any given login.
+ * device keeps for its agents (Copilot's, Droid's…), typed or from Copilot's
+ * device sign-in, is given through Switch, and removed like any given login.
  */
 export function keptOnCloudDevice(provider: ProviderSupport): boolean {
-  return provider.cloud?.login === 'kept' && provider.cloud.browserSignIn;
+  return (
+    provider.cloud?.login === 'kept' &&
+    provider.cloud.browserSignIn &&
+    !CLOUD_SIGN_IN_GIVES_LOGIN.includes(provider.id)
+  );
 }
 
 /** What a browser sign-in asks of the person, by provider, once the machine shows its page. */
@@ -337,6 +362,7 @@ const BROWSER_HINTS: Record<string, string> = {
   copilot:
     'Sign in with your GitHub account on a page that opens in a new tab, and type in the code shown here. Copilot then uses your own Copilot plan.',
   muse: 'Sign in with your Meta account on a page that opens in a new tab, and approve the code shown here. The sign-in stays on the machine, where its agents use it.',
+  qwen: 'Sign in with your Qwen account on a page that opens in a new tab; the machine notices by itself. Qwen Code then uses your Qwen Plus or Pro subscription from chat.qwen.ai. The sign-in stays on the machine, where its agents use it.',
 };
 
 /**
@@ -461,6 +487,8 @@ export function loginHint(
     return 'Paste an OpenCode Go API key, made in your OpenCode account at opencode.ai. OpenCode then uses your OpenCode Go subscription.';
   if (namedGrokBuild(provider, name))
     return 'Paste an xAI API key (`xai-…`, made at console.x.ai), or a Cursor API key for a machine with Cursor’s older CLI.';
+  if (provider === 'cursor')
+    return 'Paste a Cursor API key, made in the Cursor dashboard under API Keys, or a team service account’s key (Enterprise: Settings → API Keys → Service Accounts), billed to your team’s usage.';
   return `Paste a ${name} API key.`;
 }
 

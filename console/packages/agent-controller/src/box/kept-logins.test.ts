@@ -1,10 +1,15 @@
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { type ModelProvider, modelKeyLoginCredential } from '@switch-console/agent-providers';
+import {
+  junieServiceAccountCredential,
+  type ModelProvider,
+  modelKeyLoginCredential,
+} from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { GivenLogin } from '../sealed-logins';
 import {
+  flaggedOnBox,
   forgetKeptLogin,
   isKeptLoginProvider,
   keptGivenLogin,
@@ -117,15 +122,34 @@ describe('a key kept in the agents’ environment on a box', () => {
       CLINE_MODEL: '',
     });
     expect(keptLoginEnvironment('/root', login('junie'))).toEqual({ JUNIE_API_KEY: 'the-key' });
+    // A person's own Cursor API key, or a team service account's: the same variable.
+    expect(keptLoginEnvironment('/root', login('cursor'))).toEqual({ CURSOR_API_KEY: 'the-key' });
   });
 
-  it('is no gateway provider’s login, no kind a box doesn’t take, and not Cursor’s key', () => {
+  it('is a JetBrains service account given in place of a Junie API key, in the variables Junie reads', () => {
+    const given = {
+      ...login('junie'),
+      credential: junieServiceAccountCredential({ id: 'the-id', secret: 'the-secret' }),
+    } as GivenLogin;
+    expect(keptGivenLogin(given)).toBe(true);
+    expect(keptLoginEnvironment('/root', given)).toEqual({
+      JUNIE_API_KEY: '',
+      JUNIE_SERVICE_ACCOUNT_ID: 'the-id',
+      JUNIE_SERVICE_ACCOUNT_SECRET: 'the-secret',
+      JUNIE_WORKSPACE_ID: '',
+    });
+  });
+
+  it('is taken for Cursor only where the server offers its key on a box', () => {
+    expect(flaggedOnBox(login('cursor'))).toBe(true);
+    for (const provider of ['copilot', 'droid', 'cline', 'junie'])
+      expect(flaggedOnBox(login(provider)), provider).toBe(false);
+  });
+
+  it('is no gateway provider’s login, and no kind a box doesn’t take', () => {
     expect(keptGivenLogin(login('claude'))).toBe(false);
     expect(keptGivenLogin(login('codex'))).toBe(false);
     expect(keptGivenLogin(login('copilot', 'auth-json'))).toBe(false);
-    // Cursor is kept, but a box signs it in only through its browser.
-    expect(keptGivenLogin(login('cursor'))).toBe(false);
-    expect(keptLoginEnvironment('/root', login('cursor'))).toBeNull();
     // Muse's browser sign-in is kept, but its META_API_KEY is fronted by the gateway.
     expect(keptGivenLogin(login('muse'))).toBe(false);
     expect(keptLoginEnvironment('/root', login('muse'))).toBeNull();
@@ -150,9 +174,14 @@ describe('a key kept in the agents’ environment on a box', () => {
 
   it('crosses into the agents container only in its own provider’s variable', () => {
     expect(keptLoginVariables('copilot')).toEqual(['COPILOT_GITHUB_TOKEN']);
-    expect(keptLoginVariables('junie')).toEqual(['JUNIE_API_KEY']);
+    expect(keptLoginVariables('junie')).toEqual([
+      'JUNIE_API_KEY',
+      'JUNIE_SERVICE_ACCOUNT_ID',
+      'JUNIE_SERVICE_ACCOUNT_SECRET',
+      'JUNIE_WORKSPACE_ID',
+    ]);
     expect(keptLoginVariables('claude')).toEqual([]);
-    expect(keptLoginVariables('cursor')).toEqual([]);
+    expect(keptLoginVariables('cursor')).toEqual(['CURSOR_API_KEY']);
     expect(keptLoginVariables('muse')).toEqual([]);
     expect(keptLoginVariables('kiro')).toEqual([]);
   });

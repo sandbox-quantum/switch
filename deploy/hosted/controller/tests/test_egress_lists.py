@@ -10,6 +10,7 @@ import pytest
 from switch_hosted_controller.egress_lists import (
     AI_PROVIDERS_LIST,
     AI_REFUSED_LIST,
+    CONTROLLER_PROVIDER_PARTS,
     PARTS,
     PROVIDER_PARTS,
     BoxEgress,
@@ -193,7 +194,7 @@ def test_with_the_flagged_providers_on_every_box_lets_its_agents_reach_each_kept
     assert PROVIDER_PARTS == tuple(sorted(PROVIDER_PARTS, key=list(PARTS).index))
     assert {
         name for name in PARTS if name.startswith("provider-") and name != "provider-clis"
-    } == set(PROVIDER_PARTS)
+    } == set(PROVIDER_PARTS) | set(CONTROLLER_PROVIDER_PARTS)
     for split in (False, True):
         box = BoxEgress("agents-user-ada", (), split=split, flagged_providers=True)
         files = box_files(box)
@@ -205,6 +206,9 @@ def test_with_the_flagged_providers_on_every_box_lets_its_agents_reach_each_kept
             "prem.eu.factory.ai",
             "api.cline.bot",
             "junie.jetbrains.com",
+            # Qwen Code on the subscription sign-in the box keeps.
+            "api.qwen.ai",
+            "auth.qwen.ai",
         ):
             assert host in files["ada.list"].split()
             if split:
@@ -213,15 +217,32 @@ def test_with_the_flagged_providers_on_every_box_lets_its_agents_reach_each_kept
     assert (
         "github.com" not in BoxEgress("agents-user-ada", (), flagged_providers=True).agent_hosts()
     )
-    for part in PROVIDER_PARTS:
+    for part in (*PROVIDER_PARTS, *CONTROLLER_PROVIDER_PARTS):
         with pytest.raises(EgressConfigError):
             parse_egress(json.dumps({"agents-user-ada": {"parts": [part]}}), BOXES, ())
 
 
+def test_copilots_device_sign_in_reaches_github_from_a_split_boxs_controller_only():
+    """The controller runs Copilot's device sign-in, which asks github.com for a device code and the token. Squid
+    can't bind it to those paths, so github.com goes on the controller's login alone, and only where the flagged
+    providers are on: never the agents', which keep the operator's `github` part for that."""
+    split = BoxEgress("agents-user-ada", (), split=True, flagged_providers=True)
+    files = box_files(split)
+    assert "github.com" in files["ada.ctl.list"].split()
+    assert "github.com" not in files["ada.list"].split()
+    assert "github.com" not in split.agent_hosts()
+    # Off, the controller's login is as before.
+    assert "github.com" not in BoxEgress("agents-user-ada", (), split=True).ctl_hosts()
+    # An unsplit box's one login is its agents' too, so it doesn't get it.
+    unsplit = BoxEgress("agents-user-ada", (), split=False, flagged_providers=True)
+    assert "github.com" not in box_files(unsplit)["ada.list"].split()
+
+
 def test_with_the_flagged_providers_off_no_box_reaches_their_hosts():
     """Off (prod today), every box's lists are as before the flagged providers: none of their hosts, split or not."""
-    flagged = {host for part in PROVIDER_PARTS for host in PARTS[part]} - set().union(
-        *(PARTS[n] for n in PARTS if n not in PROVIDER_PARTS)
+    flagged_parts = (*PROVIDER_PARTS, *CONTROLLER_PROVIDER_PARTS)
+    flagged = {host for part in flagged_parts for host in PARTS[part]} - set().union(
+        *(PARTS[n] for n in PARTS if n not in flagged_parts)
     )
     assert flagged
     for split in (False, True):

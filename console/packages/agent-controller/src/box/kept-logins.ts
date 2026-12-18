@@ -129,3 +129,13 @@ export function keptLoginVariables(provider: string): readonly string[] {
   if (keptKinds.length === 0) return [];
   return loginVariables(runtime, keptKinds);
 }
+
+/**
+ * Whether a box takes `login` only where its server's
+ * `additional_agent_providers` flag is on: a kind new on Switch Cloud for a
+ * provider every server offers (`box.flaggedLoginKinds`, Cursor's API key).
+ */
+export function flaggedOnBox(login: Pick<GivenLogin, 'provider' | 'kind'>): boolean {
+  const runtime = PROVIDER_RUNTIMES.find((each) => each.id === login.provider);
+  return runtime?.box?.flaggedLoginKinds?.includes(login.kind) === true;
+}

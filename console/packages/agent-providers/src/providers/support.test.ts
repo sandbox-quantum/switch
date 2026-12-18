@@ -47,7 +47,9 @@ describe("each provider's capabilities", () => {
       // This computer's sign-in is sent as its sign-in file.
       if (localSignIn) expect(loginKinds, id).toContain('auth-json');
       expect(loginKinds.includes('vertex'), id).toBe(signsInThroughVertex(id));
-      if (box?.browserSignIn) expect(browserSignIn, id).not.toBeNull();
+      // A browser sign-in a box offers is one a machine has, but one only a box
+      // keeps (Qwen Code's: a machine of the person's own signs in in Qwen itself).
+      if (box?.browserSignIn && !keepsSignInFiles(box)) expect(browserSignIn, id).not.toBeNull();
       for (const kind of box?.loginKinds ?? []) expect(loginKinds, id).toContain(kind);
       // The box asks its proxy for a sign-in host only before a browser sign-in.
       if (box?.browserSignIn) expect(box.signInProxyHost, id).not.toBeNull();
@@ -128,7 +130,13 @@ describe("each provider's capabilities", () => {
     expect(variables('copilot')).toEqual(['COPILOT_GITHUB_TOKEN']);
     expect(variables('droid')).toEqual(['FACTORY_API_KEY']);
     expect(variables('cline')).toEqual(['CLINE_API_KEY']);
-    expect(variables('junie')).toEqual(['JUNIE_API_KEY']);
+    // A Junie API key, or a JetBrains service account given in its place.
+    expect(variables('junie')).toEqual([
+      'JUNIE_API_KEY',
+      'JUNIE_SERVICE_ACCOUNT_ID',
+      'JUNIE_SERVICE_ACCOUNT_SECRET',
+      'JUNIE_WORKSPACE_ID',
+    ]);
     expect(variables('kiro')).toEqual(['KIRO_API_KEY']);
     // A sign-in file goes in a folder, not a variable.
     expect(variables('codex')).toEqual([]);
@@ -136,7 +144,9 @@ describe("each provider's capabilities", () => {
 
   it('keep sign-in files on a box only for a kept browser sign-in', () => {
     expect(
-      PROVIDER_RUNTIMES.filter((runtime) => keepsSignInFiles(runtime.box)).map(({ id }) => id)
-    ).toEqual(['antigravity', 'cursor', 'muse']);
+      PROVIDER_RUNTIMES.filter((runtime) => keepsSignInFiles(runtime.box))
+        .map(({ id }) => id)
+        .sort()
+    ).toEqual(['antigravity', 'cursor', 'muse', 'qwen']);
   });
 });

@@ -147,6 +147,20 @@ class CloudSupport:
     and Junie's model provider key is fronted by the gateway, while their
     vendor's own key is kept in their agents' environment."""
 
+    browser_sign_in_login: LoginKind | None = None
+    """For a `kept` provider whose browser sign-in ends in a login given
+    through Switch, as a pasted one is, rather than in files the box keeps:
+    that login's kind (Copilot's device sign-in ends in its token, kept as
+    its `api-key`). Removing it withdraws it like any given login. Switch
+    Console's `box.browserSignInLogin` is the same."""
+
+    flagged_login_kinds: tuple[LoginKind, ...] = ()
+    """Kinds of `login_kinds` a box takes only where the provider's
+    `flagged_logins` flag is on: a login new on Switch Cloud for a provider
+    every deployment offers (Cursor's API key), which a machine of the
+    person's own takes either way. Switch Console's
+    `box.flaggedLoginKinds` is the same."""
+
 
 @dataclass(frozen=True)
 class ProviderVariant:
@@ -269,7 +283,8 @@ class AgentProvider:
 
     flagged_logins: str | None = None
     """For a provider every deployment offers, the flag that offers what is
-    marked flagged on it: `flagged_login_kinds` and its box model logins
+    marked flagged on it: `flagged_login_kinds`, its box's
+    `cloud.flagged_login_kinds` and its box model logins
     (`cloud.model_providers`). Off, `provider_with_flags` leaves them out, so
     the provider is offered exactly as before them."""
 
@@ -465,7 +480,11 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         cloud=CloudSupport(
             login="kept",
             browser_sign_in=True,
-            login_kinds=(),
+            # Its browser sign-in is kept in the agents' home; an API key (a
+            # person's own, or a team's service account's) in their
+            # environment, new on Switch Cloud and so only with the flag on.
+            login_kinds=("api-key",),
+            flagged_login_kinds=("api-key",),
             egress_hosts=(
                 "api2.cursor.sh",
                 "api5.cursor.sh",
@@ -477,6 +496,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
                 "agentn.global.api5.cursor.sh",
             ),
         ),
+        flagged_logins=ADDITIONAL_AGENT_PROVIDERS,
         tools=(
             ToolSpec(name="shell", description="Executes shell commands"),
             ToolSpec(name="read_file", description="Reads file contents"),
@@ -593,11 +613,18 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         browser_sign_in=BrowserSignIn(account="GitHub"),
         cloud=CloudSupport(
             login="kept",
-            browser_sign_in=False,
+            # Its device sign-in runs in the box's controller and ends in the
+            # token, given and kept in the agents' environment as a pasted
+            # one is.
+            browser_sign_in=True,
+            browser_sign_in_login="api-key",
             login_kinds=("api-key",),
-            # GitHub's Copilot allowlist, less its browser sign-in: its API,
-            # each plan's API host, and GitHub's API for the token's user.
+            # GitHub's Copilot allowlist: its API, each plan's API host, and
+            # GitHub's API for the token's user; and github.com for the device
+            # sign-in, which only the controller's login reaches on a split
+            # box (the hosted egress lists' `provider-copilot-sign-in`).
             egress_hosts=(
+                "github.com",
                 "api.github.com",
                 "api.githubcopilot.com",
                 "api.individual.githubcopilot.com",
@@ -717,13 +744,21 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
             providers=("openai", "anthropic"), model="optional", base_url=True
         ),
         cloud=CloudSupport(
-            login="gateway",
-            browser_sign_in=False,
+            # Its subscription sign-in (Qwen OAuth for a Plus or Pro plan,
+            # through `qwen serve` in the box's controller) is kept in the
+            # agents' home, where its CLI renews it itself; a model provider's
+            # key is fronted by the gateway. Box only: a machine of the
+            # person's own signs in in Qwen itself.
+            login="kept",
+            browser_sign_in=True,
             login_kinds=("model-key",),
+            login_modes=(("model-key", "gateway"),),
             # The gateway holds the person's model provider key, and the CLI
             # gets the gateway as that provider's endpoint and an opaque
             # token. Not Vertex AI (see Pi's). Bedrock's regional hosts are on
-            # the same `ai-providers` part.
+            # the same `ai-providers` part. On the kept subscription the
+            # agents' CLI calls Qwen itself: its sign-in and renewal host and
+            # its API (the hosted egress lists' `provider-qwen`).
             egress_hosts=(
                 "api.anthropic.com",
                 "api.openai.com",
@@ -731,6 +766,8 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
                 "api.x.ai",
                 "openrouter.ai",
                 "api.groq.com",
+                "auth.qwen.ai",
+                "api.qwen.ai",
             ),
             model_providers=(
                 "anthropic",
@@ -1006,7 +1043,11 @@ def _with_flagged_logins(
             if cloud is None
             else replace(
                 cloud,
-                login_kinds=tuple(k for k in cloud.login_kinds if k not in kinds),
+                login_kinds=tuple(
+                    k
+                    for k in cloud.login_kinds
+                    if k not in kinds and k not in cloud.flagged_login_kinds
+                ),
                 model_providers=(),
             )
         ),
@@ -1089,14 +1130,16 @@ def browser_sign_in_offered(provider_id: str, cloud: bool) -> bool:
 def kept_on_box(provider_id: str) -> bool:
     """Whether a box keeps `provider_id`'s browser sign-in itself, in its
     agents' home, rather than being given it through Switch: a `kept`
-    provider a box signs in through a browser. A kept provider signed in only
-    with a given key is withdrawn like any given login. Raises UnknownProvider
+    provider a box signs in through a browser that keeps files. A kept
+    provider signed in with a given key, typed or from its browser sign-in
+    (`browser_sign_in_login`), is withdrawn like any given login. Raises UnknownProvider
     for a provider Switch does not run."""
     provider = agent_provider(provider_id)
     return (
         provider.cloud is not None
         and provider.cloud.login == "kept"
         and provider.cloud.browser_sign_in
+        and provider.cloud.browser_sign_in_login is None
     )
 
 
