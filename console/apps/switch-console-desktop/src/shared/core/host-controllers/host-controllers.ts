@@ -35,7 +35,7 @@ export type HostControllerReason = (typeof HOST_CONTROLLER_REASONS)[number];
  */
 export type HostControllerRuns =
   | { kind: 'standard'; installedVersion: string }
-  | { kind: 'console'; reason: HostControllerReason };
+  | { kind: 'console'; reason: HostControllerReason; detail?: string | null };
 
 /** What the server offers to install on an SSH host, and whether this Console is a development build. */
 export type HostControllerSetupOffer = {

@@ -31,7 +31,11 @@ export function hostControllerView(
   badge: { label: string; tone: 'ok' | 'warning' } | null;
 } {
   if (runs.kind === 'console')
-    return { title: 'This Console’s controller', lines: [REASONS[runs.reason]], badge: null };
+    return {
+      title: 'This Console’s controller',
+      lines: [REASONS[runs.reason], ...(runs.detail ? [runs.detail] : [])],
+      badge: null,
+    };
   const running = machine?.version ?? null;
   const release = machine?.release ?? null;
   // Each version at most once: the server's release only when it differs

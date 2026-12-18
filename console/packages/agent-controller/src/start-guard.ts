@@ -331,7 +331,31 @@ export type StartGuardDeps = {
   bootId: () => Promise<string | null>;
   log: Logger;
   now: () => number;
+  /** Waits between looks at the guard unit after starting it. */
+  sleep?: (ms: number) => Promise<void>;
 };
+
+/** How long a guard unit just started may take to come up before the switch is called off. */
+export const GUARD_START_WAIT_MS = 5_000;
+const GUARD_START_POLL_MS = 250;
+
+/**
+ * Waits until the guard unit runs (`active`, or `activating` on its way),
+ * for up to `GUARD_START_WAIT_MS`: `restart --no-block` only queues the job.
+ * Throws when it failed or never came up, so the switch doesn't happen
+ * unguarded.
+ */
+async function waitForGuardUnit(deps: StartGuardDeps, guard: string): Promise<void> {
+  const sleep = deps.sleep ?? ((ms: number) => new Promise((done) => setTimeout(done, ms)));
+  let state = '';
+  for (let waited = 0; ; waited += GUARD_START_POLL_MS) {
+    state = (await readUnitState(deps.systemctl, guard)).active;
+    if (state === 'active' || state === 'activating') return;
+    if (state === 'failed' || waited >= GUARD_START_WAIT_MS) break;
+    await sleep(GUARD_START_POLL_MS);
+  }
+  throw new Error(`The start guard unit ${guard} did not start (it is ${state || 'unknown'}).`);
+}
 
 async function removeGuardUnit(
   deps: { unitDir: string; systemctl: UserSystemctl },
@@ -401,6 +425,7 @@ export function systemdStartGuard(deps: StartGuardDeps): StartGuard {
         // Restart, not start: a guard still running for an earlier attempt
         // must give way to one for this attempt.
         await deps.systemctl(['restart', '--no-block', `${guard}.service`]);
+        await waitForGuardUnit(deps, `${guard}.service`);
       } catch (error) {
         await this.disarm();
         throw error;

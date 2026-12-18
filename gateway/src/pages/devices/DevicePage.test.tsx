@@ -181,6 +181,21 @@ describe("DevicePage", () => {
     expect(calls.some((call) => call.method === "DELETE" && call.path === "/management/controllers/grace-laptop")).toBe(true);
   });
 
+  it("tells an admin why someone else's device is on another release line, not only in a hover", async () => {
+    signedInAs("admin");
+    serve([
+      {
+        ...THEIRS,
+        updated_by_console: false,
+        version: "0.33.4-dev.997.g84b768d",
+        release_withheld: { reason: "different_line", named: "0.33.4", running: "0.33.4-dev.997.g84b768d" },
+      },
+    ]);
+    renderAt("grace-laptop");
+    expect(await screen.findByText("Different release line")).toBeTruthy();
+    expect(screen.getByText(/runs a development build \(0\.33\.4-dev\.997\.g84b768d\)/)).toBeTruthy();
+  });
+
   it("stops your cloud device from its page", async () => {
     signedInAs("member");
     const calls = serve(

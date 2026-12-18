@@ -631,7 +631,7 @@ describe.skipIf(process.platform === 'win32')('arming', () => {
 
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  function guard(mainPid: number) {
+  function guard(mainPid: number, guardStates: string[] = ['active']) {
     const calls: string[] = [];
     const store = ControllerStore.open(database);
     const armed = systemdStartGuard({
@@ -646,6 +646,8 @@ describe.skipIf(process.platform === 'win32')('arming', () => {
       snapshot: (path) => store.snapshotTo(path),
       quickCheck: storeQuickCheck,
       systemctl: async (args) => {
+        if (args[0] === 'show' && args[1]?.endsWith('-start-guard.service'))
+          return `ActiveState=${guardStates.length > 1 ? guardStates.shift() : guardStates[0]}\n`;
         if (args[0] === 'show') return `MainPID=${mainPid}\nNRestarts=5\n`;
         calls.push(args.join(' '));
         return '';
@@ -653,6 +655,7 @@ describe.skipIf(process.platform === 'win32')('arming', () => {
       bootId: async () => 'boot-1',
       log: silentLogger,
       now: () => 1_000,
+      sleep: async () => {},
     });
     return { armed, calls, close: () => store.close() };
   }
@@ -708,5 +711,23 @@ describe.skipIf(process.platform === 'win32')('arming', () => {
     expect(calls).toEqual([]);
     expect(existsSync(pendingUpdatePath(releasesDir))).toBe(false);
     expect(existsSync(unitFile())).toBe(false);
+  });
+
+  it('switches only once the guard unit runs, and calls it off when the unit failed or never came up', async () => {
+    const slow = guard(42, ['inactive', 'activating']);
+    expect(await slow.armed.arm(release)).toBe(true);
+    slow.close();
+    await guard(42).armed.disarm();
+
+    for (const states of [['failed'], ['inactive']]) {
+      const { armed, calls, close } = guard(42, states);
+      await expect(armed.arm(release)).rejects.toThrow(/did not start/);
+      close();
+      expect(existsSync(pendingUpdatePath(releasesDir))).toBe(false);
+      expect(existsSync(unitFile())).toBe(false);
+      expect(calls).toContain(
+        'disable --now --no-block switch-agent-controller-abc-start-guard.service'
+      );
+    }
   });
 });

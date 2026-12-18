@@ -173,7 +173,7 @@ export function DeviceDetails({
           />
         </div>
       )}
-      {!removed && updatesItself(machine) && (
+      {!removed && (updatesItself(machine) || machine.releaseWithheld) && (
         <ControllerUpdatesCard machine={machine} words={host.words} Notice={Notice} />
       )}
       {machine.cloud && !removed && cloudMachine}
@@ -402,8 +402,10 @@ function ControllerUpdatesCard({
       subtitle="Updates automatically to the controller release named by this Switch server once no sessions are running."
     >
       <div className="flex flex-col gap-3 text-[13px]">
-        {updates.noRelease ? (
-          <p className="text-[var(--fg-dim)]">This server names no controller release.</p>
+        {updates.noRelease || updates.unreadable ? (
+          <p className="text-[var(--fg-dim)]">
+            {updates.unreadable ?? 'This server names no controller release.'}
+          </p>
         ) : (
           <dl className="flex flex-wrap gap-x-8 gap-y-1">
             <div className="flex gap-2">

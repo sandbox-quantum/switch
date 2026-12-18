@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { MovedAgentsHereError } from '@shared/core/agent-migration/agent-migration';
+import type { PlacedManagedAgent } from '@shared/core/embedded-controller/embedded-controller';
 import type { HostControllerStateEvent } from '@shared/core/host-controllers/host-controllers';
 import {
   type ConsoleHostRecord,
@@ -978,7 +979,7 @@ describe('the device row', () => {
 });
 
 describe('a leftover controller beside a standard one', () => {
-  it('is listed on the host and turned off alone, leaving the standard controller as it is', async () => {
+  it('is listed on the host and turned off alone, leaving the standard controller as it is, and refused while agents run on it', async () => {
     release = RELEASE;
     host.enroll = { ok: true, controllerId: 'controller-7', dataDir: PLACED };
     const service = new HostControllerService(deps());
@@ -1004,10 +1005,24 @@ describe('a leftover controller beside a standard one', () => {
     });
 
     const revoked: string[] = [];
+    const notesHelper: PlacedManagedAgent = {
+      agentId: 'agent-1',
+      name: 'notes-helper',
+      displayName: null,
+      provider: 'claude',
+      desiredState: 'running',
+      actual: null,
+    };
+    let agentsOnIt = [notesHelper];
     const removing = new HostControllerService({
       ...deps(),
       management: {
         ...deps().management,
+        read: async (_workspaceId, controllerId) => ({
+          kind: 'ok',
+          controller: { state: 'online', lastSeenAt: null },
+          agents: controllerId === 'controller-old' ? agentsOnIt : [],
+        }),
         revoke: async (_workspaceId, controllerId) => {
           revoked.push(controllerId);
           return 'revoked';
@@ -1015,6 +1030,12 @@ describe('a leftover controller beside a standard one', () => {
       },
     });
     calls = [];
+    // Agents an older Console moved there run on it: refused, nothing touched.
+    await expect(removing.removeLeftover(HOST, SERVER)).rejects.toThrow(/runs notes-helper/);
+    expect(revoked).toEqual([]);
+    expect(calls).toEqual([]);
+
+    agentsOnIt = [];
     await removing.removeLeftover(HOST, SERVER);
     expect(revoked).toEqual(['controller-old']);
     expect(calls).toEqual(['stop', 'forget console']);
@@ -1028,7 +1049,7 @@ describe('a leftover controller beside a standard one', () => {
   });
 });
 
-describe('the standard install, at the edges review found', () => {
+describe('the standard install, when a step fails or races another', () => {
   beforeEach(() => {
     release = RELEASE;
     host.enroll = { ok: true, controllerId: 'controller-7', dataDir: PLACED };
@@ -1263,7 +1284,12 @@ describe('a standard install that fails after enrolling, and whose clean-up fail
       reason: 'install_failed',
     });
     const overview = await service.overview(HOST, SERVER, WORKSPACE);
-    expect(overview.runs).toEqual({ kind: 'console', reason: 'install_failed' });
+    // The fallback says why the standard install failed, not only that it did.
+    expect(overview.runs).toEqual({
+      kind: 'console',
+      reason: 'install_failed',
+      detail: 'The service could not be installed: Connection reset by peer',
+    });
     expect(overview.cleanup?.reason).toContain('Switch could not remove it');
 
     revokeOutcome = 'revoked';
@@ -1296,6 +1322,32 @@ describe('a standard install that fails after enrolling, and whose clean-up fail
     expect(calls).toContain('standard-stop');
     expect(pending()).toBeUndefined();
     expect(records.size).toBe(0);
+  });
+
+  it('installs no second controller while the failed one may still run: neither revoked nor removed from the host', async () => {
+    revokeOutcome = new Error('Switch is unreachable');
+    let hostDown = true;
+    const service = failingInstall({
+      stop: () => {
+        if (hostDown) throw new Error('Connection refused');
+      },
+    });
+    await expect(service.enable(HOST, SERVER, WORKSPACE)).rejects.toThrow(/may still run there/);
+    expect(pending()?.cleanup).toMatchObject({ revoked: false, hostCleaned: false });
+    expect(records.size).toBe(0);
+    expect(calls).not.toContain('start');
+
+    // Once either is done, turning it on again proceeds.
+    hostDown = false;
+    revokeOutcome = 'revoked';
+    host.enroll = { ok: true, controllerId: 'controller-9', dataDir: PLACED };
+    host.installService = { ok: true, unit: UNIT };
+    await service.enable(HOST, SERVER, WORKSPACE);
+    expect(pending()).toBeUndefined();
+    expect(records.get(`${HOST}|${SERVER}`)).toMatchObject({
+      kind: 'standard',
+      controllerId: 'controller-9',
+    });
   });
 
   /** The timed retry waiting to run: there is only ever one per failed install. */

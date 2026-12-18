@@ -447,7 +447,9 @@ const packagesInUse = (base) => {
  */
 export const STANDARD_STOP_SCRIPT = String.raw`${EXPAND}${PACKAGES_IN_USE}
 const o = JSON.parse(process.argv[1]);
-const units = path.join(os.homedir(), '.config', 'systemd', 'user');
+// Where install-service wrote the units, as the controller works it out.
+const config = process.env.XDG_CONFIG_HOME;
+const units = path.join(config && path.isAbsolute(config) ? config : path.join(os.homedir(), '.config'), 'systemd', 'user');
 if (o.unit) for (const unit of [o.unit + '-start-guard.service', o.unit + '.service']) {
   try { cp.execFileSync('systemctl', ['--user', 'disable', '--now', unit], { stdio: 'ignore' }); } catch (e) {}
   fs.rmSync(path.join(units, unit), { force: true });

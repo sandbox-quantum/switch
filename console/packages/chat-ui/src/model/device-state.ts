@@ -1,6 +1,7 @@
 import type { DeviceDetail, DeviceNotice, DeviceWords, PlacedAgents } from '../contracts/devices';
 import type { Tone } from '../primitives/tone-pill';
 import { MACHINE_REST_BADGE } from './cloud-machine-state';
+import { releaseLine } from './release-line';
 
 /** What a self-updating device's Controller updates card shows (`controllerUpdates`). */
 export type ControllerUpdates = {
@@ -16,6 +17,8 @@ export type ControllerUpdates = {
   withheld: string | null;
   /** Switch names no release at all. */
   noRelease: boolean;
+  /** Why it can't be placed against a release: its controller version couldn't be read. */
+  unreadable: string | null;
 };
 
 /** Whether the device updates itself, and so gets the Controller updates card: not a Switch Cloud box. */
@@ -119,7 +122,9 @@ export function deviceState(words: DeviceWords) {
               ? withheldText(machine.releaseWithheld)
               : machine.kind === 'console' || machine.updatedBy === 'console'
                 ? 'Updates with Switch Console, which runs it.'
-                : `Switch names no controller release for this ${words.machineWord}.`,
+                : releaseLine(machine.version) === null
+                  ? unreadableText(machine.version)
+                  : `Switch names no controller release for this ${words.machineWord}.`,
         badge: null,
       };
     const names = `Runs ${machine.version ?? 'an unknown version'}; Switch names ${release.wanted}.`;
@@ -194,13 +199,27 @@ export function deviceState(words: DeviceWords) {
           ? (update.problem ?? 'It installed it; restart it to run it.')
           : null,
       withheld: machine.releaseWithheld ? withheldText(machine.releaseWithheld) : null,
-      noRelease: release === null && machine.releaseWithheld === null,
+      noRelease:
+        release === null &&
+        machine.releaseWithheld === null &&
+        releaseLine(machine.version) !== null,
+      unreadable:
+        release === null &&
+        machine.releaseWithheld === null &&
+        releaseLine(machine.version) === null
+          ? unreadableText(machine.version)
+          : null,
     };
   }
 
-  /** Why Switch names a release on the other line to no device of it (plan 2.6). */
+  /** A version Switch couldn't read: it then names it nothing, whatever release it has. */
+  function unreadableText(version: string | null): string {
+    return `This ${words.machineWord}'s controller version couldn't be read (${version === null ? 'it reported none' : `it reported "${version}"`}), so Switch can't tell whether it runs the release Switch names.`;
+  }
+
+  /** Why Switch names a device no release on the other line from the one it runs. */
   function withheldText(withheld: { named: string; running: string }): string {
-    const dev = withheld.running.includes('-');
+    const dev = releaseLine(withheld.running) === 'prerelease';
     return dev
       ? `This ${words.machineWord} runs a development build (${withheld.running}). This server offers ${withheld.named}, a stable release, so it doesn't update this ${words.machineWord}. To move it, install the server's release on that ${words.machineWord}.`
       : `This ${words.machineWord} runs a stable release (${withheld.running}). This server offers ${withheld.named}, a development build, so it doesn't update this ${words.machineWord}. To move it, install the server's release on that ${words.machineWord}.`;

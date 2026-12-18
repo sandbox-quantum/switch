@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents-key';
 import { describeFailure } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
+import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import type { MachineDetail } from '@shared/core/managed-agents/managed-agents';
 import { hostControllerView } from './host-controller-view';
 
@@ -33,6 +34,7 @@ export function HostControllerCard({
     queryKey: key,
     queryFn: () => rpc.hostControllers.getOverview({ sshHost, serverId, workspaceId }),
   });
+  const showConfirm = useShowModal('confirmActionModal');
   const [removing, setRemoving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const runs = overview.data?.runs;
@@ -98,7 +100,15 @@ export function HostControllerCard({
               variant="outline"
               className="w-fit"
               disabled={removing}
-              onClick={() => void removeLeftover()}
+              onClick={() =>
+                showConfirm({
+                  title: `Turn off ${leftover.name}?`,
+                  description:
+                    'Console removes this controller from Switch and from the host, with its folder. The standard controller is not touched. It is refused while agents run on it.',
+                  confirmLabel: 'Turn it off',
+                  onSuccess: () => void removeLeftover(),
+                })
+              }
             >
               {removing ? 'Turning off…' : 'Turn it off'}
             </Button>

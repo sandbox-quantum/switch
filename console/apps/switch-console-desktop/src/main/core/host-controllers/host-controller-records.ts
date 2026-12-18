@@ -26,6 +26,7 @@ const consoleRecordSchema = z.object({
   // Optional: a Console from before the standard install neither writes nor
   // needs it, and drops it on read.
   reason: z.enum(HOST_CONTROLLER_REASONS).optional(),
+  reasonDetail: z.string().optional(),
 });
 
 const standardRecordSchema = z.object({
@@ -40,7 +41,14 @@ const standardRecordSchema = z.object({
   node: z.string().min(1),
   installedVersion: z.string().min(1),
   enrolledAt: z.string(),
-  cleanup: z.object({ reason: z.string(), revoked: z.boolean(), at: z.string() }).optional(),
+  cleanup: z
+    .object({
+      reason: z.string(),
+      revoked: z.boolean(),
+      hostCleaned: z.boolean().optional(),
+      at: z.string(),
+    })
+    .optional(),
 });
 
 async function writeAtomic(path: string, body: string): Promise<void> {

@@ -62,6 +62,8 @@ export type ConsoleHostRecord = {
   enrolledAt: string;
   /** Why the host runs this Console's controller; absent on one set up before the standard install existed. */
   reason?: HostControllerReason;
+  /** What went wrong, for `install_failed`: the error the standard install ended with. */
+  reasonDetail?: string;
 };
 
 /**
@@ -92,7 +94,7 @@ export type StandardHostRecord = {
    * or on the host. Such a record is not the host's controller (`get` and
    * `all` leave it out) and is kept only to finish the clean-up from.
    */
-  cleanup?: { reason: string; revoked: boolean; at: string };
+  cleanup?: { reason: string; revoked: boolean; hostCleaned?: boolean; at: string };
 };
 
 /** The release a server names for the standard install. */
@@ -323,6 +325,19 @@ export class HostControllerService {
     await this.exclusive(sshHost, serverId, async () => {
       const leftover = await this.deps.records.leftover(sshHost, serverId);
       if (!leftover) return;
+      // Its agents are the ones an older Console moved there; turning it off
+      // would stop them and wipe their folders. Asked of Switch by its own
+      // device, since the moved-agents list is keyed by host and server.
+      const remote = await this.deps.management.read(leftover.workspaceId, leftover.controllerId);
+      if (remote.kind === 'error')
+        throw new Error(
+          `Switch could not be asked which agents run on it, so it was left on: ${remote.message}`
+        );
+      if (remote.kind === 'ok' && remote.agents.length)
+        throw new MovedAgentsHereError(
+          `This Console’s controller on ${sshHost} runs ${remote.agents.map((agent) => agent.name).join(', ')}. Delete or move those agents before turning it off.`,
+          remote.agents.map((agent) => agent.name)
+        );
       this.setPhase(sshHost, serverId, { kind: 'removing' });
       await this.deps.management.revoke(leftover.workspaceId, leftover.controllerId);
       const shell = await this.deps.shell(sshHost);
@@ -446,8 +461,10 @@ export class HostControllerService {
       try {
         // A failed standard install's record holds the place a new one would
         // take: finish its clean-up first, and while it can't be finished,
-        // install this Console's controller instead.
+        // install this Console's controller instead, unless the old one may
+        // still run there (below).
         const cleaned = await this.finishCleanup(sshHost, serverId, shell, { force: false });
+        await this.refuseBesidePending(sshHost, serverId);
         const { prepared, bundle } = await this.deploy(shell, sshHost, serverId);
         let reason =
           options.reason ??
@@ -457,7 +474,11 @@ export class HostControllerService {
             release,
             prepared
           );
-        if (reason === null && release && !cleaned) reason = 'install_failed';
+        let detail: string | null = null;
+        if (reason === null && release && !cleaned) {
+          reason = 'install_failed';
+          detail = 'An earlier failed install here is still being cleaned up.';
+        }
         if (reason === null && release) {
           try {
             await this.enableStandard(
@@ -474,6 +495,8 @@ export class HostControllerService {
               { sshHost, serverId, error: message(error) }
             );
             reason = 'install_failed';
+            detail = message(error);
+            await this.refuseBesidePending(sshHost, serverId);
           }
         }
         await this.enableCarried(
@@ -481,7 +504,8 @@ export class HostControllerService {
           { sshHost, serverId, workspaceId, server },
           prepared,
           bundle,
-          reason ?? 'no_release'
+          reason ?? 'no_release',
+          detail
         );
       } finally {
         shell.close();
@@ -495,7 +519,8 @@ export class HostControllerService {
     target: { sshHost: string; serverId: string; workspaceId: string; server: string },
     prepared: PrepareResult,
     bundle: string,
-    reason: HostControllerReason
+    reason: HostControllerReason,
+    detail: string | null = null
   ): Promise<void> {
     const { sshHost, serverId, workspaceId, server } = target;
     let enrolled: ConsoleHostRecord | null = null;
@@ -534,6 +559,7 @@ export class HostControllerService {
         path: prepared.path,
         enrolledAt: new Date(this.deps.now()).toISOString(),
         reason,
+        ...(detail ? { reasonDetail: detail.slice(0, 1000) } : {}),
       };
       await this.deps.records.set(enrolled);
       this.setPhase(sshHost, serverId, { kind: 'installing', step: 'Starting the controller…' });
@@ -552,7 +578,7 @@ export class HostControllerService {
   }
 
   /**
-   * The standard install (plan steps 5 to 8): the release into
+   * The standard install: the release into
    * `<base>/package-<version>`, `enroll` and `install-service` from it, then
    * a check that it runs and Switch sees it online. Anything that fails after
    * enrolling is revoked and removed before this throws.
@@ -696,7 +722,7 @@ export class HostControllerService {
     }
   }
 
-  /** Plan step 8: the unit runs and Switch sees the device online, within a minute. */
+  /** Checks the install took: the unit runs and Switch sees the device online, within a minute. */
   private async waitUntilUp(record: StandardHostRecord): Promise<void> {
     const until = this.deps.now() + STANDARD_START_TIMEOUT_MS;
     for (;;) {
@@ -905,6 +931,22 @@ export class HostControllerService {
   }
 
   /**
+   * Refuses to set this Console's controller up beside a failed install that
+   * may still run: one neither revoked in Switch nor removed from the host.
+   * Revoked, it stops by itself; removed, it is gone. Until one of those is
+   * done, a second controller there could run the same agents.
+   */
+  private async refuseBesidePending(sshHost: string, serverId: string): Promise<void> {
+    const pending = (await this.deps.records.pending(sshHost)).find(
+      (record) => record.serverId === serverId
+    );
+    if (pending?.cleanup && !pending.cleanup.revoked && !pending.cleanup.hostCleaned)
+      throw new Error(
+        `A failed install on ${sshHost} could not be removed from Switch or from the host, so it may still run there: ${pending.cleanup.reason} Console tries again by itself; turn the host on again once it is cleaned up.`
+      );
+  }
+
+  /**
    * At Console start: finishes the clean-up of every standard install that
    * failed and couldn't be cleaned up then. One that still can't be is kept
    * for the next try.
@@ -1047,7 +1089,12 @@ export class HostControllerService {
     }
     await this.deps.records.set({
       ...record,
-      cleanup: { reason: problems.join(' '), revoked, at: new Date(this.deps.now()).toISOString() },
+      cleanup: {
+        reason: problems.join(' '),
+        revoked,
+        hostCleaned: hostClean,
+        at: new Date(this.deps.now()).toISOString(),
+      },
     });
     this.deps.log.error('A failed install on an SSH host is still being cleaned up', {
       sshHost,
@@ -1285,7 +1332,11 @@ function standardCli(dataDir: string): string {
 function runsOf(record: HostControllerRecord): HostControllerRuns {
   return record.kind === 'standard'
     ? { kind: 'standard', installedVersion: record.installedVersion }
-    : { kind: 'console', reason: record.reason ?? 'installed_before' };
+    : {
+        kind: 'console',
+        reason: record.reason ?? 'installed_before',
+        ...(record.reasonDetail ? { detail: record.reasonDetail } : {}),
+      };
 }
 
 function enrollmentOf(record: HostControllerRecord): HostControllerEnrollment {

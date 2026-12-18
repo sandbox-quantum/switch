@@ -528,4 +528,22 @@ describe('a standard install on the host, while a controller is being installed'
     expect(existsSync(packageDir)).toBe(true);
     expect(existsSync(placed())).toBe(true);
   });
+
+  it('removes the units from XDG_CONFIG_HOME when the host sets it, as install-service wrote them', async () => {
+    const config = join(home, 'xdg-config');
+    const units = join(config, 'systemd', 'user');
+    mkdirSync(units, { recursive: true });
+    for (const name of [
+      'switch-agent-controller-1a2b3c4d',
+      'switch-agent-controller-1a2b3c4d-start-guard',
+    ])
+      writeFileSync(join(units, `${name}.service`), '[Unit]\n');
+    mkdirSync(placed(), { recursive: true });
+    await run(
+      STANDARD_STOP_SCRIPT,
+      { unit: 'switch-agent-controller-1a2b3c4d', dataDir: placed(), base: base(), wipe: true },
+      { PATH: stubSystemctl().path, XDG_CONFIG_HOME: config }
+    );
+    expect(readdirSync(units)).toEqual([]);
+  });
 });

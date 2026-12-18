@@ -227,6 +227,14 @@ describe('the controller and its release', () => {
     expect(updates.withheld).toBe(
       "This device runs a development build (0.33.4-dev.997.g84b768d). This server offers 0.33.4, a stable release, so it doesn't update this device. To move it, install the server's release on that device."
     );
-    expect(controllerUpdates(device({ ...online })).noRelease).toBe(true);
+    expect(controllerUpdates(device({ ...online, version: '0.33.4' })).noRelease).toBe(true);
+  });
+
+  it('says a version it couldn’t read couldn’t be read, rather than that Switch names no release', () => {
+    for (const version of [null, 'v0.33.4'])
+      expect(controllerUpdates(device({ ...online, version }))).toMatchObject({
+        noRelease: false,
+        unreadable: expect.stringContaining("controller version couldn't be read"),
+      });
   });
 });
