@@ -75,6 +75,11 @@ spec:
           - path: /messaging
             pathType: Prefix
             backend: { service: { name: RELEASE-switch-core, port: { number: 8000 } } }
+          # Plugins telling Switch one of their items changed. Needed only if
+          # you register plugins; each signs its notices with its own secret.
+          - path: /plugins
+            pathType: Prefix
+            backend: { service: { name: RELEASE-switch-core, port: { number: 8000 } } }
           - path: /health
             pathType: Prefix
             backend: { service: { name: RELEASE-switch-core, port: { number: 8000 } } }

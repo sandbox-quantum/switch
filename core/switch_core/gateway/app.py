@@ -102,9 +102,12 @@ from switch_core.gateway.origin_check import (
 )
 from switch_core.gateway.ownership import router as ownership_router
 from switch_core.gateway.packages import router as packages_router
+from switch_core.gateway.plugins import plugin_error_response
+from switch_core.gateway.plugins import router as plugins_router
 from switch_core.gateway.providers import router as providers_router
 from switch_core.gateway.references import router as references_router
 from switch_core.gateway.room_groups import router as room_groups_router
+from switch_core.gateway.room_items import router as room_items_router
 from switch_core.gateway.room_links import router as room_links_router
 from switch_core.gateway.room_schedules import router as room_schedules_router
 from switch_core.gateway.rooms import auto_route_router as room_auto_route_router
@@ -133,6 +136,7 @@ from switch_core.gateway.workspace_services import (
 )
 from switch_core.keys import Purpose
 from switch_core.organization_directory import OrganizationDirectory
+from switch_core.plugins.manifest import PluginError
 from switch_core.providers.hosted import (
     load_hosted_settings,
     log_operator_overlaps,
@@ -356,6 +360,7 @@ def create_gateway_app(
     app.add_exception_handler(RequestValidationError, validation_error_response)
     app.add_exception_handler(SessionError, session_error_response)
     app.add_exception_handler(ChatError, chat_error_response)
+    app.add_exception_handler(PluginError, plugin_error_response)
 
     async def _skill_storage_unavailable_response(
         _request: Request, _exc: Exception
@@ -389,6 +394,8 @@ def create_gateway_app(
     app.include_router(moderation_router, tags=["moderation"])
     app.include_router(changes_router, tags=["changes"])
     app.include_router(chats_router, prefix="/chats", tags=["chats"])
+    app.include_router(room_items_router, prefix="/chats", tags=["chats"])
+    app.include_router(plugins_router, prefix="/plugins", tags=["plugins"])
     app.include_router(room_groups_router, prefix="/room-groups", tags=["room-groups"])
     app.include_router(agents_router, prefix="/agents", tags=["agents"])
     app.include_router(

@@ -455,4 +455,5 @@ def _protocol_for(
             }
         ),
         list_room_roles=_returning([]),
+        list_room_items=_returning({"items": [], "item_types": []}),
     )

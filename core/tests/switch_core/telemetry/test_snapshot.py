@@ -589,6 +589,7 @@ NOT_SPOKEN = frozenset(
         "com.switch.report.tool_call",  # measurements of a run
         "com.switch.report.llm_call",
         "com.switch.agent.runtime_state",  # presence; never stored
+        "com.switch.item",  # a change to one of the room's items
     }
 )
 

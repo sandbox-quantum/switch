@@ -132,6 +132,7 @@ from switch_core.db.stores.agent_runtime_state_store import (
 )
 from switch_core.db.stores.budget_store import BudgetStore
 from switch_core.db.stores.message_store import MessageStore
+from switch_core.db.stores.plugin_store import RoomItemStore
 from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_schedule_store import RoomScheduleStore
@@ -153,6 +154,7 @@ from switch_core.events import (
 )
 from switch_core.messages.recorded_types import MEMBERSHIP_EVENT_TYPE
 from switch_core.platform_access import administers_on_record
+from switch_core.plugins.items import agent_item, agent_item_types, issue_pass
 from switch_core.quotas import UNLIMITED, CreationQuotas, require_agent_room
 from switch_core.room_invites import (
     require_agent_may_add_to_new_room,
@@ -247,6 +249,8 @@ if TYPE_CHECKING:
     from switch_core.session_activity.outcomes import ApprovalOutcomes
 
 logger = logging.getLogger(__name__)
+
+_ROOM_ITEMS = RoomItemStore()
 
 LIST_ALL_ROOMS_MAX = 500
 
@@ -4505,6 +4509,43 @@ class AgentCore:
             result.append(entry)
         return result
 
+    async def list_room_items(self, agent_id: str, room_id: str) -> dict[str, Any]:
+        """The room's items and, for each plugin and type among them, its
+        instructions and accesses. Raises PermissionError unless the agent
+        is in the room."""
+        await self.require_room_member(agent_id, room_id)
+        async with self._bound_session() as session:
+            pairs = await _ROOM_ITEMS.list_for_room(session, room_id)
+        return {
+            "items": [agent_item(item, plugin) for item, plugin in pairs],
+            "item_types": agent_item_types(pairs),
+        }
+
+    async def get_item_pass(
+        self, agent_id: str, item_id: str, access: str
+    ) -> dict[str, Any]:
+        """A pass to the item for the agent, which must be in the item's
+        room, for an access the item's type lists."""
+        async with self._bound_session() as session:
+            found = await _ROOM_ITEMS.get(session, item_id)
+        if found is None:
+            raise ValueError(f"There is no item {item_id!r}.")
+        item, plugin = found
+        await self.require_room_member(agent_id, item.room_id)
+        issued = issue_pass(
+            self.config.keyring,
+            item,
+            plugin,
+            access=access,
+            subject=agent_id,
+            subject_kind="agent",
+        )
+        return {
+            "pass": issued.token,
+            "url": issued.url,
+            "expires_at": issued.expires_at.isoformat(),
+        }
+
     async def list_room_roles(
         self, agent_id: str, room_id: str
     ) -> list[dict[str, Any]]:
@@ -5475,6 +5516,7 @@ class AgentCore:
 
         statuses = await self.get_agent_statuses_by_ids(room_id, agent_ids)
         roles = await self.list_room_roles(agent_id, room_id)
+        items = await self.list_room_items(agent_id, room_id)
         agent_names = [id_to_name[aid] for aid in agent_ids if aid in id_to_name]
         aliases = {
             id_to_name[aid]: alias
@@ -5519,6 +5561,8 @@ class AgentCore:
             },
             roles=roles,
             archived=room.archived_at is not None,
+            items=items["items"],
+            item_types=items["item_types"],
         )
 
     async def _set_room_alias(

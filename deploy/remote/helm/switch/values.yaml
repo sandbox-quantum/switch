@@ -77,6 +77,9 @@ ingress:
     - /oauth
     - /.well-known
     - /messaging
+    # Plugins telling Switch one of their items changed, signed with the
+    # secret each shares with Switch.
+    - /plugins
     - /health
   # Path prefixes served by the Teams bridge listener rather than the FastAPI
   # app, because that listener is a separate HTTP server on its own port. Used

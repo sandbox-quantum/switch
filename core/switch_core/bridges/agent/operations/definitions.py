@@ -302,10 +302,12 @@ async def connect_to_room(
     Returns:
         {agent_id, room_id, name, description, participants, instructions,
          reference_types, references, documents, packages, linked_rooms,
-         roles, room_kind, warning}.
+         roles, room_kind, items, item_types, warning}.
         `room_kind` is the client app the room is for (a lowercase slug), or
         null for an ordinary room: pass it to `create_room` for a room in
         that app.
+        `items` and `item_types` are the room's items, kept by plugins, as
+        `list_room_items` returns them.
         `warning` is normally null. It is set when connecting took the room off
         another live session of this same agent — only one session of an agent
         may act in a room, so that session was disconnected from it to let this
@@ -360,6 +362,7 @@ async def connect_to_room(
         protocol, agent_id, resources["linked_rooms"]
     )
     roles = await protocol.list_room_roles(agent_id, room.id)
+    items = await protocol.list_room_items(agent_id, room.id)
 
     key = session_key()
     if not key:
@@ -448,6 +451,8 @@ async def connect_to_room(
         "linked_rooms": linked_rooms,
         "roles": roles,
         "room_kind": room.room_kind,
+        "items": items["items"],
+        "item_types": items["item_types"],
         "warning": _eviction_warning(
             room.id, displaced_session_id, evicted_connection_id
         ),
@@ -546,6 +551,60 @@ async def list_references() -> dict[str, Any]:
     protocol = get_protocol()
     await protocol.require_room_member(agent_id, room_id)
     return await protocol.list_room_resources(agent_id, room_id)
+
+
+@operation
+async def list_room_items(room_id: str | None = None) -> dict[str, Any]:
+    """List the items in a room: content kept by plugins, outside services
+    that each own a type of item (a design, a dataset, ...). Switch holds only
+    a pointer to each item, a short summary and its revision; the content
+    itself lives in the plugin, which you reach with a pass from
+    `get_item_pass`.
+
+    Args:
+        room_id: The Switch room id (UUID string). Omit for the room this
+            session is connected to. You must be in the room.
+
+    Returns:
+        {items, item_types}.
+        `items`: each `{item_id, plugin, type, ref, title, summary, revision,
+        updated_at}`. `plugin` is the plugin's slug, `type` the item's type,
+        `ref` the plugin's own id for the item, `summary` a small JSON object
+        the plugin keeps up to date, and `revision` goes up each time the
+        plugin reports a change.
+        `item_types`: for each plugin and type present in the room, `{plugin,
+        type, instructions, accesses}`. Read a type's `instructions` before
+        working with an item of it: they say how to use its plugin with a
+        pass. `accesses` are what a pass for it can grant (always `read` and
+        `write`).
+    """
+    agent_id = get_agent_id()
+    protocol = get_protocol()
+    resolved = room_id if room_id is not None else await require_connected_room()
+    return await protocol.list_room_items(agent_id, resolved)
+
+
+@operation
+async def get_item_pass(item_id: str, access: str) -> dict[str, Any]:
+    """Get a pass to one of a room's items, to hand to the plugin that keeps
+    it. You must be in the item's room; any participant of the room may have
+    a pass for any access the item's type lists.
+
+    Args:
+        item_id: The item's `item_id` from `list_room_items` (or the `items`
+            of `connect_to_room` / `get_room_detail`).
+        access: What the pass allows, one of the type's `accesses`: "read" to
+            look at the item, "write" to change it.
+
+    Returns:
+        {pass, url, expires_at}. `url` is the plugin's base address and
+        `pass` the token to present to it, as the item type's
+        `instructions` describe. The pass lasts five minutes (`expires_at`,
+        ISO 8601); ask for a new one rather than keeping it.
+    """
+    agent_id = get_agent_id()
+    protocol = get_protocol()
+    return await protocol.get_item_pass(agent_id, item_id, access)
 
 
 @operation
@@ -3083,7 +3142,9 @@ async def get_room_detail(room_id: str) -> dict[str, Any]:
         does everywhere is absent),
         roles (the room's assumable roles, mirroring list_roles: each entry has
         name, exclusive, instructions_preview, held_by (holder objects with
-        presence), and assumable_by_me)}.
+        presence), and assumable_by_me),
+        items and item_types (the room's items, kept by plugins, as
+        list_room_items returns them)}.
     """
     agent_id = get_agent_id()
     protocol = get_protocol()

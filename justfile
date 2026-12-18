@@ -363,6 +363,13 @@ design-store-test:
 seed-dev-roles:
     uv run --project core python scripts/seed_dev_roles.py
 
+# Register a plugin with the local Switch on :8000 as the .env's gateway admin,
+# from its manifest (see scripts/plugins/register.py), and print PLUGIN_ID,
+# PLUGIN_SLUG and PLUGIN_SECRET for the plugin's configuration. Needs `just up`
+# and `just run`. Pass --replace after the manifest to register it again.
+plugin-register manifest *args:
+    python3 scripts/plugins/register.py --switch http://127.0.0.1:8000 --email "$GATEWAY_ADMIN_EMAIL" --password "$GATEWAY_ADMIN_PASSWORD" --manifest {{ manifest }} {{ args }}
+
 # ── Standalone deployment (all-in-one Docker, no host toolchain) ──────────────
 # Repo users build from source: the build override re-adds the `build:` blocks
 # so images come from the working tree, not GHCR. All profiles are enabled to

@@ -258,6 +258,10 @@ class RoomDetailDescriptor(BaseModel):
     # with presence), and `assumable_by_me`.
     roles: list[dict[str, Any]] = []
     archived: bool = False
+    # The items plugins keep in the room (`plugins/`), and for each plugin and
+    # type among them its instructions and accesses, as `list_room_items`.
+    items: list[dict[str, Any]]
+    item_types: list[dict[str, Any]]
 
 
 EventType = Literal[

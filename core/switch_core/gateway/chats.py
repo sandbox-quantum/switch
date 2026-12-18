@@ -58,11 +58,13 @@ from switch_core.config import SwitchConfig
 from switch_core.content_disposition import untrusted_file_headers
 from switch_core.db.models import (
     AgentSessionActivityItem,
+    Message,
     Room,
     User,
     require_tenant_id,
 )
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.plugin_store import RoomItemStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.agent_sessions import ApprovalRequestView
 from switch_core.gateway.auth import (
@@ -80,6 +82,8 @@ from switch_core.gateway.paging import (
     next_cursor,
     say_next,
 )
+from switch_core.messages.recorded_types import ITEM_EVENT_TYPE
+from switch_core.plugins.views import RoomItemView
 from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.session_activity.listener import Change, RoomSubscription
 from switch_core.shielded import finish_shielded
@@ -110,6 +114,7 @@ _ACTIVITY_SENT_MAX = 10_000
 _RESYNC = object()
 _MEMBERSHIPS = object()
 MAX_PAGE = 200
+_ROOM_ITEMS = RoomItemStore()
 
 
 def get_chat_service(request: Request) -> ChatService:
@@ -1200,14 +1205,47 @@ async def _page(
     if room is None:
         # Deleted since its rows were read: the next pass untracks it.
         return Page(frames=(), last_seq=None, full=False)
+    frames: dict[int, bytes] = {
+        message.seq: _frame("message", message.model_dump(by_alias=True))
+        for message in await chat_messages(session, room, rows)
+    }
+    frames.update(await _item_frames(session, room_id, rows))
     return Page(
-        frames=tuple(
-            _frame("message", message.model_dump(by_alias=True))
-            for message in await chat_messages(session, room, rows)
-        ),
+        frames=tuple(frames[seq] for seq in sorted(frames)),
         last_seq=rows[-1].seq,
         full=len(rows) >= _CATCH_UP_PAGE,
     )
+
+
+async def _item_frames(
+    session: AsyncSession, room_id: str, rows: list[Message]
+) -> dict[int, bytes]:
+    """By `seq`, a frame for each item change among `rows`: `item` with the
+    item as it is now, or `item.removed` once it is gone from the room."""
+    changes = [row for row in rows if row.event_type == ITEM_EVENT_TYPE]
+    if not changes:
+        return {}
+    current = await _ROOM_ITEMS.get_by_ids(
+        session, list({str(row.content.get("item_id")) for row in changes})
+    )
+    frames: dict[int, bytes] = {}
+    for row in changes:
+        item_id = str(row.content.get("item_id"))
+        found = current.get(item_id)
+        if found is None or found[0].room_id != room_id:
+            frames[row.seq] = _frame(
+                "item.removed", {"roomId": room_id, "seq": row.seq, "itemId": item_id}
+            )
+        else:
+            frames[row.seq] = _frame(
+                "item",
+                {
+                    "roomId": room_id,
+                    "seq": row.seq,
+                    "item": RoomItemView.of(*found).model_dump(by_alias=True),
+                },
+            )
+    return frames
 
 
 async def chat_events(
@@ -1228,6 +1266,7 @@ async def chat_events(
     Catches every member room up from its cursor in `after`, says `ready`,
     then pushes as rooms move. A room the caller joined since is announced as
     `chat` and followed from its head; one that leaves the list is `chat.removed`.
+    A change to a room's items is `item` (or `item.removed`), never a message.
     A change to the caller's chats wakes the stream at once, whichever process
     made it (`chats/signals.py`). A re-read every `reread_seconds` recovers
     anything a missed notification or a missed signal left behind. The stream

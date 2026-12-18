@@ -270,6 +270,8 @@ from switch_core.organization_directory import LocalDirectory, OrganizationDirec
 from switch_core.organization_mirror import MirrorDependencies
 from switch_core.outbound import guarded_async_client
 from switch_core.ownership import Ownership
+from switch_core.plugins.items import RoomItems
+from switch_core.plugins.notices import create_plugin_notice_router
 from switch_core.process_identity import new_process_id
 from switch_core.process_lease import ProcessLease
 from switch_core.provisioning import Provisioning
@@ -1657,6 +1659,15 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             )
         ),
         tags=["bridge-webhooks"],
+    )
+    # Beside the webhooks, for the same reason: a plugin reaches Switch from
+    # outside, with no session, and proves itself with its own secret.
+    room_items = RoomItems(
+        session_factory=session_factory, router=router, keyring=config.keyring
+    )
+    gateway_app.state.room_items = room_items
+    agent_bridge_app.include_router(
+        create_plugin_notice_router(room_items), tags=["plugins"]
     )
 
     management.install(

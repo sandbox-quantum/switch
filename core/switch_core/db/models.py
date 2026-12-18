@@ -7098,6 +7098,98 @@ class AgentSecretDelivery(TenantScoped, Base):
     )
 
 
+class Plugin(TenantScoped, Base):
+    """An outside service that keeps one or more types of item for a
+    workspace's rooms (`plugins/`).
+
+    `slug` names it within the workspace. `id` is what the service names
+    itself by when it tells Switch an item changed, and what Switch's passes
+    name it by. `encrypted_secret` is the secret the two share: the service
+    signs its change notices with it, and Switch signs the passes it hands
+    out. `item_types` lists `{name, instructions, accesses}` for each type it
+    keeps. Registered by a workspace admin.
+    """
+
+    __tablename__ = "plugins"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        UniqueConstraint("tenant_id", "slug", name="uq_plugins_slug"),
+        CheckConstraint("slug ~ '^[a-z][a-z0-9-]{0,39}$'", name="ck_plugins_slug"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, nullable=False, default=_uuid)
+    slug: Mapped[str] = mapped_column(Text, nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    base_url: Mapped[str] = mapped_column(Text, nullable=False)
+    encrypted_secret: Mapped[str] = mapped_column(Text, nullable=False)
+    item_types: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    created_by: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("users.id", name="fk_plugins_created_by", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class RoomItem(TenantScoped, Base):
+    """An item a plugin keeps, placed in a room.
+
+    Switch holds a pointer and no content: which plugin, the item's type, the
+    plugin's own id for it (`ref`), a title, a small `summary` and the
+    `revision` the plugin last reported. Goes with its room and its plugin.
+    """
+
+    __tablename__ = "room_items"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        UniqueConstraint(
+            "tenant_id", "plugin_id", "type", "ref", name="uq_room_items_ref"
+        ),
+        Index("ix_room_items_room", "tenant_id", "room_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "room_id"],
+            ["rooms.tenant_id", "rooms.id"],
+            name="fk_room_items_room",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "plugin_id"],
+            ["plugins.tenant_id", "plugins.id"],
+            name="fk_room_items_plugin",
+            ondelete="CASCADE",
+        ),
+        CheckConstraint("revision >= 0", name="ck_room_items_revision"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, nullable=False, default=_uuid)
+    room_id: Mapped[str] = mapped_column(Text, nullable=False)
+    plugin_id: Mapped[str] = mapped_column(Text, nullable=False)
+    type: Mapped[str] = mapped_column(Text, nullable=False)
+    ref: Mapped[str] = mapped_column(Text, nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    summary: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_by: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("users.id", name="fk_room_items_created_by", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 class TenantDataMove(TenantScoped, Base):
     """A one-time data move that has been carried out in this tenant.
 

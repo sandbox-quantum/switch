@@ -120,6 +120,9 @@ def _protocol(
     async def list_room_roles(*_a: Any, **_kw: Any) -> list[Any]:
         return []
 
+    async def list_room_items(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        return {"items": [_ITEM], "item_types": [_ITEM_TYPE]}
+
     return SimpleNamespace(
         connections=registry,
         event_buffer=_UncountedBuffer(),
@@ -131,7 +134,26 @@ def _protocol(
         list_participants=list_participants,
         list_room_resources=list_room_resources,
         list_room_roles=list_room_roles,
+        list_room_items=list_room_items,
     )
+
+
+_ITEM = {
+    "item_id": "item-1",
+    "plugin": "store",
+    "type": "design",
+    "ref": "d1",
+    "title": "Home",
+    "summary": {},
+    "revision": 0,
+    "updated_at": "2026-12-18T00:00:00+00:00",
+}
+_ITEM_TYPE = {
+    "plugin": "store",
+    "type": "design",
+    "instructions": "Open it with a pass.",
+    "accesses": ["read", "write"],
+}
 
 
 def _returning(value: Any):
@@ -222,3 +244,11 @@ async def test_a_caller_with_no_live_connection_still_connects(harness: Any) -> 
 
     assert result["warning"] is None
     assert harness.store.bindings == [(AGENT, ROOM, "mcp-transport-session")]
+
+
+@pytest.mark.asyncio
+async def test_connecting_tells_the_caller_the_rooms_items(harness: Any) -> None:
+    result = await _connect_as("session-one")
+
+    assert result["items"] == [_ITEM]
+    assert result["item_types"] == [_ITEM_TYPE]

@@ -1793,6 +1793,31 @@ ROUTES: dict[str, Case] = {
     ),
     # ── Overview ─────────────────────────────────────────────────────────
     "GET /gateway/ecosystem/graph": get(f"{G}/ecosystem/graph", anyone()),
+    # ── Plugins ──────────────────────────────────────────────────────────
+    "GET /gateway/plugins": get(f"{G}/plugins", anyone()),
+    "POST /gateway/plugins": post(
+        f"{G}/plugins",
+        admins(ok=422),
+        json={
+            "slug": "Not A Slug",
+            "name": "Matrix",
+            "baseUrl": "http://127.0.0.1:8100",
+            "itemTypes": [
+                {"name": "design", "instructions": "", "accesses": ["read", "write"]}
+            ],
+        },
+        why="Only an admin registers one; refused then, the slug being no slug.",
+    ),
+    "POST /gateway/plugins/{slug}/secret": post(
+        f"{G}/plugins/no-such-plugin/secret",
+        admins(ok=404),
+        why="Only an admin makes a new secret; there is no such plugin here.",
+    ),
+    "DELETE /gateway/plugins/{slug}": delete(
+        f"{G}/plugins/no-such-plugin",
+        admins(ok=404),
+        why="Only an admin removes one; there is no such plugin here.",
+    ),
 }
 
 # Chats: a Switch Console chat is a room only the people in it may open, so
@@ -1826,6 +1851,24 @@ ROUTES.update(
             uri="mxc://switch.test/no-such-file",
         ),
         "GET /gateway/chats/{room_id}/members": get(f"{CHAT}/members", MEMBERS_OF_IT),
+        "GET /gateway/chats/{room_id}/items": get(f"{CHAT}/items", MEMBERS_OF_IT),
+        "POST /gateway/chats/{room_id}/items": post(
+            f"{CHAT}/items",
+            hidden(owner(ok=404, refused=403)),
+            json={"plugin": "no-such-plugin", "type": "design", "title": "Matrix"},
+            why="The people in it; there is no such plugin.",
+        ),
+        "DELETE /gateway/chats/{room_id}/items/{item_id}": delete(
+            f"{CHAT}/items/no-such-item",
+            hidden(owner(ok=404, refused=403)),
+            why="The people in it; there is no such item.",
+        ),
+        "POST /gateway/chats/{room_id}/items/{item_id}/pass": post(
+            f"{CHAT}/items/no-such-item/pass",
+            hidden(owner(ok=404, refused=403)),
+            json={"access": "read"},
+            why="The people in it; there is no such item.",
+        ),
         "GET /gateway/chats/{room_id}/commands": get(f"{CHAT}/commands", MEMBERS_OF_IT),
         "POST /gateway/chats/{room_id}/messages": post(
             f"{CHAT}/messages",

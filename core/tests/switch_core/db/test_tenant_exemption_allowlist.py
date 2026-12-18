@@ -193,6 +193,11 @@ _ALLOWED_MODULES = {
     # the tenant it produced, so a wrong answer here is a miss rather than a
     # cross-tenant read.
     "switch_core.bridges.collaboration.install_service",
+    # A plugin's change notice: signed with the secret it shares with Switch,
+    # and naming the plugin by id and nothing else. Which workspace holds the
+    # plugin is read before its secret can be, and the plugin is then re-read
+    # scoped to that workspace, so a wrong answer is a miss.
+    "switch_core.plugins.items",
     # A sign-in's browser steps (leaving for the vendor, coming back,
     # continuing to Switch Console) carry no Switch session, only the flow's
     # state, and may reach any process. The state is the one thing that names
