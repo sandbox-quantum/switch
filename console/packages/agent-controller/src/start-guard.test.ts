@@ -19,6 +19,7 @@ import type { UpdateAttempt } from './self-update';
 import {
   asideDir,
   confirmPendingUpdate,
+  guardUnitName,
   dropStalePendingUpdate,
   GUARD_WINDOW_MS,
   guardVerdict,
@@ -30,6 +31,7 @@ import {
   revertUpdate,
   runStartGuard,
   snapshotPath,
+  systemdStartGuard,
   type UnitState,
 } from './start-guard';
 import {
@@ -58,22 +60,24 @@ function verdict(unit: Partial<UnitState>, elapsedMs = 10_000, marker = pending)
     attempt: 'attempt-1',
     unit: { ...running, ...unit },
     restartsAtStart: 0,
+    boot: null,
     elapsedMs,
   });
 }
 
 describe('guardVerdict', () => {
-  it('is done when the new release removed the marker, or another attempt replaced it', () => {
+  it('is done when the new release removed the marker, and gives way when another attempt replaced it', () => {
     const look = (marker: PendingUpdate | null) =>
       guardVerdict({
         pending: marker,
         attempt: 'attempt-1',
         unit: running,
         restartsAtStart: 0,
+        boot: null,
         elapsedMs: 0,
       });
     expect(look(null)).toEqual({ kind: 'confirmed' });
-    expect(look({ ...pending, id: 'attempt-2' })).toEqual({ kind: 'confirmed' });
+    expect(look({ ...pending, id: 'attempt-2' })).toEqual({ kind: 'superseded' });
   });
 
   it('waits while the new release runs within the window, the hand-over restart included', () => {
@@ -96,17 +100,20 @@ describe('guardVerdict', () => {
     });
   });
 
-  it('counts restarts from its own first look after a reboot reset the counter', () => {
-    const look = (restarts: number) =>
+  it('counts three restarts from its own first look after a reboot, with no hand-over to allow for', () => {
+    const look = (restarts: number, armedRestarts: number) =>
       guardVerdict({
-        pending: { ...pending, restarts: 7 },
+        pending: { ...pending, restarts: armedRestarts, boot: 'boot-before' },
         attempt: 'attempt-1',
         unit: { ...running, restarts },
         restartsAtStart: 0,
+        boot: 'boot-now',
         elapsedMs: 1_000,
       });
-    expect(look(2).kind).toBe('wait');
-    expect(look(3).kind).toBe('revert');
+    for (const armedRestarts of [0, 7]) {
+      expect(look(2, armedRestarts).kind).toBe('wait');
+      expect(look(3, armedRestarts).kind).toBe('revert');
+    }
   });
 
   it('reverts at the deadline when the new release never confirmed', () => {
@@ -163,12 +170,19 @@ describe('reverting and confirming', () => {
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   /** systemd as the guard sees it: the service failed, and stops and starts when asked. */
-  function fakeSystemd() {
+  function fakeSystemd(initial: Partial<UnitState> = {}) {
     const calls: string[] = [];
-    let state: UnitState = { active: 'failed', mainStatus: 2, mainPid: 0, restarts: 1, tasks: 0 };
+    let state: UnitState = {
+      active: 'failed',
+      mainStatus: 2,
+      mainPid: 0,
+      restarts: 1,
+      tasks: 0,
+      ...initial,
+    };
     const systemctl = async (args: string[]) => {
       if (args[0] !== 'show') calls.push(args.join(' '));
-      if (args[0] === 'stop') state = { ...state, active: 'inactive', mainPid: 0 };
+      if (args[0] === 'stop') state = { ...state, active: 'inactive', mainPid: 0, tasks: 0 };
       if (args[0] === 'start') state = { ...state, active: 'active', mainPid: 43 };
       return `ActiveState=${state.active}\nExecMainStatus=${state.mainStatus}\nMainPID=${state.mainPid}\nNRestarts=${state.restarts}\nTasksCurrent=${state.tasks}\n`;
     };
@@ -311,6 +325,7 @@ describe('reverting and confirming', () => {
     'sidecars',
     'restored',
     'saved',
+    'started',
     'cleared',
   ];
 
@@ -399,6 +414,7 @@ describe('reverting and confirming', () => {
           if (looks === confirmAfterLooks) rmSync(pendingUpdatePath(releasesDir));
         },
         attempt: 'attempt-1',
+        boot: null,
       });
     };
     expect(await run(3)).toBe('confirmed');
@@ -416,6 +432,113 @@ describe('reverting and confirming', () => {
     expect(revertedAt - start).toBeLessThan(GUARD_WINDOW_MS + 5_000);
   });
 
+  const guardFile = () => join(dir, `${guardUnitName('switch-agent-controller-abc')}.service`);
+
+  /** A store the new release moved to a schema the release before can't read. */
+  function snapshotThenSchemaBump(): void {
+    enrolledStore();
+    const before = ControllerStore.open(database);
+    before.snapshotTo(snapshotPath(database));
+    before.close();
+    const newer = new DatabaseSync(database);
+    newer.exec(`PRAGMA user_version = ${STORE_SCHEMA_VERSION + 1}`);
+    newer.close();
+  }
+
+  it('starts the new release again, undoing nothing, when it confirmed while it was being stopped', async () => {
+    snapshotThenSchemaBump();
+    const base = fakeSystemd();
+    const systemctl = async (args: string[]) => {
+      // Its first status answer lands before its process is gone.
+      if (args[0] === 'stop')
+        await confirmPendingUpdate({ releasesDir, database, version: '0.33.4', log: silentLogger });
+      return base.systemctl(args);
+    };
+    const { deps, saved } = revertDeps({ systemctl });
+    expect(await revertUpdate(deps, marker, { problem: 'did not reach Switch', start: true })).toBe(
+      'confirmed'
+    );
+    expect(readlinkSync(currentLink(releasesDir))).not.toBe(previous);
+    expect(storeSchemaVersion(database)).toBe(STORE_SCHEMA_VERSION + 1);
+    expect(saved).toEqual([]);
+    expect(base.calls).toEqual([
+      'stop --no-block switch-agent-controller-abc',
+      'reset-failed switch-agent-controller-abc',
+      'start --no-block switch-agent-controller-abc',
+    ]);
+  });
+
+  it('puts the snapshot back when the store the new release left cannot be read at all', async () => {
+    enrolledStore();
+    const before = ControllerStore.open(database);
+    before.snapshotTo(snapshotPath(database));
+    before.close();
+    for (const suffix of ['-wal', '-shm']) rmSync(`${database}${suffix}`, { force: true });
+    writeFileSync(database, 'not a database, and long enough to be read as one');
+    const { deps } = revertDeps();
+    expect(await revertUpdate(deps, marker, { problem: 'did not start', start: true })).toBe(
+      'reverted'
+    );
+    expect(ControllerStore.peek(database)?.identity.controllerId).toBe('c-1');
+  });
+
+  it('keeps looking after a look that fails, and removes its unit once the update is confirmed', async () => {
+    enrolledStore();
+    writeFileSync(guardFile(), 'the guard unit');
+    const base = fakeSystemd({ active: 'active', mainPid: 42, tasks: 3 });
+    let shows = 0;
+    const systemctl = async (args: string[]) => {
+      if (args[0] === 'show' && ++shows === 1) throw new Error('Failed to connect to bus');
+      return base.systemctl(args);
+    };
+    let clock = 0;
+    let looks = 0;
+    writeFileSync(pendingUpdatePath(releasesDir), 'half a marker {');
+    const outcome = await runStartGuard({
+      ...revertDeps({ systemctl }).deps,
+      monotonic: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+        looks++;
+        if (looks === 2) writeFileSync(pendingUpdatePath(releasesDir), JSON.stringify(marker));
+        if (looks === 4) rmSync(pendingUpdatePath(releasesDir));
+      },
+      attempt: 'attempt-1',
+      boot: null,
+    });
+    expect(outcome).toBe('confirmed');
+    expect(base.calls.some((call) => call.startsWith('stop'))).toBe(false);
+    expect(existsSync(guardFile())).toBe(false);
+  });
+
+  it('leaves its unit to the guard of a later attempt, and in place after an error', async () => {
+    writeFileSync(guardFile(), 'the unit for attempt-2');
+    writeFileSync(pendingUpdatePath(releasesDir), JSON.stringify({ ...marker, id: 'attempt-2' }));
+    const systemd = fakeSystemd();
+    expect(
+      await runStartGuard({
+        ...revertDeps({ systemctl: systemd.systemctl }).deps,
+        attempt: 'attempt-1',
+        boot: null,
+      })
+    ).toBe('superseded');
+    expect(existsSync(guardFile())).toBe(true);
+    expect(systemd.calls).toEqual([]);
+
+    // A revert that can't finish: the store put back doesn't check out.
+    snapshotThenSchemaBump();
+    writeFileSync(pendingUpdatePath(releasesDir), JSON.stringify(marker));
+    await expect(
+      runStartGuard({
+        ...revertDeps({ quickCheck: () => false }).deps,
+        attempt: 'attempt-1',
+        boot: null,
+      })
+    ).rejects.toThrow(/does not open whole/);
+    expect(existsSync(guardFile())).toBe(true);
+    expect(await readPendingUpdate(releasesDir)).toMatchObject({ reverting: { store: 'restore' } });
+  });
+
   it('confirms only for the release the marker names, never a revert under way, and drops a marker for another at start', async () => {
     writeFileSync(snapshotPath(database), 'snapshot');
     mkdirSync(asideDir(database, 'attempt-0'));
@@ -423,7 +546,7 @@ describe('reverting and confirming', () => {
       confirmPendingUpdate({ releasesDir, database, version, log: silentLogger });
     expect(await confirm('0.33.4-dev.1')).toBe('none');
     expect(existsSync(asideDir(database, 'attempt-0'))).toBe(true);
-    await dropStalePendingUpdate({ releasesDir, database, version: '0.33.4' });
+    await dropStalePendingUpdate({ releasesDir, database, version: '0.33.4', log: silentLogger });
     expect(existsSync(pendingUpdatePath(releasesDir))).toBe(true);
     expect(await confirm('0.33.4')).toBe('confirmed');
     expect(existsSync(pendingUpdatePath(releasesDir))).toBe(false);
@@ -436,11 +559,119 @@ describe('reverting and confirming', () => {
     };
     writeFileSync(pendingUpdatePath(releasesDir), JSON.stringify(reverting));
     expect(await confirm('0.33.4')).toBe('reverting');
-    await dropStalePendingUpdate({ releasesDir, database, version: '0.33.4-dev.1' });
+    await dropStalePendingUpdate({
+      releasesDir,
+      database,
+      version: '0.33.4-dev.1',
+      log: silentLogger,
+    });
     expect(existsSync(pendingUpdatePath(releasesDir))).toBe(true);
 
     writeFileSync(pendingUpdatePath(releasesDir), JSON.stringify(marker));
-    await dropStalePendingUpdate({ releasesDir, database, version: '0.33.4-dev.1' });
+    await dropStalePendingUpdate({
+      releasesDir,
+      database,
+      version: '0.33.4-dev.1',
+      log: silentLogger,
+    });
     expect(existsSync(pendingUpdatePath(releasesDir))).toBe(false);
+  });
+});
+
+describe('arming', () => {
+  let dir: string;
+  let releasesDir: string;
+  let database: string;
+  let previous: string;
+
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'start-guard-arm-'));
+    releasesDir = join(dir, 'releases');
+    database = join(dir, 'controller.db');
+    previous = join(releasesDir, '0.33.4-dev.1');
+    mkdirSync(packageDir(previous), { recursive: true });
+    await pointCurrent(releasesDir, previous, null);
+    ControllerStore.open(database).close();
+  });
+
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  function guard(mainPid: number) {
+    const calls: string[] = [];
+    const store = ControllerStore.open(database);
+    const armed = systemdStartGuard({
+      unit: 'switch-agent-controller-abc',
+      unitDir: dir,
+      releasesDir,
+      dataDir: dir,
+      database,
+      node: '/usr/bin/node',
+      path: '/usr/bin:/bin',
+      pid: 42,
+      snapshot: (path) => store.snapshotTo(path),
+      quickCheck: storeQuickCheck,
+      systemctl: async (args) => {
+        if (args[0] === 'show') return `MainPID=${mainPid}\nNRestarts=5\n`;
+        calls.push(args.join(' '));
+        return '';
+      },
+      bootId: async () => 'boot-1',
+      log: silentLogger,
+      now: () => 1_000,
+    });
+    return { armed, calls, close: () => store.close() };
+  }
+
+  const release = {
+    version: '0.33.4-dev.2',
+    url: 'https://example.invalid/c.tgz',
+    sha256: 'b'.repeat(64),
+  };
+  const unitFile = () => join(dir, 'switch-agent-controller-abc-start-guard.service');
+
+  it('snapshots the store, writes the marker and a guard unit running the leaving release, and restarts that unit', async () => {
+    const { armed, calls, close } = guard(42);
+    expect(await armed.arm(release)).toBe(true);
+    close();
+    expect(storeQuickCheck(snapshotPath(database))).toBe(true);
+    expect(await readPendingUpdate(releasesDir)).toMatchObject({
+      target: '0.33.4-dev.2',
+      sha256: 'b'.repeat(64),
+      previous,
+      restarts: 5,
+      boot: 'boot-1',
+      at: 1_000,
+    });
+    const unit = readFileSync(unitFile(), 'utf8');
+    expect(unit).toContain('Type=simple');
+    expect(unit).toContain('WantedBy=default.target');
+    expect(unit).not.toContain('Restart=');
+    expect(unit).toContain(join(packageDir(previous), 'cli.mjs'));
+    expect(unit).toMatch(/start-guard.*--unit.*switch-agent-controller-abc.*--attempt/);
+    expect(calls).toEqual([
+      'daemon-reload',
+      'enable switch-agent-controller-abc-start-guard.service',
+      'restart --no-block switch-agent-controller-abc-start-guard.service',
+    ]);
+
+    const again = guard(42);
+    await again.armed.disarm();
+    again.close();
+    expect(existsSync(pendingUpdatePath(releasesDir))).toBe(false);
+    expect(existsSync(snapshotPath(database))).toBe(false);
+    expect(existsSync(unitFile())).toBe(false);
+    expect(again.calls).toEqual([
+      'disable --now --no-block switch-agent-controller-abc-start-guard.service',
+      'daemon-reload',
+    ]);
+  });
+
+  it('arms nothing when this controller is not the main process of its service', async () => {
+    const { armed, calls, close } = guard(7);
+    expect(await armed.arm(release)).toBe(false);
+    close();
+    expect(calls).toEqual([]);
+    expect(existsSync(pendingUpdatePath(releasesDir))).toBe(false);
+    expect(existsSync(unitFile())).toBe(false);
   });
 });

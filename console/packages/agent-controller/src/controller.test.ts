@@ -1086,11 +1086,12 @@ describe('the release Switch names', () => {
     expect(installed).toEqual(['0.2.0']);
   });
 
-  it('confirms the update to this release before it takes an offer, and takes none while the start guard reverts', async () => {
+  it('confirms the update to this release before it takes an offer, and takes none until a confirm has run and no revert is under way', async () => {
     core.setAssignment({ revision: 1, agents: [agent(1)] });
     core.controllerRelease = release;
     const { updater, installed } = selfUpdate();
-    const answers: Confirmation[] = ['reverting', 'reverting', 'none'];
+    // A confirm that throws is tried again on the next answer, as is one under way.
+    const answers: (Confirmation | Error)[] = [new Error('EACCES'), 'reverting', 'none'];
     const confirmations: string[] = [];
     running = runController(
       {
@@ -1098,7 +1099,9 @@ describe('the release Switch names', () => {
         selfUpdate: updater,
         confirmUpdate: async () => {
           confirmations.push(`confirm with ${installed.length} installed`);
-          return answers.shift() ?? 'none';
+          const answer = answers.shift() ?? 'none';
+          if (answer instanceof Error) throw answer;
+          return answer;
         },
       },
       stop.signal

@@ -73,6 +73,11 @@ export type PendingUpdate = {
   previous: string;
   /** The service's `NRestarts` when the guard was armed, before the hand-over restart. */
   restarts: number;
+  /**
+   * The kernel's boot id when the guard was armed: after a reboot `NRestarts`
+   * starts again from 0, so the count above no longer applies.
+   */
+  boot?: string;
   at: number;
   /**
    * Set once a revert has begun, with what it decided, so a rerun carries on
@@ -120,6 +125,7 @@ export async function readPendingUpdate(releasesDir: string): Promise<PendingUpd
     typeof parsed.previous !== 'string' ||
     typeof parsed.restarts !== 'number' ||
     typeof parsed.at !== 'number' ||
+    (parsed.boot !== undefined && typeof parsed.boot !== 'string') ||
     (reverting !== undefined &&
       ((reverting.store !== 'restore' && reverting.store !== 'keep') ||
         typeof reverting.problem !== 'string' ||
@@ -165,6 +171,19 @@ async function clearPending(releasesDir: string, database: string): Promise<void
   await rm(pendingUpdatePath(releasesDir), { force: true });
 }
 
+/** The marker, or null with a log line when it can't be read: a release then acts as if there were none. */
+async function readPendingOrLog(releasesDir: string, log: Logger): Promise<PendingUpdate | null> {
+  try {
+    return await readPendingUpdate(releasesDir);
+  } catch (error) {
+    log.warn('Could not read the start guard marker; going on as if there were none', {
+      marker: pendingUpdatePath(releasesDir),
+      error: errorMessage(error),
+    });
+    return null;
+  }
+}
+
 /** What a release does with the marker on a status answer. */
 export type Confirmation = 'confirmed' | 'none' | 'reverting';
 
@@ -181,7 +200,7 @@ export async function confirmPendingUpdate(input: {
   version: string;
   log: Logger;
 }): Promise<Confirmation> {
-  const pending = await readPendingUpdate(input.releasesDir).catch(() => null);
+  const pending = await readPendingOrLog(input.releasesDir, input.log);
   if (pending?.reverting) return 'reverting';
   if (pending?.target !== input.version) return 'none';
   await clearPending(input.releasesDir, input.database);
@@ -204,10 +223,20 @@ export async function dropStalePendingUpdate(input: {
   releasesDir: string;
   database: string;
   version: string;
+  log: Logger;
 }): Promise<void> {
-  const pending = await readPendingUpdate(input.releasesDir).catch(() => null);
+  const pending = await readPendingOrLog(input.releasesDir, input.log);
   if (pending && !pending.reverting && pending.target !== input.version)
     await clearPending(input.releasesDir, input.database);
+}
+
+/** The kernel's id for this boot, or null where there is none to read. */
+export async function readBootId(): Promise<string | null> {
+  try {
+    return (await readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim() || null;
+  } catch {
+    return null;
+  }
 }
 
 /** `systemctl --user <args>`, its stdout. */
@@ -293,6 +322,8 @@ export type StartGuardDeps = {
   snapshot: (path: string) => void;
   quickCheck: (path: string) => boolean;
   systemctl: UserSystemctl;
+  /** The kernel's boot id (`/proc/sys/kernel/random/boot_id`), or null when it can't be read. */
+  bootId: () => Promise<string | null>;
   log: Logger;
   now: () => number;
 };
@@ -324,12 +355,14 @@ export function systemdStartGuard(deps: StartGuardDeps): StartGuard {
       }
       const current = await readCurrent(deps.releasesDir);
       if (current.kind !== 'link') throw new Error(`${deps.releasesDir} has no current link.`);
+      const boot = await deps.bootId();
       const pending: PendingUpdate = {
         id: randomUUID(),
         target: release.version,
         sha256: release.sha256,
         previous: current.target,
         restarts: state.restarts,
+        ...(boot === null ? {} : { boot }),
         at: deps.now(),
       };
       const snapshot = snapshotPath(deps.database);
@@ -360,7 +393,9 @@ export function systemdStartGuard(deps: StartGuardDeps): StartGuard {
         );
         await deps.systemctl(['daemon-reload']);
         await deps.systemctl(['enable', `${guard}.service`]);
-        await deps.systemctl(['start', '--no-block', `${guard}.service`]);
+        // Restart, not start: a guard still running for an earlier attempt
+        // must give way to one for this attempt.
+        await deps.systemctl(['restart', '--no-block', `${guard}.service`]);
       } catch (error) {
         await this.disarm();
         throw error;
@@ -377,24 +412,29 @@ export function systemdStartGuard(deps: StartGuardDeps): StartGuard {
 
 export type GuardVerdict =
   | { kind: 'confirmed' }
+  /** The marker is another attempt's: that attempt's guard is in charge, and its unit stays. */
+  | { kind: 'superseded' }
   | { kind: 'wait' }
   | { kind: 'revert'; problem: string; start: boolean };
 
 /**
  * What the guard does after one look at the marker and the service.
  * `pending.restarts` is the service's `NRestarts` when the guard was armed;
- * after a reboot the counter starts again from 0, so then it counts from
- * `restartsAtStart`, what it read on its own first look.
+ * after a reboot (another `boot` id) the counter starts again from 0, so then
+ * it counts from `restartsAtStart`, what it read on its own first look.
  */
 export function guardVerdict(input: {
   pending: PendingUpdate | null;
   attempt: string;
   unit: UnitState;
   restartsAtStart: number;
+  /** The boot id now; null when it can't be read. */
+  boot: string | null;
   elapsedMs: number;
 }): GuardVerdict {
   const { pending, unit } = input;
-  if (!pending || pending.id !== input.attempt) return { kind: 'confirmed' };
+  if (!pending) return { kind: 'confirmed' };
+  if (pending.id !== input.attempt) return { kind: 'superseded' };
   if (pending.reverting)
     return { kind: 'revert', problem: pending.reverting.problem, start: pending.reverting.start };
   if (unit.active === 'failed')
@@ -403,9 +443,14 @@ export function guardVerdict(input: {
       problem: `${pending.target} was installed but did not start (exit code ${unit.mainStatus})`,
       start: true,
     };
-  // The hand-over itself is one restart: the leaving release exits for systemd to start the new one.
-  const baseline =
-    input.restartsAtStart >= pending.restarts ? pending.restarts + 1 : input.restartsAtStart;
+  // The hand-over itself is one restart: the leaving release exits for
+  // systemd to start the new one. After a reboot there is no hand-over, and
+  // the counter started again.
+  const sameBoot =
+    pending.boot !== undefined && input.boot !== null
+      ? pending.boot === input.boot
+      : input.restartsAtStart >= pending.restarts;
+  const baseline = sameBoot ? pending.restarts + 1 : input.restartsAtStart;
   const extra = unit.restarts - baseline;
   if (extra >= GUARD_EXTRA_RESTARTS)
     return {
@@ -459,6 +504,7 @@ export type RevertStep =
   | 'sidecars'
   | 'restored'
   | 'saved'
+  | 'started'
   | 'cleared';
 
 /** Polls the service until `done` holds, or throws after `timeoutMs`. */
@@ -516,13 +562,19 @@ export async function restoreSnapshot(
  * Undoes the switch `pending` made, in an order a rerun can carry on from:
  * stop the service; decide about the store once and write that into the
  * marker; point `current` back; put the snapshot back if so decided; save
- * the attempt with why; clear the marker; start the service.
+ * the attempt with why; start the service; clear the marker. The release
+ * before takes no offer while the marker says a revert is under way, so it is
+ * started before the marker goes: a kill in between leaves it running.
+ *
+ * The new release can still confirm until it has stopped, so the marker is
+ * read again once it has: gone, or another attempt's, means it confirmed, and
+ * the service is started again on it with nothing undone.
  */
 export async function revertUpdate(
   deps: RevertDeps,
   pending: PendingUpdate,
   verdict: { problem: string; start: boolean }
-): Promise<void> {
+): Promise<'reverted' | 'confirmed' | 'superseded'> {
   const reached = deps.reached ?? (() => {});
   await deps.systemctl(['stop', '--no-block', deps.unit]);
   await waitForUnit(
@@ -537,9 +589,18 @@ export async function revertUpdate(
   reached('stopped');
   let decided = pending.reverting;
   if (!decided) {
+    const now = await readPendingUpdate(deps.releasesDir);
+    if (now?.id !== pending.id) {
+      deps.log.info('The new release confirmed while it was being stopped; starting it again', {
+        target: pending.target,
+      });
+      await deps.systemctl(['reset-failed', deps.unit]).catch(() => '');
+      await deps.systemctl(['start', '--no-block', deps.unit]);
+      return now ? 'superseded' : 'confirmed';
+    }
     const previousVersion = (await installedVersion(pending.previous)) ?? 'the release before';
     decided = {
-      store: deps.schemaOf(deps.database) > deps.ownSchema ? 'restore' : 'keep',
+      store: storeMovedOn(deps) ? 'restore' : 'keep',
       problem: `${verdict.problem}. This device went back to ${previousVersion}.`,
       start: verdict.start,
     };
@@ -569,11 +630,12 @@ export async function revertUpdate(
     hold: 'day',
   });
   reached('saved');
+  await deps.systemctl(['reset-failed', deps.unit]).catch(() => '');
+  if (decided.start) await deps.systemctl(['start', '--no-block', deps.unit]);
+  reached('started');
   await clearPending(deps.releasesDir, deps.database);
   reached('cleared');
-  await deps.systemctl(['reset-failed', deps.unit]).catch(() => '');
-  if (!decided.start) return;
-  await deps.systemctl(['start', '--no-block', deps.unit]);
+  if (!decided.start) return 'reverted';
   const started = await waitForUnit(
     deps,
     START_WATCH_MS,
@@ -584,40 +646,71 @@ export async function revertUpdate(
     throw new Error(
       `${deps.unit} did not start on the release before either (exit code ${started.mainStatus}).`
     );
+  return 'reverted';
+}
+
+/**
+ * Whether the new release moved the store to a schema the release before
+ * can't read. One that can't be read at all counts as moved on: the snapshot
+ * is the only store known to be whole.
+ */
+function storeMovedOn(deps: RevertDeps): boolean {
+  try {
+    return deps.schemaOf(deps.database) > deps.ownSchema;
+  } catch (error) {
+    deps.log.warn('Could not read the store the new release left; putting back the snapshot', {
+      error: errorMessage(error),
+    });
+    return true;
+  }
 }
 
 /**
  * `start-guard`: watches the service until the switch is confirmed or undone,
- * then removes its own unit. When it fails it leaves its unit, so the next
- * boot runs it again, and the marker says how far it got.
+ * then removes its own unit. It leaves the unit when another attempt's marker
+ * replaced its own (that attempt's guard uses the same unit), and when it
+ * fails, so the next boot runs it again and the marker says how far it got.
+ * A look that fails (systemd not answering, a marker it can't read) is logged
+ * and tried again until the deadline.
  */
 export async function runStartGuard(
-  deps: RevertDeps & { attempt: string }
-): Promise<'confirmed' | 'reverted'> {
+  deps: RevertDeps & { attempt: string; boot: string | null }
+): Promise<'confirmed' | 'reverted' | 'superseded'> {
   // From the guard's own start, not the marker's `at`: after a reboot the
   // new release gets its whole window again.
   const started = deps.monotonic();
   let restartsAtStart: number | null = null;
-  let outcome: 'confirmed' | 'reverted';
+  let outcome: 'confirmed' | 'reverted' | 'superseded';
   try {
     for (;;) {
-      const pending = await readPendingUpdate(deps.releasesDir);
-      const unit = await readUnitState(deps.systemctl, deps.unit);
+      let pending: PendingUpdate | null;
+      let unit: UnitState;
+      try {
+        pending = await readPendingUpdate(deps.releasesDir);
+        unit = await readUnitState(deps.systemctl, deps.unit);
+      } catch (error) {
+        if (deps.monotonic() - started >= GUARD_WINDOW_MS) throw error;
+        deps.log.warn('The start guard could not look at the service; trying again', {
+          error: errorMessage(error),
+        });
+        await deps.sleep(GUARD_POLL_MS);
+        continue;
+      }
       restartsAtStart ??= unit.restarts;
       const verdict = guardVerdict({
         pending,
         attempt: deps.attempt,
         unit,
         restartsAtStart,
+        boot: deps.boot,
         elapsedMs: deps.monotonic() - started,
       });
-      if (verdict.kind === 'confirmed') {
-        outcome = 'confirmed';
+      if (verdict.kind === 'confirmed' || verdict.kind === 'superseded') {
+        outcome = verdict.kind;
         break;
       }
       if (verdict.kind === 'revert' && pending) {
-        await revertUpdate(deps, pending, verdict);
-        outcome = 'reverted';
+        outcome = await revertUpdate(deps, pending, verdict);
         break;
       }
       await deps.sleep(GUARD_POLL_MS);
@@ -628,6 +721,6 @@ export async function runStartGuard(
     });
     throw error;
   }
-  await removeGuardUnit(deps, deps.unit, false);
+  if (outcome !== 'superseded') await removeGuardUnit(deps, deps.unit, false);
   return outcome;
 }

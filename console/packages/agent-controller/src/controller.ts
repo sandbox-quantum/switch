@@ -1099,9 +1099,9 @@ export async function runController(
    * Until a status answer has been checked against the start guard's marker,
    * and while the guard is undoing an update here, no offer is taken.
    */
-  let guardReverting = deps.confirmUpdate !== undefined;
+  let unconfirmed = deps.confirmUpdate !== undefined;
   const offerRelease = () => {
-    if (deps.selfUpdate && !stop.signal.aborted && !guardReverting)
+    if (deps.selfUpdate && !stop.signal.aborted && !unconfirmed)
       void deps.selfUpdate.offer(offeredRelease, { idle, restart, signal: stop.signal });
   };
   reporter = new StatusReporter({
@@ -1118,12 +1118,14 @@ export async function runController(
         void sync('status says the assignment moved on');
       offeredRelease = answer.controller_release;
       serverFlags = answer.feature_flags;
-      if (guardReverting && deps.confirmUpdate)
-        guardReverting = await deps.confirmUpdate().then(
+      // Tried again on the next answer when it throws: until it has run, the
+      // guard would undo this release at its deadline.
+      if (unconfirmed && deps.confirmUpdate)
+        unconfirmed = await deps.confirmUpdate().then(
           (confirmation) => confirmation === 'reverting',
           (error: unknown) => {
             failed('Confirming the update to this release', error);
-            return false;
+            return true;
           }
         );
       offerRelease();

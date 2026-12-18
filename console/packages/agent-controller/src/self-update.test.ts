@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -388,6 +389,32 @@ describe.skipIf(process.platform === 'win32')('ReleasesDirInstaller', () => {
     ]);
   });
 
+  it('counts the switch as made once current has moved, logging a prune that fails', async () => {
+    const releases = join(dir, 'releases');
+    mkdirSync(releases);
+    const previous = installed(releases, '0.30.0', 10);
+    symlinkSync(previous, join(releases, 'current'));
+    // A leftover the controller may not remove.
+    const stuck = join(releases, '0.29.0.partial', 'locked');
+    mkdirSync(stuck, { recursive: true });
+    writeFileSync(join(stuck, 'file'), '');
+    chmodSync(stuck, 0o500);
+    const warned: string[] = [];
+    const installer = new ReleasesDirInstaller({
+      npm: fakeNpm().setup,
+      releasesDir: releases,
+      log: { ...silentLogger, warn: (message) => void warned.push(message) },
+    });
+    try {
+      await installer.prepare('0.31.0', packageFile('0.31.0'), null);
+      await installer.activate('0.31.0');
+    } finally {
+      chmodSync(stuck, 0o700);
+    }
+    expect(readlinkSync(join(releases, 'current'))).toBe(join(releases, '0.31.0'));
+    expect(warned).toEqual(['Switched to the new release, but could not remove older ones']);
+  });
+
   it('never prunes a release outside the directory that current named', async () => {
     const releases = join(dir, 'releases');
     mkdirSync(releases);
@@ -697,42 +724,43 @@ describe('SelfUpdater', () => {
     expect(downloads).toEqual(['0.31.0']);
   });
 
-  it('arms the start guard before switching, and switches nothing when it cannot', async () => {
-    const calls: string[] = [];
-    const guard = (arm: () => Promise<boolean>): StartGuard => ({
+  it('arms the start guard after installing and before switching, and switches nothing when it cannot', async () => {
+    // The guard writes into the installer's own call log, so the order is the order they ran in.
+    const guard = (log: string[], arm: () => Promise<boolean>): StartGuard => ({
       arm: async () => {
-        calls.push('arm');
+        log.push('arm');
         return arm();
       },
-      disarm: async () => void calls.push('disarm'),
+      disarm: async () => void log.push('disarm'),
     });
     const ok = recordingInstaller();
-    const armed = updater({ installer: ok.installer, guard: guard(async () => true) });
+    const armed = updater({ installer: ok.installer, guard: guard(ok.calls, async () => true) });
     await armed.self.offer(named, host().lent);
-    expect([...calls, ...ok.calls]).toEqual(['arm', 'prepare 0.31.0', 'activate 0.31.0']);
+    expect(ok.calls).toEqual(['prepare 0.31.0', 'arm', 'activate 0.31.0']);
 
-    calls.length = 0;
     const refused = recordingInstaller();
     const broken = updater({
       installer: refused.installer,
-      guard: guard(async () => {
+      guard: guard(refused.calls, async () => {
         throw new Error('systemctl enable failed');
       }),
     });
     const idle = host();
     await broken.self.offer(named, idle.lent);
-    expect(refused.calls).toEqual(['prepare 0.31.0']);
+    expect(refused.calls).toEqual(['prepare 0.31.0', 'arm']);
     expect(idle.restarts()).toBe(0);
     expect(broken.self.status()).toMatchObject({
       state: 'failed',
       problem: expect.stringContaining('Could not arm the start guard'),
     });
 
-    calls.length = 0;
     const failing = recordingInstaller({ activate: 'rename failed' });
-    const undone = updater({ installer: failing.installer, guard: guard(async () => true) });
+    const undone = updater({
+      installer: failing.installer,
+      guard: guard(failing.calls, async () => true),
+    });
     await undone.self.offer(named, host().lent);
-    expect(calls).toEqual(['arm', 'disarm']);
+    expect(failing.calls).toEqual(['prepare 0.31.0', 'arm', 'activate 0.31.0', 'disarm']);
   });
 
   it('tries a release Switch names next at once, whatever failed before', async () => {

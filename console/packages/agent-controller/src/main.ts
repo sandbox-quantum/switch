@@ -164,6 +164,7 @@ import {
 import {
   confirmPendingUpdate,
   dropStalePendingUpdate,
+  readBootId,
   runStartGuard,
   systemdStartGuard,
   type UserSystemctl,
@@ -993,7 +994,12 @@ async function runCommand(args: string[], box = false): Promise<number> {
       process.platform === 'linux' &&
       Boolean(process.env.INVOCATION_ID);
     if (releasesDir !== null)
-      await dropStalePendingUpdate({ releasesDir, database: layout.database, version: VERSION });
+      await dropStalePendingUpdate({
+        releasesDir,
+        database: layout.database,
+        version: VERSION,
+        log,
+      });
     const selfUpdate =
       updatedBy === 'self'
         ? new SelfUpdater({
@@ -1004,7 +1010,8 @@ async function runCommand(args: string[], box = false): Promise<number> {
                   separateUsers,
                   releasesDir,
                   updateNpm(dataDir),
-                  process.platform
+                  process.platform,
+                  log
                 ),
             download: (release, signal) =>
               downloadVerified({
@@ -1033,6 +1040,7 @@ async function runCommand(args: string[], box = false): Promise<number> {
                     snapshot: (path) => store.snapshotTo(path),
                     quickCheck: storeQuickCheck,
                     systemctl: userSystemctl,
+                    bootId: readBootId,
                     log,
                     now: Date.now,
                   })
@@ -1426,11 +1434,14 @@ async function startGuardCommand(args: string[]): Promise<number> {
     monotonic: () => performance.now(),
     sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
     attempt,
+    boot: await readBootId(),
   });
   log.info(
-    outcome === 'confirmed'
-      ? 'The update is confirmed; the start guard is done'
-      : 'Undid the update',
+    {
+      confirmed: 'The update is confirmed; the start guard is done',
+      superseded: "Another update's start guard is in charge now",
+      reverted: 'Undid the update',
+    }[outcome],
     { unit }
   );
   return EXIT_OK;
@@ -1469,7 +1480,8 @@ export async function installerFor(
   separateUsers: SeparateUsersConfig | null,
   releasesDir: string | null,
   npm: NpmSetup,
-  platform: NodeJS.Platform
+  platform: NodeJS.Platform,
+  log?: Logger
 ): Promise<ReleaseInstaller> {
   if (platform === 'win32')
     return unavailableInstaller(
@@ -1480,6 +1492,7 @@ export async function installerFor(
       ? new ReleasesDirInstaller({
           npm,
           releasesDir: separateUsers.releasesDir,
+          ...(log ? { log } : {}),
         })
       : unavailableInstaller(
           'The setup for agents as users of their own predates releases directories; run sudo switch-agent-controller install-service --separate-users again so this controller can update itself.'
@@ -1487,7 +1500,7 @@ export async function installerFor(
   if (releasesDir) {
     const current = await readCurrent(releasesDir);
     return current.kind === 'link'
-      ? new ReleasesDirInstaller({ npm, releasesDir })
+      ? new ReleasesDirInstaller({ npm, releasesDir, ...(log ? { log } : {}) })
       : unavailableInstaller(
           `--releases-dir ${releasesDir} has no current link, which install-service makes; run switch-agent-controller install-service again so this controller can update itself.`
         );

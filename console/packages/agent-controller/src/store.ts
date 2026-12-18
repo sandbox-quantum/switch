@@ -78,13 +78,23 @@ const MIGRATIONS: readonly string[] = [
 
 export const STORE_SCHEMA_VERSION = MIGRATIONS.length;
 
-/** Whether the store file at `path` passes `PRAGMA quick_check`, read without writing to it. */
+/**
+ * Whether the store file at `path` opens and passes `PRAGMA quick_check`,
+ * read without writing to it; false for one that is missing or not a store.
+ */
 export function storeQuickCheck(path: string): boolean {
   const { DatabaseSync } = loadNodeSqlite();
-  const db = new DatabaseSync(path, { readOnly: true });
+  let db: DatabaseSync;
+  try {
+    db = new DatabaseSync(path, { readOnly: true });
+  } catch {
+    return false;
+  }
   try {
     const row = db.prepare('PRAGMA quick_check').get() as Row | undefined;
     return row?.quick_check === 'ok';
+  } catch {
+    return false;
   } finally {
     db.close();
   }

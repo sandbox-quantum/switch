@@ -301,12 +301,14 @@ export class PrefixInstaller implements ReleaseInstaller {
 /**
  * Installs into a releases directory (`releases.ts`): into
  * `<version>.partial`, checked, renamed to `<version>`, then `current` is
- * pointed at it and older releases are pruned.
+ * pointed at it and older releases are pruned. Once `current` has moved the
+ * switch is made, so a prune that fails is logged, not thrown: the caller
+ * would otherwise take the switch for undone.
  */
 export class ReleasesDirInstaller implements ReleaseInstaller {
   readonly unavailable = null;
 
-  constructor(private readonly deps: { npm: NpmSetup; releasesDir: string }) {}
+  constructor(private readonly deps: { npm: NpmSetup; releasesDir: string; log?: Logger }) {}
 
   async prepare(version: string, file: string, signal: AbortSignal | null): Promise<void> {
     const partial = join(this.deps.releasesDir, `${version}.partial`);
@@ -331,10 +333,17 @@ export class ReleasesDirInstaller implements ReleaseInstaller {
     const before = await readCurrent(this.deps.releasesDir);
     const target = join(this.deps.releasesDir, version);
     await pointCurrent(this.deps.releasesDir, target, null);
-    await pruneReleases(this.deps.releasesDir, [
-      target,
-      ...(before.kind === 'link' ? [before.target] : []),
-    ]);
+    try {
+      await pruneReleases(this.deps.releasesDir, [
+        target,
+        ...(before.kind === 'link' ? [before.target] : []),
+      ]);
+    } catch (error) {
+      this.deps.log?.warn('Switched to the new release, but could not remove older ones', {
+        releasesDir: this.deps.releasesDir,
+        error: errorMessage(error),
+      });
+    }
   }
 }
 
