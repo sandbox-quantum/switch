@@ -496,3 +496,42 @@ async def test_a_post_that_failed_to_send_gives_the_status_back(
     await asyncio.sleep(SHORT.total_seconds() * 2)
     assert platform.draws[-1][0] == "C:11.1"
     assert platform.draws[-1][1] not in (None, LEFT)
+
+
+async def test_a_status_drawn_again_after_it_was_taken_down_comes_down_again(
+    service, publisher, platform, bridged, session_factory
+):
+    await _turn(service, bridged.room_id, "running", 1)
+    await _agent_posts(session_factory, bridged, publisher, "C:13.1")
+    await platform.wait_until(lambda: platform.status_on("C:13.1") is not None)
+    await _turn(service, bridged.room_id, "completed", 2)
+    await platform.wait_until(lambda: platform.draws[-1] == ("C:13.1", None))
+
+    # Work that outlived the turn, reported after it ended, and posting on.
+    await _step(
+        service,
+        bridged.room_id,
+        item_id="agent-1",
+        kind="tool-activity",
+        status="in-progress",
+        revision=1,
+        title="Tell the rest of the story",
+        subagent=True,
+    )
+    await _agent_posts(session_factory, bridged, publisher, "C:13.2")
+    await platform.wait_until(lambda: platform.status_on("C:13.2") is not None)
+    assert not platform.left_on("C:13.1")
+
+    await _step(
+        service,
+        bridged.room_id,
+        item_id="agent-1",
+        kind="tool-activity",
+        status="completed",
+        revision=2,
+        title="Tell the rest of the story",
+        subagent=True,
+    )
+    await platform.wait_until(lambda: platform.status_on("C:13.2") is None)
+    await platform.wait_until(lambda: publisher._live_turns == {})
+    assert platform.status_on("C:13.1") is None

@@ -1603,7 +1603,12 @@ class AgentSessionActivityPublisher:
             if drawing is None:
                 # A status this bridge drew before on a post that is not the
                 # agent's is the one made to carry it alone.
-                carrying = post.external_post_id if post else None
+                # One taken down since is not carrying it any more.
+                carrying = (
+                    post.external_post_id
+                    if post is not None and post.removed_at is None
+                    else None
+                )
                 drawing = self._on_posts[key] = _OnPosts(
                     channel, carrying, alone=carrying if reply is None else None
                 )
@@ -1691,7 +1696,9 @@ class AgentSessionActivityPublisher:
         # clock, until the last of that work ends.
         settled = view.ended and not view.in_background
         if settled and self._finished_well(view):
-            if drawing.drawn_on == anchor and post.removed_at is None:
+            # Whatever was recorded before: work that outlived the turn can
+            # have drawn the status again since it was first taken down.
+            if drawing.drawn_on == anchor:
                 await self._adapter.show_status_on_post(channel, anchor, None)
                 drawing.drawn_on = None
                 await self._record_removed(post)
