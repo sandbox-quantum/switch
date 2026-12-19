@@ -61,6 +61,7 @@ import ConnectorIcon from "./ConnectorIcon";
 import { CustomConnectorEditDialog } from "./CustomConnectorDialog";
 import GitHubSetupSteps, { setupUnfinished } from "./GitHubSetupSteps";
 import {
+  ADD_AGENTS,
   CONSOLE_CONNECT_NOTE,
   accessLastsLabel,
   brokenLine,
@@ -87,6 +88,10 @@ import { type Back, takeBackAfterSignIn, useLeaveToSignIn } from "./signIn";
 /** Where the back button goes: the page that opened this one, when it said,
  * else the connector catalogue. */
 const CATALOGUE: Back = { label: "Connectors", to: "/connectors" };
+
+function arrival(state: unknown): { toast?: string; notice?: string | null } {
+  return (state as { toast?: string; notice?: string | null } | null) ?? {};
+}
 
 function backOf(state: unknown): Back | null {
   const back = (state as { back?: Back } | null)?.back;
@@ -303,8 +308,9 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
   const [githubError, setGitHubError] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  // What connecting from the catalogue said, carried here with the page it opened.
+  const [toast, setToast] = useState<string | null>(() => arrival(location.state).toast ?? null);
+  const [notice, setNotice] = useState<string | null>(() => arrival(location.state).notice ?? null);
   const [keyDialog, setKeyDialog] = useState<"add" | "replace" | null>(null);
   const [pasteDialog, setPasteDialog] = useState<"add" | "replace" | null>(null);
   const [askingChoices, setAskingChoices] = useState(false);
@@ -323,6 +329,17 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
   const [signInError, setSignInError] = useState<string | null>(null);
   const [params, setParams] = useSearchParams();
   const returnedFrom = params.get("sign_in");
+  // Just connected: Add agent opens once the agents are read. Kept here, not
+  // in the address, so a reload after closing it does not open it again.
+  const [askToAdd, setAskToAdd] = useState(() => params.has(ADD_AGENTS));
+  const stopAsking = useCallback(() => setAskToAdd(false), []);
+  useEffect(() => {
+    if (!params.has(ADD_AGENTS)) return;
+    const rest = new URLSearchParams(params);
+    rest.delete(ADD_AGENTS);
+    // What connecting said is shown once, not again on a reload.
+    setParams(rest, { replace: true, state: { ...arrival(location.state), toast: undefined, notice: undefined } });
+  }, [params, setParams, location.state]);
   // Back from the vendor's sign-in, the page arrives with no history state:
   // where Back led was kept for the way back.
   const [backAfterSignIn] = useState(() =>
@@ -412,6 +429,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
         if (stillHere()) {
           const said = signInOutcomeMessage(outcome, name);
           if (said.toast) setToast(said.toast);
+          if (outcome.status === "connected") setAskToAdd(true);
           setSignInError(said.error);
           setNotice(outcome.warning);
         }
@@ -481,6 +499,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
     try {
       await connectCustomConnector(connectorId);
       changed(`Connected ${name}.`, null);
+      setAskToAdd(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -973,6 +992,8 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
           onReconnect={way === "web" && !superseded ? connect : null}
           onRefresh={() => void load()}
           onChanged={(warning) => changed(null, warning)}
+          askToAdd={askToAdd}
+          onAsked={stopAsking}
         />
       )}
 
@@ -993,6 +1014,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
           onSaved={(warning) => {
             setKeyDialog(null);
             changed(keyDialog === "replace" ? "Keys replaced." : `Connected ${connection.name}.`, warning);
+            if (keyDialog === "add") setAskToAdd(true);
           }}
         />
       )}
@@ -1028,6 +1050,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
           onConnected={() => {
             setAskingWay(false);
             setToast(`${connection.name} is connected.`);
+            if (!connected) setAskToAdd(true);
             void load();
           }}
         />
@@ -1047,6 +1070,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
           onSaved={(warning) => {
             setPasteDialog(null);
             changed(pasteDialog === "replace" ? `${connection.name} is reconnected.` : `Connected ${connection.name}.`, warning);
+            if (pasteDialog === "add") setAskToAdd(true);
           }}
         />
       )}

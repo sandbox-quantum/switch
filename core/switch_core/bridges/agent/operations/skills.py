@@ -75,6 +75,9 @@ from switch_core.skills_service import (
     attach_skill_for_user,
     notify_agent_skills_changed,
     nudge_after_commit,
+    remove_skill_from_agent,
+    store_new_skill,
+    store_skill_changes,
 )
 
 #: Registry group for the Library skill tools (`list_skills`, `save_skill`,
@@ -809,13 +812,16 @@ async def save_skill(
         revisions: dict[str, int] = {}
         if existing_id is not None:
             try:
-                saved = await _SKILL_STORE.update_fields(
+                saved = await store_skill_changes(
                     session,
                     existing_id,
                     title=effective_title,
                     description=effective_desc,
                     content=canonical_content,
                     files=effective_files if files is not None else None,
+                    change="edit",
+                    updated_by_kind="agent",
+                    telemetry=protocol.telemetry,
                 )
             except SkillBlobStorageUnavailableError as exc:
                 raise RuntimeError(
@@ -841,11 +847,12 @@ async def save_skill(
                 source_kind="agent",
             )
             try:
-                saved = await _SKILL_STORE.create_with_files(
+                saved = await store_new_skill(
                     session,
                     skill_row,
                     content=canonical_content,
                     files=effective_files,
+                    telemetry=protocol.telemetry,
                 )
             except IntegrityError as exc:
                 if _is_unique_violation(exc):
@@ -986,6 +993,8 @@ async def attach_skill(
                 user_id=owner_id,
                 agent_id=target.id,
                 skill_id=resolved_skill_id,
+                attached_by_kind="agent",
+                telemetry=protocol.telemetry,
                 store=_SKILL_STORE,
                 definition_store=_DEFINITION_STORE,
                 hold_shared_extra_files=True,
@@ -1179,7 +1188,14 @@ async def detach_skill(name: str, agent_name: str | None = None) -> dict[str, An
         if skill is None:
             raise ValueError(f"Skill {slug!r} is not attached to {target.name}.")
 
-        removed = await _SKILL_STORE.detach_from_agent(session, target.id, skill.id)
+        removed = await remove_skill_from_agent(
+            session,
+            target,
+            skill.id,
+            detached_by_kind="agent",
+            telemetry=protocol.telemetry,
+            store=_SKILL_STORE,
+        )
         if removed:
             revisions = await _bump_and_nudge(session, [target.id])
             await record_audit_event(

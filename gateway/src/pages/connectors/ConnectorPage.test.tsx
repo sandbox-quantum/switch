@@ -1478,6 +1478,38 @@ describe("connecting from a connector's page", () => {
     await waitFor(() => expect(screen.getByTestId("query").textContent).toBe(""));
   });
 
+  it("opens Add agent once the sign-in it came back from connected", async () => {
+    signedIn();
+    server(serviceConnection({ web_sign_in: true, status: "active", can_revoke: true }), [agent()], null, {
+      "GET /service-connections/example/flows/flow-1": { status: "connected", account: null, error: null, warning: null },
+      "DELETE /service-connections/example/flows/flow-1": {},
+    });
+    renderPage("example", null, "?sign_in=flow-1");
+
+    expect(await screen.findByRole("dialog", { name: "Add an agent to Example" })).toBeTruthy();
+  });
+
+  it("opens Add agent as it arrives just connected, says what connecting said, and forgets it", async () => {
+    signedIn();
+    server(serviceConnection({ status: "active", can_revoke: true }), [agent()]);
+    renderPage("example", { toast: "Connected Example.", notice: "Example limits this key to reading." }, "?addAgents=1");
+
+    expect(await screen.findByRole("dialog", { name: "Add an agent to Example" })).toBeTruthy();
+    expect(screen.getByText("Connected Example.")).toBeTruthy();
+    expect(screen.getByText("Example limits this key to reading.")).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("query").textContent).toBe(""));
+  });
+
+  it("opens nothing as it arrives just connected when there is no agent to add", async () => {
+    signedIn();
+    server(serviceConnection({ status: "active", can_revoke: true }), [agent({ granted: true, grant: grant() })]);
+    renderPage("example", null, "?addAgents=1");
+
+    expect(await screen.findByTestId("connector-agent-a1")).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("query").textContent).toBe(""));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("says why a sign-in failed on the way back", async () => {
     signedIn();
     server(serviceConnection({ web_sign_in: true }), [], null, {
@@ -2054,6 +2086,23 @@ describe("a custom connector's page", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/connectors"));
     expect(calls).toContainEqual({ method: "DELETE", path: "/custom-connectors/custom-0a1b2c3d", body: undefined });
+  });
+
+  it("opens Add agent once connected here", async () => {
+    signedIn();
+    let connection = { ...custom({ audience: "personal" }), auth_type: "none" as const };
+    server(connection, [agent()], null, {
+      "GET /service-connections": () => ({ connections: [connection] }),
+      "POST /custom-connectors/custom-0a1b2c3d/connect": () => {
+        connection = { ...connection, status: "active" as const, can_revoke: true };
+        return null;
+      },
+      "GET /custom-connectors/custom-0a1b2c3d/tools": { tools: [] },
+    });
+    renderPage("custom-0a1b2c3d");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Acme CRM" }));
+    expect(await screen.findByRole("dialog", { name: "Add an agent to Acme CRM" })).toBeTruthy();
   });
 
   it("says what Switch could not revoke once it is removed, before leaving", async () => {

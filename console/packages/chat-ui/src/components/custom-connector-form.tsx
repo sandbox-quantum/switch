@@ -15,7 +15,6 @@ import {
   type CustomInspection,
   type CustomLinks,
   type CustomSignIn,
-  type CustomTestResult,
   type CustomTool,
   ICON_TYPES,
   LINK_LABEL,
@@ -467,10 +466,11 @@ function useReportBusy(busy: boolean, onBusyChange: (busy: boolean) => void) {
  * the rest of the form, filled from what the check found, shows until the
  * address changes. The name follows the address until it is edited, and
  * the icon is the server's own, as Switch fetches it, until one is chosen.
- * Checking the server picks how it signs in; testing it lists its tools, or
- * for a sign-in finds where it starts, and only a server that passed for the
- * inputs as they are now can be added. `onAdd` saves it and does whatever
- * comes next (a sign-in, for one that takes one); what it throws is shown here.
+ * Checking the server picks how it signs in. Adding tests it first (lists
+ * its tools, or for a sign-in finds where it starts) and adds it only if
+ * that passed for the inputs as they still are. `onAdd` saves it and does
+ * whatever comes next (a sign-in, for one that takes one); what it or the
+ * test throws is shown here.
  * `checks` and `onBusyChange` must keep their identity between renders.
  */
 export function AddCustomConnectorForm({
@@ -508,11 +508,6 @@ export function AddCustomConnectorForm({
   const [key, setKey] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [audience, setAudience] = useState<CustomAudience>('personal');
-  const [testing, setTesting] = useState(false);
-  // A test's result, with the inputs it was for: it counts only while they are still these.
-  const [testResult, setTested] = useState<
-    (CustomTestResult & { for: string; error?: string }) | null
-  >(null);
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [links, setLinks] = useState(NO_LINKS);
@@ -521,7 +516,7 @@ export function AddCustomConnectorForm({
   const latestAddress = useRef(address);
   latestAddress.current = address;
   const host = serverHost(url);
-  const busy = checking || testing || adding;
+  const busy = checking || adding;
   useReportBusy(busy, onBusyChange);
 
   // The server's own icon, fetched by Switch once typing pauses, until the person picks one.
@@ -549,21 +544,17 @@ export function AddCustomConnectorForm({
     api_key: signIn === 'api_key' ? key.trim() : null,
   };
   const tried = JSON.stringify(auth);
-  const tested = testResult?.for === tried ? testResult : null;
+  const latestTried = useRef(tried);
+  latestTried.current = tried;
   const urlError = urlTouched && address !== '' && host === null;
   const complete =
     host !== null &&
     name.trim() !== '' &&
     (signIn !== 'api_key' || (key.trim() !== '' && headerName.trim() !== '')) &&
     linksValid(links);
-  const passed =
-    tested !== null && (signIn === 'oauth' ? tested.sign_in_ready === true : tested.tools !== null);
 
-  // Anything the test depended on changing makes it stale.
-  const untested = () => {
-    setTested(null);
-    setError(null);
-  };
+  // Anything the test depends on changing makes what it said stale.
+  const untested = () => setError(null);
 
   const changeUrl = (next: string) => {
     setUrl(next);
@@ -584,7 +575,6 @@ export function AddCustomConnectorForm({
       if (latestAddress.current !== asked) return;
       setChecked(found);
       setSignIn(found.auth_type ?? 'api_key');
-      setTested(null);
       if (!nameEdited && found.suggested_name) setName(found.suggested_name);
       if (!descriptionEdited && found.suggested_description)
         setDescription(found.suggested_description);
@@ -598,21 +588,27 @@ export function AddCustomConnectorForm({
     }
   };
 
-  const test = async () => {
-    setTesting(true);
-    setError(null);
-    try {
-      setTested({ for: tried, ...(await checks.test(auth)) });
-    } catch (err) {
-      setTested({ for: tried, tools: null, sign_in_ready: null, error: errorText(err) });
-    } finally {
-      setTesting(false);
-    }
-  };
-
   const add = async () => {
     setAdding(true);
     setError(null);
+    const asked = tried;
+    let failure: string | null = null;
+    try {
+      const result = await checks.test(auth);
+      if (signIn === 'oauth' ? result.sign_in_ready !== true : result.tools === null)
+        failure =
+          signIn === 'oauth'
+            ? `${host} doesn't offer a sign-in Switch can use.`
+            : `Switch couldn't list ${host}'s tools.`;
+    } catch (err) {
+      failure = errorText(err);
+    }
+    // The inputs changed while it was tested: what it found is for a server not being added.
+    if (latestTried.current !== asked || failure !== null) {
+      if (latestTried.current === asked) setError(failure);
+      setAdding(false);
+      return;
+    }
     try {
       await onAdd({
         ...auth,
@@ -629,7 +625,6 @@ export function AddCustomConnectorForm({
     }
   };
 
-  const writes = tested?.tools ? changesDataNote(tested.tools) : null;
   const keyed = (set: (value: string) => void) => (event: { target: { value: string } }) => {
     set(event.target.value);
     untested();
@@ -762,43 +757,11 @@ export function AddCustomConnectorForm({
                 onChange={setAudience}
               />
 
-              <section aria-label="Test connector" className="flex flex-col gap-2.5">
-                {tested?.tools && (
-                  <>
-                    <Alert variant="success">
-                      <AlertDescription>
-                        Connector works. {tested.tools.length} tools.
-                        {writes && ` ${writes}`}
-                      </AlertDescription>
-                    </Alert>
-                    <ToolChips tools={tested.tools} />
-                  </>
-                )}
-                {signIn === 'oauth' && tested?.sign_in_ready === true && (
-                  <Alert variant="success">
-                    <AlertDescription>
-                      Sign-in is ready. You sign in to {host} once it is added.
-                    </AlertDescription>
-                  </Alert>
-                )}
-                {signIn === 'oauth' && tested?.sign_in_ready === false && (
-                  <Alert variant="destructive">
-                    <AlertDescription>
-                      {host} doesn&apos;t offer a sign-in Switch can use.
-                    </AlertDescription>
-                  </Alert>
-                )}
-                {tested?.error && (
-                  <Alert variant="destructive">
-                    <AlertDescription>{tested.error}</AlertDescription>
-                  </Alert>
-                )}
-                {error && (
-                  <Alert variant="destructive">
-                    <AlertDescription>{error}</AlertDescription>
-                  </Alert>
-                )}
-              </section>
+              {error && (
+                <Alert variant="destructive">
+                  <AlertDescription>{error}</AlertDescription>
+                </Alert>
+              )}
 
               <MoreInfo
                 description={description}
@@ -819,15 +782,10 @@ export function AddCustomConnectorForm({
         <Button variant="outline" onClick={onClose} disabled={busy}>
           Cancel
         </Button>
-        {!checked ? null : passed ? (
+        {checked && (
           <Button disabled={!complete || busy} onClick={() => void add()}>
             {adding && <Spinner />}
             Add connector
-          </Button>
-        ) : (
-          <Button disabled={!complete || busy} onClick={() => void test()}>
-            {testing && <Spinner />}
-            Test connector
           </Button>
         )}
       </DialogFooter>

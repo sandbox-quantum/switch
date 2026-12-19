@@ -115,6 +115,7 @@ class _FakeProtocol:
         )
         self.agent_store = AgentStore()
         self.room_store = RoomStore()
+        self.telemetry = None
 
 
 async def _add_member_client(session: AsyncSession, user: User) -> str:

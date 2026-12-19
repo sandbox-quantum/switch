@@ -83,7 +83,6 @@ describe('adding a custom connector', () => {
     expect(screen.queryByLabelText('Name')).toBeNull();
     expect(screen.queryByRole('radio')).toBeNull();
     expect(screen.queryByRole('button', { name: 'More info (optional)' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Test connector' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Add connector' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy();
     await user.type(screen.getByLabelText('Connector URL'), 'https://mcp.acme.example/mcp');
@@ -96,12 +95,13 @@ describe('adding a custom connector', () => {
     await checkAddress(user, 'https://mcp.acme.example/mcp');
     expect(screen.getByRole('radio', { name: 'Everyone in Acme' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'More info (optional)' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Test connector' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Add connector' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Test connector' })).toBeNull();
 
     await user.type(screen.getByLabelText('Connector URL'), '/x');
     expect(screen.queryByLabelText('Name')).toBeNull();
     expect(screen.queryByRole('radio')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Test connector' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add connector' })).toBeNull();
   });
 
   it('shows only the error when the check fails', async () => {
@@ -118,10 +118,10 @@ describe('adding a custom connector', () => {
       await screen.findByText('No connector answers at this address (HTTP 404). Check the address.')
     ).toBeTruthy();
     expect(screen.queryByLabelText('Name')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Test connector' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add connector' })).toBeNull();
   });
 
-  it('adds a server that takes a key only once its test passed, with what the server says of itself', async () => {
+  it('tests a server that takes a key as it is added, with what the server says of itself', async () => {
     const user = userEvent.setup();
     const checks = checksWith({
       inspect: vi.fn(async () => ({
@@ -153,20 +153,16 @@ describe('adding a custom connector', () => {
       'Accounts and deals.'
     );
 
-    expect(screen.queryByRole('button', { name: 'Add connector' })).toBeNull();
-    await user.click(screen.getByRole('button', { name: 'Test connector' }));
-    expect(
-      await screen.findByText(/Connector works\. 1 tools\. 1 tool changes data\./)
-    ).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Test connector' })).toBeNull();
-
-    const key = screen.getByLabelText('API key', { selector: 'input' });
-    await user.type(key, '2');
-    expect(screen.getByRole('button', { name: 'Test connector' })).toBeTruthy();
-    await user.type(key, '{Backspace}');
-    await user.click(screen.getByRole('button', { name: 'Test connector' }));
-
-    await user.click(await screen.findByRole('button', { name: 'Add connector' }));
+    await user.click(screen.getByRole('button', { name: 'Add connector' }));
+    await waitFor(() =>
+      expect(checks.test).toHaveBeenCalledWith({
+        url: 'https://mcp.acme.example/mcp',
+        auth_type: 'api_key',
+        header_name: 'Authorization',
+        header_prefix: 'Bearer ',
+        api_key: 'sk-test',
+      })
+    );
     await waitFor(() =>
       expect(onAdd).toHaveBeenCalledWith({
         url: 'https://mcp.acme.example/mcp',
@@ -184,22 +180,47 @@ describe('adding a custom connector', () => {
     );
   });
 
-  it('swaps Test connector for Add connector after a pass, and back when the address changes', async () => {
+  it('shows why the test failed, and adds nothing', async () => {
     const user = userEvent.setup();
-    renderAdd({ checks: checksWith(), admin: false });
+    const onAdd = vi.fn(async () => {});
+    const checks = checksWith({
+      test: vi.fn(async () => {
+        throw new Error('Acme refused the key (HTTP 401).');
+      }),
+    });
+    renderAdd({ checks, admin: false, onAdd });
     await checkAddress(user, 'https://mcp.acme.example/mcp');
     await user.click(screen.getByRole('button', { name: 'None' }));
-    expect(screen.queryByRole('button', { name: 'Add connector' })).toBeNull();
 
-    await user.click(screen.getByRole('button', { name: 'Test connector' }));
-    expect(await screen.findByRole('button', { name: 'Add connector' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Test connector' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Add connector' }));
+    expect(await screen.findByText('Acme refused the key (HTTP 401).')).toBeTruthy();
+    expect(onAdd).not.toHaveBeenCalled();
+    expect(
+      (screen.getByRole('button', { name: 'Add connector' }) as HTMLButtonElement).disabled
+    ).toBe(false);
+  });
 
-    await user.type(screen.getByLabelText('Connector URL'), '/x');
-    await user.click(screen.getByRole('button', { name: 'Check connector' }));
-    await user.click(await screen.findByRole('button', { name: 'None' }));
-    expect(screen.getByRole('button', { name: 'Test connector' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Add connector' })).toBeNull();
+  it('adds nothing for a server whose sign-in Switch cannot use', async () => {
+    const user = userEvent.setup();
+    const onAdd = vi.fn(async () => {});
+    const checks = checksWith({
+      inspect: vi.fn(async (url: string) => ({
+        url,
+        suggested_name: '',
+        auth_type: 'oauth' as const,
+        suggested_description: null,
+        icon_data_url: null,
+      })),
+      test: vi.fn(async () => ({ tools: null, sign_in_ready: false })),
+    });
+    renderAdd({ checks, admin: false, onAdd });
+    await checkAddress(user, 'https://mcp.acme.example/mcp');
+
+    await user.click(screen.getByRole('button', { name: 'Add connector' }));
+    expect(
+      await screen.findByText("mcp.acme.example doesn't offer a sign-in Switch can use.")
+    ).toBeTruthy();
+    expect(onAdd).not.toHaveBeenCalled();
   });
 
   it('drops a check result that comes back after the address changed', async () => {
@@ -225,12 +246,13 @@ describe('adding a custom connector', () => {
     await waitFor(() => expect(checks.inspect).toHaveBeenCalledTimes(1));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(screen.queryByLabelText('Name')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Test connector' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add connector' })).toBeNull();
   });
 
-  it('drops a test result that comes back after the address changed', async () => {
+  it('adds nothing when a test result comes back after the inputs changed', async () => {
     const user = userEvent.setup();
     let release: (result: CustomTestResult) => void = () => {};
+    const onAdd = vi.fn(async () => {});
     const checks = checksWith({
       test: vi.fn(
         () =>
@@ -239,25 +261,20 @@ describe('adding a custom connector', () => {
           })
       ),
     });
-    renderAdd({ checks, admin: false });
+    renderAdd({ checks, admin: false, onAdd });
     await checkAddress(user, 'https://mcp.acme.example/mcp');
     await user.click(screen.getByRole('button', { name: 'None' }));
 
-    await user.click(screen.getByRole('button', { name: 'Test connector' }));
-    const url = screen.getByLabelText('Connector URL');
-    await user.clear(url);
-    await user.type(url, 'https://mcp.other.example/mcp');
+    await user.click(screen.getByRole('button', { name: 'Add connector' }));
+    await user.click(screen.getByRole('button', { name: 'API key' }));
     release({ tools: [], sign_in_ready: null });
-    await user.click(screen.getByRole('button', { name: 'Check connector' }));
-    await user.click(await screen.findByRole('button', { name: 'None' }));
 
     await waitFor(() =>
-      expect(
-        (screen.getByRole('button', { name: 'Test connector' }) as HTMLButtonElement).disabled
-      ).toBe(false)
+      expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(
+        false
+      )
     );
-    expect(screen.queryByText(/Connector works/)).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Add connector' })).toBeNull();
+    expect(onAdd).not.toHaveBeenCalled();
   });
 
   it('shows what adding it threw, and lets an admin share it with the workspace', async () => {
@@ -272,8 +289,7 @@ describe('adding a custom connector', () => {
     await user.click(screen.getByRole('button', { name: 'More info (optional)' }));
     await user.type(screen.getByLabelText('Description'), 'Public tools.');
     await pickCategory(user, 'Data');
-    await user.click(screen.getByRole('button', { name: 'Test connector' }));
-    await user.click(await screen.findByRole('button', { name: 'Add connector' }));
+    await user.click(screen.getByRole('button', { name: 'Add connector' }));
 
     expect(await screen.findByText('That address is already added.')).toBeTruthy();
     expect(onAdd).toHaveBeenCalledWith(
@@ -328,6 +344,8 @@ describe('editing a custom connector', () => {
     );
     expect(screen.getByText('Only you')).toBeTruthy();
     expect(screen.queryByRole('radio')).toBeNull();
+    // The dialog moves focus into itself once open; typing before then loses keys.
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
     const name = screen.getByLabelText('Name');
     await user.clear(name);
     await user.type(name, 'Acme');
