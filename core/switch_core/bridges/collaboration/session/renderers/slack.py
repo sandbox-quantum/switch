@@ -1145,9 +1145,10 @@ def render_activity(
         state = status_line(
             items, turn, elapsed_seconds=elapsed_seconds, awaiting=None
         ) or turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds)
+        escaped = escape_mrkdwn(state)
         if turn.status not in TURN_ENDED:
             return SlackMessage(
-                text=state,
+                text=escaped,
                 blocks=[
                     {
                         "type": "task_card",
@@ -1157,7 +1158,7 @@ def render_activity(
                     },
                 ],
             )
-        return SlackMessage(text=state, blocks=[_context(state)])
+        return SlackMessage(text=escaped, blocks=[_context(escaped)])
     said = [item for item in items if item.kind == "assistant-message"]
     did = [
         item
