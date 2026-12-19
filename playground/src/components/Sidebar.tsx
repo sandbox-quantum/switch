@@ -39,7 +39,7 @@ function Thumb({ seed }: { seed: string }) {
 const Row = observer(function Row({ chat, current, namesake }: { chat: ChatSummary; current: boolean; namesake: boolean }) {
   const { workspace } = usePlayground();
   const unread = current ? 0 : workspace.chats.unread(chat.roomId);
-  const design = workspace.items.designs.get(chat.roomId);
+  const design = workspace.items.design(chat.roomId);
   const last = chat.lastMessage;
   const seq = last?.seq ?? 0;
   const seen = useRef(seq);

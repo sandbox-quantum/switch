@@ -46,6 +46,7 @@ describe("step labels", () => {
 
   it("reads paths and commands as the design's own", () => {
     expect(designPath("/Users/sam/agents/designer/designs/r1/css/site.css")).toBe("css/site.css");
+    expect(designPath("/Users/sam/agents/designer/designs/r1/0f3c9a2be41d4c7f8a6b5e2d1c0b9a87/index.html")).toBe("index.html");
     expect(label("ls -la /Users/sam/agents/designer/designs/r1/")).toEqual({ verb: "Ran", subject: "ls -la" });
     expect(label("Write /Users/sam/agents/designer/designs/r1/.publish-pass").verb).toBe("Prepared to publish");
   });

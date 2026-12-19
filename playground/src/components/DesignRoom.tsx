@@ -75,7 +75,7 @@ export const DesignRoom = observer(function DesignRoom({ chat }: { chat: ChatSum
   const [pane, setPane] = useState<"chat" | "design">("chat");
   const surface = useRef<HTMLElement>(null);
   const board = useRef<BoardHandle>(null);
-  const design = workspace.items.designs.get(chat.roomId);
+  const design = workspace.items.design(chat.roomId);
   const routingError = workspace.items.routingErrors.get(chat.roomId);
   const routing = workspace.items.routing.get(chat.roomId);
   // The designer is whoever the room sends messages that name nobody to; inviting another agent never changes it.
@@ -88,9 +88,10 @@ export const DesignRoom = observer(function DesignRoom({ chat }: { chat: ChatSum
     void workspace.items.loadRouting(chat.roomId);
   }, [workspace, chat.roomId]);
   const revision = design?.revision;
+  const shownPage = design?.itemId;
   useEffect(() => {
     if (revision !== undefined) workspace.items.markSeen(chat.roomId);
-  }, [workspace, chat.roomId, revision]);
+  }, [workspace, chat.roomId, revision, shownPage]);
 
   useEffect(() => {
     workspace.chats.setViewing(chat.roomId);

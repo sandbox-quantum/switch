@@ -5,24 +5,42 @@ import { DESIGN_ITEM_TYPE, DESIGN_PLUGIN } from "../config";
 import { describe, designs } from "../switch";
 
 /**
- * Each design room's design (its item from the design store) and what went
- * wrong setting a room up, kept live from the chat stream's item frames.
+ * Each design room's pages (its items from the design store, one per page),
+ * which page it shows, and what went wrong setting a room up, kept live from
+ * the chat stream's item frames.
  */
 export class DesignItems {
-  /** Room → its design item; a room loaded with none maps to null. */
-  designs = new Map<string, RoomItem | null>();
+  /** Room → its pages, oldest first; a room loaded with none maps to null. */
+  pages = new Map<string, RoomItem[] | null>();
+  /** Room → the page it shows, when one was picked or just changed; the first page otherwise. */
+  current = new Map<string, string>();
   errors = new Map<string, string>();
   routingErrors = new Map<string, string>();
   setupProblems = new Map<string, string>();
-  /** Room → when its design last changed while open here, for the "New version" signal. */
+  /** Room → when one of its pages last changed while open here, for the "New version" signal. */
   freshAt = new Map<string, number>();
   /** Room → what a message that names nobody does there: who the designer is, when it is sent to one agent. */
   routing = new Map<string, RoomRouting>();
-  /** Room → the newest version of its design the person has seen, kept across visits. */
+  /** Page → the newest version of it the person has seen, kept across visits. */
   seen = new Map<string, number>(Object.entries(JSON.parse(localStorage.getItem(SEEN_KEY) ?? "{}") as Record<string, number>));
 
   constructor() {
     makeAutoObservable(this);
+  }
+
+  /** The page the room shows: undefined while unread, null when the room has none. */
+  design(roomId: string): RoomItem | null | undefined {
+    const pages = this.pages.get(roomId);
+    if (pages === undefined) return undefined;
+    if (pages === null || pages.length === 0) return null;
+    const picked = this.current.get(roomId);
+    return pages.find((page) => page.itemId === picked) ?? pages[0];
+  }
+
+  /** Shows `itemId` in its room, and counts what it shows as seen. */
+  show(roomId: string, itemId: string): void {
+    this.current.set(roomId, itemId);
+    this.markSeen(roomId);
   }
 
   /** Something setting the room up failed that the room should say, beside the routing. */
@@ -30,19 +48,22 @@ export class DesignItems {
     this.setupProblems.set(roomId, text);
   }
 
-  /** The room's design has a version the person has not looked at yet. */
-  hasNewVersion(roomId: string): boolean {
-    const design = this.designs.get(roomId);
-    const seen = this.seen.get(roomId);
-    return !!design && design.revision > 0 && seen !== undefined && design.revision > seen;
+  /** The page has a version the person has not looked at yet. */
+  pageIsNew(page: RoomItem): boolean {
+    const seen = this.seen.get(page.itemId);
+    return page.revision > 0 && seen !== undefined && page.revision > seen;
   }
 
-  /** The person has the room open: whatever version it shows is seen. */
+  /** One of the room's pages has a version the person has not looked at yet. */
+  hasNewVersion(roomId: string): boolean {
+    return (this.pages.get(roomId) ?? []).some((page) => this.pageIsNew(page));
+  }
+
+  /** The person has the room open: whatever version its shown page is at is seen. */
   markSeen(roomId: string): void {
-    const revision = this.designs.get(roomId)?.revision;
-    if (revision === undefined || this.seen.get(roomId) === revision) return;
-    this.seen.set(roomId, revision);
-    localStorage.setItem(SEEN_KEY, JSON.stringify(Object.fromEntries(this.seen)));
+    const page = this.design(roomId);
+    if (!page || this.seen.get(page.itemId) === page.revision) return;
+    this.markSeenAt(page.itemId, page.revision);
   }
 
   async loadRouting(roomId: string): Promise<void> {
@@ -77,13 +98,16 @@ export class DesignItems {
 
   async load(roomId: string): Promise<void> {
     try {
-      const items = await designs.listItems(roomId);
-      const design = items.find(isDesign) ?? null;
+      const loaded = (await designs.listItems(roomId)).filter(isDesign);
       runInAction(() => {
-        if (design && !this.seen.has(roomId)) this.markSeenAt(roomId, design.revision);
-        const held = this.designs.get(roomId);
-        if (!held || !design || held.revision <= design.revision) this.designs.set(roomId, design);
-        if (design) this.errors.delete(roomId);
+        const held = this.pages.get(roomId) ?? [];
+        const pages = loaded.map((page) => {
+          if (!this.seen.has(page.itemId)) this.markSeenAt(page.itemId, page.revision);
+          const kept = held.find((each) => each.itemId === page.itemId);
+          return kept && kept.revision > page.revision ? kept : page;
+        });
+        this.pages.set(roomId, pages.length > 0 ? pages : null);
+        if (pages.length > 0) this.errors.delete(roomId);
       });
     } catch (error) {
       runInAction(() =>
@@ -92,29 +116,36 @@ export class DesignItems {
     }
   }
 
-  private markSeenAt(roomId: string, revision: number): void {
-    this.seen.set(roomId, revision);
+  private markSeenAt(itemId: string, revision: number): void {
+    this.seen.set(itemId, revision);
     localStorage.setItem(SEEN_KEY, JSON.stringify(Object.fromEntries(this.seen)));
   }
 
   /**
-   * An item made or changed. `live` is false while the stream catches up on
-   * what happened before it connected: nothing in that is news.
+   * A page made or changed. `live` is false while the stream catches up on
+   * what happened before it connected: nothing in that is news. A page added
+   * or given a new version live is the one the room shows next, so whoever
+   * works on a page brings everyone to it.
    */
   changed(item: RoomItem, live: boolean): void {
     if (!isDesign(item)) return;
-    // A design first heard of through a change made while the app is open was
+    // A page first heard of through a change made while the app is open was
     // seen up to the version before it; one heard of while catching up, up to it.
-    if (!this.seen.has(item.roomId)) this.markSeenAt(item.roomId, live ? Math.max(0, item.revision - 1) : item.revision);
-    const held = this.designs.get(item.roomId);
+    if (!this.seen.has(item.itemId)) this.markSeenAt(item.itemId, live ? Math.max(0, item.revision - 1) : item.revision);
+    const pages = this.pages.get(item.roomId) ?? [];
+    const held = pages.find((page) => page.itemId === item.itemId);
     if (held && held.revision > item.revision) return;
+    const isNews = live && (!held || item.revision > held.revision);
     if (held && item.revision > held.revision) this.freshAt.set(item.roomId, Date.now());
-    this.designs.set(item.roomId, item);
+    this.pages.set(item.roomId, held ? pages.map((page) => (page.itemId === item.itemId ? item : page)) : [...pages, item]);
+    if (isNews) this.current.set(item.roomId, item.itemId);
     this.errors.delete(item.roomId);
   }
 
   removed(roomId: string, itemId: string): void {
-    if (this.designs.get(roomId)?.itemId === itemId) this.designs.set(roomId, null);
+    const pages = (this.pages.get(roomId) ?? []).filter((page) => page.itemId !== itemId);
+    this.pages.set(roomId, pages.length > 0 ? pages : null);
+    if (this.current.get(roomId) === itemId) this.current.delete(roomId);
   }
 
   /** Attaches a design to a room made before designs came with their room. */
@@ -133,7 +164,7 @@ export class DesignItems {
   }
 }
 
-const SEEN_KEY = "playground.seenVersions";
+const SEEN_KEY = "playground.seenPages";
 
 function isDesign(item: RoomItem): boolean {
   return item.type === DESIGN_ITEM_TYPE && item.plugin.slug === DESIGN_PLUGIN;

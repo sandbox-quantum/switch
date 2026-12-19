@@ -21,7 +21,7 @@ function savedAt(iso: string): string {
 
 /**
  * The design on its board: the page from the design store in a sandboxed
- * frame, asked for again with a fresh pass whenever a new version is saved,
+ * frame, with a tab for each page when the design has several, asked for again with a fresh pass whenever a new version is saved,
  * so everyone in the room sees it without reloading.
  */
 export const Board = observer(
@@ -31,7 +31,8 @@ export const Board = observer(
   ) {
     const { workspace, toast } = usePlayground();
     const items = workspace.items;
-    const design = items.designs.get(chat.roomId);
+    const design = items.design(chat.roomId);
+    const pages = items.pages.get(chat.roomId) ?? [];
     const error = items.errors.get(chat.roomId);
     const freshAt = items.freshAt.get(chat.roomId);
     const [size, setSize] = useState<Size>("desktop");
@@ -120,7 +121,7 @@ export const Board = observer(
         <Canvas device={size}>
         <div className={`frame-wrap${recent || Date.now() - flashing < 1500 ? " reloading" : ""}`} key={`${shown.src}`}>
           <iframe
-            title={`Design: ${chat.name}`}
+            title={`Design: ${chat.name}${pages.length > 1 && design ? `, ${design.title}` : ""}`}
             src={shown.src}
             sandbox="allow-scripts allow-forms allow-modals allow-popups"
             referrerPolicy="no-referrer"
@@ -181,6 +182,21 @@ export const Board = observer(
             <External />
           </button>
         </div>
+        {pages.length > 1 && design && (
+          <nav className="pages" aria-label="Pages">
+            {pages.map((page) => (
+              <button
+                key={page.itemId}
+                aria-current={page.itemId === design.itemId ? "page" : undefined}
+                onClick={() => items.show(chat.roomId, page.itemId)}
+                title={page.revision > 0 ? `${page.title}, v${page.revision}` : `${page.title}, nothing published yet`}
+              >
+                {page.title}
+                {page.itemId !== design.itemId && items.pageIsNew(page) && <span className="dot" aria-label="new version" />}
+              </button>
+            ))}
+          </nav>
+        )}
         {stage.type === Canvas ? stage : <div className="stage">{stage}</div>}
       </section>
     );

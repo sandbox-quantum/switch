@@ -3,9 +3,9 @@ import type { RoomItem } from "@switch-console/switch-client/contracts/items";
 import type { ToolPresentation } from "@switch-console/switch-client/model/tool-presentation";
 import { shortPath } from "@switch-console/switch-client/model/tool-presentation";
 
-/** A file path as the design's own: relative to its folder (`designs/<room>/`), else its last parts. */
+/** A file path as the design's own: relative to its page's folder (`designs/<room>/<item>/`, or `designs/<room>/`), else its last parts. */
 export function designPath(path: string): string {
-  const match = /(?:^|\/)designs\/[^/]+\/(.+)$/.exec(path);
+  const match = /(?:^|\/)designs\/[^/]+\/(?:[0-9a-f]{32}\/)?(.+)$/.exec(path);
   return match ? match[1] : shortPath(path);
 }
 

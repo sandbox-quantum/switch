@@ -178,11 +178,13 @@ const DESIGN = {
   plugin: { slug: "design-store", name: "Design store", baseUrl: `${location.origin}/sample-design` },
   type: "design",
   ref: "roastery",
-  title: "Roastery landing page",
+  title: "Landing page",
   summary: { version: 1, files: 2 },
   revision: 1,
   updatedAt: at(26),
 };
+
+const MENU_PAGE = { ...DESIGN, itemId: "i-menu", ref: "roastery-menu", title: "Menu", summary: { version: 1, files: 1 }, revision: 1, updatedAt: at(40) };
 
 const ROUTING = new Map<string, { mode: string; agent: { id: string; name: string } | null; source: string }>();
 
@@ -264,7 +266,7 @@ export async function sampleCall(path: string, request: ChatsRequest): Promise<R
       return json({ messages: [message(8 + Math.floor(Math.random() * 1000), 0, human(ME), body.body)] });
     }
     if (rest === "activity") return json(here ? ACTIVITY : { items: [], approvals: [] });
-    if (rest === "items") return json({ items: here ? [DESIGN] : [] });
+    if (rest === "items") return json({ items: here ? [DESIGN, MENU_PAGE] : [] });
     if (rest.endsWith("/pass")) return json({ pass: "sample", url: `${location.origin}/sample-design`, expiresAt: at(-5) });
     if (rest === "members") return json({ members: [{ userId: ME.id, name: ME.name, isOwner: true }, { userId: MAYA.id, name: MAYA.name, isOwner: false }] });
     if (rest === "read") return json({});
