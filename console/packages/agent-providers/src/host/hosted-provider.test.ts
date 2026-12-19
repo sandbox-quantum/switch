@@ -178,17 +178,16 @@ it('refuses a given key for a provider Switch gives none to', async () => {
   ).rejects.toThrow(/native authentication file/);
 });
 
-it('refuses a key for Antigravity, which takes none, as before', async () => {
-  // Antigravity has a login environment (for its sign-in file and Vertex AI),
-  // but no API key it can be given.
-  await expect(
-    materializeHostedProvider(
-      root,
-      {},
-      { ...credential('fixture-key'), provider: 'antigravity', kind: 'api-key' },
-      'fixture-cli'
-    )
-  ).rejects.toThrow(/native authentication file/);
+it('gives Antigravity a Gemini API key in its environment', async () => {
+  const env: Record<string, string> = {};
+  await materializeHostedProvider(
+    root,
+    env,
+    { ...credential('fixture-key'), provider: 'antigravity', kind: 'api-key' },
+    'agy'
+  );
+  expect(env.GEMINI_API_KEY).toBe('fixture-key');
+  expect(env.GEMINI_HOME).toBe(join(root, 'provider-home'));
 });
 
 it('refuses an Antigravity ACP token for agy, which would never read it', async () => {
