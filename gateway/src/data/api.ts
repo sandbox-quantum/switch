@@ -5671,3 +5671,64 @@ export async function setAgentSecretExpiry(secretId: string, expiresAt: string |
 export async function deleteAgentSecret(secretId: string): Promise<void> {
   await jsonRequest(`/agent-secrets/${encodeURIComponent(secretId)}`, "DELETE");
 }
+
+// ── Apps installed in the workspace ─────────────────────────────────────────
+
+export interface WorkspaceAppActionParam {
+  name: string;
+  type: string;
+  multiple: boolean;
+  required: boolean;
+  description: string | null;
+}
+
+export interface WorkspaceAppAction {
+  name: string;
+  title: string;
+  agentsMayRun: boolean;
+  params: WorkspaceAppActionParam[];
+}
+
+/** An app as `GET /gateway/apps` lists it. */
+export interface WorkspaceApp {
+  slug: string;
+  name: string;
+  urls: string[];
+  roomKinds: string[];
+  plugins: string[];
+  settings: Record<string, unknown>;
+  /** Installed by the server's configuration: nobody changes or removes it here. */
+  declared: boolean;
+  actions: WorkspaceAppAction[];
+}
+
+/** An app as it is installed and changed: the JSON `POST` and `PUT` take. */
+export type WorkspaceAppManifest = {
+  slug: string;
+  name: string;
+  urls: string[];
+  roomKinds: string[];
+  plugins: string[];
+  settings: Record<string, unknown>;
+  actions: unknown[];
+};
+
+export async function fetchWorkspaceApps(): Promise<WorkspaceApp[]> {
+  return (await jsonRequest<{ apps: WorkspaceApp[] }>("/apps", "GET")).apps;
+}
+
+export async function fetchWorkspaceAppManifest(slug: string): Promise<WorkspaceAppManifest> {
+  return jsonRequest<WorkspaceAppManifest>(`/apps/${encodeURIComponent(slug)}/manifest`, "GET");
+}
+
+export async function installWorkspaceApp(manifest: WorkspaceAppManifest): Promise<WorkspaceApp> {
+  return jsonRequest<WorkspaceApp>("/apps", "POST", manifest);
+}
+
+export async function replaceWorkspaceApp(slug: string, manifest: WorkspaceAppManifest): Promise<WorkspaceApp> {
+  return jsonRequest<WorkspaceApp>(`/apps/${encodeURIComponent(slug)}`, "PUT", manifest);
+}
+
+export async function removeWorkspaceApp(slug: string): Promise<void> {
+  return noContentRequest(`/apps/${encodeURIComponent(slug)}`, "DELETE");
+}

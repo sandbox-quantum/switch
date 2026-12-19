@@ -1835,6 +1835,11 @@ ROUTES: dict[str, Case] = {
         anyone(ok=404),
         why="Anyone in the workspace reads one; there is no such app here.",
     ),
+    "GET /gateway/apps/{slug}/manifest": get(
+        f"{G}/apps/no-such-app/manifest",
+        admins(ok=404),
+        why="Only an admin reads an app's manifest; there is no such app here.",
+    ),
     "POST /gateway/apps": post(
         f"{G}/apps",
         admins(ok=422),

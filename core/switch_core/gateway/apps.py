@@ -166,6 +166,25 @@ async def get_app(
     return AppView.of(await apps.get(session, slug), apps)
 
 
+@router.get("/{slug}/manifest")
+async def get_app_manifest(
+    slug: str, user: CurrentUser, is_admin: IsAdmin, session: Session, apps: AppsService
+) -> dict[str, Any]:
+    """The app as installed, in the shape `POST` and `PUT` take, for an admin
+    to change and send back."""
+    _require_admin(is_admin)
+    app = await apps.get(session, slug)
+    return {
+        "slug": app.slug,
+        "name": app.name,
+        "urls": list(app.urls),
+        "roomKinds": list(app.room_kinds),
+        "plugins": list(app.plugins),
+        "settings": dict(app.settings),
+        "actions": list(app.actions),
+    }
+
+
 @router.post("", response_model=AppView, status_code=201)
 async def install_app(
     body: AppManifest,
