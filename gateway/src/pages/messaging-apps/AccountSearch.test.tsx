@@ -8,8 +8,6 @@ import type { DirectorySearch } from "@switch-console/switch-client/contracts/me
 
 vi.mock("../../data/clients", () => ({ messagingClient: { searchBridgeDirectory: vi.fn(), claimBridgeIdentity: vi.fn(), myIdentities: vi.fn(), myPendingIdentities: vi.fn() } }));
 
-
-
 const app = bridgeDetail({ bridge_id: "b1", display_name: "Acme Slack" });
 
 const person = (overrides: Partial<DirectoryPerson> = {}): DirectoryPerson => ({

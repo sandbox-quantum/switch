@@ -4,20 +4,13 @@ import type { GiveAgentSecretInput, SecretAnswerResult } from "@switch-console/c
 import { sealingKeyId } from "@switch-console/chat-ui/model/seal-login";
 import { type SecretScope, sealAgentSecret } from "@switch-console/chat-ui/model/seal-secret";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  createAgentSecret,
-  declineAgentSecretRequest,
-  deleteAgentSecret,
-  deleteAgentSecretGrant,
-  fetchAgentSecretDeliveries,
-  fetchAgentSecretRequests,
-  fetchAgentSecrets,
-  putAgentSecretGrant,
-  setAgentSecretExpiry,
-  setAgentSecretNote,
-} from "../../data/api";
+import { connectorsClient } from "../../data/clients";
 import type { Controller } from "@switch-console/switch-client/contracts/management";
 import { managementClient } from "../../data/clients";
+
+const fetchAgentSecretDeliveries = (...args: Parameters<typeof connectorsClient.agentSecretDeliveries>) => connectorsClient.agentSecretDeliveries(...args);
+const fetchAgentSecretRequests = (...args: Parameters<typeof connectorsClient.agentSecretRequests>) => connectorsClient.agentSecretRequests(...args);
+const fetchAgentSecrets = (...args: Parameters<typeof connectorsClient.agentSecrets>) => connectorsClient.agentSecrets(...args);
 
 const SECRETS_KEY = ["agent-secrets"];
 /** How often what the person's agents ask for and hold is read again while the section shows, as in Console. */
@@ -96,11 +89,11 @@ export function useSecretAnswers(managedAgent: ManagedAgent) {
       if (!key || "refused" in key) throw new Error(`There is no key to seal ${name}’s secret to.`);
       // A browser offers WebCrypto only on a secure page.
       if (!globalThis.crypto?.subtle) throw new Error("Giving an agent a secret requires HTTPS.");
-      const owned = await fetchAgentSecrets();
+      const owned = await connectorsClient.agentSecrets();
       if (owned === null) throw new Error("Switch keeps no agent secrets here.");
       const secret =
         owned.find((each) => each.name === given.name) ??
-        (await createAgentSecret({ name: given.name, note: given.note, expires_at: given.expiresAt }));
+        (await connectorsClient.createAgentSecret({ name: given.name, note: given.note, expires_at: given.expiresAt }));
       // Switch compares the sealed expiry with the one it stored, so it is sealed as Switch wrote it.
       const scope: SecretScope = {
         controllerId: key.controllerId,
@@ -111,7 +104,7 @@ export function useSecretAnswers(managedAgent: ManagedAgent) {
         expiresAt: secret.expires_at,
       };
       const sealed = await sealAgentSecret({ publicKey: key.key, scope, value: given.value });
-      const granted = await putAgentSecretGrant(secret.id, agentId, { delivery: given.delivery, scope, sealed });
+      const granted = await connectorsClient.putAgentSecretGrant(secret.id, agentId, { delivery: given.delivery, scope, sealed });
       return { agentTold: granted.answered_request?.agent_told ?? null };
     } catch (error) {
       // A refusal may be a key that changed since it was read.
@@ -124,7 +117,7 @@ export function useSecretAnswers(managedAgent: ManagedAgent) {
 
   const decline = async (requestId: string): Promise<SecretAnswerResult> => {
     try {
-      return { agentTold: (await declineAgentSecretRequest(requestId)).agent_told };
+      return { agentTold: (await connectorsClient.declineAgentSecretRequest(requestId)).agent_told };
     } finally {
       await reread();
     }
@@ -185,21 +178,21 @@ export function AgentSecretsView({
       checkName={async (candidate) => secretNameProblem(candidate)}
       give={give}
       revoke={async (secretId) => {
-        await deleteAgentSecretGrant(secretId, agentId);
+        await connectorsClient.deleteAgentSecretGrant(secretId, agentId);
         await reread();
       }}
       setNote={async (secretId, note) => {
-        await setAgentSecretNote(secretId, note);
+        await connectorsClient.setAgentSecretNote(secretId, note);
         await reread();
       }}
       setExpiry={async (secretId, expiresAt) => {
-        const changed = await setAgentSecretExpiry(secretId, expiresAt);
+        const changed = await connectorsClient.setAgentSecretExpiry(secretId, expiresAt);
         await reread();
         return changed;
       }}
       declineRequest={decline}
       deleteSecret={async (secretId) => {
-        await deleteAgentSecret(secretId);
+        await connectorsClient.deleteAgentSecret(secretId);
         await reread();
       }}
     />

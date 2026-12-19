@@ -11,6 +11,8 @@ export class ApiError extends Error {
   readonly status: number;
   readonly detail: unknown;
   readonly code: string | null;
+  /** The route's whole answer, for a caller that reads more of it than `detail` (a vendor's checks, say). */
+  body: unknown = null;
 
   constructor(status: number, detail: unknown, message: string, code: string | null = null) {
     super(message);
@@ -47,7 +49,9 @@ export async function failure(res: Response): Promise<ApiError> {
   const payload = await res.json().catch(() => null);
   const detail = payload?.detail ?? null;
   const code = typeof payload?.code === "string" ? payload.code : null;
-  return new ApiError(res.status, detail, errorText(detail, `${res.status} ${res.statusText}`), code);
+  const error = new ApiError(res.status, detail, errorText(detail, `${res.status} ${res.statusText}`), code);
+  error.body = payload;
+  return error;
 }
 
 /**

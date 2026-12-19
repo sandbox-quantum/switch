@@ -2,7 +2,11 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import type { ReactElement } from "react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type GitHubConnection, type ServiceConnection, type ServiceGrants } from "../../data/api";
+import type {
+  GitHubConnection,
+  ServiceConnection,
+  ServiceGrants,
+} from "@switch-console/switch-client/contracts/connectors";
 import type { AgentDetail } from "@switch-console/switch-client/contracts/agents";
 import { OWNER_ONLY_POLICY } from "@switch-console/switch-client/contracts/addressing";
 import { useAuth } from "../../data/AuthContext";

@@ -10,7 +10,6 @@ import LinkConfirmation from "./LinkConfirmation";
 import { messagingClient } from "../../data/clients";
 import type { LinkPrompt, LinkedIdentity } from "@switch-console/switch-client/contracts/messaging";
 
-
 vi.mock("../../data/channelLinks", () => ({ openChannelLink: vi.fn() }));
 vi.mock("../../data/clients", () => ({ messagingClient: { issueLinkCode: vi.fn(), cancelLinkRequest: vi.fn(), releaseBridgeIdentity: vi.fn(), myIdentities: vi.fn(), myPendingIdentities: vi.fn() } }));
 

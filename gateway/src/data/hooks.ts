@@ -1,8 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  type ConnectorAppScope,
-  type ConnectorApps,
-  fetchConnectorApps,
   type Budget,
   type CurrentTenant,
   type UsageTotal,
@@ -12,6 +9,8 @@ import {
   fetchUsage,
   fetchEcosystemGraph,
 } from "./api";
+import type { ConnectorAppScope, ConnectorApps } from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "./clients";
 import type {
   BridgeDetail,
   BridgeTypeInfo,
@@ -194,7 +193,7 @@ export function useConnectorApps(scope: ConnectorAppScope): UseQueryResult<Conne
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    fetchConnectorApps(scope).then(
+    connectorsClient.connectorApps(scope).then(
       (result) => {
         if (cancelled) return;
         setData(result);

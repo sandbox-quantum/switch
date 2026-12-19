@@ -1,4 +1,4 @@
-import type { ServiceConnection } from "../data/api";
+import type { ServiceConnection } from "@switch-console/switch-client/contracts/connectors";
 
 /** A catalog connector as `GET /service-connections` lists it to someone not
  * connected, with placeholder values. */

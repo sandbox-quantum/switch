@@ -20,12 +20,12 @@ import ConnectorCard from "../../../components/connectors/ConnectorCard";
 import { replacedNote } from "../../../components/connectors/replacedNote";
 import InfoTip from "../../../components/InfoTip";
 import {
-  type ConnectorApp,
   type OrganizationService,
   type OrganizationServices,
   clearOrganizationService,
   setOrganizationService,
 } from "../../../data/api";
+import type { ConnectorApp } from "@switch-console/switch-client/contracts/connectors";
 import {
   POLICIES,
   type Policy,

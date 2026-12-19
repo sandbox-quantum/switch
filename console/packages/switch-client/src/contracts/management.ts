@@ -269,14 +269,6 @@ export interface EnrollmentCode {
   remote_devices?: { supported: boolean; reason: string | null };
 }
 
-/** A service connection granted to an agent: its access, and the repositories where the service has them. */
-export interface ServiceGrant {
-  service: string;
-  access: 'read' | 'write';
-  repos: string[];
-  granted_at: string;
-}
-
 /** What a device is, as people tell them apart. */
 export type DeviceType = 'computer' | 'remote_ssh' | 'cloud';
 

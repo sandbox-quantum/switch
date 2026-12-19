@@ -18,14 +18,12 @@ import {
   Typography,
 } from "@mui/material";
 import { useEffect, useState } from "react";
-import {
-  type ConnectorAppScope,
-  type CreatedGitHubApp,
-  convertGitHubAppManifest,
-  type CurrentOrganization,
-  fetchCurrentOrganization,
-  startGitHubAppManifest,
-} from "../../data/api";
+import { type CurrentOrganization, fetchCurrentOrganization } from "../../data/api";
+import type {
+  ConnectorAppScope,
+  CreatedGitHubApp,
+} from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
 import {
   githubAppName,
   githubAppNameTag,
@@ -152,7 +150,7 @@ export function GitHubOneClick({
     setError(null);
     try {
       const state = randomState();
-      const form = await startGitHubAppManifest(scope, service, {
+      const form = await connectorsClient.startGitHubAppManifest(scope, service, {
         redirect_url: returnAddress(),
         organization: owner === "organization" ? orgName : null,
         only_owner: onlyOwner,
@@ -336,7 +334,7 @@ export function useGitHubManifestReturn(
       return;
     }
     setShown({ service, kind: "saving" });
-    convertGitHubAppManifest(scope, service, code).then(
+    connectorsClient.convertGitHubAppManifest(scope, service, code).then(
       ({ created }) => {
         setShown({ service, kind: "done", created, asked: pending.organization });
         onSaved();

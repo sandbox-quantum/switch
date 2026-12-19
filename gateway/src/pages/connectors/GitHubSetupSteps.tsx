@@ -3,7 +3,7 @@ import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import { Check, ExternalLink } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { Link as RouterLink } from "react-router";
-import type { GitHubConnection } from "../../data/api";
+import type { GitHubConnection } from "@switch-console/switch-client/contracts/connectors";
 
 type Connected = Extract<GitHubConnection, { status: "connected" }>;
 type StepState = "done" | "current" | "upcoming";

@@ -27,7 +27,6 @@ vi.mock("../../data/AuthContext", () => ({
   }),
 }));
 
-
 const device = vi.hoisted(() => ({
   snapshot: null as CloudSnapshot | null,
   listeners: new Set<() => void>(),
@@ -65,7 +64,6 @@ const managementClient = vi.hoisted(() => ({
   sendSignInCode: vi.fn(),
 }));
 vi.mock("../../data/clients", () => ({ managementClient }));
-
 
 /** What the server lists by default, in its order. */
 const SERVER_PROVIDERS = [
@@ -125,7 +123,6 @@ const api = vi.hoisted(() => ({ fetchAuthConfig: vi.fn() }));
 vi.mock("../../data/api", () => api);
 
 vi.mock("../../telemetry/report");
-
 
 function machine(overrides: Partial<CloudMachine> = {}): CloudMachine {
   return {
@@ -1401,7 +1398,6 @@ describe("A cloud box in another workspace", () => {
     expect(screen.queryByText(/Each workspace has its own cloud box/)).toBeNull();
   });
 });
-
 
 describe("The per-person cloud box limit", () => {
   it("says it under its own title, as Console does, and not as an error", async () => {

@@ -35,12 +35,8 @@ import {
   X,
 } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
-import {
-  type ConnectLevel,
-  finishManualSignIn,
-  type ServiceConnection,
-  startManualSignIn,
-} from "../../data/api";
+import type { ConnectLevel, ServiceConnection } from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
 import { ApiError } from "../../data/gatewayCall";
 import { GET_SWITCH_CONSOLE_URL } from "../templates/OpenInConsoleDialog";
 import { AllowListSteps } from "./AllowListSteps";
@@ -142,7 +138,7 @@ export default function ConnectWayDialog({
     setError(null);
     setStale(false);
     try {
-      const started = await startManualSignIn(connection.slug, choices, level);
+      const started = await connectorsClient.startManualSignIn(connection.slug, choices, level);
       keepPending({ slug: connection.slug, ...started, startedAt: Date.now() });
       setAddress("");
       setStep({ at: "paste", ...started });
@@ -182,7 +178,7 @@ export default function ConnectWayDialog({
     setStep({ ...step, at: "checking" });
     setError(null);
     try {
-      await finishManualSignIn(connection.slug, step.id, address);
+      await connectorsClient.finishManualSignIn(connection.slug, step.id, address);
       keepPending(null);
       onConnected();
     } catch (err) {

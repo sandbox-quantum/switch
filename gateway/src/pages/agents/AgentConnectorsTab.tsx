@@ -4,22 +4,18 @@ import { failureText } from "@switch-console/switch-client/model/failures";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useLocation, useNavigate } from "react-router";
-import {
-  fetchGitHubConnection,
-  fetchServiceConnections,
-  fetchServiceGrants,
-  fetchToolLevels,
-  removeServiceGrant,
-  type ServiceConnection,
-  type ServiceGrants,
-  setServiceGrant,
-} from "../../data/api";
+import type { ServiceConnection, ServiceGrants } from "@switch-console/switch-client/contracts/connectors";
+import { connectorsClient } from "../../data/clients";
 import { OWNER_ONLY_POLICY } from "@switch-console/switch-client/contracts/addressing";
 import { agentDirectory } from "../../data/clients";
 import { ApiError } from "../../data/gatewayCall";
 import ConnectorIcon from "../connectors/ConnectorIcon";
 import { FixAccessDialog } from "../connectors/GrantReach";
 import { GitHubGrantForm } from "./ServiceAccessSection";
+
+const fetchGitHubConnection = (...args: Parameters<typeof connectorsClient.gitHubConnection>) => connectorsClient.gitHubConnection(...args);
+const fetchServiceConnections = (...args: Parameters<typeof connectorsClient.serviceConnections>) => connectorsClient.serviceConnections(...args);
+const fetchToolLevels = (...args: Parameters<typeof connectorsClient.toolLevels>) => connectorsClient.toolLevels(...args);
 
 /** A service as the shared page reads it: the dashboard calls a working connection active. */
 function grantable(service: ServiceConnection): GrantableService {
@@ -53,7 +49,7 @@ export default function AgentConnectorsTab({
     queryKey: grantsKey,
     queryFn: async (): Promise<ServiceGrants | null> => {
       try {
-        return await fetchServiceGrants(agentId);
+        return await connectorsClient.serviceGrants(agentId);
       } catch (err) {
         if (err instanceof ApiError && err.status === 404) return null;
         throw err;
@@ -95,7 +91,7 @@ export default function AgentConnectorsTab({
       services={{ ...services, data: services.data?.map(grantable) }}
       github={github.data}
       setGrant={async (service, access, resources, destructive) => {
-        const { warning } = await setServiceGrant(agentId, service, {
+        const { warning } = await connectorsClient.setServiceGrant(agentId, service, {
           access,
           resources,
           ...(destructive
@@ -109,7 +105,7 @@ export default function AgentConnectorsTab({
         return warning;
       }}
       removeGrant={async (service) => {
-        const { warning } = await removeServiceGrant(agentId, service);
+        const { warning } = await connectorsClient.removeServiceGrant(agentId, service);
         await reread();
         return warning;
       }}

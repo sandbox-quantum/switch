@@ -120,7 +120,6 @@ import BuddyFrame from "../onboarding/BuddyFrame";
 import { type CloudSnapshot, deviceReady, useCloudDevice } from "./useCloudDevice";
 import { type LocalDeviceSnapshot, useLocalDevice, localDeviceReady } from "./useLocalDevice";
 
-
 /** Where Skip goes, so an AI provider can be connected later. */
 const AI_PROVIDERS = "/settings/ai-providers";
 

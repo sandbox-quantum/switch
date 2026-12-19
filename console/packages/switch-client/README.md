@@ -8,7 +8,7 @@ calls.
 The chats, rooms, agents and apps the server answers are parsed against the
 zod contracts in `src/contracts/` before the app sees them; a reply that
 does not match is an error, not a quiet gap. The rest (agent management,
-cloud machines, templates, skills, library resources, messaging apps, room
+cloud machines, templates, skills, library resources, messaging apps, connectors, room
 settings) is
 typed in `src/contracts/` but not yet checked.
 
@@ -132,6 +132,14 @@ package's members. Types in `contracts/resources`.
 apps (connections, their setup and restarts), linking a person's chat
 accounts, Microsoft Teams placements and its app package, and installing or
 claiming Switch's own app. Types in `contracts/messaging`.
+
+`ConnectorsClient` (`client/connectors-client`): a person's and the
+workspace's service connections and the grants made from them, the connector
+apps the server's operator or an organization sets up, custom connectors, who
+uses a connector, and agent secrets (sealed in the browser with
+`model/seal-secret`). Types in `contracts/connectors` and
+`contracts/agent-secrets`; a refused connector app save names its field
+through `refusedConnectorAppField`.
 
 `createRoomSettingsClient` (`client/room-settings-client`), one room's settings
 

@@ -6,7 +6,7 @@ import type {
   ServiceConnection,
   ServiceGrant,
   ServiceInWorkspace,
-} from "../../data/api";
+} from "@switch-console/switch-client/contracts/connectors";
 import { useAuth } from "../../data/AuthContext";
 import { pastedConnector, serviceConnection } from "../../test/serviceConnection";
 import ConnectorPage from "./ConnectorPage";

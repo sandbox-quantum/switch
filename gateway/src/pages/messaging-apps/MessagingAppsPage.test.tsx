@@ -59,8 +59,6 @@ vi.mock("../../data/hooks", () => ({
 }));
 vi.mock("../../data/clients", () => ({ messagingClient: { updateBridge: vi.fn(), deleteBridge: vi.fn(), restartBridge: vi.fn(), disconnectApp: vi.fn(), beginAppInstall: vi.fn(), unconfirmedLinks: vi.fn(), requireLinkConfirmation: vi.fn(), myIdentities: vi.fn(), myPendingIdentities: vi.fn(), bridges: vi.fn(), teamPlacements: vi.fn() } }));
 
-
-
 function signIn(isAdmin: boolean, standsHere = true) {
   const workspace = {
     id: "t1",

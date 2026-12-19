@@ -18,7 +18,7 @@ import { type ReactNode, createContext, useContext, useEffect, useMemo, useState
 import { useLocation, useNavigate } from "react-router";
 import AgentPicture, { agentPictureSrc } from "../../components/AgentPicture";
 import { useAuth } from "../../data/AuthContext";
-import { fetchServiceConnections } from "../../data/api";
+import { connectorsClient } from "../../data/clients";
 import { agentDirectory } from "../../data/clients";
 import { managementClient } from "../../data/clients";
 import { platformLabel } from "../../theme/format";
@@ -30,6 +30,8 @@ import { type WebChats, createWebChats } from "./webChats";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RenameChatDialog } from "./RenameChatDialog";
 import { WebSecretRequest } from "./WebSecretRequest";
+
+const fetchServiceConnections = (...args: Parameters<typeof connectorsClient.serviceConnections>) => connectorsClient.serviceConnections(...args);
 
 const loadAvatarSettings = () => agentDirectory.avatarSettings();
 
