@@ -25,7 +25,11 @@ this service imports nothing from Switch, so it can move elsewhere.
   and fetches cross-origin.
 
 Passes are checked here with the plug-in's shared secret; the format is in
-`design_store/passes.py`.
+`design_store/passes.py`. The store knows itself either by its registration's
+id (`DESIGN_STORE_PLUGIN_ID`, registered by hand in one workspace) or, when
+the plug-in is declared in Switch's configuration and so exists in every
+workspace under one secret, by its slug (`DESIGN_STORE_PLUGIN_SLUG`): it then
+takes passes naming that slug and sends it in its change notices.
 
 ## Run it locally
 

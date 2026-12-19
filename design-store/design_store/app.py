@@ -83,7 +83,10 @@ def create_app(settings: Settings, notifier: Notifier) -> FastAPI:
     def check_pass(token: str):
         try:
             granted = verify_pass(
-                token, secret=settings.plugin_secret, plugin_id=settings.plugin_id
+                token,
+                secret=settings.plugin_secret,
+                plugin_id=settings.plugin_id,
+                plugin_slug=settings.plugin_slug,
             )
         except PassRefused as exc:
             raise HTTPException(status_code=401, detail=str(exc)) from exc
@@ -226,7 +229,7 @@ def default_app() -> FastAPI:
         settings,
         SwitchNotifier(
             switch_url=settings.switch_url,
-            plugin_id=settings.plugin_id,
+            plugin=settings.identity,
             secret=settings.plugin_secret,
         ),
     )

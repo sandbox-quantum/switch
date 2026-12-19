@@ -9,9 +9,12 @@ DEFAULT_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
 @dataclass(frozen=True)
 class Settings:
-    # The plug-in's registration in Switch: its id, and the secret Switch
+    # Who the store is in Switch: its registration's id (one workspace,
+    # registered by hand) or its slug (declared in Switch's configuration,
+    # the same in every workspace); exactly one is set. And the secret Switch
     # signs passes with and the store signs change notices with.
-    plugin_id: str
+    plugin_id: str | None
+    plugin_slug: str | None
     plugin_secret: bytes
     # Where Switch is, for change notices.
     switch_url: str
@@ -20,6 +23,14 @@ class Settings:
     frame_ancestors: tuple[str, ...]
     view_ttl_s: int
     max_upload_bytes: int
+
+    @property
+    def identity(self) -> str:
+        """How Switch knows the store in a change notice: its id, else its slug."""
+        identity = self.plugin_id or self.plugin_slug
+        if identity is None:
+            raise RuntimeError("The store has neither a plug-in id nor a slug.")
+        return identity
 
 
 def _required(env: Mapping[str, str], name: str) -> str:
@@ -39,8 +50,17 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         for origin in _required(env, "DESIGN_STORE_FRAME_ANCESTORS").split(",")
         if origin.strip()
     )
+    plugin_id = env.get("DESIGN_STORE_PLUGIN_ID", "").strip() or None
+    plugin_slug = env.get("DESIGN_STORE_PLUGIN_SLUG", "").strip() or None
+    if (plugin_id is None) == (plugin_slug is None):
+        raise RuntimeError(
+            "Set exactly one of DESIGN_STORE_PLUGIN_SLUG (the plug-in is declared in "
+            "Switch's configuration) or DESIGN_STORE_PLUGIN_ID (it was registered with "
+            "`just plugin-register design-store/plugin.json`)."
+        )
     return Settings(
-        plugin_id=_required(env, "DESIGN_STORE_PLUGIN_ID"),
+        plugin_id=plugin_id,
+        plugin_slug=plugin_slug,
         plugin_secret=_required(env, "DESIGN_STORE_PLUGIN_SECRET").encode(),
         switch_url=_required(env, "DESIGN_STORE_SWITCH_URL").rstrip("/"),
         data_dir=Path(_required(env, "DESIGN_STORE_DATA_DIR")),

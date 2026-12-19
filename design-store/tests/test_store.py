@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from design_store import passes
 from design_store.app import create_app
-from design_store.config import Settings
+from design_store.config import Settings, load_settings
 from design_store.notify import SwitchNotTold, sign
 from design_store.storage import Storage
 
@@ -84,6 +84,7 @@ def notifier() -> FakeNotifier:
 def client(tmp_path: Path, notifier: FakeNotifier) -> TestClient:
     settings = Settings(
         plugin_id=PLUGIN,
+        plugin_slug=None,
         plugin_secret=SECRET,
         switch_url="http://switch",
         data_dir=tmp_path,
@@ -286,3 +287,85 @@ def test_change_notice_signature_is_over_timestamp_and_body() -> None:
     body = b'{"item":"i","revision":1}'
     expected = hmac.new(SECRET, b"1700000000." + body, hashlib.sha256).hexdigest()
     assert sign(SECRET, "1700000000", body) == f"v1={expected}"
+
+
+def make_slug_pass(*, slug: str, access: str = "read") -> str:
+    now = int(time.time())
+    payload = {
+        "v": 1,
+        "plugin": "id-in-some-workspace",
+        "plugin_slug": slug,
+        "tenant": "t2",
+        "room": "room-9",
+        "item": "item-9",
+        "ref": "ref9",
+        "type": "design",
+        "access": access,
+        "sub": "u",
+        "sub_kind": "user",
+        "iat": now,
+        "exp": now + 300,
+    }
+    body = "v1." + b64(json.dumps(payload, separators=(",", ":")).encode())
+    return body + "." + b64(hmac.new(SECRET, body.encode(), hashlib.sha256).digest())
+
+
+def test_a_store_declared_by_slug_takes_passes_from_any_workspace(
+    tmp_path: Path, notifier: FakeNotifier
+) -> None:
+    settings = Settings(
+        plugin_id=None,
+        plugin_slug="design-store",
+        plugin_secret=SECRET,
+        switch_url="http://switch",
+        data_dir=tmp_path,
+        frame_ancestors=("http://localhost:5174",),
+        view_ttl_s=3600,
+        max_upload_bytes=1_000_000,
+    )
+    client = TestClient(create_app(settings, notifier), follow_redirects=False)
+    assert (
+        upload(
+            client,
+            page({"index.html": "x"}),
+            make_slug_pass(slug="design-store", access="write"),
+            ref="ref9",
+        ).status_code
+        == 201
+    )
+    assert (
+        upload(
+            client,
+            page({"index.html": "x"}),
+            make_slug_pass(slug="other-store", access="write"),
+            ref="ref9",
+        ).status_code
+        == 401
+    )
+    assert (
+        upload(client, page({"index.html": "x"}), make_pass(), ref="ref1").status_code
+        == 401
+    )
+
+
+def test_settings_need_exactly_one_identity() -> None:
+    base = {
+        "DESIGN_STORE_PLUGIN_SECRET": "s",
+        "DESIGN_STORE_SWITCH_URL": "http://switch",
+        "DESIGN_STORE_DATA_DIR": "/tmp/x",
+        "DESIGN_STORE_FRAME_ANCESTORS": "http://localhost:5174",
+    }
+    with pytest.raises(RuntimeError, match="exactly one"):
+        load_settings(base)
+    with pytest.raises(RuntimeError, match="exactly one"):
+        load_settings(
+            {
+                **base,
+                "DESIGN_STORE_PLUGIN_ID": "p",
+                "DESIGN_STORE_PLUGIN_SLUG": "design-store",
+            }
+        )
+    assert (
+        load_settings({**base, "DESIGN_STORE_PLUGIN_SLUG": "design-store"}).identity
+        == "design-store"
+    )

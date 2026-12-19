@@ -31,9 +31,10 @@ def sign(secret: bytes, timestamp: str, body: bytes) -> str:
 
 
 class SwitchNotifier:
-    def __init__(self, *, switch_url: str, plugin_id: str, secret: bytes) -> None:
+    def __init__(self, *, switch_url: str, plugin: str, secret: bytes) -> None:
+        """`plugin` is how Switch knows the store: its registration's id, or its declared slug."""
         self.url = switch_url + CHANGED_PATH
-        self.plugin_id = plugin_id
+        self.plugin = plugin
         self.secret = secret
 
     async def changed(
@@ -46,7 +47,7 @@ class SwitchNotifier:
         timestamp = str(int(time.time()))
         headers = {
             "Content-Type": "application/json",
-            "X-Switch-Plugin": self.plugin_id,
+            "X-Switch-Plugin": self.plugin,
             "X-Switch-Timestamp": timestamp,
             "X-Switch-Signature": sign(self.secret, timestamp, body),
         }

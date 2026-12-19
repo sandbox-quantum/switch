@@ -74,9 +74,18 @@ class Pass:
     exp: int
 
 
-def verify_pass(token: str, *, secret: bytes, plugin_id: str) -> Pass:
+def verify_pass(
+    token: str, *, secret: bytes, plugin_id: str | None, plugin_slug: str | None
+) -> Pass:
+    """A pass Switch signed for this store: one naming its registration's id,
+    or, for a store declared in Switch's configuration, its slug."""
     payload = _open(token, PASS_PREFIX, secret)
-    if payload.get("v") != 1 or payload.get("plugin") != plugin_id:
+    ours = (
+        payload.get("plugin") == plugin_id
+        if plugin_id is not None
+        else payload.get("plugin_slug") == plugin_slug
+    )
+    if payload.get("v") != 1 or not ours:
         raise PassRefused("The pass is for another plug-in.")
     access = payload.get("access")
     if access not in ("read", "write"):
