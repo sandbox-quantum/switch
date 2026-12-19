@@ -186,6 +186,8 @@ const DESIGN = {
 
 const MENU_PAGE = { ...DESIGN, itemId: "i-menu", ref: "roastery-menu", title: "Menu", summary: { version: 1, files: 1 }, revision: 1, updatedAt: at(40) };
 
+const AGENT_ROOM_SETTINGS: Record<string, Record<string, unknown>> = { [CRITIC.id]: { model: "gpt-5-codex" } };
+
 const ROUTING = new Map<string, { mode: string; agent: { id: string; name: string } | null; source: string }>();
 
 const json = (body: unknown, headers: Record<string, string> = {}) =>
@@ -215,6 +217,31 @@ export async function sampleCall(path: string, request: ChatsRequest): Promise<R
   if (route === "/chats/agent-candidates")
     return json({ agentIds: path.includes("roomId=") ? ["a-copy"] : [DESIGNER.id, CRITIC.id, "a-copy"] });
   if (route.startsWith("/tenants/")) return json([ME, MAYA, { id: "u-sam", name: "Sam Ortiz", email: "sam@example.com" }].map((person) => ({ user_id: person.id, name: person.name, email: person.email })));
+  const roomSettings = /^\/rooms\/([^/]+)(?:\/agents\/([^/]+)\/settings)?$/.exec(route);
+  if (roomSettings) {
+    if (method === "PUT" && roomSettings[2]) {
+      const body = request.body as { model: string | null; advanced_config: Record<string, unknown>; instructions: string | null };
+      const kept = Object.fromEntries(Object.entries({ model: body.model, advanced_config: Object.keys(body.advanced_config).length ? body.advanced_config : null, instructions: body.instructions }).filter(([, value]) => value));
+      if (Object.keys(kept).length) AGENT_ROOM_SETTINGS[roomSettings[2]] = kept;
+      else delete AGENT_ROOM_SETTINGS[roomSettings[2]];
+    }
+    return json({
+      agent_room_settings: AGENT_ROOM_SETTINGS,
+      agent_settings_editable: [DESIGNER.id],
+      agent_settings_fields: {
+        [DESIGNER.id]: [
+          {
+            key: "effort",
+            label: "Effort",
+            type: "select",
+            help: "How hard the model thinks before answering.",
+            placeholder: null,
+            options: [{ value: "", label: "Default" }, { value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" }],
+          },
+        ],
+      },
+    });
+  }
   if (route === "/apps/playground")
     return json({
       slug: "playground",

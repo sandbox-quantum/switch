@@ -5,8 +5,9 @@ import { usePlayground } from "../state/context";
 import { describe } from "../switch";
 import { Avatar } from "../ui/avatar";
 import { Dialog } from "../ui/dialog";
+import { AgentRoomSettings } from "./AgentRoomSettings";
 
-/** The room's own settings: which agent gets the messages that name nobody, or none. */
+/** The room's own settings: which agent gets the messages that name nobody, or none, and what each agent runs with here. */
 export const RoomSettings = observer(function RoomSettings({ chat, onClose }: { chat: ChatSummary; onClose: () => void }) {
   const { workspace } = usePlayground();
   const routing = workspace.items.routing.get(chat.roomId);
@@ -71,6 +72,7 @@ export const RoomSettings = observer(function RoomSettings({ chat, onClose }: { 
         )}
       </div>
       {error && <div className="inline-error">{error}</div>}
+      <AgentRoomSettings roomId={chat.roomId} agents={chat.agents} />
     </Dialog>
   );
 });

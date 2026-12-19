@@ -371,3 +371,11 @@ select.input { appearance: auto; }
   .stage { padding: 12px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* Agent settings in a room */
+.agent-settings li { display: flex; flex-direction: column; align-items: stretch; gap: var(--s-3); }
+.agent-settings-row { display: flex; align-items: center; gap: 10px; }
+.agent-settings-row > span:not(.av) { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.agent-settings-row small { color: var(--ink-3); }
+.agent-settings-form { display: flex; flex-direction: column; gap: var(--s-3); padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-m); background: var(--panel-2); }
+.agent-settings li:hover { background: none; }
