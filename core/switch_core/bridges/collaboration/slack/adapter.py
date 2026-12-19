@@ -638,9 +638,9 @@ _SLACK_AUTH_ERROR_CODES = frozenset(
 )
 
 
-# A Markdown link's destination: no space, and parentheses only in balanced
-# pairs, as in an encyclopedia's `Mercury_(planet)`.
-_LINK_DESTINATION = r"(?:[^()\s]|\([^()\s]*\))+"
+# A Markdown link's destination: an http(s) or mailto URL with no space, and
+# parentheses only in balanced pairs, as in an encyclopedia's `Mercury_(planet)`.
+_LINK_DESTINATION = r"(?:https?://|mailto:)(?:[^()\s]|\([^()\s]*\))+"
 # Slack's error codes for a send that sending again will not change: the
 # channel is gone or closed to the app, the message itself is refused, or the
 # app may not post. https://api.slack.com/methods/chat.postMessage#errors
