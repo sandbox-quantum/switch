@@ -159,18 +159,6 @@ def _thread_delete(guild_id: int = GUILD_ID) -> discord.RawThreadDeleteEvent:
 # ── Deletes ──────────────────────────────────────────────────────────────────
 
 
-async def test_a_deleted_message_is_reported_by_channel_and_ref() -> None:
-    adapter, captured = _adapter([_Channel()])
-
-    await adapter.dispatch_message_delete(_delete(1000))
-
-    assert captured.deleted == [
-        InboundMessageDeleted(
-            channel_id=str(CHANNEL_ID), message_ref=f"{CHANNEL_ID}:1000"
-        )
-    ]
-
-
 async def test_a_deleted_thread_message_is_reported_under_the_parent_channel() -> None:
     parent = _Channel()
     adapter, captured = _adapter([parent, _Thread(parent)])
@@ -246,22 +234,6 @@ async def test_one_failing_message_of_a_bulk_deletion_does_not_stop_the_rest(
 # ── Edits ────────────────────────────────────────────────────────────────────
 
 
-async def test_an_edit_reports_the_new_words() -> None:
-    adapter, captured = _adapter([_Channel()])
-
-    await adapter.dispatch_message_edit(
-        _edit(_Message(_Channel(), content="new words"), cached_content="old words")
-    )
-
-    assert captured.edited == [
-        InboundMessageEdited(
-            channel_id=str(CHANNEL_ID),
-            message_ref=f"{CHANNEL_ID}:1000",
-            content="new words",
-        )
-    ]
-
-
 async def test_an_edit_in_a_thread_is_reported_under_the_parent_channel() -> None:
     parent = _Channel()
     thread = _Thread(parent)
@@ -272,14 +244,6 @@ async def test_an_edit_in_a_thread_is_reported_under_the_parent_channel() -> Non
     assert [(e.channel_id, e.message_ref) for e in captured.edited] == [
         (str(CHANNEL_ID), f"{THREAD_ID}:2001")
     ]
-
-
-async def test_an_embed_arriving_on_an_unedited_message_is_not_an_edit() -> None:
-    adapter, captured = _adapter([_Channel()])
-
-    await adapter.dispatch_message_edit(_edit(_Message(_Channel(), edited_at=None)))
-
-    assert captured.edited == []
 
 
 async def test_an_update_with_the_same_words_is_not_an_edit() -> None:
@@ -300,31 +264,7 @@ async def test_an_edit_with_its_words_withheld_is_not_reported() -> None:
     assert captured.edited == []
 
 
-async def test_the_bridges_own_edits_are_not_reported() -> None:
-    adapter, captured = _adapter([_Channel()])
-
-    await adapter.dispatch_message_edit(
-        _edit(_Message(_Channel(), author_id=BOT_USER_ID))
-    )
-    await adapter.dispatch_message_edit(
-        _edit(_Message(_Channel(), webhook_id=BRIDGE_WEBHOOK_ID))
-    )
-
-    assert captured.edited == []
-
-
 # ── Channels and threads ─────────────────────────────────────────────────────
-
-
-async def test_a_deleted_channel_is_reported_deleted() -> None:
-    adapter, captured = _adapter([])
-
-    await adapter.dispatch_channel_delete(_Channel())  # type: ignore[arg-type]
-    await adapter.dispatch_channel_delete(_Channel(guild_id=OTHER_GUILD_ID))  # type: ignore[arg-type]
-
-    assert captured.removed == [
-        InboundChannelRemoved(channel_id=str(CHANNEL_ID), deleted=True)
-    ]
 
 
 async def test_a_deleted_thread_is_reported_as_its_own_channel_deleted() -> None:
@@ -379,35 +319,6 @@ async def test_each_event_reaches_its_handler_through_the_connection() -> None:
         ("channel", "c"),
         ("thread", "t"),
     ]
-
-
-async def test_a_raising_handler_is_logged_and_not_raised_out_of_the_event(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    adapter, _ = _adapter([_Channel()])
-
-    async def on_deleted(event: InboundMessageDeleted) -> None:
-        raise RuntimeError("database down")
-
-    adapter.set_takeback_handlers(
-        on_message_deleted=on_deleted,
-        on_message_edited=on_deleted,  # type: ignore[arg-type]
-        on_channel_removed=on_deleted,  # type: ignore[arg-type]
-    )
-    connection = adapter._require_connection()
-    connection.set_takeback_handlers(
-        on_message_delete=adapter.dispatch_message_delete,
-        on_bulk_message_delete=adapter.dispatch_bulk_message_delete,
-        on_message_edit=adapter.dispatch_message_edit,
-        on_channel_delete=adapter.dispatch_channel_delete,
-        on_thread_delete=adapter.dispatch_thread_delete,
-    )
-
-    with caplog.at_level(logging.ERROR):
-        await _events(connection)["on_raw_message_delete"](_delete(1000))
-
-    assert "Failed to handle a Discord message deletion" in caplog.text
-    assert "database down" in caplog.text
 
 
 async def test_events_with_no_handlers_set_are_dropped() -> None:

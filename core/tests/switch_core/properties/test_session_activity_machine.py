@@ -38,6 +38,7 @@ def test_turn_steps_shared_marks_approval_and_restart_sequence(
     try:
         machine.start_turn(turn_id="turn-1", msg_idx=0, queued=True)
         machine.report_tool_step(turn_id="turn-1")
+        machine.steer_message(turn_id="turn-1")
         machine.start_turn(turn_id="turn-2", msg_idx=0)
         machine.posts_marks_and_db_match_model()
 
@@ -45,9 +46,11 @@ def test_turn_steps_shared_marks_approval_and_restart_sequence(
         machine.finish_turn(turn_id="turn-1", outcome="completed")
         machine.posts_marks_and_db_match_model()
 
-        # Open and answer an approval request; check in-place redraw.
+        # Open and answer an approval request, then open and close another.
         machine.open_approval(req_id="req-1", turn_id="turn-2")
         machine.answer_approval(req_id="req-1")
+        machine.open_approval(req_id="req-2", turn_id="turn-2")
+        machine.close_approval(req_id="req-2")
         machine.posts_marks_and_db_match_model()
 
         # Restart publisher: ended turn-1 is not redrawn; running turn-2 stays live.
