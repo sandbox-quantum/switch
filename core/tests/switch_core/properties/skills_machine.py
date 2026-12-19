@@ -712,6 +712,10 @@ class SkillsMachine(RuleBasedStateMachine):
         assert sorted(agent["name"] for agent in got["attached_agents"]) == sorted(
             self._wearers(skill)
         ), f"{what}: {got}"
+        assert all(
+            agent["controller_supports_skills"] is True
+            for agent in got["attached_agents"]
+        ), f"{what}: {got}"
 
     @rule(
         who=st.sampled_from(CALLERS),
@@ -1329,6 +1333,9 @@ class SkillsMachine(RuleBasedStateMachine):
 
             answer, refused = self._tool(agent, "list_skills")
             assert answer is not None, f"{agent} lists its skills: {refused}"
+            assert answer["library_visible"] is True, (
+                f"{agent} lists its skills: {answer}"
+            )
             assert sorted(
                 (
                     row["name"],

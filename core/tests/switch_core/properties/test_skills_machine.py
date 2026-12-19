@@ -362,3 +362,19 @@ def test_an_agent_in_another_workspace_is_not_found(postgres_schema: str) -> Non
             what: (answer.status_code, answer.text) for what, answer in answers.items()
         } == dict.fromkeys(answers, (404, '{"detail":"Agent not found"}'))
         assert world.worn == {("alice-one", notes)}
+
+
+@pytest.mark.property("skills.delivered-as-attached")
+def test_agent_attaching_owners_multifile_skill_is_not_held_and_reattach_is_idempotent(
+    postgres_schema: str,
+) -> None:
+    """An agent attaching its owner's own multi-file skill attaches straight
+    away (not held for owner confirmation), re-attaching it reports
+    `already_attached`, and reading the attached skill reports its
+    controller's skill support."""
+    with a_world(postgres_schema) as world:
+        notes = _then(world, world.create, ALICE, "notes", ("notes.md",))
+        _then(world, world.agent_attaches, ("alice-one", None), "notes")
+        _then(world, world.agent_attaches, ("alice-one", None), "notes")
+        _then(world, world.read, ALICE, notes)
+        assert world.worn == {("alice-one", notes)}
