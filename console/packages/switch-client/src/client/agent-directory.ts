@@ -1,3 +1,4 @@
+import type { AddressingPolicy } from '../contracts/addressing';
 import { type DirectoryAgent, directoryAgentSchema } from '../contracts/agents';
 import type { ChatsClientDeps } from './chats-client';
 
@@ -39,5 +40,16 @@ export class AgentDirectory {
     if (agent === undefined)
       throw new Error(`No agent called "${name}" is in this workspace, or you cannot see it.`);
     return agent;
+  }
+
+  /**
+   * Replaces who may address an agent (`PUT /agents/{id}/addressing-policy`);
+   * null opens it to anyone. Only the agent's owner may let more people in.
+   */
+  async setAddressingPolicy(agentId: string, policy: AddressingPolicy): Promise<void> {
+    await this.deps.call(`/agents/${encodeURIComponent(agentId)}/addressing-policy`, {
+      method: 'PUT',
+      body: { policy },
+    });
   }
 }

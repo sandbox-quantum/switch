@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { addressingPolicySchema } from './addressing';
 
 /** An agent of the workspace, as `GET /agents` lists it; only what a client app needs. */
 export const directoryAgentSchema = z
@@ -10,6 +11,8 @@ export const directoryAgentSchema = z
     description: z.string(),
     owner_id: z.string().nullable().optional(),
     owner_name: z.string().nullable(),
+    /** Absent from a server that predates scoped addressing, where every agent is open. */
+    addressing_policy: addressingPolicySchema.optional(),
   })
   .transform((raw) => ({
     id: raw.id,
@@ -19,5 +22,6 @@ export const directoryAgentSchema = z
     description: raw.description,
     ownerId: raw.owner_id ?? null,
     ownerName: raw.owner_name,
+    addressingPolicy: raw.addressing_policy ?? null,
   }));
 export type DirectoryAgent = z.infer<typeof directoryAgentSchema>;

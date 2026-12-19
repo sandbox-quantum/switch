@@ -6,8 +6,16 @@ import { SERVER } from "../state/workspace";
 import { agents, describe, designs } from "../switch";
 import { Avatar } from "../ui/avatar";
 import { Dialog } from "../ui/dialog";
+import { admitsPerson, withoutPersonInRoom, withPersonInRoom } from "@switch-console/switch-client/model/addressing";
 
-type Loaded = { members: ChatMember[]; people: WorkspaceMember[]; agents: DirectoryAgent[] };
+type Loaded = {
+  members: ChatMember[];
+  people: WorkspaceMember[];
+  /** The agents that may be invited. */
+  agents: DirectoryAgent[];
+  /** The room's agents as the workspace lists them: their owners and who may address them. */
+  inRoom: Map<string, DirectoryAgent>;
+};
 
 /** Who is in the design, and inviting other Switch users and agents to it. */
 export function InviteDialog({ chat, onClose }: { chat: ChatSummary; onClose: () => void }) {
@@ -27,8 +35,14 @@ export function InviteDialog({ chat, onClose }: { chat: ChatSummary; onClose: ()
       agents.listAgents(),
     ]);
     const allowed = new Set(candidates);
-    setLoaded({ members, people, agents: all.filter((agent) => allowed.has(agent.id)) });
-  }, [chat.roomId, workspaceId]);
+    const roomAgents = new Set(chat.agents.map((agent) => agent.id));
+    setLoaded({
+      members,
+      people,
+      agents: all.filter((agent) => allowed.has(agent.id)),
+      inRoom: new Map(all.filter((agent) => roomAgents.has(agent.id)).map((agent) => [agent.id, agent])),
+    });
+  }, [chat.roomId, chat.agents, workspaceId]);
 
   useEffect(() => {
     load().catch((failure: unknown) => setError(`Could not read who can be invited: ${describe(failure)}`));
@@ -46,6 +60,39 @@ export function InviteDialog({ chat, onClose }: { chat: ChatSummary; onClose: ()
       setBusy(null);
     }
   };
+
+  const me = session.user.id;
+  const where = { roomId: chat.roomId, groupId: null };
+  /**
+   * Lets a person invited here talk to the room's agents the inviter owns, in
+   * this room only, as the owner could in each agent's settings. An agent of
+   * someone else's is left as its owner set it.
+   */
+  const letIn = async (userId: string) => {
+    for (const agent of loaded?.inRoom.values() ?? []) {
+      if (agent.ownerId !== me) continue;
+      const next = withPersonInRoom(agent.addressingPolicy, chat.roomId, userId);
+      if (next !== agent.addressingPolicy) await agents.setAddressingPolicy(agent.id, next);
+    }
+  };
+  /** Takes back what `letIn` gave a person removed from the design. */
+  const letOut = async (userId: string) => {
+    for (const agent of loaded?.inRoom.values() ?? []) {
+      if (agent.ownerId !== me) continue;
+      const next = withoutPersonInRoom(agent.addressingPolicy, chat.roomId, userId);
+      if (next !== "unchanged") await agents.setAddressingPolicy(agent.id, next);
+    }
+  };
+  /** What a person may do with each of the room's agents, in words. */
+  const powers = (userId: string): { text: string; ok: boolean }[] =>
+    chat.agents.map((agent) => {
+      const listed = loaded?.inRoom.get(agent.id);
+      const name = agent.displayName ?? agent.name;
+      const ok = listed ? admitsPerson(listed.addressingPolicy, where, { userId, agentOwnerId: listed.ownerId }) : false;
+      return ok
+        ? { text: `Can ask ${name} for changes`, ok }
+        : { text: `Can't instruct ${name}: its owner hasn't allowed it`, ok };
+    });
 
   const q = filter.trim().toLowerCase();
   const matches = (...texts: (string | null | undefined)[]) => !q || texts.some((text) => text?.toLowerCase().includes(q));
@@ -73,11 +120,27 @@ export function InviteDialog({ chat, onClose }: { chat: ChatSummary; onClose: ()
               <li key={member.userId}>
                 <Avatar name={member.name} seed={member.userId} agent={false} />
                 <span>
-                  <b>{member.name}</b>
-                  <small>{member.isOwner ? "Owner" : member.userId === session.user.id ? "You" : "Can chat"}</small>
+                  <b>
+                    {member.name}
+                    {member.isOwner ? <span className="muted"> · owner</span> : member.userId === me ? <span className="muted"> · you</span> : null}
+                  </b>
+                  {powers(member.userId).map((power) => (
+                    <small key={power.text} className={power.ok ? "power" : "power no"}>
+                      {power.text}
+                    </small>
+                  ))}
                 </span>
-                {chat.canManage && !member.isOwner && member.userId !== session.user.id && (
-                  <button className="btn ghost" disabled={busy !== null} onClick={() => void act(`rm-user:${member.userId}`, () => designs.removeChatMember(chat.roomId, member.userId))}>
+                {chat.canManage && !member.isOwner && member.userId !== me && (
+                  <button
+                    className="btn ghost"
+                    disabled={busy !== null}
+                    onClick={() =>
+                      void act(`rm-user:${member.userId}`, async () => {
+                        await designs.removeChatMember(chat.roomId, member.userId);
+                        await letOut(member.userId);
+                      })
+                    }
+                  >
                     Remove
                   </button>
                 )}
@@ -129,6 +192,7 @@ export function InviteDialog({ chat, onClose }: { chat: ChatSummary; onClose: ()
                     onClick={() =>
                       void act(`add-user:${person.userId}`, async () => {
                         await designs.addChatMember(chat.roomId, person.userId);
+                        await letIn(person.userId);
                       })
                     }
                   >
