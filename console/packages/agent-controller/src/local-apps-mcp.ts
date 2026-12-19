@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type { HttpMcpServerSpec } from '@switch-console/agent-providers';
 
@@ -65,6 +66,47 @@ export function localAppMcpFromDiscovery(
   const perAgent = isRecord(raw.agents) ? toSpecs(raw.agents[agentId]) : undefined;
   if (perAgent !== undefined) return perAgent;
   return toSpecs(raw.default);
+}
+
+/**
+ * A fingerprint of a set of local-app MCP servers: every server's name,
+ * transport, URL, and headers (the broker token included), plus the guarded
+ * connector list, canonicalized so entry order does not matter. Empty when
+ * there are no servers. A running agent host reads its servers only when it
+ * starts, so reconcile compares this against the signature its saved
+ * configuration holds and restarts it when the broker's endpoints moved
+ * (a Console restart binds new ports and tokens).
+ */
+export function localAppMcpSignature(
+  servers:
+    | {
+        mcpServers: Record<
+          string,
+          {
+            transport?: string;
+            url?: string;
+            command?: string;
+            headers?: Record<string, string>;
+          }
+        >;
+        connectorMcpServers: readonly string[];
+      }
+    | undefined
+): string {
+  if (!servers || Object.keys(servers.mcpServers).length === 0) return '';
+  const canonical = [
+    ...Object.entries(servers.mcpServers)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([name, spec]) => {
+        const headers = Object.entries(spec.headers ?? {})
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .map(([key, value]) => `${key}:${value}`)
+          .join(',');
+        return `${name}|${spec.transport ?? ''}|${spec.url ?? spec.command ?? ''}|${headers}`;
+      }),
+    `#${[...servers.connectorMcpServers].sort().join(',')}`,
+  ].join(';');
+  return createHash('sha256').update(canonical).digest('hex').slice(0, 16);
 }
 
 export async function readLocalAppMcpServers(

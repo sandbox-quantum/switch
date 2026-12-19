@@ -421,7 +421,7 @@ export const BLENDER_TOOL_SPECS: readonly LocalToolSpec[] = [
 ] as const;
 
 /**
- * Unreal Engine v1 tool surface (14 tools across inspect, visual, core workflows, and Python escape hatch).
+ * Unreal Engine v1 tool surface (20 tools: inspect, visual, core workflows, Fab, and the Python escape hatch).
  */
 export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
   {
@@ -711,6 +711,142 @@ export const UNREAL_TOOL_SPECS: readonly LocalToolSpec[] = [
         },
         undoLabel: { type: 'string' },
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    app: 'unreal',
+    name: 'unreal_search_fab_listings',
+    safetyClass: 'read',
+    defaultTimeoutMs: 60_000,
+    description:
+      "Search the whole Fab marketplace through the editor's Fab session (works signed out too). Returns JSON {query, results[], nextCursor}; each result has listingId, title, seller, fabUrl, free, licenses, assetFormats and installOptions, but no prices and no total count. Name listings only with their fabUrl copied exactly from a result, never built from the listingId. Empty installOptions means this editor cannot install that listing.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        keywords: {
+          type: 'string',
+          description: 'Nouns/adjectives to search for, e.g. "medieval village". Omit to browse by sort alone.',
+        },
+        sortBy: {
+          type: 'string',
+          enum: ['relevance', 'newest', 'oldest', 'rating', 'title', 'title-desc', 'last-updated'],
+          description: 'Result order. Omit for relevance.',
+        },
+        freeOnly: { type: 'boolean', description: 'Only listings with a license that costs nothing.' },
+        assetFormats: {
+          type: 'string',
+          description:
+            'Comma-separated formats: unreal-engine, glb, gltf, fbx, converted-files, metahuman (the installable set, default).',
+        },
+        count: { type: 'integer', minimum: 1, maximum: 24, default: 12 },
+        cursor: { type: 'string', description: 'nextCursor from a previous search, passed through unchanged.' },
+        listingTypes: { type: 'string', description: 'Comma-separated types: 3d-model, material, animation, vfx, hdri, game-system, tool-and-plugin, ...' },
+        categories: { type: 'string', description: 'Comma-separated Fab category slugs, e.g. "environments".' },
+        sellers: { type: 'string', description: 'Comma-separated sellerIds (from unreal_search_fab_sellers), never names.' },
+        excludedSellers: { type: 'string', description: 'Comma-separated sellerIds to leave out.' },
+        licenses: { type: 'string', description: 'Comma-separated: personal, professional, cc-0, cc-by, legacy-uem.' },
+        minAverageRating: { type: 'integer', minimum: 0, maximum: 5, description: 'Whole stars only.' },
+        tags: { type: 'string', description: 'Comma-separated lowercase Fab tags; every listing must carry all of them.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    app: 'unreal',
+    name: 'unreal_search_fab_sellers',
+    safetyClass: 'read',
+    defaultTimeoutMs: 60_000,
+    description:
+      'Find Fab sellers by (partial) name; returns sellerId, sellerName, traderStatus and profileUrl. Use it to turn a seller name into the sellerIds the search filters take. Give profileUrl exactly as returned whenever a seller is named.',
+    inputSchema: {
+      type: 'object',
+      required: ['sellerName'],
+      properties: {
+        sellerName: { type: 'string', description: "The seller's name or part of it." },
+        count: { type: 'integer', minimum: 1, maximum: 24, default: 12 },
+        cursor: { type: 'string', description: 'nextCursor from a previous search, unchanged.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    app: 'unreal',
+    name: 'unreal_get_fab_listing_details',
+    safetyClass: 'read',
+    defaultTimeoutMs: 60_000,
+    description:
+      "Read one Fab listing in full: description, tags, licenses with prices, rating, engine versions. Describe contents only from this description and tags, never from the title. Needs the editor signed in to Fab (unreal_fab_sign_in). Give fabUrl exactly as returned.",
+    inputSchema: {
+      type: 'object',
+      required: ['listingId'],
+      properties: {
+        listingId: { type: 'string', description: 'From an unreal_search_fab_listings or unreal_search_fab_my_library result, unchanged.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    app: 'unreal',
+    name: 'unreal_search_fab_my_library',
+    safetyClass: 'read',
+    defaultTimeoutMs: 60_000,
+    description:
+      "List or search everything the user owns on Fab (owned is always true; never quote prices). Needs the editor signed in to Fab. Installable results carry installOptions to pass to unreal_install_fab_listing; results from here are the ones to install for anything not free.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        keywords: { type: 'string', description: 'Terms to search the library for. Omit to list everything.' },
+        assetFormats: { type: 'string', description: 'Comma-separated formats to restrict to, including ones this editor cannot install.' },
+        sortBy: {
+          type: 'string',
+          enum: ['relevance', 'newest', 'oldest', 'title', 'title-desc', 'last-updated'],
+          description: 'Result order; pass "newest" when paging.',
+        },
+        count: { type: 'integer', minimum: 1, maximum: 24, default: 12 },
+        cursor: { type: 'string', description: 'nextCursor from a previous search, unchanged.' },
+        listingTypes: { type: 'string', description: 'Comma-separated listing types.' },
+        categories: { type: 'string', description: 'Comma-separated category slugs.' },
+        sellers: { type: 'string', description: 'Comma-separated sellerIds, never names.' },
+        excludedSellers: { type: 'string', description: 'Comma-separated sellerIds to leave out.' },
+        licenses: { type: 'string', description: 'Comma-separated licenses owned under.' },
+        tags: { type: 'string', description: 'Comma-separated lowercase Fab tags, all required.' },
+        addedSince: { type: 'string', description: 'Only items added on/after this YYYY-MM-DD date.' },
+        minAverageRating: { type: 'integer', minimum: 0, maximum: 5, description: 'Whole stars only; results carry no rating.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    app: 'unreal',
+    name: 'unreal_install_fab_listing',
+    safetyClass: 'file_io',
+    defaultTimeoutMs: 120_000,
+    description:
+      'Install a Fab listing into this project: one the user owns (from unreal_search_fab_my_library) or a free one (free=true in search results). Pass listingId, title and one installOptions entry fields (assetFormat, plus engineVersion/distributionMethod when the option has them) exactly as returned. Fire-and-forget: status "handed-to-editor" means the download started, never that it is installed; progress shows in the editor. A code_plugin install needs an editor restart.',
+    inputSchema: {
+      type: 'object',
+      required: ['listingId', 'assetFormat'],
+      properties: {
+        listingId: { type: 'string', description: 'From a search/library result, unchanged.' },
+        assetFormat: { type: 'string', description: 'One installOptions.assetFormat: unreal-engine, glb, gltf, fbx, converted-files, metahuman.' },
+        engineVersion: { type: 'string', description: 'The same option\u2019s engineVersion, e.g. "UE_5.6", when it has one.' },
+        distributionMethod: { type: 'string', description: 'The same option\u2019s distributionMethod: asset_pack or code_plugin, when it has one.' },
+        title: { type: 'string', description: 'The result\u2019s title; shown in the editor download notification and names the import folder.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    app: 'unreal',
+    name: 'unreal_fab_sign_in',
+    safetyClass: 'file_io',
+    defaultTimeoutMs: 180_000,
+    description:
+      "Open a browser so the user can sign in to Fab in this editor (needed for unreal_search_fab_my_library, unreal_get_fab_listing_details and unreal_install_fab_listing). Tell the user first; after they finish, retry the tool that asked for sign-in.",
+    inputSchema: {
+      type: 'object',
+      properties: {},
       additionalProperties: false,
     },
   },

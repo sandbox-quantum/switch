@@ -559,6 +559,38 @@ describe('reconcile', () => {
     expect(launch!.template.start.input.cwd).toBe('/var/lib/agents/agent/repo');
   });
 
+  it('leaves a live host alone while local-app discovery is absent, then restarts once it publishes new endpoints', async () => {
+    let current:
+      | { mcpServers: Record<string, { transport: 'http'; url: string; headers: Record<string, string> }>; connectorMcpServers: string[] }
+      | undefined = {
+      mcpServers: {
+        switch_unreal: { transport: 'http', url: 'http://127.0.0.1:10001/mcp', headers: {} },
+      },
+      connectorMcpServers: [],
+    };
+    const localAppMcp = async () => current;
+    await reconcile(assignment(agent()), { ...deps(), localAppMcp });
+    expect(runtime.launches('agent-1')).toHaveLength(1);
+
+    // Discovery file removed during Console startup/shutdown: do not bounce to empty servers.
+    current = undefined;
+    await reconcile(assignment(agent()), { ...deps(), localAppMcp });
+    expect(runtime.launches('agent-1')).toHaveLength(1);
+
+    // Fresh discovery published on a new port: restart once with the new endpoint.
+    current = {
+      mcpServers: {
+        switch_unreal: { transport: 'http', url: 'http://127.0.0.1:10002/mcp', headers: {} },
+      },
+      connectorMcpServers: [],
+    };
+    await reconcile(assignment(agent()), { ...deps(), localAppMcp });
+    expect(runtime.launches('agent-1')).toHaveLength(2);
+    expect(runtime.launches('agent-1')[1]!.template.start.input.mcpServers).toEqual(
+      current.mcpServers
+    );
+  });
+
   it('records a missing provider CLI, and retries on the next pass', async () => {
     missingProvider = true;
     await reconcile(assignment(agent()), deps());
@@ -614,6 +646,87 @@ describe('planReconcile', () => {
       nowMs: 0,
     });
     expect(actions).toEqual([expect.objectContaining({ kind: 'start', restart: true })]);
+  });
+
+  it('restarts a running host whose local tool broker endpoints moved, waiting out an active turn', () => {
+    const live = (localMcpSignature: string | null, busy: string[] = []) => ({
+      ...emptyObservation(),
+      alive: true,
+      flags: { enabled: true, spawn: true },
+      health: {
+        state: 'connected' as const,
+        detail: null,
+        since: '2026-01-01T00:00:00Z',
+        placements: (busy.length > 0 ? { 'session-1': 'room-1' } : {}) as Record<string, string>,
+        busy,
+        sessions: (busy.length > 0 ? { 'session-1': 'active' } : {}) as Record<string, 'active'>,
+        pid: 4242,
+        updatedAt: '2026-01-01T00:00:00Z',
+        current: true,
+      },
+      configured:
+        localMcpSignature === null
+          ? null
+          : {
+              provider: 'claude',
+              cwd: '/data/workspaces/scout',
+              runtimeMode: null,
+              permissionMode: null,
+              localMcpSignature,
+            },
+    });
+    const plan = (observation: ReturnType<typeof live>, desired?: string) =>
+      planReconcile({
+        assignment: assignment(agent()),
+        context: { dataDir: join(dir, 'data'), workspaces: '/data/workspaces', policy },
+        rows: [
+          {
+            agentId: 'agent-1',
+            appliedRevision: 1,
+            changedAt: '2026-01-01T00:00:00Z',
+            failure: null,
+          },
+        ],
+        observations: new Map([['agent-1', observation]]),
+        credentialsChanged: new Set(),
+        ...(desired === undefined
+          ? {}
+          : { localMcpSignatures: new Map([['agent-1', desired]]) }),
+        nowMs: 0,
+      });
+
+    // While a session is mid-turn, hold the restart so an in-flight reply is not cut off.
+    expect(plan(live('old', ['session-1']), 'new')).toEqual([
+      expect.objectContaining({
+        kind: 'hold',
+        agentId: 'agent-1',
+        why: expect.stringContaining('local tool broker endpoints'),
+      }),
+    ]);
+    // Once idle, restart at the same revision.
+    expect(plan(live('old'), 'new')).toEqual([
+      expect.objectContaining({
+        kind: 'start',
+        restart: true,
+        why: 'its local tool broker endpoints changed',
+      }),
+    ]);
+    // Endpoints already current: no restart for them.
+    expect(
+      plan(live('same'), 'same').some(
+        (action) => 'why' in action && action.why.includes('local tool broker')
+      )
+    ).toBe(false);
+    // No signature said (box mode never reports one): held as before.
+    expect(
+      plan(live(null), 'new').some(
+        (action) => 'why' in action && action.why.includes('local tool broker')
+      )
+    ).toBe(false);
+    // No discovery read: held as before.
+    expect(
+      plan(live('old')).some((action) => 'why' in action && action.why.includes('local tool broker'))
+    ).toBe(false);
   });
 });
 

@@ -1,6 +1,9 @@
 #include "SwitchToolDispatcher.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
+#if WITH_SWITCH_FAB_TOOLSET
+#include "AsyncFunctionResult/AsyncFunctionResultString.h"
+#endif
 #include "ContentBrowserModule.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Editor.h"
@@ -29,6 +32,8 @@
 #include "UnrealClient.h"
 
 #define LOCTEXT_NAMESPACE "SwitchUnrealBridge"
+
+DEFINE_LOG_CATEGORY_STATIC(LogSwitchToolDispatcher, Log, All);
 
 namespace
 {
@@ -377,6 +382,211 @@ TSharedRef<FJsonObject> FSwitchToolDispatcher::Dispatch(const TSharedRef<FJsonOb
     }
 
     return MakeError(TEXT("INVALID_PARAMS"), FString::Printf(TEXT("Unknown Unreal tool: %s"), *ToolName));
+}
+
+UAsyncFunctionResultString* FSwitchToolDispatcher::TryStartFabCall(
+    const TSharedRef<FJsonObject>& CallParams,
+    TSharedPtr<FJsonObject>& OutImmediate)
+{
+    OutImmediate = nullptr;
+
+    FString ToolName;
+    if (!CallParams->TryGetStringField(TEXT("name"), ToolName))
+    {
+        return nullptr;
+    }
+
+    FString FunctionName;
+    if (ToolName == TEXT("unreal_search_fab_listings"))
+    {
+        FunctionName = TEXT("SearchFabListings");
+    }
+    else if (ToolName == TEXT("unreal_search_fab_sellers"))
+    {
+        FunctionName = TEXT("SearchFabSellers");
+    }
+    else if (ToolName == TEXT("unreal_get_fab_listing_details"))
+    {
+        FunctionName = TEXT("GetFabListingDetails");
+    }
+    else if (ToolName == TEXT("unreal_search_fab_my_library"))
+    {
+        FunctionName = TEXT("SearchFabMyLibrary");
+    }
+    else if (ToolName == TEXT("unreal_install_fab_listing"))
+    {
+        FunctionName = TEXT("InstallFabListing");
+    }
+    else if (ToolName == TEXT("unreal_fab_sign_in"))
+    {
+        FunctionName = TEXT("FabSignIn");
+    }
+    else
+    {
+        return nullptr;
+    }
+
+#if !WITH_SWITCH_FAB_TOOLSET
+    OutImmediate = MakeError(
+        TEXT("FAB_UNAVAILABLE"),
+        TEXT("Fab tools require Unreal Engine 5.9 or newer."));
+    return nullptr;
+#else
+    TSharedPtr<FJsonObject> ArgsObj;
+    const TSharedPtr<FJsonObject>* ArgsPtr = nullptr;
+    if (CallParams->TryGetObjectField(TEXT("args"), ArgsPtr) && ArgsPtr && ArgsPtr->IsValid())
+    {
+        ArgsObj = *ArgsPtr;
+    }
+    else
+    {
+        ArgsObj = MakeShared<FJsonObject>();
+    }
+    TSharedRef<FJsonObject> Args = ArgsObj.ToSharedRef();
+
+    auto GetStr = [&Args](const TCHAR* Field) {
+        FString Value;
+        Args->TryGetStringField(Field, Value);
+        return Value;
+    };
+    auto GetInt = [&Args](const TCHAR* Field, int32 Default) {
+        double Value = 0.0;
+        return Args->TryGetNumberField(Field, Value) ? static_cast<int32>(Value) : Default;
+    };
+    bool bFreeOnly = false;
+    Args->TryGetBoolField(TEXT("freeOnly"), bFreeOnly);
+
+    // UFabToolset's header is private to its module, so resolve the class and
+    // call its static functions through reflection, as the ToolsetRegistry
+    // does for AICallable functions.
+    UClass* FabClass = FindObject<UClass>(nullptr, TEXT("/Script/FabToolset.FabToolset"));
+    if (!FabClass)
+    {
+        FModuleManager::Get().LoadModule(TEXT("FabToolset"));
+        FabClass = FindObject<UClass>(nullptr, TEXT("/Script/FabToolset.FabToolset"));
+    }
+    if (!FabClass)
+    {
+        OutImmediate = MakeError(
+            TEXT("FAB_UNAVAILABLE"),
+            TEXT("This editor has no Fab toolset: the Fab plugin is not enabled in this project. "
+                 "Enable the Fab plugin, restart the editor, and try again."));
+        return nullptr;
+    }
+
+    UFunction* Fn = FabClass->FindFunctionByName(FName(*FunctionName));
+    if (!Fn)
+    {
+        OutImmediate = MakeError(
+            TEXT("FAB_UNAVAILABLE"),
+            FString::Printf(TEXT("This engine's Fab toolset has no %s."), *FunctionName));
+        return nullptr;
+    }
+
+    uint8* ParamsMemory = (uint8*)FMemory::Malloc(Fn->GetStructureSize());
+    Fn->InitializeStruct(ParamsMemory);
+
+    auto SetStr = [Fn, ParamsMemory, &FunctionName](const TCHAR* Name, const FString& Value) {
+        if (FStrProperty* Prop = FindFProperty<FStrProperty>(Fn, Name))
+        {
+            Prop->SetPropertyValue(Prop->ContainerPtrToValuePtr<FString>(ParamsMemory), Value);
+        }
+        else
+        {
+            UE_LOG(LogSwitchToolDispatcher, Warning, TEXT("UFabToolset::%s missing string parameter %s"), *FunctionName, Name);
+        }
+    };
+    auto SetBool = [Fn, ParamsMemory, &FunctionName](const TCHAR* Name, bool Value) {
+        if (FBoolProperty* Prop = FindFProperty<FBoolProperty>(Fn, Name))
+        {
+            Prop->SetPropertyValue_InContainer(ParamsMemory, Value);
+        }
+        else
+        {
+            UE_LOG(LogSwitchToolDispatcher, Warning, TEXT("UFabToolset::%s missing bool parameter %s"), *FunctionName, Name);
+        }
+    };
+    auto SetInt = [Fn, ParamsMemory, &FunctionName](const TCHAR* Name, int32 Value) {
+        if (FIntProperty* Prop = FindFProperty<FIntProperty>(Fn, Name))
+        {
+            Prop->SetPropertyValue(Prop->ContainerPtrToValuePtr<int32>(ParamsMemory), Value);
+        }
+        else
+        {
+            UE_LOG(LogSwitchToolDispatcher, Warning, TEXT("UFabToolset::%s missing int parameter %s"), *FunctionName, Name);
+        }
+    };
+
+    if (FunctionName == TEXT("SearchFabListings"))
+    {
+        SetStr(TEXT("Keywords"), GetStr(TEXT("keywords")));
+        SetStr(TEXT("SortBy"), GetStr(TEXT("sortBy")));
+        SetBool(TEXT("bFreeOnly"), bFreeOnly);
+        SetStr(TEXT("AssetFormats"), GetStr(TEXT("assetFormats")));
+        SetInt(TEXT("Count"), GetInt(TEXT("count"), 12));
+        SetStr(TEXT("Cursor"), GetStr(TEXT("cursor")));
+        SetStr(TEXT("ListingTypes"), GetStr(TEXT("listingTypes")));
+        SetStr(TEXT("Categories"), GetStr(TEXT("categories")));
+        SetStr(TEXT("Sellers"), GetStr(TEXT("sellers")));
+        SetStr(TEXT("ExcludedSellers"), GetStr(TEXT("excludedSellers")));
+        SetStr(TEXT("Licenses"), GetStr(TEXT("licenses")));
+        SetInt(TEXT("MinAverageRating"), GetInt(TEXT("minAverageRating"), 0));
+        SetStr(TEXT("Tags"), GetStr(TEXT("tags")));
+    }
+    else if (FunctionName == TEXT("SearchFabSellers"))
+    {
+        SetStr(TEXT("SellerName"), GetStr(TEXT("sellerName")));
+        SetInt(TEXT("Count"), GetInt(TEXT("count"), 12));
+        SetStr(TEXT("Cursor"), GetStr(TEXT("cursor")));
+    }
+    else if (FunctionName == TEXT("GetFabListingDetails"))
+    {
+        SetStr(TEXT("ListingId"), GetStr(TEXT("listingId")));
+    }
+    else if (FunctionName == TEXT("SearchFabMyLibrary"))
+    {
+        SetStr(TEXT("Keywords"), GetStr(TEXT("keywords")));
+        SetStr(TEXT("AssetFormats"), GetStr(TEXT("assetFormats")));
+        SetStr(TEXT("SortBy"), GetStr(TEXT("sortBy")));
+        SetInt(TEXT("Count"), GetInt(TEXT("count"), 12));
+        SetStr(TEXT("Cursor"), GetStr(TEXT("cursor")));
+        SetStr(TEXT("ListingTypes"), GetStr(TEXT("listingTypes")));
+        SetStr(TEXT("Categories"), GetStr(TEXT("categories")));
+        SetStr(TEXT("Sellers"), GetStr(TEXT("sellers")));
+        SetStr(TEXT("ExcludedSellers"), GetStr(TEXT("excludedSellers")));
+        SetStr(TEXT("Licenses"), GetStr(TEXT("licenses")));
+        SetStr(TEXT("Tags"), GetStr(TEXT("tags")));
+        SetStr(TEXT("AddedSince"), GetStr(TEXT("addedSince")));
+        SetInt(TEXT("MinAverageRating"), GetInt(TEXT("minAverageRating"), 0));
+    }
+    else if (FunctionName == TEXT("InstallFabListing"))
+    {
+        SetStr(TEXT("ListingId"), GetStr(TEXT("listingId")));
+        SetStr(TEXT("AssetFormat"), GetStr(TEXT("assetFormat")));
+        SetStr(TEXT("EngineVersion"), GetStr(TEXT("engineVersion")));
+        SetStr(TEXT("DistributionMethod"), GetStr(TEXT("distributionMethod")));
+        SetStr(TEXT("Title"), GetStr(TEXT("title")));
+    }
+
+    FabClass->GetDefaultObject()->ProcessEvent(Fn, ParamsMemory);
+
+    FObjectProperty* ReturnProp = FindFProperty<FObjectProperty>(Fn, TEXT("ReturnValue"));
+    UAsyncFunctionResultString* Result = ReturnProp
+        ? Cast<UAsyncFunctionResultString>(
+              ReturnProp->GetObjectPropertyValue(
+                  ReturnProp->ContainerPtrToValuePtr<void>(ParamsMemory)))
+        : nullptr;
+
+    Fn->DestroyStruct(ParamsMemory);
+    FMemory::Free(ParamsMemory);
+
+    if (!Result)
+    {
+        OutImmediate = MakeError(TEXT("FAB_ERROR"), TEXT("The Fab toolset returned no result."));
+        return nullptr;
+    }
+    return Result;
+#endif
 }
 
 TSharedRef<FJsonObject> FSwitchToolDispatcher::HandleGetState()

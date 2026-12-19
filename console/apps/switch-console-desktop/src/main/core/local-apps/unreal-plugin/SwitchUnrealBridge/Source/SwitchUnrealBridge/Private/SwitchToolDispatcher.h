@@ -31,9 +31,13 @@ private:
     static constexpr int32 MaxBufferedLines = 1000;
 };
 
+class UAsyncFunctionResultString;
+
 /**
- * Executes all 14 Unreal Engine v1 tool calls on ENamedThreads::GameThread,
- * wrapping scene mutations in FScopedTransaction.
+ * Executes all 20 Unreal Engine v1 tool calls on ENamedThreads::GameThread,
+ * wrapping scene mutations in FScopedTransaction. The Fab tools are the
+ * exception: they start an async UFabToolset call and complete on later ticks
+ * (see TryStartFabCall).
  */
 class FSwitchToolDispatcher
 {
@@ -42,6 +46,20 @@ public:
     ~FSwitchToolDispatcher();
 
     TSharedRef<FJsonObject> Dispatch(const TSharedRef<FJsonObject>& CallParams);
+
+    /**
+     * Starts a Fab tool call (`unreal_search_fab_*`, `unreal_get_fab_*`,
+     * `unreal_install_fab_listing`, `unreal_fab_sign_in`) by invoking the
+     * matching UFabToolset function through reflection, and returns its
+     * pending async result for the broker client to poll. Returns nullptr
+     * with OutImmediate set when the call already failed (Fab unavailable);
+     * nullptr with OutImmediate unset means this is not a Fab tool and the
+     * caller should use Dispatch. The caller must immediately hold the
+     * returned object (a TStrongObjectPtr) until it completes.
+     */
+    UAsyncFunctionResultString* TryStartFabCall(
+        const TSharedRef<FJsonObject>& CallParams,
+        TSharedPtr<FJsonObject>& OutImmediate);
 
 private:
     TSharedRef<FJsonObject> HandleGetState();

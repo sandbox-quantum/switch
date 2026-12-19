@@ -43,6 +43,7 @@ import {
 } from '@switch-console/agent-providers';
 import { z } from 'zod';
 import { ReasonedError } from './errors';
+import { localAppMcpSignature } from './local-apps-mcp';
 import { errorMessage, type Logger } from './log';
 import { agentWorkspace, type DataLayout, expandHome, insideDataDir } from './paths';
 import type { Isolation, Provider } from './schemas';
@@ -87,6 +88,11 @@ export type AgentObservation = {
     cwd: string;
     runtimeMode: string | null;
     permissionMode: string | null;
+    /**
+     * Fingerprint of the local-app MCP servers its saved configuration
+     * starts it with (`localAppMcpSignature`); empty when it has none.
+     */
+    localMcpSignature: string;
   } | null;
   flags: WatchFlags | null;
   /** `current` is false when the process that wrote it is gone. */
@@ -602,6 +608,10 @@ export async function readRoot(
       cwd: parsed.start.input.cwd,
       runtimeMode: parsed.start.input.runtimeMode ?? null,
       permissionMode: parsed.start.input.agentDefinition?.permissionMode ?? null,
+      localMcpSignature: localAppMcpSignature({
+        mcpServers: parsed.start.input.mcpServers ?? {},
+        connectorMcpServers: parsed.start.input.connectorMcpServers ?? [],
+      }),
     };
   }
   let flags: WatchFlags | null = null;

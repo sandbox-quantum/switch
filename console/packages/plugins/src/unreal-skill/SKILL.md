@@ -45,10 +45,54 @@ When `@blender-artist` posts an export manifest at
   and surface any compile errors or runtime warnings clearly.
 
 ## 5. Handling connection errors cleanly
-- `NO_ACTIVE_INSTANCE`: Tell the user Unreal Editor is not connected and remind
-  them to install/enable `SwitchUnrealBridge` in **Switch Console → Settings →
-  Local apps** and open their `.uproject`.
+- `NO_ACTIVE_INSTANCE`: Unreal is not connected to the broker. Installing the
+  bridge is only step 2 of 5 — do not stop there:
+  1. Identify the project `.uproject` and the engine install
+     (`SWITCH_UNREAL_PATH` points at the engine directory itself, e.g.
+     `...\UE_5.9`; the running editor's command line shows both).
+  2. Install `SwitchUnrealBridge` into `<Project>/Plugins/` and enable it
+     (plus `PythonScriptPlugin` and `EditorScriptingUtilities`) in the
+     `.uproject` — via **Switch Console → Settings → Local apps**, or by
+     copying the plugin source from the Switch repo and editing the
+     `.uproject` yourself (back it up first).
+  3. Close the editor gracefully (main window; never kill the process) and
+     build: `<Engine>/Engine/Build/BatchFiles/Build.bat <Project>Editor Win64
+     Development -Project=<path-to-uproject> -WaitMutex -NoHotReload`
+     (on macOS/Linux use `Engine/Build/BatchFiles/Mac/Build.sh` with `Mac` or
+     `Linux/Build.sh` with `Linux`).
+  4. Relaunch the editor on the project; `Saved/Logs/<Project>.log` should
+     show `Connected to Switch Console Local Tool Broker`.
+  5. Verify read-only with `unreal_get_state` (intended `uprojectPath` and
+     engine version) from a fresh session — tools are provisioned at session
+     start, so a session that began before the connection will not gain them.
+  Tell the user before closing or relaunching their editor.
 - `PROJECT_MISMATCH`: List connected Unreal instances and ask the user to pin
   the intended project window in Switch Console.
 - `USER_DENIED`: Respect the denial and ask how to proceed (or note that the
   category can be toggled to Auto in **Settings → Local apps**).
+
+## 6. Finding and installing content from Fab
+The editor's Fab toolset is exposed as `unreal_search_fab_listings`,
+`unreal_search_fab_sellers`, `unreal_get_fab_listing_details`,
+`unreal_search_fab_my_library`, `unreal_install_fab_listing`, and
+`unreal_fab_sign_in`. It runs on the user's own signed-in Fab session.
+- Search works signed out. Details, library, and install need sign-in: if a
+  tool says nobody is signed in, warn the user and call `unreal_fab_sign_in`
+  (it opens a browser), then retry.
+- Flow: search → `unreal_get_fab_listing_details` when the user asks what
+  something contains or costs (search results carry no prices and no
+  description; never describe contents from a title) → install.
+- Install only what the user owns (from `unreal_search_fab_my_library`
+  results) or what is free (`free: true` in search results), passing one
+  result's `listingId`, `title`, and an `installOptions` entry's fields
+  (`assetFormat`, plus `engineVersion`/`distributionMethod` when present)
+  exactly as returned. Never install anything the user did not ask for.
+- Install is fire-and-forget: `handed-to-editor` means the download started,
+  never that the asset is installed or usable. Say so, and point at the
+  editor's download progress. A `code_plugin` install needs an editor
+  restart afterwards.
+- Name every listing with its `fabUrl` copied exactly from a result; never
+  build or shorten a Fab URL. There is no total result count: `nextCursor`
+  present means more pages exist.
+- `mature: true` listings are 18+ content: tell the user and ask before
+  reading their details, as the Fab website does.

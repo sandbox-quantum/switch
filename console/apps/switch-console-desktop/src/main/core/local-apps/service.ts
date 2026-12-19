@@ -126,6 +126,12 @@ class LocalAppsService {
       MANAGED_MCP_DISCOVERY_DIRNAME,
       MANAGED_MCP_DISCOVERY_FILENAME
     );
+    // A discovery file left by a previous run (a crash or a forced quit skips
+    // stop()'s removal) still points at that broker's dead ports. Remove it
+    // before rebinding so a session the controller launches in the startup
+    // window finds no servers instead of unreachable ones; the fresh publish
+    // in this start replaces it.
+    await rm(this.managedDiscoveryPath, { force: true }).catch(() => undefined);
     await this.loadPolicy();
     await this.loadAgentApps();
 

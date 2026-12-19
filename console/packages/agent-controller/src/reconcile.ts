@@ -16,7 +16,7 @@ import {
   unallowedDirectory,
 } from './device-policy';
 import { ReasonedError } from './errors';
-import type { LocalAppMcpServers } from './local-apps-mcp';
+import { localAppMcpSignature, type LocalAppMcpServers } from './local-apps-mcp';
 import { errorCode, errorMessage, type Logger } from './log';
 import { MODEL_LOGIN_FIELD } from './model-logins';
 import { expandHome, insideDataDir } from './paths';
@@ -199,6 +199,13 @@ export function planReconcile(input: {
   observations: Map<string, AgentObservation>;
   /** Agents whose relay credentials file was rewritten in this pass. */
   credentialsChanged: Set<string>;
+  /**
+   * The local-app MCP servers' current signature per agent (`localAppMcpSignature`
+   * of what a start would attach now), for agents whose host is alive. A live
+   * host reads its servers only when it starts, so a changed signature (the
+   * broker came back on other ports or tokens) restarts it at the same revision.
+   */
+  localMcpSignatures?: ReadonlyMap<string, string>;
   nowMs: number;
   /** Box mode (`ControllerDeps.box`). */
   box?: boolean;
@@ -295,6 +302,7 @@ export function planReconcile(input: {
       continue;
     }
     if (observation.alive) {
+      const desiredMcpSignature = input.localMcpSignatures?.get(agentId);
       if (observation.flags?.enabled === false)
         actions.push({
           ...base,
@@ -334,6 +342,28 @@ export function planReconcile(input: {
               owedSince !== undefined && input.nowMs - owedSince >= CREDENTIAL_RESTART_WAIT_MS
                 ? 'its relay endpoint or token changed; a session was still mid-turn after the wait'
                 : 'its relay endpoint or token changed',
+          });
+      } else if (
+        desiredMcpSignature !== undefined &&
+        observation.configured !== null &&
+        observation.configured.localMcpSignature !== desiredMcpSignature
+      ) {
+        // Wait for an active turn to finish: a local-app connect/disconnect or
+        // policy change also refreshes discovery while keeping the previous
+        // bundle open, so restarting mid-turn would cut off an in-flight reply.
+        if (!noSessionMidTurn([observation]))
+          actions.push({
+            kind: 'hold',
+            agentId,
+            why: 'a session is mid-turn; it restarts for its local tool broker endpoints once the turn ends',
+          });
+        else
+          actions.push({
+            ...base,
+            restart: true,
+            replaceIdentity: false,
+            clearTakenOver: false,
+            why: 'its local tool broker endpoints changed',
           });
       } else if (
         observation.configured !== null &&
@@ -879,12 +909,27 @@ export async function reconcile(
     for (const agentId of loginOnly) owedRestarts.owe(agentId, deps.now());
     for (const agentId of owedRestarts.owed().keys()) credentialsChanged.add(agentId);
   }
+  // What a start would attach for each live agent now, so a host still holding
+  // the previous broker's endpoints (a Console restart rebinds them) is restarted.
+  // Skip agents whose discovery read returned undefined (file absent during
+  // Console startup/shutdown or unreadable) so we do not bounce hosts to empty
+  // servers and back.
+  const localMcpSignatures = new Map<string, string>();
+  if (deps.localAppMcp) {
+    for (const entry of assignment.agents) {
+      if (entry.desired_state !== 'running' || !observations.get(entry.agent_id)?.alive) continue;
+      const servers = await deps.localAppMcp(entry.agent_id);
+      if (servers === undefined) continue;
+      localMcpSignatures.set(entry.agent_id, localAppMcpSignature(servers));
+    }
+  }
   const actions = planReconcile({
     assignment,
     context,
     rows: deps.store.agents(),
     observations,
     credentialsChanged,
+    ...(deps.localAppMcp ? { localMcpSignatures } : {}),
     nowMs: deps.now(),
     ...(deps.box ? { box: true } : hostCapOf(deps.maxAgentHosts ?? agentHostCap(deps.log))),
     ...(owedRestarts ? { credentialsOwedSince: owedRestarts.owed() } : {}),

@@ -2273,6 +2273,7 @@ describe('StatusCollector', () => {
           cwd: '/work/scout',
           runtimeMode: 'approval-required',
           permissionMode: null,
+          localMcpSignature: '',
         },
       })
     );
@@ -2408,6 +2409,7 @@ describe('StatusCollector', () => {
           cwd: '/work/scout',
           runtimeMode: null,
           permissionMode: null,
+          localMcpSignature: '',
         },
       })
     );

@@ -1,6 +1,9 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#if WITH_SWITCH_FAB_TOOLSET
+#include "AsyncFunctionResult/AsyncFunctionResultString.h"
+#endif
 #include "Containers/Ticker.h"
 #include "IWebSocket.h"
 
@@ -35,7 +38,23 @@ private:
     void Connect(const FBrokerDiscovery& Discovery);
     void SendRegister();
     void SendJson(const TSharedRef<FJsonObject>& Obj);
+    void SendToolResponse(const FString& RequestId, const TSharedRef<FJsonObject>& Result);
+#if WITH_SWITCH_FAB_TOOLSET
+    void TickPendingFabCalls();
+#endif
     void HandleIncomingMessage(const FString& Message);
+
+#if WITH_SWITCH_FAB_TOOLSET
+    // A Fab tool call started on the dispatcher, answered when its async
+    // result completes (polled from the ticker) or times out.
+    struct FPendingFabCall
+    {
+        FString RequestId;
+        TStrongObjectPtr<UAsyncFunctionResultString> Result;
+        double StartTime = 0.0;
+    };
+    TArray<FPendingFabCall> PendingFabCalls;
+#endif
 
     FString InstanceId;
     TSharedPtr<IWebSocket> Socket;
