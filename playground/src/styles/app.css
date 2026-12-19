@@ -203,6 +203,7 @@ textarea.input { height: auto; padding: 10px var(--s-3); resize: vertical; min-h
 .work-foot { padding: 0 10px 10px 14px; font-size: var(--t-s); color: var(--ink-2); }
 .work-foot details summary { cursor: pointer; color: var(--ink-3); }
 .work-foot .said { margin-top: 4px; white-space: pre-wrap; }
+.finishing { display: flex; align-items: center; gap: 8px; font-size: var(--t-s); color: var(--ink-3); }
 .work.silent { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
 
 /* Approval request */
@@ -285,7 +286,9 @@ textarea.input { height: auto; padding: 10px var(--s-3); resize: vertical; min-h
 .people li:hover { background: var(--panel-2); }
 .people li > span:not(.av) { flex: 1; min-width: 0; }
 .people li b { display: block; font-weight: 600; }
-.people li small { color: var(--ink-3); font-size: var(--t-s); }
+.people li small { color: var(--ink-3); font-size: var(--t-s); display: block; }
+.people li small.power::before { content: "✓ "; color: var(--ok); }
+.people li small.power.no::before { content: "– "; color: var(--warn); }
 .menu { position: absolute; bottom: calc(100% + 6px); left: 0; right: 0; background: var(--panel); border-radius: var(--r-m); box-shadow: var(--shadow-pop); padding: 4px; z-index: 10; animation: rise 0.12s ease; }
 .menu button { width: 100%; text-align: left; padding: 7px 10px; border-radius: var(--r-s); display: flex; gap: 8px; align-items: center; }
 .menu button:hover { background: var(--panel-2); }

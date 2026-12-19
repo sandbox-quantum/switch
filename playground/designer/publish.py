@@ -63,6 +63,12 @@ def main() -> None:
     )
     parser.add_argument("--url", required=True, help="the url get_item_pass answered")
     parser.add_argument("folder", type=Path, help="the folder with the built page")
+    if any(arg == "--pass" or arg.startswith("--pass=") for arg in sys.argv[1:]):
+        sys.exit(
+            "Never put a pass on the command line: everyone in the room sees your commands. "
+            f"Write it to <folder>/{PASS_FILE} with your file-writing tool, then run "
+            "publish.py --url <url> <folder>."
+        )
     args = parser.parse_args()
     pass_file = args.folder / PASS_FILE
     if not pass_file.is_file():

@@ -84,6 +84,14 @@ export const WorkTrace = observer(function WorkTrace({
         ? "Answered"
         : `Worked through ${count}`;
   if (!running && !failed && steps.length === 0 && requests.length === 0 && !silent) return null;
+  // The agent already answered and is only closing its turn: a quiet line, not
+  // a second "Working on it" box under its answer. It goes once the turn ends.
+  if (running && steps.length === 0 && requests.length === 0 && posted)
+    return (
+      <div className="finishing">
+        <span className="pulse" aria-hidden="true" /> {agentName} is finishing up…
+      </div>
+    );
 
   return (
     <>
@@ -103,7 +111,7 @@ export const WorkTrace = observer(function WorkTrace({
                 raw === "failed" &&
                 steps.slice(index + 1).some((later) => later.title === item.title && toolState(later, turn.status) === "done");
               const state = retried ? "retried" : raw;
-              const label = stepLabel(item, presented, design, raw === "running");
+              const label = stepLabel(item, presented, design, raw);
               const duration = toolDuration(item);
               return (
                 <li key={item.itemId} className={`step ${state}`}>
