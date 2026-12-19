@@ -10,6 +10,7 @@ from slack_sdk.errors import SlackApiError
 
 from switch_core.bridges.collaboration.own_app_setup import SLACK_BOT_EVENTS
 from switch_core.bridges.collaboration.slack.adapter import (
+    OFFICIAL_COMMAND_PREFIX,
     SlackAdapter,
     SlackConnectionConfig,
 )
@@ -30,10 +31,15 @@ class _WebClient:
         self.published.append({"user_id": user_id, "view": view})
 
 
-def _adapter(*, refuse: bool) -> tuple[SlackAdapter, _WebClient]:
+def _adapter(
+    *, refuse: bool, event_delivery: str = "socket_mode"
+) -> tuple[SlackAdapter, _WebClient]:
     adapter = SlackAdapter(
         config=SlackConnectionConfig(
-            bot_token="xoxb-test", app_token="xapp-test", workspace_id="T123"
+            bot_token="xoxb-test",
+            app_token="" if event_delivery == "webhook" else "xapp-test",
+            workspace_id="T123",
+            event_delivery=event_delivery,
         )
     )
     adapter._bot_user_id = "UBOT"
@@ -54,7 +60,21 @@ async def test_a_first_visit_gets_the_home_view() -> None:
 
     await _open(adapter, {"user": "U1", "tab": "home"})
 
-    assert client.published == [{"user_id": "U1", "view": home_view("UBOT")}]
+    assert client.published == [{"user_id": "U1", "view": home_view("UBOT", "")}]
+
+
+async def test_official_app_home_view_prefixes_commands() -> None:
+    adapter, client = _adapter(refuse=False, event_delivery="webhook")
+
+    await _open(adapter, {"user": "U1", "tab": "home"})
+
+    assert client.published == [
+        {"user_id": "U1", "view": home_view("UBOT", OFFICIAL_COMMAND_PREFIX)}
+    ]
+    text = json.dumps(client.published[0]["view"])
+    assert "`/switch-invite-agent @agent-name`" in text
+    assert "`/switch-help`" in text
+    assert "`/invite <@UBOT>`" in text
 
 
 async def test_a_current_view_is_left_as_it_is() -> None:
@@ -124,7 +144,7 @@ def test_the_app_subscribes_to_home_visits() -> None:
 
 
 def test_the_view_fits_slacks_limits() -> None:
-    view = home_view("UBOT")
+    view = home_view("UBOT", OFFICIAL_COMMAND_PREFIX)
     blocks = view["blocks"]
 
     assert len(blocks) <= 100

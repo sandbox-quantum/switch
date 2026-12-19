@@ -39,6 +39,7 @@ from tests.switch_core.management.test_sealed_logins import (
 from tests.telemetry_records import RecordingSink, recording_telemetry
 
 MODEL_LOGINS = "provider.model_logins"
+ANTIGRAVITY_VERTEX = "provider.antigravity_vertex"
 
 
 @pytest.fixture
@@ -564,3 +565,22 @@ class TestTheControllerViewSaysItTakesModelLogins:
         views = {view["id"]: view for view in listed.json()}
         assert views[box.controller_id]["model_logins"] is True
         assert views[older.controller_id]["model_logins"] is False
+
+
+class TestTheControllerViewSaysItRunsAntigravityOnVertex:
+    async def test_antigravity_vertex_follows_what_the_box_reports(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            box, _ = await _box(
+                harness, client, owner, features=[MODEL_LOGINS, ANTIGRAVITY_VERTEX]
+            )
+            older, _ = await _box(harness, client, owner)
+            listed = await client.get(
+                "/gateway/management/controllers", cookies=cookies_for(owner)
+            )
+        assert listed.status_code == 200, listed.text
+        views = {view["id"]: view for view in listed.json()}
+        assert views[box.controller_id]["antigravity_vertex"] is True
+        assert views[older.controller_id]["antigravity_vertex"] is False

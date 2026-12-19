@@ -48,7 +48,11 @@ from switch_core.db.stores.skill_store import (
 )
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.auth import get_current_user, require_tenant_admin
-from switch_core.gateway.dependencies import get_agent_store, get_session
+from switch_core.gateway.dependencies import (
+    current_telemetry,
+    get_agent_store,
+    get_session,
+)
 from switch_core.skill_access import can_edit_skill, can_read_skill, can_view_skill
 from switch_core.skill_import import (
     ImportedSkillBundle,
@@ -81,6 +85,9 @@ from switch_core.skills_service import (
     SkillAttachLimitError,
     SkillNotReadable,
     attach_skill_for_user,
+    remove_skill_from_agent,
+    store_new_skill,
+    store_skill_changes,
 )
 from switch_core.skills_service import (
     SkillsChangeNotifier as SkillsChangeNotifier,
@@ -93,6 +100,14 @@ from switch_core.skills_service import (
 )
 from switch_core.skills_service import (
     set_skills_change_notifier as set_skills_change_notifier,
+)
+from switch_core.telemetry.skills import (
+    report_skill_deleted,
+    report_skill_duplicated,
+    report_skill_removed_by_admin,
+    report_skill_shared,
+    report_skill_sharing_setting_changed,
+    report_skill_unshared,
 )
 
 router = APIRouter()
@@ -1127,6 +1142,12 @@ async def put_skill_sharing_setting(
                 target_id=tenant_id,
                 details={"agents_resynced": len(agent_ids)},
             )
+            report_skill_sharing_setting_changed(
+                session,
+                current_telemetry(),
+                enabled=on,
+                agent_count=len(agent_ids),
+            )
         await session.commit()
     except DBAPIError as exc:
         await session.rollback()
@@ -1323,8 +1344,13 @@ async def import_skill(
         imported_at=datetime.now(UTC),
     )
     try:
-        created = await store.create_with_files(
-            session, skill, content=canonical_content, files=bundle.files
+        created = await store_new_skill(
+            session,
+            skill,
+            content=canonical_content,
+            files=bundle.files,
+            telemetry=current_telemetry(),
+            store=store,
         )
         await session.commit()
         await session.refresh(created.skill)
@@ -1522,7 +1548,7 @@ async def reimport_skill(
                 skipped_payload.append(local_s)
 
         imported_sha = compute_skill_bundle_sha256(canonical_content, imported.files)
-        updated = await store.update_fields(
+        updated = await store_skill_changes(
             session,
             existing_skill.id,
             title=existing_skill.title,
@@ -1533,6 +1559,10 @@ async def reimport_skill(
             imported_content_sha256=imported_sha,
             imported_at=datetime.now(UTC),
             update_source=True,
+            change="reimport",
+            updated_by_kind="user",
+            telemetry=current_telemetry(),
+            store=store,
         )
         # Everyone's agents that have it restart, whoever owns them.
         agents = await store.list_skill_agents(session, updated.skill.id)
@@ -1649,8 +1679,13 @@ async def create_skill(
         source_kind="manual",
     )
     try:
-        created = await store.create_with_files(
-            session, skill, content=canonical_content, files=body.files
+        created = await store_new_skill(
+            session,
+            skill,
+            content=canonical_content,
+            files=body.files,
+            telemetry=current_telemetry(),
+            store=store,
         )
         await session.commit()
         await session.refresh(created.skill)
@@ -1727,6 +1762,11 @@ async def share_skill(
             # are back on it, with whatever changed while it was private.
             rejoined = await store.rejoin_kept_copies(session, bundle.skill)
             revisions = await _notify_agent_skills_changed(session, rejoined)
+            report_skill_shared(
+                session,
+                current_telemetry(),
+                rejoined_agent_count=len(rejoined),
+            )
         await session.commit()
     except HTTPException:
         raise
@@ -1768,6 +1808,11 @@ async def unshare_skill(
             # Nobody, unless a copy had to take another short name.
             revisions = await _notify_agent_skills_changed(
                 session, kept.restart_agent_ids
+            )
+            report_skill_unshared(
+                session,
+                current_telemetry(),
+                kept_copy_count=len(kept.copies),
             )
         await session.commit()
     except HTTPException:
@@ -1846,6 +1891,13 @@ async def duplicate_skill(
                 content = None
         created = await store.duplicate(
             session, source.skill, owner_id=user.id, slug=slug, content=content
+        )
+        report_skill_duplicated(
+            session,
+            current_telemetry(),
+            source.skill,
+            owner_id=user.id,
+            file_count=created.file_count,
         )
         await session.commit()
         await session.refresh(created.skill)
@@ -1931,6 +1983,14 @@ async def remove_skill_from_workspace(
                 "agents_detached": targets.agents_count,
                 "people_affected": targets.people_count,
             },
+        )
+        report_skill_removed_by_admin(
+            session,
+            current_telemetry(),
+            agent_count=targets.agents_count,
+            people_count=targets.people_count,
+            kept_copy_count=len(targets.kept_copies),
+            source_deleted=targets.source_deleted,
         )
         await session.commit()
     except HTTPException:
@@ -2105,7 +2165,7 @@ async def update_skill(
                         ),
                     )
 
-        updated = await store.update_fields(
+        updated = await store_skill_changes(
             session,
             skill.id,
             slug=next_slug if next_slug != skill.slug else None,
@@ -2113,6 +2173,10 @@ async def update_skill(
             description=next_desc if next_desc != skill.description else None,
             content=next_content if next_content != bundle.content else None,
             files=next_files if next_files != bundle.files else None,
+            change="edit",
+            updated_by_kind="user",
+            telemetry=current_telemetry(),
+            store=store,
         )
         # Everyone's agents that have it restart, whoever owns them.
         agents = await store.list_skill_agents(session, updated.skill.id)
@@ -2173,8 +2237,19 @@ async def delete_skill(
                     "the agent to remove it."
                 ),
             )
+        was_shared = skill.read_visibility == "public"
+        kept_copy = skill.is_kept_copy
+        created_at = skill.created_at
         affected_agent_ids = await store.delete(session, skill.id)
         revisions = await _notify_agent_skills_changed(session, affected_agent_ids)
+        report_skill_deleted(
+            session,
+            current_telemetry(),
+            was_shared=was_shared,
+            kept_copy=kept_copy,
+            created_at=created_at,
+            agent_count=len(affected_agent_ids),
+        )
         await session.commit()
     except HTTPException:
         raise
@@ -2230,6 +2305,8 @@ async def attach_skill_to_agent(
                 user_id=user.id,
                 agent_id=agent_id,
                 skill_id=skill_id,
+                attached_by_kind="user",
+                telemetry=current_telemetry(),
                 store=store,
                 definition_store=_definition_store,
             )
@@ -2279,10 +2356,17 @@ async def detach_skill_from_agent(
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
 ) -> Response:
-    await _require_owned_agent(session, agent_id, user)
+    agent = await _require_owned_agent(session, agent_id, user)
     try:
         # Detaching a kept copy from its last agent deletes the copy.
-        removed = await store.detach_from_agent(session, agent_id, skill_id)
+        removed = await remove_skill_from_agent(
+            session,
+            agent,
+            skill_id,
+            detached_by_kind="user",
+            telemetry=current_telemetry(),
+            store=store,
+        )
         revisions = (
             await _notify_agent_skills_changed(session, [agent_id]) if removed else {}
         )

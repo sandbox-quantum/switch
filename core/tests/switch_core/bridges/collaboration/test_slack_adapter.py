@@ -26,11 +26,11 @@ from switch_core.bridges.collaboration.models import (
 )
 from switch_core.bridges.collaboration.slack.adapter import (
     _SLACK_FILE_HOST_RE,
-    COULD_NOT_PROCESS,
     SlackAdapter,
     SlackConnectionConfig,
     SlackUser,
     _is_slack_file_host,
+    could_not_process,
 )
 
 from .agent_senders import every_sender_an_agent
@@ -1424,6 +1424,66 @@ def test_slash_command_maps_to_in_room_command() -> None:
     assert cmd.message_ref == "C123:111.1"
 
 
+def test_official_slash_command_maps_to_in_room_command() -> None:
+    adapter = _adapter()
+    fake = _FakeSlashWebClient()
+    adapter._web_client = fake  # type: ignore[assignment]
+    commands = _capture_commands(adapter)
+
+    _run(
+        adapter._handle_slash_command(
+            {
+                "command": "/switch-reset",
+                "text": "@worker",
+                "channel_id": "C123",
+                "user_id": "U123",
+            }
+        )
+    )
+
+    assert [(c.command, c.args) for c in commands] == [("reset", "@worker")]
+    # The "Running …" message shows what the person typed.
+    assert "/switch-reset @worker" in fake.posts[0]["text"]
+
+
+def test_official_account_command_is_answered_privately() -> None:
+    adapter = _adapter()
+    fake = _FakeSlashWebClient()
+    adapter._web_client = fake  # type: ignore[assignment]
+    commands = _capture_commands(adapter)
+
+    _run(
+        adapter._handle_slash_command(
+            {
+                "command": "/switch-link-account",
+                "text": "7KQ2-M9XD",
+                "channel_id": "C123",
+                "user_id": "U123",
+                "response_url": "https://hooks.slack.test/r",
+            }
+        )
+    )
+
+    assert [c.command for c in commands] == ["link-account"]
+    assert fake.posts == []
+
+
+def test_slash_command_names_follow_the_app() -> None:
+    own: dict[str, object] = {"event_delivery": "socket_mode"}
+    official: dict[str, object] = {"event_delivery": "webhook"}
+    assert SlackAdapter.typed_command("invite-agent", "@w", own) == "/invite-agent @w"
+    assert (
+        SlackAdapter.typed_command("invite-agent", "@w", official)
+        == "/switch-invite-agent @w"
+    )
+    assert "`/switch-unlink-account ada`" in SlackAdapter.unlink_account_instructions(
+        "ada", official
+    )
+    assert "`/unlink-account ada`" in SlackAdapter.unlink_account_instructions(
+        "ada", own
+    )
+
+
 def test_slash_command_reached_this_app_alone() -> None:
     """Unlike a typed `!` command, which every app in the channel reads."""
     adapter = _adapter()
@@ -1542,7 +1602,7 @@ def test_slash_command_that_fails_is_still_answered(
     assert str(request.url) == response_url
     body = json.loads(request.read())
     assert body["response_type"] == "ephemeral"
-    assert body["text"] == COULD_NOT_PROCESS
+    assert body["text"] == could_not_process({})
     assert "Could not act on /invite-agent" in caplog.text
     assert "went away" not in caplog.text
 

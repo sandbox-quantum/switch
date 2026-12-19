@@ -16,7 +16,9 @@
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
-    "model_key": null
+    "new_agent_auto_approve_on_cloud": false,
+    "model_key": null,
+    "steers_mid_turn": true
   },
   "codex": {
     "login_kinds": ["api-key", "auth-json"],
@@ -35,7 +37,9 @@
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
-    "model_key": null
+    "new_agent_auto_approve_on_cloud": false,
+    "model_key": null,
+    "steers_mid_turn": true
   },
   "opencode": {
     "login_kinds": ["api-key", "auth-json"],
@@ -54,7 +58,9 @@
     "supports_auto_mode": true,
     "new_agent_auto_mode": false,
     "new_agent_auto_approve": false,
-    "model_key": null
+    "new_agent_auto_approve_on_cloud": false,
+    "model_key": null,
+    "steers_mid_turn": true
   },
   "antigravity": {
     "login_kinds": ["auth-json", "vertex"],
@@ -63,17 +69,21 @@
     },
     "cloud": {
       "login": "kept",
-      "login_modes": {},
+      "login_modes": {
+        "vertex": "gateway"
+      },
       "browser_sign_in": true,
-      "login_kinds": [],
-      "model_providers": [],
+      "login_kinds": ["vertex"],
+      "model_providers": ["vertex"],
       "sign_in_proxy_host": "oauth2.googleapis.com"
     },
     "local_sign_in": true,
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
-    "model_key": null
+    "new_agent_auto_approve_on_cloud": false,
+    "model_key": null,
+    "steers_mid_turn": true
   },
   "cursor": {
     "login_kinds": ["api-key"],
@@ -92,7 +102,9 @@
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": true,
-    "model_key": null
+    "new_agent_auto_approve_on_cloud": false,
+    "model_key": null,
+    "steers_mid_turn": false
   },
   "deepseek-harness": {
     "login_kinds": ["api-key", "model-key"],
@@ -102,11 +114,13 @@
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
+    "new_agent_auto_approve_on_cloud": false,
     "model_key": {
       "providers": ["anthropic", "openai", "amazon-bedrock"],
       "model": "required",
       "base_url": true
-    }
+    },
+    "steers_mid_turn": false
   },
   "pi": {
     "login_kinds": ["model-key"],
@@ -132,11 +146,13 @@
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
+    "new_agent_auto_approve_on_cloud": true,
     "model_key": {
       "providers": ["anthropic", "openai", "google", "openrouter", "amazon-bedrock"],
       "model": "optional",
       "base_url": true
-    }
+    },
+    "steers_mid_turn": true
   },
   "copilot": {
     "login_kinds": ["api-key"],
@@ -155,7 +171,9 @@
     "supports_auto_mode": true,
     "new_agent_auto_mode": false,
     "new_agent_auto_approve": false,
-    "model_key": null
+    "new_agent_auto_approve_on_cloud": false,
+    "model_key": null,
+    "steers_mid_turn": false
   },
   "kiro": {
     "login_kinds": ["api-key"],
@@ -167,7 +185,9 @@
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
-    "model_key": null
+    "new_agent_auto_approve_on_cloud": false,
+    "model_key": null,
+    "steers_mid_turn": false
   },
   "mistral-vibe": {
     "login_kinds": ["api-key"],
@@ -177,7 +197,9 @@
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
-    "model_key": null
+    "new_agent_auto_approve_on_cloud": false,
+    "model_key": null,
+    "steers_mid_turn": false
   },
   "goose": {
     "login_kinds": ["model-key"],
@@ -202,11 +224,13 @@
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
+    "new_agent_auto_approve_on_cloud": false,
     "model_key": {
       "providers": ["anthropic", "openai", "google", "openrouter", "amazon-bedrock"],
       "model": "required",
       "base_url": true
-    }
+    },
+    "steers_mid_turn": false
   },
   "qwen": {
     "login_kinds": ["model-key"],
@@ -231,11 +255,13 @@
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
+    "new_agent_auto_approve_on_cloud": false,
     "model_key": {
       "providers": ["openai", "anthropic"],
       "model": "optional",
       "base_url": true
-    }
+    },
+    "steers_mid_turn": false
   },
   "droid": {
     "login_kinds": ["api-key"],
@@ -252,7 +278,9 @@
     "supports_auto_mode": true,
     "new_agent_auto_mode": false,
     "new_agent_auto_approve": false,
-    "model_key": null
+    "new_agent_auto_approve_on_cloud": false,
+    "model_key": null,
+    "steers_mid_turn": false
   },
   "cline": {
     "login_kinds": ["api-key", "model-key"],
@@ -279,11 +307,13 @@
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
+    "new_agent_auto_approve_on_cloud": false,
     "model_key": {
       "providers": ["anthropic", "openai", "google", "openrouter", "amazon-bedrock"],
       "model": "optional",
       "base_url": false
-    }
+    },
+    "steers_mid_turn": false
   },
   "junie": {
     "login_kinds": ["api-key", "model-key"],
@@ -311,11 +341,13 @@
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
+    "new_agent_auto_approve_on_cloud": false,
     "model_key": {
       "providers": ["anthropic", "openai", "google", "openrouter"],
       "model": "optional",
       "base_url": false
-    }
+    },
+    "steers_mid_turn": true
   },
   "hermes": {
     "login_kinds": [],
@@ -325,7 +357,9 @@
     "supports_auto_mode": false,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
-    "model_key": null
+    "new_agent_auto_approve_on_cloud": false,
+    "model_key": null,
+    "steers_mid_turn": false
   },
   "muse": {
     "login_kinds": ["api-key", "auth-json"],
@@ -346,6 +380,8 @@
     "supports_auto_mode": true,
     "new_agent_auto_mode": true,
     "new_agent_auto_approve": false,
-    "model_key": null
+    "new_agent_auto_approve_on_cloud": false,
+    "model_key": null,
+    "steers_mid_turn": false
   }
 }

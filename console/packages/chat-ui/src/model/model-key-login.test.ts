@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import * as agentHostBedrock from '../../../agent-providers/src/bedrock-login';
 import * as agentHost from '../../../agent-providers/src/model-key-login';
+import { defaultModel } from '../../../agent-providers/src/providers/default-models';
 import { bedrockLoginCredential } from './bedrock-login';
 import {
+  bedrockDefaultModel,
   MODEL_PROVIDERS,
   modelKeyHint,
   modelKeyLoginCredential,
@@ -158,5 +160,23 @@ describe('a Bedrock API key for Claude made in a browser', () => {
     expect(() => bedrockLoginCredential({ key: 'k', region: 'global', model: '' })).toThrow(
       'A Bedrock API key needs the AWS region it was made in'
     );
+  });
+});
+
+describe('the model a Bedrock login with no model runs on', () => {
+  it('is the one the machine uses, for every kind of region', () => {
+    for (const region of [
+      'eu-west-1',
+      'us-east-2',
+      'ap-southeast-2',
+      'ca-central-1',
+      'us-gov-west-1',
+    ])
+      expect(bedrockDefaultModel(region)).toBe(defaultModel('amazon-bedrock', region));
+  });
+
+  it('is not said before the region is an AWS region', () => {
+    expect(bedrockDefaultModel('')).toBeNull();
+    expect(bedrockDefaultModel('eu-west')).toBeNull();
   });
 });

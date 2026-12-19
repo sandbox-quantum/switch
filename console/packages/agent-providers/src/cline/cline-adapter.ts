@@ -1,9 +1,19 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { acpInitialize, createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
+import {
+  acpInitialize,
+  createAcpAdapter,
+  readSkillToolTitle,
+  type AcpAdapter,
+} from '../acp/acp-adapter';
 import type { AcpAdapterOptions, AcpLaunch, AcpLaunchInput, AcpProviderHooks } from '../acp/hooks';
-import type { AcpSessionResult, AcpToolCall } from '../acp/protocol';
+import {
+  modelConfigOption,
+  type AcpConfigOption,
+  type AcpSessionResult,
+  type AcpToolCall,
+} from '../acp/protocol';
 import type { McpServerSpec } from '../adapter';
 import {
   loginWontHelp,
@@ -108,6 +118,11 @@ const CLINE_TEST_PROMPT_TIMEOUT_S = 60;
 export interface ClineTestExchange {
   /** `session/new`'s answer. */
   session?: AcpSessionResult;
+  /**
+   * The answer to selecting the login's model, where the session started on
+   * another: `session/set_config_option`'s, or `session/set_model`'s (none).
+   */
+  selected?: { configOptions?: AcpConfigOption[] };
   /** `session/prompt`'s answer. */
   prompt?: { stopReason?: unknown };
   /** What failed, at whichever step: Cline's own error, or the process going away. */
@@ -124,17 +139,29 @@ export interface ClineTestExchange {
 const KEY_REFUSED =
   /invalid x-api-key|incorrect api key|invalid api key|api key not valid|unauthori[sz]ed|forbidden|permission denied|access denied|\b40[13]\b/i;
 
+/** The model a launch names for Cline (`CLINE_MODEL`, from a model provider login), if any. */
+export function clineLaunchModel(env: Record<string, string>): string | undefined {
+  return env.CLINE_MODEL?.trim() || undefined;
+}
+
 /**
- * The model the session would run on when it is not the one the login names:
- * Cline's ACP mode takes `CLINE_MODEL` only when it lists that model for the
- * provider, and otherwise starts on the provider's default without a word.
+ * The model the session would run on when it is not the one the login names.
+ * Cline's ACP mode starts on `CLINE_MODEL` only when it lists that model for
+ * the provider, and otherwise on the provider's default without a word; a
+ * model then selected over ACP it takes as given, and says so in its answer.
  */
 export function clineModelInstead(
-  session: AcpSessionResult | undefined,
+  exchange: Pick<ClineTestExchange, 'session' | 'selected'>,
   model: string | undefined
 ): string | null {
-  const current = session?.models?.currentModelId;
-  return model && current && current !== model ? current : null;
+  if (!model) return null;
+  const current = exchange.selected
+    ? exchange.selected.configOptions
+      ? modelConfigOption(exchange.selected.configOptions)?.currentValue
+      : model
+    : (modelConfigOption(exchange.session?.configOptions ?? [])?.currentValue ??
+      exchange.session?.models?.currentModelId);
+  return current && current !== model ? current : null;
 }
 
 /** What a test prompt over Cline's ACP mode (`ClineTestExchange`) says about its sign-in. */
@@ -143,12 +170,12 @@ export function clineTestReadiness(
   model?: string,
   provider = 'its provider'
 ): ProviderReadiness {
-  const instead = clineModelInstead(exchange.session, model);
+  const instead = clineModelInstead(exchange, model);
   if (instead)
     return loginWontHelp(
       readiness(
         'unconfigured',
-        `Cline lists no model ${model} for ${provider}, so its agents would run on ${instead} instead. Give it a model Cline lists for ${provider}.`
+        `Cline doesn't run ${model} for ${provider}: it would use ${instead} instead, so this login isn't used. Give it a model Cline lists for ${provider}.`
       )
     );
   if (exchange.error !== undefined) {
@@ -181,7 +208,8 @@ const ACP_AUTH_REQUIRED = -32000;
  * Sends Cline one short prompt over its ACP mode, as an agent's session
  * would: the same sign-in, provider and model, in act mode with nothing
  * approved by itself, and reads whether it answered. A model the login names
- * that Cline does not list is caught before any prompt is sent. It runs in
+ * that Cline does not list is selected as a session selects it; one Cline
+ * still would not run is caught before any prompt is sent. It runs in
  * this process (`CLINE_SESSION_BACKEND_MODE=local`), with its session kept
  * in a folder of its own and removed after, and with no update. It costs a
  * request, so it is for a login given or rechecked, never a periodic check.
@@ -195,6 +223,7 @@ export async function verifyClineSignIn(
     // Nothing ACP would sign in with: the check already said so.
     if (text === null || !clineAcpSignIn(text)) return null;
   }
+  const model = keyed ? clineLaunchModel(input.env) : undefined;
   const dir = await mkdtemp(join(tmpdir(), 'cline-test-prompt-'));
   const exchange: ClineTestExchange = {};
   let client: StdioJsonRpcClient | undefined;
@@ -228,11 +257,22 @@ export async function verifyClineSignIn(
       outcome: { outcome: 'cancelled' },
     }));
     await acpInitialize(connection, clineAcp);
-    exchange.session = await connection.request<AcpSessionResult>('session/new', {
+    const session = await connection.request<AcpSessionResult>('session/new', {
       cwd: dir,
       mcpServers: [],
     });
-    if (!clineModelInstead(exchange.session, keyed ? input.env.CLINE_MODEL?.trim() : undefined))
+    exchange.session = session;
+    // As an agent's session selects it (`launchModel`).
+    if (clineModelInstead(exchange, model))
+      exchange.selected = modelConfigOption(session.configOptions ?? [])
+        ? await connection.request<{ configOptions?: AcpConfigOption[] }>(
+            'session/set_config_option',
+            { sessionId: session.sessionId, configId: 'model', value: model }
+          )
+        : await connection
+            .request('session/set_model', { sessionId: session.sessionId, modelId: model })
+            .then(() => ({}));
+    if (!clineModelInstead(exchange, model))
       exchange.prompt = await connection.request<{ stopReason?: unknown }>('session/prompt', {
         sessionId: exchange.session.sessionId,
         prompt: [{ type: 'text', text: CLINE_TEST_PROMPT }],
@@ -247,11 +287,7 @@ export async function verifyClineSignIn(
     await cleanup?.().catch(() => {});
     await rm(dir, { recursive: true, force: true });
   }
-  return clineTestReadiness(
-    exchange,
-    keyed ? input.env.CLINE_MODEL?.trim() || undefined : undefined,
-    keyed ? clineEnvProvider(input.env) : undefined
-  );
+  return clineTestReadiness(exchange, model, keyed ? clineEnvProvider(input.env) : undefined);
 }
 
 /**
@@ -353,6 +389,22 @@ export function clineMcpServerOf(toolCall: AcpToolCall): string | undefined {
   return end > 0 ? name.slice(0, end) : undefined;
 }
 
+/**
+ * An MCP tool call's title without the input Cline puts after it
+ * (`switch__post_message: {"body":"56"}`): `server.tool`, as Codex titles one,
+ * or `read_skill: <skill>` for a skill read. The input stays in the call's
+ * detail. Undefined for Cline's own tools, whose summary reads as words.
+ */
+export function clineToolTitle(toolCall: AcpToolCall): string | undefined {
+  const name = clineToolName(toolCall);
+  const server = clineMcpServerOf(toolCall);
+  if (server === undefined) return undefined;
+  const tool = name.slice(server.length + 2);
+  if (tool === 'read_skill')
+    return readSkillToolTitle({ ...toolCall, title: name }) ?? `${server}.${tool}`;
+  return `${server}.${tool}`;
+}
+
 /** Cline CLI's `cline --acp`. */
 export const clineAcp: AcpProviderHooks = {
   provider: 'cline',
@@ -367,6 +419,11 @@ export const clineAcp: AcpProviderHooks = {
   },
   launch: clineLaunch,
   mcpServersAtLaunch: true,
+  // Cline's ACP mode starts on `CLINE_MODEL` only when its catalogue lists it
+  // for the provider, and otherwise on the provider's default without a word;
+  // a model selected over ACP it takes as given, as every other CLI takes the
+  // login's model (checked with Cline 3.0.76).
+  launchModel: clineLaunchModel,
   loginCommand: CLINE_LOGIN,
   terminalLogin: true,
   selfUpdateOffEnv: { CLINE_NO_AUTO_UPDATE: '1' },
@@ -411,6 +468,7 @@ export const clineAcp: AcpProviderHooks = {
   // runtime mode is applied to its permission requests.
   sessionMode: () => 'act',
   mcpServerOf: clineMcpServerOf,
+  toolTitle: clineToolTitle,
   itemType: (toolCall) => (clineToolName(toolCall) === 'spawn_agent' ? 'subagent' : undefined),
   toolKind: (toolCall) => CLINE_TOOL_KINDS.get(clineToolName(toolCall)),
 };

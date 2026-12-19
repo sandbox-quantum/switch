@@ -1,4 +1,5 @@
 import {
+  cloudSupportOn,
   noProviderSupport,
   type ProviderSupport,
   supportWithFlag,
@@ -59,6 +60,12 @@ export type AgentProviderDefinition = {
    * only Cursor, which has no auto mode. Read it through `newAgentPermissions`.
    */
   newAgentAutoApprove: boolean;
+  /**
+   * Whether a new agent on this provider placed on a Switch Cloud machine
+   * starts with bypass permissions on: only Pi, which has no review of its
+   * own. Read it through `newAgentPermissions`.
+   */
+  newAgentAutoApproveOnCloud: boolean;
   /**
    * What Switch can do for it beyond running it, from its runtime: the logins
    * a machine can be given, its browser sign-in, Switch Cloud and sending this
@@ -172,6 +179,21 @@ export function providerSupportOn(id: string, flags: FeatureFlags): ProviderSupp
   return isValidProviderId(id) && !providerOffered(id, flags)
     ? noProviderSupport(id)
     : supportWithFlag(providerSupport(id), flags.additional_agent_providers);
+}
+
+/**
+ * What Switch can do for `id` on `machine`: as on its server
+ * (`providerSupportOn`), less what the machine's controller cannot run yet
+ * (`cloudSupportOn`).
+ */
+export function providerSupportOnMachine(
+  machine: { antigravityVertex?: boolean | null },
+  id: string,
+  flags: FeatureFlags
+): ProviderSupport {
+  return cloudSupportOn(providerSupportOn(id, flags), {
+    antigravityVertex: machine.antigravityVertex,
+  });
 }
 
 export function providerSupportsAutoMode(id: string): boolean {

@@ -25,7 +25,7 @@ import {
 } from '../model-key-login';
 import { MUSE_BASE_URL_ENV } from '../muse/muse-adapter';
 import { PI_BASE_URL_ENV } from '../pi/extension';
-import { PI_LOGIN_MODEL } from '../pi/sign-in';
+import { PI_LOGIN_MODEL, PI_LOGIN_PROVIDER } from '../pi/sign-in';
 import { parseVertexLogin, VERTEX_CREDENTIALS_FILE, vertexEnvironment } from '../vertex-login';
 import { defaultModel } from './default-models';
 
@@ -278,7 +278,7 @@ export function claudeBedrockEnvironment(credential: string): Record<string, str
     CLAUDE_CODE_USE_BEDROCK: '1',
     AWS_BEARER_TOKEN_BEDROCK: login.key,
     AWS_REGION: login.region,
-    ...(login.model ? { ANTHROPIC_MODEL: login.model } : {}),
+    ANTHROPIC_MODEL: login.model ?? defaultModel('amazon-bedrock', login.region),
   };
 }
 
@@ -379,12 +379,16 @@ export const ANTIGRAVITY_SUPPORT: ProviderSupport = {
   modelKey: null,
   localSignIn: true,
   browserSignIn: { account: 'Google' },
+  // On a box its Google sign-in is kept in the agents' home, while a Vertex
+  // AI login (its own, or the box's model login) is fronted by the gateway:
+  // agy runs in its enterprise gateway mode (`antigravity/gateway.ts`).
   box: {
     login: 'kept',
+    loginModes: { vertex: 'gateway' },
     browserSignIn: true,
-    loginKinds: [],
+    loginKinds: ['vertex'],
     signInProxyHost: 'oauth2.googleapis.com',
-    modelProviders: [],
+    modelProviders: ['vertex'],
   },
 };
 
@@ -440,6 +444,24 @@ function only(
     ...Object.fromEntries(Object.values(keys).map((name) => [name, ''])),
     ...chosen,
   };
+}
+
+/**
+ * The model a login names, or for a Bedrock login that names none the
+ * region's usual Claude inference profile (`eu.`, `us.`, `apac.`, `global.`):
+ * a CLI left to its own Bedrock default picks a US-only model, which a key
+ * made in another region is refused. Undefined for any other login naming
+ * none, which keeps the CLI's own default.
+ */
+export function loginModel(login: {
+  provider: ModelProvider;
+  model?: string | undefined;
+  region?: string | undefined;
+}): string | undefined {
+  if (login.model) return login.model;
+  return login.provider === 'amazon-bedrock'
+    ? defaultModel(login.provider, login.region)
+    : undefined;
 }
 
 /** Why `cli` refuses a model provider's login on a machine of the person's own. */
@@ -531,6 +553,21 @@ const PI_GATEWAY_PATHS: Readonly<Record<ModelProvider, string>> = {
 };
 
 /**
+ * The model a Pi session starts on, as Pi names models
+ * (`<Pi's provider>/<model>`), and Pi's provider alone, which the adapter puts
+ * in front of an agent's model given without one (`PI_LOGIN_PROVIDER`).
+ */
+function piLoginModel(login: {
+  provider: ModelProvider;
+  model?: string | undefined;
+  region?: string | undefined;
+}): Record<string, string> {
+  const pi = PI_PROVIDERS[login.provider];
+  const model = loginModel(login);
+  return { [PI_LOGIN_MODEL]: model ? `${pi}/${model}` : '', [PI_LOGIN_PROVIDER]: pi };
+}
+
+/**
  * Pi signs in to a model provider with that provider's own key, never with a
  * Claude subscription. Its model provider ids are Switch's. Pi reads no
  * endpoint from its environment, so an Anthropic or OpenAI endpoint goes to
@@ -569,7 +606,7 @@ export const PI_SUPPORT: ProviderSupport = {
       ...(login.provider === 'amazon-bedrock'
         ? bedrock(login)
         : { [PI_KEYS[login.provider]]: login.key }),
-      [PI_LOGIN_MODEL]: login.model ? `${login.provider}/${login.model}` : '',
+      ...piLoginModel(login),
     });
   },
   gatewayModelKeyEnvironment: (login) => {
@@ -587,7 +624,7 @@ export const PI_SUPPORT: ProviderSupport = {
       }),
       [PI_KEYS[login.provider]]: login.token,
       ...where,
-      [PI_LOGIN_MODEL]: login.model ? `${pi}/${login.model}` : '',
+      ...piLoginModel(login),
     });
   },
 };
@@ -921,17 +958,21 @@ export const CLINE_SUPPORT: ProviderSupport = {
     return {
       CLINE_API_KEY: login.key,
       CLINE_PROVIDER: CLINE_PROVIDERS[login.provider],
-      CLINE_MODEL: login.model ?? '',
+      CLINE_MODEL: loginModel(login) ?? '',
       ...(login.provider === 'amazon-bedrock' ? { AWS_REGION: login.region ?? '' } : {}),
     };
   },
-  gatewayModelKeyEnvironment: (login) => ({
-    CLINE_API_KEY: login.token,
-    CLINE_PROVIDER: CLINE_PROVIDERS[login.provider],
-    CLINE_MODEL: login.model ?? '',
-    [CLINE_GATEWAY_SETTINGS]: JSON.stringify(clineGatewaySettings(login)),
-    ...(login.provider === 'amazon-bedrock' ? { AWS_REGION: login.region ?? '' } : {}),
-  }),
+  gatewayModelKeyEnvironment: (given) => {
+    const model = loginModel(given);
+    const login = model ? { ...given, model } : given;
+    return {
+      CLINE_API_KEY: login.token,
+      CLINE_PROVIDER: CLINE_PROVIDERS[login.provider],
+      CLINE_MODEL: model ?? '',
+      [CLINE_GATEWAY_SETTINGS]: JSON.stringify(clineGatewaySettings(login)),
+      ...(login.provider === 'amazon-bedrock' ? { AWS_REGION: login.region ?? '' } : {}),
+    };
+  },
 };
 
 /** Mistral Vibe signs in with a Mistral API key. */
@@ -1081,6 +1122,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'OPENAI_MODEL',
   'OPENROUTER_API_KEY',
   PI_LOGIN_MODEL,
+  PI_LOGIN_PROVIDER,
   ...Object.values(PI_BASE_URL_ENV),
   DSH_LOGIN_ROUTE,
 ];

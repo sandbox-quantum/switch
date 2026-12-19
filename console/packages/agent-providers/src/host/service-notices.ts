@@ -96,6 +96,7 @@ export function serviceName(service: string): string {
     bigquery: 'BigQuery',
     datadog: 'Datadog',
     github: 'GitHub',
+    gmail: 'Gmail',
     'google-calendar': 'Google Calendar',
     'google-docs': 'Google Docs',
     'google-drive': 'Google Drive',

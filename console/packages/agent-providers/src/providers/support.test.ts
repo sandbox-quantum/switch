@@ -18,8 +18,23 @@ describe("each provider's capabilities", () => {
       supports_auto_mode: runtime.supportsAutoMode,
       new_agent_auto_mode: runtime.newAgentAutoMode,
       new_agent_auto_approve: runtime.newAgentAutoApprove,
+      new_agent_auto_approve_on_cloud: runtime.newAgentAutoApproveOnCloud,
+      steers_mid_turn: runtime.steersMidTurn,
     });
     expect(Object.fromEntries(PROVIDER_RUNTIMES.map((r) => [r.id, served(r)]))).toEqual(registered);
+  });
+
+  it('say a provider steers exactly where its adapter does', () => {
+    for (const runtime of PROVIDER_RUNTIMES) {
+      const adapter = runtime.createAdapter({
+        binaryPath: undefined,
+        logger: undefined,
+        skill: '',
+        serviceSkills: [],
+        agentSkills: [],
+      });
+      expect(runtime.steersMidTurn, runtime.id).toBe(adapter.capabilities.steering);
+    }
   });
 
   it('agree with one another', () => {
@@ -37,7 +52,8 @@ describe("each provider's capabilities", () => {
       // A box can sign a provider in only through a browser or a login it is given.
       if (box) expect(box.browserSignIn || box.loginKinds.length > 0, id).toBe(true);
       // Only a provider with no auto mode starts new agents with bypass on.
-      if (runtime.newAgentAutoApprove) expect(runtime.supportsAutoMode, id).toBe(false);
+      if (runtime.newAgentAutoApprove || runtime.newAgentAutoApproveOnCloud)
+        expect(runtime.supportsAutoMode, id).toBe(false);
       // A model provider key is taken exactly where it says how.
       expect(loginKinds.includes('model-key'), id).toBe(runtime.modelKey !== null);
     }

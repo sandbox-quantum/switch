@@ -19,7 +19,8 @@ def capabilities_wire(provider: AgentProvider) -> dict[str, Any]:
     it: the logins it can be given (with the model providers a `model-key`
     one can be for), its browser sign-in, Switch Cloud (without its egress
     hosts, which only the deployment needs) and sending this computer's
-    sign-in."""
+    sign-in, and whether a message sent while its agent works can reach the
+    running turn."""
     cloud = provider.cloud
     return {
         "login_kinds": list(provider.login_kinds),
@@ -49,17 +50,20 @@ def capabilities_wire(provider: AgentProvider) -> dict[str, Any]:
                 "base_url": provider.model_key.base_url,
             }
         ),
+        "steers_mid_turn": provider.steers_mid_turn,
     }
 
 
 def auto_mode_wire(provider: AgentProvider) -> dict[str, bool]:
     """How auto mode stands for `provider`, as clients read it: whether it has
     an auto mode to offer, and the permissions a new agent on it starts with
-    when its creator does not say."""
+    when its creator does not say, on any machine and on a Switch Cloud
+    machine."""
     return {
         "supports_auto_mode": provider.supports_auto_mode,
         "new_agent_auto_mode": provider.new_agent_auto_mode,
         "new_agent_auto_approve": provider.new_agent_auto_approve,
+        "new_agent_auto_approve_on_cloud": provider.new_agent_auto_approve_on_cloud,
     }
 
 

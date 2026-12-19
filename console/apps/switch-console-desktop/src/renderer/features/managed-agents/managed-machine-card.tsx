@@ -103,7 +103,7 @@ function MachineCard({
         ? `SSH host · ${machine.local.sshHost}`
         : (agent.machine?.kind ?? null);
   const readyProviders = machine?.providers.filter((entry) => entry.ready).length ?? 0;
-  const showMove = useShowModal('moveAgentModal');
+  const showMove = useShowModal('agentPlacementModal');
   const { navigate } = useNavigate();
   const placedOn = agent.machine;
   return (
@@ -152,7 +152,7 @@ function MachineCard({
       </dl>
       <div className="flex gap-2">
         <Button size="sm" variant="outline" onClick={() => showMove({ agent })}>
-          Move to another device…
+          Change device or AI provider…
         </Button>
         {placedOn && (
           <Button

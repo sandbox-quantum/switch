@@ -11,7 +11,11 @@ from switch_core.agent_secrets.requests import (
     post_notice,
     requested_text,
 )
-from switch_core.agent_secrets.schemas import MAX_NOTE_LENGTH, secret_name_problem
+from switch_core.agent_secrets.schemas import (
+    MAX_NOTE_LENGTH,
+    SECRETS_OFF,
+    secret_name_problem,
+)
 from switch_core.bridges.agent.operations.context import (
     get_agent_id,
     get_protocol,
@@ -22,9 +26,15 @@ from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import User, require_tenant_id
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_secret_store import AgentSecretStore
+from switch_core.feature_flags import agent_secrets_enabled
 from switch_core.room_read_only import require_postable
 
 _SECRETS = AgentSecretStore()
+
+
+def _require_agent_secrets_enabled(protocol: Any) -> None:
+    if not agent_secrets_enabled(protocol.config.feature_flags):
+        raise ValueError(SECRETS_OFF)
 
 
 @operation
@@ -49,6 +59,7 @@ async def list_my_secrets() -> dict[str, Any]:
         or null for a secret that does not expire.
     """
     protocol = get_protocol()
+    _require_agent_secrets_enabled(protocol)
     async with tenant_session(protocol.session_factory, require_tenant_id()) as session:
         agent = await protocol.agent_store.get(session, get_agent_id())
         if agent is None:
@@ -110,6 +121,7 @@ async def request_secret(name: str, purpose: str) -> dict[str, Any]:
         when you already hold a secret by that name (`delivery` as
         `list_my_secrets` gives it).
     """
+    _require_agent_secrets_enabled(get_protocol())
     problem = secret_name_problem(name)
     if problem:
         raise ValueError(f"Nothing was asked: the name '{name}' {problem}.")

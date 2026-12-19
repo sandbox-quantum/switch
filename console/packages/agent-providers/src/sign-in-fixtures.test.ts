@@ -324,6 +324,7 @@ function clineExchange(text: string): ClineTestExchange {
       );
     else if (typeof message?.result !== 'object' || message.result === null) continue;
     else if (typeof message.result.sessionId === 'string') exchange.session = message.result;
+    else if (message.result.configOptions) exchange.selected = message.result;
     else if ('stopReason' in message.result) exchange.prompt = message.result;
   }
   return exchange;
@@ -375,8 +376,16 @@ describe('Cline CLI 3.0.76', () => {
       status: 'unconfigured',
       loginHelps: false,
       message:
-        'Cline lists no model eu.anthropic.claude-made-up-9 for bedrock, so its agents would run on minimax.minimax-m2.5 instead. Give it a model Cline lists for bedrock.',
+        "Cline doesn't run eu.anthropic.claude-made-up-9 for bedrock: it would use minimax.minimax-m2.5 instead, so this login isn't used. Give it a model Cline lists for bedrock.",
     });
+    // A model it does not list, selected over ACP, it runs as given (gemini-2.5-flash, 16 Dec).
+    expect(
+      clineTestReadiness(
+        clineExchange(fixture('cline/3.0.76/acp-gemini-unlisted-model-selected.jsonl')),
+        'gemini-2.5-flash',
+        'gemini'
+      )
+    ).toMatchObject({ status: 'authenticated' });
     // The model Cline lists is the one it runs on.
     expect(
       clineTestReadiness(

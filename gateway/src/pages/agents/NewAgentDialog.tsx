@@ -16,7 +16,8 @@ import { deviceRest } from "@switch-console/chat-ui/model/cloud-machine-state";
 import { NO_PROVIDER_PERMISSIONS, type NewAgentFormState } from "@switch-console/chat-ui/model/new-agent-form";
 import { defaultAgentPolicy } from "@switch-console/chat-ui/model/owner-policy";
 import {
-  offCloudTag,
+  cloudSupportOn,
+  keptOffCloud,
   type ProviderSupport,
   providerReportSettled,
   supportWithFlag,
@@ -261,7 +262,12 @@ function NewAgent({
     refetchInterval: REFRESH_MS,
   });
   const loginsOf = (device: Controller) =>
-    device.id === modelLoginBox?.id && boxLogins.data ? { listed: boxLogins.data, support: supportOf } : null;
+    device.id === modelLoginBox?.id && boxLogins.data
+      ? {
+          listed: boxLogins.data,
+          support: (id: string) => cloudSupportOn(supportOf(id), { antigravityVertex: device.antigravity_vertex }),
+        }
+      : null;
 
   const host: NewAgentHost = {
     serverId: WEB_SERVER_ID,
@@ -274,19 +280,19 @@ function NewAgent({
     devicesError: wakeError ?? hosted.error ?? devices.error,
     providers: providers.data?.map((each) => ({ id: each.id, name: each.label, fields: each.advanced_fields })),
     providersError: providers.error,
-    offCloud: (provider) => offCloudTag(providerSupport(providers.data ?? [], provider)),
+    keptOffCloud: (provider) => keptOffCloud(providerSupport(providers.data ?? [], provider)),
     takenNames: new Set((agents.data ?? []).map((agent) => agent.name)),
     machineWord: "device",
     takenWhere: "here",
     reportedTo: "Switch",
     formRules: { namePattern: AGENT_NAME_PATTERN, slugify: slugifyAgentName },
-    permissionsFor: (provider) => {
+    permissionsFor: (provider, cloud) => {
       if (provider === null) return NO_PROVIDER_PERMISSIONS;
       const info = providers.data?.find((each) => each.id === provider);
       const supportsAutoMode = providerHasAutoMode(info);
       const unreviewed = providerAutoModeUnreviewed(info);
       return {
-        autoApprove: providerNewAgentAutoApprove(info),
+        autoApprove: providerNewAgentAutoApprove(info, cloud),
         autoMode: supportsAutoMode && !unreviewed,
         supportsAutoMode,
         unreviewedAutoMode: unreviewed ? providerName(provider) : null,

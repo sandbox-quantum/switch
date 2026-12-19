@@ -244,28 +244,37 @@ export const MID_TURN_TITLE = 'Steer messages sent while it works';
 export const MID_TURN_DESCRIPTION =
   'A message sent while the agent is working reaches the running turn instead of waiting for it to end, whoever sent it and from wherever. The agent reads it at its next step: Claude Code after the tool call or answer in progress. Agents that cannot steer always queue. Off: messages from rooms wait for the turn to end.';
 
-/** What a message sent while the agent works does, as a row of its settings: steer into the turn, or queue. */
+export const MID_TURN_CANNOT_STEER =
+  "This agent's CLI can't take a message into a running turn, so messages sent while it works always wait for the turn to end.";
+
+/**
+ * What a message sent while the agent works does, as a row of its settings:
+ * steer into the turn, or queue. With `cannotSteer` (its CLI can't steer) the
+ * switch is off and can't be changed, and the row says why.
+ */
 export function MidTurnDeliverySetting({
   steer,
   disabled,
   onChange,
   error,
+  cannotSteer = false,
 }: {
   steer: boolean;
   disabled: boolean;
   onChange: (mode: 'steer' | 'queue') => void;
   error: string | null;
+  cannotSteer?: boolean;
 }) {
   return (
     <SettingRow
       title={MID_TURN_TITLE}
       info={null}
-      description={MID_TURN_DESCRIPTION}
+      description={cannotSteer ? MID_TURN_CANNOT_STEER : MID_TURN_DESCRIPTION}
       control={
         <Switch
           aria-label={MID_TURN_TITLE}
-          checked={steer}
-          disabled={disabled}
+          checked={!cannotSteer && steer}
+          disabled={cannotSteer || disabled}
           onCheckedChange={(checked) => onChange(checked ? 'steer' : 'queue')}
         />
       }

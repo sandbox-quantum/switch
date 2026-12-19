@@ -101,18 +101,33 @@ describe('a login its check cannot read', () => {
 
 describe('Cline’s test prompt', () => {
   /**
-   * A `cline --acp` that answers `initialize`, then `session/new` and
-   * `session/prompt` as the captured exchange at `capture` did, recording its
-   * arguments, `envNames` and the methods it was asked.
+   * A `cline --acp` that answers `initialize`, then `session/new`,
+   * `session/set_config_option` and `session/prompt` as the captured exchange
+   * at `capture` did (or as `answers` says), recording its arguments,
+   * `envNames` and the methods it was asked.
    */
-  async function acpCli(capture: string, envNames: string[] = []): Promise<string> {
-    const answers = Object.fromEntries(
-      (await captured(capture))
-        .split('\n')
-        .filter(Boolean)
-        .map((line) => JSON.parse(line) as { id: number })
-        .map((message) => [message.id === 2 ? 'session/new' : 'session/prompt', message])
-    );
+  async function acpCli(
+    capture: string,
+    envNames: string[] = [],
+    overrides: Record<string, unknown> = {}
+  ): Promise<string> {
+    const answers = {
+      ...Object.fromEntries(
+        (await captured(capture))
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as { id: number; result?: { configOptions?: unknown } })
+          .map((message) => [
+            message.id === 2
+              ? 'session/new'
+              : message.result?.configOptions
+                ? 'session/set_config_option'
+                : 'session/prompt',
+            message,
+          ])
+      ),
+      ...overrides,
+    };
     return await writeNodeCli(
       dir,
       'cline',
@@ -192,8 +207,36 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     });
   });
 
-  it('sends no prompt when Cline would run on another model than the login names', async () => {
-    const binaryPath = await acpCli('cline/3.0.76/acp-bedrock-unknown-model.jsonl');
+  it('selects a model the login names that Cline does not list, and tries it', async () => {
+    // A box's Gemini login on gemini-2.5-flash, which Cline 3.0.76 lists no model for.
+    const binaryPath = await acpCli('cline/3.0.76/acp-gemini-unlisted-model-selected.jsonl');
+    const result = await verifyClineSignIn({
+      binaryPath,
+      cwd: dir,
+      env: {
+        PATH,
+        CLINE_API_KEY: 'a-gateway-token',
+        CLINE_PROVIDER: 'gemini',
+        CLINE_MODEL: 'gemini-2.5-flash',
+      },
+    });
+    expect(result).toMatchObject({ status: 'authenticated' });
+    expect(((await ran()) as unknown as { asked: string[] }).asked).toEqual([
+      'initialize',
+      'session/new',
+      'session/set_config_option',
+      'session/prompt',
+    ]);
+  });
+
+  it('sends no prompt when Cline would still run on another model than the login names', async () => {
+    const session = JSON.parse(
+      (await captured('cline/3.0.76/acp-bedrock-unknown-model.jsonl')).split('\n')[0]!
+    ) as { result: { configOptions: unknown } };
+    // A Cline that answers the selection still on its default.
+    const binaryPath = await acpCli('cline/3.0.76/acp-bedrock-unknown-model.jsonl', [], {
+      'session/set_config_option': { result: { configOptions: session.result.configOptions } },
+    });
     const result = await verifyClineSignIn({
       binaryPath,
       cwd: dir,
@@ -209,6 +252,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     expect(((await ran()) as unknown as { asked: string[] }).asked).toEqual([
       'initialize',
       'session/new',
+      'session/set_config_option',
     ]);
   });
 

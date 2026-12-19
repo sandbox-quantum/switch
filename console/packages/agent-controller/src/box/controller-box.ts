@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import {
   type OpenAgentStream,
   type SealingKeyPair,
+  type SecretOpener,
   sealProviderLogin,
 } from '@switch-console/agent-providers';
 import {
@@ -339,11 +340,15 @@ export class BoxController {
     };
   }
 
-  /** Each agent host's stream, carrying the box valve. */
-  openStream(hub: AgentHub): (agentId: string) => OpenAgentStream {
+  /** Each agent host's stream, carrying the box valve and the agent's secret opener. */
+  openStream(
+    hub: AgentHub,
+    openSecret: (agentId: string) => SecretOpener
+  ): (agentId: string) => OpenAgentStream {
     return (agentId) =>
       Object.assign((streamDeps: Parameters<OpenAgentStream>[0]) => hub.open(agentId, streamDeps), {
         boxValve: this.valve,
+        openSecret: openSecret(agentId),
       });
   }
 

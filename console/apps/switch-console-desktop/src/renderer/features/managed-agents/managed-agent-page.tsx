@@ -30,6 +30,7 @@ import { AdvancedConfigDisclosure } from '@renderer/features/locations/component
 import { CanManageAgentsRow } from '@renderer/features/locations/components/settings-view/sections/can-manage-agents-settings-section';
 import { MidTurnDeliveryRow } from '@renderer/features/locations/components/settings-view/sections/mid-turn-delivery-section';
 import { ServiceGrantsRow } from '@renderer/features/locations/components/settings-view/sections/service-grants-settings-section';
+import { AgentIcon } from '@renderer/lib/components/agent-icon';
 import { AgentIconPicker } from '@renderer/lib/components/agent-icon-picker';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
@@ -110,7 +111,7 @@ function ManagedAgentPageContent({
   const queryClient = useQueryClient();
   const showAddToRoom = useShowModal('addAgentToRoomModal');
   const showRename = useShowModal('renameAgentModal');
-  const showMove = useShowModal('moveAgentModal');
+  const showPlacement = useShowModal('agentPlacementModal');
   const schemaQuery = useAdvancedConfigSchema(agent.serverId);
   const machines = useManagedMachines(agent.serverId);
   const schema = schemaQuery.data?.[agent.definition.provider] ?? NO_FIELDS;
@@ -322,7 +323,9 @@ function ManagedAgentPageContent({
         cloud: machine?.cloud ?? false,
         onDirectoryChange: (value) => setValue('directory', value),
         onIsolationChange: (value) => setValue('ownProcess', value === 'isolated'),
-        onChangeDevice: () => showMove({ agent }),
+        onChangePlacement: () => showPlacement({ agent }),
+        providerName: provider ?? agent.definition.provider,
+        providerIcon: <AgentIcon id={agent.definition.provider} size={16} />,
         directorySelector:
           machine?.local?.kind === 'this-computer' ? (
             <LocalDirectorySelector
