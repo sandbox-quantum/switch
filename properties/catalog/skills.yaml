@@ -225,7 +225,9 @@ properties:
       agent of its owner's in its own workspace, and to no agent beyond the
       limit. A deleted skill is delivered to nobody; a deleted agent's
       attachments go with it, and its owner's skills and every other agent's
-      attachments stay.
+      attachments stay. Re-attaching a skill an agent already wears changes
+      nothing and reports it as already attached, and reading a skill reports
+      whether each attached agent's controller supports skills.
     kind: safety
     formality: semi-formal
     levels: [code]

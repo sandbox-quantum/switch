@@ -1546,3 +1546,42 @@ class TestSkillsPhase2RealApp:
             dup = next(x for x in r_list.json() if x["slug"] == "dup-key-legacy")
             assert dup["delivery_warning"]
             assert "duplicate key" in dup["delivery_warning"]
+
+    async def test_reading_a_skill_attached_to_an_agent_with_no_machine_reports_unsupported(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-no-machine")
+            agent = await add_agent(session, name="no-machine-bot", owner_id=alice.id)
+            session.add(
+                AgentDefinition(
+                    tenant_id=require_tenant_id(),
+                    agent_id=agent.id,
+                    owner_id=alice.id,
+                    controller_id=None,
+                    revision=1,
+                    desired_state="running",
+                    definition={"provider": "claude", "instructions": "Hi"},
+                )
+            )
+            await session.commit()
+
+        async with _gateway_client(session_factory, user_ref=[alice]) as client:
+            r_create = await client.post(
+                "/gateway/skills",
+                json={"slug": "no-machine-skill", "content": "# Hi\n"},
+            )
+            assert r_create.status_code == 201, r_create.text
+            skill_id = r_create.json()["id"]
+
+            r_attach = await client.post(
+                f"/gateway/agents/{agent.id}/skills/{skill_id}"
+            )
+            assert r_attach.status_code == 201, r_attach.text
+
+            r_get = await client.get(f"/gateway/skills/{skill_id}")
+            assert r_get.status_code == 200, r_get.text
+            attached = r_get.json()["attached_agents"]
+            assert len(attached) == 1
+            assert attached[0]["id"] == agent.id
+            assert attached[0]["controller_supports_skills"] is False
