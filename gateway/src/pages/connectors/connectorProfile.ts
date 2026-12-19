@@ -506,3 +506,11 @@ function stateCardView(
   if (way === "console") return { ...base, badge, detail: CONSOLE_CONNECT_CARD, quick: null };
   return { ...base, badge, detail: limit, quick: way === null ? null : "connect" };
 }
+
+/** The query that opens a connector page's Add agent as it arrives, just connected elsewhere. */
+export const ADD_AGENTS = "addAgents";
+
+/** A connector's page, opening its Add agent: where connecting it from elsewhere leads. */
+export function connectedPath(slug: string): string {
+  return `/connectors/${slug}?${ADD_AGENTS}=1`;
+}

@@ -442,8 +442,8 @@ so a key OpenAI turns down never replaces one that works.
   each `provider.login` and `provider.recheck`. When Switch cannot be reached,
   the login already held is kept.
 - A controller whose credential is handed over (`--credential-stdin`) keeps no
-  key across starts, so it registers none and uses only the machine's own
-  logins.
+  key across starts unless its parent hands one over with it (`--sealing-key-stdin`), so without one
+  it registers none and uses only the machine's own logins.
 
 #### Signing a provider in through a browser
 
@@ -503,6 +503,29 @@ above and then goes through the provider gateway like a pasted one, so the
 agents' CLI never holds it. The others are refused: the gateway can't front
 Codex's or OpenCode's ChatGPT tokens, which refresh and rotate, and Cursor and
 Antigravity keep their login inside the CLI.
+
+### Agent secrets
+
+A person's own secrets given to an agent are sealed to the same machine key, and
+the controller reports `agent.secrets` whenever it keeps that key across starts.
+Each session's agent host reads the agent's grants from Switch, and the
+controller opens each one with its key, for its own id and the agent it runs,
+never for ones Switch names. The key never leaves the controller's process:
+
+- An agent host in the controller's process is handed the opener directly.
+- An agent host that runs as a user of its own (`--separate-users`), or in a
+  split box's agents container, asks the controller over its hub
+  (`open_secret`, answered `secret`). The agent is the one the hub connection's
+  signed upgrade names, never one the request does, and on a split box nothing
+  is opened before the host's ticketed hello. The controller names itself in
+  those hosts' credentials (`SWITCH_CONTROLLER_ID`), which is what turns the
+  request on.
+- An isolated agent run detached (desktop, an unsplit box) gets no secrets yet:
+  its session says so.
+
+Agents that share an OS user can read each other's delivered secrets: a grant
+controls delivery, not isolation. Only `--separate-users` keeps one agent's
+secrets from another's.
 
 ### The controller credential
 
@@ -673,7 +696,10 @@ switch-agent-controller run \
   `--server`. Only the server moves this way; a different controller id is
   still refused.
 - `--credential-stdin` reads the controller credential from stdin, to the end of
-  the pipe, and keeps it in memory only (the memory secret store). The parent
+  the pipe, and keeps it in memory only (the memory secret store). With
+  `--sealing-key-stdin` it is JSON `{"credential", "sealingKey": {"publicKey",
+  "privateKey"}}` from a parent that keeps the machine's sealing keypair
+  (Console does), which the controller then uses and registers as its own. The parent
   writes it and closes the pipe; the controller gives up after 10 s, and refuses a
   terminal. Nothing is written to `secrets/`, and nothing goes into the
   environment, so the agent hosts and sessions the controller starts never inherit

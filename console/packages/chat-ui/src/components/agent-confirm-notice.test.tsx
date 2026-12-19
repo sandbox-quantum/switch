@@ -52,6 +52,7 @@ function systemNotice(seq: number, body: string, sentAt = new Date().toISOString
     kickoff: null,
     agentChange: null,
     agentChangeSettled: null,
+    secretRequest: null,
     ui: null,
     uiAnswer: null,
     uiPress: null,

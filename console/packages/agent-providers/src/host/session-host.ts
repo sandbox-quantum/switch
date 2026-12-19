@@ -1912,6 +1912,13 @@ export class HostedSession {
       if (errorKind !== null) this.noteErrorKind(event.turnId, errorKind);
     }
     await this.publishAll(this.projector.ingest(event, Date.now()));
+    if (event.type === 'turn.completed' && event.unreadSteered)
+      await this.publish({
+        type: 'notice',
+        level: 'warning',
+        code: 'STEERED_UNREAD',
+        message: unreadSteeredNotice(event.unreadSteered),
+      });
     if (event.type === 'turn.completed') {
       // Box mode: interrupted without anyone asking, so the provider was killed
       // under it, as when the whole box gets SIGTERM on a clean stop. Owe the
@@ -2189,6 +2196,13 @@ function withDetails(headline: string, failure: TurnFailure, provider: string): 
 }
 
 /** What the host posts for a turn whose every post to the room was refused. */
+/** The notice for messages steered into a turn that stopped or failed before reading them. */
+export function unreadSteeredNotice(count: number): string {
+  const what = count === 1 ? '1 message sent' : `${String(count)} messages sent`;
+  const verb = count === 1 ? "wasn't" : "weren't";
+  return `${what} while I was working ${verb} read before the turn stopped; send ${count === 1 ? 'it' : 'them'} again if ${count === 1 ? 'it still matters' : 'they still matter'}.`;
+}
+
 export function postFailedReply(reason: string): string {
   return `I couldn't post my reply here: ${cap(reason.trim(), 1000)}`;
 }

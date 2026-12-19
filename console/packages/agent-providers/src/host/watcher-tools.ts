@@ -10,6 +10,8 @@ import {
   type ToolResult,
 } from '@sandboxaq/switch-agent-runtime/hosted';
 import { z } from 'zod';
+import { secretInstantNow } from '../sealed-secret';
+import { deliverAgentSecrets, type SecretLeases, type SecretOpener } from './agent-secrets';
 import type { HeldReplies } from './box/held-replies';
 import type { HubTickets } from './box/watcher-box';
 import type { PlacementMap, SessionPlacements } from './placements';
@@ -91,8 +93,14 @@ export function sessionToolAnswerer(deps: {
    * recorded by Switch on `connect_to_room` (`AgentEventStream`).
    */
   placementsNameCallRooms: () => boolean;
-  /** The service tokens handed out in this process, added to as more are. */
+  /** The service tokens and secrets handed out in this process, added to as more are. */
   redactions: Redactions;
+  /** Opens the agent's secrets with this machine's key; null where this process holds none. */
+  openSecret: SecretOpener | null;
+  /** What each running session was delivered, held until the watcher's next recheck. */
+  secretLeases: SecretLeases;
+  /** Checks the agent's secret grants now, delivering any added into its running sessions. */
+  recheckSecrets: () => Promise<void>;
 }): AskHandler {
   const services = new AgentServiceTokens({
     endpoint: deps.identity,
@@ -325,6 +333,16 @@ export function sessionToolAnswerer(deps: {
 
   return async (caller, ask) => {
     if (ask.type === 'service-token') return services.answer(ask.service, ask.rejected);
+    if (ask.type === 'agent-secrets')
+      return deliverAgentSecrets({
+        endpoint: deps.identity,
+        sessionId: caller.sessionId,
+        openSecret: deps.openSecret,
+        redactions: deps.redactions,
+        leases: deps.secretLeases,
+        now: secretInstantNow,
+        fetch,
+      });
     if (ask.type === 'tools') return (await tools(true)).tools();
     if (ask.type === 'room-reply') return roomReply(caller, await toolsFor('post_message'), ask);
     if (ask.type === 'room-instructions')
@@ -332,6 +350,8 @@ export function sessionToolAnswerer(deps: {
     const catalog = await toolsFor(ask.name);
     const args = deps.redactions.value(ask.arguments);
     if (ask.name === 'connect_to_room') return connect(caller, catalog, args);
+    // An agent told its request was granted lists its secrets: the one granted is in its folder by the answer.
+    if (ask.name === 'list_my_secrets') await deps.recheckSecrets();
     if (deps.box && deps.box.heldTools.has(ask.name) && catalog.has(ask.name))
       return deps.box.heldPost(
         { placements: deps.placements, context },
@@ -544,8 +564,19 @@ export const watcherHealthSchema = z.object({
    * Absent until one does, and from a watcher too old to report it.
    */
   signInRefusedAt: z.string().optional(),
+  /**
+   * Box mode: the last session of the agent's that could not start, while
+   * none has started since: why (`kind`, as `box/start-failure` records it),
+   * the session host's own message, and when. The agent controller reports it
+   * so the agent's owner can see why on the agent's page. Absent while every
+   * session starts, and from a watcher too old to report it.
+   */
+  startFailure: z
+    .object({ kind: z.enum(['no_login', 'setup']), detail: z.string(), at: z.string() })
+    .optional(),
 });
 export type WatcherHealth = z.infer<typeof watcherHealthSchema>;
+export type StartFailureReport = NonNullable<WatcherHealth['startFailure']>;
 
 /** What a running watcher answers for, through its control. */
 export type WatcherHandlers = {
@@ -661,6 +692,8 @@ export class WatcherControl {
     sessions?: Record<string, SessionState>;
     waitingForRoom?: { count: number; oldestSince: string | null };
     signInRefusedAt?: string;
+    /** The session start failure to report, or null once none stands (`startFailure`). */
+    startFailure?: StartFailureReport | null;
   }): void {
     const state = change.state ?? this.current.state;
     const same = state === this.current.state;
@@ -687,6 +720,11 @@ export class WatcherControl {
       ...((change.signInRefusedAt ?? this.current.signInRefusedAt)
         ? { signInRefusedAt: change.signInRefusedAt ?? this.current.signInRefusedAt }
         : {}),
+      ...(change.startFailure === null
+        ? {}
+        : (change.startFailure ?? this.current.startFailure)
+          ? { startFailure: change.startFailure ?? this.current.startFailure }
+          : {}),
     };
     if (
       same &&
@@ -696,7 +734,9 @@ export class WatcherControl {
       sameSessions(next.sessions, this.current.sessions) &&
       next.waitingForRoom?.count === this.current.waitingForRoom?.count &&
       next.waitingForRoom?.oldestSince === this.current.waitingForRoom?.oldestSince &&
-      next.signInRefusedAt === this.current.signInRefusedAt
+      next.signInRefusedAt === this.current.signInRefusedAt &&
+      next.startFailure?.at === this.current.startFailure?.at &&
+      next.startFailure?.detail === this.current.startFailure?.detail
     )
       return;
     this.current = next;

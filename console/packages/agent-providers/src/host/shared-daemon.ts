@@ -32,6 +32,7 @@ import { adapterFor } from './server';
 import { grantedSkills } from './service-access';
 import { runGitCredentialHelper, runGitHubCli } from './service-github';
 import { HOST_EXIT_GRACE_MS, SessionLinks } from './session-channel';
+import { sweepSessionSecrets } from './session-secret-files';
 import {
   recordedServicesShape,
   recordSessionServices,
@@ -273,9 +274,18 @@ async function main(): Promise<void> {
       });
     // An agent controller running this agent host in a process of its own
     // names its hub: the agent's events come from there, not from Switch.
-    const hub = config.execution
-      ? (await readSharedCredentials(config)).SWITCH_AGENT_HUB
-      : undefined;
+    const credentials = config.execution ? await readSharedCredentials(config) : undefined;
+    const hub = credentials?.SWITCH_AGENT_HUB;
+    // A controller that opens the agent's secrets over its hub names itself.
+    const controllerId = hub ? credentials?.SWITCH_CONTROLLER_ID : undefined;
+    // Run as the agent's own user, this host's sessions end with it and its
+    // home is the agent's own: no secret folder left there is a live session's.
+    if (controllerId && agentHasOwnUser())
+      await sweepSessionSecrets(controllerId, []).catch((error: unknown) =>
+        console.error(
+          `Could not remove the secret files of earlier sessions: ${(error as Error).message}`
+        )
+      );
     // Console reads the watcher's connection state from this file, with the
     // rest of the host's watcher state, rather than from the control port.
     const stopRecording = recordWatcherHealth(resolve(root), control, bundle);
@@ -303,7 +313,8 @@ async function main(): Promise<void> {
                         ? { ticket: () => tickets.takeHubTicket(30_000) }
                         : {}),
                     }
-                  : undefined
+                  : undefined,
+                controllerId ? { controllerId } : undefined
               )
             : openSwitchStream,
           { box }

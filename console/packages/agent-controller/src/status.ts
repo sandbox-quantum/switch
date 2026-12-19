@@ -28,6 +28,7 @@ import {
   type AgentAssignment,
   type AgentStatus,
   type Assignment,
+  AGENT_SECRETS_FEATURE,
   BOX_CONTROLLER_FEATURES,
   CONTROLLER_FEATURES,
   type Platform,
@@ -370,6 +371,8 @@ export function unusableLoginMessage(login: Pick<GivenLogin, 'provider' | 'kind'
     return 'Switch Cloud uses a Codex sign-in file only when it holds a ChatGPT sign-in (from `codex login`). Sign Codex in with the browser, or add an OpenAI API key.';
   if (login.provider === 'opencode' && login.kind === 'auth-json')
     return 'Switch Cloud uses an OpenCode sign-in file only when it holds a ChatGPT sign-in. Give OpenCode an OpenCode Go API key instead.';
+  if (login.provider === 'antigravity' && login.kind === 'vertex')
+    return 'Antigravity on Switch Cloud runs on Vertex AI only at location global. Give it a Vertex AI login at global, or sign it in with Google.';
   if (login.provider === 'claude' && login.kind === 'vertex')
     return "Switch Cloud can't use Vertex AI in this login's region. Give it a Claude setup token or API key, or a Vertex AI login in a region with its own endpoint.";
   if (login.kind === 'model-key')
@@ -412,6 +415,21 @@ function notAccepted(status: ProviderStatus, message: string): ProviderStatus {
     reason: 'provider_login_missing',
     auth_problem: message.slice(0, 300),
   };
+}
+
+/**
+ * What a check said of a given login (`said`), as `the <provider> login given
+ * to this machine <verb>`. A box model login's is said as is: the status
+ * names that login (`The box's … login didn't work`).
+ */
+function givenLoginWords(
+  provider: Provider,
+  login: GivenLogin,
+  verb: string,
+  said: string | undefined
+): string {
+  if (login.boxModelLogin && said) return said;
+  return `The ${provider} login given to this machine ${verb}${said ? `: ${said}` : '.'}`;
 }
 
 function loginNotChecked(provider: Provider, checker: string | null): string {
@@ -672,7 +690,22 @@ export class ProviderStatuses {
     let unchecked = false;
     // The box's model logins could not be fetched: not cached either.
     let boxUnreached = false;
-    if (
+    // A sign-in the box keeps that worked, whose check now can't tell (agy
+    // timed out, say), is still what agents use: moving them to a given login
+    // would restart them onto it and back once the next check says signed in.
+    const keptHeld = this.entries.get(provider);
+    const keptStands =
+      this.deps.box &&
+      located !== null &&
+      (readiness === null || readiness.status === 'unknown') &&
+      keepsSignInFiles(providerRuntime(provider).box) &&
+      keptHeld?.status.auth === 'ok' &&
+      keptHeld.status.auth_source === 'local' &&
+      keptHeld.login === null;
+    if (keptStands) {
+      status = { ...keptHeld.status, checked_at: checkedAt };
+      unchecked = true;
+    } else if (
       located &&
       readiness?.status !== 'authenticated' &&
       this.deps.sealed &&
@@ -703,6 +736,26 @@ export class ProviderStatuses {
         if (!next || !('login' in next) || tried.has(next.login.revision)) break;
         given = next;
       }
+    }
+    // On a box, a provider signs in only with a login Switch gives it (or one
+    // the box keeps, which has no `provider_login_missing` problem): with none
+    // given it is not signed in, whatever its own check could or couldn't tell.
+    // That check can fail to answer (Codex's has a deadline it can run out of
+    // while a box starts, and none runs before the agents container's
+    // launcher links), which is no reason to say a sign-in could not be
+    // checked when there is none to check.
+    if (
+      this.deps.box &&
+      status.auth === 'unknown' &&
+      status.auth_source === null &&
+      problem?.code === 'provider_login_missing'
+    ) {
+      this.deps.log.warn('A provider’s own sign-in check did not answer; none was given', {
+        provider,
+        said: readiness?.message ?? null,
+      });
+      status = { ...status, auth: 'missing', reason: 'provider_login_missing' };
+      delete status.login_helps;
     }
     // On Switch Cloud nobody can run the CLI's login command, which is what
     // its own check advises: the person signs in from Switch Console.
@@ -874,16 +927,21 @@ export class ProviderStatuses {
                   ? notChecked
                   : `The sign-in check of the ${provider} login given to this machine did not run.`,
             };
-      } else if (signedIn?.status === 'unauthenticated' && !workedBefore) {
+      } else if (
+        (signedIn?.status === 'unauthenticated' || signedIn?.status === 'unconfigured') &&
+        !workedBefore
+      ) {
+        // Refused before it ever signed in here (a key turned down, or a
+        // model the CLI won't run): not accepted, saying why.
         problem = {
           code: 'login_rejected',
-          message: `The ${provider} login given to this machine was not accepted${signedIn.message ? `: ${signedIn.message}` : '.'}`,
+          message: givenLoginWords(provider, given.login, 'was not accepted', signedIn.message),
         };
         status = notAccepted(status, problem.message);
       } else {
         problem = {
           code: 'provider_login_expired',
-          message: `The ${provider} login given to this machine does not sign in${signedIn?.message ? `: ${signedIn.message}` : '.'}`,
+          message: givenLoginWords(provider, given.login, 'does not sign in', signedIn?.message),
         };
         status = {
           ...status,
@@ -894,7 +952,7 @@ export class ProviderStatuses {
         };
       }
     } else if (given) {
-      // A provider whose browser sign-in a box keeps (Cursor, Antigravity) is never given one there: its own check is the whole answer.
+      // With nothing given, a provider whose browser sign-in a box keeps (Cursor, Antigravity) has its own check as the whole answer.
       const keptOnBox =
         this.deps.box &&
         given.problem.code === 'provider_login_missing' &&
@@ -1444,6 +1502,15 @@ export function mapAgentProcess(input: {
     if (!health) return { process: 'starting', attached: false };
     switch (health.state) {
       case 'connected':
+        // Running, but a session of its own could not start: why, for its owner.
+        if (health.startFailure)
+          return {
+            process: 'running',
+            attached: input.relayAttached,
+            since: health.since,
+            reason: health.startFailure.kind === 'no_login' ? 'provider_login_missing' : 'internal',
+            detail: truncate(health.startFailure.detail),
+          };
         return { process: 'running', attached: input.relayAttached, since: health.since };
       case 'connecting':
         return { process: 'starting', attached: false, since: health.since };
@@ -1553,6 +1620,8 @@ export class StatusCollector {
       updatedBy: UpdatedBy;
       /** Whether something starts this controller again once it ends (`RESTART_FEATURE`, else `UNSUPERVISED_FEATURE`). */
       supervised: boolean;
+      /** Whether it delivers agent secrets (`AGENT_SECRETS_FEATURE`). */
+      deliversSecrets: boolean;
       now: () => number;
       /** Told each agent's awake count from its health, for the box valve's floor. */
       onAgentAwake?: (agentId: string, awake: number) => void;
@@ -1700,6 +1769,7 @@ export class StatusCollector {
         features: [
           ...CONTROLLER_FEATURES,
           ...(box ? BOX_CONTROLLER_FEATURES : []),
+          ...(this.deps.deliversSecrets ? [AGENT_SECRETS_FEATURE] : []),
           this.deps.supervised ? RESTART_FEATURE : UNSUPERVISED_FEATURE,
         ],
       },

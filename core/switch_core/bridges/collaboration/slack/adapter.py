@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import re
 import time
-import traceback
 import uuid
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 import httpx
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, SecretStr, model_validator
 from pydantic.json_schema import SkipJsonSchema
 from slack_sdk.errors import SlackApiError
 from slack_sdk.socket_mode.aiohttp import SocketModeClient
@@ -41,6 +41,7 @@ from switch_core.bridges.collaboration.adapter import (
     RichContentThrottledAfterPost,
     RichContentWedged,
     TurnActivity,
+    failure_without_message,
 )
 from switch_core.bridges.collaboration.chunking import split_markdown
 from switch_core.bridges.collaboration.cooldown import Cooldown
@@ -65,12 +66,14 @@ from switch_core.bridges.collaboration.models import (
     InboundCommand,
     InboundInteraction,
     InboundMessage,
+    InboundSecretAnswer,
     InboundUserJoin,
     InboundUserLeave,
     OutboundAttachment,
     PendingFile,
     PrivateNoticeDelivery,
     RetireOutcome,
+    SecretForm,
     error_kind_for_status,
 )
 from switch_core.bridges.collaboration.session.renderers import (
@@ -80,6 +83,7 @@ from switch_core.bridges.collaboration.session.renderers import (
 from switch_core.bridges.collaboration.session.renderers.slack import (
     STREAM_SLOTS,
     SlackMessage,
+    at_work,
     render_activity,
     render_activity_plan,
     render_activity_stream,
@@ -870,29 +874,98 @@ def _prompt_button(prompt: DirectPrompt, position: int, label: str) -> dict[str,
     return button
 
 
-# Said, to the person alone, when a button press or a slash command reached
-# this app but could not be acted on. It says nothing of why: what went wrong
-# is in the server's log, and a reason shown here could carry what it must not.
-COULD_NOT_PROCESS = (
-    "Switch couldn't process that. Try again in a moment. If you were linking "
-    "your account, type `/link-account` with the code Switch Console shows you."
-)
+#: What the official Switch app's slash commands start with: `/switch-reset`
+#: for `!reset`. Every app in a Slack workspace shares one slash namespace, so
+#: an app installed into other people's workspaces cannot take `/help` or
+#: `/reset` (Slack's Marketplace asks for this too). An app a workspace made
+#: for itself keeps the bare names it was made with. Both forms are accepted
+#: from any app.
+OFFICIAL_COMMAND_PREFIX = "switch-"
 
 
-def _failure_without_message(error: BaseException) -> str:
-    """An exception's type and where it was raised, without its message.
+def slash_command(name: str, connection_config: Mapping[str, object]) -> str:
+    """How `!name` is written as a slash command on this connection's app.
 
-    Logged for a press or a slash command that failed. Its message is left
-    out because it can carry what the person sent: a link code, a prompt's
-    token, or a database error quoting either as a bound parameter.
+    Only the official app delivers events by webhook (Slack does not let a
+    distributed app use Socket Mode), which is what tells it apart.
     """
-    # Where each frame is, not its source line, which a test (or a line that
-    # builds a message) could quote the value in.
-    frames = " <- ".join(
-        f"{frame.filename}:{frame.lineno} in {frame.name}"
-        for frame in reversed(traceback.extract_tb(error.__traceback__))
+    if connection_config.get("event_delivery", "socket_mode") == "webhook":
+        return f"/{OFFICIAL_COMMAND_PREFIX}{name}"
+    return f"/{name}"
+
+
+def in_room_command(slash: str) -> str:
+    """The in-room command a slash command names: `/switch-reset` and
+    `/reset` are both `reset`."""
+    name = slash.lstrip("/")
+    return name.removeprefix(OFFICIAL_COMMAND_PREFIX)
+
+
+def could_not_process(connection_config: Mapping[str, object]) -> str:
+    """Said, to the person alone, when a button press or a slash command
+    reached this app but could not be acted on. It says nothing of why: what
+    went wrong is in the server's log, and a reason shown here could carry
+    what it must not."""
+    return (
+        "Switch couldn't process that. Try again in a moment. If you were "
+        f"linking your account, type `{slash_command('link-account', connection_config)}` "
+        "with the code Switch Console shows you."
     )
-    return f"{type(error).__name__} at {frames}"
+
+
+# The modal an agent's owner answers its secret request in. Slack caps a
+# plain-text input at 3000 characters; a longer value is given in Console.
+SECRET_FORM_CALLBACK = "switch.secret_answer"
+SECRET_VALUE_MAX = 3000
+
+
+def secret_form_view(
+    form: SecretForm, channel_id: str, thread_ref: str | None
+) -> dict[str, Any]:
+    """`form` as a Slack modal. Where to reply is carried in
+    `private_metadata`, which Slack hands back with the submission."""
+    return {
+        "type": "modal",
+        "callback_id": SECRET_FORM_CALLBACK,
+        "title": {"type": "plain_text", "text": "Give a secret"},
+        "submit": {"type": "plain_text", "text": "Give"},
+        "close": {"type": "plain_text", "text": "Cancel"},
+        "private_metadata": json.dumps(
+            {
+                "request_id": form.request_id,
+                "channel_id": channel_id,
+                "thread_ref": thread_ref,
+            }
+        ),
+        "blocks": [
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": f"*{escape_mrkdwn(form.agent_name)}* asks for `{form.name}`:",
+                },
+            },
+            {
+                "type": "section",
+                "text": {"type": "plain_text", "text": form.purpose, "emoji": False},
+            },
+            {
+                "type": "input",
+                "block_id": "value",
+                "label": {"type": "plain_text", "text": "Value"},
+                "hint": {
+                    "type": "plain_text",
+                    "text": f"Up to {SECRET_VALUE_MAX} characters. Give a longer one in Switch Console.",
+                },
+                "element": {
+                    "type": "plain_text_input",
+                    "action_id": "value",
+                    "multiline": True,
+                    "max_length": SECRET_VALUE_MAX,
+                },
+            },
+        ],
+    }
 
 
 # The ids Slack gives an app's bot, under which an app's posts with no user are
@@ -994,6 +1067,10 @@ class SlackAdapter(PlatformAdapter):
     #: limited at 100+/min and redraws nothing, so the clock ticks in the one
     #: message without disturbing what is open in front of a reader.
     redraws_for_elapsed_time: ClassVar[bool] = True
+    #: A status is redrawn at most every ten seconds, except when more comes
+    #: to be at work (`at_work`), so a busy turn does not spend the
+    #: workspace's edits.
+    status_spacing_seconds: ClassVar[float | None] = 10.0
     supports_activity_reactions: ClassVar[bool] = True
     supports_queue_reaction: ClassVar[bool] = True
     recovers_uncertain_posts: ClassVar[bool] = True
@@ -1945,7 +2022,13 @@ class SlackAdapter(PlatformAdapter):
             activity.turn,
             elapsed_seconds=activity.elapsed_seconds,
             interrupt_turn_id=activity.interrupt_turn_id,
+            finished_order=activity.finished_order,
+            awaiting=activity.awaiting,
+            step_seconds=activity.step_seconds,
         )
+
+    def at_work(self, activity: TurnActivity) -> tuple[int, bool]:
+        return at_work(activity.items, activity.turn, activity.finished_order)
 
     async def show_status_on_post(
         self, channel_id: str, message_ref: str, activity: TurnActivity | None
@@ -2623,6 +2706,9 @@ class SlackAdapter(PlatformAdapter):
             content.turn,
             elapsed_seconds=content.elapsed_seconds,
             interrupt_turn_id=content.interrupt_turn_id,
+            finished_order=content.finished_order,
+            awaiting=content.awaiting,
+            step_seconds=content.step_seconds,
         )
         blocks = drawn.blocks
         spent = drawn.spent_control
@@ -2631,6 +2717,15 @@ class SlackAdapter(PlatformAdapter):
             # turn ending is not enough to take the stop control away. It has to
             # be written over, and only this end knows it was ever there.
             blocks = [*blocks, spent]
+        # The same for any other block the stream holds and this draw does not:
+        # the sections and control an earlier release drew further down a long
+        # turn, which a stream adopted after a restart still shows.
+        drawn_ids = {block["block_id"] for block in blocks}
+        blocks += [
+            {"type": "divider", "block_id": block_id}
+            for block_id in stream.blocks
+            if block_id not in drawn_ids
+        ]
         moved = [
             block for block in blocks if stream.blocks.get(block["block_id"]) != block
         ]
@@ -2753,6 +2848,9 @@ class SlackAdapter(PlatformAdapter):
                     content.turn,
                     elapsed_seconds=content.elapsed_seconds,
                     interrupt_turn_id=content.interrupt_turn_id,
+                    finished_order=content.finished_order,
+                    awaiting=content.awaiting,
+                    step_seconds=content.step_seconds,
                 )
                 if not content.status_only
                 else render_activity(
@@ -3062,7 +3160,7 @@ class SlackAdapter(PlatformAdapter):
     ) -> str:
         # Slack runs a slash command typed or pasted as the whole message, and
         # passes its tail through as free text.
-        return f"/{name} {argument}"
+        return f"{slash_command(name, connection_config)} {argument}"
 
     @classmethod
     def link_code_instructions(
@@ -3071,8 +3169,9 @@ class SlackAdapter(PlatformAdapter):
         # A slash command reaches the app from any conversation, including a
         # person's message to themselves, and is answered only to them. The
         # typed form is for a workspace whose app predates the command.
+        link = slash_command("link-account", connection_config)
         instructions = (
-            f"Type `/link-account {code}` from that account anywhere in Slack: "
+            f"Type `{link} {code}` from that account anywhere in Slack: "
             "a message to yourself works, and only you see the reply. If Slack "
             f"doesn't know the command, post `!link-account {code}` in a "
             "channel Switch is in."
@@ -3094,10 +3193,8 @@ class SlackAdapter(PlatformAdapter):
     def unlink_account_instructions(
         cls, name: str, connection_config: Mapping[str, object]
     ) -> str:
-        return (
-            f"type `/unlink-account {name}` anywhere in Slack (a message to "
-            "yourself works)"
-        )
+        unlink = slash_command("unlink-account", connection_config)
+        return f"type `{unlink} {name}` anywhere in Slack (a message to yourself works)"
 
     def adapt_icon_url(self, icon_url: str) -> str:
         # Overridden for Slack alone: it flattens a transparent avatar onto
@@ -3108,7 +3205,10 @@ class SlackAdapter(PlatformAdapter):
     def slash_invite_hint(self, channel_id: str) -> str:
         # Slack passes a slash command's whole tail through as free text, so the
         # invocation reads exactly like the `!` form.
-        return "`/invite-agent @agent-name` — the Slack slash command"
+        invite = slash_command(
+            "invite-agent", {"event_delivery": self._config.event_delivery}
+        )
+        return f"`{invite} @agent-name` — the Slack slash command"
 
     @classmethod
     def unlinkable_account_reason(cls, external_user_id: str) -> str | None:
@@ -3254,6 +3354,54 @@ class SlackAdapter(PlatformAdapter):
 
     def draws_admin_cards(self) -> bool:
         return self._web_client is not None
+
+    def opens_secret_forms(self) -> bool:
+        return self._web_client is not None
+
+    async def open_secret_form(
+        self, interaction: InboundInteraction, form: SecretForm
+    ) -> None:
+        """`views.open` with the press's `trigger_id`, which Slack honours
+        for three seconds after the press."""
+        if not self._web_client or not interaction.interaction_id:
+            raise RuntimeError("Slack can open no form for this press.")
+        await self._web_client.views_open(
+            trigger_id=interaction.interaction_id,
+            view=secret_form_view(form, interaction.channel_id, interaction.thread_ref),
+        )
+
+    async def _handle_secret_submission(self, payload: dict[str, Any]) -> None:
+        """A submitted secret form, handed on with the value as a
+        `SecretStr`. Slack closed the modal on the acknowledgement, so the
+        answer is told beside the press, where `private_metadata` says it
+        was. A form that cannot be read is logged by the error's type alone:
+        its fields hold the value."""
+        view = payload.get("view") or {}
+        if view.get("callback_id") != SECRET_FORM_CALLBACK:
+            return
+        if self._on_secret_answer is None:
+            logger.warning("A Slack secret form arrived with nowhere to go")
+            return
+        user_id = str((payload.get("user") or {}).get("id", ""))
+        try:
+            meta = json.loads(view["private_metadata"])
+            values = view["state"]["values"]
+            answer = InboundSecretAnswer(
+                channel_id=str(meta["channel_id"]),
+                sender_id=user_id,
+                sender_name=(await self._resolve_user_name(user_id)).name,
+                thread_ref=meta["thread_ref"],
+                request_id=str(meta["request_id"]),
+                value=SecretStr(str(values["value"]["value"]["value"])),
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            logger.warning(
+                "Could not read a Slack secret form from %s (%s); nothing was given",
+                user_id,
+                type(error).__name__,
+            )
+            return
+        await self._on_secret_answer(answer)
 
     async def update_admin_card(
         self,
@@ -5255,6 +5403,9 @@ class SlackAdapter(PlatformAdapter):
         Slack sends one `block_actions` envelope per press, but the field is a
         list, and a press this bridge did not put there is somebody else's.
         """
+        if payload.get("type") == "view_submission":
+            await self._handle_secret_submission(payload)
+            return
         if payload.get("type") != "block_actions":
             return
         if (payload.get("view") or {}).get("type") == "home":
@@ -5324,10 +5475,14 @@ class SlackAdapter(PlatformAdapter):
                     "Could not act on a button press by %s in %s: %s",
                     user_id,
                     channel_id,
-                    _failure_without_message(error),
+                    failure_without_message(error),
                 )
                 await self.tell_actor(
-                    channel_id, user_id, user.name, thread_ref, COULD_NOT_PROCESS
+                    channel_id,
+                    user_id,
+                    user.name,
+                    thread_ref,
+                    could_not_process({"event_delivery": self._config.event_delivery}),
                 )
             finally:
                 if card_ref is not None:
@@ -5493,9 +5648,12 @@ class SlackAdapter(PlatformAdapter):
                 user_id,
             )
             return
+        prefix = (
+            OFFICIAL_COMMAND_PREFIX if self._config.event_delivery == "webhook" else ""
+        )
         try:
             await self._web_client.views_publish(
-                user_id=user_id, view=home_view(self._bot_user_id)
+                user_id=user_id, view=home_view(self._bot_user_id, prefix)
             )
         except SlackApiError as exc:
             logger.error(
@@ -5869,7 +6027,8 @@ class SlackAdapter(PlatformAdapter):
         A `/reset @agent` invocation is mapped 1:1 to the in-room `!reset @agent`
         command: the slash name IS the in-room command name, so it flows through
         the same command dispatcher as a typed `!`-command. Slack strips the
-        leading `/`, so `/reset` arrives as `reset`.
+        leading `/`, so `/reset` arrives as `reset`. The official app's
+        `/switch-reset` arrives as `reset` too.
 
         Slash commands are invisible to everyone and produce no channel post of
         their own, so we first post a visible "Running …" message (as the app)
@@ -5878,7 +6037,8 @@ class SlackAdapter(PlatformAdapter):
         back to it and the result threads underneath rather than landing at the
         channel root.
         """
-        command = str(payload.get("command", "")).lstrip("/")
+        typed = str(payload.get("command", "")).lstrip("/")
+        command = in_room_command(typed)
         channel_id = str(payload.get("channel_id", ""))
         if not command or not channel_id:
             return
@@ -5889,18 +6049,22 @@ class SlackAdapter(PlatformAdapter):
             # is otherwise answered with nothing at all.
             logger.error(
                 "Could not act on /%s from %s in %s: %s",
-                command,
+                typed,
                 payload.get("user_id", ""),
                 channel_id,
-                _failure_without_message(error),
+                failure_without_message(error),
             )
             response_url = str(payload.get("response_url", ""))
             if response_url:
-                await self._answer_by_response_url(response_url, COULD_NOT_PROCESS)
+                await self._answer_by_response_url(
+                    response_url,
+                    could_not_process({"event_delivery": self._config.event_delivery}),
+                )
 
     async def _run_slash_command(self, payload: dict[str, object]) -> None:
         """Run a slash command (`_handle_slash_command`)."""
-        command = str(payload.get("command", "")).lstrip("/")
+        typed = str(payload.get("command", "")).lstrip("/")
+        command = in_room_command(typed)
         text = str(payload.get("text", ""))
         channel_id = str(payload.get("channel_id", ""))
         user_id = str(payload.get("user_id", ""))
@@ -5946,7 +6110,7 @@ class SlackAdapter(PlatformAdapter):
         # thread root for the command's result. If it fails to post, fall back
         # to a root-level result (message_ref=None) rather than dropping the
         # command.
-        shown = f"/{command}" + (f" {text}" if text else "")
+        shown = f"/{typed}" + (f" {text}" if text else "")
         try:
             running_ref = await self.admin_message(
                 channel_id, f"⚙️ Running `{shown}` — result will appear in this thread."
@@ -5956,7 +6120,7 @@ class SlackAdapter(PlatformAdapter):
                 raise
             logger.info(
                 "/%s from %s in %s, a channel the Slack app is not in",
-                command,
+                typed,
                 user_id,
                 channel_id,
             )
@@ -5967,12 +6131,12 @@ class SlackAdapter(PlatformAdapter):
                     if self._bot_user_id
                     else "the Switch app"
                 )
-                typed = f"!{command} {args}".rstrip()
+                fallback = f"!{command} {args}".rstrip()
                 await self._answer_by_response_url(
                     response_url,
-                    f"Add {app} to this channel to use /{command} here. If "
-                    f"another Switch app is in it, type `{typed}` instead: "
-                    f"Slack sends /{command} to the Switch app installed most "
+                    f"Add {app} to this channel to use /{typed} here. If "
+                    f"another Switch app is in it, type `{fallback}` instead: "
+                    f"Slack sends /{typed} to the Switch app installed most "
                     "recently, which may not be the one in this channel.",
                 )
             return

@@ -78,6 +78,7 @@ jobs:
       chart: ${{ steps.filter.outputs.chart }}
       deploy_hardening: ${{ steps.filter.outputs.deploy_hardening }}
       decision: ${{ steps.filter.outputs.decision }}
+      loadtest: ${{ steps.filter.outputs.loadtest }}
       hosted_controller: ${{ steps.filter.outputs.hosted_controller }}
       e2e: ${{ steps.filter.outputs.e2e }}
       e2e_browser: ${{ steps.filter.outputs.e2e_browser }}
@@ -128,6 +129,12 @@ jobs:
             decision:
               - *shared
               - 'decision/**'
+            # The load test harness (loadtest/), run nightly against staging. Its
+            # tests need no server. They ran nowhere until a cleanup that read
+            # one page of a paged list went unnoticed.
+            loadtest:
+              - *shared
+              - 'loadtest/**'
             # The hosted agents v2 cluster services (the box operator, scaler,
             # placer and gates), tested on their own. Their tests read the
             # manifests and the box image's files beside them, so any change
@@ -231,6 +238,8 @@ jobs:
               - 'scripts/release_charts.sh'
               - 'scripts/check_chart_decision.py'
               - 'scripts/check_chart_sign_in.py'
+              - 'scripts/check_chart_skill_storage.py'
+              - 'core/switch_core/config.py'
               - '.github/workflows/switch-release.yml'
             # What the deployment files promise about hardening (the gateway's
             # security headers, images pinned by digest, and the rest
@@ -402,6 +411,30 @@ jobs:
       - name: pytest
         working-directory: decision
         run: uv run pytest -q
+
+  loadtest:
+    name: Load test harness
+    needs: changes
+    if: ${{ needs.changes.outputs.loadtest == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          python-version: '3.12'
+          enable-cache: true
+
+      # The harness has no project of its own: it runs with switch-core's
+      # dependencies, as the nightly job does.
+      - name: Sync dependencies
+        run: uv sync --project core
+
+      - name: pytest
+        run: uv run --project core pytest -c core/pyproject.toml -q loadtest
 
   hosted-controller:
     name: Hosted controller (deploy/hosted)
@@ -690,6 +723,12 @@ jobs:
         # WorkOS mode signs in through AuthKit with the password form off by
         # default; each combination switch-core refuses fails the render.
         run: python3 scripts/check_chart_sign_in.py
+
+      - name: Skill S3 storage settings render as configured
+        # Off renders nothing; on wires SKILL_* / secretKeyRef AWS_*; bad
+        # combinations fail the render, and every emitted SKILL_* var matches
+        # a SwitchConfig field.
+        run: python3 scripts/check_chart_skill_storage.py
 
       - name: Hosted agents render only with what they need
         # Off sets no hosted setting; the example values give switch-core the

@@ -144,6 +144,36 @@ describe('mapAgentProcess', () => {
     });
   });
 
+  it('says why a running agent host could not start a session, until one starts', () => {
+    const failing = (kind: 'no_login' | 'setup') =>
+      observed({
+        alive: true,
+        health: {
+          ...health('connected')!,
+          startFailure: {
+            kind,
+            detail: 'Pi names models provider/model; eu.anthropic.claude-sonnet-5 is not one.',
+            at: '2026-01-01T11:40:00Z',
+          },
+        },
+      });
+    expect(map(failing('setup'))).toEqual({
+      process: 'running',
+      attached: true,
+      since: '2026-01-01T11:30:00Z',
+      reason: 'internal',
+      detail: 'Pi names models provider/model; eu.anthropic.claude-sonnet-5 is not one.',
+    });
+    expect(map(failing('no_login'))).toMatchObject({
+      process: 'running',
+      reason: 'provider_login_missing',
+    });
+    // Once none stands, the agent host reports no failure and neither does the controller.
+    expect(map(observed({ alive: true, health: health('connected') }))).not.toHaveProperty(
+      'reason'
+    );
+  });
+
   it('reads a health file left by a dead process as nothing', () => {
     expect(map(observed({ alive: true, health: health('connected', null, false) }))).toMatchObject({
       process: 'starting',
@@ -873,7 +903,7 @@ describe('ProviderStatuses with logins given to the machine', () => {
     credential: string,
     revision = 1,
     kind: 'setup-token' | 'vertex' | 'auth-json' | 'api-key' = 'setup-token',
-    provider: 'claude' | 'codex' | 'opencode' = 'claude'
+    provider: 'claude' | 'codex' | 'opencode' | 'antigravity' = 'claude'
   ): SealedLoginResponse {
     return {
       provider,
@@ -953,6 +983,44 @@ describe('ProviderStatuses with logins given to the machine', () => {
       }
     );
 
+    it.each(['unknown', 'a throw'] as const)(
+      'stays on a working Google sign-in when its check can’t tell (%s), beside a given Vertex AI login',
+      async (how) => {
+        const runtime = new FakeRuntime();
+        answer = sealedAnswer(vertexCredentialFixture(), 5, 'vertex', 'antigravity');
+        const statuses = buildBox(runtime, async () => 'ok');
+        expect(await statuses.check('antigravity', { verify: true })).toMatchObject({
+          auth: 'ok',
+          auth_source: 'local',
+        });
+        expect(await statuses.givenLogin('antigravity')).toBeNull();
+        if (how === 'unknown')
+          runtime.readiness = { status: 'unknown', message: 'agy timed out.', models: [] };
+        else
+          runtime.probe = async (_provider, _path, _cwd, login) => {
+            if (login) return runtime.loginReadiness;
+            throw new Error('agy hung');
+          };
+        // Not moved onto the given login (a restart onto the gateway, and back at the next check).
+        expect(await statuses.check('antigravity')).toMatchObject({
+          auth: 'ok',
+          auth_source: 'local',
+        });
+        const probes = runtime.probes;
+        expect(await statuses.givenLogin('antigravity')).toBeNull();
+        // Asked again before its next use, as nothing was confirmed.
+        if (how === 'unknown') expect(runtime.probes).toBe(probes + 1);
+        // Once its check says it is signed out, the given login is what agents use.
+        runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+        delete (runtime as { probe?: unknown }).probe;
+        expect(await statuses.check('antigravity', { verify: true })).toMatchObject({
+          auth: 'ok',
+          auth_source: 'sealed',
+        });
+        expect(await statuses.givenLogin('antigravity')).toMatchObject({ kind: 'vertex' });
+      }
+    );
+
     it('still says no login was given for a provider the box fronts, and off a box', async () => {
       const runtime = new FakeRuntime();
       runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
@@ -981,6 +1049,68 @@ describe('ProviderStatuses with logins given to the machine', () => {
         'Sign in from Settings → AI providers.'
       );
       expect((await build(runtime).check('claude')).auth_problem).not.toContain('Switch Console');
+    });
+
+    it('says a provider given no login is not signed in, even when its own check could not tell', async () => {
+      // Codex on a fresh box: its own check ran out of time, or ran before the launcher linked.
+      const runtime = new FakeRuntime();
+      runtime.readiness = {
+        status: 'unknown',
+        message: "Could not check Codex's sign-in: the check ran out of its 20 seconds.",
+        models: [],
+        loginHelps: false,
+      };
+      const notSignedIn = {
+        auth: 'missing',
+        auth_source: null,
+        reason: 'provider_login_missing',
+        auth_problem: 'Sign in from Settings → AI providers.',
+      };
+      const timedOut = await buildBox(runtime).check('codex');
+      expect(timedOut).toMatchObject(notSignedIn);
+      expect(timedOut.login_helps).toBeUndefined();
+      runtime.readiness = {
+        status: 'unknown',
+        message: 'The sign-in check did not run (launcher_lost).',
+        models: [],
+      };
+      expect(await buildBox(runtime).check('codex')).toMatchObject(notSignedIn);
+      // Off a box its own check is the answer, as before.
+      expect((await build(runtime).check('codex')).auth).toBe('unknown');
+      // So it is for a sign-in the box keeps itself (Cursor's).
+      expect((await buildBox(runtime).check('cursor')).auth).toBe('unknown');
+    });
+
+    it('says a given login refused on its first check is not accepted, not expired, whatever the refusal', async () => {
+      // A model the CLI won't run (Cline's catalogue) is a refusal too, not a sign-in that expired.
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      runtime.loginReadiness = {
+        status: 'unconfigured',
+        message: "Cline doesn't run gemini-2.5-flash for gemini.",
+        models: [],
+        loginHelps: false,
+      };
+      answer = sealedAnswer('sk-ant-given', 1, 'api-key', 'claude');
+      const statuses = buildBox(runtime);
+      const refused =
+        "The claude login given to this machine was not accepted: Cline doesn't run gemini-2.5-flash for gemini.";
+      expect(await statuses.check('claude', { verify: true })).toMatchObject({
+        auth: 'missing',
+        auth_source: 'sealed',
+        reason: 'provider_login_missing',
+        auth_problem: refused,
+      });
+      expect(statuses.loginProblem('claude')).toEqual({ code: 'login_rejected', message: refused });
+      // Expired only once it signed in here.
+      answer = sealedAnswer('sk-ant-given', 2, 'api-key', 'claude');
+      runtime.loginReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
+      expect(await statuses.check('claude', { verify: true })).toMatchObject({ auth: 'ok' });
+      runtime.loginReadiness = { status: 'unconfigured', message: 'No such model.', models: [] };
+      expect(await statuses.check('claude', { verify: true })).toMatchObject({
+        auth: 'expired',
+        reason: 'provider_login_expired',
+      });
     });
 
     it('tries a given login with a real request when it is given or rechecked, not on a periodic check', async () => {
@@ -2015,6 +2145,7 @@ describe('StatusCollector', () => {
         version: '0.1.0',
         updatedBy: 'self',
         supervised: false,
+        deliversSecrets: false,
         now: () => NOW,
         meminfo: async () => null,
       });
@@ -2073,6 +2204,7 @@ describe('StatusCollector', () => {
         version: '0.1.0',
         updatedBy: 'self',
         supervised: false,
+        deliversSecrets: false,
         now: () => NOW,
         meminfo,
       });
@@ -2123,6 +2255,7 @@ describe('StatusCollector', () => {
         version: '0.1.0',
         updatedBy: 'self',
         supervised: false,
+        deliversSecrets: false,
         now: () => NOW,
         cpuPercent,
       });
@@ -2166,6 +2299,7 @@ describe('StatusCollector', () => {
         version: '0.1.0',
         updatedBy: 'self',
         supervised,
+        deliversSecrets: false,
         now: () => NOW,
       }).collect({ revision: 1, agents: [] });
       expect(statusReportSchema.safeParse({ ...report, seq: 1 }).success).toBe(true);
@@ -2217,6 +2351,7 @@ describe('StatusCollector', () => {
       version: '0.1.0',
       updatedBy: 'self',
       supervised: false,
+      deliversSecrets: false,
       now: () => clock,
     });
     store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
@@ -2333,6 +2468,7 @@ describe('StatusCollector', () => {
       version: '0.1.0',
       updatedBy: 'self',
       supervised: false,
+      deliversSecrets: false,
       now: () => clock,
     });
     store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
@@ -2351,6 +2487,7 @@ describe('StatusCollector', () => {
         'provider.login.browser',
         'skills.isolated',
         'provider.model_logins',
+        'provider.antigravity_vertex',
         'controller.unsupervised',
       ],
     });
@@ -2519,6 +2656,7 @@ describe('StatusCollector', () => {
       version: '0.1.0',
       updatedBy: 'self',
       supervised: false,
+      deliversSecrets: false,
       now: () => NOW,
     });
     store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
@@ -2836,6 +2974,7 @@ describe('a resting agent', () => {
         version: '0.1.0',
         updatedBy: 'self',
         supervised: false,
+        deliversSecrets: false,
         now: () => NOW,
       });
       store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');

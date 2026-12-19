@@ -61,7 +61,7 @@ from switch_core.connections.adapters import (
     ToolAnnotationAdapter,
     ToolLabelAdapter,
 )
-from switch_core.connections.adapters.api_key import ApiKeyAdapter
+from switch_core.connections.adapters.api_key import ApiKeyAdapter, credential_token
 from switch_core.connections.adapters.github import GitHubAdapter, PlacementStale
 from switch_core.connections.adapters.github_placement import (
     Placement,
@@ -85,6 +85,7 @@ from switch_core.connections.custom import (
 )
 from switch_core.connections.loader import (
     CATALOG,
+    OAUTH_TOKEN_FIELD,
     TOKEN_PLACEHOLDER,
     AccessLevel,
     ChoicesError,
@@ -117,6 +118,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.standing import stands_in
+from switch_core.db.stores.agent_secret_store import AgentSecretStore
 from switch_core.db.stores.custom_connector_store import CustomConnectorStore
 from switch_core.db.stores.service_connection_store import (
     ServiceConnectionBusy,
@@ -741,6 +743,35 @@ def _expiry(secret: ConnectionSecret) -> datetime:
     return datetime.fromtimestamp(secret.expires_at, UTC)
 
 
+def _tool_fields(
+    definition: ConnectionDefinition, secret: ConnectionSecret
+) -> dict[str, str]:
+    """The connection's own values an oauth entry's tool names beside its
+    token, from what the sign-in kept. A sign-in that kept none of one was
+    made before the entry asked for it, and must be made again."""
+    fields: dict[str, str] = {}
+    for name in sorted(definition.oauth_tool_fields()):
+        value = secret.values.get(name)
+        if not isinstance(value, str) or not value:
+            raise _MustReconnect(
+                f"{definition.name} was connected before Switch kept what its "
+                "tool needs."
+            )
+        fields[name] = value
+    return fields
+
+
+def _handed_out(
+    definition: ConnectionDefinition, token: str, fields: Mapping[str, str]
+) -> str:
+    """The token as the session host is handed it: itself, or for an oauth
+    entry whose tool takes `env`, the fields its templates name, as a key's
+    are (`credential_token`)."""
+    if not definition.tool_takes_fields():
+        return token
+    return credential_token({OAUTH_TOKEN_FIELD: token}, fields)
+
+
 def _lifetime_words(seconds: int) -> str:
     if seconds == 3600:
         return "an hour"
@@ -1054,6 +1085,24 @@ class ServiceBroker:
             FORBIDDEN,
             f"Update Switch Console on this agent's machine to use {name}: this "
             f"version cannot hold an agent to its {name} access level.",
+            retryable=False,
+        )
+
+    def require_command_enforcement(self, service: str, *, enforces: bool) -> None:
+        """Refuse a token for `service` to a session host that does not say it
+        holds a command-line tool to its listed commands (`cli.commands`): the
+        token reaches everything the tool can do, a delete included, so only
+        the host keeps a run to the commands the catalog lists."""
+        definition = self._entry(service).definition
+        if definition.cli is None or definition.cli.commands is None or enforces:
+            return
+        name = definition.name
+        raise ServiceError(
+            403,
+            FORBIDDEN,
+            f"Update Switch Console on this agent's machine to use {name}: this "
+            f"version cannot hold `{definition.cli.binary}` to the commands "
+            f"Switch allows.",
             retryable=False,
         )
 
@@ -1672,7 +1721,7 @@ class ServiceBroker:
                     for repo in missing_repositories(dict(current.chosen_resources))
                 ]
         return ServiceToken(
-            issued.token,
+            _handed_out(definition, issued.token, access.fields),
             issued.expires_at,
             min(until, now + USE_WITHIN),
             issued.resources,
@@ -1962,7 +2011,9 @@ class ServiceBroker:
                 # A pasted key has no expiry: only its vendor ends it.
                 if definition.adapter == "api_key":
                     return AccessToken(token, None)
-                return AccessToken(token, _expiry(secret))
+                return AccessToken(
+                    token, _expiry(secret), _tool_fields(definition, secret)
+                )
             try:
                 renewed = await adapter.refresh(secret)
             except ServiceUnavailableError as error:
@@ -2000,7 +2051,9 @@ class ServiceBroker:
                 encrypted_secret=self._keyring.encrypt(json.dumps(renewed.values)),
             )
             await session.commit()
-            return AccessToken(token, _expiry(renewed))
+            return AccessToken(
+                token, _expiry(renewed), _tool_fields(definition, renewed)
+            )
 
     async def _checked_pasted(
         self,
@@ -4759,9 +4812,10 @@ class ServiceBroker:
         return len(revoked), pending
 
     async def prune(self, session: AsyncSession) -> int:
-        """Delete the bound tenant's issuance records past retention; commits."""
-        pruned = await self._store.prune(
-            session, datetime.now(UTC) - self._token_retention
-        )
+        """Delete the bound tenant's issuance and secret delivery records past
+        retention; commits."""
+        cutoff = datetime.now(UTC) - self._token_retention
+        pruned = await self._store.prune(session, cutoff)
+        await AgentSecretStore().prune_deliveries(session, cutoff)
         await session.commit()
         return pruned

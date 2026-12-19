@@ -13,14 +13,11 @@ import { ChatRow, RoomRow, UnsavedChatRow } from "@switch-console/chat-ui/compon
 import { ChatHeaderControls, ChatHeaderTitle } from "@switch-console/chat-ui/components/chat-header";
 import { chatActions, ChatActionItems, type ChatRemovalContext } from "@switch-console/chat-ui/components/chat-actions";
 import { MessagingAppBanner } from "@switch-console/chat-ui/components/messaging-app-banner";
-import { MoveAgentModal, type MoveAgentMachine } from "@switch-console/chat-ui/components/move-agent-modal";
 import { NewRoomRow } from "@switch-console/chat-ui/components/new-room-row";
 import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
 import {
-  MACHINE_REST_BADGE,
   type MachineRest,
   agentRestState,
-  deviceRest,
 } from "@switch-console/chat-ui/model/cloud-machine-state";
 import { isBuddy } from "@switch-console/chat-ui/model/buddy";
 import { isBuddyWelcomeChatName } from "@switch-console/chat-ui/model/buddy-welcome-message";
@@ -38,14 +35,13 @@ import {
   roomActivityAt,
 } from "@switch-console/chat-ui/model/room-order";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
-import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog";
 import { SearchInput } from "@switch-console/chat-ui/primitives/search-input";
 import { SegmentedControl } from "@switch-console/chat-ui/primitives/segmented-control";
 import { SidebarMenuRow } from "@switch-console/chat-ui/primitives/sidebar";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import type { ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { DoorOpen, Laptop, MessageCircle, Plug, Settings, Sparkles, UserRound } from "lucide-react";
+import { DoorOpen, KeyRound, Laptop, MessageCircle, Plug, Settings, Sparkles, UserRound } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -66,13 +62,13 @@ import {
   loadRooms,
   loadRoomsWithArchived,
 } from "../../data/api";
-import { closeUnlessBusy } from "../../components/closeUnlessBusy";
 import { useAuth } from "../../data/AuthContext";
 import { chatsScope, forgetChatsLocation, rememberChatsLocation } from "../../data/chatsLanding";
 import { linkTargetFor } from "../../data/channelLinks";
 import type { RoomsNotice } from "../rooms/roomsListPath";
 import { agentsClient, useManagedAgent, useWorkspaceManagedAgent } from "../../data/useManagedAgent";
 import { mayBeInAnotherWorkspace } from "../../data/workspaceLink";
+import { AgentPlacementDialog } from "./AgentPlacementDialog";
 import { NewRoomDialog } from "./NewRoomDialog";
 import { RoomChat, type RoomTab, RoomTabsNav, WebRoomRoster } from "./RoomChat";
 import { ALL_ROOMS, filterRooms, heldPlace, IN_SWITCH, type RoomPlace, roomApps } from "./roomFilter";
@@ -83,7 +79,6 @@ import { webChatsClient, webFailures } from "./webChatClient";
 import { WEB_SERVER_ID } from "./webServer";
 import { devicePath } from "../devices/webDevices";
 import { agentRest, useCloudRests } from "../devices/cloudRests";
-import { fetchHostedMachines } from "../get-started/onboarding";
 import { useBuddyPending } from "../get-started/buddyPresence";
 import {
   PENDING_BUDDY_PARAM,
@@ -93,9 +88,9 @@ import {
   PendingBuddyRow,
   useFreshOwnManagedAgents,
 } from "./PendingBuddy";
+import { AgentSecretsView } from "./AgentSecretsView";
 import { AgentConnectorsView, AgentSettingsView } from "./AgentSettingsView";
 import AgentSkillsSection from "../agents/AgentSkillsSection";
-import type { Machine } from "@switch-console/chat-ui/client/agents-client";
 
 const serverId = WEB_SERVER_ID;
 
@@ -105,55 +100,6 @@ function agentLabel(agent: Pick<AgentListEntry, "name" | "display_name">): strin
 
 const agentPath = (agentId: string, query = "") =>
   `/chats/agents/${encodeURIComponent(agentId)}${query}`;
-
-function adaptMachineForMove(
-  machine: Machine,
-  provider: string,
-  currentMachineId: string | null,
-  rest: MachineRest | null,
-): MoveAgentMachine | null {
-  if (machine.id === currentMachineId || machine.state === 'revoked') return null;
-  const online = machine.state === 'online';
-  const reported = machine.status?.providers.find((p) => p.provider === provider);
-  let selectable = false;
-  let tone: 'ok' | 'warning' | 'problem' | 'idle' = 'idle';
-  let line = '';
-  if (!online && rest) {
-    line = `${MACHINE_REST_BADGE[rest].label}. It can take agents once it is up.`;
-  } else if (!online) {
-    tone = 'idle';
-    line = 'Offline. Bring it online to move agents here.';
-  } else if (!reported) {
-    tone = 'warning';
-    line = `${provider} isn't installed here.`;
-  } else if (reported.auth === 'ok') {
-    selectable = true;
-    tone = 'ok';
-    line = `Ready: ${provider} signed in`;
-  } else if (!reported.installed) {
-    tone = 'warning';
-    line = `${provider} isn't installed here.`;
-  } else if (reported.auth === 'expired' || reported.auth === 'missing') {
-    tone = 'warning';
-    line = `${provider} ${reported.auth === 'expired' ? 'sign-in has expired' : "isn't signed in"} here. Sign in first.`;
-  } else {
-    selectable = true;
-    tone = 'warning';
-    line = `${provider}: ${reported.auth_problem ?? 'not checked yet'}`;
-  }
-  return {
-    id: machine.id,
-    name: machine.name,
-    kind: machine.kind,
-    state: machine.state,
-    rest,
-    thisComputer: false,
-    selectable,
-    selectabilityTone: tone,
-    selectabilityLine: line,
-    namesake: null,
-  };
-}
 
 /**
  * The agents the Chats page lists: the person's own and nobody else's, by
@@ -749,6 +695,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
   const yourRoomIds = useYourRoomIds();
   const own = agent.owner_id === userId;
   const skillsOn = capabilities.features.skills;
+  const secretsOn = capabilities.features.agent_secrets;
   const managedAgent = useManagedAgent(own ? agentId : null);
   // Someone else's agent Switch runs, for whoever may manage it (the platform
   // operator) or delete it (a workspace admin too): both see the workspace's
@@ -761,26 +708,10 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
   const managementError = managedAgent.error ?? runForOwner.error;
   const [updating, setUpdating] = useState(false);
   const [toggleError, setToggleError] = useState<string | null>(null);
-  const [moveModalOpen, setMoveModalOpen] = useState(false);
-  const [creatingRoom, setCreatingRoom] = useState(false);
-  const [moving, setMoving] = useState(false);
-  const [moveError, setMoveError] = useState<string | null>(null);
-  const machinesQuery = useQuery({
-    queryKey: ['devices'],
-    queryFn: async () => agentsClient.listMachines(),
-    enabled: moveModalOpen && managedAgent.data !== null,
-  });
-  // As on New agent: where Switch runs agents on Switch Cloud, there is no other device to move one to.
-  const hosted = useQuery({ queryKey: ["hosted-machines"], queryFn: fetchHostedMachines });
+  const [placementOpen, setPlacementOpen] = useState(false);
   const restOf = useCloudRests();
-  const onSwitchCloud = hosted.data !== undefined && (hosted.data.available || hosted.data.machines.length > 0);
-  const openMove =
-    hosted.isPending || onSwitchCloud
-      ? null
-      : () => {
-          setMoveError(null);
-          setMoveModalOpen(true);
-        };
+  const [creatingRoom, setCreatingRoom] = useState(false);
+  const openPlacement = managedAgent.data?.controller_id ? () => setPlacementOpen(true) : null;
   const { direct, rooms } = agentConversations(
     chats.chatsOfAgent(agentId),
     // Only the rooms the person is in themselves, not every room the agent is in.
@@ -882,6 +813,18 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                   : setParams({ section: "connectors" })
               }
             />
+            {secretsOn && own && managedAgent.data && (
+              <ProfileButton
+                label="Secrets"
+                icon={KeyRound}
+                pressed={section === "secrets"}
+                onClick={() =>
+                  section === "secrets"
+                    ? setParams(chosen ? { chat: chosen } : shownRoom ? { room: shownRoom } : {})
+                    : setParams({ section: "secrets" })
+                }
+              />
+            )}
             {skillsOn && own && managedAgent.data && (
               <ProfileButton
                 label="Skills"
@@ -924,7 +867,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                     setUpdating(false);
                   }
                 }}
-                onMove={openMove}
+                onMove={openPlacement}
               />
             )}
           </div>
@@ -981,10 +924,21 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
             managedAgent={managedAgent.data ?? null}
             runForOwner={runForOwner.data ?? null}
             onManagedChanged={managedAgent.refetch}
-            onMove={openMove}
+            onChangePlacement={openPlacement}
           />
         ) : section === "connectors" ? (
           <AgentConnectorsView agentId={agentId} />
+        ) : section === "secrets" && secretsOn && own && managedAgent.data ? (
+          <AgentSecretsView
+            key={agentId}
+            managedAgent={managedAgent.data}
+            chatOf={(chatRoomId) => {
+              const chat = chats.chat(chatRoomId);
+              if (!chat) return null;
+              const open = isConsoleGroupChatSummary(chat) ? "room" : "chat";
+              return { title: chat.name, open: () => setParams({ [open]: chatRoomId }) };
+            }}
+          />
         ) : section === "skills" &&
           skillsOn &&
           own &&
@@ -1059,64 +1013,16 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
         ) : null}
       </div>
       <NewRoomDialog open={creatingRoom} onClose={() => setCreatingRoom(false)} agentId={agentId} />
-      <Dialog open={moveModalOpen} onOpenChange={closeUnlessBusy(moving, () => setMoveModalOpen(false))}>
-        <DialogContent>
-          {managedAgent.data && (
-            <MoveAgentModal
-              agentName={agentLabel(agent)}
-              currentMachineName={managedAgent.data.controller_name}
-              workingDirectory={managedAgent.data.definition.directory}
-              machines={
-                machinesQuery.data
-                  ? machinesQuery.data
-                      .map((m) =>
-                        adaptMachineForMove(
-                          m,
-                          managedAgent.data!.definition.provider,
-                          managedAgent.data!.controller_id,
-                          deviceRest(m, hosted.data?.machines, Date.now()),
-                        ),
-                      )
-                      .filter((m): m is MoveAgentMachine => m !== null)
-                      .sort(
-                        (a, b) =>
-                          Number(b.selectable) - Number(a.selectable) ||
-                          a.name.localeCompare(b.name),
-                      )
-                  : null
-              }
-              machinesError={
-                machinesQuery.error ? String(machinesQuery.error) : null
-              }
-              moving={moving}
-              moveError={moveError}
-              onMove={async (machineId: string) => {
-                setMoving(true);
-                setMoveError(null);
-                try {
-                  await agentsClient.updateManagedAgent(agentId, {
-                    controller_id: machineId,
-                  });
-                  await managedAgent.refetch();
-                  setMoveModalOpen(false);
-                } catch (err) {
-                  let message = err instanceof Error ? err.message : String(err);
-                  try {
-                    const parsed = JSON.parse(message);
-                    message = parsed.detail ?? message;
-                  } catch {
-                    // Not JSON, use as-is
-                  }
-                  setMoveError(message);
-                } finally {
-                  setMoving(false);
-                }
-              }}
-              onClose={() => setMoveModalOpen(false)}
-            />
-          )}
-        </DialogContent>
-      </Dialog>
+      {managedAgent.data && (
+        <AgentPlacementDialog
+          open={placementOpen}
+          agentId={agentId}
+          agentName={agentLabel(agent)}
+          managed={managedAgent.data}
+          onClose={() => setPlacementOpen(false)}
+          onSaved={managedAgent.refetch}
+        />
+      )}
     </div>
   );
 });

@@ -39,10 +39,14 @@ a workspace came or went at that moment, and the export refuses rather than
 guess which were in the snapshot.
 
 **Files.** Attachments are stored in Postgres, in `media_blobs.data`
-(`transport/postgres.py` writes them through `MediaStore`): there is no
-other store. Their bytes are read in the same snapshot, a few rows at a
-time, and written under `attachments/`, each row of `media_blobs.jsonl`
-naming its file.
+(`transport/postgres.py` writes them through `MediaStore`). Their bytes are
+read in the same snapshot, a few rows at a time, and written under
+`attachments/`, each row of `media_blobs.jsonl` naming its file. Skill file
+blobs (`skill_blobs`) live inline in Postgres (`storage='db'`) by default, or
+in S3 (`storage='s3'`) when optional S3 skill storage is enabled; `db` rows
+keep their base64 `data` in `skill_blobs.jsonl`, while `s3` rows are fetched
+from S3 and written under `skill_blobs/<workspace>/<sha256>`, with each row
+naming its `file` (or noting that the object was missing from storage).
 
 **The archive.** A zip, created exclusively (an existing path is refused)
 and readable by its owner alone:
@@ -60,9 +64,11 @@ archive is removed, so no export exists that the log does not show.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -97,10 +103,23 @@ from switch_core.db.rls_ddl import (
     organization_scoped_tables,
     scoped_tables,
 )
+from switch_core.db.stores.skill_blob_store import (
+    DefaultSkillBlobStore,
+    SkillBlobStorageUnavailableError,
+)
 from switch_core.db.tenant_lookup import (
     only_organization_id,
     tenants_of_organization,
 )
+from switch_core.skill_object_client import (
+    ObjectCorruptError,
+    ObjectNotFoundError,
+    build_skill_object_key,
+)
+from switch_core.skill_storage import get_skill_blob_store
+
+logger = logging.getLogger(__name__)
+_SKILL_BLOB_EXPORT_CONCURRENCY = 8
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import (
@@ -162,6 +181,9 @@ EXPORTED: dict[str, Scope] = {
     "agent_controllers": "workspace",
     "machine_workspaces": "workspace",
     "sealed_provider_logins": "workspace",
+    "agent_secrets": "workspace",
+    "agent_secret_grants": "workspace",
+    "agent_secret_deliveries": "workspace",
     "provider_connections": "workspace",
     "approval_requests": "workspace",
     "session_activity_items": "workspace",
@@ -226,7 +248,7 @@ EXCLUDED_TABLES: dict[str, str] = {
     "agent_controller_operations": "Commands queued for a device (start or stop an agent) and their results: a queue.",
     "agent_controller_enrollment_codes": "One-time codes a device enrolls with, used or expired within minutes; the devices are in agent_controllers.",
     "role_leases": "Which agent session holds a room role now, renewed while it runs: leases.",
-    "pending_agent_requests": "In-flight agent change and deletion confirmations: a deletion lapses after two minutes, a change after ten, after which it stays only for its owner to reopen until a newer request replaces it. Transient state.",
+    "pending_agent_requests": "In-flight agent change and deletion confirmations, and agents' requests to their owners for a secret: a deletion lapses after two minutes, a change after ten, after which it stays only for its owner to reopen until a newer request replaces it; a secret request after seven days. Transient state.",
     "pending_attachment_groups": "Multi-file posts waiting for their last file before delivery: a queue; the files are in messages.",
     "pending_decisions": "Messages waiting for the router to decide who they are for: a queue.",
     "messaging_event_receipts": "Ids of platform events already handled, to drop repeats: plumbing.",
@@ -357,6 +379,12 @@ EXCLUDED_COLUMNS: dict[str, dict[str, str]] = {
             "device can open."
         ),
     },
+    "agent_secret_grants": {
+        "sealed": (
+            "A person's secret sealed to one device's key, which only that "
+            "device can open."
+        ),
+    },
     "agent_controllers": {
         "device_hash": (
             "A one-way hash recognising the device a controller enrolls from; "
@@ -453,8 +481,14 @@ NOT_SECRET: dict[str, dict[str, str]] = {
     "sealed_provider_logins": {
         "sealed_by": "Who sealed the login: an account id.",
     },
+    "agent_secret_deliveries": {
+        "secret_name": "The name a secret was delivered as, never its value.",
+    },
     "service_connections": {
         "secret_revision": "A counter bumped each time the secret is replaced.",
+    },
+    "session_activity_items": {
+        "output_tokens": "How many tokens the agent wrote in a turn: a count.",
     },
 }
 
@@ -480,6 +514,10 @@ class ExportReceipt:
     rows: dict[str, int]
     attachments: int
     attachment_bytes: int
+    skill_blob_files: int = 0
+    skill_blob_bytes: int = 0
+    missing_skill_blobs: int = 0
+    corrupt_skill_blobs: int = 0
 
 
 @dataclass
@@ -490,6 +528,10 @@ class _Snapshot:
     rows: dict[str, int] = field(default_factory=dict)
     attachments: int = 0
     attachment_bytes: int = 0
+    skill_blob_files: int = 0
+    skill_blob_bytes: int = 0
+    missing_skill_blobs: int = 0
+    corrupt_skill_blobs: int = 0
 
 
 def inventory_problems() -> list[str]:
@@ -780,6 +822,10 @@ class OrganizationExport:
             rows=snapshot.rows,
             attachments=snapshot.attachments,
             attachment_bytes=snapshot.attachment_bytes,
+            skill_blob_files=snapshot.skill_blob_files,
+            skill_blob_bytes=snapshot.skill_blob_bytes,
+            missing_skill_blobs=snapshot.missing_skill_blobs,
+            corrupt_skill_blobs=snapshot.corrupt_skill_blobs,
         )
 
     async def _table(
@@ -809,14 +855,29 @@ class OrganizationExport:
                         yield_per=_BATCH_ATTACHMENTS if attachments else _BATCH_ROWS
                     )
                 )
+                pending_skill_rows: list[dict[str, Any]] = []
                 async for row in await connection.stream(statement):
                     values = {name: row._mapping[name] for name in names}
                     if attachments:
                         values["file"] = self._attachment(
                             zipped, snapshot, values, row._mapping[ATTACHMENT_COLUMN]
                         )
-                    lines.write(_line(values))
+                        lines.write(_line(values))
+                    elif table.name == "skill_blobs":
+                        pending_skill_rows.append(values)
+                        if len(pending_skill_rows) >= _SKILL_BLOB_EXPORT_CONCURRENCY:
+                            await self._flush_skill_blob_batch(
+                                zipped, snapshot, lines, pending_skill_rows
+                            )
+                            pending_skill_rows.clear()
+                    else:
+                        lines.write(_line(values))
                     count += 1
+                if pending_skill_rows:
+                    await self._flush_skill_blob_batch(
+                        zipped, snapshot, lines, pending_skill_rows
+                    )
+                    pending_skill_rows.clear()
             lines.seek(0)
             with zipped.open(
                 f"tables/{table.name}.jsonl", "w", force_zip64=True
@@ -841,6 +902,94 @@ class OrganizationExport:
         snapshot.attachment_bytes += len(data)
         return name
 
+    async def _flush_skill_blob_batch(
+        self,
+        zipped: zipfile.ZipFile,
+        snapshot: _Snapshot,
+        lines: IO[bytes],
+        batch: list[dict[str, Any]],
+    ) -> None:
+        s3_rows = [v for v in batch if v.get("storage") == "s3"]
+        fetched_by_idx: dict[
+            int, tuple[Literal["ok", "missing", "corrupt"], bytes | None]
+        ] = {}
+        if s3_rows:
+            s3_indices = [i for i, v in enumerate(batch) if v.get("storage") == "s3"]
+            fetched = await asyncio.gather(
+                *(self._fetch_skill_blob_s3(batch[i]) for i in s3_indices)
+            )
+            for idx, result in zip(s3_indices, fetched, strict=True):
+                fetched_by_idx[idx] = result
+
+        for idx, values in enumerate(batch):
+            if idx in fetched_by_idx:
+                status, raw = fetched_by_idx[idx]
+                if status == "missing":
+                    values["file"] = None
+                    values["storage_missing"] = True
+                    snapshot.missing_skill_blobs += 1
+                elif status == "corrupt":
+                    values["file"] = None
+                    values["storage_corrupt"] = True
+                    snapshot.corrupt_skill_blobs += 1
+                else:
+                    assert raw is not None
+                    tenant_id = str(values["tenant_id"])
+                    digest = str(values["content_sha256"])
+                    name = f"skill_blobs/{tenant_id}/{digest}"
+                    with zipped.open(name, "w", force_zip64=True) as out:
+                        out.write(raw)
+                    values["file"] = name
+                    snapshot.skill_blob_files += 1
+                    snapshot.skill_blob_bytes += len(raw)
+            lines.write(_line(values))
+
+    async def _fetch_skill_blob_s3(
+        self,
+        values: dict[str, Any],
+    ) -> tuple[Literal["ok", "missing", "corrupt"], bytes | None]:
+        store = get_skill_blob_store()
+        if not isinstance(store, DefaultSkillBlobStore) or store.object_client is None:
+            raise SkillBlobStorageUnavailableError(
+                "Skill storage is unavailable: cannot export S3-backed skill blobs "
+                "without a configured S3 bucket."
+            )
+        tenant_id = str(values["tenant_id"])
+        digest = str(values["content_sha256"])
+        size_bytes = int(values["size_bytes"])
+        key = build_skill_object_key(store.key_prefix, tenant_id, digest)
+        try:
+            raw = await store.object_client.get(
+                key, max_bytes=size_bytes + 1, deadline=None
+            )
+        except ObjectNotFoundError:
+            logger.warning(
+                "S3 skill blob missing during organization export: tenant=%s sha256=%s",
+                tenant_id,
+                digest,
+            )
+            return "missing", None
+        except ObjectCorruptError as exc:
+            logger.error(
+                "S3 skill blob corrupt during organization export: tenant=%s sha256=%s: %s",
+                tenant_id,
+                digest,
+                exc,
+            )
+            return "corrupt", None
+
+        if len(raw) != size_bytes or hashlib.sha256(raw).hexdigest() != digest:
+            logger.error(
+                "S3 skill blob integrity mismatch during organization export: "
+                "tenant=%s sha256=%s (expected_size=%d, got_size=%d)",
+                tenant_id,
+                digest,
+                size_bytes,
+                len(raw),
+            )
+            return "corrupt", None
+        return "ok", raw
+
     async def _record(self, receipt: ExportReceipt, request: str) -> None:
         async with self.session_factory() as session:
             await record_server_audit_event(
@@ -856,6 +1005,10 @@ class OrganizationExport:
                     "sha256": receipt.sha256,
                     "rows": sum(receipt.rows.values()),
                     "attachments": receipt.attachments,
+                    "skill_blob_files": receipt.skill_blob_files,
+                    "skill_blob_bytes": receipt.skill_blob_bytes,
+                    "missing_skill_blobs": receipt.missing_skill_blobs,
+                    "corrupt_skill_blobs": receipt.corrupt_skill_blobs,
                 },
             )
             await session.commit()
@@ -935,6 +1088,28 @@ def _manifest(
                 "names; message_attachments rows refer to them by uri."
             ),
         },
+        **(
+            {
+                "skill_blobs": {
+                    "folder": "skill_blobs/",
+                    "files": snapshot.skill_blob_files,
+                    "bytes": snapshot.skill_blob_bytes,
+                    "missing": snapshot.missing_skill_blobs,
+                    "corrupt": snapshot.corrupt_skill_blobs,
+                    "note": (
+                        "One file per S3-backed skill_blobs row, at the path its "
+                        "'file' field names; database-backed rows carry base64 "
+                        "'data' inline in tables/skill_blobs.jsonl."
+                    ),
+                }
+            }
+            if (
+                snapshot.skill_blob_files
+                or snapshot.missing_skill_blobs
+                or snapshot.corrupt_skill_blobs
+            )
+            else {}
+        ),
         "excluded": {
             "tables": EXCLUDED_TABLES,
             "columns": EXCLUDED_COLUMNS,

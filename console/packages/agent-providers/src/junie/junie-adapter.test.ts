@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkAcpSignIn } from '../acp/acp-adapter';
 import type { AcpConfigOption } from '../acp/protocol';
-import type { ProviderSessionStartInput } from '../adapter';
+import { type ProviderSessionStartInput, SteerNotSentError } from '../adapter';
 import { FakeAppServer } from '../codex/fake-app-server';
 import type { ProviderRuntimeEvent } from '../events';
 
@@ -450,6 +450,46 @@ describe('sessions', () => {
       junieSubagent({ toolCallId: 'x', title: 'Delegate', _meta: { junie: { subagent: true } } })
     ).toBe(true);
     expect(junieSubagent({ toolCallId: 'y', kind: 'think', title: 'Thinking' })).toBe(false);
+  });
+});
+
+describe('messages sent while Junie works', () => {
+  it("steers them into the running turn through Junie's _session/steering", async () => {
+    const { adapter, server } = await setup();
+    expect(adapter.capabilities.steering).toBe(true);
+    await adapter.sendTurn({ sessionId: 's', turnId: 't1', text: 'run sleep 15, then 2+2' });
+    await server.waitFor('session/prompt');
+    server.reply('_session/steering', { outcome: 'injected' });
+    expect(
+      await adapter.sendTurn({
+        sessionId: 's',
+        turnId: 't2',
+        text: 'also say banana',
+        expectedTurnId: 't1',
+      })
+    ).toEqual({ turnId: 't2', steeredInto: 't1' });
+    expect(server.received.find((m) => m.method === '_session/steering')?.params).toEqual({
+      sessionId: 'native',
+      prompt: [{ type: 'text', text: 'also say banana' }],
+    });
+    expect(server.received.filter((m) => m.method === 'session/prompt')).toHaveLength(1);
+  });
+
+  it('leaves a message to queue when this Junie refuses the steer', async () => {
+    const { adapter, server } = await setup();
+    await adapter.sendTurn({ sessionId: 's', turnId: 't1', text: 'go' });
+    await server.waitFor('session/prompt');
+    server.on('message', (message: { id?: number; method?: string }) => {
+      if (message.method !== '_session/steering' || message.id === undefined) return;
+      server.send({ id: message.id, error: { code: -32601, message: 'Method not found' } });
+    });
+    await expect(
+      adapter.sendTurn({ sessionId: 's', turnId: 't2', text: 'now', expectedTurnId: 't1' })
+    ).rejects.toBeInstanceOf(SteerNotSentError);
+    expect(await adapter.sendTurn({ sessionId: 's', turnId: 't3', text: 'later' })).toEqual({
+      turnId: 't3',
+    });
+    expect(server.received.filter((m) => m.method === 'session/prompt')).toHaveLength(1);
   });
 });
 

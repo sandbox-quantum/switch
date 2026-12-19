@@ -147,6 +147,7 @@ const {
   startMachineBrowserSignIn,
   fetchMachineBrowserSignIn,
   sendMachineSignInCode,
+  setAgentSecretExpiry,
   fetchAgentManagementAccess,
   updateCanManageAgents,
   updateManagedAgent,
@@ -4945,6 +4946,49 @@ describe('agent management calls', () => {
     ]);
   });
 
+  it("changes a secret's expiry and answers how many grants that revoked", async () => {
+    fetchMock.mockImplementation(async () =>
+      respond(200, { secret: {}, revoked_grants: 2, message: '2 grants were revoked.' })
+    );
+    expect(await setAgentSecretExpiry(SERVER, 'secret-1', null)).toEqual({
+      revoked_grants: 2,
+      message: '2 grants were revoked.',
+    });
+    const [url, init] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(url).toBe('https://switch.example.com/gateway/agent-secrets/secret-1/expiry');
+    expect(init.method).toBe('PUT');
+    expect(JSON.parse(String(init.body))).toEqual({ expires_at: null });
+  });
+
+  it('reads whether a machine delivers secrets from the features its controller last reported', async () => {
+    const base = {
+      description: null,
+      kind: 'daemon',
+      state: 'online',
+      last_seen_at: null,
+      revoked_at: null,
+    };
+    const features = (list: unknown) => ({ controller: { features: list } });
+    fetchMock.mockImplementation(async () =>
+      respond(200, [
+        {
+          ...base,
+          id: 'in-process',
+          name: 'a',
+          status: features(['provider.login.browser', 'agent.secrets']),
+        },
+        { ...base, id: 'separate-users', name: 'b', status: features(['provider.login.browser']) },
+        { ...base, id: 'never-reported', name: 'c', status: null },
+      ])
+    );
+    const machines = await fetchManagementControllers(SERVER);
+    expect(machines.map((machine) => [machine.id, machine.deliversSecrets])).toEqual([
+      ['in-process', true],
+      ['separate-users', false],
+      ['never-reported', false],
+    ]);
+  });
+
   it('reads whether a box takes model logins, and not knowing from a server that does not say', async () => {
     const base = {
       description: null,
@@ -4962,6 +5006,29 @@ describe('agent management calls', () => {
     );
     const machines = await fetchManagementControllers(SERVER);
     expect(machines.map((machine) => [machine.id, machine.modelLogins])).toEqual([
+      ['new', true],
+      ['old-box', false],
+      ['old-server', null],
+    ]);
+  });
+
+  it('reads whether a box runs Antigravity on Vertex AI, and not knowing from a server that does not say', async () => {
+    const base = {
+      description: null,
+      kind: 'ec2',
+      state: 'online',
+      last_seen_at: null,
+      revoked_at: null,
+    };
+    fetchMock.mockImplementation(async () =>
+      respond(200, [
+        { ...base, id: 'new', name: 'new', antigravity_vertex: true },
+        { ...base, id: 'old-box', name: 'old-box', antigravity_vertex: false },
+        { ...base, id: 'old-server', name: 'old-server' },
+      ])
+    );
+    const machines = await fetchManagementControllers(SERVER);
+    expect(machines.map((machine) => [machine.id, machine.antigravityVertex])).toEqual([
       ['new', true],
       ['old-box', false],
       ['old-server', null],

@@ -29,6 +29,7 @@ from switch_core.observability.catalogue import HTTP_REQUESTS
 from switch_core.observability.http import GATEWAY_UI_ROUTE, MetricsMiddleware
 from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS
+from switch_core.skill_storage import SkillStorageSettings
 from switch_core.trust.client import NullTrustClient
 from tests.db_buffer import QuietRooms
 
@@ -187,6 +188,7 @@ def _agent_bridge_app(gateway_ui: GatewayUi | None) -> FastAPI:
         request_max_bytes = 4 * 1024 * 1024
         upload_max_bytes = 64 * 1024 * 1024
         skill_limits = DEFAULT_SKILL_LIMITS
+        skill_storage_settings = SkillStorageSettings()
         feature_flags: dict[str, bool] = {}
         keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
         oauth_issuer_url = None

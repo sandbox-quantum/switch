@@ -177,9 +177,32 @@ export const REFUSAL_TEXT: Record<CloudUpdateRefusal, string | null> = {
 /** What a failure to reach the server at all says: never the error itself. */
 export const UNREACHABLE_TEXT = "Couldn't reach Switch to start the update. Try again in a moment.";
 
-/** A release as the person reads it. */
-export function releaseName(release: string | null): string {
-  return release ?? 'an older version';
+/**
+ * How an up-to-date device's version reads beside it: "Up to date" by a
+ * release name, "Latest" in place of one Switch has no name for.
+ */
+export function upToDateText(current: string | null): string {
+  return current === null ? 'Latest' : 'Up to date';
+}
+
+/** An update on offer, by the release it moves to where Switch has a name for it. */
+export function updateAvailableText(target: string | null): string {
+  return target === null ? 'Update available' : `Update available (${target})`;
+}
+
+/** What a version line says when Switch can't tell how a nameless version stands. */
+export const UNKNOWN_VERSION = 'Unknown';
+
+/**
+ * A cloud device's version in a word, where there is room for no more (the
+ * Software card): its release name, else whether it is on the latest or has
+ * an update offered, else "Unknown" (the list doesn't say which).
+ */
+export function versionName(version: CloudVersion): string {
+  if (version.current !== null) return version.current;
+  if (version.up_to_date) return upToDateText(null);
+  if (version.update_available) return updateAvailableText(null);
+  return UNKNOWN_VERSION;
 }
 
 /** The update has not finished, one way or the other: the list is read more often. */
@@ -237,14 +260,13 @@ export function failedReason(error: string | null, wasAsleep: boolean): FailedRe
 
 /** What the card says of an update that didn't finish, `current` the version it runs. */
 export function failedText(reason: FailedReason, current: string | null): string {
-  const version = releaseName(current);
   switch (reason) {
     case 'back':
-      return `The update didn't finish. Your cloud device is back on ${version} and your agents are running.`;
+      return `The update didn't finish. Your cloud device is back on ${current ?? 'its previous version'} and your agents are running.`;
     case 'unchanged':
-      return `The update didn't finish. Nothing changed: your cloud device is still on ${version}.`;
+      return `The update didn't finish. Nothing changed: your cloud device is still on ${current ?? 'the same version'}.`;
     case 'unchanged_asleep':
-      return `The update didn't finish. Nothing changed: your cloud device is still on ${version} and wakes on it next time.`;
+      return `The update didn't finish. Nothing changed: your cloud device is still on ${current ?? 'the same version'} and wakes on it next time.`;
     case 'not_started':
       return "The update didn't start. Nothing changed on your cloud device.";
     case 'stopped':

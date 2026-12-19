@@ -92,37 +92,126 @@ const section = () => screen.getByTestId('cloud-update');
 describe('the version line', () => {
   it('says up to date, with nothing to press', () => {
     show(version({ current: '0.4.0', target: null, up_to_date: true, update_available: false }));
-    expect(section()).toHaveTextContent('Version 0.4.0 · Up to date');
+    expect(section()).toHaveTextContent('Version: 0.4.0 · Up to date');
     expect(screen.queryByRole('button')).toBeNull();
   });
 
   it('offers Update now to the owner once a newer version is out', () => {
     show(version());
-    expect(section()).toHaveTextContent('Version 0.3.0 · 0.4.0 is available');
+    expect(section()).toHaveTextContent('Version: 0.3.0 · Update available (0.4.0)');
     expect(button('Update now')).toBeEnabled();
   });
 
   it('shows what is available, without a button, to someone who may not update it', () => {
     show(version({ can_update: false }));
-    expect(section()).toHaveTextContent('Version 0.3.0 · 0.4.0 is available');
+    expect(section()).toHaveTextContent('Version: 0.3.0 · Update available (0.4.0)');
     expect(screen.queryByRole('button')).toBeNull();
   });
 
   it('shows what is available, without a button, before the update is offered', () => {
     show(version({ update_available: false, can_update: false }));
-    expect(section()).toHaveTextContent('Version 0.3.0 · 0.4.0 is available');
+    expect(section()).toHaveTextContent('Version: 0.3.0 · Update available (0.4.0)');
     expect(screen.queryByRole('button')).toBeNull();
   });
 
   it('says an update is on hold while the rollout is paused or stopped', () => {
     show(version({ on_hold: true, update_available: false, can_update: false }));
-    expect(section()).toHaveTextContent('Version 0.3.0 · An update is on hold');
+    expect(section()).toHaveTextContent('Version: 0.3.0 · An update is on hold');
     expect(screen.queryByRole('button')).toBeNull();
   });
 
-  it('calls a version it has no name for an older one, never a digest', () => {
+  it('names the newer version where Switch has a name for it', () => {
     show(version({ current: null }));
-    expect(section()).toHaveTextContent('Version: an older version · 0.4.0 is available');
+    expect(section()).toHaveTextContent(/^Version: Update available \(0\.4\.0\)Update now$/);
+    expect(button('Update now')).toBeEnabled();
+  });
+});
+
+describe('a version Switch has no name for', () => {
+  const lineText = () => section().textContent;
+
+  it('says Latest on the newest version, and nothing more', () => {
+    show(version({ current: null, target: null, up_to_date: true, update_available: false }));
+    expect(lineText()).toBe('Version: Latest');
+    expect(section()).not.toHaveTextContent('Up to date');
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('says Update available, once, with Update now, when a newer version is out', () => {
+    show(version({ current: null, target: null }));
+    expect(lineText()).toBe('Version: Update availableUpdate now');
+    expect(button('Update now')).toBeEnabled();
+  });
+
+  it('asks to update without naming a target it has no name for', async () => {
+    show(version({ current: null, target: null }));
+    fireEvent.click(button('Update now'));
+    expect(await screen.findByText('Update your cloud device?')).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent('older version');
+    expect(document.body).not.toHaveTextContent('Update to');
+  });
+
+  it('names the version it runs, with the newer one unnamed', () => {
+    show(version({ current: '0.3.0', target: null }));
+    expect(section()).toHaveTextContent('Version: 0.3.0 · Update available');
+    expect(section()).not.toHaveTextContent('(');
+  });
+
+  it('says Unknown where the list says neither', () => {
+    show(version({ current: null, target: null, up_to_date: false, update_available: false }));
+    expect(lineText()).toBe('Version: Unknown');
+  });
+
+  it('follows an update without naming either version', () => {
+    show(updating('starting', { current: null, target: null }));
+    expect(section()).toHaveTextContent('Updating');
+    expect(section()).toHaveTextContent('Starting on the new version');
+    expect(section()).not.toHaveTextContent('Updating to');
+  });
+
+  it('says Latest once done, with a toast that names no version', () => {
+    const { rerender, notify } = show(updating('starting', { current: null, target: null }));
+    rerender(
+      updating('done', { current: null, target: null, up_to_date: true, update_available: false })
+    );
+    expect(lineText()).toBe('Version: Latest');
+    expect(notify).toHaveBeenCalledWith('Your cloud device is updated.');
+  });
+
+  it('says a failed update left it on the same version', () => {
+    show(updating('failed', { current: null, target: null }, { error: 'update_failed' }));
+    expect(section()).toHaveTextContent('Version: Update available');
+    expect(section()).toHaveTextContent(
+      "The update didn't finish. Nothing changed: your cloud device is still on the same version."
+    );
+  });
+
+  it('says a version that did not start leaves it on its current one', () => {
+    show(
+      updating(
+        'failed',
+        { current: null, held_back: true, update_available: false, can_update: false },
+        { error: 'start_failed' }
+      )
+    );
+    expect(lineText()).toBe(
+      "This version didn't start on your cloud device, so it's staying on its current version. It will update once a fixed version is out."
+    );
+  });
+
+  it('tells an asleep device it moves, and wakes on the new version', () => {
+    const { rerender } = show(updating('waiting', { current: null, target: null }), {
+      sleeping: true,
+    });
+    expect(section()).toHaveTextContent(/^Updating while it sleeps…$/);
+    rerender(
+      updating(
+        'ready_on_wake',
+        { current: null, target: null, update_available: false, can_update: false },
+        { was_asleep: true }
+      )
+    );
+    expect(section()).toHaveTextContent(/^Ready: it wakes on the new version next time\.$/);
   });
 });
 
@@ -349,10 +438,10 @@ describe('waiting and progress', () => {
         update_available: false,
       })
     );
-    expect(section()).toHaveTextContent('Version 0.4.0 · Up to date');
+    expect(section()).toHaveTextContent('Version: 0.4.0 · Up to date');
     expect(notify).toHaveBeenCalledWith('Your cloud device is on 0.4.0.');
     act(() => vi.advanceTimersByTime(DONE_SHOWN_MS));
-    expect(section()).toHaveTextContent('Version 0.4.0 · Up to date');
+    expect(section()).toHaveTextContent('Version: 0.4.0 · Up to date');
   });
 });
 

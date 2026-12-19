@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, statfs } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
-import { sharedConfigSchema } from '@switch-console/agent-providers';
+import { sharedConfigSchema, sweepSessionSecrets } from '@switch-console/agent-providers';
 import type { KeptLoginProvider } from '@switch-console/plugins/browser-sign-in';
 import { relayCredentialsBody, writeAtomic } from '../runtime';
 import type { AgentObservation, AgentRunner } from '../runtime';
@@ -141,6 +141,8 @@ export class Launcher {
   private operatorSeen = new Set<string>();
   readonly bootId = randomBytes(16).toString('hex');
   private closed = false;
+  /** The first launch's sweep of earlier sessions' secret files. */
+  private swept: Promise<void> | undefined;
 
   constructor(private readonly deps: LauncherDeps) {
     this.runner = deps.runner(this.markers, (agentId, pid, key) => {
@@ -343,7 +345,7 @@ export class Launcher {
           this.launches.set(order.agentId, order.launchId);
           const path = this.deps.credentialsPath(order.agentId);
           await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-          // The relay fields only. Logins reach hosts through the credential
+          // The relay fields and controller only. Logins reach hosts through the credential
           // gateway, whose token comes in the start environment, never through here.
           await writeAtomic(
             path,
@@ -352,8 +354,18 @@ export class Launcher {
               token: order.credentials.token,
               hub: order.credentials.hub,
               providerLogin: null,
+              ...(order.credentials.controllerId
+                ? { controllerId: order.credentials.controllerId }
+                : {}),
             })
           );
+          // This launcher started with the container, and every session with it: none is live yet.
+          const controllerId = order.credentials.controllerId;
+          if (controllerId)
+            this.swept ??= sweepSessionSecrets(controllerId, []).catch(() =>
+              this.deps.log('secrets_sweep_failed', {})
+            );
+          await this.swept;
           await this.runner.launch(order.agentId, template.data, {
             isolation: 'isolated',
             restart: order.restart,

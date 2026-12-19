@@ -78,18 +78,48 @@ function flagValue(arg: string, flag: string): string | null {
   return null;
 }
 
+/** A tool's commands as a sentence lists them: its listed ones, or its first words. */
+function commandList(tool: CliTool): string {
+  return tool.commands === null
+    ? tool.allow.join(', ')
+    : tool.commands.map((words) => words.join(' ')).join(', ');
+}
+
+/**
+ * Holds a command to the tool's listed commands: it begins with one of them,
+ * word for word, and what follows starts with an option. A tool that reads
+ * its command from every word before the first option (`sf data query`,
+ * `sf data delete record`) would otherwise take a further word as another
+ * command.
+ */
+function checkListedCommand(tool: CliTool, commands: string[][], list: string[]): void {
+  const begun = commands
+    .filter((words) => words.every((word, n) => list[n] === word))
+    .sort((left, right) => right.length - left.length)[0];
+  const next = begun === undefined ? undefined : list[begun.length];
+  if (begun === undefined || (next !== undefined && !next.startsWith('-'))) {
+    const firstOption = list.findIndex((arg) => arg.startsWith('-'));
+    const words = firstOption === -1 ? list : list.slice(0, firstOption);
+    throw new CommandRefused(
+      `\`${tool.binary} ${words.join(' ')}\` is not available here. A command is one of: ` +
+        `${commandList(tool)}; each followed only by its options.`
+    );
+  }
+}
+
 /**
  * `args` checked against the tool's catalog entry, without touching the
- * filesystem: the first argument allowed, no denied command or flag, short
- * options never combined (so a path flag cannot hide in a cluster), and every
- * path flag's value found.
+ * filesystem: the first argument allowed, the command one of the listed ones
+ * where the entry lists them, no denied command or flag, short options never
+ * combined (so a path flag cannot hide in a cluster), and every path flag's
+ * value found.
  */
 export function checkCommand(tool: CliTool, args: unknown): CheckedCommand {
   if (!Array.isArray(args) || args.some((arg) => typeof arg !== 'string'))
     throw new CommandRefused('`args` must be a list of strings, one per argument.');
   const list = args as string[];
   if (list.length === 0)
-    throw new CommandRefused(`Give a command: one of ${tool.allow.join(', ')}.`);
+    throw new CommandRefused(`Give a command: one of ${commandList(tool)}.`);
   if (list.length > MAX_ARGUMENTS)
     throw new CommandRefused(`A command may have at most ${MAX_ARGUMENTS} arguments.`);
   for (const arg of list) {
@@ -102,6 +132,7 @@ export function checkCommand(tool: CliTool, args: unknown): CheckedCommand {
     throw new CommandRefused(
       `\`${tool.binary} ${command}\` is not available here. The first argument is one of: ${tool.allow.join(', ')}.`
     );
+  if (tool.commands !== null) checkListedCommand(tool, tool.commands, list);
   const deniedFlags = tool.deny.filter((entry) => entry.startsWith('-'));
   const pathFlags = Object.entries(tool.path_flags);
   const paths: PathArgument[] = [];
@@ -434,7 +465,8 @@ class CliRunner {
   }
 
   definition(): ToolDefinition {
-    const { binary, allow } = this.tool;
+    const { binary, allow, commands } = this.tool;
+    const example = commands === null ? [allow[0]] : commands[0];
     const writes = Object.entries(this.tool.path_flags)
       .filter(([, direction]) => direction === 'write')
       .map(([flag]) => `\`${flag}\``);
@@ -442,8 +474,11 @@ class CliRunner {
       name: binary,
       description:
         `Runs \`${binary}\`, ${this.service}'s command-line tool, as the agent's owner, with the ` +
-        `arguments given, one per item and never through a shell. The first argument is one of: ` +
-        `${allow.join(', ')}. Files read or written must be inside the session's folder` +
+        `arguments given, one per item and never through a shell. ` +
+        (commands === null
+          ? `The first argument is one of: ${allow.join(', ')}. `
+          : `A command is one of: ${commandList(this.tool)}; each followed only by its options. `) +
+        `Files read or written must be inside the session's folder` +
         (writes.length ? ` (write them with ${writes.join(' or ')})` : '') +
         `. Output longer than ${this.tool.output_cap_bytes} bytes is saved to a file, whose ` +
         `path is returned.`,
@@ -453,7 +488,7 @@ class CliRunner {
           args: {
             type: 'array',
             items: { type: 'string' },
-            description: `The command line after \`${binary}\`, e.g. ["${allow[0]}", "--help"].`,
+            description: `The command line after \`${binary}\`, e.g. ${JSON.stringify([...example, '--help'])}.`,
           },
         },
         required: ['args'],

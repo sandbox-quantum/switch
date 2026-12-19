@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import math
 import sys
+import traceback
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -52,6 +53,7 @@ from switch_core.bridges.collaboration.models import (
     InboundMessageEdited,
     InboundPostRefused,
     InboundReaction,
+    InboundSecretAnswer,
     InboundUserJoin,
     InboundUserLeave,
     KnownUserLabel,
@@ -59,6 +61,7 @@ from switch_core.bridges.collaboration.models import (
     PendingFile,
     PrivateNoticeDelivery,
     RetireOutcome,
+    SecretForm,
     WebhookDeliveryUnsupported,
 )
 from switch_core.bridges.collaboration.session.renderers import (
@@ -124,6 +127,22 @@ class AgentIdentity:
     name: str
     description: str
     display_name: str | None
+
+
+def failure_without_message(error: BaseException) -> str:
+    """An exception's type and where it was raised, without its message.
+
+    Logged for a press or an account command that failed. Its message is left
+    out because it can carry what the person sent: a link code, a prompt's
+    token, or a database error quoting either as a bound parameter.
+    """
+    # Where each frame is, not its source line, which a test (or a line that
+    # builds a message) could quote the value in.
+    frames = " <- ".join(
+        f"{frame.filename}:{frame.lineno} in {frame.name}"
+        for frame in reversed(traceback.extract_tb(error.__traceback__))
+    )
+    return f"{type(error).__name__} at {frames}"
 
 
 def agent_identity(agent: Agent) -> AgentIdentity:
@@ -223,6 +242,13 @@ class TurnActivity:
     # without this a status reads as running the very thing it is waiting to
     # be allowed to run.
     awaiting: Literal["approval", "answer"] | None = None
+    # The turn's settled calls in the order they finished, by item id, for a
+    # card that lists what is done. Empty where nobody tracked it, and the
+    # items' own order stands.
+    finished_order: tuple[str, ...] = ()
+    # How long each tool call has run, or ran, by item id, measured when this
+    # was drawn. Empty where nobody measured.
+    step_seconds: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -768,6 +794,12 @@ class PlatformAdapter(ABC):
     #: implements `remove_publication` and the two marks.
     removes_finished_status: ClassVar[bool] = False
 
+    #: The least time between two redraws of a turn's status on an agent's
+    #: post, or None for no spacing. A redraw that would come sooner waits,
+    #: unless more is at work than at the last one (`at_work`). Only where
+    #: `draws_status_on_posts`.
+    status_spacing_seconds: ClassVar[float | None] = None
+
     #: Where `removes_finished_status`, whether a turn that was stopped keeps
     #: its status, as a failed one does, rather than coming down with a
     #: "stopped" mark. True where the status saying the turn was interrupted,
@@ -1034,6 +1066,11 @@ class PlatformAdapter(ABC):
         self._on_interaction: Callable[[InboundInteraction], Awaitable[None]] | None = (
             None
         )
+        # Set by set_secret_answer_handler: a submitted `SecretForm`. Only a
+        # platform that `opens_secret_forms` calls it.
+        self._on_secret_answer: (
+            Callable[[InboundSecretAnswer], Awaitable[None]] | None
+        ) = None
         # Set by set_activity_resolver. Asked what turn is being shown in the
         # message at (channel, reference), for a platform that offers a reader
         # the activity behind a status rather than printing it. None is the
@@ -1675,6 +1712,21 @@ class PlatformAdapter(ABC):
         `admin_card` to draw them says so."""
         return False
 
+    def opens_secret_forms(self) -> bool:
+        """Whether an agent's secret request notice gets an Answer button
+        here, whose press opens `open_secret_form`: a native form the value
+        is typed into. Elsewhere the owner answers in Switch Console only."""
+        return False
+
+    async def open_secret_form(
+        self, interaction: InboundInteraction, form: SecretForm
+    ) -> None:
+        """Open `form` for whoever made the press `interaction`, as the
+        answer to that press. Its submission comes back through
+        `set_secret_answer_handler`. Only a platform that `opens_secret_forms`
+        is asked."""
+        raise NotImplementedError(f"{self.platform_name} opens no forms")
+
     async def update_admin_card(
         self,
         channel_id: str,
@@ -2021,6 +2073,11 @@ class PlatformAdapter(ABC):
         raise NotImplementedError(
             f"{self.platform_name} does not draw a turn's status on an agent's post"
         )
+
+    def at_work(self, activity: TurnActivity) -> tuple[int, bool]:
+        """How many tasks a turn has at work, and whether one of them is in
+        the foreground, for `status_spacing_seconds`."""
+        return (0, False)
 
     async def show_status_on_post(
         self, channel_id: str, message_ref: str, activity: TurnActivity | None
@@ -3180,6 +3237,12 @@ class PlatformAdapter(ABC):
         platforms with interactive message controls ever call it, and an adapter
         that never does needs no change to go on working."""
         self._on_interaction = handler
+
+    def set_secret_answer_handler(
+        self, handler: Callable[[InboundSecretAnswer], Awaitable[None]]
+    ) -> None:
+        """Install the callback for a submitted `SecretForm`."""
+        self._on_secret_answer = handler
 
     def set_user_left_handler(
         self, handler: Callable[[InboundUserLeave], Awaitable[None]]

@@ -1,5 +1,6 @@
 import "@switch-console/chat-ui/theme.css";
 import type { ManagedAgentDefinition, ManagedAgentView } from "@switch-console/chat-ui/client/agents-client";
+import { cantStartLine } from "@switch-console/chat-ui/model/agent-start-failure";
 import {
   AdvancedConfigDisclosure,
   summariseValues,
@@ -16,7 +17,9 @@ import {
   advancedConfigOf,
 } from "@switch-console/chat-ui/components/new-agent-dialog";
 import { AgentAvatar } from "@switch-console/chat-ui/host";
+import { unlistedModelsNote } from "@switch-console/chat-ui/model/box-model-logins";
 import { failureText } from "@switch-console/chat-ui/model/failures";
+import { isModelProvider } from "@switch-console/chat-ui/model/model-key-login";
 import { Badge } from "@switch-console/chat-ui/primitives/badge";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import {
@@ -52,6 +55,7 @@ import { agentsClient } from "../../data/useManagedAgent";
 import AgentAddressingSetting from "../agents/AgentAddressingSetting";
 import AgentConnectorsTab from "../agents/AgentConnectorsTab";
 import { providerReport, useOwnDevices } from "../ai-providers/DeviceProviders";
+import { ProviderIcon } from "../get-started/ProviderIcon";
 
 const serverId = "web";
 
@@ -205,7 +209,7 @@ export function AgentSettingsView({
   managedAgent,
   runForOwner,
   onManagedChanged,
-  onMove,
+  onChangePlacement,
 }: {
   agentId: string;
   /** The definition Switch runs it with, when the person owns it and Switch runs it; null otherwise. */
@@ -214,8 +218,8 @@ export function AgentSettingsView({
    * admin sees it among the workspace's managed agents; null otherwise. */
   runForOwner: WorkspaceManagedAgent | null;
   onManagedChanged: () => Promise<unknown>;
-  /** Opens the move dialog; null where the agent cannot be moved from here. */
-  onMove: (() => void) | null;
+  /** Opens the device and AI provider wizard; null where neither can be changed from here. */
+  onChangePlacement: (() => void) | null;
 }) {
   const agentQuery = useQuery({
     queryKey: ["agent-settings", agentId],
@@ -226,6 +230,13 @@ export function AgentSettingsView({
     },
   });
   const agent = agentQuery.data;
+  // What the agent's machine last reported (why it can't start, say) may have
+  // changed since the page holding it loaded: a link from the agent's own
+  // "can't start" message lands here without reloading it.
+  useEffect(() => {
+    void onManagedChanged();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per agent opened
+  }, [agentId]);
 
   if (agentQuery.isPending) return <PageMessage>Loading…</PageMessage>;
   if (!agent)
@@ -242,7 +253,7 @@ export function AgentSettingsView({
       runForOwner={runForOwner}
       refetchAgent={agentQuery.refetch}
       onManagedChanged={onManagedChanged}
-      onMove={onMove}
+      onChangePlacement={onChangePlacement}
     />
   );
 }
@@ -253,14 +264,14 @@ function AgentSettings({
   runForOwner,
   refetchAgent,
   onManagedChanged,
-  onMove,
+  onChangePlacement,
 }: {
   agent: AgentDetail;
   managed: ManagedAgentView | null;
   runForOwner: WorkspaceManagedAgent | null;
   refetchAgent: () => Promise<unknown>;
   onManagedChanged: () => Promise<unknown>;
-  onMove: (() => void) | null;
+  onChangePlacement: (() => void) | null;
 }) {
   const navigate = useNavigate();
   const { capabilities, user } = useAuth();
@@ -377,7 +388,10 @@ function AgentSettings({
           warning: true,
         }
       : {
-          text: `Couldn't read ${deviceLabel ?? "its device"}'s models, so this isn't checked. You can enter a model alias or ID.`,
+          text: unlistedModelsNote(
+            deviceLabel ?? "its device",
+            reported?.boxModelLogin && isModelProvider(reported.boxModelLogin) ? reported.boxModelLogin : null,
+          ),
           warning: false,
         };
 
@@ -398,6 +412,7 @@ function AgentSettings({
           )
         }
         error={error}
+        notice={managed ? cantStartLine(managed.desired_state, managed.status) : null}
         identity={{
           avatar: canEdit ? (
             <AgentIconPicker
@@ -469,6 +484,7 @@ function AgentSettings({
             {agent.mid_turn_delivery !== undefined && (
               <MidTurnDeliverySetting
                 steer={agent.mid_turn_delivery === "steer"}
+                cannotSteer={agent.steers_mid_turn === false}
                 disabled={!canEdit || saveNow.pending}
                 onChange={(mode) =>
                   void saveNow.run(
@@ -491,7 +507,9 @@ function AgentSettings({
             cloud: onCloud,
             onDirectoryChange: (value) => setValue("directory", value),
             onIsolationChange: (value) => setValue("isolation", value),
-            onChangeDevice: onMove ?? undefined,
+            onChangePlacement: onChangePlacement ?? undefined,
+            providerName: providerName ?? undefined,
+            providerIcon: providerId ? <ProviderIcon provider={providerId} size={16} /> : undefined,
           }
         }
         advanced={

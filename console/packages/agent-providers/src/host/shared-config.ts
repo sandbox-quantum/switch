@@ -8,6 +8,7 @@ import { z } from 'zod';
 import type { CodexKeyringLogin, HttpMcpServerSpec, ProviderSessionStartInput } from '../adapter';
 import { codexSourceHome, managedCodexSandbox, prepareCodexSessionHome } from '../codex/home';
 import { providerBinary, providerRuntime, withSelfUpdateOff } from '../providers/registry';
+import { secretNameProblem } from '../sealed-secret';
 import { codexKeyringReaderEnvironment } from './agent-env';
 import { agentHasOwnUser } from './host-permissions';
 import {
@@ -192,10 +193,14 @@ export async function prepareSharedConfig(
   helpers: ServiceHelpers | null,
   vendors: Record<string, HttpMcpServerSpec>,
   redact: (secret: string) => void,
+  /** The agent's secrets delivered as environment variables. */
+  secretEnv: Record<string, string>,
   box?: SharedConfigBox
 ) {
   if (config.session.provider !== config.start.provider)
     throw new Error('Shared SDK host provider mismatch.');
+  if (!config.execution && Object.keys(secretEnv).length > 0)
+    throw new Error('A session with no execution settings is given no secrets.');
   // What the session's owner should see about its services, beyond the log.
   const notices: string[] = [];
   let agentApiUrl = process.env.SWITCH_API_ENDPOINT;
@@ -227,7 +232,15 @@ export async function prepareSharedConfig(
       execution.shellSetup,
       execution.inheritEnv
     );
-    input.env = { ...inherited, ...input.env };
+    const inheritedNames = new Set(execution.inheritEnv.map((name) => name.toUpperCase()));
+    for (const name of Object.keys(secretEnv)) {
+      const problem =
+        secretNameProblem(name) ??
+        (inheritedNames.has(name.toUpperCase()) ? 'is inherited from the host' : null);
+      if (problem)
+        throw new Error(`The secret ${name} cannot be an environment variable: it ${problem}.`);
+    }
+    input.env = { ...inherited, ...input.env, ...secretEnv };
     // Every provider gets the skills of the agent's grants as files, beside
     // its own (`sessionSkills`), read from the grants rather than saved with
     // the session, so a resume takes the grants as they are then. A skill the
@@ -434,6 +447,9 @@ export async function readSharedCredentials(config: SharedHostConfig) {
         // Set when an agent controller runs the agent host in a process of
         // its own: the hub it hears its events on instead of Switch.
         SWITCH_AGENT_HUB: z.string().min(1).optional(),
+        // Set beside the hub by a controller that opens the agent's secrets
+        // over it: the controller's own id, which its secret files are kept under.
+        SWITCH_CONTROLLER_ID: z.string().min(1).optional(),
       }),
     })
     .parse(JSON.parse(await readFile(config.execution.credentialsPath, 'utf8'))).env;

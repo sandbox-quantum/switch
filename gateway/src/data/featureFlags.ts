@@ -16,6 +16,8 @@ export const ADDITIONAL_AGENT_PROVIDERS = "additional_agent_providers";
 export const CUSTOM_CONNECTORS = "custom_connectors";
 /** The skills Library and attaching skills to agents. */
 export const SKILLS = "skills";
+/** People give their own agents secrets, sealed to the machine that runs each. */
+export const AGENT_SECRETS = "agent_secrets";
 
 const KNOWN = [
   AGENT_MANAGEMENT,
@@ -24,6 +26,7 @@ const KNOWN = [
   ADDITIONAL_AGENT_PROVIDERS,
   CUSTOM_CONNECTORS,
   SKILLS,
+  AGENT_SECRETS,
 ] as const;
 
 export type FeatureFlagKey = (typeof KNOWN)[number];

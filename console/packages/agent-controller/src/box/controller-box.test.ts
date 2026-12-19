@@ -10,6 +10,7 @@ import {
   HUB_PROTOCOL,
   modelKeyLoginCredential,
   providerRuntimeIds,
+  sealAgentSecret,
   sealProviderLogin,
 } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -276,6 +277,31 @@ describe('runController in box mode', () => {
       rmSync(liveDir, { recursive: true, force: true });
     }
   }, 20_000);
+
+  it('reports it delivers secrets, and hands its in-process hosts the agent’s opener', async () => {
+    core.setAssignment({ revision: 1, agents: [agent(1)] });
+    running = runController(boxDeps(), stop.signal);
+    await waitFor(() => runtime.launches('agent-1').length === 1, 'the agent started');
+    await waitFor(() => core.statusReports.length > 0, 'a status report');
+    expect(core.statusReports.at(-1)!.controller.features).toContain('agent.secrets');
+    const { publicKey } = JSON.parse((await secrets.get(SEALING_KEY))!) as { publicKey: string };
+    const scope = {
+      controllerId: core.controllerId,
+      agentId: 'agent-1',
+      secretId: 'secret-1',
+      name: 'EXAMPLE_API_KEY',
+      delivery: 'env' as const,
+      expiresAt: null,
+    };
+    const value = 'example-secret-value';
+    const openSecret = runtime.openStream!('agent-1').openSecret!;
+    expect(openSecret.controllerId).toBe(core.controllerId);
+    expect(await openSecret({ scope, sealed: sealAgentSecret({ publicKey, scope, value }) })).toBe(
+      value
+    );
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
 
   it('after a restart, starts its agent on the given login once a sign-in check that could not run at first succeeds', async () => {
     // The box wakes: its key is already saved, Switch already holds a login
@@ -654,6 +680,56 @@ describe('runController in box mode', () => {
     expect(await running).toBe('stopped');
   });
 
+  it('refuses to sign Antigravity out while it runs on the box’s Vertex AI login, saying where that is removed', async () => {
+    const keys = generateSealingKeyPair();
+    await secrets.set(SEALING_KEY, JSON.stringify(keys));
+    core.featureFlags = { additional_agent_providers: true };
+    core.sealedLogins.set('model:vertex', {
+      revision: 1,
+      sealed: sealProviderLogin({
+        publicKey: keys.publicKey,
+        controllerId: core.controllerId,
+        provider: 'model:vertex',
+        login: {
+          kind: 'model-key',
+          credential: modelKeyLoginCredential({
+            provider: 'vertex',
+            key: JSON.stringify({
+              type: 'service_account',
+              client_email: 'switch-test@example-project.iam.gserviceaccount.com',
+              private_key: '-----BEGIN PRIVATE KEY-----\nplaceholder\n-----END PRIVATE KEY-----\n',
+            }),
+            project: 'example-project',
+            region: 'global',
+          }),
+        },
+      }),
+    });
+    runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController(boxDeps({ checkGivenLogin: async () => 'ok' as const }), stop.signal);
+    const antigravity = () =>
+      core.statusReports.at(-1)?.providers.find((each) => each.provider === 'antigravity');
+    await waitFor(
+      () => antigravity()?.box_model_login === 'vertex',
+      'Antigravity on the box model login'
+    );
+    // An older Console offers Remove on Antigravity's row, which asks the box to sign it out.
+    modelLoginOperation('op-sign-out', 'provider.sign_out', { provider: 'antigravity' });
+    await waitFor(() => core.results.has('op-sign-out'), 'the sign-out answered');
+    expect(core.results.get('op-sign-out')).toEqual({
+      outcome: 'failed',
+      error: {
+        code: 'provider_login_missing',
+        message:
+          "Antigravity keeps no sign-in on this box: it runs on the box's Vertex AI login, which is removed under Model logins.",
+      },
+    });
+    expect(antigravity()).toMatchObject({ auth: 'ok', box_model_login: 'vertex' });
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
   it('fails the recheck of a removed box model login it cannot fetch, and moves off it once it can', async () => {
     const keys = generateSealingKeyPair();
     await secrets.set(SEALING_KEY, JSON.stringify(keys));
@@ -822,7 +898,7 @@ describe('ensureRelayCredentials in box mode', () => {
   it('says the relay changed, with a new token, when the relay moves to another port', async () => {
     const runtime = new FakeRuntime();
     const { relay, registered } = fakeRelay();
-    const deps = { runtime, relay, log: silentLogger, box: {} };
+    const deps = { runtime, relay, log: silentLogger, controllerId: 'controller-1', box: {} };
     await ensureRelayCredentials('agent-1', null, deps);
     (relay as unknown as { endpoint: string }).endpoint = 'http://127.0.0.1:50000';
     expect(await ensureRelayCredentials('agent-1', null, deps)).toBe('relay');

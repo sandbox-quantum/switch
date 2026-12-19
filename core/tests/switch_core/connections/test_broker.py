@@ -68,6 +68,8 @@ from tests.switch_core.connections.standing import (
 from tests.switch_core.connections.test_loader import (
     API_KEY_ENTRY,
     CLI_ENTRY,
+    FIELDS_CLI_ENTRY,
+    LISTED_CLI_ENTRY,
     OAUTH_ENTRY,
     _write_example,
 )
@@ -1048,6 +1050,7 @@ async def _pass_through(
     expires_in: float,
     max_lifetime: int = 3600,
     entry: str = OAUTH_ENTRY,
+    instance_url: str | None = None,
 ) -> PassThrough:
     vendor = FakeVendor()
     vendor.pass_through = True
@@ -1084,6 +1087,11 @@ async def _pass_through(
                         "access_token": "owner_access_0",
                         "expires_at": time.time() + expires_in,
                         "refresh_token": "owner_refresh_0",
+                        **(
+                            {}
+                            if instance_url is None
+                            else {"instance_url": instance_url}
+                        ),
                     }
                 )
             ),
@@ -1300,6 +1308,7 @@ class TestPassThrough:
                 "config_env": "EXCLI_CONFIG_DIR",
                 "allow": ["items", "boards"],
                 "deny": ["auth", "--profile"],
+                "commands": None,
                 "path_flags": {"--upload": "read", "--output": "write", "-o": "write"},
                 "path_args": [{"after": "+put", "direction": "read"}],
                 "output_cap_bytes": 65536,
@@ -1328,6 +1337,67 @@ class TestPassThrough:
         ]
         # The answer is JSON, as the route sends it.
         assert json.loads(json.dumps(grant)) == grant
+
+    async def test_a_tool_that_takes_fields_is_handed_the_token_with_them(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory,
+            tmp_path / "c",
+            expires_in=50 * 60,
+            entry=FIELDS_CLI_ENTRY,
+            instance_url="https://acme.my.example.test",
+        )
+        token = await _issue(
+            pt.broker, session_factory, pt.world.agent.id, service="example"
+        )
+        # As a key's fields reach a session host: the secret one apart.
+        assert json.loads(token.token) == {
+            "public": {"instance_url": "https://acme.my.example.test"},
+            "secret": {"access_token": "owner_access_0"},
+        }
+        # What is recorded is the owner's token itself.
+        [record] = await _issuances(session_factory)
+        assert record.token_sha256 == hashlib.sha256(b"owner_access_0").hexdigest()
+
+    async def test_a_sign_in_that_kept_no_instance_must_be_made_again(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=FIELDS_CLI_ENTRY
+        )
+        refused = await _refused(
+            pt.broker, session_factory, pt.world.agent.id, service="example"
+        )
+        assert refused.status_code == 409
+        assert "was connected before Switch kept what its tool needs" in refused.message
+
+    async def test_a_host_that_cannot_hold_a_tool_to_its_commands_is_refused(
+        self, session_factory, tmp_path
+    ) -> None:
+        listed = await _pass_through(
+            session_factory, tmp_path / "l", expires_in=50 * 60, entry=LISTED_CLI_ENTRY
+        )
+        with pytest.raises(ServiceError) as caught:
+            listed.broker.require_command_enforcement("example", enforces=False)
+        assert (caught.value.status_code, caught.value.code) == (403, "forbidden")
+        assert "Update Switch Console" in caught.value.message
+        listed.broker.require_command_enforcement("example", enforces=True)
+
+    async def test_a_tool_without_listed_commands_asks_nothing_of_the_host(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(
+            session_factory, tmp_path / "c", expires_in=50 * 60, entry=CLI_ENTRY
+        )
+        pt.broker.require_command_enforcement("example", enforces=False)
+
+    async def test_the_shipped_salesforce_tool_needs_a_host_that_holds_its_commands(
+        self, session_factory, tmp_path
+    ) -> None:
+        pt = await _pass_through(session_factory, tmp_path / "c", expires_in=50 * 60)
+        with pytest.raises(ServiceError, match="Update Switch Console"):
+            pt.broker.require_command_enforcement("salesforce", enforces=False)
 
     async def test_hands_out_the_owners_token_unrevocable_with_its_own_expiry(
         self, session_factory, tmp_path

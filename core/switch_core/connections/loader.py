@@ -115,6 +115,12 @@ TEMPLATE_FIELD_RE = re.compile(r"\{([^{}]*)\}")
 # What a session host puts in a template for a token that is not made of
 # fields: the whole token, as an OAuth entry's servers take it.
 TOKEN_PLACEHOLDER = "token"
+# What an oauth entry's tool may name in `env`: the access token, and the
+# customer's own origin the token answer named, for an entry that keeps one
+# (`revocation_domain`). Such an entry's token reaches the session host as
+# fields, the way a key's does, so the host puts each where `env` says.
+OAUTH_TOKEN_FIELD = "access_token"
+OAUTH_INSTANCE_FIELD = "instance_url"
 
 
 def template_fields(template: str) -> list[str]:
@@ -261,6 +267,13 @@ class OAuthClient(BaseModel):
     its type is not supported, means the vendor took the client; `invalid_client`
     means it did not.
 
+    `token_expiry`: where an access token's expiry is read. `response`, the
+    token answer's `expires_in`. `introspection`, for a vendor whose token
+    answer names none (Salesforce's opaque tokens): Core asks
+    `introspection_url` about each new token, with the client's id and
+    secret, and takes its `exp`. A token answer that does name an expiry is
+    then refused, as it is not the kind of token the entry was written for.
+
     `omit_resource`: authorization and token requests name no `resource`
     (RFC 8707), for a vendor that narrows a token to the named resource's
     own scopes and so drops a scope the identity call needs (Pendo drops
@@ -330,6 +343,7 @@ class OAuthClient(BaseModel):
     token_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
     revocation_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
     introspection_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
+    token_expiry: Literal["response", "introspection"] = "response"
     revocation_domain: str | None = Field(
         default=None, pattern=r"^[a-z0-9-]+(\.[a-z0-9-]+)+$"
     )
@@ -443,6 +457,10 @@ class OAuthClient(BaseModel):
                     "introspection_url is one URL: an entry with choices is "
                     "checked at its token endpoint"
                 )
+        if self.token_expiry == "introspection" and self.introspection_url is None:
+            raise ValueError(
+                "token_expiry: introspection asks introspection_url, which is not named"
+            )
         if (
             self.revocation_url is None
             and not self.revocation_discovered
@@ -1014,10 +1032,17 @@ class ConnectionCli(BaseModel):
 
     `name` is the tool's name in the session. The token goes only into
     `token_env` in the run's own environment (an api_key entry's fields into
-    `env`'s variables, by template); `config_env`, where the tool has
+    `env`'s variables, by template; an oauth entry may name `env` instead of
+    `token_env`, see `OAUTH_ENV_FIELDS`); `config_env`, where the tool has
     one, names a configuration folder made for the session. A command's first
     argument must be in `allow` and not in `deny`, which also names flags
-    refused anywhere in a command. `path_flags` are the flags whose value is a
+    refused anywhere in a command. `commands`, where given, are the only
+    commands that run: a command must begin with one of them, word for word,
+    and whatever follows must start with an option, so no further word can
+    turn it into another command. It is for a tool whose first word does not
+    tell a read from a delete (`sf data query`, `sf data delete`). A session
+    host that does not say it holds commands to them is refused the tool's
+    token. `path_flags` are the flags whose value is a
     local file, read or written, and `path_args` the positional arguments that
     are; the session host keeps both inside the session's folder. Output past `output_cap_bytes` goes to a file, and a run
     is stopped after `timeout_s`. A run that ends as `token_refused` says is
@@ -1036,6 +1061,15 @@ class ConnectionCli(BaseModel):
     config_env: str | None = Field(default=None, pattern=ENV_NAME_PATTERN)
     allow: list[Annotated[str, Field(pattern=COMMAND_PATTERN)]] = Field(min_length=1)
     deny: list[Annotated[str, Field(pattern=f"{COMMAND_PATTERN}|{FLAG_PATTERN}")]]
+    commands: (
+        list[
+            Annotated[
+                list[Annotated[str, Field(pattern=COMMAND_PATTERN)]],
+                Field(min_length=1, max_length=6),
+            ]
+        ]
+        | None
+    ) = Field(default=None, min_length=1, max_length=40)
     path_flags: dict[
         Annotated[str, Field(pattern=FLAG_PATTERN)], Literal["read", "write"]
     ]
@@ -1054,6 +1088,14 @@ class ConnectionCli(BaseModel):
         both = sorted(set(self.allow) & set(self.deny))
         if both:
             raise ValueError(f"commands both allowed and denied: {both}")
+        if self.commands is not None:
+            if len({tuple(command) for command in self.commands}) != len(self.commands):
+                raise ValueError("a command is listed twice")
+            first_words = {command[0] for command in self.commands}
+            if first_words != set(self.allow):
+                raise ValueError(
+                    "allow names the first word of each of commands, and no other"
+                )
         denied_paths = sorted(set(self.path_flags) & set(self.deny))
         if denied_paths:
             raise ValueError(f"path flags that are also denied: {denied_paths}")
@@ -1356,8 +1398,14 @@ class ConnectionDefinition(BaseModel):
                 raise ValueError("only the api_key adapter has key fields")
             if self.mcp is not None and any(s.headers for s in self.mcp.servers):
                 raise ValueError("only an api_key entry's MCP servers name headers")
-            if self.cli is not None and self.cli.env is not None:
-                raise ValueError("only an api_key entry's tool takes env templates")
+            if (
+                self.adapter != "oauth"
+                and self.cli is not None
+                and self.cli.env is not None
+            ):
+                raise ValueError(
+                    "only an api_key or oauth entry's tool takes env templates"
+                )
         if self.adapter not in ("oauth", "github") and self.auth.paste:
             raise ValueError(
                 "only an oauth or github entry takes a pasted credential in place "
@@ -1519,6 +1567,49 @@ class ConnectionDefinition(BaseModel):
             )
         _check_paste_headers(method, set())
 
+    def _check_oauth_tool_env(self, env: Mapping[str, str]) -> None:
+        """An oauth entry's tool that takes `env`: its templates name the
+        access token, and nothing but it and the instance the entry keeps."""
+        oauth = self.auth.oauth
+        allowed = {OAUTH_TOKEN_FIELD}
+        if oauth is not None and oauth.revocation_domain is not None:
+            allowed.add(OAUTH_INSTANCE_FIELD)
+        named = {name for value in env.values() for name in template_fields(value)}
+        unknown = sorted(named - allowed)
+        if unknown:
+            raise ValueError(
+                f"an oauth entry's tool env names {unknown}, which its token "
+                f"does not carry (it has {sorted(allowed)})"
+            )
+        if OAUTH_TOKEN_FIELD not in named:
+            raise ValueError(
+                f"an oauth entry's tool env puts {{{OAUTH_TOKEN_FIELD}}} somewhere"
+            )
+        if self.auth.paste:
+            raise ValueError(
+                "an oauth entry whose tool takes env has no pasted credential: "
+                "its token is the sign-in's, with the fields env names"
+            )
+
+    def oauth_tool_fields(self) -> frozenset[str]:
+        """The values beside the access token that an oauth entry's tool env
+        names, which its token carries as public fields; empty for an entry
+        whose token is handed out as it is."""
+        if self.adapter != "oauth" or self.cli is None or self.cli.env is None:
+            return frozenset()
+        named = {
+            name for value in self.cli.env.values() for name in template_fields(value)
+        }
+        return frozenset(named - {OAUTH_TOKEN_FIELD})
+
+    def tool_takes_fields(self) -> bool:
+        """Whether an oauth entry's token reaches the session host as fields."""
+        return (
+            self.adapter == "oauth"
+            and self.cli is not None
+            and self.cli.env is not None
+        )
+
     def _check_oauth(self) -> None:
         if self.auth.type != "oauth":
             raise ValueError("the oauth adapter signs in with OAuth")
@@ -1532,8 +1623,8 @@ class ConnectionDefinition(BaseModel):
                 "an oauth entry's tools are its MCP servers or its command-line "
                 "tool, not both"
             )
-        if self.cli is not None and self.cli.token_env is None:
-            raise ValueError("an oauth entry's tool takes its token in token_env")
+        if self.cli is not None and self.cli.env is not None:
+            self._check_oauth_tool_env(self.cli.env)
         if self.enabled:
             missing = [
                 name
