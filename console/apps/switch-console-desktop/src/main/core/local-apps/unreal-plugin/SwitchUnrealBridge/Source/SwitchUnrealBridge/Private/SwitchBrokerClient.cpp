@@ -75,6 +75,8 @@ void FSwitchBrokerClient::Stop()
         Socket.Reset();
     }
 
+    PendingFabCalls.Empty();
+
     bConnected = false;
     bConnecting = false;
 }
@@ -147,6 +149,8 @@ bool FSwitchBrokerClient::TickReconnect(float DeltaTime)
     {
         return false;
     }
+
+    TickPendingFabCalls();
 
     if (bConnected || bConnecting)
     {
@@ -280,6 +284,78 @@ void FSwitchBrokerClient::SendJson(const TSharedRef<FJsonObject>& Obj)
     }
 }
 
+void FSwitchBrokerClient::SendToolResponse(const FString& RequestId, const TSharedRef<FJsonObject>& Result)
+{
+    TSharedRef<FJsonObject> Response = MakeShared<FJsonObject>();
+    Response->SetStringField(TEXT("jsonrpc"), TEXT("2.0"));
+    Response->SetStringField(TEXT("id"), RequestId);
+    Response->SetObjectField(TEXT("result"), Result);
+    SendJson(Response);
+}
+
+void FSwitchBrokerClient::TickPendingFabCalls()
+{
+    if (PendingFabCalls.IsEmpty())
+    {
+        return;
+    }
+
+    if (!bConnected)
+    {
+        // The broker that asked is gone; its requests die with the connection.
+        PendingFabCalls.Empty();
+        return;
+    }
+
+    const double Now = FPlatformTime::Seconds();
+    for (int32 Index = PendingFabCalls.Num() - 1; Index >= 0; --Index)
+    {
+        FPendingFabCall& Pending = PendingFabCalls[Index];
+        UAsyncFunctionResultString* AsyncResult = Pending.Result.Get();
+        const bool bDone = AsyncResult && AsyncResult->bIsComplete;
+        const bool bTimedOut = !bDone && (Now - Pending.StartTime > 300.0);
+        if (!bDone && !bTimedOut)
+        {
+            continue;
+        }
+
+        // Mirrors the dispatcher's MakeOk/MakeError result shape.
+        TSharedRef<FJsonObject> Result = MakeShared<FJsonObject>();
+        if (bTimedOut)
+        {
+            Result->SetBoolField(TEXT("ok"), false);
+            Result->SetStringField(TEXT("errorCode"), TEXT("FAB_TIMEOUT"));
+            Result->SetStringField(
+                TEXT("errorMessage"), TEXT("The Fab call did not complete within 300 seconds."));
+        }
+        else if (!AsyncResult->Error.IsEmpty())
+        {
+            Result->SetBoolField(TEXT("ok"), false);
+            Result->SetStringField(TEXT("errorCode"), TEXT("FAB_ERROR"));
+            Result->SetStringField(TEXT("errorMessage"), AsyncResult->Error);
+        }
+        else
+        {
+            Result->SetBoolField(TEXT("ok"), true);
+            TSharedPtr<FJsonObject> Data;
+            TSharedRef<TJsonReader<>> ValueReader = TJsonReaderFactory<>::Create(AsyncResult->Value);
+            if (FJsonSerializer::Deserialize(ValueReader, Data) && Data.IsValid())
+            {
+                Result->SetObjectField(TEXT("data"), Data);
+            }
+            else
+            {
+                TSharedRef<FJsonObject> Fallback = MakeShared<FJsonObject>();
+                Fallback->SetStringField(TEXT("result"), AsyncResult->Value);
+                Result->SetObjectField(TEXT("data"), Fallback);
+            }
+        }
+
+        SendToolResponse(Pending.RequestId, Result);
+        PendingFabCalls.RemoveAtSwap(Index);
+    }
+}
+
 void FSwitchBrokerClient::HandleIncomingMessage(const FString& Message)
 {
     TSharedPtr<FJsonObject> Root;
@@ -317,12 +393,23 @@ void FSwitchBrokerClient::HandleIncomingMessage(const FString& Message)
                 return false;
             }
 
-            TSharedRef<FJsonObject> Result = Dispatcher->Dispatch(ParamsCopy);
-            TSharedRef<FJsonObject> Response = MakeShared<FJsonObject>();
-            Response->SetStringField(TEXT("jsonrpc"), TEXT("2.0"));
-            Response->SetStringField(TEXT("id"), RequestId);
-            Response->SetObjectField(TEXT("result"), Result);
-            SendJson(Response);
+            // Fab tools complete asynchronously on later ticks; everything
+            // else is answered synchronously by the dispatcher.
+            TSharedPtr<FJsonObject> Immediate;
+            UAsyncFunctionResultString* FabResult = Dispatcher->TryStartFabCall(ParamsCopy, Immediate);
+            if (FabResult)
+            {
+                PendingFabCalls.Add(FPendingFabCall{
+                    RequestId,
+                    TStrongObjectPtr<UAsyncFunctionResultString>(FabResult),
+                    FPlatformTime::Seconds()});
+                return false;
+            }
+
+            TSharedRef<FJsonObject> Result = Immediate.IsValid()
+                ? Immediate.ToSharedRef()
+                : Dispatcher->Dispatch(ParamsCopy);
+            SendToolResponse(RequestId, Result);
             return false;
         }));
 }

@@ -27,6 +27,7 @@ public class SwitchUnrealBridge : ModuleRules
             "ContentBrowser",
             "PythonScriptPlugin",
             "ImageWrapper",
+            "AsyncFunctionResult",
         });
     }
 }
