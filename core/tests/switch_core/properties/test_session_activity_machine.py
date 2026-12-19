@@ -19,16 +19,9 @@ def test_session_activity_publisher_preserves_invariants(
     postgres_schema: str, shard: Shard
 ) -> None:
     COVERAGE.clear()
-    current = settings()
     run_state_machine_as_test(
         machine_on(postgres_schema),
-        settings=shard.of(
-            settings(
-                current,
-                max_examples=min(10, current.max_examples),
-                stateful_step_count=min(20, current.stateful_step_count),
-            )
-        ),
+        settings=shard.of(settings()),
     )
     print(f"reached {dict(COVERAGE)}")
     shard.reached(COVERAGE, SHOULD_REACH)
@@ -43,7 +36,7 @@ def test_turn_steps_shared_marks_approval_and_restart_sequence(
     place, and restart idempotency."""
     machine = machine_on(postgres_schema)()
     try:
-        machine.start_turn(turn_id="turn-1", msg_idx=0)
+        machine.start_turn(turn_id="turn-1", msg_idx=0, queued=True)
         machine.report_tool_step(turn_id="turn-1")
         machine.start_turn(turn_id="turn-2", msg_idx=0)
         machine.posts_marks_and_db_match_model()

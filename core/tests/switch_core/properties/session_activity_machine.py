@@ -222,22 +222,53 @@ class SessionActivityMachine(RuleBasedStateMachine):
     @rule(
         turn_id=st.sampled_from(TURN_IDS),
         msg_idx=st.integers(0, len(ASKED_MESSAGES) - 1),
+        queued=st.booleans(),
     )
-    def start_turn(self, turn_id: str, msg_idx: int) -> None:
+    def start_turn(self, turn_id: str, msg_idx: int, queued: bool = False) -> None:
         if turn_id in self.turns:
             return
         event_id, post_id = ASKED_MESSAGES[msg_idx]
         already_running_on_post = bool(self._running_on_post(post_id))
+        any_running_in_session = any(t.status == "running" for t in self.turns.values())
+        expected_queued_mark = "queued" if any_running_in_session else "working"
         marks_before = len(self.platform.marks)
 
         async def _do() -> None:
+            rev = 1
+            if queued and not already_running_on_post:
+                await self.service.report_item(
+                    AGENT,
+                    SESSION,
+                    turn_id=turn_id,
+                    item_id="turn",
+                    kind="turn",
+                    revision=rev,
+                    status="queued",
+                    title="",
+                    text="",
+                    command_id=f"cmd-{turn_id}",
+                    room_id=self.bridged.room_id,
+                    thread_id=event_id,
+                    message_id=event_id,
+                    occurred_at=datetime.now(UTC),
+                    usage=[],
+                    subagent=False,
+                    delivery=None,
+                )
+                await self.platform.wait_until(
+                    lambda: any(
+                        p == post_id and m == expected_queued_mark and on is True
+                        for p, m, on in self.platform.marks[marks_before:]
+                    ),
+                )
+                rev = 2
             await self.service.report_item(
                 AGENT,
                 SESSION,
                 turn_id=turn_id,
                 item_id="turn",
                 kind="turn",
-                revision=1,
+                revision=rev,
                 status="running",
                 title="",
                 text="",
@@ -266,7 +297,7 @@ class SessionActivityMachine(RuleBasedStateMachine):
             asking_event_id=event_id,
             asking_post_id=post_id,
             status="running",
-            revision=1,
+            revision=2 if (queued and not already_running_on_post) else 1,
             post_ref=draws[0].ref,
         )
         COVERAGE["started turn"] += 1
@@ -347,6 +378,15 @@ class SessionActivityMachine(RuleBasedStateMachine):
                 lambda: (
                     self._turn_draws(turn_id)[-1].content.turn.status == outcome
                     and (
+                        outcome != "error"
+                        or any(
+                            isinstance(d.content, TurnActivity)
+                            and d.content.turn.turn_id == turn_id
+                            and d.content.error_summary
+                            for d in self.platform.drawn
+                        )
+                    )
+                    and (
                         others_still_running
                         or any(
                             p == turn.asking_post_id and on is False
@@ -361,6 +401,13 @@ class SessionActivityMachine(RuleBasedStateMachine):
         latest = self._turn_draws(turn_id)[-1]
         assert latest.ref == turn.post_ref
         assert latest.content.interrupt_turn_id is None
+        if outcome == "error":
+            assert any(
+                isinstance(d.content, TurnActivity)
+                and d.content.turn.turn_id == turn_id
+                and d.content.error_summary
+                for d in self.platform.drawn
+            )
         COVERAGE["finished turn"] += 1
         if not others_still_running:
             COVERAGE["cleared working mark"] += 1
@@ -433,6 +480,12 @@ class SessionActivityMachine(RuleBasedStateMachine):
     @rule()
     def restart_publisher(self) -> None:
         turns_with_requests = {r.turn_id for r in self.requests.values()}
+        running_turn_ids = {
+            tid for tid, t in self.turns.items() if t.status == "running"
+        }
+        running_draw_counts = {
+            tid: len(self._turn_draws(tid)) for tid in running_turn_ids
+        }
         ended_turn_ids = {
             tid
             for tid, t in self.turns.items()
@@ -444,8 +497,15 @@ class SessionActivityMachine(RuleBasedStateMachine):
             assert self.publisher is not None
             await self.publisher.stop()
             self._start_publisher()
-            # Give startup reconciliation a moment to run.
-            await asyncio.sleep(0.15)
+            if running_turn_ids:
+                await self.platform.wait_until(
+                    lambda: all(
+                        len(self._turn_draws(tid)) > running_draw_counts[tid]
+                        for tid in running_turn_ids
+                    )
+                )
+            else:
+                await asyncio.sleep(0.15)
 
         self.run(_do())
         # Ended turns must NOT be redrawn on restart.

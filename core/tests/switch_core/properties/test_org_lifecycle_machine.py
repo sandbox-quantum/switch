@@ -62,14 +62,13 @@ def test_last_admin_guards_and_member_offboarding_sequence(
         )
         machine.db_and_listings_match_model()
 
-        # Workspace admin demotion succeeds while an org_admin (bob) remains to administer ws_a1,
-        # and bob cannot be removed from ws_a1 while alice is only a member if bob is sole admin.
+        # Under real RLS, alice is the sole workspace admin of ws_a1 (bob is
+        # org_admin, not a workspace admin of ws_a1): demoting or removing alice
+        # from ws_a1 is refused with 409.
         machine.change_ws_member_role(
             actor="bob", org="org_a", ws_idx=0, subject="alice", new_role="member"
         )
-        machine.change_ws_member_role(
-            actor="bob", org="org_a", ws_idx=0, subject="alice", new_role="admin"
-        )
+        machine.remove_ws_member(actor="bob", org="org_a", ws_idx=0, subject="alice")
         machine.db_and_listings_match_model()
 
         # Re-promote alice to org_admin, demote bob to member, remove bob from ws_a1,

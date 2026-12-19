@@ -33,12 +33,11 @@ import hypothesis.strategies as st
 from fastapi import FastAPI
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.loader import CATALOG
 from switch_core.connections.sign_in_flows import SignInFlows
-from switch_core.db.engine import create_session_factory
 from switch_core.db.models import (
     Invitation,
     Organization,
@@ -70,7 +69,7 @@ from switch_core.organization_admin_notices import OrganizationAdminNotices
 from switch_core.organization_directory import LocalDirectory
 from switch_core.organization_invite_link_notices import InviteLinkJoinNotices
 from switch_core.tenant_context import tenant_scope
-from tests.conftest import empty_the_database
+from tests.conftest import restricted_role
 
 ORGS = ("org_a", "org_b")
 PEOPLE = ("alice", "bob", "carol", "dave")
@@ -116,7 +115,7 @@ class TrackedInvitation:
     maker: str
     role: str
     email: str | None
-    status: str = "pending"  # pending | accepted | revoked
+    status: str = "pending"  # pending | accepted | revoked | revoked_by_maker_demotion
 
 
 class _FakeClientLifecycle:
@@ -219,7 +218,7 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
     def __init__(self) -> None:
         super().__init__()
         self.loop = asyncio.new_event_loop()
-        self.engine = create_async_engine(self.url)
+        self._role: Any = None
         try:
             self._set_up()
         except BaseException:
@@ -227,9 +226,10 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
             raise
 
     def _set_up(self) -> None:
-        self.run(empty_the_database(self.engine))
-        self.factory = create_session_factory(self.engine)
-        self.app = _build_app(self.factory)
+        self._role = restricted_role(self.url)
+        self.rls = self.run(self._role.__aenter__())
+        self.factory = self.rls.owner
+        self.app = _build_app(self.rls.restricted)
         self.org_ids: dict[str, str] = {}
         self.ws_org: dict[str, str] = {}
         self.ws_archived: dict[str, bool] = {}
@@ -311,7 +311,9 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
 
     def _release(self) -> None:
         try:
-            self.loop.run_until_complete(self.engine.dispose())
+            if self._role is not None:
+                self.loop.run_until_complete(self._role.__aexit__(None, None, None))
+                self._role = None
         finally:
             self.loop.close()
 
@@ -325,9 +327,6 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
 
     def _ws_admins(self, ws_id: str) -> set[str]:
         return {u for u, r in self.ws_members[ws_id].items() if r == "admin"}
-
-    def _effective_ws_admins(self, ws_id: str) -> set[str]:
-        return self._ws_admins(ws_id) | self._org_admins(self.ws_org[ws_id])
 
     def _administers_ws(self, person: str, ws_id: str) -> bool:
         org = self.ws_org[ws_id]
@@ -393,7 +392,7 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
     def _revoke_invs_by_maker_in_ws(self, maker: str, ws_id: str) -> None:
         for inv in self.invitations:
             if inv.status == "pending" and inv.maker == maker and inv.ws_id == ws_id:
-                inv.status = "revoked"
+                inv.status = "revoked_by_maker_demotion"
 
     def _revoke_invs_by_maker_in_org(
         self, maker: str, org: str, *, only_non_ws_admin: bool = False
@@ -405,7 +404,7 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
                     and self.ws_members[inv.ws_id].get(maker) == "admin"
                 ):
                     continue
-                inv.status = "revoked"
+                inv.status = "revoked_by_maker_demotion"
 
     # ── Rules: Workspaces ─────────────────────────────────────────────────────
 
@@ -643,7 +642,7 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
         if (
             current == "admin"
             and new_role != "admin"
-            and len(self._effective_ws_admins(ws_id)) <= 1
+            and len(self._ws_admins(ws_id)) <= 1
         ):
             assert res.status_code == 409, res.text
             COVERAGE["refused demoting last workspace admin"] += 1
@@ -674,9 +673,12 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
         if subject not in self.ws_members[ws_id]:
             assert res.status_code == 404, res.text
             return
+        if self.org_members[org].get(subject) == "org_admin":
+            assert res.status_code == 409, res.text
+            return
         if (
             self.ws_members[ws_id][subject] == "admin"
-            and len(self._effective_ws_admins(ws_id)) <= 1
+            and len(self._ws_admins(ws_id)) <= 1
         ):
             assert res.status_code == 409, res.text
             return
@@ -756,6 +758,10 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
             assert res.status_code in (403, 404, 409, 410), res.text
             COVERAGE["refused revoked invitation"] += 1
             return
+        if inv.status == "revoked_by_maker_demotion":
+            assert res.status_code in (403, 404, 409, 410), res.text
+            COVERAGE["maker demotion revoked invitation"] += 1
+            return
         if inv.status == "accepted":
             assert res.status_code in (403, 404, 409, 410), res.text
             COVERAGE["refused reusing invitation"] += 1
@@ -763,7 +769,7 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
         # Pending invitation: check maker still administers the workspace.
         if not self._administers_ws(inv.maker, inv.ws_id):
             assert res.status_code in (403, 404, 409, 410), res.text
-            inv.status = "revoked"
+            inv.status = "revoked_by_maker_demotion"
             COVERAGE["maker demotion revoked invitation"] += 1
             return
         if inv.email is not None and inv.email != actor_email:
@@ -852,10 +858,15 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
             f"ws_members mismatch: db={actual_wss} model={self.ws_members}"
         )
 
-        # 2. Every organization always keeps at least one org_admin.
+        # 2. Every organization always keeps at least one org_admin, and every
+        # non-empty workspace keeps at least one workspace admin.
         for org in ORGS:
             admins = [u for u, r in actual_orgs[org].items() if r == "org_admin"]
             assert len(admins) >= 1, f"{org} lost its last org_admin!"
+        for ws_id, members in actual_wss.items():
+            if members:
+                ws_admins = [u for u, r in members.items() if r == "admin"]
+                assert len(ws_admins) >= 1, f"workspace {ws_id} lost its last admin!"
 
         # 3. Every workspace member belongs to that workspace's organization.
         for ws_id, members in actual_wss.items():
@@ -868,7 +879,7 @@ class OrgLifecycleMachine(RuleBasedStateMachine):
         # 4. Invitation status in DB matches model (revoked_at and uses_remaining).
         for inv in self.invitations:
             row = inv_rows[inv.inv_id]
-            if inv.status == "revoked":
+            if inv.status in ("revoked", "revoked_by_maker_demotion"):
                 assert row.revoked_at is not None, (
                     f"invitation {inv.inv_id} should be revoked in DB"
                 )
