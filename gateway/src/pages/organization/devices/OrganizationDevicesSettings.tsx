@@ -9,13 +9,13 @@ import PageBanner from "../../../components/PageBanner";
 import type { RowAction } from "../../../components/RowActionsMenu";
 import {
   type OrganizationDevices,
-  type ProviderInfo,
   fetchOrganizationDevices,
-  fetchProviders,
   providerLabel,
   removeOrganizationDevice,
   unmanageOrganizationAgent,
 } from "../../../data/management";
+import type { ProviderInfo } from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../../data/clients";
 import { type RestOf, useCloudRests, withListedRests } from "../../devices/cloudRests";
 import DeviceDetailsDialog from "../../devices/DeviceDetailsDialog";
 import DevicesTable, { type DeviceTableRow } from "../../devices/DevicesTable";
@@ -90,7 +90,7 @@ export default function OrganizationDevicesSettings({ organizationName }: { orga
   }, [load]);
 
   useEffect(() => {
-    fetchProviders().then(setProviders, (err) =>
+    managementClient.providers().then(setProviders, (err) =>
       setProvidersError(`Couldn't load the list of agent providers, so they show by id: ${errorMessage(err)}`),
     );
   }, []);

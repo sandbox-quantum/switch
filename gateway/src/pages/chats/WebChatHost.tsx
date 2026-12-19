@@ -20,7 +20,7 @@ import AgentPicture, { agentPictureSrc } from "../../components/AgentPicture";
 import { useAuth } from "../../data/AuthContext";
 import { fetchServiceConnections } from "../../data/api";
 import { agentDirectory } from "../../data/clients";
-import { agentsClient } from "../../data/useManagedAgent";
+import { managementClient } from "../../data/clients";
 import { platformLabel } from "../../theme/format";
 import { askBuddy, buddyChatPath } from "./askBuddy";
 import { useAppLogos } from "../messaging-apps/appLogos";
@@ -234,8 +234,8 @@ export default function WebChatHost({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!tenantId) return;
     let current = true;
-    agentsClient
-      .listManagedAgents()
+    managementClient
+      .managedAgents()
       .then((agents) => {
         if (current) setOwnBuddyId(findBuddy(agents)?.agent_id ?? null);
       })

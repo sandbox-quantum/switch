@@ -2,12 +2,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuth } from "../../data/AuthContext";
 import * as api from "../../data/api";
-import { roomsClient } from "../../data/clients";
 import type { LinkCode } from "../../data/api";
 import { openChannelLink } from "../../data/channelLinks";
 import { ALL_OFF, AGENT_MANAGEMENT } from "../../data/featureFlags";
 import * as hooks from "../../data/hooks";
-import { fetchManagedAgents, type ManagedAgent } from "../../data/management";
+import type { ManagedAgent } from "@switch-console/switch-client/contracts/management";
+import { managementClient, roomsClient } from "../../data/clients";
 import { GatewayRequestError } from "@switch-console/switch-client/client/browser-gateway";
 import { webChatsClient } from "../chats/webChatClient";
 import { bridgeDetail, linkedIdentity, pendingIdentity } from "../collaborations/testFixtures";
@@ -15,7 +15,10 @@ import LinkAccountDialog, { LinkAccountPanel, type LinkDialogOpen } from "./Link
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 vi.mock("../../data/hooks", () => ({ useBridgeTypes: vi.fn() }));
-vi.mock("../../data/management", () => ({ fetchManagedAgents: vi.fn() }));
+vi.mock("../../data/clients", () => ({
+  managementClient: { managedAgents: vi.fn() },
+  roomsClient: { get: vi.fn() },
+}));
 vi.mock("../../data/channelLinks", () => ({ openChannelLink: vi.fn() }));
 vi.mock("../chats/webChatClient", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../chats/webChatClient")>()),
@@ -31,7 +34,6 @@ vi.mock("../../data/api", async (importOriginal) => ({
   fetchMyIdentities: vi.fn(),
   fetchMyPendingIdentities: vi.fn(),
 }));
-vi.mock("../../data/clients", () => ({ roomsClient: { get: vi.fn() } }));
 
 /** Signed in as Ada, on a server that manages agents (and so hands switch-buddy off to messaging apps) or not. */
 function signedIn(agentManagement: boolean) {
@@ -65,7 +67,7 @@ describe("LinkAccountDialog", () => {
   beforeEach(() => {
     signedIn(false);
     vi.mocked(hooks.useBridgeTypes).mockReturnValue({ data: [], loading: false, error: null, refetch: vi.fn() });
-    vi.mocked(fetchManagedAgents).mockResolvedValue([BUDDY]);
+    vi.mocked(managementClient.managedAgents).mockResolvedValue([BUDDY]);
     vi.mocked(api.fetchMyIdentities).mockResolvedValue([]);
     vi.mocked(api.fetchMyPendingIdentities).mockResolvedValue([pendingIdentity({ id: "acct-1" })]);
     vi.mocked(api.issueLinkCode).mockResolvedValue(code);
@@ -299,7 +301,7 @@ describe("LinkAccountDialog", () => {
 
       expect(await screen.findByRole("button", { name: "Done" })).toBeTruthy();
       expect(screen.queryByRole("button", { name: /Chat with buddy/ })).toBeNull();
-      expect(fetchManagedAgents).not.toHaveBeenCalled();
+      expect(managementClient.managedAgents).not.toHaveBeenCalled();
     });
 
     it("offers the buddy's chat with the Switch app on Teams, opened as a chat", async () => {
@@ -333,15 +335,15 @@ describe("LinkAccountDialog", () => {
 
       expect(await screen.findByRole("button", { name: "Done" })).toBeTruthy();
       expect(screen.queryByRole("button", { name: /Chat with buddy/ })).toBeNull();
-      expect(fetchManagedAgents).not.toHaveBeenCalled();
+      expect(managementClient.managedAgents).not.toHaveBeenCalled();
     });
 
     it("keeps Done for someone with no switch-buddy", async () => {
-      vi.mocked(fetchManagedAgents).mockResolvedValue([]);
+      vi.mocked(managementClient.managedAgents).mockResolvedValue([]);
       open({ app, confirm: { identityId: "acct-1", username: "ada", kind: "pending" } });
 
       expect(await screen.findByRole("button", { name: "Done" })).toBeTruthy();
-      await waitFor(() => expect(fetchManagedAgents).toHaveBeenCalled());
+      await waitFor(() => expect(managementClient.managedAgents).toHaveBeenCalled());
       expect(screen.queryByRole("button", { name: /Chat with buddy/ })).toBeNull();
     });
 

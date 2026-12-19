@@ -3,7 +3,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import { userEvent } from "@testing-library/user-event";
 import { Link, RouterProvider, createMemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ManagedAgentView } from "@switch-console/chat-ui/client/agents-client";
+import type { ManagedAgent } from "@switch-console/switch-client/contracts/management";
 import type { AgentDetail } from "@switch-console/switch-client/contracts/agents";
 import type { WorkspaceManagedAgent } from "../../data/management";
 import { AgentConnectorsView, AgentSettingsView } from "./AgentSettingsView";
@@ -20,16 +20,15 @@ const agents = vi.hoisted(() => ({
   iconChoices: vi.fn(),
   delete: vi.fn(),
 }));
-vi.mock("../../data/clients", () => ({ agentDirectory: agents }));
+vi.mock("../../data/clients", () => ({ agentDirectory: agents, managementClient }));
 
-const management = vi.hoisted(() => ({ fetchProviders: vi.fn(), fetchControllers: vi.fn() }));
-vi.mock("../../data/management", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../data/management")>()),
-  ...management,
+
+const managementClient = vi.hoisted(() => ({
+  providers: vi.fn(),
+  controllers: vi.fn(),
+  managedAgent: vi.fn(),
+  updateManagedAgent: vi.fn(),
 }));
-
-const agentsClient = vi.hoisted(() => ({ getManagedAgent: vi.fn(), updateManagedAgent: vi.fn() }));
-vi.mock("../../data/useManagedAgent", () => ({ agentsClient }));
 
 const features = vi.hoisted(() => ({ value: { agent_management: true } as Record<string, boolean> }));
 vi.mock("../../data/AuthContext", () => ({
@@ -66,7 +65,7 @@ function detail(overrides: Partial<AgentDetail> = {}): AgentDetail {
   } as AgentDetail;
 }
 
-function managed(overrides: Partial<ManagedAgentView> = {}): ManagedAgentView {
+function managed(overrides: Partial<ManagedAgent> = {}): ManagedAgent {
   return {
     agent_id: "agent-1",
     name: "pm-agent",
@@ -115,7 +114,7 @@ const onManagedChanged = vi.fn();
 
 function renderSettings(
   agent: AgentDetail,
-  managedAgent: ManagedAgentView | null,
+  managedAgent: ManagedAgent | null,
   changePlacement: (() => void) | null = onChangePlacement,
   runForOwner: WorkspaceManagedAgent | null = null,
 ) {
@@ -169,10 +168,10 @@ beforeEach(() => {
   );
   features.value = { agent_management: true };
   for (const fn of Object.values(agents)) fn.mockReset().mockResolvedValue({});
-  management.fetchProviders.mockReset().mockResolvedValue(PROVIDERS);
-  management.fetchControllers.mockReset().mockResolvedValue([]);
-  agentsClient.getManagedAgent.mockReset().mockResolvedValue(managed());
-  agentsClient.updateManagedAgent.mockReset().mockResolvedValue({});
+  managementClient.providers.mockReset().mockResolvedValue(PROVIDERS);
+  managementClient.controllers.mockReset().mockResolvedValue([]);
+  managementClient.managedAgent.mockReset().mockResolvedValue(managed());
+  managementClient.updateManagedAgent.mockReset().mockResolvedValue({});
   onChangePlacement.mockReset();
   onManagedChanged.mockReset().mockResolvedValue(undefined);
 });
@@ -223,7 +222,7 @@ describe("AgentSettingsView", () => {
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() =>
-      expect(agentsClient.updateManagedAgent).toHaveBeenCalledWith("agent-1", {
+      expect(managementClient.updateManagedAgent).toHaveBeenCalledWith("agent-1", {
         definition: {
           ...managed().definition,
           instructions: "Be thorough.",
@@ -266,7 +265,7 @@ describe("AgentSettingsView", () => {
 
   it("shows Switch's refusal and saves nothing else", async () => {
     const user = userEvent.setup();
-    agentsClient.updateManagedAgent.mockRejectedValue(new Error("Claude Code is not signed in on laptop."));
+    managementClient.updateManagedAgent.mockRejectedValue(new Error("Claude Code is not signed in on laptop."));
     renderSettings(detail(), managed());
     await screen.findAllByText("Claude Code");
     await editDescription(user, "Writes specs");
@@ -315,8 +314,8 @@ describe("AgentSettingsView", () => {
 
   it("says under the model that Switch lists no models, naming the box login the agent's provider uses", async () => {
     const onCloud = managed({ controller_id: "box-1", controller_kind: "ec2", controller_name: "i-0abc" });
-    agentsClient.getManagedAgent.mockResolvedValue(onCloud);
-    management.fetchControllers.mockResolvedValue([
+    managementClient.managedAgent.mockResolvedValue(onCloud);
+    managementClient.controllers.mockResolvedValue([
       {
         id: "box-1",
         kind: "ec2",
@@ -415,7 +414,7 @@ describe("AgentSettingsView", () => {
     await user.type(screen.getByRole("textbox", { name: "Display name" }), "PM");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(agents.setDisplayName).toHaveBeenCalledWith("agent-1", "PM"));
-    expect(agentsClient.updateManagedAgent).not.toHaveBeenCalled();
+    expect(managementClient.updateManagedAgent).not.toHaveBeenCalled();
   });
 
   it("saves steering as soon as it is switched", async () => {
@@ -474,7 +473,7 @@ describe("AgentSettingsView for the platform operator and someone else's agent",
     await user.click(screen.getByRole("button", { name: "Delete agent…" }));
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(agents.delete).toHaveBeenCalledWith("agent-1"));
-    expect(agentsClient.getManagedAgent).not.toHaveBeenCalled();
+    expect(managementClient.managedAgent).not.toHaveBeenCalled();
   });
 
   it("offers a workspace admin deleting someone else's managed agent, read-only otherwise", async () => {

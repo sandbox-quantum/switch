@@ -61,7 +61,8 @@ import { useAuth } from "../../data/AuthContext";
 import { chatsScope, forgetChatsLocation, rememberChatsLocation } from "../../data/chatsLanding";
 import { linkTargetFor } from "../../data/channelLinks";
 import type { RoomsNotice } from "../rooms/roomsListPath";
-import { agentsClient, useManagedAgent, useWorkspaceManagedAgent } from "../../data/useManagedAgent";
+import { managementClient } from "../../data/clients";
+import { useManagedAgent, useWorkspaceManagedAgent } from "../../data/useManagedAgent";
 import { mayBeInAnotherWorkspace } from "../../data/workspaceLink";
 import { AgentPlacementDialog } from "./AgentPlacementDialog";
 import { NewRoomDialog } from "./NewRoomDialog";
@@ -852,7 +853,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                   setUpdating(true);
                   setToggleError(null);
                   try {
-                    await agentsClient.updateManagedAgent(agentId, {
+                    await managementClient.updateManagedAgent(agentId, {
                       desired_state:
                         managedAgent.data!.desired_state === "running" ? "stopped" : "running",
                     });

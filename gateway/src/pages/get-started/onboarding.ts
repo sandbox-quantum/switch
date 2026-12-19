@@ -11,15 +11,13 @@ import {
 import { type ProviderLogin, sealProviderLogin } from "@switch-console/chat-ui/model/seal-login";
 import {
   type CloudMachine,
-  type Controller,
-  type ManagedAgent,
-  ManagementApiError,
   type OperationOutcome,
   cloudMachineLifecycle,
-  fetchManagedAgents,
-  managementError,
   operationOutcome,
 } from "../../data/management";
+import type { Controller, ManagedAgent } from "@switch-console/switch-client/contracts/management";
+import { ManagementApiError, managementError } from "../../data/gatewayCall";
+import { managementClient } from "../../data/clients";
 import { startOverTestAccount } from "../../data/api";
 import { agentDirectory } from "../../data/clients";
 import { gatewayFetch, ServerTimeout } from "../../data/gatewayFetch";
@@ -169,7 +167,7 @@ export async function createBuddy(input: {
 }): Promise<{ agentId: string; name: string }> {
   return createBuddyShared(input.person, input.provider, input.controllerId, {
     listAgents: async () => {
-      const agents = await fetchManagedAgents();
+      const agents = await managementClient.managedAgents();
       return agents.map((agent) => ({
         agentId: agent.agent_id,
         name: agent.name,

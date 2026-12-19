@@ -44,18 +44,16 @@ import { modelKeyLoginCredential } from "@switch-console/chat-ui/model/model-key
 import { vertexLoginCredential } from "@switch-console/chat-ui/model/vertex-login";
 import { QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  type Controller,
-  type ProviderStatus,
   browserSignIn,
   cloudMachineLifecycle,
-  createOperation,
-  fetchControllers,
   fetchListedLogins,
   operationOutcome,
   removeGivenLogin,
   sendSignInCode,
   startBrowserSignIn,
 } from "../../data/management";
+import type { Controller, ProviderStatus } from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 import { absoluteTitle, formatRelative } from "../../theme/format";
 import { fetchHostedMachines, giveMachineLogin } from "../get-started/onboarding";
 import { ProviderIcon } from "../get-started/ProviderIcon";
@@ -73,7 +71,7 @@ export const REFRESH_MS = 5_000;
 export function useOwnDevices() {
   return useQuery({
     queryKey: [...PROVIDERS_KEY, "devices"],
-    queryFn: async () => (await fetchControllers()).filter((device) => device.state !== "revoked"),
+    queryFn: async () => (await managementClient.controllers()).filter((device) => device.state !== "revoked"),
     refetchInterval: REFRESH_MS,
   });
 }
@@ -366,7 +364,7 @@ export function DeviceProviders({
     queryKey: PROVIDERS_KEY,
     recheck: async (provider) =>
       (
-        await createOperation({
+        await managementClient.createOperation({
           controller_id: device.id,
           agent_id: null,
           kind: "provider.recheck",

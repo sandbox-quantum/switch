@@ -1,12 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  type CloudMachine,
-  type Controller,
-  type ManagedAgent,
-  ManagementApiError,
-  fetchControllers,
-  fetchManagedAgents,
-} from "../../data/management";
+import { type CloudMachine } from "../../data/management";
+import type { Controller, ManagedAgent } from "@switch-console/switch-client/contracts/management";
+import { ManagementApiError } from "../../data/gatewayCall";
+import { managementClient } from "../../data/clients";
 import { ensureCloudMachine, fetchHostedMachines } from "./onboarding";
 
 /** How often the device, its report and the person's agents are read again while the page is open. */
@@ -55,7 +51,7 @@ export function useCloudDevice(): {
           available: false,
           machine: null,
           controller: null,
-          agents: await fetchManagedAgents(),
+          agents: await managementClient.managedAgents(),
           boxElsewhere: hosted.box_elsewhere === true,
         });
         return;
@@ -73,7 +69,7 @@ export function useCloudDevice(): {
           ensured.current = false;
         });
       }
-      const [controllers, agents] = await Promise.all([fetchControllers(), fetchManagedAgents()]);
+      const [controllers, agents] = await Promise.all([managementClient.controllers(), managementClient.managedAgents()]);
       const controller = controllers.find((each) => each.id === machine?.controller_id) ?? null;
       setSnapshot({
         available: true,

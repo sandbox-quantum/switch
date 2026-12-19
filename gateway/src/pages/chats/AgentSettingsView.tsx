@@ -1,5 +1,5 @@
 import "@switch-console/chat-ui/theme.css";
-import type { ManagedAgentDefinition, ManagedAgentView } from "@switch-console/chat-ui/client/agents-client";
+import type { Definition, ManagedAgent } from "@switch-console/switch-client/contracts/management";
 import { cantStartLine } from "@switch-console/chat-ui/model/agent-start-failure";
 import {
   AdvancedConfigDisclosure,
@@ -39,15 +39,16 @@ import type { AgentDetail } from "@switch-console/switch-client/contracts/agents
 import { agentDirectory } from "../../data/clients";
 import {
   type WorkspaceManagedAgent,
-  fetchProviders,
   providerAutoModeUnreviewed,
   providerHasAutoMode,
 } from "../../data/management";
-import { agentsClient } from "../../data/useManagedAgent";
+import { managementClient } from "../../data/clients";
 import AgentAddressingSetting from "../agents/AgentAddressingSetting";
 import AgentConnectorsTab from "../agents/AgentConnectorsTab";
 import { providerReport, useOwnDevices } from "../ai-providers/DeviceProviders";
 import { ProviderIcon } from "../get-started/ProviderIcon";
+
+const listProviders = () => managementClient.providers();
 
 const serverId = "web";
 
@@ -70,7 +71,7 @@ type Draft = {
 type Edits = { values: Partial<Omit<Draft, "form">>; form: Record<string, FormValue> };
 const NO_EDITS: Edits = { values: {}, form: {} };
 
-function formOf(definition: ManagedAgentDefinition, fields: NewAgentAdvancedField[]): Record<string, FormValue> {
+function formOf(definition: Definition, fields: NewAgentAdvancedField[]): Record<string, FormValue> {
   const form: Record<string, FormValue> = { [MODEL_FIELD.key]: definition.model ?? "" };
   for (const field of fields) {
     const value = definition.advanced_config[field.key];
@@ -81,7 +82,7 @@ function formOf(definition: ManagedAgentDefinition, fields: NewAgentAdvancedFiel
   return form;
 }
 
-function draftOf(agent: AgentDetail, managed: ManagedAgentView | null, fields: NewAgentAdvancedField[]): Draft {
+function draftOf(agent: AgentDetail, managed: ManagedAgent | null, fields: NewAgentAdvancedField[]): Draft {
   const definition = managed?.definition;
   return {
     displayName: agent.display_name ?? "",
@@ -98,12 +99,12 @@ function draftOf(agent: AgentDetail, managed: ManagedAgentView | null, fields: N
 
 /** What changed in the definition, as the management route takes it: only the fields that did. */
 function definitionChanges(
-  definition: ManagedAgentDefinition,
+  definition: Definition,
   fields: NewAgentAdvancedField[],
   saved: Draft,
   draft: Draft,
-): Partial<ManagedAgentDefinition> {
-  const changes: Partial<ManagedAgentDefinition> = {};
+): Partial<Definition> {
+  const changes: Partial<Definition> = {};
   if (draft.instructions !== saved.instructions) changes.instructions = draft.instructions;
   if (draft.autoMode !== saved.autoMode) changes.auto_mode = draft.autoMode;
   if (draft.autoApprove !== saved.autoApprove) changes.auto_approve = draft.autoApprove;
@@ -205,7 +206,7 @@ export function AgentSettingsView({
 }: {
   agentId: string;
   /** The definition Switch runs it with, when the person owns it and Switch runs it; null otherwise. */
-  managedAgent: ManagedAgentView | null;
+  managedAgent: ManagedAgent | null;
   /** Someone else's agent Switch runs, as the platform operator or a workspace
    * admin sees it among the workspace's managed agents; null otherwise. */
   runForOwner: WorkspaceManagedAgent | null;
@@ -259,7 +260,7 @@ function AgentSettings({
   onChangePlacement,
 }: {
   agent: AgentDetail;
-  managed: ManagedAgentView | null;
+  managed: ManagedAgent | null;
   runForOwner: WorkspaceManagedAgent | null;
   refetchAgent: () => Promise<unknown>;
   onManagedChanged: () => Promise<unknown>;
@@ -269,7 +270,7 @@ function AgentSettings({
   const { capabilities, user } = useAuth();
   const canEdit = agent.can_manage;
   const providerId = managed?.definition.provider ?? runForOwner?.provider ?? null;
-  const providers = useQuery({ queryKey: ["ai-providers", "list"], queryFn: fetchProviders, enabled: providerId !== null });
+  const providers = useQuery({ queryKey: ["ai-providers", "list"], queryFn: listProviders, enabled: providerId !== null });
   const devices = useOwnDevices();
   const provider = managed ? (providers.data?.find((each) => each.id === managed.definition.provider) ?? null) : null;
   const providerFields = useMemo(() => provider?.advanced_fields ?? [], [provider]);
@@ -305,8 +306,8 @@ function AgentSettings({
     try {
       if (Object.keys(changes).length > 0) {
         // Switch takes the whole definition, so the changes go onto the one it holds now.
-        const current = await agentsClient.getManagedAgent(agent.id);
-        await agentsClient.updateManagedAgent(agent.id, { definition: { ...current.definition, ...changes } });
+        const current = await managementClient.managedAgent(agent.id);
+        await managementClient.updateManagedAgent(agent.id, { definition: { ...current.definition, ...changes } });
         done.push("its settings");
       }
       if (displayNameChanged) {

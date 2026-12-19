@@ -1,4 +1,5 @@
-import type { CloudMachine, Controller, WorkspaceDevice, WorkspaceManagedAgent } from "../../data/management";
+import type { CloudMachine, WorkspaceDevice, WorkspaceManagedAgent } from "../../data/management";
+import type { Controller } from "@switch-console/switch-client/contracts/management";
 import { answer } from "../../test/signedIn";
 
 export function device(id: string, extra: Partial<WorkspaceDevice> = {}): WorkspaceDevice {

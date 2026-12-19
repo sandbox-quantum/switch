@@ -81,6 +81,18 @@ its own cookie, from its own origins.
 `RoomGroupsClient` (`client/room-groups-client`): `list`, `create`, `update`,
 `delete`, and `assignRooms` to file many rooms at once.
 
+`ManagementClient` (`client/management-client`), agent management
+
+- `providers()`: the providers Switch runs; `controllers()`: the person's
+  machines, with what each last reported; `createEnrollmentCode`,
+  `updateController`, `revokeController`.
+- `managedAgents()`, `managedAgent(id)`, `createManagedAgent`,
+  `updateManagedAgent`; `createOperation` and `operations(controllerId)` for
+  what is sent to a machine.
+- Types in `contracts/management`; the provider support the server lists in
+  `contracts/providers`. A management route refuses with
+  `{"error": {"code", "message"}}`, so an app's `call` reads that envelope.
+
 `createRoomSettingsClient` (`client/room-settings-client`), one room's settings
 
 - The room as its settings show it (`getRoom`), with what the person may do

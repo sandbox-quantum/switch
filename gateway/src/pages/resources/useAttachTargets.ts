@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { type SkillSummary, loadAgentSkills } from "../../data/api";
-import { type ManagedAgent, fetchManagedAgents } from "../../data/management";
+import type { ManagedAgent } from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 import { formatSkillApiError } from "./skillFiles";
 import { attachBlock, outdatedControllerAttachWarning } from "./skillSharing";
 import { useSkillLimits } from "./useSkillLimits";
@@ -37,7 +38,7 @@ export function useAttachTargets(
     setLoadError(null);
     void (async () => {
       try {
-        const mine = (await fetchManagedAgents())
+        const mine = (await managementClient.managedAgents())
           .filter((agent) => agent.can_edit !== false)
           .sort((a, b) => managedAgentLabel(a).localeCompare(managedAgentLabel(b)));
         if (!current) return;

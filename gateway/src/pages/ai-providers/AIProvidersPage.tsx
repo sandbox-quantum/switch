@@ -7,10 +7,13 @@ import PageBanner from "../../components/PageBanner";
 import PageHeader from "../../components/PageHeader";
 import { useAuth } from "../../data/AuthContext";
 import { ADDITIONAL_AGENT_PROVIDERS } from "../../data/featureFlags";
-import { type CloudMachine, fetchProviders, providerLabel, providerSupport } from "../../data/management";
+import { type CloudMachine, providerLabel, providerSupport } from "../../data/management";
+import { managementClient } from "../../data/clients";
 import { fetchHostedMachines } from "../get-started/onboarding";
 import { GET_STARTED } from "../get-started/paths";
 import { DeviceProviders, PROVIDERS_KEY, deviceName, providersQueryClient, useOwnDevices } from "./DeviceProviders";
+
+const listProviders = () => managementClient.providers();
 
 const STATE: Record<string, string> = {
   online: "Online",
@@ -45,7 +48,7 @@ function AIProviders() {
   const signedInWarnings = capabilities.features[ADDITIONAL_AGENT_PROVIDERS];
   const additionalProviders = capabilities.features[ADDITIONAL_AGENT_PROVIDERS] === true;
   const devices = useOwnDevices();
-  const providers = useQuery({ queryKey: [...PROVIDERS_KEY, "list"], queryFn: fetchProviders });
+  const providers = useQuery({ queryKey: [...PROVIDERS_KEY, "list"], queryFn: listProviders });
   const hosted = useQuery({
     queryKey: [...PROVIDERS_KEY, "hosted"],
     queryFn: fetchHostedMachines,

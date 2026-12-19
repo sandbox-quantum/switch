@@ -25,27 +25,29 @@ import { agentPath } from "../../data/agentPaths";
 import { agentDirectory } from "../../data/clients";
 import {
   type CloudMachine,
-  type Controller,
-  type ManagedAgent,
   type OperationOutcome,
-  type ProviderStatus,
   type WorkspaceDevice,
   type WorkspaceManagedAgent,
-  createOperation,
   fetchCloudMachines,
-  fetchControllers,
-  fetchManagedAgents,
-  fetchProviders,
   fetchWorkspaceDevices,
   operationOutcome,
   providerLabel,
-  revokeController,
   updateCloudMachine,
 } from "../../data/management";
+import type {
+  Controller,
+  ManagedAgent,
+  ProviderStatus,
+} from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 import { PROVIDERS_KEY, REFRESH_MS, providerReport } from "../ai-providers/DeviceProviders";
 import EditMachineDialog from "../machines/EditMachineDialog";
 import { type RestOf, agentDeviceRest, withListedRests } from "./cloudRests";
 import { actualState } from "./ManagedAgentsTable";
+
+const listControllers = () => managementClient.controllers();
+const listManagedAgents = () => managementClient.managedAgents();
+const listProviders = () => managementClient.providers();
 
 const loadAvatarSettings = () => agentDirectory.avatarSettings();
 
@@ -258,7 +260,7 @@ export function useDevicesData(user: { id: string; name: string }) {
   });
   const controllers = useQuery({
     queryKey: [...PROVIDERS_KEY, "controllers"],
-    queryFn: fetchControllers,
+    queryFn: listControllers,
     refetchInterval: REFRESH_MS,
   });
   const clouds = useQuery({
@@ -268,10 +270,10 @@ export function useDevicesData(user: { id: string; name: string }) {
   });
   const ownAgents = useQuery({
     queryKey: [...PROVIDERS_KEY, "managed-agents"],
-    queryFn: fetchManagedAgents,
+    queryFn: listManagedAgents,
     refetchInterval: REFRESH_MS,
   });
-  const providers = useQuery({ queryKey: [...PROVIDERS_KEY, "catalogue"], queryFn: fetchProviders });
+  const providers = useQuery({ queryKey: [...PROVIDERS_KEY, "catalogue"], queryFn: listProviders });
   const catalogue = providers.data;
   const label = useMemo(() => (provider: string) => providerLabel(catalogue ?? [], provider), [catalogue]);
 
@@ -451,7 +453,7 @@ export function useWebDevicesHost({
         restart: async () => {
           setRestarting(machine.id);
           try {
-            const operation = await createOperation({
+            const operation = await managementClient.createOperation({
               controller_id: machine.id,
               agent_id: null,
               kind: "controller.restart",
@@ -532,7 +534,7 @@ export function useWebDevicesHost({
         onConfirm={async () => {
           if (!removing) return;
           try {
-            await revokeController(removing.detail.id);
+            await managementClient.revokeController(removing.detail.id);
           } finally {
             void refresh();
           }

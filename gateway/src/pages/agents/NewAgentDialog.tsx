@@ -36,15 +36,14 @@ import { useAuth } from "../../data/AuthContext";
 import { ADDITIONAL_AGENT_PROVIDERS } from "../../data/featureFlags";
 import {
   type CloudMachine,
-  type Controller,
-  createManagedAgent,
   fetchListedLogins,
-  fetchProviders,
   providerAutoModeUnreviewed,
   providerNewAgentAutoApprove,
   providerSupport,
   providerHasAutoMode,
 } from "../../data/management";
+import type { Controller } from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 import {
   DeviceLoginForm,
   PROVIDERS_KEY,
@@ -66,6 +65,8 @@ import { ProviderIcon } from "../get-started/ProviderIcon";
 import { WEB_SERVER_ID } from "../chats/webServer";
 import AddMachineDialog from "../machines/AddMachineDialog";
 import { useAddressingChoices } from "./addressingChoices";
+
+const listProviders = () => managementClient.providers();
 
 const loadAvatarSettings = () => agentDirectory.avatarSettings();
 const listAgentEntries = () => agentDirectory.listEntries();
@@ -236,7 +237,7 @@ function NewAgent({
     woken.current = true;
     wakeCloudMachine(cloudMachine).catch((caught: unknown) => setWakeError(caught));
   }, [cloudMachine]);
-  const providers = useQuery({ queryKey: [...PROVIDERS_KEY, "list"], queryFn: fetchProviders });
+  const providers = useQuery({ queryKey: [...PROVIDERS_KEY, "list"], queryFn: listProviders });
   const agents = useQuery({ queryKey: [...PROVIDERS_KEY, "agent-names"], queryFn: listAgentEntries });
   const avatars = useQuery({ queryKey: [...PROVIDERS_KEY, "avatars"], queryFn: loadAvatarSettings });
   const thirdParty = avatars.data?.third_party_avatars_enabled ?? null;
@@ -335,7 +336,7 @@ function NewAgent({
       );
     },
     createAgent: async (request) => {
-      const created = await createManagedAgent({
+      const created = await managementClient.createManagedAgent({
         name: request.name,
         description: request.description,
         display_name: request.displayName,

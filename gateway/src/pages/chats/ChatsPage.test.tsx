@@ -11,6 +11,8 @@ import { chatsScope, rememberChatsLocation, rememberedChatsLocation } from "../.
 import { clickOutsideDialog } from "../../test/clickOutsideDialog";
 import { servedProvider } from "../../test/servedProviders";
 import { platformLabel } from "../../theme/format";
+import type { ManagedAgent } from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 import ChatsPage from "./ChatsPage";
 import type { WebChats } from "./webChats";
 import { WEB_SERVER_ID } from "./webServer";
@@ -42,7 +44,8 @@ const rooms = vi.hoisted(() => ({
   listActive: vi.fn(),
   listWithArchived: vi.fn(async (): Promise<unknown[]> => []),
 }));
-vi.mock("../../data/clients", () => ({
+vi.mock("../../data/clients", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../data/clients")>()),
   agentDirectory: agents,
   roomsClient: {
     get: rooms.get,
@@ -63,11 +66,6 @@ vi.mock("../../data/AuthContext", () => ({
   }),
 }));
 
-const managed = vi.hoisted(() => ({ fetchManagedAgents: vi.fn(async (): Promise<unknown[]> => []) }));
-vi.mock("../../data/management", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../data/management")>()),
-  fetchManagedAgents: managed.fetchManagedAgents,
-}));
 const ready = vi.hoisted(() => ({
   value: { state: "none", provider: null } as { state: string; provider: { id: string; label: string } | null },
 }));
@@ -261,7 +259,7 @@ beforeEach(() => {
   rooms.get.mockResolvedValue(null);
   auth.canAdminTenant = false;
   ready.value = { state: "none", provider: null };
-  managed.fetchManagedAgents.mockResolvedValue([]);
+  vi.spyOn(managementClient, "managedAgents").mockResolvedValue([]);
   api.fetchBridges.mockResolvedValue([]);
   agents.listEntries.mockResolvedValue([
     agent("a1", "notes-helper", "me"),
@@ -763,6 +761,7 @@ describe("ChatsPage", () => {
     // `body` is what the person's managed agents list answers. Asking for the
     // one agent is answered as Switch answers it for an agent it does not run.
     function managementAnswers(status: number, body: unknown, hosted = { available: false, machines: [] }) {
+      vi.mocked(managementClient.managedAgents).mockRestore();
       vi.stubGlobal(
         "fetch",
         vi.fn(async (url: string) =>
@@ -909,6 +908,7 @@ describe("ChatsPage", () => {
     });
 
     function placementAnswers(hosted: { available: boolean; machines: unknown[] }) {
+      vi.mocked(managementClient.managedAgents).mockRestore();
       const controller = (id: string, name: string, providers: string[]) => ({
         id,
         kind: "console",
@@ -1129,7 +1129,7 @@ describe("switch-buddy not set up yet, in Chats → Agents", () => {
     controller_id: "c1",
     updated_at: "2026-01-01T00:00:00Z",
     definition: { provider: "claude-code" },
-  };
+  } as unknown as ManagedAgent;
   const others = () => [agent("a3", "someone-elses", "u2")];
 
   beforeEach(() => {
@@ -1177,7 +1177,7 @@ describe("switch-buddy not set up yet, in Chats → Agents", () => {
   });
 
   it("is not listed once the person has a buddy: the real one is", async () => {
-    managed.fetchManagedAgents.mockResolvedValue([buddy]);
+    vi.mocked(managementClient.managedAgents).mockResolvedValue([buddy]);
     agents.listEntries.mockResolvedValue([agent("b1", "switch-buddy-ada", "me")]);
     renderAt("/chats", storeWith([]));
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/chats/agents/b1"));
@@ -1193,11 +1193,11 @@ describe("switch-buddy not set up yet, in Chats → Agents", () => {
     expect(await screen.findByText("No agents yet.")).toBeTruthy();
     expect(screen.getByText("No agents to chat with yet.")).toBeTruthy();
     expect(screen.queryByText("Not set up")).toBeNull();
-    expect(managed.fetchManagedAgents).not.toHaveBeenCalled();
+    expect(managementClient.managedAgents).not.toHaveBeenCalled();
   });
 
   it("is not listed when the person's agents cannot be read", async () => {
-    managed.fetchManagedAgents.mockRejectedValue(new Error("Switch did not answer."));
+    vi.mocked(managementClient.managedAgents).mockRejectedValue(new Error("Switch did not answer."));
     agents.listEntries.mockResolvedValue(others());
     renderAt("/chats", storeWith([]));
     expect(await screen.findByText("No agents to chat with yet.")).toBeTruthy();
@@ -1205,7 +1205,7 @@ describe("switch-buddy not set up yet, in Chats → Agents", () => {
   });
 
   it("does not first say the list is empty while the person's agents are read", async () => {
-    managed.fetchManagedAgents.mockReturnValue(new Promise(() => {}));
+    vi.mocked(managementClient.managedAgents).mockReturnValue(new Promise(() => {}));
     agents.listEntries.mockResolvedValue(others());
     renderAt("/chats", storeWith([]));
     await waitFor(() => expect(agents.listEntries).toHaveBeenCalled());
@@ -1221,7 +1221,7 @@ describe("switch-buddy not set up yet, in Chats → Agents", () => {
     await screen.findByLabelText("switch-buddy-ada, not set up yet");
 
     // The buddy is made elsewhere (Get started): the next read of the agents lists it.
-    managed.fetchManagedAgents.mockResolvedValue([buddy]);
+    vi.mocked(managementClient.managedAgents).mockResolvedValue([buddy]);
     agents.listEntries.mockResolvedValue([...others(), agent("b1", "switch-buddy-ada", "me")]);
     await act(() => queryClient.invalidateQueries({ queryKey: ["chat-agents"] }));
 
@@ -1238,7 +1238,7 @@ describe("switch-buddy not set up yet, in Chats → Agents", () => {
     await screen.findByLabelText("switch-buddy-ada, not set up yet");
     const reads = agents.listEntries.mock.calls.length;
 
-    managed.fetchManagedAgents.mockResolvedValue([buddy]);
+    vi.mocked(managementClient.managedAgents).mockResolvedValue([buddy]);
     agents.listEntries.mockResolvedValue([...others(), agent("b1", "switch-buddy-ada", "me")]);
     act(() => store.add(WEB_SERVER_ID, chat("welcome", "b1", { lastMessage: sent(1, "01") })));
 
@@ -1251,15 +1251,15 @@ describe("switch-buddy not set up yet, in Chats → Agents", () => {
     agents.listEntries.mockResolvedValue(others());
     renderAt("/chats", storeWith([]));
     await screen.findByLabelText("switch-buddy-ada, not set up yet");
-    const reads = managed.fetchManagedAgents.mock.calls.length;
+    const reads = vi.mocked(managementClient.managedAgents).mock.calls.length;
 
-    managed.fetchManagedAgents.mockResolvedValue([buddy]);
+    vi.mocked(managementClient.managedAgents).mockResolvedValue([buddy]);
     agents.listEntries.mockResolvedValue([agent("b1", "switch-buddy-ada", "me")]);
     act(() => {
       focusManager.setFocused(false);
       focusManager.setFocused(true);
     });
-    await waitFor(() => expect(managed.fetchManagedAgents.mock.calls.length).toBeGreaterThan(reads));
+    await waitFor(() => expect(vi.mocked(managementClient.managedAgents).mock.calls.length).toBeGreaterThan(reads));
     await waitFor(() => expect(screen.queryByText("Not set up")).toBeNull());
     focusManager.setFocused(undefined);
   });

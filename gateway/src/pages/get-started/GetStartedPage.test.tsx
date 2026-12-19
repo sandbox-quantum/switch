@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { userEvent } from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CloudMachine, Controller, ManagedAgent } from "../../data/management";
+import type { CloudMachine } from "../../data/management";
+import type { Controller, ManagedAgent } from "@switch-console/switch-client/contracts/management";
 import { GET_SWITCH_CONSOLE_URL } from "../templates/OpenInConsoleDialog";
 import { report } from "../../telemetry/report";
 import { MANAGED_AGENTS_QUERY_KEY } from "./buddyPresence";
@@ -54,13 +55,16 @@ vi.mock("./useCloudDevice", async (importOriginal) => {
 });
 
 const management = vi.hoisted(() => ({
-  fetchControllers: vi.fn(),
   cloudMachineLifecycle: vi.fn(),
-  fetchProviders: vi.fn(),
   startBrowserSignIn: vi.fn(),
   browserSignIn: vi.fn(),
   sendSignInCode: vi.fn(),
 }));
+const managementClient = vi.hoisted(() => ({
+  controllers: vi.fn(),
+  providers: vi.fn(),
+}));vi.mock("../../data/clients", () => ({ managementClient }));
+
 
 /** What the server lists by default, in its order. */
 const SERVER_PROVIDERS = [
@@ -84,7 +88,7 @@ function setDevice(snapshot: CloudSnapshot | null) {
 }
 
 function setControllers(controllers: Controller[]) {
-  management.fetchControllers.mockResolvedValue(controllers);
+  managementClient.controllers.mockResolvedValue(controllers);
 }
 
 const onboarding = vi.hoisted(() => ({
@@ -227,8 +231,8 @@ beforeEach(() => {
   device.error = null;
   device.limited = false;
   device.snapshot = snapshot();
-  management.fetchControllers.mockResolvedValue([]);
-  management.fetchProviders.mockResolvedValue(SERVER_PROVIDERS);
+  managementClient.controllers.mockResolvedValue([]);
+  managementClient.providers.mockResolvedValue(SERVER_PROVIDERS);
   onboarding.welcomeChat.mockResolvedValue({ roomId: "r1", created: true });
   api.fetchAuthConfig.mockResolvedValue({ test_account_reset_enabled: false });
 });
@@ -348,7 +352,7 @@ describe("GetStartedPage", () => {
   });
 
   it("asks for a Grok or Cursor account where the server names Cursor Grok Build (grok_build)", async () => {
-    management.fetchProviders.mockResolvedValue(
+    managementClient.providers.mockResolvedValue(
       SERVER_PROVIDERS.map((provider) =>
         provider.id === "cursor"
           ? {
@@ -901,7 +905,7 @@ describe("GetStartedPage", () => {
   });
 
   it("leaves out the providers no Switch Cloud device runs, before and after it reports", async () => {
-    management.fetchProviders.mockResolvedValue([
+    managementClient.providers.mockResolvedValue([
       ...SERVER_PROVIDERS,
       servedProvider("kiro", "Kiro CLI"),
       servedProvider("deepseek-harness", "DeepSeek Harness"),
@@ -1037,7 +1041,7 @@ describe("GetStartedPage", () => {
   });
 
   it("gives Goose on Switch Cloud an Anthropic or OpenAI key with its model, for the box's gateway", async () => {
-    management.fetchProviders.mockResolvedValue([...SERVER_PROVIDERS, servedProvider("goose", "Goose")]);
+    managementClient.providers.mockResolvedValue([...SERVER_PROVIDERS, servedProvider("goose", "Goose")]);
     onboarding.giveMachineLogin.mockResolvedValue("op1");
     onboarding.loginOutcome.mockResolvedValue({ state: "pending" });
     device.snapshot = snapshot({ controller: reporting(["goose"]) });
@@ -1154,7 +1158,7 @@ describe("GetStartedPage", () => {
   }, 15000);
 
   it("signs Kiro in on a device of your own with an AWS Builder ID or a Kiro API key", async () => {
-    management.fetchProviders.mockResolvedValue([...SERVER_PROVIDERS, servedProvider("kiro", "Kiro CLI")]);
+    managementClient.providers.mockResolvedValue([...SERVER_PROVIDERS, servedProvider("kiro", "Kiro CLI")]);
     device.snapshot = snapshot({ available: false, machine: null, controller: null });
     setControllers([reporting(["kiro"])]);
     renderPage();

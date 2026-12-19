@@ -4,7 +4,8 @@
  * each provider's install and sign-in. The table says it in a line; the
  * device's details dialog says all of it.
  */
-import type { ProviderStatus, WorkspaceDevice } from "../../data/management";
+import type { WorkspaceDevice } from "../../data/management";
+import type { ProviderStatus } from "@switch-console/switch-client/contracts/management";
 import { absoluteTitle, formatRelative } from "../../theme/format";
 
 const DISCONNECT_REASON: Record<string, string> = {

@@ -15,7 +15,7 @@ import type { BridgeDetail } from "../../data/api";
 import { roomsClient } from "../../data/clients";
 import { openChannelLink } from "../../data/channelLinks";
 import { AGENT_MANAGEMENT } from "../../data/featureFlags";
-import { fetchManagedAgents } from "../../data/management";
+import { managementClient } from "../../data/clients";
 import { platformLabel } from "../../theme/format";
 import { GatewayRequestError } from "@switch-console/switch-client/client/browser-gateway";
 import { webChatsClient } from "../chats/webChatClient";
@@ -47,7 +47,7 @@ export function useBuddyInApp(app: BridgeDetail, externalUserId: string): { agen
   useEffect(() => {
     if (!wanted) return;
     let current = true;
-    fetchManagedAgents().then(
+    managementClient.managedAgents().then(
       (agents) => {
         if (current) setAgentId(findBuddy(agents)?.agent_id ?? null);
       },

@@ -5,11 +5,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuth } from "../../data/AuthContext";
 import { capabilitiesOf } from "../../data/capabilities";
 import { ALL_OFF, type FeatureFlags } from "../../data/featureFlags";
-import { type ManagedAgent, fetchManagedAgents, fetchWorkspaceDevices } from "../../data/management";
+import { fetchWorkspaceDevices } from "../../data/management";
+import type { ManagedAgent } from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 import { MANAGED_AGENTS_QUERY_KEY, buddyPresenceOf, useBuddyPending } from "./buddyPresence";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
-vi.mock("../../data/management", () => ({ fetchManagedAgents: vi.fn(), fetchWorkspaceDevices: vi.fn() }));
+vi.mock("../../data/management", () => ({ fetchWorkspaceDevices: vi.fn() }));
+vi.mock("../../data/clients", () => ({
+  managementClient: { managedAgents: vi.fn() },
+}));
 
 const OFFERED: FeatureFlags = { ...ALL_OFF, hosted_agents: true, agent_management: true };
 
@@ -67,18 +72,18 @@ function withClient() {
 
 describe("useBuddyPending", () => {
   beforeEach(() => {
-    vi.mocked(fetchManagedAgents).mockReset();
+    vi.mocked(managementClient.managedAgents).mockReset();
     signIn(OFFERED);
   });
 
   it("is loading while the person's agents are read", () => {
-    vi.mocked(fetchManagedAgents).mockReturnValue(new Promise(() => {}));
+    vi.mocked(managementClient.managedAgents).mockReturnValue(new Promise(() => {}));
     const { result } = renderHook(() => useBuddyPending(), withClient());
     expect(result.current).toEqual({ state: "loading", buddy: null, expectedName: null, error: null });
   });
 
   it("is pending, with the name the buddy will have, when they have no buddy", async () => {
-    vi.mocked(fetchManagedAgents).mockResolvedValue([agent({})]);
+    vi.mocked(managementClient.managedAgents).mockResolvedValue([agent({})]);
     const { result } = renderHook(() => useBuddyPending(), withClient());
     await waitFor(() => expect(result.current.state).toBe("pending"));
     expect(result.current).toEqual({
@@ -90,13 +95,13 @@ describe("useBuddyPending", () => {
   });
 
   it("is pending with no agents at all", async () => {
-    vi.mocked(fetchManagedAgents).mockResolvedValue([]);
+    vi.mocked(managementClient.managedAgents).mockResolvedValue([]);
     const { result } = renderHook(() => useBuddyPending(), withClient());
     await waitFor(() => expect(result.current.state).toBe("pending"));
   });
 
   it("is ready, with the buddy, when they have one", async () => {
-    vi.mocked(fetchManagedAgents).mockResolvedValue([agent({}), BUDDY]);
+    vi.mocked(managementClient.managedAgents).mockResolvedValue([agent({}), BUDDY]);
     const { result } = renderHook(() => useBuddyPending(), withClient());
     await waitFor(() => expect(result.current.state).toBe("ready"));
     expect(result.current).toEqual({ state: "ready", buddy: BUDDY, expectedName: null, error: null });
@@ -110,7 +115,7 @@ describe("useBuddyPending", () => {
     signIn(features);
     const { result } = renderHook(() => useBuddyPending(), withClient());
     expect(result.current).toEqual({ state: "unavailable", buddy: null, expectedName: null, error: null });
-    expect(fetchManagedAgents).not.toHaveBeenCalled();
+    expect(managementClient.managedAgents).not.toHaveBeenCalled();
   });
 
   it("stays pending for them when another person in the workspace has a buddy", async () => {
@@ -119,7 +124,7 @@ describe("useBuddyPending", () => {
       devices: [],
       managed_agents: [{ ...BUDDY, agent_id: "grace-buddy", name: "switch-buddy-grace", owner_id: "u2" }],
     } as unknown as Awaited<ReturnType<typeof fetchWorkspaceDevices>>);
-    vi.mocked(fetchManagedAgents).mockResolvedValue([agent({})]);
+    vi.mocked(managementClient.managedAgents).mockResolvedValue([agent({})]);
     const { result } = renderHook(() => useBuddyPending(), withClient());
     await waitFor(() => expect(result.current.state).toBe("pending"));
     expect(result.current.expectedName).toBe("switch-buddy-ada-lovelace");
@@ -127,18 +132,18 @@ describe("useBuddyPending", () => {
   });
 
   it("says why when the agents cannot be read, never claiming the buddy is missing", async () => {
-    vi.mocked(fetchManagedAgents).mockRejectedValue(new Error("Switch is down"));
+    vi.mocked(managementClient.managedAgents).mockRejectedValue(new Error("Switch is down"));
     const { result } = renderHook(() => useBuddyPending(), withClient());
     await waitFor(() => expect(result.current.state).toBe("error"));
     expect(result.current).toEqual({ state: "error", buddy: null, expectedName: null, error: "Switch is down" });
   });
 
   it("turns ready when the shared query is invalidated after the buddy is created", async () => {
-    vi.mocked(fetchManagedAgents).mockResolvedValue([]);
+    vi.mocked(managementClient.managedAgents).mockResolvedValue([]);
     const { client, wrapper } = withClient();
     const { result } = renderHook(() => useBuddyPending(), { wrapper });
     await waitFor(() => expect(result.current.state).toBe("pending"));
-    vi.mocked(fetchManagedAgents).mockResolvedValue([BUDDY]);
+    vi.mocked(managementClient.managedAgents).mockResolvedValue([BUDDY]);
     await act(() => client.invalidateQueries({ queryKey: MANAGED_AGENTS_QUERY_KEY }));
     await waitFor(() => expect(result.current.state).toBe("ready"));
   });

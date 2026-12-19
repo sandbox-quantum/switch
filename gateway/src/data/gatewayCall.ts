@@ -65,3 +65,46 @@ export async function gatewayCall(path: string, request: ChatsRequest): Promise<
   if (!res.ok) throw await failure(res);
   return res;
 }
+
+/** A refusal from a management route, with the contract's reason code. */
+export class ManagementApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ManagementApiError";
+  }
+}
+
+/** Reads the error envelope, falling back to the status line for anything else. */
+export async function managementError(res: Response): Promise<ManagementApiError> {
+  const body: unknown = await res.json().catch(() => null);
+  const error =
+    body && typeof body === "object" && "error" in body
+      ? (body as { error: unknown }).error
+      : null;
+  if (error && typeof error === "object") {
+    const { code, message } = error as { code?: unknown; message?: unknown };
+    if (typeof code === "string" && typeof message === "string")
+      return new ManagementApiError(res.status, code, message);
+  }
+  return new ManagementApiError(res.status, "http_error", `${res.status} ${res.statusText}`);
+}
+
+/**
+ * The `call` the library's `ManagementClient` takes: a gateway route through
+ * `gatewayFetch`, throwing a `ManagementApiError` with the route's reason
+ * code for any refusal.
+ */
+export async function managementCall(path: string, request: ChatsRequest): Promise<Response> {
+  const json = request.body !== undefined;
+  const res = await gatewayFetch(`${GATEWAY_BASE}${path}`, {
+    method: request.method ?? "GET",
+    headers: json ? { "Content-Type": "application/json" } : undefined,
+    body: json ? JSON.stringify(request.body) : undefined,
+  });
+  if (!res.ok) throw await managementError(res);
+  return res;
+}

@@ -2,7 +2,8 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
 import { AGENT_MANAGEMENT, HOSTED_AGENTS } from "../../data/featureFlags";
-import { type CloudMachine, fetchManagedAgents } from "../../data/management";
+import { type CloudMachine } from "../../data/management";
+import { managementClient } from "../../data/clients";
 import { ensureCloudMachine, fetchHostedMachines, wakeCloudMachine, wakeOnReturn } from "./onboarding";
 import { GET_STARTED, sentKey } from "./paths";
 import { failureReason } from "../../telemetry/failure";
@@ -26,7 +27,7 @@ export function firstVisitWithoutAgents(userId: string, tenantId: string): Promi
   if (asked) return asked;
   if (localStorage.getItem(key) !== null) return Promise.resolve(false);
   const decision = (async () => {
-    const [hosted, agents] = await Promise.all([fetchHostedMachines(), fetchManagedAgents()]);
+    const [hosted, agents] = await Promise.all([fetchHostedMachines(), managementClient.managedAgents()]);
     if (!hosted.available && hosted.machines.length === 0) return false;
     localStorage.setItem(key, new Date().toISOString());
     const send = agents.length === 0;

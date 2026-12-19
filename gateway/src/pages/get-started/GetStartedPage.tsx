@@ -76,14 +76,13 @@ import { useNavigate, useSearchParams } from "react-router";
 import { fetchAuthConfig } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import {
-  type Controller,
-  type ProviderInfo,
   cloudMachineLifecycle,
-  fetchProviders,
   providerSupport,
   removeGivenLogin,
   sendSignInCode,
 } from "../../data/management";
+import type { Controller, ProviderInfo } from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 import {
   PROVIDERS_KEY,
   browserSignInHost,
@@ -262,7 +261,7 @@ export default function GetStartedPage() {
   const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
   const [providersError, setProvidersError] = useState<string | null>(null);
   useEffect(() => {
-    fetchProviders().then(setProviders, (caught: unknown) =>
+    managementClient.providers().then(setProviders, (caught: unknown) =>
       setProvidersError(message(caught, "The AI providers Switch runs could not be read.")),
     );
   }, []);

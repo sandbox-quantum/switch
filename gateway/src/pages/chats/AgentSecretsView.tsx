@@ -1,4 +1,4 @@
-import type { ManagedAgentView } from "@switch-console/chat-ui/client/agents-client";
+import type { ManagedAgent } from "@switch-console/switch-client/contracts/management";
 import { AgentSecretsTab } from "@switch-console/chat-ui/components/agent-secrets-tab";
 import type { GiveAgentSecretInput, SecretAnswerResult } from "@switch-console/chat-ui/contracts/agent-secrets";
 import { sealingKeyId } from "@switch-console/chat-ui/model/seal-login";
@@ -16,7 +16,8 @@ import {
   setAgentSecretExpiry,
   setAgentSecretNote,
 } from "../../data/api";
-import { type Controller, fetchControllers } from "../../data/management";
+import type { Controller } from "@switch-console/switch-client/contracts/management";
+import { managementClient } from "../../data/clients";
 
 const SECRETS_KEY = ["agent-secrets"];
 /** How often what the person's agents ask for and hold is read again while the section shows, as in Console. */
@@ -77,14 +78,14 @@ export function useAgentSecretRequests(watch: boolean) {
  * machine's key as Switch reports it, and give and decline, each rereading the
  * person's secrets once it settles.
  */
-export function useSecretAnswers(managedAgent: ManagedAgentView) {
+export function useSecretAnswers(managedAgent: ManagedAgent) {
   const agentId = managedAgent.agent_id;
   const name = managedAgent.display_name || managedAgent.name;
   const queryClient = useQueryClient();
   const sealingKey = useQuery({
     queryKey: [...SECRETS_KEY, "sealing-key", managedAgent.controller_id],
     queryFn: async () =>
-      sealingKeyOf((await fetchControllers()).find((each) => each.id === managedAgent.controller_id), name),
+      sealingKeyOf((await managementClient.controllers()).find((each) => each.id === managedAgent.controller_id), name),
     staleTime: 0,
   });
   const key = sealingKey.data;
@@ -154,12 +155,12 @@ export function AgentSecretsView({
   managedAgent,
   chatOf,
 }: {
-  managedAgent: ManagedAgentView;
+  managedAgent: ManagedAgent;
   chatOf: (roomId: string) => { title: string; open: () => void } | null;
 }) {
   const agentId = managedAgent.agent_id;
   const name = managedAgent.display_name || managedAgent.name;
-  const machineName = managedAgent.controller_kind === "ec2" ? "Switch Cloud" : managedAgent.controller_name;
+  const machineName = managedAgent.controller_kind === "ec2" ? "Switch Cloud" : (managedAgent.controller_name ?? null);
   const secrets = useQuery({ queryKey: SECRETS_KEY, queryFn: fetchAgentSecrets, retry: false });
   const deliveries = useQuery({
     queryKey: [...SECRETS_KEY, "deliveries"],
