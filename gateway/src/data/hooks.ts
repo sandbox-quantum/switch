@@ -6,25 +6,21 @@ import {
   type Budget,
   type CurrentTenant,
   type UsageTotal,
-  type BridgeDetail,
-  type BridgeTypeInfo,
-  type ExternalUserSummary,
-  type InstallablePlatforms,
-  type InstalledApp,
   type EcosystemGraphData,
   fetchBudgets,
   fetchCurrentTenant,
   fetchUsage,
-  fetchAllExternalUsers,
-  fetchBridges,
-  fetchMyIdentities,
-  fetchBridgeTypes,
-  fetchBridgeUsers,
-  fetchInstallablePlatforms,
-  fetchInstalledApps,
   fetchEcosystemGraph,
-  type LinkedIdentity,
 } from "./api";
+import type {
+  BridgeDetail,
+  BridgeTypeInfo,
+  ExternalUserSummary,
+  InstallablePlatforms,
+  InstalledApp,
+  LinkedIdentity,
+} from "@switch-console/switch-client/contracts/messaging";
+import { messagingClient } from "./clients";
 import type {
   DocumentSummary,
   PackageDetail,
@@ -48,6 +44,13 @@ import type { RoomGroupDetail, RoomSummary } from "@switch-console/switch-client
 import type { RoomDocument } from "@switch-console/switch-client/contracts/room-settings";
 import { roomGroupsClient, roomSettingsClient, roomsClient } from "./clients";
 import { ApiError } from "./gatewayCall";
+
+const fetchAllExternalUsers = (...args: Parameters<typeof messagingClient.allExternalUsers>) => messagingClient.allExternalUsers(...args);
+const fetchBridges = (...args: Parameters<typeof messagingClient.bridges>) => messagingClient.bridges(...args);
+const fetchMyIdentities = (...args: Parameters<typeof messagingClient.myIdentities>) => messagingClient.myIdentities(...args);
+const fetchBridgeTypes = (...args: Parameters<typeof messagingClient.bridgeTypes>) => messagingClient.bridgeTypes(...args);
+const fetchInstallablePlatforms = (...args: Parameters<typeof messagingClient.installablePlatforms>) => messagingClient.installablePlatforms(...args);
+const fetchInstalledApps = (...args: Parameters<typeof messagingClient.installedApps>) => messagingClient.installedApps(...args);
 
 const listDocuments = () => resourcesClient.documents();
 const listPackages = () => resourcesClient.packages();
@@ -153,7 +156,7 @@ export function useBridgeUsers(
   bridgeId: string | undefined,
 ): UseQueryResult<ExternalUserSummary[]> {
   const fetcher = useCallback(
-    () => (bridgeId ? fetchBridgeUsers(bridgeId) : Promise.resolve(null)),
+    () => (bridgeId ? messagingClient.bridgeUsers(bridgeId) : Promise.resolve(null)),
     [bridgeId],
   );
   return useQuery(fetcher);

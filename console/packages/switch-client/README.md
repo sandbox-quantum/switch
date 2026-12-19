@@ -8,7 +8,8 @@ calls.
 The chats, rooms, agents and apps the server answers are parsed against the
 zod contracts in `src/contracts/` before the app sees them; a reply that
 does not match is an error, not a quiet gap. The rest (agent management,
-cloud machines, templates, skills, library resources, room settings) is
+cloud machines, templates, skills, library resources, messaging apps, room
+settings) is
 typed in `src/contracts/` but not yet checked.
 
 ## Calling the gateway
@@ -126,6 +127,11 @@ request, so an app can wait longer for it.
 types, references, documents and packages (list, get, create, update,
 delete each), the rooms each is attached to (`rooms(kind, id)`), and a
 package's members. Types in `contracts/resources`.
+
+`MessagingClient` (`client/messaging-client`): the workspace's messaging
+apps (connections, their setup and restarts), linking a person's chat
+accounts, Microsoft Teams placements and its app package, and installing or
+claiming Switch's own app. Types in `contracts/messaging`.
 
 `createRoomSettingsClient` (`client/room-settings-client`), one room's settings
 

@@ -2,18 +2,19 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import TemplateRunDialog from "./TemplateRunDialog";
-import * as api from "../../data/api";
-import { templateLibrary } from "../../data/clients";
+import { templateLibrary, messagingClient } from "../../data/clients";
 import * as gatewayFetch from "../../data/gatewayFetch";
+import type { BridgeDetail } from "@switch-console/switch-client/contracts/messaging";
 
 vi.mock("../../data/api");
-vi.mock("../../data/clients", () => ({ templateLibrary: { content: vi.fn() } }));
+vi.mock("../../data/clients", () => ({
+  messagingClient: { bridges: vi.fn() }, templateLibrary: { content: vi.fn() } }));
 vi.mock("../../data/gatewayFetch");
 
 describe("TemplateRunDialog", () => {
   beforeEach(() => {
     vi.mocked(templateLibrary.content).mockResolvedValue("template: content");
-    vi.mocked(api.fetchBridges).mockResolvedValue([]);
+    vi.mocked(messagingClient.bridges).mockResolvedValue([]);
     vi.mocked(gatewayFetch.gatewayFetch).mockResolvedValue(
       new Response(
         JSON.stringify({
@@ -129,10 +130,10 @@ room:
   });
 
   it("asks a boolean as Yes or No, a messaging app from a list, and names each by its label", async () => {
-    vi.mocked(api.fetchBridges).mockResolvedValue([
+    vi.mocked(messagingClient.bridges).mockResolvedValue([
       { bridge_id: "b1", display_name: "Acme Slack", status: "active" },
       { bridge_id: "b2", display_name: "Old Teams", status: "stopped" },
-    ] as api.BridgeDetail[]);
+    ] as BridgeDetail[]);
     vi.mocked(templateLibrary.content).mockResolvedValue(`params:
   bridge:
     type: bridge

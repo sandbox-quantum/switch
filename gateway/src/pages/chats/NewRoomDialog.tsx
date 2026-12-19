@@ -16,7 +16,8 @@ import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router";
-import { type BridgeDetail, fetchBridges, fetchMyIdentities } from "../../data/api";
+import type { BridgeDetail } from "@switch-console/switch-client/contracts/messaging";
+import { messagingClient } from "../../data/clients";
 import { agentDirectory } from "../../data/clients";
 import { roomGroupsClient, roomsClient } from "../../data/clients";
 import { closeUnlessBusy } from "../../components/closeUnlessBusy";
@@ -25,6 +26,8 @@ import { accountName } from "../messaging-apps/chatAccounts";
 import { WEB_PARTICIPANT_MARKS, useWebBridgeIcons } from "./WebChatHost";
 import { callGateway, webChatsClient } from "./webChatClient";
 import { WEB_SERVER_ID } from "./webServer";
+
+const fetchMyIdentities = (...args: Parameters<typeof messagingClient.myIdentities>) => messagingClient.myIdentities(...args);
 
 const listAgentEntries = () => agentDirectory.listEntries();
 
@@ -119,7 +122,7 @@ function NewRoom({
 
   const bridges = useQuery({
     queryKey: ["new-room", "bridges"],
-    queryFn: async () => ((await fetchBridges()) ?? []).map(bridgeOf),
+    queryFn: async () => ((await messagingClient.bridges()) ?? []).map(bridgeOf),
   });
   const roster = useQuery({
     queryKey: ["workspace-members", tenantId],

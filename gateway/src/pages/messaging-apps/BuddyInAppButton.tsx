@@ -11,7 +11,7 @@ import { buddyChannelOpener } from "@switch-console/chat-ui/model/buddy-welcome-
 import { Alert, Button, Stack } from "@mui/material";
 import { useEffect, useState } from "react";
 import { useAuth } from "../../data/AuthContext";
-import type { BridgeDetail } from "../../data/api";
+import type { BridgeDetail } from "@switch-console/switch-client/contracts/messaging";
 import { roomsClient } from "../../data/clients";
 import { openChannelLink } from "../../data/channelLinks";
 import { AGENT_MANAGEMENT } from "../../data/featureFlags";

@@ -12,7 +12,7 @@ import {
 } from "@mui/material";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SCREEN_READER_ONLY } from "../../components/screenReaderOnly";
-import type { BridgeDetail, LinkCode } from "../../data/api";
+import type { BridgeDetail, LinkCode } from "@switch-console/switch-client/contracts/messaging";
 import { platformLabel } from "../../theme/format";
 import AccountSearch from "./AccountSearch";
 import BuddyInAppButton, { useBuddyInApp } from "./BuddyInAppButton";

@@ -10,7 +10,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useEffect } from "react";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import { fetchBridges } from "../../data/api";
+import { messagingClient } from "../../data/clients";
 import { agentDirectory } from "../../data/clients";
 import { roomsClient } from "../../data/clients";
 import { useBuddyPending, useOwnManagedAgents } from "../get-started/buddyPresence";
@@ -20,6 +20,8 @@ import { askBuddy, buddyChatPath } from "../chats/askBuddy";
 import { warn } from "../chats/webChatClient";
 import type { WebChats } from "../chats/webChats";
 import { report } from "../../telemetry/report";
+
+const fetchBridges = (...args: Parameters<typeof messagingClient.bridges>) => messagingClient.bridges(...args);
 
 const listAgentEntries = () => agentDirectory.listEntries();
 

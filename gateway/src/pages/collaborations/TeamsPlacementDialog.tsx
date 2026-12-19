@@ -16,15 +16,8 @@ import {
   Typography,
 } from "@mui/material";
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  type BridgeDetail,
-  type TeamPlacement,
-  addBridgeToTeam,
-  fetchTeamPlacements,
-  fetchTeamsAppPackage,
-  removeBridgeFromTeam,
-  setDefaultTeamsTeam,
-} from "../../data/api";
+import type { BridgeDetail, TeamPlacement } from "@switch-console/switch-client/contracts/messaging";
+import { messagingClient } from "../../data/clients";
 import { ApiError } from "../../data/gatewayCall";
 
 // Choosing or clearing the default team restarts the connection, which answers
@@ -89,7 +82,7 @@ export default function TeamsPlacementDialog({ bridge, onClose, onChanged }: Pro
       setRestarting(false);
       setLoadError(null);
       const attempt = (retriesLeft: number, defaultChecksLeft: number) => {
-        fetchTeamPlacements(bridgeId)
+        messagingClient.teamPlacements(bridgeId)
           .then((result) => {
             if (thisLoad !== latestLoad.current) return;
             setTeams(result.teams);
@@ -150,9 +143,9 @@ export default function TeamsPlacementDialog({ bridge, onClose, onChanged }: Pro
       setRowError(null);
       try {
         if (team.has_switch) {
-          await removeBridgeFromTeam(bridgeId, team.team_id);
+          await messagingClient.removeBridgeFromTeam(bridgeId, team.team_id);
         } else {
-          await addBridgeToTeam(bridgeId, team.team_id);
+          await messagingClient.addBridgeToTeam(bridgeId, team.team_id);
         }
         load(!team.has_switch && defaultTeamId === null);
         onChanged();
@@ -176,7 +169,7 @@ export default function TeamsPlacementDialog({ bridge, onClose, onChanged }: Pro
       try {
         // Choosing a default team is also the decision to turn channel
         // creation on: installed bridges start with it off.
-        await setDefaultTeamsTeam(bridgeId, team.team_id);
+        await messagingClient.setDefaultTeamsTeam(bridgeId, team.team_id);
         load(false);
         onChanged();
       } catch (e) {
@@ -196,7 +189,7 @@ export default function TeamsPlacementDialog({ bridge, onClose, onChanged }: Pro
     setDownloading(true);
     setDownloadError(null);
     try {
-      const { blob, filename } = await fetchTeamsAppPackage(bridgeId);
+      const { blob, filename } = await messagingClient.teamsAppPackage(bridgeId);
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;

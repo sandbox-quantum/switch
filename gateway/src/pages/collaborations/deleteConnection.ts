@@ -1,10 +1,5 @@
-import {
-  type BridgeDetail,
-  type InstalledApp,
-  deleteBridge,
-  disconnectApp,
-  fetchInstalledApps,
-} from "../../data/api";
+import type { BridgeDetail, InstalledApp } from "@switch-console/switch-client/contracts/messaging";
+import { messagingClient } from "../../data/clients";
 import { ApiError } from "../../data/gatewayCall";
 
 /**
@@ -44,7 +39,7 @@ export async function connectedChats(
   if (!mayHoldChats(bridge)) return [];
   let installs: InstalledApp[];
   try {
-    installs = await fetchInstalledApps();
+    installs = await messagingClient.installedApps();
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     throw new Error(`Could not read which chats are still connected, so nothing was deleted: ${reason}`);
@@ -69,11 +64,11 @@ export async function connectedChats(
 export async function deleteConnection(bridge: BridgeDetail): Promise<void> {
   for (const chat of await connectedChats(bridge)) {
     try {
-      await disconnectApp(chat.id);
+      await messagingClient.disconnectApp(chat.id);
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) continue;
       throw e;
     }
   }
-  await deleteBridge(bridge.bridge_id);
+  await messagingClient.deleteBridge(bridge.bridge_id);
 }

@@ -18,9 +18,6 @@ import type { WebChats } from "./webChats";
 import { WEB_SERVER_ID } from "./webServer";
 
 const api = vi.hoisted(() => ({
-  fetchAllExternalUsers: vi.fn(async () => []),
-  fetchBridges: vi.fn(async () => []),
-  fetchMyIdentities: vi.fn(async () => []),
   OWNER_ONLY_POLICY: {
     rules: [
       {
@@ -34,6 +31,11 @@ const api = vi.hoisted(() => ({
     ],
   },
 }));
+const messaging = vi.hoisted(() => ({
+  allExternalUsers: vi.fn(async () => []),
+  bridges: vi.fn(async () => []),
+  myIdentities: vi.fn(async () => []),
+}));
 vi.mock("../../data/api", () => api);
 const agents = vi.hoisted(() => ({
   listEntries: vi.fn(),
@@ -46,6 +48,7 @@ const rooms = vi.hoisted(() => ({
 }));
 vi.mock("../../data/clients", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../data/clients")>()),
+  messagingClient: messaging,
   agentDirectory: agents,
   roomsClient: {
     get: rooms.get,
@@ -260,7 +263,7 @@ beforeEach(() => {
   auth.canAdminTenant = false;
   ready.value = { state: "none", provider: null };
   vi.spyOn(managementClient, "managedAgents").mockResolvedValue([]);
-  api.fetchBridges.mockResolvedValue([]);
+  messaging.bridges.mockResolvedValue([]);
   agents.listEntries.mockResolvedValue([
     agent("a1", "notes-helper", "me"),
     agent("a2", "researcher", "me"),
@@ -448,14 +451,14 @@ describe("ChatsPage", () => {
 
   it("shows an admin the banner to connect an app before the workspace's apps are read", async () => {
     auth.canAdminTenant = true;
-    api.fetchBridges.mockReturnValue(new Promise(() => {}));
+    messaging.bridges.mockReturnValue(new Promise(() => {}));
     renderAt("/chats?tab=rooms", storeWith([]));
     const list = await screen.findByLabelText("Your rooms");
     expect(within(list).getByRole("button", { name: "Connect a messaging app" })).toBeTruthy();
   });
 
   it("leads a member from the same banner to Messaging apps, to link their account", async () => {
-    api.fetchBridges.mockResolvedValue([
+    messaging.bridges.mockResolvedValue([
       { bridge_id: "b1", bridge_type: "slack", display_name: "Acme Slack", status: "active" },
     ] as never);
     renderAt("/chats?tab=rooms", storeWith([]));
@@ -473,7 +476,7 @@ describe("ChatsPage", () => {
   });
 
   it("names for a member the apps connected and working, whichever they are", async () => {
-    api.fetchBridges.mockResolvedValue([
+    messaging.bridges.mockResolvedValue([
       { bridge_id: "b1", bridge_type: "teams", display_name: "Acme Teams", status: "active" },
       { bridge_id: "b2", bridge_type: "slack", display_name: "Acme Slack", status: "error" },
       { bridge_id: "b3", bridge_type: "telegram", display_name: "example_bot", status: "active" },
@@ -494,15 +497,15 @@ describe("ChatsPage", () => {
   });
 
   it("shows a member no banner until the workspace's apps are read", async () => {
-    api.fetchBridges.mockReturnValue(new Promise(() => {}));
+    messaging.bridges.mockReturnValue(new Promise(() => {}));
     renderAt("/chats?tab=rooms", storeWith([]));
     await screen.findByLabelText("Your rooms");
-    expect(api.fetchBridges).toHaveBeenCalled();
+    expect(messaging.bridges).toHaveBeenCalled();
     expect(firstRoomsButton()).toBe("New Room");
   });
 
   it("shows a member no banner when the workspace's apps could not be read", async () => {
-    api.fetchBridges.mockRejectedValue(new Error("down"));
+    messaging.bridges.mockRejectedValue(new Error("down"));
     renderAt("/chats?tab=rooms", storeWith([]));
     await bridgesSettled("error");
     expect(firstRoomsButton()).toBe("New Room");
@@ -1029,7 +1032,7 @@ describe("the New room dialog", () => {
   });
 
   it("makes a room on a messaging app through the dashboard's rooms route, private by default", async () => {
-    api.fetchBridges.mockResolvedValue([
+    messaging.bridges.mockResolvedValue([
       {
         bridge_id: "b1",
         bridge_type: "slack",
@@ -1040,7 +1043,7 @@ describe("the New room dialog", () => {
         channel_ids_refused: null,
       },
     ] as never);
-    api.fetchMyIdentities.mockResolvedValue([
+    messaging.myIdentities.mockResolvedValue([
       { bridge_id: "b1", external_user_id: "U1", external_username: "ada", verified: true },
     ] as never);
     const calls: { path: string; body: unknown }[] = [];

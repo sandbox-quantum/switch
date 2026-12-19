@@ -19,7 +19,8 @@ import { observer } from "mobx-react-lite";
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import { type BridgeDetail, fetchBridges, fetchMyIdentities } from "../../data/api";
+import type { BridgeDetail } from "@switch-console/switch-client/contracts/messaging";
+import { messagingClient } from "../../data/clients";
 import { roomsClient } from "../../data/clients";
 import { openChannelLink } from "../../data/channelLinks";
 import { ConnectMessagingAppContent } from "../collaborations/RegisterMessagingAppDialog";
@@ -30,6 +31,8 @@ import { isListed } from "../../telemetry/events";
 import { report } from "../../telemetry/report";
 import { GatewayRequestError } from "@switch-console/switch-client/client/browser-gateway";
 import { webChatsClient } from "./webChatClient";
+
+const fetchMyIdentities = (...args: Parameters<typeof messagingClient.myIdentities>) => messagingClient.myIdentities(...args);
 
 /** What the person says in the Welcome chat when they choose to stay in the dashboard's chat. */
 export const WEB_BUDDY_STAY_MESSAGE = "I’ll stay here in Switch for now.";
@@ -49,7 +52,7 @@ export function useWorkspaceBridges() {
   const { session } = useAuth();
   return useQuery({
     queryKey: ["workspace-bridges", session?.tenant?.id ?? "none"],
-    queryFn: async () => (await fetchBridges()) ?? [],
+    queryFn: async () => (await messagingClient.bridges()) ?? [],
   });
 }
 

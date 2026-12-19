@@ -1,10 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  fetchMyIdentities,
-  fetchMyPendingIdentities,
-  type LinkedIdentity,
-  type PendingIdentity,
-} from "../../data/api";
+import type { LinkedIdentity, PendingIdentity } from "@switch-console/switch-client/contracts/messaging";
+import { messagingClient } from "../../data/clients";
 import { ApiError } from "../../data/gatewayCall";
 
 /** How often a screen waiting on a code looks for it having been posted.
@@ -60,7 +56,7 @@ export function useMyAccounts(pollMs: number | null): MyAccounts {
     };
     try {
       await Promise.all([
-        fetchMyIdentities().then(
+        messagingClient.myIdentities().then(
           (list) => {
             if (!newest(settledLinked)) return;
             setLinked({ list, at: Date.now(), askedAt });
@@ -70,7 +66,7 @@ export function useMyAccounts(pollMs: number | null): MyAccounts {
             if (newest(settledLinked)) setLinkedError(messageOf(e));
           },
         ),
-        fetchMyPendingIdentities().then(
+        messagingClient.myPendingIdentities().then(
           (list) => {
             if (!newest(settledPending)) return;
             setPending({ list, at: Date.now() });

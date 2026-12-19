@@ -1,27 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  addBridgeToTeam,
-  cancelLinkRequest,
-  claimBridgeIdentity,
   changePassword,
   createApiKey,
-  createBridge,
   fetchLeavePreview,
   fetchSession,
-  fetchTeamPlacements,
-  fetchTeamsAppPackage,
-  issueLinkCode,
   leaveOrganization,
   logout,
   oidcLoginUrl,
   ownedRefusal,
-  removeBridgeFromTeam,
   revealApiKey,
-  setDefaultTeamsTeam,
 } from "./api";
+import { messagingClient } from "./clients";
 import { agentDirectory } from "./clients";
 import { roomsClient } from "./clients";
 import { ApiError, errorText } from "./gatewayCall";
+
 
 describe("oidcLoginUrl", () => {
   it("leaves the choice to the provider without a login option", () => {
@@ -119,14 +112,14 @@ describe("fetchTeamPlacements", () => {
       in_catalog: true,
       catalog_problem: null,
     });
-    const result = await fetchTeamPlacements("b1");
+    const result = await messagingClient.teamPlacements("b1");
     expect(result.teams).toHaveLength(1);
     expect(result.default_team_id).toBe("t1");
   });
 
   it("throws the server's own words on a connection that is not running", async () => {
     respond(409, { detail: "The Teams messaging app is not running; try again in a moment." });
-    const err = await fetchTeamPlacements("b1").catch((e: unknown) => e);
+    const err = await messagingClient.teamPlacements("b1").catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).status).toBe(409);
     expect((err as ApiError).message).toBe(
@@ -142,7 +135,7 @@ describe("addBridgeToTeam / removeBridgeFromTeam", () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    await addBridgeToTeam("b1", "t2");
+    await messagingClient.addBridgeToTeam("b1", "t2");
 
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toContain("/collaborations/b1/teams/t2");
@@ -153,7 +146,7 @@ describe("addBridgeToTeam / removeBridgeFromTeam", () => {
     respond(409, {
       detail: "Switch is not in your organisation's Teams app list yet.",
     });
-    const err = await addBridgeToTeam("b1", "t2").catch((e: unknown) => e);
+    const err = await messagingClient.addBridgeToTeam("b1", "t2").catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).message).toBe(
       "Switch is not in your organisation's Teams app list yet.",
@@ -164,7 +157,7 @@ describe("addBridgeToTeam / removeBridgeFromTeam", () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    await removeBridgeFromTeam("b1", "t1");
+    await messagingClient.removeBridgeFromTeam("b1", "t1");
 
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toContain("/collaborations/b1/teams/t1");
@@ -194,7 +187,7 @@ describe("setDefaultTeamsTeam", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
 
-    const result = await setDefaultTeamsTeam("b1", "t3");
+    const result = await messagingClient.setDefaultTeamsTeam("b1", "t3");
 
     expect(result).toEqual(bridge);
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
@@ -210,7 +203,7 @@ describe("setDefaultTeamsTeam", () => {
     respond(422, {
       detail: "Switch is not in that team. Add it to the team first, then make it the default.",
     });
-    const err = await setDefaultTeamsTeam("b1", "t3").catch((e: unknown) => e);
+    const err = await messagingClient.setDefaultTeamsTeam("b1", "t3").catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).status).toBe(422);
     expect((err as ApiError).message).toBe(
@@ -235,14 +228,14 @@ describe("fetchTeamsAppPackage", () => {
           }),
       ),
     );
-    const result = await fetchTeamsAppPackage("b1");
+    const result = await messagingClient.teamsAppPackage("b1");
     expect(result.filename).toBe("switch-teams-1.0.0.zip");
     expect(result.blob).toBeInstanceOf(Blob);
   });
 
   it("throws with the server's detail on failure", async () => {
     respond(404, { detail: "This deployment has no distributed Teams app." });
-    await expect(fetchTeamsAppPackage("b1")).rejects.toThrow(
+    await expect(messagingClient.teamsAppPackage("b1")).rejects.toThrow(
       "This deployment has no distributed Teams app.",
     );
   });
@@ -305,7 +298,7 @@ describe("linking a chat account", () => {
   it("claims expecting to confirm, and asks for a message to tap", async () => {
     const call = capture({ id: "acct-1", claimed_by: [], link_request: null });
 
-    await claimBridgeIdentity("b1", { external_user_id: "U1", username: "ada" });
+    await messagingClient.claimBridgeIdentity("b1", { external_user_id: "U1", username: "ada" });
 
     const [url, init] = call();
     expect(url).toContain("/collaborations/b1/identities");
@@ -321,7 +314,7 @@ describe("linking a chat account", () => {
   it("asks for a message to tap with every new code", async () => {
     const call = capture({ code: "ABCD-EFGH" });
 
-    await issueLinkCode("b1", "acct-1");
+    await messagingClient.issueLinkCode("b1", "acct-1");
 
     const [url, init] = call();
     expect(url).toContain("/collaborations/b1/identities/acct-1/code");
@@ -331,7 +324,7 @@ describe("linking a chat account", () => {
   it("cancels only the request waiting, never the link", async () => {
     const call = capture({});
 
-    await cancelLinkRequest("b1", "acct-1");
+    await messagingClient.cancelLinkRequest("b1", "acct-1");
 
     const [url, init] = call();
     expect(url).toMatch(/\/collaborations\/b1\/identities\/acct-1\/request$/);
@@ -369,7 +362,7 @@ describe("a write refused as invalid", () => {
     ["registerOtherAgent", () => agentDirectory.registerOther("n", "d")],
     ["createApiKey", () => createApiKey("l", 90)],
     ["revealApiKey", () => revealApiKey("k")],
-    ["createBridge", () => createBridge("slack", "n", {}, true, false)],
+    ["createBridge", () => messagingClient.createBridge("slack", "n", {}, true, false)],
     ["roomsClient.get", () => roomsClient.get("r1")],
   ])("%s says what was wrong, not [object Object]", async (_name, send) => {
     respond(422, invalid);

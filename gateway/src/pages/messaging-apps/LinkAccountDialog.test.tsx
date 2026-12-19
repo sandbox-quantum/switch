@@ -1,13 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuth } from "../../data/AuthContext";
-import * as api from "../../data/api";
-import type { LinkCode } from "../../data/api";
+import type { LinkCode } from "@switch-console/switch-client/contracts/messaging";
 import { openChannelLink } from "../../data/channelLinks";
 import { ALL_OFF, AGENT_MANAGEMENT } from "../../data/featureFlags";
 import * as hooks from "../../data/hooks";
 import type { ManagedAgent } from "@switch-console/switch-client/contracts/management";
-import { managementClient, roomsClient } from "../../data/clients";
+import { managementClient, roomsClient, messagingClient } from "../../data/clients";
 import { GatewayRequestError } from "@switch-console/switch-client/client/browser-gateway";
 import { webChatsClient } from "../chats/webChatClient";
 import { bridgeDetail, linkedIdentity, pendingIdentity } from "../collaborations/testFixtures";
@@ -16,6 +15,7 @@ import LinkAccountDialog, { LinkAccountPanel, type LinkDialogOpen } from "./Link
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 vi.mock("../../data/hooks", () => ({ useBridgeTypes: vi.fn() }));
 vi.mock("../../data/clients", () => ({
+  messagingClient: { searchBridgeDirectory: vi.fn(), claimBridgeIdentity: vi.fn(), issueLinkCode: vi.fn(), cancelLinkRequest: vi.fn(), myIdentities: vi.fn(), myPendingIdentities: vi.fn() },
   managementClient: { managedAgents: vi.fn() },
   roomsClient: { get: vi.fn() },
 }));
@@ -25,15 +25,7 @@ vi.mock("../chats/webChatClient", async (importOriginal) => ({
   webChatsClient: { createChat: vi.fn() },
 }));
 
-vi.mock("../../data/api", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../data/api")>()),
-  searchBridgeDirectory: vi.fn(),
-  claimBridgeIdentity: vi.fn(),
-  issueLinkCode: vi.fn(),
-  cancelLinkRequest: vi.fn(),
-  fetchMyIdentities: vi.fn(),
-  fetchMyPendingIdentities: vi.fn(),
-}));
+
 
 /** Signed in as Ada, on a server that manages agents (and so hands switch-buddy off to messaging apps) or not. */
 function signedIn(agentManagement: boolean) {
@@ -68,11 +60,11 @@ describe("LinkAccountDialog", () => {
     signedIn(false);
     vi.mocked(hooks.useBridgeTypes).mockReturnValue({ data: [], loading: false, error: null, refetch: vi.fn() });
     vi.mocked(managementClient.managedAgents).mockResolvedValue([BUDDY]);
-    vi.mocked(api.fetchMyIdentities).mockResolvedValue([]);
-    vi.mocked(api.fetchMyPendingIdentities).mockResolvedValue([pendingIdentity({ id: "acct-1" })]);
-    vi.mocked(api.issueLinkCode).mockResolvedValue(code);
-    vi.mocked(api.cancelLinkRequest).mockResolvedValue();
-    vi.mocked(api.searchBridgeDirectory).mockResolvedValue({
+    vi.mocked(messagingClient.myIdentities).mockResolvedValue([]);
+    vi.mocked(messagingClient.myPendingIdentities).mockResolvedValue([pendingIdentity({ id: "acct-1" })]);
+    vi.mocked(messagingClient.issueLinkCode).mockResolvedValue(code);
+    vi.mocked(messagingClient.cancelLinkRequest).mockResolvedValue();
+    vi.mocked(messagingClient.searchBridgeDirectory).mockResolvedValue({
       source: "directory",
       note: null,
       users: [
@@ -95,7 +87,7 @@ describe("LinkAccountDialog", () => {
   });
 
   it("goes back to the search when a link it started is cancelled", async () => {
-    vi.mocked(api.claimBridgeIdentity).mockResolvedValue({
+    vi.mocked(messagingClient.claimBridgeIdentity).mockResolvedValue({
       id: "acct-1",
       bridge_id: "b1",
       external_user_id: "U-ada",
@@ -116,7 +108,7 @@ describe("LinkAccountDialog", () => {
   });
 
   it("announces the number to tap in a live region that was there before it", async () => {
-    vi.mocked(api.claimBridgeIdentity).mockResolvedValue({
+    vi.mocked(messagingClient.claimBridgeIdentity).mockResolvedValue({
       id: "acct-1",
       bridge_id: "b1",
       external_user_id: "U-ada",
@@ -140,7 +132,7 @@ describe("LinkAccountDialog", () => {
   });
 
   it("opens the direct message in the app, with the code folded away until asked for", async () => {
-    vi.mocked(api.claimBridgeIdentity).mockResolvedValue({
+    vi.mocked(messagingClient.claimBridgeIdentity).mockResolvedValue({
       id: "acct-1",
       bridge_id: "b1",
       external_user_id: "U-ada",
@@ -180,9 +172,9 @@ describe("LinkAccountDialog", () => {
 
   it("holds Escape while a request is in flight", async () => {
     let answer: (code: LinkCode) => void = () => {};
-    vi.mocked(api.issueLinkCode).mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    vi.mocked(messagingClient.issueLinkCode).mockImplementation(() => new Promise((resolve) => (answer = resolve)));
     const onClose = open({ app, confirm: { identityId: "acct-1", username: "ada", kind: "pending" } });
-    await waitFor(() => expect(api.issueLinkCode).toHaveBeenCalled());
+    await waitFor(() => expect(messagingClient.issueLinkCode).toHaveBeenCalled());
 
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     expect(onClose).not.toHaveBeenCalled();
@@ -195,8 +187,8 @@ describe("LinkAccountDialog", () => {
   it("stays open saying the account is linked until Done, while the list behind it refreshes", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      vi.mocked(api.fetchMyIdentities).mockResolvedValue([linkedIdentity({ id: "acct-1" })]);
-      vi.mocked(api.fetchMyPendingIdentities).mockResolvedValue([]);
+      vi.mocked(messagingClient.myIdentities).mockResolvedValue([linkedIdentity({ id: "acct-1" })]);
+      vi.mocked(messagingClient.myPendingIdentities).mockResolvedValue([]);
       const onClose = open({ app, confirm: { identityId: "acct-1", username: "ada", kind: "pending" } });
       const linked = { app, handle: "@ada", externalUserId: "U1", kind: "linked" };
 
@@ -218,8 +210,8 @@ describe("LinkAccountDialog", () => {
   });
 
   it("reports the link when closed from the corner once linked", async () => {
-    vi.mocked(api.fetchMyIdentities).mockResolvedValue([linkedIdentity({ id: "acct-1", verified: true })]);
-    vi.mocked(api.fetchMyPendingIdentities).mockResolvedValue([]);
+    vi.mocked(messagingClient.myIdentities).mockResolvedValue([linkedIdentity({ id: "acct-1", verified: true })]);
+    vi.mocked(messagingClient.myPendingIdentities).mockResolvedValue([]);
     const onClose = open({ app, confirm: { identityId: "acct-1", username: "ada", kind: "unverified" } });
 
     expect(await screen.findByText("@ada is confirmed as yours.")).toBeTruthy();
@@ -230,8 +222,8 @@ describe("LinkAccountDialog", () => {
   describe("with a switch-buddy that can move to the app", () => {
     beforeEach(() => {
       signedIn(true);
-      vi.mocked(api.fetchMyIdentities).mockResolvedValue([linkedIdentity({ id: "acct-1" })]);
-      vi.mocked(api.fetchMyPendingIdentities).mockResolvedValue([]);
+      vi.mocked(messagingClient.myIdentities).mockResolvedValue([linkedIdentity({ id: "acct-1" })]);
+      vi.mocked(messagingClient.myPendingIdentities).mockResolvedValue([]);
       vi.mocked(roomsClient.get).mockResolvedValue({
         external_channel_url: "https://acme.slack.com/archives/C42",
       } as Awaited<ReturnType<typeof roomsClient.get>>);

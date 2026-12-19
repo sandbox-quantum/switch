@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ClaimedAccount, LinkCode } from "../../data/api";
+import type { ClaimedAccount, LinkCode } from "@switch-console/switch-client/contracts/messaging";
 import { bridgeDetail, linkedIdentity, pendingIdentity } from "../collaborations/testFixtures";
 import {
   accountsByApp,
