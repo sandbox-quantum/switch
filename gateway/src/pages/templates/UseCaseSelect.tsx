@@ -1,5 +1,5 @@
 import { MenuItem, type SxProps, TextField, type Theme } from "@mui/material";
-import type { TemplateUseCase } from "../../data/api";
+import type { TemplateUseCase } from "@switch-console/switch-client/contracts/templates";
 import { USE_CASES } from "./templateRows";
 
 const NONE = "";

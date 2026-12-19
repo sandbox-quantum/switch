@@ -21,15 +21,8 @@ import { type ChangeEvent, useCallback, useState } from "react";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import PageHeader from "../../components/PageHeader";
 import { useAuth } from "../../data/AuthContext";
-import {
-  type WorkspaceAppManifest,
-  type WorkspaceApp,
-  fetchWorkspaceAppManifest,
-  fetchWorkspaceApps,
-  installWorkspaceApp,
-  removeWorkspaceApp,
-  replaceWorkspaceApp,
-} from "../../data/api";
+import type { App, AppManifest } from "@switch-console/switch-client/contracts/apps";
+import { appsClient } from "../../data/clients";
 import { useLoad } from "./useLoad";
 
 function describe(cause: unknown): string {
@@ -37,7 +30,7 @@ function describe(cause: unknown): string {
 }
 
 /** `text` read as a manifest, or a sentence saying why it is not one. */
-export function parseManifest(text: string): WorkspaceAppManifest | string {
+export function parseManifest(text: string): AppManifest | string {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -47,7 +40,7 @@ export function parseManifest(text: string): WorkspaceAppManifest | string {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return "The manifest must be a JSON object, with slug, name, urls, roomKinds, plugins, settings and actions.";
   }
-  return value as WorkspaceAppManifest;
+  return value as AppManifest;
 }
 
 /**
@@ -60,11 +53,11 @@ export function parseManifest(text: string): WorkspaceAppManifest | string {
 export default function AppsPage() {
   const { capabilities, session } = useAuth();
   const admin = capabilities.administersWorkspace;
-  const load = useCallback(() => fetchWorkspaceApps(), [session?.tenant?.id]);
+  const load = useCallback(() => appsClient.apps(), [session?.tenant?.id]);
   const { data: apps, error, loading, refetch } = useLoad(load);
   const [installing, setInstalling] = useState(false);
-  const [editing, setEditing] = useState<WorkspaceApp | null>(null);
-  const [removing, setRemoving] = useState<WorkspaceApp | null>(null);
+  const [editing, setEditing] = useState<App | null>(null);
+  const [removing, setRemoving] = useState<App | null>(null);
 
   return (
     <Box>
@@ -136,7 +129,7 @@ export default function AppsPage() {
         tone="destructive"
         onConfirm={async () => {
           if (!removing) return;
-          await removeWorkspaceApp(removing.slug);
+          await appsClient.remove(removing.slug);
           setRemoving(null);
           void refetch();
         }}
@@ -163,7 +156,7 @@ function AppCard({
   onEdit,
   onRemove,
 }: {
-  app: WorkspaceApp;
+  app: App;
   admin: boolean;
   onEdit: () => void;
   onRemove: () => void;
@@ -265,7 +258,7 @@ function InstallDialog({ onClose, onDone }: { onClose: () => void; onDone: () =>
     setBusy(true);
     setError(null);
     try {
-      await installWorkspaceApp(manifest);
+      await appsClient.install(manifest);
       onDone();
     } catch (failure) {
       setError(describe(failure));
@@ -317,8 +310,8 @@ function InstallDialog({ onClose, onDone }: { onClose: () => void; onDone: () =>
  * An installed app changed: its name, addresses and settings as fields, or
  * the whole manifest as JSON, actions included.
  */
-function EditDialog({ app, onClose, onDone }: { app: WorkspaceApp; onClose: () => void; onDone: () => void }) {
-  const load = useCallback(() => fetchWorkspaceAppManifest(app.slug), [app.slug]);
+function EditDialog({ app, onClose, onDone }: { app: App; onClose: () => void; onDone: () => void }) {
+  const load = useCallback(() => appsClient.manifest(app.slug), [app.slug]);
   const { data: manifest, error: loadError } = useLoad(load);
   return (
     <Dialog open onClose={onClose} fullWidth maxWidth="md">
@@ -338,7 +331,7 @@ function EditDialog({ app, onClose, onDone }: { app: WorkspaceApp; onClose: () =
   );
 }
 
-function EditForm({ manifest, onClose, onDone }: { manifest: WorkspaceAppManifest; onClose: () => void; onDone: () => void }) {
+function EditForm({ manifest, onClose, onDone }: { manifest: AppManifest; onClose: () => void; onDone: () => void }) {
   const [name, setName] = useState(manifest.name);
   const [urls, setUrls] = useState(manifest.urls.join("\n"));
   const [settings, setSettings] = useState(JSON.stringify(manifest.settings, null, 2));
@@ -348,7 +341,7 @@ function EditForm({ manifest, onClose, onDone }: { manifest: WorkspaceAppManifes
   const [error, setError] = useState<string | null>(null);
 
   /** The fields as a manifest, or a sentence saying what is wrong with them. */
-  const fromFields = (): WorkspaceAppManifest | string => {
+  const fromFields = (): AppManifest | string => {
     let parsed: unknown;
     try {
       parsed = JSON.parse(settings || "{}");
@@ -398,7 +391,7 @@ function EditForm({ manifest, onClose, onDone }: { manifest: WorkspaceAppManifes
     setBusy(true);
     setError(null);
     try {
-      await replaceWorkspaceApp(manifest.slug, next);
+      await appsClient.replace(manifest.slug, next);
       onDone();
     } catch (failure) {
       setError(describe(failure));

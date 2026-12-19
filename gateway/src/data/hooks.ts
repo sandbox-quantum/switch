@@ -20,7 +20,6 @@ import {
   type ReferenceTypeDetail,
   type ReferenceTypeInfo,
   type ResourceRoom,
-  type TemplateSummary,
   fetchBudgets,
   fetchCurrentTenant,
   fetchUsage,
@@ -43,10 +42,10 @@ import {
   fetchReferenceRooms,
   fetchReferenceTypes,
   fetchReferences,
-  fetchTemplates,
-  type TemplateFilter,
   type LinkedIdentity,
 } from "./api";
+import type { TemplateFilter, TemplateSummary } from "@switch-console/switch-client/contracts/templates";
+import { templateLibrary } from "./clients";
 import type {
   AgentDetail,
   AgentSummary,
@@ -320,7 +319,7 @@ export function useTemplates(
 ): UseQueryResult<TemplateSummary[]> {
   const { q, kind, owner_id } = filter;
   const fetcher = useCallback(
-    () => fetchTemplates({ q, kind, owner_id }),
+    () => templateLibrary.list({ q, kind, owner_id }),
     [q, kind, owner_id],
   );
   return useQuery(fetcher);

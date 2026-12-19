@@ -9,6 +9,8 @@ import { chatSummarySchema } from './chats';
 export const appActionParamSchema = z.object({
   name: z.string(),
   type: z.string(),
+  /** Takes a list of values rather than one. */
+  multiple: z.boolean(),
   required: z.boolean(),
   default: z.unknown().optional(),
   description: z.string().nullable().optional(),
@@ -38,3 +40,14 @@ export type App = z.infer<typeof appSchema>;
 /** What running an action answers: the rooms it made, as the chat list shows them. */
 export const appActionRunSchema = z.object({ rooms: z.array(chatSummarySchema) });
 export type AppActionRun = z.infer<typeof appActionRunSchema>;
+
+/** An app as it is installed and changed: the JSON its manifest is, which installing and replacing take. */
+export type AppManifest = {
+  slug: string;
+  name: string;
+  urls: string[];
+  roomKinds: string[];
+  plugins: string[];
+  settings: Record<string, unknown>;
+  actions: unknown[];
+};

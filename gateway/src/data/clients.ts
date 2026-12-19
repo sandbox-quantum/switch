@@ -1,8 +1,10 @@
+import { AppsClient } from "@switch-console/switch-client/client/apps-client";
 import { AgentDirectory } from "@switch-console/switch-client/client/agent-directory";
 import { ManagementClient } from "@switch-console/switch-client/client/management-client";
 import { createRoomSettingsClient } from "@switch-console/switch-client/client/room-settings-client";
 import { RoomGroupsClient } from "@switch-console/switch-client/client/room-groups-client";
 import { RoomsClient } from "@switch-console/switch-client/client/rooms-client";
+import { TemplateLibraryClient } from "@switch-console/switch-client/client/template-library-client";
 import { gatewayCall, managementCall } from "./gatewayCall";
 
 /** The switch-client library's clients, as the dashboard's pages reach the gateway. */
@@ -14,3 +16,5 @@ export const agentDirectory = new AgentDirectory({
   warn: (message, context) => console.warn(message, context),
 });
 export const managementClient = new ManagementClient({ call: managementCall });
+export const appsClient = new AppsClient({ call: gatewayCall });
+export const templateLibrary = new TemplateLibraryClient({ call: gatewayCall });

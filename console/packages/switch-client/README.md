@@ -5,8 +5,11 @@ show Switch rooms and take part in them. Switch Console, the web dashboard and
 the design playground all use it; there is no other implementation of these
 calls.
 
-Everything the server answers is parsed against the contracts in
-`src/contracts/` (zod) before the app sees it.
+The chats, rooms, agents and apps the server answers are parsed against the
+zod contracts in `src/contracts/` before the app sees them; a reply that
+does not match is an error, not a quiet gap. The rest (agent management,
+cloud machines, templates, room settings) is typed in `src/contracts/` but
+not yet checked.
 
 ## Calling the gateway
 
@@ -102,6 +105,15 @@ its own cookie, from its own origins.
   `{"error": {"code", "message"}}`, and the organization and Switch Cloud
   routes with the gateway's `{"detail", "code"}`, so an app's `call` reads
   both.
+
+`AppsClient` (`client/apps-client`): `apps()`, `app(slug)`, `manifest`,
+`install`, `replace`, `remove`, and `runAction` for an app's actions.
+
+`TemplateLibraryClient` (`client/template-library-client`): the saved
+templates, `list`, `get`, `create`, `update`, `delete`, `content` (the stored
+document as uploaded) and `validate`. `createTemplatesClient`
+(`client/templates-client`) runs one; its `call` answers a refusal rather than
+raising it, since a refused run explains itself.
 
 `createRoomSettingsClient` (`client/room-settings-client`), one room's settings
 
