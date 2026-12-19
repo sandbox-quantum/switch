@@ -9,6 +9,7 @@ import { embeddedControllerController } from './core/embedded-controller/control
 import { featureFlagsController } from './core/feature-flags/controller';
 import { filesController } from './core/fs/controller';
 import { hostControllersController } from './core/host-controllers/controller';
+import { localAppsController } from './core/local-apps/controller';
 import { locationsController } from './core/locations/controller';
 import { managedAgentsController } from './core/managed-agents/controller';
 import { localSwitchServerController } from './core/managed-switch-server/controller';
@@ -41,6 +42,7 @@ export const rpcRouter = createRPCRouter({
   update: updateController,
   resourceMonitor: resourceMonitorController,
   locations: locationsController,
+  localApps: localAppsController,
   sessions: sessionController,
   viewState: viewStateController,
   search: searchController,

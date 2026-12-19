@@ -363,7 +363,7 @@ export const OPENCODE_SUPPORT: ProviderSupport = {
 };
 
 export const ANTIGRAVITY_SUPPORT: ProviderSupport = {
-  loginKinds: ['auth-json', 'vertex'],
+  loginKinds: ['auth-json', 'vertex', 'api-key'],
   loginEnvironment: (root, login): Record<string, string> =>
     // Blank, so a Gemini API key the sessions inherit is not signed in with instead.
     login.kind === 'vertex'
@@ -375,7 +375,9 @@ export const ANTIGRAVITY_SUPPORT: ProviderSupport = {
             join(root, VERTEX_CREDENTIALS_FILE)
           ),
         }
-      : { GEMINI_HOME: join(root, 'provider-home') },
+      : login.kind === 'api-key'
+        ? { GEMINI_API_KEY: login.credential, GEMINI_HOME: join(root, 'provider-home') }
+        : { GEMINI_HOME: join(root, 'provider-home') },
   modelKey: null,
   localSignIn: true,
   browserSignIn: { account: 'Google' },

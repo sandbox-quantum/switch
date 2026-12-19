@@ -38,6 +38,13 @@ export type TemplateConnection = {
   repos: string[];
 };
 
+/** A local creative/dev app (e.g. Blender, Unreal) a template binds an agent to. */
+export type TemplateLocalApp = {
+  app: 'blender' | 'unreal';
+  /** Safety classes the template suggests running in auto-mode (confirmed by the user). */
+  autoApprove: ('read' | 'visual' | 'scene_edit' | 'file_io' | 'destructive' | 'exec_code')[];
+};
+
 export type ParsedAgentEntry = {
   /** The name as written in the template, with any `{param}` still unfilled. */
   name: string | null;
@@ -80,6 +87,8 @@ export type ParsedAgentEntry = {
   permissionsAsWritten: { autoApprove: unknown; addressing: unknown };
   /** The deployer's connections it is granted, as written. */
   connections: TemplateConnection[];
+  /** Local desktop apps (e.g. Blender, Unreal) bound via Switch Console's Local Tool Broker. */
+  localApps: TemplateLocalApp[];
   /** Its working directory, or a `{param}`. Null when the template has no `directory` field. */
   directory: string | null;
   /** Rooms the agent is added to once it exists, by name or `{param}`. */
@@ -275,6 +284,7 @@ export function parseTemplateAgents(
           : optionalString(agent.auto_approve),
       permissionsAsWritten: { autoApprove: agent.auto_approve, addressing: agent.addressing },
       connections: parseConnections(agent.connections, warnings, label),
+      localApps: parseLocalApps(agent.local_apps, warnings, label),
       directory: optionalString(agent.directory),
       join: Array.isArray(agent.join)
         ? agent.join.filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
@@ -362,6 +372,65 @@ function parseConnections(raw: unknown, warnings: string[], label: string): Temp
       access: access === 'read' || access === 'write' ? access : null,
       repos,
     });
+  }
+  return out;
+}
+
+const LOCAL_APP_VALUES: ReadonlySet<string> = new Set(['blender', 'unreal']);
+const LOCAL_APP_SAFETY_CLASSES: ReadonlySet<string> = new Set([
+  'read',
+  'visual',
+  'scene_edit',
+  'file_io',
+  'destructive',
+  'exec_code',
+]);
+const ELEVATED_SAFETY_CLASSES: ReadonlySet<string> = new Set(['destructive', 'exec_code']);
+
+function parseLocalApps(raw: unknown, warnings: string[], label: string): TemplateLocalApp[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    warnings.push(`${label}: \`local_apps:\` must be a list of local apps (e.g. blender, unreal).`);
+    return [];
+  }
+  const out: TemplateLocalApp[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && item.trim() !== '') {
+      const app = item.trim().toLowerCase();
+      if (!LOCAL_APP_VALUES.has(app)) {
+        warnings.push(`${label}: unknown local app '${item.trim()}' (expected blender or unreal).`);
+        continue;
+      }
+      out.push({ app: app as TemplateLocalApp['app'], autoApprove: [] });
+      continue;
+    }
+    const record = asRecord(item);
+    const appRaw = optionalString(record?.app)?.toLowerCase() ?? null;
+    if (!record || !appRaw || !LOCAL_APP_VALUES.has(appRaw)) {
+      warnings.push(
+        `${label}: each local_apps entry must be a supported app name (blender, unreal) or {app, auto_approve}.`
+      );
+      continue;
+    }
+    const autoApprove: TemplateLocalApp['autoApprove'] = [];
+    if (Array.isArray(record.auto_approve)) {
+      for (const cls of record.auto_approve) {
+        if (typeof cls !== 'string' || !LOCAL_APP_SAFETY_CLASSES.has(cls)) {
+          warnings.push(
+            `${label}: ${appRaw} has unknown auto_approve safety class '${String(cls)}'.`
+          );
+          continue;
+        }
+        if (ELEVATED_SAFETY_CLASSES.has(cls)) {
+          warnings.push(
+            `${label}: ${appRaw} requests auto_approve for '${cls}'; users must explicitly enable elevated categories in Settings.`
+          );
+          continue;
+        }
+        autoApprove.push(cls as TemplateLocalApp['autoApprove'][number]);
+      }
+    }
+    out.push({ app: appRaw as TemplateLocalApp['app'], autoApprove });
   }
   return out;
 }

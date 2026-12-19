@@ -35,6 +35,7 @@ import { controlService } from './core/control-api/control-service';
 import { localDependencyManager } from './core/dependencies/dependency-managers';
 import { embeddedControllerService } from './core/embedded-controller/embedded-controllers';
 import { featureFlagsService } from './core/feature-flags/feature-flags';
+import { localAppsService } from './core/local-apps/service';
 import { locationManager } from './core/locations/location-manager';
 import { locationSettingsService } from './core/locations/settings/location-settings-service';
 import { deleteUnusedLocations } from './core/locations/store';
@@ -231,6 +232,9 @@ void app.whenReady().then(async () => {
   );
 
   void reconcileResourceSampler();
+  void localAppsService.start().catch((error: unknown) => {
+    log.error('Failed to start LocalAppBroker:', error);
+  });
 
   // Reflect a managed local Switch stack that is still running (a Console that
   // crashed leaves it up), and start one that the last quit stopped.
@@ -419,6 +423,9 @@ app.on('before-quit', (event) => {
     });
     await locationManager.dispose().catch((e) => {
       log.error('Failed to shutdown location manager:', e);
+    });
+    await localAppsService.stop().catch((e) => {
+      log.error('Failed to stop LocalAppBroker:', e);
     });
     const relaunchArgs = launchesWhileQuitting.relaunchArgs();
     if (relaunchArgs && !updaterRestarts) {

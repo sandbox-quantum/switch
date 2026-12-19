@@ -1,4 +1,4 @@
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
   allowInPolicy,
   type DeviceConsentNeed,
@@ -850,6 +850,14 @@ export class EmbeddedControllerService {
         ...this.deps.env(),
         ELECTRON_RUN_AS_NODE: '1',
         SWITCH_CONTROLLER_LOG_LEVEL: 'info',
+        // Where Console publishes the local-apps broker's MCP servers for
+        // managed sessions on this machine (see LocalAppsService).
+        SWITCH_LOCAL_APPS_MCP_FILE: join(
+          this.deps.files.dataDir(serverId),
+          '..',
+          '..',
+          'local-apps-mcp.json'
+        ),
       },
       // With the keypair given logins are sealed to (`--sealing-key-stdin`).
       credential: sealingKey ? JSON.stringify({ credential, sealingKey }) : credential,

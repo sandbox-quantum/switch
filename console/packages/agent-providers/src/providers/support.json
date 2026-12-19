@@ -63,7 +63,7 @@
     "steers_mid_turn": true
   },
   "antigravity": {
-    "login_kinds": ["auth-json", "vertex"],
+    "login_kinds": ["auth-json", "vertex", "api-key"],
     "browser_sign_in": {
       "account": "Google"
     },

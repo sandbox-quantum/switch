@@ -403,7 +403,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="Antigravity",
         sign_in_command="agy acp --login",
         flag=None,
-        login_kinds=("auth-json", "vertex"),
+        login_kinds=("auth-json", "vertex", "api-key"),
         browser_sign_in=BrowserSignIn(account="Google"),
         cloud=CloudSupport(
             login="kept",

@@ -45,6 +45,32 @@ describe('buildWatcherTemplate', () => {
     }
   );
 
+  it('attaches the local-app MCP servers Console published for this machine', () => {
+    const spec = {
+      transport: 'http' as const,
+      url: 'http://127.0.0.1:1234/mcp',
+      headers: { Authorization: 'Bearer token' },
+    };
+    const template = buildWatcherTemplate({
+      agentId: 'agent-1',
+      provider: 'claude',
+      definition,
+      cwd: '/work/scout',
+      credentialsPath: '/data/agents/agent-1/credentials.json',
+      binaryPath: '/usr/bin/claude',
+      localAppMcp: {
+        mcpServers: { switch_blender: spec, switch_blender_guarded: spec },
+        connectorMcpServers: ['switch_blender_guarded'],
+      },
+    });
+    expect(sharedConfigSchema.safeParse(template).success).toBe(true);
+    expect(template.start.input.mcpServers).toEqual({
+      switch_blender: spec,
+      switch_blender_guarded: spec,
+    });
+    expect(template.start.input.connectorMcpServers).toEqual(['switch_blender_guarded']);
+  });
+
   it('carries no room definitions for an agent with no settings of its own in any room', () => {
     const template = buildWatcherTemplate({
       agentId: 'agent-1',

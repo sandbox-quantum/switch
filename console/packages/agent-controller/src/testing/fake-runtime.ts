@@ -5,6 +5,7 @@ import type {
   SharedHostConfig,
 } from '@switch-console/agent-providers';
 import { ReasonedError } from '../errors';
+import { localAppMcpSignature } from '../local-apps-mcp';
 import {
   type AgentObservation,
   type AgentRuntime,
@@ -127,6 +128,10 @@ export class FakeRuntime implements AgentRuntime {
         cwd: template.start.input.cwd,
         runtimeMode: template.start.input.runtimeMode,
         permissionMode: template.start.input.agentDefinition?.permissionMode ?? null,
+        localMcpSignature: localAppMcpSignature({
+          mcpServers: template.start.input.mcpServers ?? {},
+          connectorMcpServers: template.start.input.connectorMcpServers ?? [],
+        }),
       },
       flags: { enabled: true, spawn: true },
       failure: null,

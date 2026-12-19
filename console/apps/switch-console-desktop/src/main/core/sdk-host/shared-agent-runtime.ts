@@ -46,6 +46,7 @@ import { agentLaunchConfig } from '@main/core/agents/agent-launch-config';
 import { getAgentById } from '@main/core/agents/getAgentById';
 import { agentSettingsRelativePath } from '@main/core/agents/switch-settings-paths';
 import { hostDependencyStore } from '@main/core/dependencies/host-dependency-store';
+import { localAppsService } from '@main/core/local-apps/service';
 import type { LocationTransport } from '@main/core/locations/location-transport';
 import { ensureServerSessionReady } from '@main/core/managed-switch-server/session-readiness';
 import { getPlugin } from '@main/core/providers/plugin-registry';
@@ -481,6 +482,16 @@ export async function buildSharedHostConfig(
     },
   });
   const persistedRoom = await getPersistedRoomConnection(session.id);
+  const localAppMcp =
+    transport.kind === 'local'
+      ? await localAppsService.provisionSessionMcpServers({
+          sessionId: session.id,
+          agentId: agent.switchAgentId,
+          workingDir: params.sessionPath,
+          runtimeMode: runtimeModeFor(agent),
+        })
+      : { mcpServers: {}, connectorMcpServers: [] };
+
   const config: SharedHostConfig = {
     session: {
       sessionId: session.id,
@@ -512,7 +523,10 @@ export async function buildSharedHostConfig(
           ...params.sessionEnvVars,
           ...(await agentEnvironment(provider, agent.switchAgentId, params.sessionPath, transport)),
         },
-        mcpServers: {},
+        mcpServers: { ...localAppMcp.mcpServers },
+        ...(localAppMcp.connectorMcpServers.length > 0
+          ? { connectorMcpServers: localAppMcp.connectorMcpServers }
+          : {}),
         ...(providerSessionId ? { resume: { nativeSessionId: providerSessionId } } : {}),
         ...(sessionLaunch.agent
           ? {

@@ -21,6 +21,7 @@ import {
   watchFlagsSchema,
 } from '@switch-console/agent-providers';
 import { resolveSharedHostBundlePath } from '@main/core/agent-runtime/impl/resolve-sidecar-bundle';
+import { localAppsService } from '@main/core/local-apps/service';
 import { log } from '@main/lib/logger';
 import { clearStaleOwners } from './local-host-owners';
 import { isStateRootName } from './state-roots';
@@ -338,6 +339,7 @@ export async function stopLocalWatcher(identity: string): Promise<void> {
   // Leaving it would make the next enable a no-op that reports nothing.
   await clearTakenOver(root);
   await halt(watchers, root);
+  await localAppsService.releaseSessionMcpServers(identity);
 }
 
 /** Stops every local watcher and session so none of them outlives Console. */

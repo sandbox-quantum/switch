@@ -145,6 +145,12 @@ describe('pluginRegistry', () => {
     expect(pluginRegistry.get('codex')!.capabilities.repoAgents.kind).toBe('none');
   });
 
+  it('muse reads its model at session start through a launch profile', () => {
+    const muse = pluginRegistry.get('muse')!;
+    expect(typeof muse.behavior.mcp?.launchProfileSettings).toBe('function');
+    expect(muse.behavior.mcp?.launchProfileSettings?.()).toEqual({});
+  });
+
   it('each entry has a behavior.prompt.buildCommand function', () => {
     for (const p of pluginRegistry.getAll()) {
       expect(typeof p.behavior.prompt?.buildCommand).toBe('function');

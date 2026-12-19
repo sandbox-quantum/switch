@@ -216,6 +216,9 @@ export async function materializeHostedProvider(
       await writeAuthentication(env.XDG_DATA_HOME, OPENCODE_LOGIN, credential.credential);
     }
   } else if (credential.provider === 'antigravity') {
+    // A Gemini API key goes in the environment (`applyHostedProvider`); there
+    // is no login file to write for it.
+    if (credential.kind === 'api-key') return;
     // The login Switch holds is the token file of the runtime Switch Console
     // used to install. Google's agy keeps its sign-in in the system keychain
     // and never reads that file, so handing it the token would leave the
