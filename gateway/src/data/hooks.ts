@@ -12,11 +12,9 @@ import {
   type BridgeTypeInfo,
   type ExternalUserSummary,
   type DocumentSummary,
-  type InboundLinkedRoomDetail,
   type InstallablePlatforms,
   type InstalledApp,
   type KnownAgentType,
-  type LinkedRoomDetail,
   type EcosystemGraphData,
   type PackageDetail,
   type PackageDocument,
@@ -25,8 +23,6 @@ import {
   type ReferenceTypeDetail,
   type ReferenceTypeInfo,
   type ResourceRoom,
-  type RoomDocumentDetail,
-  type RoomDocumentSummary,
   type TemplateSummary,
   fetchAgent,
   fetchAgents,
@@ -40,11 +36,9 @@ import {
   fetchBridgeUsers,
   fetchDocumentRooms,
   fetchDocuments,
-  fetchInboundLinkedRooms,
   fetchInstallablePlatforms,
   fetchInstalledApps,
   fetchKnownAgentTypes,
-  fetchLinkedRooms,
   fetchEcosystemGraph,
   fetchPackage,
   fetchPackageDocuments,
@@ -55,16 +49,13 @@ import {
   fetchReferenceRooms,
   fetchReferenceTypes,
   fetchReferences,
-  fetchRoomDocument,
-  fetchRoomDocuments,
-  fetchRoomPackages,
-  fetchRoomReferences,
   fetchTemplates,
   type TemplateFilter,
   type LinkedIdentity,
 } from "./api";
 import type { RoomGroupDetail, RoomSummary } from "@switch-console/switch-client/contracts/rooms";
-import { roomGroupsClient, roomsClient } from "./clients";
+import type { RoomDocument } from "@switch-console/switch-client/contracts/room-settings";
+import { roomGroupsClient, roomSettingsClient, roomsClient } from "./clients";
 import { ApiError } from "./gatewayCall";
 
 export interface UseQueryResult<T> {
@@ -239,58 +230,18 @@ export function useOwnedReferenceTypes(): UseQueryResult<ReferenceTypeDetail[]> 
   return useQuery(fetchOwnedReferenceTypes);
 }
 
-export function useLinkedRooms(
-  roomId: string | undefined,
-): UseQueryResult<LinkedRoomDetail[]> {
-  const fetcher = useCallback(
-    () => (roomId ? fetchLinkedRooms(roomId) : Promise.resolve(null)),
-    [roomId],
-  );
-  return useQuery(fetcher);
-}
-
-export function useInboundLinkedRooms(
-  roomId: string | undefined,
-): UseQueryResult<InboundLinkedRoomDetail[]> {
-  const fetcher = useCallback(
-    () => (roomId ? fetchInboundLinkedRooms(roomId) : Promise.resolve(null)),
-    [roomId],
-  );
-  return useQuery(fetcher);
-}
-
 export function useEcosystemGraph(): UseQueryResult<EcosystemGraphData> {
   return useQuery(fetchEcosystemGraph);
-}
-
-export function useRoomReferences(
-  roomId: string | undefined,
-): UseQueryResult<ReferenceDetail[]> {
-  const fetcher = useCallback(
-    () => (roomId ? fetchRoomReferences(roomId) : Promise.resolve(null)),
-    [roomId],
-  );
-  return useQuery(fetcher);
-}
-
-export function useRoomDocuments(
-  roomId: string | undefined,
-): UseQueryResult<RoomDocumentSummary[]> {
-  const fetcher = useCallback(
-    () => (roomId ? fetchRoomDocuments(roomId) : Promise.resolve(null)),
-    [roomId],
-  );
-  return useQuery(fetcher);
 }
 
 export function useRoomDocument(
   roomId: string | undefined,
   documentId: string | undefined,
-): UseQueryResult<RoomDocumentDetail> {
+): UseQueryResult<RoomDocument> {
   const fetcher = useCallback(
     () =>
       roomId && documentId
-        ? fetchRoomDocument(roomId, documentId)
+        ? roomSettingsClient.getDocument(roomId, documentId)
         : Promise.resolve(null),
     [roomId, documentId],
   );
@@ -327,16 +278,6 @@ export function usePackage(
   const fetcher = useCallback(
     () => (packageId ? fetchPackage(packageId) : Promise.resolve(null)),
     [packageId],
-  );
-  return useQuery(fetcher);
-}
-
-export function useRoomPackages(
-  roomId: string | undefined,
-): UseQueryResult<PackageDetail[]> {
-  const fetcher = useCallback(
-    () => (roomId ? fetchRoomPackages(roomId) : Promise.resolve(null)),
-    [roomId],
   );
   return useQuery(fetcher);
 }

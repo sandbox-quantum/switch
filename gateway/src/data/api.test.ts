@@ -6,7 +6,6 @@ import {
   changePassword,
   createApiKey,
   createBridge,
-  detachLinkedRoom,
   fetchLeavePreview,
   fetchSession,
   fetchTeamPlacements,
@@ -372,7 +371,7 @@ describe("a write refused as invalid", () => {
     ["createApiKey", () => createApiKey("l", 90)],
     ["revealApiKey", () => revealApiKey("k")],
     ["createBridge", () => createBridge("slack", "n", {}, true, false)],
-    ["detachLinkedRoom", () => detachLinkedRoom("r1", "r2")],
+    ["roomsClient.get", () => roomsClient.get("r1")],
   ])("%s says what was wrong, not [object Object]", async (_name, send) => {
     respond(422, invalid);
     const failed = await send().catch((err: unknown) => err);

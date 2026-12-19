@@ -13,16 +13,12 @@ import SearchablePickerDialog, {
 } from "../../components/SearchablePickerDialog";
 import {
   type ResourceRoom,
-  attachDocumentToRoom,
-  attachPackageToRoom,
-  attachReferenceToRoom,
-  detachDocumentFromRoom,
-  detachPackageFromRoom,
-  detachReferenceFromRoom,
   loadDocumentRooms,
   loadPackageRooms,
   loadReferenceRooms,
 } from "../../data/api";
+import type { RoomResourceKind } from "@switch-console/switch-client/contracts/room-settings";
+import { roomSettingsClient } from "../../data/clients";
 import { useRooms } from "../../data/hooks";
 import { REQUESTS_AT_ONCE, settleAtMost } from "../../data/inBatches";
 import { useLoad } from "../workspace/useLoad";
@@ -36,16 +32,10 @@ const LOAD_ROOMS: Record<Kind, (id: string) => Promise<ResourceRoom[]>> = {
   package: loadPackageRooms,
 };
 
-const ATTACH: Record<Kind, (roomId: string, id: string) => Promise<unknown>> = {
-  reference: attachReferenceToRoom,
-  document: attachDocumentToRoom,
-  package: attachPackageToRoom,
-};
-
-const DETACH: Record<Kind, (roomId: string, id: string) => Promise<void>> = {
-  reference: detachReferenceFromRoom,
-  document: detachDocumentFromRoom,
-  package: detachPackageFromRoom,
+const ROOM_KIND: Record<Kind, RoomResourceKind> = {
+  reference: "references",
+  document: "documents",
+  package: "packages",
 };
 
 interface Props {
@@ -79,7 +69,7 @@ export default function ResourceAttachmentsSection({
   // refused. The list shows what went in either way; the picker stays open
   // with the reasons for the rest.
   const handleAttach = async (roomIds: string[]) => {
-    const results = await settleAtMost(roomIds, (roomId) => ATTACH[kind](roomId, resourceId), REQUESTS_AT_ONCE);
+    const results = await settleAtMost(roomIds, (roomId) => roomSettingsClient.setResourceAttached(roomId, ROOM_KIND[kind], resourceId, true), REQUESTS_AT_ONCE);
     // Awaited, so the picker no longer offers what went in by the time it
     // shows the reasons for the rest.
     await refetch();
@@ -173,7 +163,7 @@ export default function ResourceAttachmentsSection({
         }
         onConfirm={async () => {
           if (!unlinking) return;
-          await DETACH[kind](unlinking.room_id, resourceId);
+          await roomSettingsClient.setResourceAttached(unlinking.room_id, ROOM_KIND[kind], resourceId, false);
           void refetch();
         }}
         onClose={() => setUnlinking(null)}

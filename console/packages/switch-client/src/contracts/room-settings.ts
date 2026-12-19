@@ -231,6 +231,20 @@ export type RoomDocumentContent = {
   content: string;
 };
 
+/** A document as its room shows it on a page of its own: its content, and who made it and may remove it. */
+export type RoomDocument = RoomDocumentContent & {
+  instructions: string;
+  /** Written in the room by one of its agents, so removing it deletes it; otherwise it is only unlinked. */
+  roomScoped: boolean;
+  createdByAgentName: string | null;
+  /**
+   * Whether the viewer may remove it: delete a room-scoped one (its creator,
+   * the room's owner, a room admin or the operator), or unlink an attached
+   * one (anyone taking part in the room, a room admin or the operator).
+   */
+  canRemove: boolean;
+};
+
 /** Another room this room points at, and why. */
 export type LinkedRoom = { roomId: string; name: string; description: string; label: string };
 

@@ -3,7 +3,7 @@ import type {
   LinkedRoom,
   RetireOutcome,
   RoomChanges,
-  RoomDocumentContent,
+  RoomDocument,
   RoomGroup,
   RoomResource,
   RoomResourceKind,
@@ -120,6 +120,18 @@ type ResourceJson = {
   owner_id?: string | null;
   read_visibility?: string;
   can_read?: boolean;
+};
+
+/** The gateway's `RoomDocumentDetail`, as far as a document's page reads it. */
+type RoomDocumentJson = {
+  id: string;
+  name: string;
+  description: string;
+  content: string;
+  instructions: string;
+  scope: 'global' | 'room';
+  created_by_agent_name?: string | null;
+  can_remove: boolean;
 };
 
 type LinkedRoomJson = {
@@ -382,11 +394,20 @@ export function createRoomSettingsClient({ call }: RoomSettingsClientDeps) {
         method: attached ? 'POST' : 'DELETE',
       });
     },
-    getDocument: async (roomId: string, documentId: string): Promise<RoomDocumentContent> => {
-      const doc = await json<RoomDocumentContent>(
+    getDocument: async (roomId: string, documentId: string): Promise<RoomDocument> => {
+      const doc = await json<RoomDocumentJson>(
         `${roomPath(roomId)}/documents/${segment(documentId)}`
       );
-      return { id: doc.id, name: doc.name, description: doc.description, content: doc.content };
+      return {
+        id: doc.id,
+        name: doc.name,
+        description: doc.description,
+        content: doc.content,
+        instructions: doc.instructions,
+        roomScoped: doc.scope === 'room',
+        createdByAgentName: doc.created_by_agent_name ?? null,
+        canRemove: doc.can_remove,
+      };
     },
     listLinkedRooms: async (roomId: string): Promise<LinkedRoom[]> =>
       (await json<LinkedRoomJson[]>(`${roomPath(roomId)}/linked-rooms`)).map((link) => ({

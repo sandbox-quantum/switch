@@ -2863,21 +2863,6 @@ export type PackageDocument = Omit<DocumentSummary, "instructions"> & {
   instructions: string | null;
 };
 
-// Whether the viewer may remove a document from a room it is in: delete it if
-// it is room-scoped (its creator, the room's owner, a room admin or the
-// platform operator), unlink it if it is attached (those taking part in the
-// room, a room admin or the platform operator).
-
-/** A document as listed in a room it is in. */
-export interface RoomDocumentSummary extends DocumentSummary {
-  can_remove: boolean;
-}
-
-/** A document as seen from a room it is in. */
-export interface RoomDocumentDetail extends DocumentDetail {
-  can_remove: boolean;
-}
-
 export interface DocumentCreateInput {
   read_visibility: "public" | "private";
   write_visibility: "public" | "private";
@@ -3004,63 +2989,6 @@ export async function loadReferenceRooms(id: string): Promise<ResourceRoom[]> {
   return jsonRequest<ResourceRoom[]>(`/references/${id}/rooms`, "GET");
 }
 
-export async function fetchRoomReferences(
-  roomId: string,
-): Promise<ReferenceDetail[] | null> {
-  return fetchJson<ReferenceDetail[]>(`/rooms/${roomId}/references`);
-}
-
-export async function attachReferenceToRoom(
-  roomId: string,
-  referenceId: string,
-): Promise<ReferenceDetail> {
-  return jsonRequest<ReferenceDetail>(
-    `/rooms/${roomId}/references/${referenceId}`,
-    "POST",
-  );
-}
-
-export async function detachReferenceFromRoom(
-  roomId: string,
-  referenceId: string,
-): Promise<void> {
-  const res = await gatewayFetch(`${BASE}/rooms/${roomId}/references/${referenceId}`, {
-    method: "DELETE",
-    credentials: "include",
-  });
-  if (!res.ok) throw await failure(res);
-}
-
-// ── Linked rooms ─────────────────────────────────────────────────────────────
-
-export interface LinkedRoomDetail {
-  target_room_id: string;
-  target_room_name: string;
-  target_room_description: string;
-  label: string;
-}
-
-export interface InboundLinkedRoomDetail {
-  source_room_id: string;
-  source_room_name: string;
-  source_room_description: string;
-  label: string;
-}
-
-export async function fetchLinkedRooms(
-  roomId: string,
-): Promise<LinkedRoomDetail[] | null> {
-  return fetchJson<LinkedRoomDetail[]>(`/rooms/${roomId}/linked-rooms`);
-}
-
-export async function fetchInboundLinkedRooms(
-  roomId: string,
-): Promise<InboundLinkedRoomDetail[] | null> {
-  return fetchJson<InboundLinkedRoomDetail[]>(
-    `/rooms/${roomId}/linked-rooms/inbound`,
-  );
-}
-
 // ── Ecosystem graph ──────────────────────────────────────────────────────────
 
 export type EcosystemNodeKind = "switch" | "agent_type" | "agent" | "bridge";
@@ -3091,28 +3019,6 @@ export async function fetchEcosystemGraph(): Promise<EcosystemGraphData | null> 
   return fetchJson<EcosystemGraphData>("/ecosystem/graph");
 }
 
-export async function attachLinkedRoom(
-  roomId: string,
-  targetRoomId: string,
-  label: string,
-): Promise<LinkedRoomDetail> {
-  return jsonRequest<LinkedRoomDetail>(
-    `/rooms/${roomId}/linked-rooms`,
-    "POST",
-    { target_room_id: targetRoomId, label },
-  );
-}
-
-export async function detachLinkedRoom(
-  roomId: string,
-  targetRoomId: string,
-): Promise<void> {
-  const res = await gatewayFetch(
-    `${BASE}/rooms/${roomId}/linked-rooms/${targetRoomId}`,
-    { method: "DELETE", credentials: "include" },
-  );
-  if (!res.ok) throw await failure(res);
-}
 
 export async function fetchDocuments(): Promise<DocumentSummary[] | null> {
   return fetchJson<DocumentSummary[]>("/documents");
@@ -3552,40 +3458,6 @@ export async function loadDocumentRooms(id: string): Promise<ResourceRoom[]> {
   return jsonRequest<ResourceRoom[]>(`/documents/${id}/rooms`, "GET");
 }
 
-export async function fetchRoomDocuments(
-  roomId: string,
-): Promise<RoomDocumentSummary[] | null> {
-  return fetchJson<RoomDocumentSummary[]>(`/rooms/${roomId}/documents`);
-}
-
-export async function fetchRoomDocument(
-  roomId: string,
-  documentId: string,
-): Promise<RoomDocumentDetail | null> {
-  return fetchJson<RoomDocumentDetail>(`/rooms/${roomId}/documents/${documentId}`);
-}
-
-export async function attachDocumentToRoom(
-  roomId: string,
-  documentId: string,
-): Promise<DocumentDetail> {
-  return jsonRequest<DocumentDetail>(
-    `/rooms/${roomId}/documents/${documentId}`,
-    "POST",
-  );
-}
-
-export async function detachDocumentFromRoom(
-  roomId: string,
-  documentId: string,
-): Promise<void> {
-  const res = await gatewayFetch(`${BASE}/rooms/${roomId}/documents/${documentId}`, {
-    method: "DELETE",
-    credentials: "include",
-  });
-  if (!res.ok) throw await failure(res);
-}
-
 // ── Packages ─────────────────────────────────────────────────────────────────
 
 export interface PackageDetail {
@@ -3746,32 +3618,6 @@ export async function removeDocumentFromPackage(
   );
 }
 
-export async function fetchRoomPackages(
-  roomId: string,
-): Promise<PackageDetail[] | null> {
-  return fetchJson<PackageDetail[]>(`/rooms/${roomId}/packages`);
-}
-
-export async function attachPackageToRoom(
-  roomId: string,
-  packageId: string,
-): Promise<PackageDetail> {
-  return jsonRequest<PackageDetail>(
-    `/rooms/${roomId}/packages/${packageId}`,
-    "POST",
-  );
-}
-
-export async function detachPackageFromRoom(
-  roomId: string,
-  packageId: string,
-): Promise<void> {
-  const res = await gatewayFetch(`${BASE}/rooms/${roomId}/packages/${packageId}`, {
-    method: "DELETE",
-    credentials: "include",
-  });
-  if (!res.ok) throw await failure(res);
-}
 
 // ── Templates ────────────────────────────────────────────────────────────────
 
