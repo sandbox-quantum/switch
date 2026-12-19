@@ -56,6 +56,7 @@ from switch_core.db.models import (
     Client,
     ClientRoom,
     Room,
+    RoomGroup,
     Tenant,
     TenantNotBoundError,
     User,
@@ -1335,3 +1336,189 @@ class TestRequireTenantBridgeCrossTenantIsolation:
         assert resolved == {"alice": "ext-alice"}
         assert seen_tenants == [TENANT_B, TENANT_B, TENANT_B, TENANT_B]
         assert collab_calls == ["resolve_external_user_id_map"]
+
+
+class _GroupFakeSession(_ScopedFakeSession):
+    def __init__(
+        self,
+        seen_tenants: list[str | None],
+        groups: dict[str, Any],
+        rooms: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(seen_tenants)
+        self._groups = groups
+        self._rooms = rooms or {}
+
+    async def get(self, model: Any, ident: str) -> Any:
+        if model is RoomGroup:
+            return self._groups.get(ident)
+        if model is Room:
+            return self._rooms.get(ident)
+        return None
+
+    async def flush(self) -> None:
+        return None
+
+
+class TestCreateRoomGroupCrossTenantIsolation:
+    """`create_room` and `RoomStore.set_group` must validate `group_id` under
+    the bound tenant (`tenant_session` + `_in_bound_tenant`) and reject groups
+    from another tenant before provisioning or mutating any room."""
+
+    def _make_service(
+        self,
+    ) -> tuple[
+        RoomService,
+        _InMemoryTenantRoomStore,
+        list[str | None],
+        list[str],
+        dict[str, Any],
+        dict[str, Any],
+    ]:
+        seen_tenants: list[str | None] = []
+        provisioned: list[str] = []
+        groups = {
+            "group-b": SimpleNamespace(id="group-b", tenant_id=TENANT_B, name="B"),
+            "group-zero": SimpleNamespace(
+                id="group-zero", tenant_id=TENANT_ZERO_ID, name="0"
+            ),
+            "group-tenantless": SimpleNamespace(id="group-tenantless", name="X"),
+        }
+        rooms: dict[str, Any] = {
+            "room-zero": SimpleNamespace(
+                id="room-zero",
+                tenant_id=TENANT_ZERO_ID,
+                name="Room 0",
+                group_id=None,
+            ),
+            "room-b": SimpleNamespace(
+                id="room-b",
+                tenant_id=TENANT_B,
+                name="Room B",
+                group_id=None,
+            ),
+        }
+        store = _InMemoryTenantRoomStore(rooms)
+
+        async def _create(session: Any, room: Room) -> Room:
+            if not room.id:
+                room.id = "room-created"
+            if not room.tenant_id:
+                room.tenant_id = current_tenant_id()  # type: ignore[assignment]
+            store.mutations.append(("create", room.name, current_tenant_id()))
+            rooms[room.id] = room
+            return room
+
+        async def _set_group(
+            session: Any,
+            room_id: str,
+            group_id: str | None,
+            *,
+            acting_is_admin: bool,
+        ) -> None:
+            await RoomStore().set_group(
+                session, room_id, group_id, acting_is_admin=acting_is_admin
+            )
+            store.mutations.append(
+                ("set_group", f"{room_id}:{group_id}", current_tenant_id())
+            )
+
+        store.create = _create  # type: ignore[attr-defined]
+        store.set_group = _set_group  # type: ignore[attr-defined]
+
+        class _Prov(_FakeProvisioning):
+            async def create_room(self, name: str, topic: str) -> str:
+                provisioned.append(name)
+                return f"!{name}:switch.local"
+
+        clients = SimpleNamespace(
+            get_tenant_agent=lambda *_: None,
+            get_by_type=lambda *_: [],
+        )
+        svc = _service(
+            lambda: _GroupFakeSession(seen_tenants, groups, rooms),  # type: ignore[arg-type]
+            store=store,  # type: ignore[arg-type]
+            clients=clients,
+            matrix=_Prov(),
+        )
+        svc._collab_bridge_store = _InMemoryTenantBridgeStore({})  # type: ignore[assignment]
+        return svc, store, seen_tenants, provisioned, groups, rooms
+
+    async def test_unbound_caller_with_group_id_is_refused(self) -> None:
+        svc, store, seen_tenants, provisioned, _groups, _rooms = self._make_service()
+        with pytest.raises(TenantNotBoundError):
+            await svc.create_room(
+                RoomCreateConfig(
+                    name="r",
+                    description="d",
+                    group_id="group-b",
+                    acting_is_admin=True,
+                    internal_only=True,
+                )
+            )
+        assert seen_tenants == []
+        assert provisioned == []
+        assert store.mutations == []
+
+    async def test_cross_tenant_group_is_refused_before_provisioning(self) -> None:
+        svc, store, seen_tenants, provisioned, groups, rooms = self._make_service()
+        with tenant_scope(TENANT_ZERO_ID):
+            for bad_group in ("group-b", "group-tenantless", "group-missing"):
+                with pytest.raises(
+                    ValueError, match=f"Room group not found: {bad_group}"
+                ):
+                    await svc.create_room(
+                        RoomCreateConfig(
+                            name="r",
+                            description="d",
+                            group_id=bad_group,
+                            acting_is_admin=True,
+                            internal_only=True,
+                        )
+                    )
+            fake_session = _GroupFakeSession(seen_tenants, groups, rooms)
+            with pytest.raises(ValueError, match="Room group not found: group-b"):
+                await RoomStore().set_group(
+                    fake_session,  # type: ignore[arg-type]
+                    "room-zero",
+                    "group-b",
+                    acting_is_admin=True,
+                )
+            with pytest.raises(ValueError, match="Room not found: room-b"):
+                await RoomStore().set_group(
+                    fake_session,  # type: ignore[arg-type]
+                    "room-b",
+                    "group-zero",
+                    acting_is_admin=True,
+                )
+        assert seen_tenants
+        assert all(t == TENANT_ZERO_ID for t in seen_tenants)
+        assert provisioned == []
+        assert store.mutations == []
+        assert rooms["room-zero"].group_id is None
+
+    async def test_same_tenant_group_succeeds(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import switch_core.room_service as rs_mod
+
+        async def _no_audit(*_a: Any, **_kw: Any) -> None:
+            return None
+
+        monkeypatch.setattr(rs_mod, "record_audit_event", _no_audit)
+        svc, store, seen_tenants, provisioned, _groups, rooms = self._make_service()
+        with tenant_scope(TENANT_B):
+            result = await svc.create_room(
+                RoomCreateConfig(
+                    name="Project Alpha",
+                    description="d",
+                    group_id="group-b",
+                    acting_is_admin=True,
+                    internal_only=True,
+                )
+            )
+        assert result.room.tenant_id == TENANT_B
+        assert rooms[result.room.id].group_id == "group-b"
+        assert provisioned == ["Project Alpha"]
+        assert all(t == TENANT_B for t in seen_tenants)
+        assert ("set_group", f"{result.room.id}:group-b", TENANT_B) in store.mutations
