@@ -4,7 +4,7 @@ import { userEvent } from "@testing-library/user-event";
 import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Session } from "../../data/api";
+import type { Session } from "@switch-console/switch-client/contracts/workspace";
 import type { AgentListEntry } from "@switch-console/switch-client/contracts/agents";
 import { useAuth } from "../../data/AuthContext";
 import { capabilitiesOf } from "../../data/capabilities";

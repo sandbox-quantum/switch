@@ -13,30 +13,16 @@ import { servedProvider } from "../../test/servedProviders";
 import { platformLabel } from "../../theme/format";
 import type { ManagedAgent } from "@switch-console/switch-client/contracts/management";
 import { managementClient } from "../../data/clients";
+import { OWNER_ONLY_POLICY } from "@switch-console/switch-client/contracts/addressing";
 import ChatsPage from "./ChatsPage";
 import type { WebChats } from "./webChats";
 import { WEB_SERVER_ID } from "./webServer";
 
-const api = vi.hoisted(() => ({
-  OWNER_ONLY_POLICY: {
-    rules: [
-      {
-        rooms: "*",
-        room_groups: "*",
-        users: [],
-        agents: [],
-        owner: true,
-        owner_agents: false,
-      },
-    ],
-  },
-}));
 const messaging = vi.hoisted(() => ({
   allExternalUsers: vi.fn(async () => []),
   bridges: vi.fn(async () => []),
   myIdentities: vi.fn(async () => []),
 }));
-vi.mock("../../data/api", () => api);
 const agents = vi.hoisted(() => ({
   listEntries: vi.fn(),
   get: vi.fn(),
@@ -672,7 +658,7 @@ describe("ChatsPage", () => {
     agents.listEntries.mockResolvedValue([a1]);
     agents.get.mockResolvedValue({
       ...a1,
-      addressing_policy: api.OWNER_ONLY_POLICY,
+      addressing_policy: OWNER_ONLY_POLICY,
       mid_turn_delivery: "queue",
       known_agent_type: null,
       description: "",

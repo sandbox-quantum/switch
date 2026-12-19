@@ -120,7 +120,10 @@ function codexConnected(): Controller {
 }
 
 const api = vi.hoisted(() => ({ fetchAuthConfig: vi.fn() }));
-vi.mock("../../data/api", () => api);
+vi.mock("../../data/signIn", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../data/signIn")>()),
+  fetchAuthConfig: api.fetchAuthConfig,
+}));
 
 vi.mock("../../telemetry/report");
 

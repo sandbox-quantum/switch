@@ -20,11 +20,12 @@ const api = vi.hoisted(() => ({
   answer: (): Promise<unknown> =>
     Promise.resolve({ sent_to: "support@switchagents.ai" }),
 }));
-vi.mock("../data/api", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../data/api")>()),
-  sendSupportRequest: (input: unknown) => {
-    api.calls.push(input);
-    return api.answer();
+vi.mock("../data/clients", () => ({
+  accountClient: {
+    sendSupportRequest: (input: unknown) => {
+      api.calls.push(input);
+      return api.answer();
+    },
   },
 }));
 vi.mock("../data/AuthContext", () => ({

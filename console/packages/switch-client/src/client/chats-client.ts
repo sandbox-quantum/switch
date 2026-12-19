@@ -62,6 +62,8 @@ export type ChatsRequest = {
   servesFiles?: true;
   /** Cancels the request; the caller is not answered. */
   signal?: AbortSignal;
+  /** Headers this request alone carries, on top of the app's own. */
+  headers?: Record<string, string>;
   /** The route can take long (an upload Switch unpacks and checks), so the app waits longer than usual for it. */
   slow?: true;
 };

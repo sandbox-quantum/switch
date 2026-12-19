@@ -12,7 +12,7 @@ import { useCallback } from "react";
 import { Link as RouterLink } from "react-router";
 import PageHeader from "../../components/PageHeader";
 import { useAuth } from "../../data/AuthContext";
-import { fetchMembers } from "../../data/api";
+import { workspaceClient } from "../../data/clients";
 import { agentDirectory } from "../../data/clients";
 import { roomsClient } from "../../data/clients";
 import { buddySetupOffered } from "../../data/capabilities";
@@ -115,7 +115,7 @@ function Counts({
 }) {
   const agents = useLoad(listAgentEntries);
   const rooms = useLoad(listRooms);
-  const loadMembers = useCallback(() => fetchMembers(tenantId), [tenantId]);
+  const loadMembers = useCallback(() => workspaceClient.members(tenantId), [tenantId]);
   const members = useLoad(loadMembers);
   const caption = scope === "yours" ? "Yours" : null;
   // Get started ends with the person's first agent, as a first visit decides.

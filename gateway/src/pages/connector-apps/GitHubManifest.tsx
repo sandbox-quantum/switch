@@ -18,7 +18,8 @@ import {
   Typography,
 } from "@mui/material";
 import { useEffect, useState } from "react";
-import { type CurrentOrganization, fetchCurrentOrganization } from "../../data/api";
+import type { CurrentOrganization } from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../data/clients";
 import type {
   ConnectorAppScope,
   CreatedGitHubApp,
@@ -131,7 +132,7 @@ export function GitHubOneClick({
   const [switchOrganization, setSwitchOrganization] = useState<CurrentOrganization | null>(null);
   useEffect(() => {
     if (scope !== "organization") return;
-    fetchCurrentOrganization()
+    workspaceClient.currentOrganization()
       .then(setSwitchOrganization)
       .catch((err) => setError(err instanceof Error ? err.message : String(err)));
   }, [scope]);

@@ -14,7 +14,7 @@ import type { CloudMachine } from "@switch-console/switch-client/contracts/cloud
 import type { Controller, ManagedAgent } from "@switch-console/switch-client/contracts/management";
 import { ManagementApiError, managementError } from "../../data/gatewayCall";
 import { managementClient } from "../../data/clients";
-import { startOverTestAccount } from "../../data/api";
+import { accountClient } from "../../data/clients";
 import { agentDirectory } from "../../data/clients";
 import { gatewayFetch, ServerTimeout } from "../../data/gatewayFetch";
 import { webChatsClient } from "../chats/webChatClient";
@@ -238,7 +238,7 @@ export async function startOver(input: {
 }): Promise<string | null> {
   const until = Date.now() + START_OVER_LIMIT_MS;
   for (;;) {
-    const progress = await startOverTestAccount(input.email).catch((caught: unknown) => {
+    const progress = await accountClient.startOverTestAccount(input.email).catch((caught: unknown) => {
       if (caught instanceof ServerTimeout) return null;
       throw caught;
     });

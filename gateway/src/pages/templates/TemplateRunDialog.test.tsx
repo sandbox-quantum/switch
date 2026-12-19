@@ -6,9 +6,10 @@ import { templateLibrary, messagingClient } from "../../data/clients";
 import * as gatewayFetch from "../../data/gatewayFetch";
 import type { BridgeDetail } from "@switch-console/switch-client/contracts/messaging";
 
-vi.mock("../../data/api");
 vi.mock("../../data/clients", () => ({
-  messagingClient: { bridges: vi.fn() }, templateLibrary: { content: vi.fn() } }));
+  messagingClient: { bridges: vi.fn() },
+  templateLibrary: { content: vi.fn() },
+}));
 vi.mock("../../data/gatewayFetch");
 
 describe("TemplateRunDialog", () => {

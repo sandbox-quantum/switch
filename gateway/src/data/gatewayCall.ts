@@ -65,7 +65,7 @@ export async function gatewayCall(path: string, request: ChatsRequest): Promise<
     `${GATEWAY_BASE}${path}`,
     {
       method: request.method ?? "GET",
-      headers: json ? { "Content-Type": "application/json" } : undefined,
+      headers: { ...(json ? { "Content-Type": "application/json" } : {}), ...request.headers },
       body: request.formData ?? (json ? JSON.stringify(request.body) : undefined),
       signal: request.signal,
     },

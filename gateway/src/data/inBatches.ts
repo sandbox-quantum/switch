@@ -2,15 +2,6 @@
 // each holds a database connection on the server while it runs.
 export const REQUESTS_AT_ONCE = 4;
 
-/** `items` in runs of at most `size`, in order. */
-export function inChunks<T>(items: readonly T[], size: number): T[][] {
-  const chunks: T[][] = [];
-  for (let start = 0; start < items.length; start += size) {
-    chunks.push(items.slice(start, start + size));
-  }
-  return chunks;
-}
-
 /** `Promise.allSettled(items.map(run))`, with at most `atOnce` running. */
 export async function settleAtMost<T, R>(
   items: readonly T[],

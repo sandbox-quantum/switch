@@ -2,9 +2,11 @@ import { Alert, Box, Button, CircularProgress, Link, Typography } from "@mui/mat
 import type { ReactNode } from "react";
 import { Link as RouterLink } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import { loadWorkspaceGuardrails } from "../../data/api";
+import { workspaceClient } from "../../data/clients";
 import { useLoad } from "../workspace/useLoad";
 import GuardrailPolicyCard from "./GuardrailPolicyCard";
+
+const loadWorkspaceGuardrails = (...args: Parameters<typeof workspaceClient.workspaceGuardrails>) => workspaceClient.workspaceGuardrails(...args);
 
 const ORGANIZATION_GUARDRAILS = "/settings/org/guardrails";
 

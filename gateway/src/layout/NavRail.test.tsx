@@ -33,10 +33,13 @@ vi.mock("../pages/chats/webChatClient", async (importOriginal) => {
   };
 });
 
-vi.mock("../data/api", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../data/api")>()),
-  fetchAvatarSettings: vi.fn().mockResolvedValue({ third_party_avatars_enabled: false }),
-}));
+vi.mock("../data/clients", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../data/clients")>();
+  Object.assign(actual.agentDirectory, {
+    avatarSettings: vi.fn().mockResolvedValue({ third_party_avatars_enabled: false }),
+  });
+  return actual;
+});
 
 function chat(roomId: string, unreadCount: number, bridgeType: string | null = null): ChatSummary {
   return {

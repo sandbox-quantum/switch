@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import type { ChatSummary } from "@switch-console/switch-client/contracts/chats";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Member, Session } from "../../data/api";
+import type { Member, Session } from "@switch-console/switch-client/contracts/workspace";
 import { useAuth } from "../../data/AuthContext";
 import { capabilitiesOf } from "../../data/capabilities";
 import { AGENT_MANAGEMENT, ALL_OFF, type FeatureFlags, HOSTED_AGENTS } from "../../data/featureFlags";

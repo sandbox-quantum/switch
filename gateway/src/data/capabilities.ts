@@ -1,4 +1,4 @@
-import type { CurrentTenant, Session } from "./api";
+import type { CurrentTenant, Session } from "@switch-console/switch-client/contracts/workspace";
 import { AGENT_MANAGEMENT, type FeatureFlagKey, type FeatureFlags, HOSTED_AGENTS, SKILLS } from "./featureFlags";
 
 /** What the signed-in person may do across the dashboard, from the server's

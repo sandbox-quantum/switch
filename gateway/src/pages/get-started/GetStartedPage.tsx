@@ -73,7 +73,7 @@ import { QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
 import { ChevronLeft, CircleAlert, TriangleAlert } from "lucide-react";
 import { type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
-import { fetchAuthConfig } from "../../data/api";
+import { fetchAuthConfig } from "../../data/signIn";
 import { useAuth } from "../../data/AuthContext";
 import { providerSupport } from "../../data/management";
 import type { Controller, ProviderInfo } from "@switch-console/switch-client/contracts/management";

@@ -1,15 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  changePassword,
-  createApiKey,
-  fetchLeavePreview,
-  fetchSession,
-  leaveOrganization,
-  logout,
-  oidcLoginUrl,
-  ownedRefusal,
-  revealApiKey,
-} from "./api";
+import { oidcLoginUrl } from "./signIn";
+import { ownedRefusal } from "@switch-console/switch-client/contracts/workspace";
+import { accountClient, workspaceClient } from "./clients";
 import { messagingClient } from "./clients";
 import { agentDirectory } from "./clients";
 import { roomsClient } from "./clients";
@@ -71,12 +63,12 @@ describe("fetchSession", () => {
 
   it("is null when signed out", async () => {
     respond(401, { detail: "Not authenticated" });
-    await expect(fetchSession()).resolves.toBeNull();
+    await expect(accountClient.session()).resolves.toBeNull();
   });
 
   it("throws, keeping the status, on any other failure", async () => {
     respond(500, { detail: "boom" });
-    const err = await fetchSession().catch((e: unknown) => e);
+    const err = await accountClient.session().catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).status).toBe(500);
     expect((err as ApiError).message).toBe("boom");
@@ -96,7 +88,7 @@ describe("changePassword", () => {
         },
       ],
     });
-    const err = await changePassword("correct horse", "hello").catch((e: unknown) => e);
+    const err = await accountClient.changePassword("correct horse", "hello").catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).message).toBe("String should have at least 8 characters");
   });
@@ -248,7 +240,7 @@ describe("logout", () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    expect(await logout()).toEqual({ endSessionUrl: null, notice: null });
+    expect(await accountClient.logout()).toEqual({ endSessionUrl: null, notice: null });
 
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toContain("/auth/logout");
@@ -257,12 +249,12 @@ describe("logout", () => {
 
   it("answers where to end the WorkOS sign-in", async () => {
     respond(200, { ok: true, end_session_url: "https://auth.example.test/logout" });
-    expect((await logout()).endSessionUrl).toBe("https://auth.example.test/logout");
+    expect((await accountClient.logout()).endSessionUrl).toBe("https://auth.example.test/logout");
   });
 
   it("throws when the session wasn't cleared", async () => {
     respond(403, { detail: "This request didn't come from Switch." });
-    await expect(logout()).rejects.toBeInstanceOf(ApiError);
+    await expect(accountClient.logout()).rejects.toBeInstanceOf(ApiError);
   });
 });
 
@@ -279,7 +271,7 @@ describe("createApiKey", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
 
-    await createApiKey("l", lifetime);
+    await workspaceClient.createApiKey("l", lifetime);
 
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(JSON.parse(init.body as string)).toEqual({ label: "l", expires_in_days: lifetime });
@@ -360,8 +352,8 @@ describe("a write refused as invalid", () => {
   it.each([
     ["registerKnownAgent", () => agentDirectory.registerKnown("claude-code", "n", "d", {})],
     ["registerOtherAgent", () => agentDirectory.registerOther("n", "d")],
-    ["createApiKey", () => createApiKey("l", 90)],
-    ["revealApiKey", () => revealApiKey("k")],
+    ["createApiKey", () => workspaceClient.createApiKey("l", 90)],
+    ["revealApiKey", () => workspaceClient.revealApiKey("k")],
     ["createBridge", () => messagingClient.createBridge("slack", "n", {}, true, false)],
     ["roomsClient.get", () => roomsClient.get("r1")],
   ])("%s says what was wrong, not [object Object]", async (_name, send) => {
@@ -391,7 +383,7 @@ describe("leaving an organization", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
 
-    const preview = await fetchLeavePreview("org/1");
+    const preview = await accountClient.leavePreview("org/1");
 
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("/gateway/organizations/org%2F1/leave");
@@ -408,7 +400,7 @@ describe("leaving an organization", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
 
-    await leaveOrganization("org-1", deleteOwned);
+    await accountClient.leaveOrganization("org-1", deleteOwned);
 
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe(`/gateway/organizations/org-1/leave?${query}`);
@@ -419,7 +411,7 @@ describe("leaving an organization", () => {
     const owned = { agents: ["notes-bot"], machines: 1, cloud_boxes: 0, service_connections: 0, handed_over: {} };
     respond(409, { detail: { error: "owns_agents", message: "You own notes-bot.", owned } });
 
-    const err = await leaveOrganization("org-1", false).catch((e: unknown) => e);
+    const err = await accountClient.leaveOrganization("org-1", false).catch((e: unknown) => e);
 
     expect((err as ApiError).message).toBe("You own notes-bot.");
     expect(ownedRefusal(err)).toEqual(owned);

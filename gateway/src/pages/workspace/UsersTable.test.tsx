@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Member } from "../../data/api";
+import type { Member } from "@switch-console/switch-client/contracts/workspace";
 import { applyFilters, filterOptions } from "../../components/tableFilters";
 import { initialsOf } from "./UserAvatar";
 import UsersTable, { USER_SEARCH, compareRoles, roleFilter } from "./UsersTable";

@@ -1,14 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import {
-  type Budget,
-  type CurrentTenant,
-  type UsageTotal,
-  type EcosystemGraphData,
-  fetchBudgets,
-  fetchCurrentTenant,
-  fetchUsage,
-  fetchEcosystemGraph,
-} from "./api";
+import type {
+  Budget,
+  CurrentTenant,
+  EcosystemGraphData,
+  UsageTotal,
+} from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "./clients";
 import type { ConnectorAppScope, ConnectorApps } from "@switch-console/switch-client/contracts/connectors";
 import { connectorsClient } from "./clients";
 import type {
@@ -43,6 +40,9 @@ import type { RoomGroupDetail, RoomSummary } from "@switch-console/switch-client
 import type { RoomDocument } from "@switch-console/switch-client/contracts/room-settings";
 import { roomGroupsClient, roomSettingsClient, roomsClient } from "./clients";
 import { ApiError } from "./gatewayCall";
+
+const fetchCurrentTenant = (...args: Parameters<typeof workspaceClient.currentTenant>) => workspaceClient.currentTenant(...args);
+const fetchEcosystemGraph = (...args: Parameters<typeof workspaceClient.ecosystemGraph>) => workspaceClient.ecosystemGraph(...args);
 
 const fetchAllExternalUsers = (...args: Parameters<typeof messagingClient.allExternalUsers>) => messagingClient.allExternalUsers(...args);
 const fetchBridges = (...args: Parameters<typeof messagingClient.bridges>) => messagingClient.bridges(...args);
@@ -330,7 +330,7 @@ export function useCurrentTenant(): UseQueryResult<CurrentTenant> {
 }
 
 export function useBudgets(tenantId: string): UseQueryResult<Budget[]> {
-  const fetcher = useCallback(() => fetchBudgets(tenantId), [tenantId]);
+  const fetcher = useCallback(() => workspaceClient.budgets(tenantId), [tenantId]);
   return useQuery(fetcher);
 }
 
@@ -340,7 +340,7 @@ export function useUsage(
   until: Date,
 ): UseQueryResult<UsageTotal[]> {
   const fetcher = useCallback(
-    () => fetchUsage(tenantId, since, until),
+    () => workspaceClient.usage(tenantId, since, until),
     [tenantId, since, until],
   );
   return useQuery(fetcher);

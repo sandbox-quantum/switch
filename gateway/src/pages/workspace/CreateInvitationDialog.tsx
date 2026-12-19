@@ -20,20 +20,17 @@ import {
   Typography,
 } from "@mui/material";
 import { useCallback, useState } from "react";
-import {
-  type CreateInvitationInput,
-  type CreatedInvitation,
-  type Invitation,
-  type OrganizationInviteLink,
-  createOrganizationInviteLink,
-  type OrganizationRole,
-  inviteToOrganization,
-  needsOrganizationSignIn,
-  organizationToSignInTo,
-  type TenantRole,
-  createInvitation,
-  inviteToOrganizationWorkspace,
-} from "../../data/api";
+import type {
+  CreateInvitationInput,
+  CreatedInvitation,
+  Invitation,
+  OrganizationInviteLink,
+  OrganizationRole,
+  TenantRole,
+} from "@switch-console/switch-client/contracts/workspace";
+import { needsOrganizationSignIn } from "@switch-console/switch-client/contracts/account";
+import { organizationToSignInTo } from "../../data/signIn";
+import { workspaceClient } from "../../data/clients";
 import { inviteUrl } from "../../data/sessionState";
 import { announceInvitationCreated } from "./invitationEvents";
 import { signInThenMake } from "../organization/afterSignIn";
@@ -204,8 +201,8 @@ export default function CreateInvitationDialog({
   const create = useCallback(
     (input: CreateInvitationInput) =>
       fromOrganization
-        ? inviteToOrganizationWorkspace(tenantId, input)
-        : createInvitation(tenantId, input),
+        ? workspaceClient.inviteToOrganizationWorkspace(tenantId, input)
+        : workspaceClient.createInvitation(tenantId, input),
     [tenantId, fromOrganization],
   );
 
@@ -223,7 +220,7 @@ export default function CreateInvitationDialog({
     for (const [index, email] of allEmails.entries()) {
       try {
         if (throughDirectory) {
-          const invitation = await inviteToOrganization(email, role as OrganizationRole);
+          const invitation = await workspaceClient.inviteToOrganization(email, role as OrganizationRole);
           outcomes.push({ email, sentByDirectory: true, link: invitation.accept_url ?? null });
         } else {
           const created = await create({ role: role as TenantRole, email, ...EMAIL_INVITE });
@@ -271,7 +268,7 @@ export default function CreateInvitationDialog({
     setError(null);
     try {
       if (throughDirectory) {
-        const made = await createOrganizationInviteLink({
+        const made = await workspaceClient.createOrganizationInviteLink({
           expires_in_hours: hours,
           uses_remaining: Number(uses),
           allowed_domains: allDomains.length > 0 ? allDomains : null,

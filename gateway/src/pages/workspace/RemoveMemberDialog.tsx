@@ -3,7 +3,8 @@ import { useCallback } from "react";
 import { Link as RouterLink } from "react-router";
 import { agentPath } from "../../data/agentPaths";
 import ConfirmDialog from "../../components/ConfirmDialog";
-import { type Member, previewMemberRemoval } from "../../data/api";
+import type { Member } from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../data/clients";
 import { agentDirectory } from "../../data/clients";
 import { removalDescription } from "./memberRemoval";
 import { useLoad } from "./useLoad";
@@ -36,7 +37,7 @@ export default function RemoveMemberDialog({
   const leaving = member.user_id === selfId;
   const agents = useLoad(listAgentEntries);
   const loadPreview = useCallback(
-    () => previewMemberRemoval(tenantId, member.user_id),
+    () => workspaceClient.previewMemberRemoval(tenantId, member.user_id),
     [tenantId, member.user_id],
   );
   const preview = useLoad(loadPreview);

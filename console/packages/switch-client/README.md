@@ -8,7 +8,7 @@ calls.
 The chats, rooms, agents and apps the server answers are parsed against the
 zod contracts in `src/contracts/` before the app sees them; a reply that
 does not match is an error, not a quiet gap. The rest (agent management,
-cloud machines, templates, skills, library resources, messaging apps, connectors, room
+cloud machines, templates, skills, library resources, messaging apps, connectors, workspace and account, room
 settings) is
 typed in `src/contracts/` but not yet checked.
 
@@ -140,6 +140,24 @@ uses a connector, and agent secrets (sealed in the browser with
 `model/seal-secret`). Types in `contracts/connectors` and
 `contracts/agent-secrets`; a refused connector app save names its field
 through `refusedConnectorAppField`.
+
+`WorkspaceClient` (`client/workspace-client`): the workspace and its
+organization as their settings pages run them: members and roles,
+invitations and invite links, workspaces, organization services and
+guardrails, data retention, private-channel rooms, erasing a person, usage
+and budgets, Auto-route settings and the default routing, API keys, and the
+ecosystem graph. Types in `contracts/workspace`.
+
+`AccountClient` (`client/account-client`): the signed-in person as the
+dashboard runs them: signing in, up and out, the session and switching
+workspace, their invitations, email confirmation, the license and team
+survey, support requests, test-account resets, and leaving or deleting the
+account. Types in `contracts/account` and `contracts/onboarding`. It overlaps
+`SessionClient`, which the playground uses with checked contracts; the two
+are to become one.
+
+A refusal reads the same whatever an app's `call` raises: `refusalOf`
+(`model/refusals`) gives its status, `detail` and whole answer.
 
 `createRoomSettingsClient` (`client/room-settings-client`), one room's settings
 

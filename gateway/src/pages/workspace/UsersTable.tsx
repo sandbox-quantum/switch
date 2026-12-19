@@ -5,7 +5,8 @@ import { Link as RouterLink } from "react-router";
 import DataTable, { type ColumnFilter, type TableColumn, TableEmptyState } from "../../components/DataTable";
 import RowActionsMenu, { type RowAction } from "../../components/RowActionsMenu";
 import ConfirmDialog from "../../components/ConfirmDialog";
-import { type Member, type TenantRole, removeMember, updateMemberRole } from "../../data/api";
+import type { Member, TenantRole } from "@switch-console/switch-client/contracts/workspace";
+import { workspaceClient } from "../../data/clients";
 import ChangeRoleDialog from "./ChangeRoleDialog";
 import { removalNotice } from "./memberRemoval";
 import RemoveMemberDialog from "./RemoveMemberDialog";
@@ -219,18 +220,18 @@ export default function UsersTable({
   }, [members, selfId, administers, canOpenOrganizationUsers]);
 
   const changeRole = async (member: Member, role: TenantRole) => {
-    await updateMemberRole(tenantId, member.user_id, role);
+    await workspaceClient.updateMemberRole(tenantId, member.user_id, role);
     await onChanged();
   };
 
   const stepDown = async (member: Member) => {
-    await updateMemberRole(tenantId, member.user_id, "member");
+    await workspaceClient.updateMemberRole(tenantId, member.user_id, "member");
     await onChanged();
     await onSelfChanged();
   };
 
   const remove = async (member: Member) => {
-    const result = await removeMember(tenantId, member.user_id);
+    const result = await workspaceClient.removeMember(tenantId, member.user_id);
     onRemoved(removalNotice(member, result, selfId, null), result.warning);
     if (member.user_id === selfId) {
       await onLeft();

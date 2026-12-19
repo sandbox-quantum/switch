@@ -17,10 +17,14 @@ vi.mock("./webChatClient", () => ({
 vi.mock("@switch-console/switch-client/model/failures", () => ({
   configureFailures: vi.fn(),
 }));
-vi.mock("../../data/api", () => ({
-  fetchAvatarSettings: vi.fn().mockResolvedValue({ third_party_avatars_enabled: true }),
-  fetchBridgeTypes: vi.fn().mockResolvedValue([]),
-}));
+vi.mock("../../data/clients", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../data/clients")>();
+  Object.assign(actual.agentDirectory, {
+    avatarSettings: vi.fn().mockResolvedValue({ third_party_avatars_enabled: true }),
+  });
+  Object.assign(actual.messagingClient, { bridgeTypes: vi.fn().mockResolvedValue([]) });
+  return actual;
+});
 
 function TestComponent({ onHost, onLocation }: { onHost: (host: any) => void; onLocation: (location: string) => void }) {
   const host = useChatHost();

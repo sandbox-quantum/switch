@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Session } from "../data/api";
+import type { Session } from "@switch-console/switch-client/contracts/workspace";
 import { useAuth } from "../data/AuthContext";
 import DevRoleSwitcher from "./DevRoleSwitcher";
 import { type DevAccount, DEV_ROLE_ACCOUNTS_PATH, storeNote } from "./devRoleAccounts";

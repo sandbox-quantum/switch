@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { OrganizationService } from "../../../data/api";
+import type { OrganizationService } from "@switch-console/switch-client/contracts/workspace";
 import type { ConnectorApp } from "@switch-console/switch-client/contracts/connectors";
 import { app } from "../../connector-apps/testFixtures";
 import OrganizationConnectorsSettings from "./OrganizationConnectorsSettings";

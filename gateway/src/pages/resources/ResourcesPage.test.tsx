@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Session } from "../../data/api";
+import type { Session } from "@switch-console/switch-client/contracts/workspace";
 import type {
   DocumentSummary,
   PackageDetail,

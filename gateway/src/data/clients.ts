@@ -1,3 +1,4 @@
+import { AccountClient } from "@switch-console/switch-client/client/account-client";
 import { AppsClient } from "@switch-console/switch-client/client/apps-client";
 import { AgentDirectory } from "@switch-console/switch-client/client/agent-directory";
 import { ConnectorsClient } from "@switch-console/switch-client/client/connectors-client";
@@ -9,6 +10,7 @@ import { ResourcesClient } from "@switch-console/switch-client/client/resources-
 import { RoomsClient } from "@switch-console/switch-client/client/rooms-client";
 import { SkillsClient } from "@switch-console/switch-client/client/skills-client";
 import { TemplateLibraryClient } from "@switch-console/switch-client/client/template-library-client";
+import { WorkspaceClient } from "@switch-console/switch-client/client/workspace-client";
 import { gatewayCall, managementCall } from "./gatewayCall";
 
 /** The switch-client library's clients, as the dashboard's pages reach the gateway. */
@@ -26,3 +28,5 @@ export const skillsClient = new SkillsClient({ call: gatewayCall });
 export const resourcesClient = new ResourcesClient({ call: gatewayCall });
 export const messagingClient = new MessagingClient({ call: gatewayCall });
 export const connectorsClient = new ConnectorsClient({ call: gatewayCall });
+export const accountClient = new AccountClient({ call: gatewayCall });
+export const workspaceClient = new WorkspaceClient({ call: gatewayCall });

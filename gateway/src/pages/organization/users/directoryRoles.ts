@@ -1,4 +1,4 @@
-import type { OrganizationRole } from "../../../data/api";
+import type { OrganizationRole } from "@switch-console/switch-client/contracts/workspace";
 
 // Where the members come from the organization's WorkOS account, the
 // organization has one workspace, so its roles are just Admin and Member.

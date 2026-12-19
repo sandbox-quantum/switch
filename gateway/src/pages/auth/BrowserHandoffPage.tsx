@@ -1,7 +1,8 @@
 import { Alert, Box, Button, Card, CircularProgress, Stack, Typography } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import { Link as RouterLink } from "react-router";
-import { type BrowserHandoffPeek, peekBrowserHandoff, redeemBrowserHandoff } from "../../data/api";
+import type { BrowserHandoffPeek } from "@switch-console/switch-client/contracts/account";
+import { accountClient } from "../../data/clients";
 import { ApiError, errorText } from "../../data/gatewayCall";
 
 /** Where Switch Console's sign-in link opens. */
@@ -66,7 +67,7 @@ export default function BrowserHandoffPage() {
   const redeem = async (taken: string) => {
     setState({ kind: "working" });
     try {
-      const { next } = await redeemBrowserHandoff(taken);
+      const { next } = await accountClient.redeemBrowserHandoff(taken);
       // A full load, so the dashboard starts on the session just set.
       window.location.replace(pageToOpen(next));
     } catch (err) {
@@ -86,7 +87,7 @@ export default function BrowserHandoffPage() {
     void (async () => {
       let link: BrowserHandoffPeek;
       try {
-        link = await peekBrowserHandoff(taken);
+        link = await accountClient.peekBrowserHandoff(taken);
       } catch (err) {
         setState({ kind: "refused", message: refusal(err) });
         return;
